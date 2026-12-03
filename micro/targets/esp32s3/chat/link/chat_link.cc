@@ -161,6 +161,11 @@ bool HandleInfo(::anet_chat_link* link, uint32_t sequence, ByteReader* reader, F
   writer.Name(link->reason);
   writer.U8(platform.screen_state != nullptr ? platform.screen_state(platform.context)
                                              : static_cast<uint8_t>(ANET_CHAT_LINK_SCREEN_NONE));
+  anet_chat_link_text_mode text_mode = ANET_CHAT_LINK_TEXT_NONE;
+  if (link->model_state == ANET_CHAT_LINK_MODEL_SERVED) {
+    text_mode = link->dialogue.completion ? ANET_CHAT_LINK_TEXT_COMPLETION : ANET_CHAT_LINK_TEXT_CHAT;
+  }
+  writer.U8(static_cast<uint8_t>(text_mode));
   SendAnswer(link, anet_micro_link_answer_type(ANET_MICRO_LINK_INFO), sequence, writer.Size());
   return true;
 }

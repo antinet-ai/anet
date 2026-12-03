@@ -28,11 +28,12 @@
 //   why the reply ended (u8: 0 end of turn, 1 reply token limit, 2 full context, 3 stop
 //   request), FNV-1a of the conversation's token ids (u32), which equals another build's only
 //   when every token matched.
-// Info record: version (u16) = 3, target, kernels and firmware names, reset reason (u32, the
+// Info record: version (u16) = 4, target, kernels and firmware names, reset reason (u32, the
 //   platform's code), watchdog reset (u8), model state (u8: 0 none, 1 served, 2 refused,
 //   3 upload in progress), model size (u32), model SHA-256 (32), context size and context used
 //   (u32 each), device key (32), why the model is not served (u8 length + bytes, empty when it
-//   is), screen (u8: 0 none built in, 1 working, 2 absent, 3 failed; specs/0121 SCR-5).
+//   is), screen (u8: 0 none built in, 1 working, 2 absent, 3 failed; specs/0121 SCR-5), text mode
+//   (u8: 0 no model served, 1 chat, 2 completion; specs/0122 E32-12).
 #ifndef ANET_CHAT_LINK_H_
 #define ANET_CHAT_LINK_H_
 
@@ -48,7 +49,7 @@ extern "C" {
 #endif
 
 #define ANET_CHAT_LINK_MAX_TEXT 1024
-#define ANET_CHAT_LINK_INFO_VERSION 3
+#define ANET_CHAT_LINK_INFO_VERSION 4
 
 typedef enum anet_chat_link_model_state {
   ANET_CHAT_LINK_MODEL_NONE = 0,
@@ -64,6 +65,14 @@ typedef enum anet_chat_link_reply_end {
   ANET_CHAT_LINK_END_STOP_REQUEST = 3
 } anet_chat_link_reply_end;
 
+// How a served model takes a message (specs/0122, E32-12): a byte-level BPE model chats in turns,
+// a scored-piece model continues the message as a new text.
+typedef enum anet_chat_link_text_mode {
+  ANET_CHAT_LINK_TEXT_NONE = 0,
+  ANET_CHAT_LINK_TEXT_CHAT = 1,
+  ANET_CHAT_LINK_TEXT_COMPLETION = 2,
+} anet_chat_link_text_mode;
+
 typedef enum anet_chat_link_screen_state {
   ANET_CHAT_LINK_SCREEN_NONE = 0,
   ANET_CHAT_LINK_SCREEN_WORKING = 1,
@@ -75,7 +84,8 @@ typedef enum anet_chat_link_screen_state {
 typedef enum anet_chat_link_event_kind {
   // The model's state changed: model_state, and reason when it is not served.
   ANET_CHAT_LINK_EVENT_MODEL = 0,
-  // A message was accepted and its prompt is being read.
+  // A message was accepted and its prompt is being read; in completion mode text holds the message
+  // (a story's opening, specs/0123), otherwise none.
   ANET_CHAT_LINK_EVENT_READING = 1,
   // A piece of reply text, the same bytes the host is sent.
   ANET_CHAT_LINK_EVENT_TEXT = 2,
@@ -162,6 +172,36 @@ anet_chat_link* anet_chat_link_start(void* storage, const anet_chat_link_platfor
 // platform->send, or until every byte is used. *consumed reports how many bytes of data were
 // used. Bytes outside a frame are dropped without an answer.
 void anet_chat_link_feed(anet_chat_link* link, const uint8_t* data, size_t size, size_t* consumed);
+
+// What anet_chat_link_write_alone did (specs/0124).
+typedef enum anet_chat_link_alone_result {
+  ANET_CHAT_LINK_ALONE_WRITTEN = 0,
+  ANET_CHAT_LINK_ALONE_NOT_SERVED = 1,
+  // The served model chats in turns; only a model that completes text writes alone.
+  ANET_CHAT_LINK_ALONE_NOT_COMPLETION = 2,
+  // Empty or longer than ANET_CHAT_LINK_MAX_TEXT, or no interrupted callback.
+  ANET_CHAT_LINK_ALONE_BAD_REQUEST = 3,
+  // The model failed while writing, or the opening does not fit the context.
+  ANET_CHAT_LINK_ALONE_FAILED = 4
+} anet_chat_link_alone_result;
+
+typedef struct anet_chat_link_alone_story {
+  uint32_t new_tokens;
+  uint32_t tokens_per_second_times_1000;
+  // FNV-1a of the story's token ids, as a host's reply record carries it.
+  uint32_t history_fnv1a;
+  // An anet_chat_link_reply_end; a stop request is the host interrupting.
+  uint8_t end;
+} anet_chat_link_alone_story;
+
+// Writes one story from `text` with no host (specs/0124): the observer hears it as it hears a
+// host's reply and nothing is sent. After each step `interrupted` is asked whether the host has
+// started talking, which stops the story; it must not take the host's bytes.
+anet_chat_link_alone_result anet_chat_link_write_alone(anet_chat_link* link, const char* text,
+                                                       size_t size,
+                                                       int (*interrupted)(void* context),
+                                                       void* interrupted_context,
+                                                       anet_chat_link_alone_story* story);
 
 // Releases what the served model holds, for a host that ends the service.
 void anet_chat_link_stop(anet_chat_link* link);

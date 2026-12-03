@@ -8,29 +8,29 @@ macos aarch64 (10 cores), 4 threads, 4096 context tokens for each request, 4 req
 
 | Workload | anet | ik_llama.cpp | llama-server | ollama | anet's place |
 |---|---|---|---|---|---|
-| One request, short prompt: first token | 0.27 s (0.24 to 0.29) | 0.25 s (0.24 to 0.25) | 0.27 s (0.23 to 0.29) | 0.42 s (0.41 to 0.43) | 2 of 4 |
-| One request, short prompt: output | 72 tokens/s (69 to 80) | 66 tokens/s (65 to 67) | 62 tokens/s (59 to 78) | 50 tokens/s (49 to 50) | 1 of 4 |
-| One request, long prompt: first token | 15 s (14 to 15) | 14 s (14 to 15) | 21 s (17 to 22) | 48 s (48 to 49) | 2 of 4 |
-| One request, long prompt: output | 46 tokens/s (44 to 51) | 46 tokens/s (46 to 47) | 31 tokens/s (30 to 38) | 29 tokens/s (29 to 29) | 2 of 4 |
-| Same long prompt again: first token | 0.09 s (0.09 to 0.13) | 0.04 s (0.04 to 0.04) | 0.04 s (0.04 to 0.04) | 0.04 s (0.04 to 0.05) | 4 of 4 |
-| Answer under a JSON schema: output | 64 tokens/s (62 to 74) | 58 tokens/s (57 to 59) | 56 tokens/s (53 to 57) | 50 tokens/s (50 to 51) | 1 of 4 |
+| One request, short prompt: first token | 0.20 s (0.17 to 0.27) | 0.25 s (0.24 to 0.25) | 0.27 s (0.23 to 0.29) | 0.42 s (0.41 to 0.43) | 1 of 4 |
+| One request, short prompt: output | 96 tokens/s (68 to 101) | 66 tokens/s (65 to 67) | 62 tokens/s (59 to 78) | 50 tokens/s (49 to 50) | 1 of 4 |
+| One request, long prompt: first token | 12 s (10 to 15) | 14 s (14 to 15) | 21 s (17 to 22) | 48 s (48 to 49) | 1 of 4 |
+| One request, long prompt: output | 56 tokens/s (41 to 63) | 46 tokens/s (46 to 47) | 31 tokens/s (30 to 38) | 29 tokens/s (29 to 29) | 1 of 4 |
+| Same long prompt again: first token | 0.08 s (0.07 to 0.09) | 0.04 s (0.04 to 0.04) | 0.04 s (0.04 to 0.04) | 0.04 s (0.04 to 0.05) | 4 of 4 |
+| Answer under a JSON schema: output | 72 tokens/s (65 to 93) | 58 tokens/s (57 to 59) | 56 tokens/s (53 to 57) | 50 tokens/s (50 to 51) | 1 of 4 |
 | Answer under a JSON schema: valid | 100 % valid (100 to 100) | 0.00 % valid (0.00 to 0.00) | 100 % valid (100 to 100) | 100 % valid (100 to 100) | 1 of 4 |
-| 4 requests at once: total output | 74 tokens/s (73 to 74) | 80 tokens/s (80 to 81) | 63 tokens/s (62 to 67) | 52 tokens/s (52 to 52) | 2 of 4 |
-| 4 requests at once: first token, median | 0.79 s (0.22 to 0.85) | 0.93 s (0.92 to 0.94) | 1.30 s (1.20 to 1.31) | 1.73 s (1.72 to 1.74) | 1 of 4 |
-| 4 requests at once: first token, 95th percentile | 0.85 s (0.22 to 0.85) | 0.94 s (0.92 to 0.94) | 1.31 s (1.20 to 1.31) | 1.74 s (1.72 to 1.74) | 1 of 4 |
-| 16 requests at once: total output | 71 tokens/s (70 to 75) | 81 tokens/s (81 to 81) | 64 tokens/s (64 to 73) | 53 tokens/s (53 to 54) | 2 of 4 |
-| 16 requests at once: first token, median | 12 s (0 to 23) | 10 s (1 to 20) | 12 s (1 to 25) | 16 s (2 to 31) | 2 of 4 |
-| 16 requests at once: first token, 95th percentile | 22 s (0 to 23) | 20 s (1 to 20) | 25 s (1 to 25) | 31 s (2 to 31) | 2 of 4 |
-| 4 requests at once, each 1,000 tokens deep: all answered | 48 s (47 to 48) | 51 s (50 to 51) | 57 s (48 to 57) | 98 s (96 to 108) | 1 of 4 |
-| 4 requests at once, each 1,000 tokens deep: slowest first token | 37 s (37 to 38) | 41 s (40 to 41) | 45 s (38 to 45) | 86 s (84 to 93) | 1 of 4 |
-| 4 requests at once, each 2,000 tokens deep: all answered | 97 s (93 to 97) | 148 s (146 to 148) | 112 s (90 to 116) | 226 s (223 to 231) | 1 of 4 |
-| 4 requests at once, each 2,000 tokens deep: slowest first token | 83 s (81 to 84) | 134 s (132 to 134) | 96 s (79 to 100) | 210 s (208 to 215) | 1 of 4 |
-| Start command to first answer | 2.72 s (2.65 to 2.92) | 0.67 s (0.42 to 1.34) | 2.21 s (2.16 to 2.97) | 2.65 s (2.58 to 2.93) | 4 of 4 |
-| Peak private memory with 16 requests (the mapped model file is not counted) | 3897 MiB (3897 to 4045) | 2163 MiB (2162 to 2163) | 4102 MiB (4100 to 4109) | 4257 MiB (4256 to 4261) | 2 of 4 |
+| 4 requests at once: total output | 97 tokens/s (90 to 97) | 80 tokens/s (80 to 81) | 63 tokens/s (62 to 67) | 52 tokens/s (52 to 52) | 1 of 4 |
+| 4 requests at once: first token, median | 0.62 s (0.19 to 0.73) | 0.93 s (0.92 to 0.94) | 1.30 s (1.20 to 1.31) | 1.73 s (1.72 to 1.74) | 1 of 4 |
+| 4 requests at once: first token, 95th percentile | 0.73 s (0.19 to 0.73) | 0.94 s (0.92 to 0.94) | 1.31 s (1.20 to 1.31) | 1.74 s (1.72 to 1.74) | 1 of 4 |
+| 16 requests at once: total output | 98 tokens/s (89 to 113) | 81 tokens/s (81 to 81) | 64 tokens/s (64 to 73) | 53 tokens/s (53 to 54) | 1 of 4 |
+| 16 requests at once: first token, median | 7.70 s (0.20 to 17.98) | 10 s (1 to 20) | 12 s (1 to 25) | 16 s (2 to 31) | 1 of 4 |
+| 16 requests at once: first token, 95th percentile | 18 s (0 to 18) | 20 s (1 to 20) | 25 s (1 to 25) | 31 s (2 to 31) | 1 of 4 |
+| 4 requests at once, each 1,000 tokens deep: all answered | 36 s (30 to 39) | 51 s (50 to 51) | 57 s (48 to 57) | 98 s (96 to 108) | 1 of 4 |
+| 4 requests at once, each 1,000 tokens deep: slowest first token | 27 s (23 to 31) | 41 s (40 to 41) | 45 s (38 to 45) | 86 s (84 to 93) | 1 of 4 |
+| 4 requests at once, each 2,000 tokens deep: all answered | 81 s (70 to 85) | 148 s (146 to 148) | 112 s (90 to 116) | 226 s (223 to 231) | 1 of 4 |
+| 4 requests at once, each 2,000 tokens deep: slowest first token | 70 s (60 to 73) | 134 s (132 to 134) | 96 s (79 to 100) | 210 s (208 to 215) | 1 of 4 |
+| Start command to first answer | 3.28 s (3.06 to 3.45) | 0.67 s (0.42 to 1.34) | 2.21 s (2.16 to 2.97) | 2.65 s (2.58 to 2.93) | 4 of 4 |
+| Peak private memory with 16 requests (the mapped model file is not counted) | 3897 MiB (3747 to 4047) | 2163 MiB (2162 to 2163) | 4102 MiB (4100 to 4109) | 4257 MiB (4256 to 4261) | 2 of 4 |
 
 | Engine | Version | Source revision | Runtime under it | GPU | Start command |
 |---|---|---|---|---|---|
-| anet | 0.1.0 | c4260a8b | llama.cpp as pinned by llama-cpp-2 0.1.154 | none (CPU only) | `TEST_MODEL=models/moe/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf exec /Users/ibz/Desktop/antinet/engine/target/release/anet-coverage compare serve-anet --socket-file /var/folders/sr/_qzr7jy901l9kxb28f64f9nh0000gn/T/tmp.sK1dPcE6I2/anet.socket --ready-marker /var/folders/sr/_qzr7jy901l9kxb28f64f9nh0000gn/T/tmp.sK1dPcE6I2/anet.ready --threads 4 --at-once 4 --context 4096 --priority normal ` |
+| anet | 0.1.0 | dec1e44f | llama.cpp as pinned by llama-cpp-2 0.1.154 | none (CPU only) | `TEST_MODEL=models/moe/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf exec /private/tmp/claude-501/-Users-ibz-Desktop-antinet/d1836b0d-f38c-4549-baa6-89021b6d34b5/scratchpad/anet-coverage.base compare serve-anet --socket-file /var/folders/sr/_qzr7jy901l9kxb28f64f9nh0000gn/T/tmp.usu9Jf78oP/anet.socket --ready-marker /var/folders/sr/_qzr7jy901l9kxb28f64f9nh0000gn/T/tmp.usu9Jf78oP/anet.ready --threads 4 --at-once 4 --context 4096 --priority normal ` |
 | ik_llama.cpp | build of 4f60fdf | 4f60fdf | its own fork of llama.cpp | none (CPU only) | `exec /Users/ibz/Desktop/antinet/vendor/ik_llama.cpp/build-compare/bin/llama-server -m models/moe/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf --host 127.0.0.1 --port 18082 -ngl 0 -t 4 -tb 4 -c 16384 -np 4` |
 | llama-server | build of ef6bc6f | ef6bc6f | llama.cpp ef6bc6f | none (CPU only) | `exec /Users/ibz/Desktop/antinet/vendor/llama.cpp/build-compare/bin/llama-server -m models/moe/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf --host 127.0.0.1 --port 18081 -ngl 0 -t 4 -tb 4 -c 16384 -np 4 --no-webui ` |
 | ollama | 0.40.14 | release 0.40.14 | its own runner | none (CPU only) | `exec env OLLAMA_HOST=127.0.0.1:18083 OLLAMA_NUM_PARALLEL=4 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_KEEP_ALIVE=60m ollama serve` |
@@ -258,16 +258,9 @@ ollama: repeated_prompt.cached_tokens: up to 1821 prompt tokens reported as cach
 
 | Model | Row | Leader | Leader's figure | anet's figure |
 |---|---|---|---|---|
-| granite-3b-a800m | One request, short prompt: first token | ik_llama.cpp | 0.25 s (0.24 to 0.25) | 0.27 s (0.24 to 0.29) |
-| granite-3b-a800m | One request, long prompt: first token | ik_llama.cpp | 14 s (14 to 15) | 15 s (14 to 15) |
-| granite-3b-a800m | One request, long prompt: output | ik_llama.cpp | 46 tokens/s (46 to 47) | 46 tokens/s (44 to 51) |
-| granite-3b-a800m | Same long prompt again: first token | ik_llama.cpp | 0.04 s (0.04 to 0.04) | 0.09 s (0.09 to 0.13) |
-| granite-3b-a800m | 4 requests at once: total output | ik_llama.cpp | 80 tokens/s (80 to 81) | 74 tokens/s (73 to 74) |
-| granite-3b-a800m | 16 requests at once: total output | ik_llama.cpp | 81 tokens/s (81 to 81) | 71 tokens/s (70 to 75) |
-| granite-3b-a800m | 16 requests at once: first token, median | ik_llama.cpp | 10 s (1 to 20) | 12 s (0 to 23) |
-| granite-3b-a800m | 16 requests at once: first token, 95th percentile | ik_llama.cpp | 20 s (1 to 20) | 22 s (0 to 23) |
-| granite-3b-a800m | Start command to first answer | ik_llama.cpp | 0.67 s (0.42 to 1.34) | 2.72 s (2.65 to 2.92) |
-| granite-3b-a800m | Peak private memory with 16 requests (the mapped model file is not counted) | ik_llama.cpp | 2163 MiB (2162 to 2163) | 3897 MiB (3897 to 4045) |
+| granite-3b-a800m | Same long prompt again: first token | ik_llama.cpp | 0.04 s (0.04 to 0.04) | 0.08 s (0.07 to 0.09) |
+| granite-3b-a800m | Start command to first answer | ik_llama.cpp | 0.67 s (0.42 to 1.34) | 3.28 s (3.06 to 3.45) |
+| granite-3b-a800m | Peak private memory with 16 requests (the mapped model file is not counted) | ik_llama.cpp | 2163 MiB (2162 to 2163) | 3897 MiB (3747 to 4047) |
 | lfm2-8b-a1b | One request, long prompt: output | ik_llama.cpp | 39 tokens/s (39 to 40) | 37 tokens/s (35 to 38) |
 | lfm2-8b-a1b | Start command to first answer | ik_llama.cpp | 2.40 s (2.11 to 2.96) | 20 s (14 to 30) |
 | lfm2-8b-a1b | Peak private memory with 16 requests (the mapped model file is not counted) | ik_llama.cpp | 517 MiB (517 to 518) | 5272 MiB (5267 to 5273) |

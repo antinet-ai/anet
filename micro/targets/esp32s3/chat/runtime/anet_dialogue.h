@@ -89,6 +89,7 @@ typedef struct {
     int ngram;                 /* loop breaker n, ANET_DIALOGUE_NGRAM at init (tests may change it) */
     int prior_ngram;           /* prior-reply ban n, ANET_DIALOGUE_PRIOR_NGRAM at init (tests may change it) */
     int max_new;               /* reply cap, ANET_DIALOGUE_MAX_NEW at init (tests may change it) */
+    int completion;            /* 1 for a scored-piece tokenizer (specs/0122): completion mode */
     int nl_n, asst_n;
     uint16_t nl[ANET_DIALOGUE_PIECE];    /* E("\n") */
     uint16_t asst[ANET_DIALOGUE_PIECE];  /* E("assistant\n") */
@@ -98,8 +99,16 @@ typedef struct {
     uint16_t uids[ANET_DIALOGUE_MAX_USER + 16 + 3 * ANET_DIALOGUE_PIECE]; /* encode scratch (>= bytes) */
 } anet_dialogue;
 
-/* Sets up the engine over a model, its state (s->seq_len = context) and its tokenizer, and
- * prefills the default system turn (sys_len forwards without logits, no tick). 0, ANET_CHAT_ERR_SHAPE (hist_cap <
+/* Completion mode (specs/0122), for a model whose tokenizer is scored pieces: there is no template
+ * and no system turn (sys_len = 0). Each turn is a new text: the history and the cache start over
+ * with the begin id and the message's ids, and the reply continues that text until a special id,
+ * max_new ids or the context's end; nothing is appended after the reply. The context policy never
+ * drops anything: a message whose ids and ANET_DIALOGUE_RESERVE do not fit gives
+ * ANET_CHAT_STOP_TOOLONG.
+ *
+ * Sets up the engine over a model, its state (s->seq_len = context) and its tokenizer, and
+ * prefills the default system turn (sys_len forwards without logits, no tick; none in completion
+ * mode). 0, ANET_CHAT_ERR_SHAPE (hist_cap <
  * seq_len, vocab mismatch, a template piece or token too long, context too small for the system
  * turn + ANET_DIALOGUE_RESERVE) or a forward error. */
 int anet_dialogue_init(anet_dialogue *c, const anet_chat_model *m, anet_chat_state *s, const anet_chat_tok *t,

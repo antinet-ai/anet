@@ -65,3 +65,20 @@ The first `anet run codon` uploads the model to the board (about two minutes) wh
 **Signing and rollback.** The board verifies the model's signature at upload and at every start, before any byte of it is read, and serves nothing (saying why) when it does not verify. It keeps one model: an upload empties the slot before writing, so a stopped upload leaves nothing served, and an earlier version comes back by uploading it again from `anet`'s model store.
 
 **Records.** Each reply ends with a record naming the target, the kernels, the model's SHA-256, the prompt and reply token counts, the time each took, the tokens per second, the context used, the earlier turns dropped and why the reply ended. The record's history FNV-1a equals the host build's when every token matched: `anet-chat-host` (built with the micro host build) answers the same prompts on a computer for that comparison.
+
+## Original ESP32: Antinet Codon Story
+
+An original ESP32 with 4 MB of flash and no PSRAM runs Antinet Codon Story, a 260K-parameter story model (specs/0122). Type the opening of a story; the board continues it, entirely on the chip, at about 12 tokens a second. Each message starts a new story. The board reaches the host through its USB serial bridge, so its port is always named.
+
+| Step | Where | Command |
+|---|---|---|
+| Convert the model | Build machine | `uv run --locked python convert_codon.py --weights <checkpoint> --vocabulary <vocabulary> --out antinet-codon-story-1.0.0-beta.1-260k-f32.bin` in `tools/anet-convert-codon` |
+| Sign it | Build machine | `anet-sign micro-model <model> --key <signing-key.json> --out <signature>` |
+| Build and flash the firmware | Build machine with the board on USB | `micro/scripts/run-esp32s3-suite --chip esp32 --chat <device key> --board <port>` |
+| Build and flash it with the board's 2.8-inch screen showing the stories | Build machine with the board on USB | `micro/scripts/run-esp32s3-suite --chip esp32 --chat <device key> --display tft320x240 --board <port>` |
+| Upload it (about 2 minutes) | The host the board is plugged into | `anet-micro-link --port <port> put <model> --signature <signature> --kind chat` |
+| Write stories | The same host | `anet-micro-link --port <port> chat` |
+
+With the screen built in, the board writes stories on its own: 8 s after the host or the last story, it continues the next of the openings in `micro/targets/esp32s3/chat/tests/story-openings.txt`. Any request from the host stops the story at once and is answered.
+
+`anet-micro-link info` says `"text_mode": "completion"` for a story model. The board sizes its context to its free RAM (352 tokens on the board measured), and a reply stops at 256 tokens or the story's end.

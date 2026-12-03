@@ -99,6 +99,7 @@ struct Info {
   uint32_t context_used = 0;
   std::string reason;
   uint8_t screen = 0xFF;
+  uint8_t text_mode = 0xFF;
 };
 
 Info DecodeInfo(const SentFrame& frame);

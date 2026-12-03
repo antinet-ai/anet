@@ -1,0 +1,16 @@
+[project]
+name = "anet-convert-codon"
+version = "0.1.0"
+description = "Converts the imported story checkpoint into Antinet Codon Story's chat pack, checked against its own reference forward pass (specs/0122)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy==2.5.4",
+    "sentencepiece==0.2.3",
+    "protobuf==7.36.2",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.4"]
+
+[tool.pytest.ini_options]
+testpaths = ["."]

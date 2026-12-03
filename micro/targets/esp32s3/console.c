@@ -6,6 +6,7 @@
  * and __stack_top at link time, as the other device images name theirs. */
 #include <stdio.h>
 
+#include "anet_esp_require.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_err.h"
@@ -36,7 +37,7 @@ static void RunProgram(void* unused) {
 
 void app_main(void) {
   usb_serial_jtag_driver_config_t driver = {.tx_buffer_size = 1024, .rx_buffer_size = 256};
-  ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&driver));
+  ANET_ESP_REQUIRE(usb_serial_jtag_driver_install(&driver));
   usb_serial_jtag_vfs_use_driver();
   uint8_t start;
   while (usb_serial_jtag_read_bytes(&start, 1, portMAX_DELAY) != 1) {

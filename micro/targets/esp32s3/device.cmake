@@ -2,6 +2,8 @@
 # need are built from IDF_PATH with this target's settings, ESP-NN is added as one more component,
 # and each device executable becomes a flashable image with its bootloader and partition table.
 set(ANET_MICRO_DEVICE_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}")
+# anet_esp_require.h, the check every Espressif image uses in place of ESP_ERROR_CHECK.
+include_directories("${ANET_MICRO_DEVICE_DIRECTORY}")
 
 if(NOT IS_DIRECTORY "${ANET_MICRO_THIRD_PARTY}/esp-nn")
   message(FATAL_ERROR "esp-nn is missing: run micro/scripts/fetch-third-party")
@@ -15,8 +17,10 @@ if(ANET_MICRO_ESP32S3_IMAGE STREQUAL "chat")
   set(ANET_MICRO_ESP32S3_PARTITIONS "${ANET_MICRO_DEVICE_DIRECTORY}/chat/firmware/partitions.csv")
   set(ANET_MICRO_ESP32S3_IMAGE_DEFAULTS "${ANET_MICRO_DEVICE_DIRECTORY}/chat/firmware/sdkconfig.defaults")
   # The status screen's driver is built only into a chat image that asks for it (specs/0121).
-  if(ANET_CHAT_DISPLAY)
+  if(ANET_CHAT_DISPLAY STREQUAL "ssd1306")
     set(ANET_MICRO_ESP32S3_IMAGE_COMPONENTS esp_lcd esp_driver_i2c)
+  elseif(ANET_CHAT_DISPLAY STREQUAL "st7735s")
+    set(ANET_MICRO_ESP32S3_IMAGE_COMPONENTS esp_driver_spi esp_driver_gpio)
   endif()
 endif()
 

@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "anet_esp_require.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_err.h"
@@ -119,19 +120,19 @@ static uint64_t NowMicroseconds(void* context) {
 // tens of seconds, is not mistaken for a model that never ends.
 static void WatchBegin(void* context) {
   (void)context;
-  ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
+  ANET_ESP_REQUIRE(esp_task_wdt_add(NULL));
 }
 
 static void WatchEnd(void* context) {
   (void)context;
-  ESP_ERROR_CHECK(esp_task_wdt_delete(NULL));
+  ANET_ESP_REQUIRE(esp_task_wdt_delete(NULL));
 }
 
 static const esp_partition_t* FindPartition(uint8_t subtype, const char* label) {
   const esp_partition_t* partition =
       esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)subtype, label);
   if (partition == NULL) {
-    ESP_ERROR_CHECK(ESP_ERR_NOT_FOUND);
+    ANET_ESP_REQUIRE(ESP_ERR_NOT_FOUND);
   }
   return partition;
 }
@@ -139,7 +140,7 @@ static const esp_partition_t* FindPartition(uint8_t subtype, const char* label) 
 static uint8_t* AllocateArena(size_t size, uint32_t capabilities) {
   uint8_t* arena = heap_caps_aligned_alloc(16, size, capabilities);
   if (arena == NULL) {
-    ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
+    ANET_ESP_REQUIRE(ESP_ERR_NO_MEM);
   }
   return arena;
 }
@@ -165,7 +166,7 @@ static void ServeLink(void* unused) {
 
 void app_main(void) {
   usb_serial_jtag_driver_config_t driver = {.tx_buffer_size = 4096, .rx_buffer_size = 8192};
-  ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&driver));
+  ANET_ESP_REQUIRE(usb_serial_jtag_driver_install(&driver));
   usb_serial_jtag_vfs_use_driver();
 
   board.slots[0] = FindPartition(SLOT_SUBTYPE, "model_a");
@@ -173,7 +174,7 @@ void app_main(void) {
   board.state = FindPartition(STATE_SUBTYPE, "model_state");
   if (board.state->size < 2 * ANET_MICRO_STATE_COPY_BYTES ||
       anet_device_key_size != ANET_MICRO_DEVICE_KEY_BYTES) {
-    ESP_ERROR_CHECK(ESP_ERR_INVALID_SIZE);
+    ANET_ESP_REQUIRE(ESP_ERR_INVALID_SIZE);
   }
 
   const esp_reset_reason_t reset = esp_reset_reason();
@@ -206,7 +207,7 @@ void app_main(void) {
   answer = AllocateArena(ANET_MICRO_LINK_MAX_FRAME, MALLOC_CAP_SPIRAM);
   service = anet_micro_device_service_start(storage, &platform);
   if (service == NULL) {
-    ESP_ERROR_CHECK(ESP_FAIL);
+    ANET_ESP_REQUIRE(ESP_FAIL);
   }
   xTaskCreateStaticPinnedToCore(ServeLink, "anet_link", SERVICE_TASK_STACK_BYTES, NULL,
                                 ANET_MICRO_ESP32S3_SERVICE_PRIORITY, service_stack, &service_task,

@@ -4,28 +4,20 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "driver/i2c_master.h"
-#include "esp_lcd_io_i2c.h"
-#include "esp_lcd_panel_ops.h"
-#include "esp_lcd_panel_ssd1306.h"
 #include "esp_timer.h"
 #include "screen_font.h"
+#include "screen_panel.h"
 
-#define SCREEN_WIDTH 128
-#define SCREEN_HEIGHT 64
-#define SCREEN_COLUMNS (SCREEN_WIDTH / ANET_SCREEN_FONT_WIDTH)
-#define SCREEN_ROWS (SCREEN_HEIGHT / 8)
+#define SCREEN_COLUMNS (ANET_SCREEN_PANEL_WIDTH / ANET_SCREEN_FONT_WIDTH)
+#define SCREEN_ROWS ANET_SCREEN_PANEL_LINES
 #define REPLY_ROWS (SCREEN_ROWS - 2)
 #define REDRAW_INTERVAL_US 500000
-#define I2C_SPEED_HZ 400000
-/* A screen that takes longer than this to take a frame is treated as gone (SCR-4). */
-#define I2C_TIMEOUT_MS 100
-#define PROBE_TIMEOUT_MS 50
 
 typedef struct {
   uint8_t state;
-  esp_lcd_panel_handle_t panel;
   char header[SCREEN_COLUMNS + 1];
+  /* The header names an abnormal state (SCR-8). */
+  bool header_abnormal;
   char reply[REPLY_ROWS][SCREEN_COLUMNS + 1];
   int reply_row;
   /* The reply's row is full and the next character starts a new one. */
@@ -36,8 +28,9 @@ typedef struct {
   uint32_t context_size;
   bool changed;
   int64_t drawn_at;
-  /* The frame as the SSD1306 takes it: eight 128-byte pages, bit 0 the top pixel of a column. */
-  uint8_t frame[SCREEN_WIDTH * SCREEN_HEIGHT / 8];
+  /* What each line of the screen shows, so a redraw sends only the lines that changed. */
+  char drawn[SCREEN_ROWS][SCREEN_COLUMNS + 1];
+  bool drawn_abnormal[SCREEN_ROWS];
 } Screen;
 
 static Screen screen = {.state = ANET_CHAT_LINK_SCREEN_ABSENT};
@@ -46,7 +39,13 @@ static bool Working(void) { return screen.state == ANET_CHAT_LINK_SCREEN_WORKING
 
 static void SetHeader(const char* state) {
   snprintf(screen.header, sizeof(screen.header), "%s", state);
+  screen.header_abnormal = false;
   screen.changed = true;
+}
+
+static void SetAbnormalHeader(const char* state) {
+  SetHeader(state);
+  screen.header_abnormal = true;
 }
 
 static void ClearReply(void) {
@@ -119,25 +118,7 @@ static void SetContext(uint32_t used, uint32_t size) {
   screen.changed = true;
 }
 
-static void PutRow(int row, const char* text) {
-  uint8_t* page = &screen.frame[row * SCREEN_WIDTH];
-  for (int column = 0; column < SCREEN_COLUMNS && text[column] != '\0'; ++column) {
-    const unsigned char character = (unsigned char)text[column];
-    if (character < ANET_SCREEN_FONT_FIRST ||
-        character >= ANET_SCREEN_FONT_FIRST + ANET_SCREEN_FONT_GLYPHS) {
-      continue;
-    }
-    const uint8_t* glyph = anet_screen_font[character - ANET_SCREEN_FONT_FIRST];
-    memcpy(&page[column * ANET_SCREEN_FONT_WIDTH], glyph, ANET_SCREEN_FONT_WIDTH);
-  }
-}
-
-static void Draw(void) {
-  memset(screen.frame, 0, sizeof(screen.frame));
-  PutRow(0, screen.header);
-  for (int row = 0; row < REPLY_ROWS; ++row) {
-    PutRow(1 + row, screen.reply[row]);
-  }
+static void Footer(char footer[SCREEN_COLUMNS + 1]) {
   char context[SCREEN_COLUMNS + 1] = "";
   if (screen.context_size > 0) {
     snprintf(context, sizeof(context), "%u/%u", (unsigned)screen.context_used,
@@ -150,63 +131,46 @@ static void Draw(void) {
              (unsigned)(hundredths % 100));
   }
   // The speed on the left and the context on the right; both fit a row together.
-  char footer[SCREEN_COLUMNS + 1];
   memset(footer, ' ', SCREEN_COLUMNS);
   footer[SCREEN_COLUMNS] = '\0';
   const size_t context_length = strlen(context);
   memcpy(footer, speed, strlen(speed));
   memcpy(&footer[SCREEN_COLUMNS - context_length], context, context_length);
-  PutRow(SCREEN_ROWS - 1, footer);
+}
+
+/* Sends the lines whose text or colour changed since the last redraw; a screen that stops
+ * answering or refuses a line is failed and never drawn again (SCR-4). */
+static void Draw(void) {
   screen.drawn_at = esp_timer_get_time();
   screen.changed = false;
-  if (esp_lcd_panel_draw_bitmap(screen.panel, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, screen.frame) !=
-      ESP_OK) {
+  if (!anet_screen_panel_answers()) {
     screen.state = ANET_CHAT_LINK_SCREEN_FAILED;
+    return;
+  }
+  char footer[SCREEN_COLUMNS + 1];
+  Footer(footer);
+  for (int row = 0; row < SCREEN_ROWS; ++row) {
+    const char* text = row == 0                 ? screen.header
+                       : row == SCREEN_ROWS - 1 ? footer
+                                                : screen.reply[row - 1];
+    const bool abnormal = row == 0 && screen.header_abnormal;
+    if (strcmp(text, screen.drawn[row]) == 0 && abnormal == screen.drawn_abnormal[row]) {
+      continue;
+    }
+    if (!anet_screen_panel_draw_line(row, text, abnormal)) {
+      screen.state = ANET_CHAT_LINK_SCREEN_FAILED;
+      return;
+    }
+    snprintf(screen.drawn[row], sizeof(screen.drawn[row]), "%s", text);
+    screen.drawn_abnormal[row] = abnormal;
   }
 }
 
 void anet_chat_screen_start(void) {
-  const i2c_master_bus_config_t bus_config = {
-      .i2c_port = -1,
-      .sda_io_num = ANET_CHAT_DISPLAY_SDA,
-      .scl_io_num = ANET_CHAT_DISPLAY_SCL,
-      .clk_source = I2C_CLK_SRC_DEFAULT,
-      .glitch_ignore_cnt = 7,
-      .flags.enable_internal_pullup = true,
-  };
-  i2c_master_bus_handle_t bus = NULL;
-  if (i2c_new_master_bus(&bus_config, &bus) != ESP_OK) {
-    screen.state = ANET_CHAT_LINK_SCREEN_FAILED;
+  screen.state = anet_screen_panel_start();
+  if (!Working()) {
     return;
   }
-  if (i2c_master_probe(bus, ANET_CHAT_DISPLAY_ADDRESS, PROBE_TIMEOUT_MS) != ESP_OK) {
-    screen.state = ANET_CHAT_LINK_SCREEN_ABSENT;
-    return;
-  }
-  const esp_lcd_panel_io_i2c_config_t io_config = {
-      .dev_addr = ANET_CHAT_DISPLAY_ADDRESS,
-      .scl_speed_hz = I2C_SPEED_HZ,
-      .transaction_timeout_ms = I2C_TIMEOUT_MS,
-      .control_phase_bytes = 1,
-      .dc_bit_offset = 6,
-      .lcd_cmd_bits = 8,
-      .lcd_param_bits = 8,
-  };
-  esp_lcd_panel_io_handle_t io = NULL;
-  esp_lcd_panel_ssd1306_config_t ssd1306_config = {.height = SCREEN_HEIGHT};
-  const esp_lcd_panel_dev_config_t panel_config = {
-      .bits_per_pixel = 1, .reset_gpio_num = -1, .vendor_config = &ssd1306_config};
-  // ESP-IDF's driver scans the panel unmirrored, which shows these modules upside down; both
-  // mirrors give the common upright orientation with the pins along the top edge.
-  if (esp_lcd_new_panel_io_i2c(bus, &io_config, &io) != ESP_OK ||
-      esp_lcd_new_panel_ssd1306(io, &panel_config, &screen.panel) != ESP_OK ||
-      esp_lcd_panel_reset(screen.panel) != ESP_OK || esp_lcd_panel_init(screen.panel) != ESP_OK ||
-      esp_lcd_panel_mirror(screen.panel, true, true) != ESP_OK ||
-      esp_lcd_panel_disp_on_off(screen.panel, true) != ESP_OK) {
-    screen.state = ANET_CHAT_LINK_SCREEN_FAILED;
-    return;
-  }
-  screen.state = ANET_CHAT_LINK_SCREEN_WORKING;
   SetHeader("starting");
   AddWords("checking the model");
   Draw();
@@ -225,7 +189,7 @@ void anet_chat_screen_observe(void* context, const anet_chat_link_event* event) 
         SetHeader("ready");
         SetContext(event->context_used, event->context_size);
       } else {
-        SetHeader("no model");
+        SetAbnormalHeader("no model");
         AddWords(event->reason);
         SetContext(0, 0);
       }
@@ -233,6 +197,7 @@ void anet_chat_screen_observe(void* context, const anet_chat_link_event* event) 
     case ANET_CHAT_LINK_EVENT_READING:
       SetHeader("reading");
       ClearReply();
+      AddText(event->text, event->text_size);
       break;
     case ANET_CHAT_LINK_EVENT_TEXT:
       if (strcmp(screen.header, "writing") != 0) {
@@ -271,6 +236,12 @@ TickType_t anet_chat_screen_wait_ticks(void) {
     return 0;
   }
   return pdMS_TO_TICKS(remaining_us / 1000) + 1;
+}
+
+void anet_chat_screen_note_abnormal(const char* state) {
+  if (Working()) {
+    SetAbnormalHeader(state);
+  }
 }
 
 uint8_t anet_chat_screen_state(void* context) {

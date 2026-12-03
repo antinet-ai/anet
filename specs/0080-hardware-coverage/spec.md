@@ -120,6 +120,7 @@ Waves:
 | MCU | Arm Ethos-U85 | ✓ | ✓ | ✓ | ◐ | ◐ | ✓ small | ◐ 1.1B, external DRAM | ✗ | ✗ | ✗ | Simulator only (0074): a Vela-compiled CNN on the Corstone-320 Ethos-U85; no board yet | 1 |
 | MCU | ST STM32N6 | ✓ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ | ✗ | ✗ | ✗ | NPU backend with signed relocatable models built (0105), not yet run on the board | 1 |
 | MCU | Espressif ESP32-S3 | ✓ | ✓ | ◐ ≤ 8 MB PSRAM | ◐ | ◐ int8 ±1 | ◐ tiny | ◐ Codon Beta 54M, 2-bit, small talk | ✗ | ✗ | ✗ | Trees, MLP, CNN, LSTM, binary net and two-layer encoder loaded from signed slots and answered on an ESP32-S3R8 board with ESP-NN (0112); Antinet Codon Beta signed, verified and chatting on the same board, its replies identical to the host build's (0113) | 1 |
+| MCU | Espressif ESP32 (no PSRAM) | ? | ? | ? | ? | ? | ? | ◐ Codon Story 260K, F32 weights, stories only | ✗ 4 MB flash, 520 KB RAM | ✗ | ✗ | Antinet Codon Story signed, verified and writing stories on an ESP32-D0WD-V3 board (4 MB flash, no PSRAM), identical to the host build's (0122); decision models not built (owner's decision) | Have |
 | MCU | NXP MCX N | ✓ | ✓ | ◐ | ✓ LSTM | ◐ | ✗ | ✗ | ✗ | ✗ | ✗ | None | 2 |
 | MCU | ADI MAX78000 / 78002 | ✓ | ✓ | ◐ | ◐ | ◐ binary weights | ✗ | ✗ | ✗ | ✗ | ✗ | None | 3 |
 | In-sensor | Sony IMX500 / IMX501 | ✗ | ◐ | ◐ 8 MB | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | None | 3 |

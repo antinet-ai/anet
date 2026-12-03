@@ -100,13 +100,16 @@ static uint32_t rd_u32(const uint8_t *p) {
  * etok blob of this vocab (anet_chat_tok_init validates its contents). */
 static int set_blob(anet_chat_model *m, const anet_chat_tensor_entry *e, const uint8_t *image, const anet_chat_header *h) {
     uint64_t lo = h->payload_off, hi = (uint64_t)h->payload_off + h->payload_len;
-    if (h->version < 3 || e->type != ANET_CHAT_BLOB || e->rows != 1 || e->cols < ANET_CHAT_TOK_HDR_BYTES ||
+    if (h->version < 3 || e->type != ANET_CHAT_BLOB || e->rows != 1 || e->cols < ANET_CHAT_STOK_HDR_BYTES ||
         e->cols > ANET_CHAT_MAX_EXTENT || e->cols_pad != e->cols || e->row_bytes != (uint32_t)e->cols ||
         e->scale_off != 0 || e->data_off % 64)
         return ANET_CHAT_ERR_SHAPE;
     if (e->data_off < lo || (uint64_t)e->data_off + e->row_bytes > hi) return ANET_CHAT_ERR_BOUNDS;
     const uint8_t *b = image + e->data_off;
-    if (memcmp(b, ANET_CHAT_TOK_MAGIC, 4) != 0 || rd_u32(b + 8) != e->row_bytes || rd_u32(b + 12) != (uint32_t)h->vocab)
+    /* an etok blob from v3 on, a stok blob (scored pieces, specs/0122) from v4 on */
+    int is_etok = memcmp(b, ANET_CHAT_TOK_MAGIC, 4) == 0 && e->cols >= ANET_CHAT_TOK_HDR_BYTES;
+    int is_stok = memcmp(b, ANET_CHAT_STOK_MAGIC, 4) == 0 && h->version >= 4;
+    if (!(is_etok || is_stok) || rd_u32(b + 8) != e->row_bytes || rd_u32(b + 12) != (uint32_t)h->vocab)
         return ANET_CHAT_ERR_SHAPE;
     m->tok_blob = b;
     m->tok_len = e->row_bytes;
@@ -123,7 +126,7 @@ int anet_chat_model_init(anet_chat_model *m, const uint8_t *image, size_t len) {
     anet_chat_header *h = &m->h;
     memcpy(h, image, sizeof *h);
     if (h->magic != ANET_CHAT_MAGIC) return ANET_CHAT_ERR_MAGIC;
-    if (h->version < 1 || h->version > ANET_CHAT_VERSION) return ANET_CHAT_ERR_VERSION; /* v1, v2 or v3 */
+    if (h->version < 1 || h->version > ANET_CHAT_VERSION) return ANET_CHAT_ERR_VERSION; /* v1 to v4 */
     uint64_t payload_end = (uint64_t)h->payload_off + h->payload_len;
     if (h->payload_off < sizeof(anet_chat_header) || payload_end > len) return ANET_CHAT_ERR_BOUNDS;
     /* CRC over [0, payload_end) with the header's crc32 field zeroed (anet_chat_pack.h). */

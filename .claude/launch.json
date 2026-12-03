@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "antiweb",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--dir", "/Users/ibz/Desktop/antiweb", "dev"],
+      "port": 3000
+    }
+  ]
+}

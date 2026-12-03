@@ -1,0 +1,3 @@
+# The chat firmware's settings over micro/targets/esp32/sdkconfig.defaults (specs/0122): UART0
+# carries the link, so nothing else writes to it.
+CONFIG_ESP_CONSOLE_NONE=y

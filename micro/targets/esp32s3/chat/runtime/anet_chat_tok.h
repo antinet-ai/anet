@@ -49,6 +49,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "anet_chat_stok.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -61,6 +63,11 @@ extern "C" {
 #define ANET_CHAT_TOK_VERSION 1
 #define ANET_CHAT_TOK_HDR_BYTES 68
 #define ANET_CHAT_TOK_STACK 256   /* pre-token bytes handled in the on-stack BPE buffer */
+/* A tokenizer is a byte-level BPE over an etok blob (chat models, ChatML) or scored pieces over a
+ * stok blob (story models in completion mode, runtime/anet_chat_stok.h); the blob's magic says
+ * which. */
+#define ANET_CHAT_TOK_KIND_BPE 0
+#define ANET_CHAT_TOK_KIND_SCORED 1
 
 typedef struct {
     uint32_t key;   /* left << 16 | right; 0xFFFFFFFF = empty */
@@ -77,10 +84,13 @@ typedef struct {
     const uint32_t *r_l, *r_n, *r_s; /* [n][2] inclusive ranges */
     const uint32_t *tok_off;       /* [vocab + 1] */
     const uint8_t *tok_bytes;
+    int kind;                      /* ANET_CHAT_TOK_KIND_*; for SCORED only vocab, max_tok_bytes
+                                    * and scored are set */
+    anet_chat_stok scored;
 } anet_chat_tok;
 
-/* Validates the blob (header, section bounds, offsets, ranges, hash contents) and points t into
- * it. blob must be 4-byte aligned and stay alive and unmodified while t is used. 0, or
+/* Validates the blob (an etok blob: header, section bounds, offsets, ranges, hash contents; a stok
+ * blob: anet_chat_stok_init) and points t into it. blob must be 4-byte aligned and stay alive and unmodified while t is used. 0, or
  * ANET_CHAT_ERR_BOUNDS (too short, misaligned blob, total_len != len, a section outside the blob)
  * or ANET_CHAT_ERR_SHAPE (bad magic/version or any other invariant). */
 int anet_chat_tok_init(anet_chat_tok *t, const uint8_t *blob, size_t len);
@@ -96,6 +106,9 @@ int anet_chat_tok_encode(const anet_chat_tok *t, const char *text, size_t len, u
  * n, -1 if cap < n, or ANET_CHAT_ERR_TOKEN for an id outside [0, vocab). Bytes of a multi-byte UTF-8
  * character may be split across tokens. */
 int anet_chat_tok_decode(const anet_chat_tok *t, int id, uint8_t *out, int cap);
+/* 1 for a token that ends a reply and is never streamed: an added token of a byte-level BPE (no
+ * bytes), the begin, end or unknown id of scored pieces. */
+int anet_chat_tok_is_special(const anet_chat_tok *t, int id);
 
 #ifdef __cplusplus
 }

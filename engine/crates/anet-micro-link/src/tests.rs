@@ -308,7 +308,7 @@ fn a_message_outside_the_boards_limits_is_refused_before_sending() {
     assert!(link.transport.written.is_empty());
 }
 
-fn chat_info_payload(version: u16, screen: Option<u8>) -> Vec<u8> {
+fn chat_info_payload(version: u16, trailing: &[u8]) -> Vec<u8> {
     let mut payload = version.to_le_bytes().to_vec();
     name_bytes(&mut payload, "esp32s3");
     name_bytes(&mut payload, "anet-chat esp32s3 simd, two cores");
@@ -324,7 +324,7 @@ fn chat_info_payload(version: u16, screen: Option<u8>) -> Vec<u8> {
     payload.extend(0u32.to_le_bytes());
     payload.extend([0x44; 32]);
     name_bytes(&mut payload, "the model's signature does not verify");
-    payload.extend(screen);
+    payload.extend(trailing);
     payload
 }
 
@@ -338,7 +338,7 @@ fn chat_device_info(payload: Vec<u8>) -> Result<ChatInfo, LinkError> {
 
 #[test]
 fn the_chat_firmwares_information_is_told_apart_by_version() {
-    let info = chat_device_info(chat_info_payload(2, None)).expect("decodes");
+    let info = chat_device_info(chat_info_payload(2, &[])).expect("decodes");
     assert_eq!(info.model_state, "refused");
     assert_eq!(
         info.not_served_because,
@@ -355,19 +355,37 @@ fn the_screen_state_is_read_from_version_3() {
         (2, "absent"),
         (3, "failed"),
     ] {
-        let info = chat_device_info(chat_info_payload(3, Some(byte))).expect("decodes");
+        let info = chat_device_info(chat_info_payload(3, &[byte])).expect("decodes");
         assert_eq!(info.screen, Some(state));
+        assert_eq!(info.text_mode, None);
     }
     assert!(matches!(
-        chat_device_info(chat_info_payload(3, Some(4))),
+        chat_device_info(chat_info_payload(3, &[4])),
         Err(LinkError::Record("an unknown screen state"))
     ));
     assert!(matches!(
-        chat_device_info(chat_info_payload(3, None)),
+        chat_device_info(chat_info_payload(3, &[])),
         Err(LinkError::Record(_))
     ));
     assert!(matches!(
-        chat_device_info(chat_info_payload(2, Some(1))),
+        chat_device_info(chat_info_payload(2, &[1])),
+        Err(LinkError::Record(_))
+    ));
+}
+
+#[test]
+fn the_text_mode_is_read_from_version_4() {
+    for (byte, mode) in [(0, "none"), (1, "chat"), (2, "completion")] {
+        let info = chat_device_info(chat_info_payload(4, &[0, byte])).expect("decodes");
+        assert_eq!(info.screen, Some("none built in"));
+        assert_eq!(info.text_mode, Some(mode));
+    }
+    assert!(matches!(
+        chat_device_info(chat_info_payload(4, &[0, 3])),
+        Err(LinkError::Record("an unknown text mode"))
+    ));
+    assert!(matches!(
+        chat_device_info(chat_info_payload(4, &[0])),
         Err(LinkError::Record(_))
     ));
 }

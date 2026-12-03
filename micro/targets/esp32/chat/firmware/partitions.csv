@@ -1,0 +1,6 @@
+# The original ESP32 with 4 MB of flash, chat firmware (specs/0122): one app, the state record at
+# the same place as on the ESP32-S3, and one chat model filling the rest of the flash.
+# Name,       Type, SubType, Offset,   Size
+model_state,  data, 0x40,    0x9000,   0x2000
+factory,      app,  factory, 0x10000,  0x100000
+chat_model,   data, 0x42,    0x110000, 0x2F0000

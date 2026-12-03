@@ -7,13 +7,16 @@
 extern "C" {
 #endif
 
-/* Pack format v3 (little-endian). Written by anet_chat_py/pack.py.
+/* Pack format v4 (little-endian). Written by anet_chat_py/pack.py (v1 to v3) and
+ * tools/anet-convert-codon (v4).
  *
  * Versions: v2 = v1 + the Q2 weight type (type 3); v3 = v2 + the BLOB type (type 4), used only by
- * the "tokenizer" tensor; the layout is otherwise identical. The loader accepts versions 1..3; Q2
- * needs v2 or later, BLOB needs v3. The writer emits the lowest version that can hold the
- * tensors: v3 if the tokenizer is included, else v2 if some tensor is Q2, else v1 (so packs
- * without a tokenizer stay byte-identical to v2 / v1 and load on older runtimes).
+ * the "tokenizer" tensor; v4 = v3 + a tokenizer blob of scored pieces ("STOK",
+ * runtime/anet_chat_stok.h; specs/0122); the layout is otherwise identical. The loader accepts
+ * versions 1..4; Q2 needs v2 or later, BLOB needs v3, a STOK blob v4. The writer emits the lowest
+ * version that can hold the tensors: v4 for a STOK tokenizer, v3 for an ETOK one, else v2 if some
+ * tensor is Q2, else v1 (so packs stay byte-identical to the earlier versions and load on older
+ * runtimes).
  *
  * File: [anet_chat_header][pad to 64][anet_chat_tensor_entry x n_tensors][pad to 64][payload]
  * table_off / payload_off / data_off / scale_off are byte offsets from the START OF FILE.
@@ -41,8 +44,10 @@ extern "C" {
  *     levels (c - 1.5) * s).
  *  7. BLOB (v3 only, the "tokenizer" tensor only): nbytes opaque bytes; rows = 1,
  *     cols = cols_pad = row_bytes = nbytes, scale_off = 0. The bytes are an etok blob
- *     (runtime/anet_chat_tok.h); the loader checks only its frame: nbytes >= ANET_CHAT_TOK_HDR_BYTES, magic
- *     "ETOK", total_len == nbytes and vocab == header.vocab (anet_chat_tok_init validates the rest).
+ *     (runtime/anet_chat_tok.h) or, from v4, a stok blob (runtime/anet_chat_stok.h); the loader
+ *     checks only its frame: the magic "ETOK" with nbytes >= ANET_CHAT_TOK_HDR_BYTES or "STOK" with
+ *     nbytes >= ANET_CHAT_STOK_HDR_BYTES, total_len == nbytes and vocab == header.vocab
+ *     (anet_chat_tok_init validates the rest).
  *     The writer puts it after every weight, so the weights' payload bytes (and their offsets
  *     relative to payload_off) are those of the same pack without the tokenizer.
  * Tensors: "embed" [vocab, dim] (also the tied LM head), "norm_final" [1, dim] F32, and per
@@ -51,7 +56,7 @@ extern "C" {
  * type values match anet_chat_wtype: 0 F32, 1 I8, 2 T158, 3 Q2 (v2); and 4 BLOB (v3).
  */
 #define ANET_CHAT_MAGIC 0x4D4C4C45u /* the model file's own four-byte magic, little-endian */
-#define ANET_CHAT_VERSION 3 /* newest version read and written; v1 and v2 images load too */
+#define ANET_CHAT_VERSION 4 /* newest version read and written; v1 to v3 images load too */
 #define ANET_CHAT_BLOB 4    /* tensor type of the "tokenizer" blob (v3) */
 
 typedef struct {

@@ -3,14 +3,20 @@
 # ES3-2, ES3-4 and ES3-5). With --firmware, builds the link firmware with the given 32-byte device
 # key instead and, given a board, flashes it and leaves it running. With --chat, builds the chat
 # firmware of specs/0113 the same way; --step-bound-ms sets its watchdog's bound on each step,
-# --display builds in the SSD1306 status screen of specs/0121 (SDA GPIO8, SCL GPIO9, address 0x3C,
-# or --display-pins <sda>,<scl> and --display-address <0xNN>), and --diagnostics builds it to
-# print the read speeds and step timings of specs/0115 once the stored model is staged, then
-# prints that console.
+# --display builds in the status screen of specs/0121, and --diagnostics builds it to print the
+# read speeds and step timings of specs/0115 once the stored model is staged, then prints that
+# console. The screen is an ssd1306 (SDA GPIO8, SCL GPIO9, address 0x3C, or --display-pins
+# <sda>,<scl> and --display-address <0xNN>) or an st7735s (CS GPIO10, RS GPIO9, RST GPIO8, SDI
+# GPIO11, CLK GPIO12, or --display-pins <cs>,<rs>,<rst>,<sdi>,<clk>). --chip esp32 --chat builds
+# the chat firmware for the original ESP32 of specs/0122 instead (no PSRAM, the link on UART0
+# behind the board's USB bridge), with --display tft320x240 for the board's own screen of
+# specs/0123, and --speech to read the stories aloud through the board's speaker (specs/0125);
+# the diagnostics are the ESP32-S3's only.
 #
-# Usage: micro/scripts/run-esp32s3-suite [--kernels esp_nn|reference] [--board <serial port>]
+# Usage: micro/scripts/run-esp32s3-suite [--chip esp32s3|esp32] [--kernels esp_nn|reference] [--board <serial port>]
 #          [--firmware <device key file> | --chat <device key file> [--step-bound-ms <ms>] [--diagnostics]
-#           [--display [--display-pins <sda>,<scl>] [--display-address <0xNN>]]]
+#           [--display ssd1306|st7735s|tft320x240 [--display-pins <pins>] [--display-address <0xNN>]]
+#           [--speech]]
 #
 # ESP-IDF, the Xtensa toolchain and CMake are read from vendor/micro-esp32s3-downloads and checked by
 # SHA-256 when the image is built; the build itself runs with --network none. The board is flashed
@@ -18,47 +24,97 @@
 # cannot reach a USB serial port.
 set -euo pipefail
 
-kernels="esp_nn"
+chip="esp32s3"
+kernels=""
 board=""
 device_key=""
 image="decision"
 step_bound_ms="30000"
 diagnostics="OFF"
-display="OFF"
-display_sda="8"
-display_scl="9"
+display="none"
+speech="OFF"
+display_pins=""
 display_address="0x3C"
 while [ $# -gt 0 ]; do
   case "$1" in
+    --chip) chip="${2:?--chip needs esp32s3 or esp32}"; shift 2 ;;
     --kernels) kernels="${2:?--kernels needs esp_nn or reference}"; shift 2 ;;
     --board) board="${2:?--board needs a serial port}"; shift 2 ;;
     --firmware) device_key="${2:?--firmware needs a device key file}"; shift 2 ;;
     --chat) device_key="${2:?--chat needs a device key file}"; image="chat"; shift 2 ;;
     --step-bound-ms) step_bound_ms="${2:?--step-bound-ms needs milliseconds}"; shift 2 ;;
     --diagnostics) diagnostics="ON"; shift ;;
-    --display) display="ON"; shift ;;
-    --display-pins)
-      pins="${2:?--display-pins needs <sda>,<scl>}"
-      display_sda="${pins%%,*}"; display_scl="${pins#*,}"; shift 2 ;;
+    --speech) speech="ON"; shift ;;
+    --display) display="${2:?--display needs ssd1306 or st7735s}"; shift 2 ;;
+    --display-pins) display_pins="${2:?--display-pins needs GPIO numbers, comma-separated}"; shift 2 ;;
     --display-address) display_address="${2:?--display-address needs an address such as 0x3C}"; shift 2 ;;
     *) echo "run-esp32s3-suite: unknown argument $1" >&2; exit 2 ;;
   esac
 done
+case "$chip" in
+  esp32s3) kernels="${kernels:-esp_nn}" ;;
+  esp32)
+    kernels="${kernels:-reference}"
+    if [ "$kernels" != "reference" ]; then
+      echo "run-esp32s3-suite: the original ESP32 runs the reference kernels" >&2; exit 2
+    fi
+    if [ "$display" = "ssd1306" ] || [ "$display" = "st7735s" ] || [ "$diagnostics" = "ON" ]; then
+      echo "run-esp32s3-suite: the original ESP32 takes --display tft320x240 only, and no --diagnostics" >&2; exit 2
+    fi
+    # The original ESP32 runs the chat firmware only (specs/0122).
+    if [ "$image" != "chat" ]; then
+      echo "run-esp32s3-suite: the original ESP32 takes --chat only" >&2; exit 2
+    fi ;;
+  *) echo "run-esp32s3-suite: --chip must be esp32s3 or esp32" >&2; exit 2 ;;
+esac
 case "$kernels" in
   esp_nn|reference) ;;
   *) echo "run-esp32s3-suite: --kernels must be esp_nn or reference" >&2; exit 2 ;;
 esac
-for pin in "$display_sda" "$display_scl"; do
-  case "$pin" in
-    ''|*[!0-9]*) echo "run-esp32s3-suite: --display-pins takes two GPIO numbers, <sda>,<scl>" >&2; exit 2 ;;
-  esac
-done
+case "$display" in
+  none)
+    pin_names=()
+    if [ -n "$display_pins" ]; then
+      echo "run-esp32s3-suite: --display-pins needs --display" >&2; exit 2
+    fi ;;
+  ssd1306) pin_names=(SDA SCL); display_pins="${display_pins:-8,9}" ;;
+  st7735s) pin_names=(CS DC RST SDI CLK); display_pins="${display_pins:-10,9,8,11,12}" ;;
+  # The original ESP32 board's own TFT, wired on the board (specs/0123).
+  tft320x240) pin_names=() ;;
+  *) echo "run-esp32s3-suite: --display must be ssd1306, st7735s or tft320x240" >&2; exit 2 ;;
+esac
+display_options="-DANET_CHAT_DISPLAY=$display"
+if [ "$display" != "none" ] && [ "$image" != "chat" ]; then
+  echo "run-esp32s3-suite: --display is for the chat firmware (--chat)" >&2; exit 2
+fi
+if [ "$display" = "tft320x240" ] && [ -n "$display_pins" ]; then
+  echo "run-esp32s3-suite: the board's TFT is wired on the board; it takes no --display-pins" >&2; exit 2
+fi
+if [ "$display" = "ssd1306" ] || [ "$display" = "st7735s" ]; then
+  IFS=, read -r -a pins <<<"$display_pins"
+  if [ "${#pins[@]}" -ne "${#pin_names[@]}" ]; then
+    echo "run-esp32s3-suite: --display-pins takes ${#pin_names[@]} GPIO numbers for $display (${pin_names[*]})" >&2; exit 2
+  fi
+  for index in "${!pins[@]}"; do
+    case "${pins[$index]}" in
+      ''|*[!0-9]*) echo "run-esp32s3-suite: --display-pins takes GPIO numbers, not ${pins[$index]}" >&2; exit 2 ;;
+    esac
+    display_options="$display_options -DANET_CHAT_DISPLAY_${pin_names[$index]}=${pins[$index]}"
+  done
+fi
 case "$display_address" in
   0x[0-7][0-9A-Fa-f]) ;;
   *) echo "run-esp32s3-suite: --display-address must be a 7-bit address such as 0x3C" >&2; exit 2 ;;
 esac
-if [ "$display" = "ON" ] && [ "$image" != "chat" ]; then
-  echo "run-esp32s3-suite: --display is for the chat firmware (--chat)" >&2; exit 2
+if [ "$display_address" != "0x3C" ] && [ "$display" != "ssd1306" ]; then
+  echo "run-esp32s3-suite: --display-address is for --display ssd1306" >&2; exit 2
+fi
+display_options="$display_options -DANET_CHAT_DISPLAY_ADDRESS=$display_address"
+if [ "$display" = "tft320x240" ] && [ "$chip" != "esp32" ]; then
+  echo "run-esp32s3-suite: --display tft320x240 is the original ESP32 board's screen (--chip esp32)" >&2; exit 2
+fi
+if [ "$speech" = "ON" ] && [ "$display" != "tft320x240" ]; then
+  echo "run-esp32s3-suite: --speech is for the original ESP32 board with its screen (--chip esp32 --display tft320x240)" >&2; exit 2
 fi
 case "$step_bound_ms" in
   ''|*[!0-9]*|0*) echo "run-esp32s3-suite: --step-bound-ms must be a whole number above zero" >&2; exit 2 ;;
@@ -67,6 +123,20 @@ esac
 repository="$(cd "$(dirname "$0")/../.." && pwd)"
 downloads="$repository/vendor/micro-esp32s3-downloads"
 target_directory="$repository/micro/targets/esp32s3"
+if [ "$chip" = "esp32" ]; then
+  # The original ESP32's image sets which image it makes and boots from 0x1000; the ESP32-S3's
+  # from 0x0. Its USB bridge resets it through RTS, where the S3's own USB unit takes a watchdog
+  # reset.
+  image_option="ANET_MICRO_ESP32_IMAGE"
+  bootloader_offset="0x1000"
+  after_flash="hard-reset"
+  prefix="esp32-"
+else
+  image_option="ANET_MICRO_ESP32S3_IMAGE"
+  bootloader_offset="0x0"
+  after_flash="watchdog-reset"
+  prefix=""
+fi
 output="${ANET_MICRO_ESP32S3_OUT:-${TMPDIR:-/tmp}/anet-micro-esp32s3}"
 esptool_version="5.7.0"
 
@@ -114,19 +184,22 @@ fi
 
 mkdir -p "$output"
 if [ "$image" = "chat" ]; then
-  name="chat-firmware-$step_bound_ms-diagnostics-$diagnostics-display-$display"
+  name="${prefix}chat-firmware-$step_bound_ms-diagnostics-$diagnostics-display-$display-speech-$speech"
   program="anet_chat_firmware"
-  elf="targets/esp32s3/chat/firmware/anet_chat_firmware"
+  elf="targets/$chip/chat/firmware/anet_chat_firmware"
   cp "$device_key" "$output/device.key"
-  options="-DANET_MICRO_BUILD_TESTS=OFF -DANET_MICRO_ESP32S3_IMAGE=chat -DANET_MICRO_DEVICE_KEY_FILE=/out/device.key -DANET_CHAT_STEP_BOUND_MS=$step_bound_ms -DANET_CHAT_DIAGNOSTICS=$diagnostics -DANET_CHAT_DISPLAY=$display -DANET_CHAT_DISPLAY_SDA=$display_sda -DANET_CHAT_DISPLAY_SCL=$display_scl -DANET_CHAT_DISPLAY_ADDRESS=$display_address"
+  options="-DANET_MICRO_BUILD_TESTS=OFF -D$image_option=chat -DANET_MICRO_DEVICE_KEY_FILE=/out/device.key -DANET_CHAT_STEP_BOUND_MS=$step_bound_ms -DANET_CHAT_DIAGNOSTICS=$diagnostics $display_options"
+  if [ "$chip" = "esp32" ]; then
+    options="$options -DANET_CHAT_SPEECH=$speech"
+  fi
 elif [ -n "$device_key" ]; then
-  name="firmware-$kernels"
+  name="${prefix}firmware-$kernels"
   program="anet_micro_firmware"
-  elf="targets/esp32s3/firmware/anet_micro_firmware"
+  elf="targets/$chip/firmware/anet_micro_firmware"
   cp "$device_key" "$output/device.key"
   options="-DANET_MICRO_BUILD_TESTS=OFF -DANET_MICRO_DEVICE_KEY_FILE=/out/device.key"
 else
-  name="suite-$kernels"
+  name="${prefix}suite-$kernels"
   program="anet_micro_tests"
   elf="tests/anet_micro_tests"
   options=""
@@ -138,13 +211,13 @@ docker run --rm --network none --platform "$platform" \
     set -euo pipefail
     cmake -S /antinet/micro -B /out/$name -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
       -DANET_MICRO_THIRD_PARTY=/antinet/vendor/micro -DANET_MICRO_KERNELS=$kernels $options \
-      -C /antinet/micro/targets/esp32s3/settings.cmake \
-      -DCMAKE_TOOLCHAIN_FILE=\$IDF_PATH/tools/cmake/toolchain-esp32s3.cmake \
+      -C /antinet/micro/targets/$chip/settings.cmake \
+      -DCMAKE_TOOLCHAIN_FILE=\$IDF_PATH/tools/cmake/toolchain-$chip.cmake \
       >/out/$name.configure.log 2>&1 || { tail -60 /out/$name.configure.log; exit 1; }
     cmake --build /out/$name \
       >/out/$name.build.log 2>&1 || { grep -n -E 'error|FAILED|undefined' /out/$name.build.log | head -60; exit 1; }
-    python3 -I /antinet/micro/scripts/check-esp32s3-radio /out/$name/$elf
-    xtensa-esp32s3-elf-size /out/$name/$elf
+    python3 -I /antinet/micro/scripts/check-esp32s3-radio /out/$name/$elf --nm xtensa-$chip-elf-nm
+    xtensa-$chip-elf-size /out/$name/$elf
   "
 echo "run-esp32s3-suite: built $build/$program.bin"
 
@@ -155,9 +228,9 @@ fi
 esptool=(uvx --from "esptool==$esptool_version" esptool)
 # The watchdog reset restarts the chip into the program without the reset lines, whose state on
 # this USB unit also sets the boot strap.
-"${esptool[@]}" --chip esp32s3 --port "$board" --before default-reset --after watchdog-reset write-flash \
+"${esptool[@]}" --chip "$chip" --port "$board" --before default-reset --after "$after_flash" write-flash \
   --flash-mode keep --flash-freq keep --flash-size keep \
-  0x0 "$build/bootloader/bootloader.bin" \
+  "$bootloader_offset" "$build/bootloader/bootloader.bin" \
   0x8000 "$build/partition_table/partition-table.bin" \
   0x10000 "$build/$program.bin"
 if [ -n "$device_key" ] && [ "$diagnostics" = "OFF" ]; then

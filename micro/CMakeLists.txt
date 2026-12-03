@@ -21,7 +21,7 @@ endif()
 
 # ESP-IDF's C library headers declare ssize_t and the stdio cookie types only with GNU extensions,
 # which ESP-IDF builds everything with (specs/0112).
-if(ANET_MICRO_ESP32S3)
+if(ANET_MICRO_ESP32S3 OR ANET_MICRO_ESP32)
   set(CMAKE_CXX_EXTENSIONS ON)
 endif()
 
@@ -46,7 +46,7 @@ elseif(ANET_MICRO_KERNELS STREQUAL "esp_nn")
   endif()
   set(ANET_MICRO_RUNTIME_OPTIMIZED_KERNELS "esp_nn" CACHE STRING "" FORCE)
   set(ANET_MICRO_RUNTIME_BACKEND_TARGETS "idf::esp-nn;idf::esp_timer" CACHE STRING "" FORCE)
-elseif(ANET_MICRO_KERNELS STREQUAL "reference" AND ANET_MICRO_ESP32S3)
+elseif(ANET_MICRO_KERNELS STREQUAL "reference" AND (ANET_MICRO_ESP32S3 OR ANET_MICRO_ESP32))
   # The runtime is compiled against ESP-IDF's C library either way. With no ESP-IDF target linked
   # to it, CMake 4.0.3 refuses to generate ESP-IDF's xtensa component (found 2026-11-27), so the
   # reference build links ESP-IDF's timer as the ESP-NN build does.
@@ -192,7 +192,21 @@ target_link_libraries(anet_micro_link PUBLIC anet_micro anet_micro_link_frames)
 target_compile_options(anet_micro_link PRIVATE ${ANET_MICRO_WARNINGS}
   $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 
+# English text to speech for boards with a speaker (specs/0125): an imported formant synthesizer
+# compiled as one translation unit, so only anet_speech_say is seen outside it.
+add_library(anet_micro_speech STATIC speech/anet_speech.c)
+target_include_directories(anet_micro_speech PUBLIC speech)
+target_compile_options(anet_micro_speech PRIVATE ${ANET_MICRO_WARNINGS})
+
 enable_testing()
+
+if(NOT ANET_MICRO_DEVICE)
+  add_executable(anet_micro_speech_tests speech/tests/speech_tests.c)
+  target_link_libraries(anet_micro_speech_tests PRIVATE anet_micro_speech)
+  target_compile_options(anet_micro_speech_tests PRIVATE ${ANET_MICRO_WARNINGS})
+  add_test(NAME anet_micro_speech_tests COMMAND anet_micro_speech_tests
+    "${CMAKE_CURRENT_SOURCE_DIR}/targets/esp32s3/chat/tests/story-openings.txt")
+endif()
 
 # The ESP32-S3's chat firmware (specs/0113) and its host checks, with Antinet Codon Beta.
 set(ANET_CHAT_TEST_MODEL
@@ -204,7 +218,8 @@ set_property(CACHE ANET_MICRO_ESP32S3_IMAGE PROPERTY STRINGS decision chat)
 if(NOT ANET_MICRO_ESP32S3_IMAGE MATCHES "^(decision|chat)$")
   message(FATAL_ERROR "ANET_MICRO_ESP32S3_IMAGE must be decision or chat")
 endif()
-if(NOT ANET_MICRO_DEVICE OR (ANET_MICRO_ESP32S3 AND ANET_MICRO_ESP32S3_IMAGE STREQUAL "chat"))
+if(NOT ANET_MICRO_DEVICE OR (ANET_MICRO_ESP32S3 AND ANET_MICRO_ESP32S3_IMAGE STREQUAL "chat") OR
+   (ANET_MICRO_ESP32 AND ANET_MICRO_ESP32_IMAGE STREQUAL "chat"))
   add_subdirectory(targets/esp32s3/chat)
 endif()
 
@@ -214,6 +229,8 @@ if(ANET_MICRO_BUILD_TESTS)
   add_subdirectory(tests)
 elseif(ANET_MICRO_STM32F401_IMAGE STREQUAL "link")
   add_subdirectory(targets/stm32f401-nucleo/firmware)
+elseif(ANET_MICRO_ESP32)
+  add_subdirectory(targets/esp32/chat/firmware)
 elseif(ANET_MICRO_ESP32S3 AND ANET_MICRO_ESP32S3_IMAGE STREQUAL "chat")
   add_subdirectory(targets/esp32s3/chat/firmware)
 elseif(ANET_MICRO_ESP32S3)
