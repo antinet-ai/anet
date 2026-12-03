@@ -1,0 +1,94 @@
+# 0131 Prompt reading widens 4-bit weights once for each band
+
+| Field | Value |
+|---|---|
+| Status | Approved |
+| Implements | `TODO.md`, "Where the other engine's remaining prompt-reading lead comes from" (profiled 2026-12-03) |
+| Affects | `engine/patches/llama-cpp-sys-2` (the repacked multiply and a new kernel file), `engine/crates/anet-explain` (kernel and model tests), `specs/0064-engine-comparison/results/`, `TODO.md` |
+| Approved by | Ibrahim Rayamah, 2026-12-03, by instruction ("Yes, build it", after the profile finding was put to him) |
+| Model change | No |
+
+## Problem and outcome
+
+A site waits for the first token of a long prompt while the engine multiplies every prompt row against every weight. On the M4 with four threads, on battery, anet reads a 2,302-token prompt on Granite 3B-A800M in 10 s against 8.7 s for the fastest other engine (2026-12-03, one round, after specs/0130). A profile of both engines the same day shows why: anet's kernel unpacks the 4-bit weights and applies their sub-block scales again for every four prompt rows, while the other engine turns a band of weights into plain 8-bit rows once and multiplies every prompt row against them.
+
+Outcome: when a step holds many rows, anet multiplies them against weights it widened once for the band, so a long prompt is read faster on every model stored as Q4_K, dense or expert, with answers that agree with today's within a stated bound, and with no change to steps of few rows.
+
+## Intent
+
+Pay the unpacking of a band of weights once for a step instead of once for every group of rows, and multiply with the plainest kernel the processor has: 8-bit dot products with nothing between them.
+
+## Context
+
+- **Read from source (the runtime, `ggml/src/ggml-cpu/arch/arm/repack.cpp`):** the Q4_K kernel for four rows (`ggml_gemm_q4_K_8x4_q8_K`) splits each weight byte into two 4-bit values, takes dot products for each sub-block of 32 values, multiplies each by the sub-block's 6-bit scale and corrects for the sub-block's minimum from sums the input rows carry. All of that is repeated for every four input rows.
+- **Profiled (2026-12-03, Granite 3B-A800M, both servers sampled five minutes through the comparison's workloads):** anet's multiply time is in that kernel and its one-row twin; the other engine's is in an 8-bit kernel that takes eight rows at a time, fed by a conversion that costs about a tenth of the kernel's time.
+- **Measured (2026-12-03, scratch benchmark on the M4, one thread, a band of 16 weight rows of 1,536 values against 512 input rows, 400 repeats):** the current four-row kernel 36.5 ms; a prototype of the widened kernel of this spec 25.7 ms, 1.42 times faster. The same day a build with the processor's int8 matrix-multiply kernels was no faster than the build anet ships, so that route is closed.
+- **What widening costs:** a widened value is `d × scale × q − dmin × min`, a real number, stored as a signed 8-bit value with one scale for each row and block of 256 values. The rounding is at most 0.62 of one step in 127 of the block's largest value, about 0.5%, against the 4-bit format's own step of one in 15, about 7%.
+- **Where it pays:** converting a band costs about as much as multiplying 20 to 30 input rows against it. A dense layer sees every row of a step (512 in a prompt read). An expert of Granite 3B-A800M (40 experts, 8 used) sees about 100 rows of such a step, so the gain there is smaller.
+
+## Scope
+
+In:
+- A kernel that multiplies eight or four input rows against a band of widened weights, and the conversion of a band of repacked Q4_K weights into it, for ARM processors with the dot-product instructions.
+- Its use in the dense multiply and in the expert multiply over repacked weights when a step has enough rows.
+- Tests of the conversion and the kernel against the weights' real values, and of whole models.
+- The comparison's rows on Granite 3B-A800M, LFM2-8B-A1B and a dense model.
+
+Out:
+- x86-64 (AVX2), which this machine cannot time; owed in `TODO.md` as its own spec, since the floor is x86-64.
+- Q5_K and Q6_K weights, which keep today's kernels; a Q4_K_M file stores most of its weights as Q4_K.
+- Steps of few rows (writing an answer), which keep today's kernels and today's results exactly.
+- Weights that are not repacked.
+
+## Requirements
+
+| ID | Requirement |
+|---|---|
+| WWO-1 | For a band of repacked Q4_K weights the runtime SHALL be able to produce, for each row and block of 256 values, signed 8-bit values and one scale whose product differs from the weight's value by no more than 0.7 of one step in 127 of the largest magnitude in that row and block. |
+| WWO-2 | A kernel SHALL multiply eight input rows, and four, against a band of widened weights, and its result SHALL equal the sum of products of the widened values and the input rows' 8-bit values within floating-point rounding. |
+| WWO-3 | The dense multiply over repacked Q4_K weights SHALL use the widened kernel when a step holds at least a set number of input rows, and the expert multiply SHALL use it for an expert that receives at least that number of rows. Below it, both SHALL run today's kernels with today's results. The number SHALL be chosen from a measurement recorded here. |
+| WWO-4 | The widened values SHALL live in memory a thread keeps for itself, no larger than one band, and SHALL never be written to the model's weights. |
+| WWO-5 | On a dense model and on an expert model, a prompt read in one step SHALL give the same most likely token as today's kernels, and logits that differ from today's by no more than a bound measured before the change and recorded here. |
+| WWO-6 | Builds for processors without the dot-product instructions, and for other architectures, SHALL be unchanged: the kernel is compiled only where it can run. |
+| WWO-7 | On the M4 with four threads, in one sitting on one power source, anet's first token of the long prompt SHALL arrive sooner than with the build before this spec on Granite 3B-A800M, LFM2-8B-A1B and a dense Q4_K model, and no later than the fastest other engine's on Granite 3B-A800M. |
+| WWO-8 | The engine's suites SHALL pass on macOS arm64 and Linux arm64. |
+
+## Verification
+
+| ID | Check | Evidence |
+|---|---|---|
+| WWO-1 | A kernel-level test that widens random repacked Q4_K weights through the multiply and compares against the multiply of today's kernel on inputs that single out each weight's block. | |
+| WWO-2 | The same test: results of the widened multiply against today's kernel within the bound WWO-1 implies, for row counts that leave groups of eight, four and fewer. | |
+| WWO-3 | Code read; the kernel test below and above the row number; the measurement behind the number. | |
+| WWO-4 | Code read. | |
+| WWO-5 | Model tests on the dense test model and the expert test model, with the difference before the change measured first. | |
+| WWO-6 | Code read of the guards; the Linux arm64 build; the x86-64 run is owed in `TODO.md`. | |
+| WWO-7 | `run-tier1.sh`, anet before and after and the other engines in one sitting on battery, with the table and chart. | |
+| WWO-8 | The `anet-explain` and `anet-engine` suites on macOS arm64 and Linux arm64. | |
+
+## Design
+
+**The widened form.** For each weight row and each block of 256 values: 256 signed bytes and one `float`. A Q4_K value is `lo + step × q` with `q` from 0 to 15, where `step = d × scale` and `lo = −dmin × min` belong to its sub-block of 32 values. The largest magnitude in the block is the largest of `|lo|` and `|lo + 15 × step|` over its eight sub-blocks; the block's scale is that over 127. Each sub-block then maps `q` to a byte with one multiply, one add and a rounding shift in 16-bit fixed point (six fraction bits), sixteen values at a time. The minimum is folded in, so the kernel needs no correction sums.
+
+**The kernel.** Four weight rows against eight input rows at a time. The input rows are already in the runtime's four-row interleaved 8-bit form, so the kernel takes two of those groups; sixteen weight values of one row meet four input rows in four dot-product instructions. Integer sums are kept for one block, then turned into `float` with the block's two scales. A second entry takes one group of four rows. Rows left over after the groups of four use today's one-row kernel, as now.
+
+**Where it is called.** In the dense multiply each thread takes bands of weight rows from the shared counter, as today; for a band it widens once into a buffer it keeps, then runs all groups of input rows. In the expert multiply the same happens for each band of each expert that has enough rows; the output goes through the buffer of eight rows the thread already keeps, since an expert's rows are scattered in the result.
+
+**The code's place.** A new header beside the repacked multiply, `ggml/src/ggml-cpu/widened_q4_K.h`, holds the conversion and the kernel under the guard for ARM with dot products; `repack.cpp` calls it for the one repacked Q4_K layout that build uses (eight weight rows interleaved four bytes at a time).
+
+**Why lossy and not exact.** An exact kernel must keep the 6-bit sub-block scales apart from the 4-bit values, which is what today's kernel does and what costs the time. The rounding added is about a fourteenth of the format's own step.
+
+**Why not keep the widened weights.** Kept for the whole model they would double its memory. A band is 16 rows.
+
+## Risks and open questions
+
+- Answers to long prompts change in the last digits, since the prompt is read with rounded weights; WWO-5 bounds it. A prompt read in one step and the same prompt read token by token already differ (specs/0130, EXG-6).
+- The gain on expert layers depends on rows for each expert; with few rows the path is not taken.
+- x86-64, the floor, gains nothing until the AVX2 kernel exists.
+- A step that reads a prompt while other requests write (few rows from each) takes the path by total rows, so the writing requests' rows in that step are also multiplied with rounded weights.
+
+## Status log
+
+| Date | Status | By | Note |
+|---|---|---|---|
+| 2026-12-03 | Approved | Ibrahim Rayamah | Approved in conversation after the profile finding ("Yes, build it"); design choices made under the standing delegation |
