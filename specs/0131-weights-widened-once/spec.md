@@ -57,14 +57,14 @@ Out:
 
 | ID | Check | Evidence |
 |---|---|---|
-| WWO-1 | A kernel-level test that widens random repacked Q4_K weights through the multiply and compares against the multiply of today's kernel on inputs that single out each weight's block. | |
-| WWO-2 | The same test: results of the widened multiply against today's kernel within the bound WWO-1 implies, for row counts that leave groups of eight, four and fewer. | |
-| WWO-3 | Code read; the kernel test below and above the row number; the measurement behind the number. | |
-| WWO-4 | Code read. | |
-| WWO-5 | Model tests on the dense test model and the expert test model, with the difference before the change measured first. | |
-| WWO-6 | Code read of the guards; the Linux arm64 build; the x86-64 run is owed in `TODO.md`. | |
-| WWO-7 | `run-tier1.sh`, anet before and after and the other engines in one sitting on battery, with the table and chart. | |
-| WWO-8 | The `anet-explain` and `anet-engine` suites on macOS arm64 and Linux arm64. | |
+| WWO-1 | A kernel-level test that widens random repacked Q4_K weights through the multiply and compares against the multiply of today's kernel on inputs that single out each weight's block. |macOS arm64, 2026-12-03: `many_rows_against_widened_weights_agree_with_rows_in_small_steps` and `many_expert_rows_against_widened_weights_agree_with_rows_alone` pass. The farthest row of the result is 0.53% (dense) and 0.60% (expert) of its length from today's kernel, bound 2%. The check is on results, not on single weights: a test that singles out each weight is not written. |
+| WWO-2 | The same test: results of the widened multiply against today's kernel within the bound WWO-1 implies, for row counts that leave groups of eight, four and fewer. |The same two tests: 70 dense rows (eight eights, one four, two left over) and experts with 70, 33, 32 and 5 rows. |
+| WWO-3 | Code read; the kernel test below and above the row number; the measurement behind the number. |Scratch benchmark on the M4, one thread, a band of 16 rows of 1,536 values, best of 300: the conversion costs 2.0 µs; at 32 rows the widened path is 0.94 times the speed of today's kernel, at 64 rows 1.15 times, at 104 rows 1.23 times and at 512 rows 1.39 times. The number is set to 48. The expert test holds an expert of 5 rows to today's result within 1e-4. |
+| WWO-4 | Code read. |Code read: `widened_band` is a `thread_local` in both multiplies, sized for 16 rows; the weights are read through a `const` pointer. |
+| WWO-5 | Model tests on the dense test model and the expert test model, with the difference before the change measured first. |macOS arm64, 2026-12-03, 192-token prompt, one step against token by token. Dense test model (Qwen3 0.6B): 1.1661124 with widening off, 1.2814097 with it. Expert test model (Granite 1B): 1.1973827 with it off, 1.4422426 with it. The most likely token is the same in every case; bound 2.5. |
+| WWO-6 | Code read of the guards; the Linux arm64 build; the x86-64 run is owed in `TODO.md`. |Code read: the header defines `GGML_WIDENED_Q4_K` only under `__aarch64__`, `__ARM_NEON` and `__ARM_FEATURE_DOTPROD`, and `has_widened_kernel` is false elsewhere. The Linux arm64 build and the x86-64 run are owed. |
+| WWO-7 | `run-tier1.sh`, anet before and after and the other engines in one sitting on battery, with the table and chart. |Not yet shown. 2026-12-03, Granite 3B-A800M, M4 on battery, one round each in alternation with other work loading the machine (load average 4 to 5): long prompt first token 10.1 s and 11.0 s with this spec's build, 11.8 s and 11.8 s with the build before, 10.7 s for the fastest other engine; four requests each 1,000 tokens deep 37 s and 35 s against 38 s and 45 s, the other engine 39 s. The three-round sitting on a quiet machine, LFM2-8B-A1B and a dense model are owed (`TODO.md`). |
+| WWO-8 | The `anet-explain` and `anet-engine` suites on macOS arm64 and Linux arm64. |macOS arm64, 2026-12-03: `anet-explain` 136 passed, `anet-engine` 56 passed. Linux arm64 owed (`TODO.md`). |
 
 ## Design
 
