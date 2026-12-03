@@ -1233,6 +1233,9 @@ mod expert_load_tests;
 #[cfg(test)]
 #[path = "expert_rows_tests.rs"]
 mod expert_rows_tests;
+#[cfg(test)]
+#[path = "widened_rows_tests.rs"]
+mod widened_rows_tests;
 
 #[cfg(test)]
 mod tests {

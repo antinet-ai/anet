@@ -18,6 +18,9 @@
 #include <vector>
 
 #include "repack.h"
+#include "widened_q4_K.h"
+
+#include <type_traits>
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Woverlength-strings"
@@ -4205,6 +4208,15 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
         return false;
     }
 
+    // The widened kernel of specs/0131 exists for one repacked layout: Q4_K
+    // with eight rows interleaved four bytes at a time.
+#if defined(GGML_WIDENED_Q4_K)
+    static constexpr bool has_widened_kernel =
+        std::is_same_v<BLOC_TYPE, block_q4_K> && INTER_SIZE == 4 && NB_COLS == 8 && PARAM_TYPE == GGML_TYPE_Q8_K;
+#else
+    static constexpr bool has_widened_kernel = false;
+#endif
+
     void forward_mul_mat_one_chunk(ggml_compute_params * params,
                                    ggml_tensor *         op,
                                    int64_t               src0_start,
@@ -4240,6 +4252,43 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
         const int64_t ncols = src0_end - src0_start;
 
         GGML_ASSERT(src1_ptr + src1_col_stride * nrows <= (const char *) params->wdata + params->wsize);
+
+#if defined(GGML_WIDENED_Q4_K)
+        if (has_widened_kernel && nrows >= ggml::cpu::widened::fewest_input_rows) {
+            const int64_t n_blocks   = ne00 / QK_K;
+            const int64_t grouped    = nrows - (nrows % 4);
+            const size_t  dst_stride = nb1 / nb0;
+
+            thread_local ggml::cpu::widened::widened_band band;
+            band.fit(n_blocks);
+
+            for (int64_t band_start = src0_start; band_start < src0_end; band_start += ggml::cpu::widened::rows_in_band) {
+                const int64_t band_rows = MIN(ggml::cpu::widened::rows_in_band, src0_end - band_start);
+                ggml::cpu::widened::widen_band((const block_q4_Kx8 *) (src0_ptr + band_start * nb01), band_rows, n_blocks,
+                                               band.values.data(), band.scales.data());
+
+                float * band_out = (float *) (dst_ptr) + band_start;
+                int64_t row      = 0;
+                for (; row + 8 <= grouped; row += 8) {
+                    ggml::cpu::widened::multiply_eight_rows(
+                        n_blocks, band_out + row * dst_stride, dst_stride, band.values.data(), band.scales.data(),
+                        (const block_q8_Kx4 *) (src1_ptr + src1_col_stride * row),
+                        (const block_q8_Kx4 *) (src1_ptr + src1_col_stride * (row + 4)), band_rows);
+                }
+                if (row < grouped) {
+                    ggml::cpu::widened::multiply_four_rows(
+                        n_blocks, band_out + row * dst_stride, dst_stride, band.values.data(), band.scales.data(),
+                        (const block_q8_Kx4 *) (src1_ptr + src1_col_stride * row), band_rows);
+                }
+            }
+            for (int64_t iter = grouped; iter < nrows; iter++) {
+                gemv<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(ne00, (float *) (dst_ptr + (iter * nb1)) + src0_start,
+                                                                 ne01, src0_ptr + src0_start * nb01,
+                                                                 src1_ptr + (src1_col_stride * iter), 1 /* nrows */, ncols);
+            }
+            return;
+        }
+#endif
 
         // If there are more than three rows in src1, use gemm; otherwise, use gemv.
         if (nrows > 3) {
@@ -4591,6 +4640,50 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
 
             const auto * src0_cur = (const char *) src0->data + cur_a*nb02;
             const auto * src1_cur = (const char *) wdata + first_row_of_as * nbw1;
+
+#if defined(GGML_WIDENED_Q4_K)
+            if (has_widened_kernel && cne1 >= ggml::cpu::widened::fewest_input_rows) {
+                const int64_t n_blocks = ne00 / QK_K;
+                const int64_t rows_at_once = ggml::cpu::widened::rows_in_band;
+
+                thread_local ggml::cpu::widened::widened_band widened;
+                thread_local std::vector<float>               eight_rows_out(8 * rows_at_once);
+                widened.fit(n_blocks);
+
+                for (int64_t band_start = src0_cur_start; band_start < src0_cur_end; band_start += rows_at_once) {
+                    const int64_t band_rows = MIN(rows_at_once, src0_cur_end - band_start);
+                    ggml::cpu::widened::widen_band((const block_q4_Kx8 *) (src0_cur + band_start * nb01), band_rows,
+                                                   n_blocks, widened.values.data(), widened.scales.data());
+
+                    for (int64_t ir1 = 0; ir1 < grouped; ir1 += 8) {
+                        const int64_t rows_now = MIN((int64_t) 8, grouped - ir1);
+                        if (rows_now == 8) {
+                            ggml::cpu::widened::multiply_eight_rows(
+                                n_blocks, eight_rows_out.data(), band_rows, widened.values.data(), widened.scales.data(),
+                                (const block_q8_Kx4 *) (src1_cur + ir1 * nbw1),
+                                (const block_q8_Kx4 *) (src1_cur + (ir1 + 4) * nbw1), band_rows);
+                        } else {
+                            ggml::cpu::widened::multiply_four_rows(
+                                n_blocks, eight_rows_out.data(), band_rows, widened.values.data(), widened.scales.data(),
+                                (const block_q8_Kx4 *) (src1_cur + ir1 * nbw1), band_rows);
+                        }
+                        for (int64_t k = 0; k < rows_now; ++k) {
+                            const struct mmid_row_mapping row_mapping = MMID_MATRIX_ROW(cur_a, ir1 + k);
+                            memcpy((float *) ((char *) dst->data + (row_mapping.i1 * nb1 + row_mapping.i2 * nb2)) + band_start,
+                                   eight_rows_out.data() + k * band_rows, band_rows * sizeof(float));
+                        }
+                    }
+                }
+                for (int64_t ir1 = grouped; ir1 < cne1; ir1++) {
+                    const struct mmid_row_mapping row_mapping = MMID_MATRIX_ROW(cur_a, ir1);
+                    gemv<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(
+                        ne00, (float *) ((char *) dst->data + (row_mapping.i1 * nb1 + row_mapping.i2 * nb2)) + src0_cur_start,
+                        ne01, src0_cur + src0_cur_start * nb01, src1_cur + ir1 * nbw1, 1, band);
+                }
+                current_chunk = ggml_threadpool_chunk_add(params->threadpool, 1);
+                continue;
+            }
+#endif
 
             for (int64_t ir1 = 0; ir1 < grouped; ir1 += 4) {
                 gemm<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(
