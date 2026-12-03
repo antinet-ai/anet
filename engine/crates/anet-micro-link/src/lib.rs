@@ -47,7 +47,9 @@ pub enum LinkError {
     MessageSize { size: usize },
     #[error("the serial ports could not be listed: {0}")]
     ListPorts(String),
-    #[error("no ESP32-S3 board is plugged in over USB; plug one in, or name its port with --port")]
+    #[error(
+        "no ESP32-S3 board is plugged in over USB; plug one in, or name its port with --port (a board behind a USB serial bridge, such as an original ESP32, is always named with --port)"
+    )]
     NoBoard,
     #[error("several ESP32-S3 boards are plugged in ({}); name one with --port", .0.join(", "))]
     SeveralBoards(Vec<String>),
@@ -179,7 +181,9 @@ impl<T: Read + Write> Link<T> {
             Some([low, high])
                 if matches!(
                     u16::from_le_bytes([*low, *high]),
-                    chat::CHAT_INFO_VERSION | chat::CHAT_INFO_VERSION_WITHOUT_SCREEN
+                    chat::CHAT_INFO_VERSION
+                        | chat::CHAT_INFO_VERSION_WITHOUT_TEXT_MODE
+                        | chat::CHAT_INFO_VERSION_WITHOUT_SCREEN
                 ) =>
             {
                 Ok(DeviceInfo::Chat(chat::decode_chat_info(&payload)?))

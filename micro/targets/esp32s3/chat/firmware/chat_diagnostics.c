@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "anet_esp_require.h"
 #include "anet_chat_dual.h"
 #include "anet_chat_kernels.h"
 #include "esp_err.h"
@@ -121,12 +122,12 @@ static void StartReader(void) {
   reader.go = xSemaphoreCreateBinary();
   reader.done = xSemaphoreCreateBinary();
   if (reader.go == NULL || reader.done == NULL) {
-    ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
+    ANET_ESP_REQUIRE(ESP_ERR_NO_MEM);
   }
   const BaseType_t created = xTaskCreatePinnedToCore(ReaderTask, "anet_chat_diag", READER_STACK_BYTES,
                                                      NULL, configMAX_PRIORITIES - 2, NULL, 1);
   if (created != pdPASS) {
-    ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
+    ANET_ESP_REQUIRE(ESP_ERR_NO_MEM);
   }
 }
 
@@ -182,7 +183,7 @@ static uint32_t NextRandom(void) {
 static void* TakeAligned(size_t bytes) {
   void* buffer = heap_caps_aligned_alloc(64, (bytes + 63) / 64 * 64, MALLOC_CAP_8BIT);
   if (buffer == NULL) {
-    ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
+    ANET_ESP_REQUIRE(ESP_ERR_NO_MEM);
   }
   return buffer;
 }

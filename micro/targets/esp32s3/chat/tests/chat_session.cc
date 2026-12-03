@@ -191,6 +191,7 @@ Info DecodeInfo(const SentFrame& frame) {
   reader.Bytes(key, sizeof(key));
   info.reason = ReadName(&reader);
   info.screen = reader.U8();
+  info.text_mode = reader.U8();
   if (reader.Failed() || !reader.AtEnd()) {
     info.model_state = 0xFF;
   }

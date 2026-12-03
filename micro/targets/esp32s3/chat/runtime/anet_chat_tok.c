@@ -32,8 +32,18 @@ static int ranges_ok(const uint32_t *r, int n) {
     return 1;
 }
 
+static int init_scored(anet_chat_tok *t, const uint8_t *b, size_t len) {
+    int r = anet_chat_stok_init(&t->scored, b, len);
+    if (r) return r;
+    t->kind = ANET_CHAT_TOK_KIND_SCORED;
+    t->vocab = t->scored.vocab;
+    t->max_tok_bytes = t->scored.max_piece_bytes;
+    return 0;
+}
+
 int anet_chat_tok_init(anet_chat_tok *t, const uint8_t *b, size_t len) {
     memset(t, 0, sizeof *t);
+    if (b && len >= 4 && memcmp(b, ANET_CHAT_STOK_MAGIC, 4) == 0) return init_scored(t, b, len);
     if (!b || len < ANET_CHAT_TOK_HDR_BYTES || ((uintptr_t)b & 3)) return ANET_CHAT_ERR_BOUNDS;
     if (memcmp(b, ANET_CHAT_TOK_MAGIC, 4) != 0 || rd32(b + 4) != ANET_CHAT_TOK_VERSION) return ANET_CHAT_ERR_SHAPE;
     if (rd32(b + 8) != len) return ANET_CHAT_ERR_BOUNDS;
@@ -348,6 +358,7 @@ int anet_chat_tok_encode(const anet_chat_tok *t, const char *text, size_t len, u
     tok_scratch sc;
     int used = 0;
     if (cap < 0 || (len && !text) || (cap && !out)) return -1;
+    if (t->kind == ANET_CHAT_TOK_KIND_SCORED) return anet_chat_stok_encode(&t->scored, text, len, out, cap);
     for (size_t i = 0; i < len;) {
         size_t e = pretok_end(t, s, len, i);
         if (emit(t, s + i, e - i, out, cap, &used, &sc)) return -1;
@@ -357,9 +368,15 @@ int anet_chat_tok_encode(const anet_chat_tok *t, const char *text, size_t len, u
 }
 
 int anet_chat_tok_decode(const anet_chat_tok *t, int id, uint8_t *out, int cap) {
+    if (t->kind == ANET_CHAT_TOK_KIND_SCORED) return anet_chat_stok_decode(&t->scored, id, out, cap);
     if (id < 0 || id >= t->vocab) return ANET_CHAT_ERR_TOKEN;
     uint32_t a = t->tok_off[id], n = t->tok_off[id + 1] - a;
     if (cap < 0 || n > (uint32_t)cap) return -1;
     if (n) memcpy(out, t->tok_bytes + a, n);
     return (int)n;
+}
+
+int anet_chat_tok_is_special(const anet_chat_tok *t, int id) {
+    if (t->kind == ANET_CHAT_TOK_KIND_SCORED) return anet_chat_stok_is_special(&t->scored, id);
+    return t->tok_off[id + 1] == t->tok_off[id]; /* added tokens have no bytes */
 }

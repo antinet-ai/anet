@@ -11,8 +11,11 @@ use crate::frame::{ANSWER_BIT, ERROR_TYPE, RequestType, encode};
 use crate::records::{self, Reader};
 use crate::{Link, LinkError, SEQUENCE_ERROR};
 
-/// The chat firmware's information record version; version 3 adds the screen (specs/0121).
-pub const CHAT_INFO_VERSION: u16 = 3;
+/// The chat firmware's information record version; version 4 adds how the served model takes a
+/// message (specs/0122, E32-12).
+pub const CHAT_INFO_VERSION: u16 = 4;
+/// The version before the text mode, which boards flashed before specs/0122 still send.
+pub const CHAT_INFO_VERSION_WITHOUT_TEXT_MODE: u16 = 3;
 /// The version before the screen, which boards flashed before specs/0121 still send.
 pub const CHAT_INFO_VERSION_WITHOUT_SCREEN: u16 = 2;
 /// The longest message the board takes, in bytes.
@@ -44,6 +47,10 @@ pub struct ChatInfo {
     /// "none built in", "working", "absent" or "failed"; absent from a version 2 record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screen: Option<&'static str>,
+    /// "none" (no model served), "chat" (turns of a conversation) or "completion" (each message
+    /// is the start of a new text); absent from records before version 4.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_mode: Option<&'static str>,
 }
 
 /// What the board says once a reply's prompt is read, before any text (specs/0073, DGW-13).
@@ -86,7 +93,10 @@ pub struct ChatRecord {
 pub fn decode_chat_info(payload: &[u8]) -> Result<ChatInfo, LinkError> {
     let mut reader = Reader::new(payload);
     let version = reader.u16()?;
-    if version != CHAT_INFO_VERSION && version != CHAT_INFO_VERSION_WITHOUT_SCREEN {
+    if !matches!(
+        version,
+        CHAT_INFO_VERSION | CHAT_INFO_VERSION_WITHOUT_TEXT_MODE | CHAT_INFO_VERSION_WITHOUT_SCREEN
+    ) {
         return Err(LinkError::Record(
             "an information record of another version",
         ));
@@ -111,14 +121,23 @@ pub fn decode_chat_info(payload: &[u8]) -> Result<ChatInfo, LinkError> {
         device_key: reader.hex(32)?,
         not_served_because: reader.name()?,
         screen: None,
+        text_mode: None,
     };
-    if version == CHAT_INFO_VERSION {
+    if version >= CHAT_INFO_VERSION_WITHOUT_TEXT_MODE {
         info.screen = Some(match reader.u8()? {
             0 => "none built in",
             1 => "working",
             2 => "absent",
             3 => "failed",
             _ => return Err(LinkError::Record("an unknown screen state")),
+        });
+    }
+    if version >= CHAT_INFO_VERSION {
+        info.text_mode = Some(match reader.u8()? {
+            0 => "none",
+            1 => "chat",
+            2 => "completion",
+            _ => return Err(LinkError::Record("an unknown text mode")),
         });
     }
     reader.finish()?;

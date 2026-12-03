@@ -103,7 +103,7 @@ static int encode_piece(const anet_chat_tok *t, const char *s, uint16_t *dst) {
 }
 
 static int is_special(const anet_dialogue *c, int id) {
-    return c->t->tok_off[id + 1] == c->t->tok_off[id]; /* added tokens have no bytes */
+    return anet_chat_tok_is_special(c->t, id);
 }
 
 /* Forwards hist[n_kv..n_hist) (tick after each). Only the last id's logits can be used (they
@@ -136,6 +136,11 @@ int anet_dialogue_init(anet_dialogue *c, const anet_chat_model *m, anet_chat_sta
     c->max_new = ANET_DIALOGUE_MAX_NEW;
     if (!hist || hist_cap < s->seq_len || t->vocab != m->h.vocab) return ANET_CHAT_ERR_SHAPE;
     if (t->max_tok_bytes > ANET_DIALOGUE_TOK_BYTES) return ANET_CHAT_ERR_SHAPE;
+    if (t->kind == ANET_CHAT_TOK_KIND_SCORED) {
+        if (1 + ANET_DIALOGUE_RESERVE > s->seq_len) return ANET_CHAT_ERR_SHAPE;
+        c->completion = 1;
+        return 0;
+    }
     c->nl_n = encode_piece(t, "\n", c->nl);
     c->asst_n = encode_piece(t, "assistant\n", c->asst);
     if (c->nl_n < 1 || c->asst_n < 1) return ANET_CHAT_ERR_SHAPE;
@@ -178,12 +183,63 @@ static int pair_start(const anet_dialogue *c, int k) {
     return c->n_hist;
 }
 
+/* Prefills the turn's ids and decodes the reply into hist (logits of hist[n_hist - 1] before each
+ * pick), keeping room for close_n closing ids; hist[sys_len..blk) are the earlier pairs the
+ * prior-reply ban scans. 0 with st->stop set, or a negative ANET_CHAT_ERR_*. */
+static int prefill_and_decode(anet_dialogue *c, int close_n, int blk, anet_chat_emit_fn emit,
+                              anet_chat_tick_fn tick, void *ctx, anet_chat_turn_stats *st) {
+    const int seq = c->s->seq_len, vocab = c->m->h.vocab;
+    int r = prefill(c, 1, tick, ctx, st);
+    if (r < 0) return r;
+    if (r == 1) st->stop = ANET_CHAT_STOP_ABORT;
+
+    /* decode: logits are those of hist[n_hist - 1] (n_kv == n_hist) whenever a pick runs */
+    while (r == 0) {
+        if (st->new_tokens >= c->max_new) { st->stop = ANET_CHAT_STOP_MAXNEW; break; }
+        if (c->n_hist + 1 + close_n > seq) { st->stop = ANET_CHAT_STOP_CTX; break; }
+        int t = anet_dialogue_pick_prior(c->s->logits, vocab, c->hist + c->reply_start,
+                                     c->n_hist - c->reply_start, c->ngram, c->hist + c->sys_len,
+                                     blk - c->sys_len, c->asst_n, c->prior_ngram);
+        if (t < 0) return t;
+        if (is_special(c, t)) { st->stop = ANET_CHAT_STOP_EOT; break; }
+        c->hist[c->n_hist++] = (uint16_t)t;
+        st->new_tokens++;
+        emit_token(c, t, emit, ctx);
+        /* forward only if another pick will follow (else it is prefilled lazily next turn) */
+        if (st->new_tokens >= c->max_new || c->n_hist + 1 + close_n > seq) continue;
+        if ((r = anet_chat_forward(c->m, c->s, t, c->n_kv)) != 0) return r;
+        c->n_kv++;
+        if (tick && tick(ctx)) { st->stop = ANET_CHAT_STOP_ABORT; break; }
+    }
+    c->held = 0; /* an incomplete UTF-8 tail at the stop is never emitted (its ids stay) */
+    return 0;
+}
+
+/* A completion-mode turn: a new text from the begin id and the message's ids. */
+static int completion_turn(anet_dialogue *c, const char *text, size_t len, anet_chat_emit_fn emit,
+                           anet_chat_tick_fn tick, void *ctx, anet_chat_turn_stats *st) {
+    const int ucap = (int)(sizeof c->uids / sizeof c->uids[0]);
+    int n = len > ANET_DIALOGUE_MAX_USER ? -1 : anet_chat_tok_encode(c->t, text, len, c->uids + 1, ucap - 1);
+    if (n < 0 || 1 + n + ANET_DIALOGUE_RESERVE > c->s->seq_len) {
+        st->stop = ANET_CHAT_STOP_TOOLONG;
+        return 0;
+    }
+    c->uids[0] = (uint16_t)c->t->scored.begin;
+    memcpy(c->hist, c->uids, sizeof(uint16_t) * (size_t)(1 + n));
+    c->n_hist = c->reply_start = 1 + n;
+    c->n_kv = 0;
+    c->n_pairs = 1;
+    c->held = 0;
+    return prefill_and_decode(c, 0, 0, emit, tick, ctx, st);
+}
+
 int anet_dialogue_turn(anet_dialogue *c, const char *user, size_t len, anet_chat_emit_fn emit,
                    anet_chat_tick_fn tick, void *ctx, anet_chat_turn_stats *st) {
     anet_chat_turn_stats dummy;
     if (!st) st = &dummy;
     memset(st, 0, sizeof *st);
-    const int seq = c->s->seq_len, vocab = c->m->h.vocab, close_n = 1 + c->nl_n;
+    if (c->completion) return completion_turn(c, user, len, emit, tick, ctx, st);
+    const int seq = c->s->seq_len, close_n = 1 + c->nl_n;
     const int ucap = (int)(sizeof c->uids / sizeof c->uids[0]);
 
     /* the new block: <|im_start|> E("user\n" text) <|im_end|> E("\n") <|im_start|> E("assistant\n") */
@@ -230,29 +286,8 @@ int anet_dialogue_turn(anet_dialogue *c, const char *user, size_t len, anet_chat
     c->reply_start = c->n_hist;
     c->held = 0;
 
-    int r = prefill(c, 1, tick, ctx, st);
+    int r = prefill_and_decode(c, close_n, blk, emit, tick, ctx, st);
     if (r < 0) return r;
-    if (r == 1) st->stop = ANET_CHAT_STOP_ABORT;
-
-    /* decode: logits are those of hist[n_hist - 1] (n_kv == n_hist) whenever a pick runs */
-    while (r == 0) {
-        if (st->new_tokens >= c->max_new) { st->stop = ANET_CHAT_STOP_MAXNEW; break; }
-        if (c->n_hist + 1 + close_n > seq) { st->stop = ANET_CHAT_STOP_CTX; break; }
-        int t = anet_dialogue_pick_prior(c->s->logits, vocab, c->hist + c->reply_start,
-                                     c->n_hist - c->reply_start, c->ngram, c->hist + c->sys_len,
-                                     blk - c->sys_len, c->asst_n, c->prior_ngram);
-        if (t < 0) return t;
-        if (is_special(c, t)) { st->stop = ANET_CHAT_STOP_EOT; break; }
-        c->hist[c->n_hist++] = (uint16_t)t;
-        st->new_tokens++;
-        emit_token(c, t, emit, ctx);
-        /* forward only if another pick will follow (else it is prefilled lazily next turn) */
-        if (st->new_tokens >= c->max_new || c->n_hist + 1 + close_n > seq) continue;
-        if ((r = anet_chat_forward(c->m, c->s, t, c->n_kv)) != 0) return r;
-        c->n_kv++;
-        if (tick && tick(ctx)) { st->stop = ANET_CHAT_STOP_ABORT; break; }
-    }
-    c->held = 0; /* an incomplete UTF-8 tail at the stop is never emitted (its ids stay) */
     c->hist[c->n_hist++] = ANET_CHAT_TOK_IM_END;
     memcpy(c->hist + c->n_hist, c->nl, sizeof(uint16_t) * (size_t)c->nl_n);
     c->n_hist += c->nl_n;

@@ -1,8 +1,12 @@
 // The chat service's checks on the host (specs/0113, ES3C-4 to ES3C-8), with Antinet Codon Beta:
 //
-//   anet_chat_tests <model file>
+//   anet_chat_tests <model file> [<story model file> <story openings file>]
+//
+// With a story model, the stories written with no host are checked too (specs/0124).
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -12,6 +16,18 @@ namespace anet_chat_test {
 namespace {
 
 std::vector<uint8_t> loaded_model;
+std::vector<uint8_t> loaded_story_model;
+std::vector<std::string> story_openings;
+
+int NeverInterrupted(void* context) {
+  (void)context;
+  return 0;
+}
+
+int AlwaysInterrupted(void* context) {
+  (void)context;
+  return 1;
+}
 
 std::vector<uint8_t> Text(const std::string& text) {
   return std::vector<uint8_t>(text.begin(), text.end());
@@ -39,6 +55,7 @@ void ASignedModelIsServedAndRepliesStreamWithARecord() {
   CHAT_CHECK(info.model_state == ANET_CHAT_LINK_MODEL_SERVED);
   CHAT_CHECK(info.context_size == 512);
   CHAT_CHECK(info.reason.empty());
+  CHAT_CHECK(info.text_mode == ANET_CHAT_LINK_TEXT_CHAT);
   const std::vector<SentFrame> frames = session.Send(ANET_MICRO_LINK_CHAT, Text("Hello!"));
   CHAT_CHECK(frames.size() >= 2);
   bool in_order = false;
@@ -308,6 +325,7 @@ void TheInformationRecordCarriesTheScreenState() {
   const Info none = AskInfo(&plain);
   CHAT_CHECK(none.model_state == ANET_CHAT_LINK_MODEL_NONE);
   CHAT_CHECK(none.screen == ANET_CHAT_LINK_SCREEN_NONE);
+  CHAT_CHECK(none.text_mode == ANET_CHAT_LINK_TEXT_NONE);
   CHAT_CHECK(plain.board.observed.size() == 1);
   CHAT_CHECK(plain.board.observed[0].model_state == ANET_CHAT_LINK_MODEL_NONE);
   CHAT_CHECK(plain.board.observed[0].reason == "no chat model has been uploaded");
@@ -319,6 +337,81 @@ void TheInformationRecordCarriesTheScreenState() {
     session.Start();
     CHAT_CHECK(AskInfo(&session).screen == state);
   }
+}
+
+// Writing alone needs a served model that completes text and a sensible opening (ALN-4).
+void OnlyAServedStoryModelWritesAlone() {
+  anet_chat_link_alone_story story{};
+  Session empty{MemoryBoardOptions{}};
+  empty.Start();
+  CHAT_CHECK(anet_chat_link_write_alone(empty.link, "Once", 4, NeverInterrupted, nullptr, &story) ==
+             ANET_CHAT_LINK_ALONE_NOT_SERVED);
+  Session chat{MemoryBoardOptions{}};
+  StoreSigned(&chat, Model(), kSiteSeed);
+  chat.Start();
+  CHAT_CHECK(anet_chat_link_write_alone(chat.link, "Once", 4, NeverInterrupted, nullptr, &story) ==
+             ANET_CHAT_LINK_ALONE_NOT_COMPLETION);
+  CHAT_CHECK(chat.board.TakeSent().empty());
+}
+
+// Each opening's story written alone is the host's, token for token, and nothing is sent; the
+// screen hears it as it hears a host's reply (ALN-2).
+void StoriesWrittenAloneAreTheHostsStories() {
+  CHAT_CHECK(!story_openings.empty());
+  Session alone{MemoryBoardOptions{}};
+  StoreSigned(&alone, loaded_story_model, kSiteSeed);
+  alone.Start();
+  Session host{MemoryBoardOptions{}};
+  StoreSigned(&host, loaded_story_model, kSiteSeed);
+  host.Start();
+  alone.board.TakeSent();
+  host.board.TakeSent();
+  for (const std::string& opening : story_openings) {
+    alone.board.observed.clear();
+    anet_chat_link_alone_story story{};
+    CHAT_CHECK(anet_chat_link_write_alone(alone.link, opening.data(), opening.size(),
+                                          NeverInterrupted, nullptr, &story) ==
+               ANET_CHAT_LINK_ALONE_WRITTEN);
+    CHAT_CHECK(alone.board.TakeSent().empty());
+    bool in_order = false;
+    const Reply reply = DecodeReply(host.Send(ANET_MICRO_LINK_CHAT, Text(opening)), &in_order);
+    CHAT_CHECK(in_order && reply.recorded);
+    CHAT_CHECK(story.history_fnv1a == reply.history_fnv1a);
+    CHAT_CHECK(story.new_tokens > 0);
+    const std::vector<ObservedEvent>& events = alone.board.observed;
+    CHAT_CHECK(events.size() >= 3);
+    CHAT_CHECK(events.front().kind == ANET_CHAT_LINK_EVENT_READING);
+    CHAT_CHECK(events.front().text == opening);
+    CHAT_CHECK(events.back().kind == ANET_CHAT_LINK_EVENT_REPLY_END);
+    std::string heard;
+    for (size_t index = 1; index + 1 < events.size(); ++index) {
+      CHAT_CHECK(events[index].kind == ANET_CHAT_LINK_EVENT_TEXT);
+      heard += events[index].text;
+    }
+    CHAT_CHECK(heard == reply.text);
+  }
+  CHAT_CHECK(alone.board.watch_begins == alone.board.watch_ends);
+  CHAT_CHECK(alone.board.watch_steps > 0);
+}
+
+// A host that starts talking stops the story after the step in progress (ALN-3), and an empty
+// opening is refused (ALN-4).
+void TheHostInterruptsAStoryWrittenAlone() {
+  Session session{MemoryBoardOptions{}};
+  StoreSigned(&session, loaded_story_model, kSiteSeed);
+  session.Start();
+  anet_chat_link_alone_story story{};
+  CHAT_CHECK(anet_chat_link_write_alone(session.link, "", 0, NeverInterrupted, nullptr, &story) ==
+             ANET_CHAT_LINK_ALONE_BAD_REQUEST);
+  const std::string opening = story_openings.front();
+  CHAT_CHECK(anet_chat_link_write_alone(session.link, opening.data(), opening.size(),
+                                        AlwaysInterrupted, nullptr, &story) ==
+             ANET_CHAT_LINK_ALONE_WRITTEN);
+  CHAT_CHECK(story.end == ANET_CHAT_LINK_END_STOP_REQUEST);
+  CHAT_CHECK(story.new_tokens <= 1);
+  bool in_order = false;
+  const Reply reply = DecodeReply(session.Send(ANET_MICRO_LINK_CHAT, Text(opening)), &in_order);
+  CHAT_CHECK(in_order && reply.recorded && !reply.text.empty());
 }
 
 struct TestCase {
@@ -342,7 +435,33 @@ const TestCase kTests[] = {
      TheScreenHearsWhatTheHostIsSentAndChangesNothing},
     {"the information record carries the screen state",
      TheInformationRecordCarriesTheScreenState},
+    {"only a served story model writes alone", OnlyAServedStoryModelWritesAlone},
 };
+
+const TestCase kStoryTests[] = {
+    {"stories written alone are the host's stories", StoriesWrittenAloneAreTheHostsStories},
+    {"the host interrupts a story written alone", TheHostInterruptsAStoryWrittenAlone},
+};
+
+std::vector<std::string> ReadLines(const char* path) {
+  std::ifstream file(path);
+  std::vector<std::string> lines;
+  std::string line;
+  while (std::getline(file, line)) {
+    if (!line.empty()) {
+      lines.push_back(line);
+    }
+  }
+  return lines;
+}
+
+void RunAll(const TestCase* tests, size_t count) {
+  for (size_t index = 0; index < count; ++index) {
+    const int before = failures;
+    tests[index].run();
+    std::printf("%s %s\n", failures == before ? "ok  " : "FAIL", tests[index].name);
+  }
+}
 
 }  // namespace
 
@@ -351,15 +470,21 @@ const std::vector<uint8_t>& Model() { return loaded_model; }
 }  // namespace anet_chat_test
 
 int main(int argc, char** argv) {
-  if (argc != 2) {
-    std::fprintf(stderr, "usage: anet_chat_tests <model file>\n");
+  if (argc != 2 && argc != 4) {
+    std::fprintf(stderr,
+                 "usage: anet_chat_tests <model file> [<story model file> <story openings file>]\n");
     return 2;
   }
   anet_chat_test::loaded_model = anet_chat_host::ReadFile(argv[1]);
-  for (const anet_chat_test::TestCase& test : anet_chat_test::kTests) {
-    const int before = anet_chat_test::failures;
-    test.run();
-    std::printf("%s %s\n", anet_chat_test::failures == before ? "ok  " : "FAIL", test.name);
+  anet_chat_test::RunAll(anet_chat_test::kTests, std::size(anet_chat_test::kTests));
+  if (argc == 4) {
+    anet_chat_test::loaded_story_model = anet_chat_host::ReadFile(argv[2]);
+    anet_chat_test::story_openings = anet_chat_test::ReadLines(argv[3]);
+    if (anet_chat_test::story_openings.empty()) {
+      std::fprintf(stderr, "%s holds no story openings\n", argv[3]);
+      return 2;
+    }
+    anet_chat_test::RunAll(anet_chat_test::kStoryTests, std::size(anet_chat_test::kStoryTests));
   }
   std::printf("%d failure(s)\n", anet_chat_test::failures);
   return anet_chat_test::failures == 0 ? 0 : 1;
