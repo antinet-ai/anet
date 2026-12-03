@@ -13,6 +13,10 @@ family loads, answers like the host's reference kernels and how long it takes.
   encoder        two transformer encoder layers: 16 tokens of 32 values, 2 attention heads,
                  feed-forward width 64, layer normalization
   endless_while  a float WHILE loop whose condition is always true, for the watchdog check
+  sensor_forecaster
+                 a float model for the sensor-pattern task on a board (specs/0133 BDG-14): it
+                 forecasts the 513th sample of a window as the mean of the 8 before it and gives
+                 the squared error of that forecast as forecast_error, with its ports file
 
 Usage: uv run --locked python -I make_fixtures.py [--check]
 
@@ -124,6 +128,40 @@ def endless_while() -> bytes:
     return converter.convert()
 
 
+SENSOR_WINDOW = 513
+FORECAST_SAMPLES = 8
+SENSOR_PORTS = {
+    "inputs": [{"name": "window", "element": "f32", "shape": [1, SENSOR_WINDOW, 1]}],
+    "outputs": [{"name": "forecast_error", "element": "f32", "shape": [1]}],
+}
+
+
+def sensor_forecaster() -> bytes:
+    # The weights are the forecast itself, a mean of the last samples, so the model needs no
+    # training and its answer can be checked by hand.
+    weights = np.zeros((SENSOR_WINDOW - 1, 1), dtype=np.float32)
+    weights[-FORECAST_SAMPLES:] = 1.0 / FORECAST_SAMPLES
+
+    @tf.function(input_signature=[tf.TensorSpec(shape=(1, SENSOR_WINDOW, 1), dtype=tf.float32)])
+    def run(window):
+        samples = tf.reshape(window, (1, SENSOR_WINDOW))
+        forecast = tf.matmul(samples[:, : SENSOR_WINDOW - 1], tf.constant(weights))
+        difference = samples[:, SENSOR_WINDOW - 1 :] - forecast
+        return tf.reshape(difference * difference, (1,))
+
+    converter = tf.lite.TFLiteConverter.from_concrete_functions([run.get_concrete_function()], run)
+    return converter.convert()
+
+
+def sensor_window() -> bytes:
+    # A slow wave with a little noise, then one sample that jumps, as a sensor fault would.
+    generator = np.random.default_rng(INPUT_SEED)
+    steps = np.arange(SENSOR_WINDOW, dtype=np.float32)
+    window = np.sin(steps / 20.0) + generator.normal(0.0, 0.05, size=SENSOR_WINDOW)
+    window[-1] += 2.0
+    return window.astype("<f4").tobytes()
+
+
 FAMILIES = {
     "mlp": (mlp, (8,), False),
     "lstm": (lstm, (12, 4), False),
@@ -156,6 +194,9 @@ def write_all() -> dict[str, bytes]:
         files[f"{name}.input.bin"] = int8_input(model_bytes, shape)
     files["endless_while.tflite"] = endless_while()
     files["endless_while.input.bin"] = np.zeros((1, 4), dtype=np.float32).tobytes()
+    files["sensor_forecaster.tflite"] = sensor_forecaster()
+    files["sensor_forecaster.input.bin"] = sensor_window()
+    files["sensor_forecaster.ports.json"] = (json.dumps(SENSOR_PORTS, indent=2) + "\n").encode()
     return files
 
 

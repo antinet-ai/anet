@@ -18,6 +18,9 @@
     "lstm.input.bin": "4e3a1f4557341ddfb6230b03ec2901c0b82e29fdafc4dbb774e24204b57a1954",
     "lstm.tflite": "b5a8684c247a6e2524fdf3980a5365a8c041d1b5f87a5688c3ef606cbb9191ba",
     "mlp.input.bin": "4371afd8091c1354edbd2ed571c27c1f04d8ccb4efa684f1c899943eb006cb53",
-    "mlp.tflite": "2f15554d8c1e4c047a55d074b2a38c37cd83018b4817738b201334d27180e30d"
+    "mlp.tflite": "2f15554d8c1e4c047a55d074b2a38c37cd83018b4817738b201334d27180e30d",
+    "sensor_forecaster.input.bin": "62ce8e98b757d5785d28eeb06243d8b978ba386c8985f3db3015fd5362342eec",
+    "sensor_forecaster.ports.json": "b8620b3e76c50fc4f912867d53a571bb113a8e930ce573c113a6a0e943332a98",
+    "sensor_forecaster.tflite": "84c78959c0544cde5ec817c84566e2eb8b575a082797f4bc567aca03f2230683"
   }
 }

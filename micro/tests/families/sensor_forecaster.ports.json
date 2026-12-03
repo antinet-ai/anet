@@ -1,0 +1,22 @@
+{
+  "inputs": [
+    {
+      "name": "window",
+      "element": "f32",
+      "shape": [
+        1,
+        513,
+        1
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "forecast_error",
+      "element": "f32",
+      "shape": [
+        1
+      ]
+    }
+  ]
+}

@@ -44,8 +44,9 @@ typedef struct anet_micro_digest {
 } anet_micro_digest;
 
 /* What a refused load lacked. operator_code is the model's builtin operator code (32 for a
- * custom operator, whose name is in operator_name); missing_arena_bytes is the shortfall the
- * runtime saw, so the arena needs at least that many more bytes. Unused fields are zero. */
+ * custom operator) and operator_name its name, a built-in's as the schema spells it;
+ * missing_arena_bytes is the shortfall the runtime saw, so the arena needs at least that many
+ * more bytes. Unused fields are zero. */
 typedef struct anet_micro_failure {
   int32_t operator_code;
   char operator_name[ANET_MICRO_OPERATOR_NAME_BYTES];
@@ -96,6 +97,13 @@ anet_micro_status anet_micro_read_output(const anet_micro_model* model, size_t i
 
 /* Runs the model once. On success model_digest receives the digest of the model that ran. */
 anet_micro_status anet_micro_invoke(anet_micro_model* model, anet_micro_digest* model_digest);
+
+#define ANET_MICRO_OPERATOR_LIST_DIGEST_BYTES 32
+
+/* The operator list the image was built with (micro/operators/, specs/0133 BDG-2): its name and
+ * the SHA-256 of its file. A model needing an operator outside it is refused at load, naming it. */
+const char* anet_micro_operator_list_name(void);
+const uint8_t* anet_micro_operator_list_digest(void);
 
 #ifdef __cplusplus
 }

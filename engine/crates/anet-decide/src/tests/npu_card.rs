@@ -108,6 +108,19 @@ fn a_hef_entry_is_its_own_format() {
         Some(EntryFormat::Hef)
     );
     assert_eq!(EntryFormat::Hef.as_str(), "hef");
+    // specs/0133 BDG-9: the microcontroller tier's entries run on a board, never in OpenVINO.
+    for (entry, format, name) in [
+        ("model.tflite", EntryFormat::MicroRuntime, "micro-runtime"),
+        ("model.micro-trees", EntryFormat::MicroTrees, "micro-trees"),
+    ] {
+        assert_eq!(EntryFormat::from_entry_name(entry), Some(format));
+        assert_eq!(format.as_str(), name);
+        assert!(format.runs_on_a_board() && format.runs_elsewhere());
+    }
+    assert!(!EntryFormat::Hef.runs_on_a_board() && EntryFormat::Hef.runs_elsewhere());
+    assert!(!EntryFormat::Trees.runs_elsewhere());
+    assert_eq!(Device::Board.as_str(), "board");
+    assert_eq!(Device::Board.as_openvino(), None);
     assert_eq!(Device::NpuCard.as_str(), "npu-card");
     assert_eq!(Device::NpuCard.as_openvino(), None);
 }

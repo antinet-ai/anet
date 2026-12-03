@@ -24,7 +24,13 @@ extern "C" {
 
 #define ANET_MICRO_LINK_HEADER_BYTES 12
 #define ANET_MICRO_LINK_CRC_BYTES 4
+// A board short of RAM builds with a smaller payload. The host reads the board's largest chunk
+// from its information record and uploads in chunks no larger (specs/0133 BDG-7), so a payload
+// holds at least a 4 KiB chunk and its four-byte offset.
+#ifndef ANET_MICRO_LINK_MAX_PAYLOAD
 #define ANET_MICRO_LINK_MAX_PAYLOAD (36 * 1024)
+#endif
+typedef char anet_micro_link_payload_holds_a_chunk[(ANET_MICRO_LINK_MAX_PAYLOAD >= 4 * 1024 + 4) ? 1 : -1];
 #define ANET_MICRO_LINK_MAX_FRAME \
   (ANET_MICRO_LINK_HEADER_BYTES + ANET_MICRO_LINK_MAX_PAYLOAD + ANET_MICRO_LINK_CRC_BYTES)
 #define ANET_MICRO_LINK_ANSWER_BIT 0x80

@@ -8,8 +8,8 @@ type Scripted = (u8, Option<u32>, Vec<u8>);
 
 /// Records what the host writes and answers each request with the next scripted reply, encoded
 /// with the request's sequence unless the reply names its own. A streamed reply is several frames.
-struct ScriptedDevice {
-    written: Vec<u8>,
+pub(crate) struct ScriptedDevice {
+    pub(crate) written: Vec<u8>,
     replies: VecDeque<Vec<Scripted>>,
     pending: VecDeque<u8>,
     parser: Parser,
@@ -17,7 +17,7 @@ struct ScriptedDevice {
 }
 
 impl ScriptedDevice {
-    fn new(replies: Vec<Scripted>) -> Self {
+    pub(crate) fn new(replies: Vec<Scripted>) -> Self {
         Self::streaming(replies.into_iter().map(|reply| vec![reply]).collect())
     }
 
@@ -75,7 +75,7 @@ fn error_payload(code: u16, next_sequence: u32) -> Vec<u8> {
     bytes
 }
 
-fn load_payload() -> Vec<u8> {
+pub(crate) fn load_payload() -> Vec<u8> {
     let mut bytes = vec![7];
     bytes.extend_from_slice(b"esp32s3");
     bytes.push(6);
@@ -133,6 +133,11 @@ fn an_answer_of_another_type_is_refused() {
 fn an_upload_sends_begin_chunks_and_end_in_order() {
     let model = vec![5u8; 40 * 1024];
     let device = ScriptedDevice::new(vec![
+        (
+            RequestType::Info as u8 | ANSWER_BIT,
+            None,
+            super::board_tests::decision_info(1, 36 * 1024 - 4),
+        ),
         (RequestType::PutBegin as u8 | ANSWER_BIT, None, vec![1]),
         (RequestType::PutChunk as u8 | ANSWER_BIT, None, vec![0; 4]),
         (RequestType::PutChunk as u8 | ANSWER_BIT, None, vec![0; 4]),
@@ -155,8 +160,8 @@ fn an_upload_sends_begin_chunks_and_end_in_order() {
         })
         .collect();
     let types: Vec<u8> = sent.iter().map(|frame| frame.frame_type).collect();
-    assert_eq!(types, vec![2, 3, 3, 3, 4]);
-    let offsets: Vec<u32> = sent[1..4]
+    assert_eq!(types, vec![1, 2, 3, 3, 3, 4]);
+    let offsets: Vec<u32> = sent[2..5]
         .iter()
         .map(|frame| {
             u32::from_le_bytes([
@@ -168,7 +173,7 @@ fn an_upload_sends_begin_chunks_and_end_in_order() {
         })
         .collect();
     assert_eq!(offsets, vec![0, 16 * 1024, 32 * 1024]);
-    assert_eq!(sent[0].payload[0], ModelKind::Trees as u8);
+    assert_eq!(sent[1].payload[0], ModelKind::Trees as u8);
 }
 
 #[test]
@@ -377,7 +382,7 @@ fn text_before_the_prompt_part_is_refused() {
     ));
 }
 
-fn usb_port(name: &str, vid: u16, pid: u16) -> serialport::SerialPortInfo {
+pub(crate) fn usb_port(name: &str, vid: u16, pid: u16) -> serialport::SerialPortInfo {
     serialport::SerialPortInfo {
         port_name: name.to_string(),
         port_type: serialport::SerialPortType::UsbPort(serialport::UsbPortInfo {

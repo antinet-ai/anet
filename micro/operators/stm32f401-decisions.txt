@@ -1,0 +1,32 @@
+# The operators of the NUCLEO-F401RE's link firmware (specs/0133 BDG-2): 512 KiB of flash holds
+# the runtime with these, two 128 KiB model slots and the state record, but not every operator.
+# They cover the specs/0132 families, the sensor forecaster, WHILE for the watchdog check, and the
+# common layers of small sensor networks.
+Add
+AveragePool2D
+BatchMatMul
+Concatenation
+Conv2D
+DepthwiseConv2D
+Dequantize
+ExpandDims
+FullyConnected
+Logistic
+MaxPool2D
+Mean
+Mul
+Pad
+Quantize
+Relu
+Relu6
+Reshape
+Rsqrt
+Softmax
+SquaredDifference
+Squeeze
+StridedSlice
+Sub
+Tanh
+Transpose
+UnidirectionalSequenceLSTM
+While

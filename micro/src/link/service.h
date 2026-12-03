@@ -22,12 +22,13 @@
 // Answer record: model SHA-256 (32), slot (u8), precision (u8), time in microseconds (u32),
 //   output count (u32), then per output: type (u8, anet_micro_type), size (u32), bytes. A tree
 //   answers twice: its outputs, then its sums before the post-processor.
-// Info record: version (u16) = 1, target, kernels and firmware names (u8 length + bytes each),
+// Info record: version (u16) = 5, target, kernels and firmware names (u8 length + bytes each),
 //   reset reason (u32, the platform's code), watchdog reset (u8), active slot (u8, 0xFF none),
 //   serving (u8), per slot: state (u8: 0 empty, 1 verified, 2 refused, 3 not checked since the
 //   board started), kind (u8), size (u32),
 //   SHA-256 (32); internal and external arena bytes (u32 each), largest chunk (u32), device
-//   key (32).
+//   key (32); since version 5 (specs/0133 BDG-7), largest request payload (u32), arena bytes in
+//   all (u32), the operator list's name (u8 length + bytes) and its file's SHA-256 (32).
 #ifndef ANET_MICRO_LINK_SERVICE_H_
 #define ANET_MICRO_LINK_SERVICE_H_
 

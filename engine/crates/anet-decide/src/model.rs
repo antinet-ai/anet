@@ -30,6 +30,10 @@ pub enum EntryFormat {
     Trees,
     /// A model compiled for an NPU card, run by the card worker (specs/0088 NPC-6).
     Hef,
+    /// A network for the microcontroller tier's runtime, run on a board (specs/0133 BDG-9).
+    MicroRuntime,
+    /// A tree ensemble in the microcontroller tier's file format, run on a board (BDG-9).
+    MicroTrees,
 }
 
 impl EntryFormat {
@@ -42,6 +46,10 @@ impl EntryFormat {
             Some(Self::Trees)
         } else if entry.ends_with(".hef") {
             Some(Self::Hef)
+        } else if entry.ends_with(".tflite") {
+            Some(Self::MicroRuntime)
+        } else if entry.ends_with(".micro-trees") {
+            Some(Self::MicroTrees)
         } else {
             None
         }
@@ -53,7 +61,19 @@ impl EntryFormat {
             Self::Onnx => "onnx",
             Self::Trees => "trees",
             Self::Hef => "hef",
+            Self::MicroRuntime => "micro-runtime",
+            Self::MicroTrees => "micro-trees",
         }
+    }
+
+    /// Whether the entry runs on a board through its link firmware (specs/0133).
+    pub fn runs_on_a_board(self) -> bool {
+        matches!(self, Self::MicroRuntime | Self::MicroTrees)
+    }
+
+    /// Whether the entry runs in another process or device, which needs no OpenVINO runtime.
+    pub fn runs_elsewhere(self) -> bool {
+        self == Self::Hef || self.runs_on_a_board()
     }
 }
 
@@ -65,6 +85,8 @@ pub enum Device {
     Npu,
     /// A plug-in NPU card, reached through the card worker process (specs/0088).
     NpuCard,
+    /// A microcontroller board on the machine's USB, reached through its link (specs/0133).
+    Board,
 }
 
 impl Device {
@@ -74,7 +96,7 @@ impl Device {
             Self::Cpu => Some("CPU"),
             Self::Gpu => Some("GPU"),
             Self::Npu => Some("NPU"),
-            Self::NpuCard => None,
+            Self::NpuCard | Self::Board => None,
         }
     }
 
@@ -84,6 +106,7 @@ impl Device {
             Self::Gpu => "gpu",
             Self::Npu => "npu",
             Self::NpuCard => "npu-card",
+            Self::Board => "board",
         }
     }
 
@@ -383,8 +406,16 @@ impl DecisionModel {
         if format == EntryFormat::Hef {
             return Err(LoadDecisionModelError::CompiledModelNeedsTheCard { device });
         }
+        if format.runs_on_a_board() {
+            return Err(LoadDecisionModelError::MicroModelNeedsTheBoard { device });
+        }
         if device == Device::NpuCard {
             return Err(LoadDecisionModelError::CardTakesCompiledModels {
+                format: format.as_str(),
+            });
+        }
+        if device == Device::Board {
+            return Err(LoadDecisionModelError::BoardTakesMicroModels {
                 format: format.as_str(),
             });
         }
@@ -435,8 +466,11 @@ impl DecisionModel {
                 (Some(weights_name), floor)
             }
             EntryFormat::Onnx => (None, entry_size.saturating_mul(3)),
-            EntryFormat::Trees | EntryFormat::Hef => {
-                unreachable!("tree and compiled-card entries return above")
+            EntryFormat::Trees
+            | EntryFormat::Hef
+            | EntryFormat::MicroRuntime
+            | EntryFormat::MicroTrees => {
+                unreachable!("tree, compiled-card and board entries return above")
             }
         };
         budget.check_threads(threads)?;
@@ -739,8 +773,9 @@ enum Backend<'starter> {
 }
 
 impl DecisionModel {
-    /// NPC-6: a `.hef` on `npu-card` only. The floor is the file twice, the sealed copy the
-    /// process maps and the copy the card runtime keeps.
+    /// NPC-6: a `.hef` on `npu-card` only; BDG-9: a micro entry on `board` only. The floor is the
+    /// file twice: the sealed copy and the copy the card runtime keeps, or the copy read to upload
+    /// to a board.
     fn load_elsewhere_unrecorded(
         starter: &dyn StartElsewhere,
         bundle: VerifiedBundle,
@@ -762,13 +797,25 @@ impl DecisionModel {
                 entry: entry_name.clone(),
             }
         })?;
-        if format != EntryFormat::Hef {
-            return Err(LoadDecisionModelError::CardTakesCompiledModels {
-                format: format.as_str(),
-            });
-        }
-        if device != Device::NpuCard {
-            return Err(LoadDecisionModelError::CompiledModelNeedsTheCard { device });
+        match (format, device) {
+            (EntryFormat::Hef, Device::NpuCard) => {}
+            (EntryFormat::MicroRuntime | EntryFormat::MicroTrees, Device::Board) => {}
+            (EntryFormat::Hef, _) => {
+                return Err(LoadDecisionModelError::CompiledModelNeedsTheCard { device });
+            }
+            (EntryFormat::MicroRuntime | EntryFormat::MicroTrees, _) => {
+                return Err(LoadDecisionModelError::MicroModelNeedsTheBoard { device });
+            }
+            (_, Device::Board) => {
+                return Err(LoadDecisionModelError::BoardTakesMicroModels {
+                    format: format.as_str(),
+                });
+            }
+            _ => {
+                return Err(LoadDecisionModelError::CardTakesCompiledModels {
+                    format: format.as_str(),
+                });
+            }
         }
         let entry_size = bundle
             .files()
@@ -1026,7 +1073,7 @@ fn set_up(
         ],
         Device::Gpu => vec![(PINNING_KEY, "NO"), (PRECISION_KEY, PRECISION)],
         Device::Npu => vec![(PRECISION_KEY, PRECISION)],
-        Device::NpuCard => Vec::new(),
+        Device::NpuCard | Device::Board => Vec::new(),
     };
     let device_name = device
         .as_openvino()

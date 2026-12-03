@@ -43,6 +43,19 @@ pub struct Info {
     pub external_arena_bytes: u32,
     pub largest_chunk: u32,
     pub device_key: String,
+    /// What version 5 adds; absent from boards flashed before specs/0133.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operators: Option<OperatorInfo>,
+}
+
+/// The board's frames, arena and operator list, from information record version 5.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OperatorInfo {
+    pub largest_payload: u32,
+    pub arena_bytes: u32,
+    /// The operator list's name, `all` for a board built with every operator.
+    pub list: String,
+    pub list_sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -152,9 +165,15 @@ fn kind_name(kind: u8) -> Result<&'static str, LinkError> {
     }
 }
 
+/// The decision firmware's first information record, and version 5, which adds the largest
+/// request payload, the arena and the operator list (specs/0133 BDG-7).
+pub const DECISION_INFO_VERSION_ONE: u16 = 1;
+pub const DECISION_INFO_VERSION: u16 = 5;
+
 pub fn decode_info(payload: &[u8]) -> Result<Info, LinkError> {
     let mut reader = Reader::new(payload);
-    if reader.u16()? != 1 {
+    let version = reader.u16()?;
+    if version != DECISION_INFO_VERSION_ONE && version != DECISION_INFO_VERSION {
         return Err(LinkError::Record(
             "an information record of another version",
         ));
@@ -196,6 +215,20 @@ pub fn decode_info(payload: &[u8]) -> Result<Info, LinkError> {
         external_arena_bytes: reader.u32()?,
         largest_chunk: reader.u32()?,
         device_key: reader.hex(32)?,
+        operators: None,
+    };
+    let info = if version == DECISION_INFO_VERSION {
+        Info {
+            operators: Some(OperatorInfo {
+                largest_payload: reader.u32()?,
+                arena_bytes: reader.u32()?,
+                list: reader.name()?,
+                list_sha256: reader.hex(32)?,
+            }),
+            ..info
+        }
+    } else {
+        info
     };
     reader.finish()?;
     Ok(info)

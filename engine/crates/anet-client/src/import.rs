@@ -18,6 +18,10 @@ const IMPORT_PATH: &str = "/v1/models/import";
 const DESCRIPTION_LENGTH_HEADER: &str = "x-anet-model-header-bytes";
 const MODEL_FILE: &str = "model.gguf";
 const PROJECTOR_FILE: &str = "mmproj.gguf";
+/// A board model's files (specs/0133 BDG-12): the entry by its format, and its ports.
+const BOARD_RUNTIME_FILE: &str = "model.tflite";
+const BOARD_TREES_FILE: &str = "model.micro-trees";
+const BOARD_PORTS_FILE: &str = "ports.json";
 const PIECE_BYTES: usize = 1 << 20;
 /// Pieces read ahead of the connection, so reading and sending overlap
 /// without holding more than a few megabytes.
@@ -33,6 +37,10 @@ pub struct ModelImport {
     /// `explanation` (the service's default) or `embedding`.
     pub role: Option<String>,
     pub projector: Option<PathBuf>,
+    /// A task's model that runs on a board: the service adds the device signature (specs/0133).
+    pub for_board: bool,
+    /// The board model's inputs and outputs, required with `for_board`.
+    pub ports: Option<PathBuf>,
 }
 
 struct SentFile {
@@ -124,11 +132,43 @@ impl Client {
         &mut self,
         import: &ModelImport,
     ) -> Result<serde_json::Value, AnetError> {
+        let model_wire_name = if import.for_board {
+            match import
+                .model
+                .extension()
+                .and_then(|extension| extension.to_str())
+            {
+                Some("tflite") => BOARD_RUNTIME_FILE,
+                Some("micro-trees") => BOARD_TREES_FILE,
+                _ => {
+                    return Err(AnetError::Request(format!(
+                        "{} is not a .tflite or .micro-trees file, which a board runs",
+                        import.model.display()
+                    )));
+                }
+            }
+        } else {
+            MODEL_FILE
+        };
         let mut files = vec![SentFile {
-            wire_name: MODEL_FILE,
+            wire_name: model_wire_name,
             size: file_size(&import.model)?,
             path: import.model.clone(),
         }];
+        match (import.for_board, &import.ports) {
+            (true, Some(ports)) => files.push(SentFile {
+                wire_name: BOARD_PORTS_FILE,
+                size: file_size(ports)?,
+                path: ports.clone(),
+            }),
+            (false, None) => {}
+            _ => {
+                return Err(AnetError::Request(
+                    "a board model is sent with its ports file, and only a board model has one"
+                        .to_string(),
+                ));
+            }
+        }
         if let Some(projector) = &import.projector {
             files.push(SentFile {
                 wire_name: PROJECTOR_FILE,
@@ -136,7 +176,7 @@ impl Client {
                 path: projector.clone(),
             });
         }
-        let description = serde_json::to_vec(&serde_json::json!({
+        let mut description = serde_json::json!({
             "name": import.name,
             "version": import.version,
             "role": import.role,
@@ -144,8 +184,13 @@ impl Client {
                 .iter()
                 .map(|file| serde_json::json!({ "name": file.wire_name, "size": file.size }))
                 .collect::<Vec<_>>(),
-        }))
-        .map_err(|error| AnetError::Request(error.to_string()))?;
+        });
+        // Sent only for a board model, so a service from before specs/0133 still takes the rest.
+        if import.for_board {
+            description["for_board"] = serde_json::Value::Bool(true);
+        }
+        let description = serde_json::to_vec(&description)
+            .map_err(|error| AnetError::Request(error.to_string()))?;
         let description_length = description.len().to_string();
         let (sender, receiver) = mpsc::channel(PIECES_AHEAD);
         let reading = tokio::task::spawn_blocking(move || {
