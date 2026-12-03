@@ -56,6 +56,16 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
         let Some(active_request) = self.active.get_mut(&request) else {
             return 0;
         };
+        // A request suspended inside its answer has its prompt's rewind
+        // point stored with the state it left.
+        let reads_its_prompt_only =
+            active_request.positions_to_read() == active_request.prompt_positions();
+        active_request.rewind_point_at = if reads_its_prompt_only {
+            self.prefix_store
+                .rewind_position_for(active_request.prompt_positions())
+        } else {
+            None
+        };
         if !active_request.reads_from_cache {
             active_request.note_cached_positions(0);
             return 0;
@@ -90,9 +100,13 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
 
     fn end_sequence(&mut self, request: RequestId, sequence: u32, positions: u32, how: Departure) {
         let stored = match (how, self.active.get(&request)) {
-            (Departure::Cancelled, _) | (_, None) => Ok(()),
+            (Departure::Cancelled, _) | (_, None) => {
+                self.prefix_store.drop_pending_rewind_point(request);
+                Ok(())
+            }
             (Departure::Ended | Departure::Suspended, Some(active_request)) => {
-                self.prefix_store.store(
+                self.prefix_store.store_ended(
+                    request,
                     &active_request.owner,
                     active_request.position_keys(positions),
                     self.context,

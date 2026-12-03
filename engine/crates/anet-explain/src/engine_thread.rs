@@ -69,20 +69,13 @@ impl<'model> EngineThread<'model> {
     ) -> Result<Self, InitWorkerError> {
         let model: &'model Model = shared_model;
         let chat_template = select_template(&model.language_model)?;
-        // A model whose memory cannot be cut at a position (recurrent
-        // layers) stores no prefixes, so every prompt is read anew
-        // (PCH-5).
         let shape = model.shape();
         let memory_can_be_cut = !(0..shape.n_layer).any(|layer| shape.is_recurrent(layer));
-        let prefix_store_bytes = if memory_can_be_cut {
-            settings.prefix_store_bytes
-        } else {
-            0
-        };
         let running_sequences = settings.sequence_count.get();
         let context =
             SharedStepContext::new(model, settings.context_cells, settings.sequence_count)?;
-        let prefix_store = PrefixStore::new(model, prefix_store_bytes, settings.stored_prefixes)?;
+        let prefix_store =
+            PrefixStore::new(model, settings.prefix_store_bytes, settings.stored_prefixes)?;
         let scheduler = Scheduler::new(SchedulerSettings {
             sequence_count: running_sequences,
             context_cells: context.context_cells(),

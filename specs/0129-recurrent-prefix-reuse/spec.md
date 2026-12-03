@@ -33,7 +33,7 @@ Treat a recurrent model as what it is, a model whose stored state continues at i
 
 In:
 - The prefix store on models with recurrent layers.
-- A rewind point one position before a prompt's end, on every model that continues a stored state at its end only.
+- A rewind point one position before a prompt's end, on models with recurrent layers.
 - Its accounting within the store's limit (specs/0128).
 - The comparison's repeated-prompt and memory rows on LFM2-8B-A1B.
 
@@ -47,11 +47,11 @@ Out:
 | ID | Requirement |
 |---|---|
 | RPR-1 | WHERE a model has recurrent layers, the engine SHALL keep its prefix store and continue a stored state at its end only, as for a sliding-window model. |
-| RPR-2 | WHERE a model continues a stored state at its end only, the engine SHALL save a rewind point while a request's prompt is read: the part of the sequence's state that cannot be cut, taken one position before the prompt's end, and kept with the state stored when the request ends or is suspended. |
+| RPR-2 | WHERE a model has recurrent layers and no sliding-window layer, the engine SHALL save a rewind point while a request's prompt is read: the part of the sequence's state that cannot be cut, taken one position before the prompt's end, and kept with the state stored when the request ends or is suspended. |
 | RPR-3 | WHEN a request's prompt holds every position up to a stored state's rewind point and at least one more, the engine SHALL start it from the rewind point: the stored state is restored, the rewind point is put over it and the positions after it are removed. The logits it then computes SHALL equal, bit for bit, those of a sequence that read the same positions in steps of the same shape. A rewind that cannot be continued exactly SHALL leave the sequence empty. |
 | RPR-4 | A rewind point SHALL count toward the store's byte limit at its buffer's capacity from the moment it is saved, and room SHALL be made for it as for a stored state, so specs/0128 PSA-1 and PSA-2 hold with rewind points. |
 | RPR-5 | A rewind point SHALL be dropped and wiped with its stored state, and the rewind point of a request that is cancelled or fails SHALL be dropped and wiped when its sequence ends. |
-| RPR-6 | Models that continue at any position SHALL save no rewind point and behave as before; drafting SHALL stay off for recurrent models. |
+| RPR-6 | Models without recurrent layers, sliding-window models among them, SHALL save no rewind point and behave as before; drafting SHALL stay off for recurrent models. |
 | RPR-7 | On LFM2-8B-A1B on the M4 the first token of the same long prompt sent again SHALL arrive in under 1 s, and anet's peak private memory with its store SHALL exceed its peak with the store off by no more than the store's limit (specs/0128 PSA-7 on a recurrent model). |
 
 ## Verification
@@ -82,7 +82,7 @@ Trade-off: one more runtime step per request (the last prompt token alone) and a
 
 ## Risks and open questions
 
-- A partial state may not restore exactly on some family. RPR-3's bit-for-bit test decides per test model; a family that fails keeps today's behaviour and the failure is recorded.
+- A partial state may not restore exactly on some family. RPR-3's bit-for-bit test decides per test model; a family that fails keeps today's behaviour and the failure is recorded. Decided 2026-12-03 for sliding-window models: on Gemma 3 270M the logits after a rewind differed from a straight read by up to 2.50, and the same difference shows after restoring a whole state at its end with no rewind point, so the fault is in restoring a sliding-window state, not in the rewind point. Sliding-window models keep no rewind points (RPR-2, RPR-6), and the restore fault, which the shipped path of specs/0077 EFM-11 shares, is recorded in `TODO.md` for its own spec.
 - A conversation continues at the stored end only where the template renders the stored answer token for token; where it does not, the rewind point still serves the prompt before the answer.
 - The x86-64 floor and a GPU run are owed; nothing in the design depends on the device.
 
@@ -91,3 +91,4 @@ Trade-off: one more runtime step per request (the last prompt token alone) and a
 | Date | Status | By | Note |
 |---|---|---|---|
 | 2026-12-03 | Approved | Ibrahim Rayamah | Written and approved under the owner's instruction to close the gaps to other engines without further questions; the design choices above were made under that delegation |
+| 2026-12-03 | Approved | Claude | RPR-2 and RPR-6 narrowed to models with recurrent layers under the same delegation, after the bit-for-bit test failed on the sliding-window test model (largest logit difference 2.50, also without a rewind point); recorded in `TODO.md` |
