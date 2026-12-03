@@ -12,7 +12,9 @@ int failure_count = 0;
 const TestCase kTests[] = {
     {"sha256 matches the standard examples", Sha256MatchesTheStandardExamples},
     {"sha256 handles every padding boundary", Sha256HandlesEveryPaddingBoundary},
+#if !defined(ANET_MICRO_TEST_SMALL_RAM)
     {"sha256 of a million bytes", Sha256OfAMillionBytes},
+#endif
     {"a signed model verifies under its device key", ASignedModelVerifiesUnderItsDeviceKey},
     {"a changed model, signature or key is refused", AChangedModelSignatureOrKeyIsRefused},
     {"a model changed after verifying is caught", AModelChangedAfterVerifyingIsCaught},
@@ -20,6 +22,7 @@ const TestCase kTests[] = {
     {"a built tree file loads and walks every branch", ABuiltTreeFileLoadsAndWalksEveryBranch},
     {"each tree file check refuses its fault", EachTreeFileCheckRefusesItsFault},
     {"a tree deeper than the limit is refused", ATreeDeeperThanTheLimitIsRefused},
+#if !defined(ANET_MICRO_TEST_SMALL_RAM)
     {"frames round-trip and refuse damage", FramesRoundTripAndRefuseDamage},
     {"a fresh board serves no model", AFreshBoardServesNoModel},
     {"a signed tree upload answers as anet-trees", ASignedTreeUploadAnswersAsAnetTrees},
@@ -30,6 +33,7 @@ const TestCase kTests[] = {
      ARestartServesTheActiveSlotOnlyIfItVerifies},
     {"bad frames and sequences change nothing", BadFramesAndSequencesChangeNothing},
     {"a failed state write keeps the earlier model", AFailedStateWriteKeepsTheEarlierModel},
+#endif
 #if defined(ANET_MICRO_STM32N6_NPU)
     {"a verified file that is not a relocatable model is refused",
      AVerifiedFileThatIsNotARelocatableModelIsRefused},
@@ -43,9 +47,11 @@ const TestCase kTests[] = {
     {"a tensor buffer index out of range is refused", ATensorBufferIndexOutOfRangeIsRefused},
     {"a small arena is refused with the shortfall", ASmallArenaIsRefusedWithTheShortfall},
     {"calls on an unloaded model are refused", CallsOnAnUnloadedModelAreRefused},
+#if !defined(ANET_MICRO_TEST_SMALL_RAM)
     {"tensor information describes the model", TensorInformationDescribesTheModel},
     {"mismatched tensor access is refused", MismatchedTensorAccessIsRefused},
     {"person detection gives the reference scores", PersonDetectionGivesTheReferenceScores},
+#endif
     {"subgraph call cycles are refused", SubgraphCallCyclesAreRefused},
     {"subgraph calls deeper than the limit are refused", SubgraphCallsDeeperThanTheLimitAreRefused},
     {"too many subgraphs are refused", TooManySubgraphsAreRefused},
@@ -83,6 +89,35 @@ const TestCase kTests[] = {
      RegularSuppressionOfOneBoxKeepsTheBestClass},
 #endif
 };
+
+#if defined(ANET_MICRO_TEST_SMALL_RAM)
+struct LeftOutTest {
+  const char* name;
+  const char* needs;
+};
+
+// The tests a board with little RAM cannot hold, each with what it needs (specs/0132, F4-4).
+// Their buffers are referenced only from these tests, so the linker drops them from the image.
+const LeftOutTest kLeftOutTests[] = {
+    {"sha256 of a million bytes", "a 1,000,000-byte input buffer"},
+    {"frames round-trip and refuse damage", "two link frame buffers of 36,880 bytes each"},
+    {"a fresh board serves no model", "the link service's 204,800-byte buffer"},
+    {"a signed tree upload answers as anet-trees", "the link service's 204,800-byte buffer"},
+    {"an unsigned or changed upload is refused and the model stays",
+     "the link service's 204,800-byte buffer"},
+    {"uploads switch slots and roll back", "the link service's 204,800-byte buffer"},
+    {"a restart serves the active slot only if it verifies",
+     "the link service's 204,800-byte buffer"},
+    {"bad frames and sequences change nothing", "the link service's 204,800-byte buffer"},
+    {"a failed state write keeps the earlier model", "the link service's 204,800-byte buffer"},
+    {"tensor information describes the model",
+     "the person detection model: 300,568 bytes and an arena of at least 87,116 bytes"},
+    {"mismatched tensor access is refused",
+     "the person detection model: 300,568 bytes and an arena of at least 87,116 bytes"},
+    {"person detection gives the reference scores",
+     "the person detection model: 300,568 bytes and an arena of at least 87,116 bytes"},
+};
+#endif
 
 }  // namespace
 
@@ -145,6 +180,14 @@ int main() {
     }
   }
   const int total = static_cast<int>(sizeof(kTests) / sizeof(kTests[0]));
+#if defined(ANET_MICRO_TEST_SMALL_RAM)
+  for (const LeftOutTest& test : kLeftOutTests) {
+    Print("left out %s: needs %s\n", test.name, test.needs);
+  }
+  Print("%d of %d tests passed, %d left out for lack of RAM\n", total - failed_tests, total,
+        static_cast<int>(sizeof(kLeftOutTests) / sizeof(kLeftOutTests[0])));
+#else
   Print("%d of %d tests passed\n", total - failed_tests, total);
+#endif
   return failed_tests == 0 ? 0 : 1;
 }

@@ -25,11 +25,19 @@ uint16_t ReadLittleEndian16(const uint8_t* bytes) {
 
 uint8_t* Arena() { return arena; }
 
-uint8_t* PersonModelCopy() {
-  if (anet_test_person_model_size > kModelCopyBytes) {
+#if defined(ANET_MICRO_TEST_SMALL_RAM)
+const uint8_t* LoadCheckModel() { return anet_test_speech_model; }
+size_t LoadCheckModelSize() { return anet_test_speech_model_size; }
+#else
+const uint8_t* LoadCheckModel() { return anet_test_person_model; }
+size_t LoadCheckModelSize() { return anet_test_person_model_size; }
+#endif
+
+uint8_t* LoadCheckModelCopy() {
+  if (LoadCheckModelSize() > kModelCopyBytes) {
     return nullptr;
   }
-  std::memcpy(model_copy, anet_test_person_model, anet_test_person_model_size);
+  std::memcpy(model_copy, LoadCheckModel(), LoadCheckModelSize());
   return model_copy;
 }
 
