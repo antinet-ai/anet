@@ -3,8 +3,8 @@
   "engine": {
     "name": "anet",
     "version": "0.1.0",
-    "source_revision": "01148328",
-    "start_command": "TEST_MODEL=models/moe/LFM2-8B-A1B-Q4_K_M.gguf exec /Users/ibz/Desktop/antinet/engine/target/release/anet-coverage compare serve-anet --socket-file /var/folders/sr/_qzr7jy901l9kxb28f64f9nh0000gn/T/tmp.fBPOt9cqOo/anet.socket --ready-marker /var/folders/sr/_qzr7jy901l9kxb28f64f9nh0000gn/T/tmp.fBPOt9cqOo/anet.ready --threads 4 --at-once 4 --context 4096 --priority normal",
+    "source_revision": "71d7e19d",
+    "start_command": "TEST_MODEL=models/moe/LFM2-8B-A1B-Q4_K_M.gguf exec /Users/ibz/Desktop/antinet/engine/target/release/anet-coverage compare serve-anet --socket-file /var/folders/sr/_qzr7jy901l9kxb28f64f9nh0000gn/T/tmp.guzQ7aFQoY/anet.socket --ready-marker /var/folders/sr/_qzr7jy901l9kxb28f64f9nh0000gn/T/tmp.guzQ7aFQoY/anet.ready --threads 4 --at-once 4 --context 4096 --priority normal ",
     "runtime_under_it": "llama.cpp as pinned by llama-cpp-2 0.1.154",
     "gpu": "none (CPU only)"
   },
@@ -21,135 +21,135 @@
   "cells": {
     "at_once_16.first_token_95th": {
       "measured": {
-        "median": 25.121106875,
-        "lowest": 0.36137825,
-        "highest": 25.815488,
+        "median": 44.845263542,
+        "lowest": 0.569116459,
+        "highest": 44.845559916,
         "unit": "s",
         "better": "lower"
       }
     },
     "at_once_16.first_token_median": {
       "measured": {
-        "median": 11.806931,
-        "lowest": 0.36137825,
-        "highest": 25.815488,
+        "median": 19.5161020625,
+        "lowest": 0.569116459,
+        "highest": 44.845559916,
         "unit": "s",
         "better": "lower"
       }
     },
     "at_once_16.total_output_rate": {
       "measured": {
-        "median": 70.50835313328875,
-        "lowest": 63.68505336403672,
-        "highest": 73.85886220705005,
+        "median": 46.67518672486393,
+        "lowest": 36.52508652521378,
+        "highest": 46.85655835475873,
         "unit": "tokens/s",
         "better": "higher"
       }
     },
     "at_once_4.first_token_95th": {
       "measured": {
-        "median": 1.3569585,
-        "lowest": 0.356101917,
-        "highest": 1.3569585,
+        "median": 2.545101625,
+        "lowest": 0.5641495,
+        "highest": 2.545101625,
         "unit": "s",
         "better": "lower"
       }
     },
     "at_once_4.first_token_median": {
       "measured": {
-        "median": 1.3379958539999999,
-        "lowest": 0.356101917,
-        "highest": 1.3569585,
+        "median": 2.2242179789999996,
+        "lowest": 0.5641495,
+        "highest": 2.545101625,
         "unit": "s",
         "better": "lower"
       }
     },
     "at_once_4.total_output_rate": {
       "measured": {
-        "median": 70.93883975467718,
-        "lowest": 69.52259308004096,
-        "highest": 72.83157024635861,
+        "median": 44.590668549112834,
+        "lowest": 33.197088212641575,
+        "highest": 47.39287724711336,
         "unit": "tokens/s",
         "better": "higher"
       }
     },
     "at_once_4_deep_1000.seconds_for_all": {
       "measured": {
-        "median": 41.282453875,
-        "lowest": 40.0176995,
-        "highest": 46.445024291,
+        "median": 62.05829275,
+        "lowest": 59.537562416,
+        "highest": 76.143920875,
         "unit": "s",
         "better": "lower"
       }
     },
     "at_once_4_deep_1000.slowest_first_token": {
       "measured": {
-        "median": 34.980302875,
-        "lowest": 33.589965625,
-        "highest": 39.784766125,
+        "median": 52.305396084,
+        "lowest": 50.183738417,
+        "highest": 63.920819375,
         "unit": "s",
         "better": "lower"
       }
     },
     "at_once_4_deep_2000.seconds_for_all": {
       "measured": {
-        "median": 75.318415791,
-        "lowest": 73.042723958,
-        "highest": 79.634212958,
+        "median": 111.880264333,
+        "lowest": 109.580295291,
+        "highest": 142.328307,
         "unit": "s",
         "better": "lower"
       }
     },
     "at_once_4_deep_2000.slowest_first_token": {
       "measured": {
-        "median": 68.435472417,
-        "lowest": 66.597837,
-        "highest": 72.829255417,
+        "median": 102.294031125,
+        "lowest": 99.660621583,
+        "highest": 129.101827125,
         "unit": "s",
         "better": "lower"
       }
     },
     "long_prompt.first_token": {
       "measured": {
-        "median": 14.198732542,
-        "lowest": 13.987103834,
-        "highest": 15.448949083,
+        "median": 26.10325775,
+        "lowest": 23.676201542,
+        "highest": 28.170881708,
         "unit": "s",
         "better": "lower"
       }
     },
     "long_prompt.output_rate": {
       "measured": {
-        "median": 52.29180835393599,
-        "lowest": 35.65602517804548,
-        "highest": 58.86283122914779,
+        "median": 35.477248178284036,
+        "lowest": 30.893414507575745,
+        "highest": 40.54170596783866,
         "unit": "tokens/s",
         "better": "higher"
       }
     },
     "memory.peak": {
       "measured": {
-        "median": 5138.97664642334,
-        "lowest": 5138.835975646973,
-        "highest": 5145.570350646973,
+        "median": 5263.898590087891,
+        "lowest": 5237.070442199707,
+        "highest": 5267.804840087891,
         "unit": "MiB",
         "better": "lower"
       }
     },
     "repeated_prompt.first_token": {
       "measured": {
-        "median": 15.28424675,
-        "lowest": 14.188807125,
-        "highest": 16.816876917,
+        "median": 0.079542917,
+        "lowest": 0.078277834,
+        "highest": 0.089326792,
         "unit": "s",
         "better": "lower"
       }
     },
     "schema.output_rate": {
       "measured": {
-        "median": 60.326913075692254,
-        "lowest": 53.44715673574009,
-        "highest": 62.316962647272504,
+        "median": 37.821575444996746,
+        "lowest": 29.02425676087766,
+        "highest": 42.09267229141955,
         "unit": "tokens/s",
         "better": "higher"
       }
@@ -165,27 +165,27 @@
     },
     "short_prompt.first_token": {
       "measured": {
-        "median": 0.347971209,
-        "lowest": 0.333173834,
-        "highest": 0.400831708,
+        "median": 0.586538875,
+        "lowest": 0.488461542,
+        "highest": 0.627482833,
         "unit": "s",
         "better": "lower"
       }
     },
     "short_prompt.output_rate": {
       "measured": {
-        "median": 62.277756218259256,
-        "lowest": 60.708892256740974,
-        "highest": 67.66430372635212,
+        "median": 38.79615480324629,
+        "lowest": 35.12456029910361,
+        "highest": 46.488970097237264,
         "unit": "tokens/s",
         "better": "higher"
       }
     },
     "start.first_answer": {
       "measured": {
-        "median": 25.480401292,
-        "lowest": 25.361322917,
-        "highest": 47.602965541,
+        "median": 12.553154750000001,
+        "lowest": 9.117605584,
+        "highest": 31.491294625,
         "unit": "s",
         "better": "lower"
       }
@@ -195,6 +195,6 @@
     "at_once_4_deep_1000.prompt_tokens": "1141 to 1142 in each request",
     "at_once_4_deep_2000.prompt_tokens": "2257 to 2257 in each request",
     "long_prompt.prompt_tokens": "2045",
-    "repeated_prompt.cached_tokens": "up to 0 prompt tokens reported as cached"
+    "repeated_prompt.cached_tokens": "up to 2044 prompt tokens reported as cached"
   }
 }
