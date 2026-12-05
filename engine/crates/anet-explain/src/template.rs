@@ -7,6 +7,7 @@ use tracing::trace;
 use crate::{
     chat::{Message, Role},
     errors::SelectTemplateError,
+    template_markers::prepare_template_text,
 };
 
 fn strftime_now(format_str: &str) -> String {
@@ -55,7 +56,7 @@ impl ChatTemplate {
         trace!("Loading chat template: {}", original_template);
 
         let mut template = Self {
-            template: original_template.to_string(),
+            template: prepare_template_text(original_template).into_owned(),
             bos_token: bos_token.to_string(),
             eos_token: eos_token.to_string(),
             typed_content: false,
@@ -433,5 +434,90 @@ mod tests {
         // The template now includes empty thinking blocks for assistant messages
         let expected5 = "<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nHi there!<|im_end|>\n";
         assert_eq!(rendered5, expected5);
+    }
+
+    const ASSISTANT_TURN_MARKERS_TEMPLATE: &str =
+        include_str!("../tests/fixtures/chat_templates/assistant_turn_markers.jinja");
+
+    fn two_turn_chat() -> Vec<Message> {
+        vec![
+            Message::new_system("You are terse.".into()),
+            Message::new_user("What is 2+2?".into()),
+            Message::new_assistant("<think>Adding two and two.</think>4".into()),
+            Message::new_user("And 3+3?".into()),
+        ]
+    }
+
+    fn render_two_turn_chat(template: &str) -> String {
+        let ctx = ChatTemplateContext::new(HashMap::new());
+        ChatTemplate::new(template, "<|startoftext|>", "<|im_end|>")
+            .unwrap()
+            .render(&two_turn_chat(), &ctx)
+            .unwrap()
+    }
+
+    #[test]
+    fn assistant_turn_markers_render_as_if_absent() {
+        let without_markers = ASSISTANT_TURN_MARKERS_TEMPLATE
+            .replace("{%- generation -%}", "")
+            .replace("{%- endgeneration -%}", "");
+        let plain_markers = ASSISTANT_TURN_MARKERS_TEMPLATE
+            .replace("{%- generation -%}", "{% generation %}")
+            .replace("{%- endgeneration -%}", "{% endgeneration %}");
+        assert_ne!(without_markers, ASSISTANT_TURN_MARKERS_TEMPLATE);
+        assert_ne!(plain_markers, ASSISTANT_TURN_MARKERS_TEMPLATE);
+
+        let expected = "<|startoftext|><|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nWhat is 2+2?<|im_end|>\n<|im_start|>assistant\n4<|im_end|>\n<|im_start|>user\nAnd 3+3?<|im_end|>\n<|im_start|>assistant\n";
+        assert_eq!(render_two_turn_chat(&without_markers), expected);
+        assert_eq!(
+            render_two_turn_chat(ASSISTANT_TURN_MARKERS_TEMPLATE),
+            expected
+        );
+        assert_eq!(render_two_turn_chat(&plain_markers), expected);
+    }
+
+    #[test]
+    fn a_template_without_markers_is_compiled_as_written() {
+        let template = "{%- for message in messages -%}{{ message.content }}{%- endfor -%}";
+        let chat_template = ChatTemplate::new(template, "", "").unwrap();
+        assert_eq!(chat_template.template, template);
+    }
+
+    #[test]
+    fn an_unpaired_marker_is_refused_at_load() {
+        for template in [
+            "{% generation %}{{ messages[0].content }}",
+            "{{ messages[0].content }}{% endgeneration %}",
+        ] {
+            let error = ChatTemplate::new(template, "", "").err().unwrap();
+            assert_eq!(
+                error.kind(),
+                minijinja::ErrorKind::SyntaxError,
+                "{template:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_words_outside_a_marker_tag_render_unchanged() {
+        let ctx = ChatTemplateContext::new(HashMap::new());
+        let messages = [Message::new_user("hi".into())];
+        let cases = [
+            (
+                "{{ \"{% generation %}\" }}{{ messages[0].content }}",
+                "{% generation %}hi",
+            ),
+            (
+                "{% set generation = 1 %}{{ generation }}{{ messages[0].content }}",
+                "1hi",
+            ),
+        ];
+        for (template, expected) in cases {
+            let rendered = ChatTemplate::new(template, "", "")
+                .unwrap()
+                .render(&messages, &ctx)
+                .unwrap();
+            assert_eq!(rendered, expected, "{template:?}");
+        }
     }
 }
