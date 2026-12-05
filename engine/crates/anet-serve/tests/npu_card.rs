@@ -98,6 +98,7 @@ fn stub_npu_card_worker() {
             ToWorker::LanguageModel { .. }
             | ToWorker::LanguageModelFiles { .. }
             | ToWorker::Generate { .. }
+            | ToWorker::Count { .. }
             | ToWorker::Transcribe { .. } => reply(
                 request,
                 &FromWorker::Refused {
@@ -358,6 +359,7 @@ fn a_language_model_without_a_card_is_read_then_refused() {
             top_k: Some(1),
             seed: None,
         },
+        json_schema: None,
     };
     let answer = worker.ask(&generate, None);
     assert!(
