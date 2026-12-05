@@ -364,6 +364,13 @@ pub fn read_file(file: &std::fs::File) -> Result<GgufHeader, GgufError> {
     Parser::new(reader, length).header()
 }
 
+/// Reads the header from `reader`, positioned at the start of a file of
+/// `length` bytes, for a caller that reads the file through a checking
+/// reader rather than a plain handle (specs/0137, CVL-2).
+pub fn read_reader(reader: impl Read, length: u64) -> Result<GgufHeader, GgufError> {
+    Parser::new(io::BufReader::new(reader), length).header()
+}
+
 /// Parses a header from bytes, which must be the whole file (or the whole
 /// input, for the fuzz target): the tensor data is checked against the
 /// length of `bytes`.

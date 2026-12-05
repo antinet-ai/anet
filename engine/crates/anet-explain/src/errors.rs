@@ -103,6 +103,15 @@ pub enum LoadModelError {
     VerifiedFileDuplication(#[source] std::io::Error),
     #[error("Could not hand the verified model file to llama.cpp: {0}")]
     VerifiedFileHandoff(&'static str),
+    /// A chunk of the stored model file no longer matches the digest
+    /// recorded when it was verified, so nothing of it was used (specs/0137,
+    /// CVL-3).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[error("The model file changed after it was verified: {0}")]
+    ChangedAfterVerification(#[source] anet_trust::ChunkReadError),
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[error("Could not open a stream over the verified model file: {0}")]
+    VerifiedStream(#[source] std::io::Error),
     #[error(
         "The security log could not record the model load, so the model was not handed out: {0}"
     )]

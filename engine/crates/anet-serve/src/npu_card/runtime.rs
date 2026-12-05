@@ -150,6 +150,10 @@ impl<R: ModelRuntime> ModelRuntime for WithCard<R> {
     fn budget_bytes(&self) -> u64 {
         self.inner.budget_bytes()
     }
+
+    fn reads_verified_chunks(&self) -> bool {
+        self.inner.reads_verified_chunks()
+    }
 }
 
 impl<R: ModelRuntime> WithCard<R> {

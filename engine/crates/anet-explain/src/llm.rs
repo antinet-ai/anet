@@ -424,6 +424,19 @@ fn plan_weights(
         ComputeDevice::Cpu { repack } => {
             let estimate = memory::model_memory(header, &memory::RepackCpu::of_build(), repack)?;
             let device = PlannedDevice::Cpu { repack };
+            // A chunk-verified entry is read once into the runtime's
+            // buffers, never mapped, and nothing of it stays but one chunk
+            // and the digest list while it loads (specs/0137, CVL-4).
+            if let Some(stream_bytes) = verified_chunk_stream_bytes(files) {
+                let held_bytes = estimate.kept_reservation(true);
+                return Ok(WeightsPlan {
+                    model_memory: estimate,
+                    device,
+                    use_mmap: false,
+                    loading_bytes: held_bytes.saturating_add(stream_bytes),
+                    held_bytes,
+                });
+            }
             let held_bytes = estimate.kept_reservation(sealed);
             if sealed && estimate.repack > 0 {
                 return Ok(WeightsPlan {
@@ -443,6 +456,11 @@ fn plan_weights(
             })
         }
         ComputeDevice::Gpu { serving } => {
+            if reads_verified_chunks(files) {
+                return Err(LoadModelError::VerifiedFileHandoff(
+                    "a chunk-verified model file is read on the CPU only",
+                ));
+            }
             let entry_bytes = entry_bytes_of(files)?;
             let (device_index, card) = memory::gpu_card()?;
             let context_bytes = serving_context_memory(shape, serving)?.reservation();
@@ -516,9 +534,19 @@ fn serving_context_memory(
 }
 
 /// The header is read through the handle the file was verified through
-/// where the platform has one (specs/0002, WIN-10), and by its verified
-/// path elsewhere.
+/// where the platform has one (specs/0002, WIN-10), through the checking
+/// reader of a chunk-verified entry, so the load is planned from verified
+/// bytes (specs/0137, CVL-2), and by its verified path elsewhere.
 fn read_header(files: &dyn ModelFiles) -> Result<anet_gguf::GgufHeader, LoadModelError> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if let Some(chunks) = files.entry_chunks() {
+        let mut reader = chunks.reader();
+        let header = anet_gguf::read_reader(&mut reader, chunks.size());
+        if let Some(failure) = reader.take_failure() {
+            return Err(LoadModelError::ChangedAfterVerification(failure));
+        }
+        return Ok(header.map_err(MemoryError::Header)?);
+    }
     #[cfg(windows)]
     let header = anet_gguf::read_file(files.entry_file());
     #[cfg(not(windows))]
@@ -544,6 +572,12 @@ pub trait ModelFiles: Send + Sync + std::fmt::Debug + 'static {
     fn entry_bytes(&self) -> std::io::Result<u64>;
     fn projector(&self) -> Option<ProjectorFile<'_>>;
     fn is_sealed_in_memory(&self) -> bool;
+    /// The entry in the chunk-verified form, which a CPU load reads through
+    /// a checking stream instead of a copy (specs/0137, CVL-2).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn entry_chunks(&self) -> Option<&anet_trust::VerifiedChunks> {
+        None
+    }
 }
 
 /// The bundle's `mmproj.gguf` as it was verified.
@@ -588,6 +622,43 @@ impl ModelFiles for VerifiedBundle {
     fn is_sealed_in_memory(&self) -> bool {
         VerifiedBundle::is_sealed_in_memory(self)
     }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn entry_chunks(&self) -> Option<&anet_trust::VerifiedChunks> {
+        VerifiedBundle::entry_chunks(self)
+    }
+}
+
+/// Whether the entry reaches the loader in the chunk-verified form.
+fn reads_verified_chunks(files: &dyn ModelFiles) -> bool {
+    verified_chunk_stream_bytes(files).is_some()
+}
+
+/// What reading a chunk-verified entry holds besides the loaded weights:
+/// one chunk and the digest list. `None` for any other entry.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn verified_chunk_stream_bytes(files: &dyn ModelFiles) -> Option<u64> {
+    files
+        .entry_chunks()
+        .map(|chunks| anet_trust::VerifiedChunks::memory_bytes_for(chunks.size()))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn verified_chunk_stream_bytes(_files: &dyn ModelFiles) -> Option<u64> {
+    None
+}
+
+/// What a load through verified chunks holds besides the weights, for an
+/// entry of `file_bytes`, so a listing can state the load's peak (specs/0137,
+/// CVL-5). Zero where no load reads verified chunks.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn verified_chunk_stream_bytes_for(file_bytes: u64) -> u64 {
+    anet_trust::VerifiedChunks::memory_bytes_for(file_bytes)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn verified_chunk_stream_bytes_for(_file_bytes: u64) -> u64 {
+    0
 }
 
 /// What a context is opened for, which decides its micro-batch and so its
@@ -733,6 +804,27 @@ impl LoadRecord {
         }
     }
 
+    /// Records `ModelLoadRefused` for a model file found changed after its
+    /// verification, naming the chunk (specs/0137, CVL-3), and returns the
+    /// refusal; other refusals pass through as they are.
+    pub fn refusal_recorded(&self, refusal: LoadModelError) -> LoadModelError {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let LoadModelError::ChangedAfterVerification(failure) = &refusal {
+            let event =
+                SecurityEvent::new(SecurityEventKind::ModelLoadRefused, SECURITY_EVENT_SOURCE)
+                    .field("bundle", self.digest)
+                    .field("chunk", failure.chunk_index())
+                    .display_field("error", &refusal);
+            if let Err(log) = self.security_log.record(event) {
+                return LoadModelError::SecurityLogAfterRefusal {
+                    refusal: Box::new(refusal),
+                    log,
+                };
+            }
+        }
+        refusal
+    }
+
     /// Records `ModelLoaded`. `worker_process` names the process that holds
     /// the model when it is not this one (specs/0028, WRK-4).
     pub fn record_loaded(
@@ -824,7 +916,8 @@ pub fn get_model(
 ) -> Result<Model, LoadModelError> {
     authorize_load(session, &bundle)?;
     let record = LoadRecord::of(&bundle);
-    let model = load_files(Box::new(bundle), device, n_threads, budget)?;
+    let model = load_files(Box::new(bundle), device, n_threads, budget)
+        .map_err(|error| record.refusal_recorded(error))?;
     // The load is recorded before the model is handed out, and a record
     // that cannot be written drops the model (specs/0003, LOG-6).
     record.record_loaded(&model.loaded_facts(), None)?;
@@ -921,7 +1014,12 @@ fn load_planned(
     let load_span = info_span!("model_load", path = %real_model_path.display());
     let _guard = load_span.enter();
 
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let loaded = match files.entry_chunks() {
+        Some(chunks) => load_through_verified_chunks(chunks, &model_params)?,
+        None => LlamaModel::load_from_file(&LLAMA_BACKEND, real_model_path, &model_params),
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
     let loaded = LlamaModel::load_from_file(&LLAMA_BACKEND, real_model_path, &model_params);
     // A second open by path could be redirected by a junction, so Windows
     // loads through the handle the file was verified and pinned through
@@ -988,6 +1086,28 @@ fn load_planned(
 }
 
 const SECURITY_EVENT_SOURCE: &str = env!("CARGO_PKG_NAME");
+
+/// Loads the model through a stream that serves only verified chunks of
+/// the stored file (specs/0137, CVL-2). A chunk that fails ends the load
+/// with the integrity error, whatever the runtime made of the short read,
+/// and drops anything it built (CVL-3).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn load_through_verified_chunks(
+    chunks: &anet_trust::VerifiedChunks,
+    model_params: &LlamaModelParams,
+) -> Result<Result<LlamaModel, llama_cpp_2::LlamaModelLoadError>, LoadModelError> {
+    let mut stream =
+        crate::chunk_stream::ChunkStream::open(chunks).map_err(LoadModelError::VerifiedStream)?;
+    // SAFETY: the stream stays open until after the call returns, and the
+    // runtime reads it only during the call.
+    let loaded = unsafe {
+        LlamaModel::load_from_file_ptr(&LLAMA_BACKEND, stream.as_ptr().cast(), model_params)
+    };
+    if let Some(failure) = stream.take_failure() {
+        return Err(LoadModelError::ChangedAfterVerification(failure));
+    }
+    Ok(loaded)
+}
 
 /// Opens the projector through llama.cpp beside the loaded model, which
 /// checks that the two fit (the projector's embedding width against the

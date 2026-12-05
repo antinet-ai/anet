@@ -140,6 +140,12 @@ impl ModelRuntime for WorkerRuntime {
     fn budget_bytes(&self) -> u64 {
         self.budget.memory_bytes()
     }
+
+    /// A worker receives sealed copies (specs/0028, WRK-5), which this
+    /// spec leaves as they are (specs/0137, CVL-8).
+    fn reads_verified_chunks(&self) -> bool {
+        false
+    }
 }
 
 impl WorkerModel {

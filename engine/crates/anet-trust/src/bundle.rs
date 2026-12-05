@@ -54,6 +54,12 @@ enum FileGuard {
     /// mappings be checked against the file that was hashed.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     StoredDescriptor(std::fs::File),
+    /// The stored file, open read-only, with the digest of every chunk
+    /// recorded in the pass that checked its signed digest; a loader reads
+    /// it only through `VerifiedChunks`, which serves no byte of a chunk
+    /// that changed (specs/0137, CVL-1, CVL-2).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    ChunkVerified(crate::verified_chunks::VerifiedChunks),
     /// The stored file, hashed through a handle that lets nobody else write,
     /// delete or rename it, or rename any directory above it. The loader
     /// must read through the handle, because a second open by path could
@@ -92,6 +98,19 @@ impl VerifiedFile {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn chunk_verified(
+        name: String,
+        path: PathBuf,
+        chunks: crate::verified_chunks::VerifiedChunks,
+    ) -> Self {
+        Self {
+            name,
+            path,
+            guard: FileGuard::ChunkVerified(chunks),
+        }
+    }
+
     #[cfg(windows)]
     pub(crate) fn pinned_file(name: String, path: PathBuf, pinned_file: std::fs::File) -> Self {
         Self {
@@ -120,6 +139,8 @@ impl VerifiedFile {
             FileGuard::SealedCopy(_) => true,
             #[cfg(any(target_os = "linux", target_os = "android"))]
             FileGuard::StoredDescriptor(_) => false,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            FileGuard::ChunkVerified(_) => false,
             #[cfg(windows)]
             FileGuard::PinnedFile(_) => false,
             #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
@@ -132,6 +153,8 @@ impl VerifiedFile {
         match &self.guard {
             #[cfg(any(target_os = "linux", target_os = "android"))]
             FileGuard::SealedCopy(file) | FileGuard::StoredDescriptor(file) => file,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            FileGuard::ChunkVerified(chunks) => chunks.file(),
             #[cfg(windows)]
             FileGuard::PinnedFile(file) => file,
         }
@@ -307,6 +330,16 @@ impl VerifiedBundle {
     /// when it does not need to.
     pub fn is_sealed_in_memory(&self) -> bool {
         self.files[self.entry_index].is_sealed_copy()
+    }
+
+    /// The entry file in the chunk-verified form, where the bundle was
+    /// verified in that form (specs/0137, CVL-2).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn entry_chunks(&self) -> Option<&crate::verified_chunks::VerifiedChunks> {
+        match &self.files[self.entry_index].guard {
+            FileGuard::ChunkVerified(chunks) => Some(chunks),
+            _ => None,
+        }
     }
 
     /// The directory the files are loaded from when they are not sealed

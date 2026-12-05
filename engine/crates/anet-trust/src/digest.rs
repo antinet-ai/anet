@@ -16,7 +16,7 @@ impl Sha256Digest {
         Self::from_aws_lc(digest)
     }
 
-    fn from_aws_lc(digest: aws_lc_rs::digest::Digest) -> Self {
+    pub(crate) fn from_aws_lc(digest: aws_lc_rs::digest::Digest) -> Self {
         let mut bytes = [0u8; SHA256_OUTPUT_LEN];
         bytes.copy_from_slice(digest.as_ref());
         Self(bytes)

@@ -363,6 +363,11 @@ pub trait ModelRuntime: Send + Sync + 'static {
 
     /// The memory the engine's budget holds in all.
     fn budget_bytes(&self) -> u64;
+
+    /// Whether a CPU language-model load reads the stored file through
+    /// verified chunks instead of a sealed copy (specs/0137, CVL-2), which
+    /// decides what the listing states as its peak (CVL-5).
+    fn reads_verified_chunks(&self) -> bool;
 }
 
 struct LoadedModel<R: ModelRuntime> {
@@ -500,10 +505,20 @@ impl ModelRuntime for InProcessRuntime {
     ) -> Result<RuntimeModel<Self>, ServeError> {
         self.budget
             .set_compute_priority(WirePriority::of(settings.compute_priority).compute_priority());
+        let device = compute_device(settings, info.role.is_embedding())?;
+        // A CPU language model is read once into the runtime's buffers, so
+        // it is verified in chunks and read in place instead of through a
+        // sealed copy held beside them (specs/0137, CVL-2).
+        let reads_chunks = !info.role.is_embedding() && matches!(device, ComputeDevice::Cpu { .. });
+        let bundle = if reads_chunks {
+            self.store.verified_bundle_chunked(info.digest)?
+        } else {
+            self.store.verified_bundle(info.digest)?
+        };
         let model = Arc::new(get_model(
             session,
-            self.store.verified_bundle(info.digest)?,
-            compute_device(settings, info.role.is_embedding())?,
+            bundle,
+            device,
             self.budget.threads(),
             &self.budget,
         )?);
@@ -526,6 +541,10 @@ impl ModelRuntime for InProcessRuntime {
 
     fn budget_bytes(&self) -> u64 {
         self.budget.memory_bytes()
+    }
+
+    fn reads_verified_chunks(&self) -> bool {
+        anet_trust::MODEL_FILES_ARE_SEALED_COPIES
     }
 }
 
@@ -716,6 +735,30 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             error,
         })?;
         let kept_bytes = estimate.kept_reservation(anet_trust::MODEL_FILES_ARE_SEALED_COPIES);
+        // What the load holds at its peak beside what it keeps (specs/0137,
+        // CVL-5): one chunk and the digest list where a CPU language model
+        // is read through verified chunks, the whole sealed copy where it is
+        // read from one while its tensors are repacked.
+        let entry_bytes = || {
+            std::fs::metadata(&summary.entry_path)
+                .map(|metadata| metadata.len())
+                .map_err(|source| ServeError::Estimate {
+                    model: name.to_string(),
+                    error: anet_explain::errors::MemoryError::ModelFileUnreadable {
+                        path: summary.entry_path.display().to_string(),
+                        source,
+                    },
+                })
+        };
+        let load_peak_extra = if embedding || !matches!(settings.device, ServeDevice::Cpu) {
+            0
+        } else if self.runtime.reads_verified_chunks() {
+            anet_explain::llm::verified_chunk_stream_bytes_for(entry_bytes()?)
+        } else if anet_trust::MODEL_FILES_ARE_SEALED_COPIES && estimate.model.repack > 0 {
+            entry_bytes()?
+        } else {
+            0
+        };
         let (prefix_store_megabytes, prefix_store_bytes) = if embedding {
             (0, 0)
         } else {
@@ -742,7 +785,9 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             version: summary.version,
             signer: summary.signer,
             bytes: summary.bytes,
-            estimated_bytes: kept_bytes.saturating_add(prefix_store_bytes),
+            estimated_bytes: kept_bytes
+                .saturating_add(load_peak_extra)
+                .saturating_add(prefix_store_bytes),
             loaded,
             media,
             prefix_store_megabytes,
@@ -1287,6 +1332,10 @@ mod tests {
 
         fn budget_bytes(&self) -> u64 {
             0
+        }
+
+        fn reads_verified_chunks(&self) -> bool {
+            false
         }
     }
 

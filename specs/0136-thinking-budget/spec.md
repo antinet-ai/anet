@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | Ibrahim Rayamah's decision of 2026-12-05 to make the floor machine's fast tier answer sooner by capping its reasoning ("Reasoning cap + RAM"); the research in `research.md` beside this spec |
 | Affects | `engine/crates/anet-explain` (`token_selection.rs`: ending a thinking block at a budget; the request type that carries the budget; their tests), `engine/crates/anet-serve` (`api/types.rs`, `api/messages.rs`, `api/bounds.rs`, `worker/protocol.rs`: reading and bounding the budget; their tests), `docs/engine.md` |
 | Approved by | Ibrahim Rayamah, 2026-12-05 ("Approve spec 0136"; amendments: "Approve amendment", "Approve and commit") |
@@ -74,7 +74,7 @@ Out of scope:
 | TBG-5 | Unit tests: a negative, fractional, too large, wrongly typed or doubled budget, and an unknown `thinking.type` or `reasoning_effort`, each give 400 naming the field. | Passed 2026-12-06 (macOS and floor machine): `a_bad_exact_budget_is_refused_naming_its_field`, `a_bad_effort_is_refused_naming_its_field`, `a_bad_messages_thinking_is_refused_naming_its_field`, `both_chat_fields_together_are_refused`, and the request-level refusals. A worker without the engine's token choice refuses a budget by name: `a_thinking_budget_is_refused_naming_it` (NPU card, Linux). |
 | TBG-6 | Unit test over a fixture model without thinking markers. | Passed (macOS arm64, Qwen3 0.6B Q4_K_M test model, 2026-12-06) with the gate closed as it is for a model without markers: `a_budget_changes_nothing_when_the_answer_cannot_open_a_thinking_block` (thinking switched off, budget 0, same tokens as no budget). The test models all have markers, so the no-marker path is shown through the same closed gate. |
 | TBG-7 | Withdrawn. | — |
-| TBG-8 | Floor machine: the eight prompts of `research.md` C-18 through anet with budgets 64 and none, against the reference server's figures. | Owed |
+| TBG-8 | Floor machine: the eight prompts of `research.md` C-18 through anet with budgets 64 and none, against the reference server's figures. | Passed 2026-12-06 on the floor machine (commit after `7b7de2a3`, anet with specs/0137, 5 threads, greedy, streamed, one warm-up pass first): with a budget of 64 anet waited 3.69 s on average before the answer and took 129.1 s for all eight, against 4.17 s and 127.4 s for the reference server; with no budget 15.21 s and 197.8 s against 16.63 s and 222.6 s. The total is within 1.3%; the wait is 11.5% shorter than the reference's, outside the 10% band in anet's favour. All 32 answers finished. Found on the way: anet's greedy answers differ from the reference's from the thinking onward (thinking lengths and the timetable answer differ), tracked in `TODO.md`. |
 | TBG-9 | Withdrawn. | — |
 | TBG-10 | Unit test: under a grammar with a budget of 3, exactly the two markers and three thinking tokens are withheld and the rest is the answer's text. | Passed (macOS arm64, Qwen3 0.6B Q4_K_M test model, 2026-12-06): `a_budget_closes_the_withheld_thinking_block_before_the_grammar_applies`. |
 
@@ -110,3 +110,4 @@ Open-source search (SPEC-19): the runtime's reference server enforces a thinking
 | 2026-12-05 | Approved | Ibrahim Rayamah | Amendment approved ("Approve amendment"). |
 | 2026-12-06 | Draft | Claude for Ibrahim Rayamah | Second amendment, found while testing: `reasoning_tokens` includes the open and close markers, so TBG-9 (never above the budget) contradicted "as today"; TBG-9 withdrawn and replaced by TBG-10 (budget plus the two markers). No code depends on the choice. Awaiting approval. |
 | 2026-12-06 | Approved | Ibrahim Rayamah | Second amendment approved ("Approve and commit"). TBG-1 to TBG-6 and TBG-10 passed; TBG-8 owed on the floor machine once a site is set up there. |
+| 2026-12-06 | Implemented | Claude for Ibrahim Rayamah | TBG-8 measured on the floor machine after specs/0137 let the service load the model; every requirement not withdrawn has passed. |

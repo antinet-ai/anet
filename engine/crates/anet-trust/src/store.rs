@@ -263,7 +263,27 @@ impl ModelStore {
     /// handle is consumed by the model load it is passed to, so every load
     /// needs a fresh call here.
     pub fn verified_bundle(&self, digest: Sha256Digest) -> Result<VerifiedBundle, StoreError> {
-        match self.verify_stored_bundle(digest) {
+        self.verified_bundle_in(digest, None)
+    }
+
+    /// `verified_bundle` with the entry file in the chunk-verified form
+    /// where the platform makes sealed copies, so a loader that reads the
+    /// model once can read the stored file without a second copy of it in
+    /// memory (specs/0137, CVL-1, CVL-2). Elsewhere it is `verified_bundle`.
+    pub fn verified_bundle_chunked(
+        &self,
+        digest: Sha256Digest,
+    ) -> Result<VerifiedBundle, StoreError> {
+        let entry_guard = MODEL_FILES_ARE_SEALED_COPIES.then_some(FileGuardKind::ChunkVerified);
+        self.verified_bundle_in(digest, entry_guard)
+    }
+
+    fn verified_bundle_in(
+        &self,
+        digest: Sha256Digest,
+        entry_guard: Option<FileGuardKind>,
+    ) -> Result<VerifiedBundle, StoreError> {
+        match self.verify_stored_bundle(digest, entry_guard) {
             Ok(bundle) => {
                 let event =
                     SecurityEvent::new(SecurityEventKind::BundleVerified, SECURITY_EVENT_SOURCE)
@@ -414,7 +434,11 @@ impl ModelStore {
         Ok(bytes)
     }
 
-    fn verify_stored_bundle(&self, digest: Sha256Digest) -> Result<VerifiedBundle, StoreError> {
+    fn verify_stored_bundle(
+        &self,
+        digest: Sha256Digest,
+        entry_guard: Option<FileGuardKind>,
+    ) -> Result<VerifiedBundle, StoreError> {
         let directory = self.existing_bundle_directory(digest)?;
         let envelope_bytes = read_envelope(&directory.join(ENVELOPE_FILE_NAME))?;
         let checked = self.check_envelope(&envelope_bytes)?;
@@ -433,7 +457,13 @@ impl ModelStore {
             .manifest
             .files
             .iter()
-            .map(|file| verify_bundle_file(&directory.join(&file.name), file, guard))
+            .map(|file| {
+                let file_guard = match entry_guard {
+                    Some(entry_guard) if file.name == checked.manifest.entry => entry_guard,
+                    _ => guard,
+                };
+                verify_bundle_file(&directory.join(&file.name), file, file_guard)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(VerifiedBundle::new(
             digest,
@@ -711,6 +741,9 @@ pub const MODEL_FILES_ARE_SEALED_COPIES: bool =
 enum FileGuardKind {
     SealedCopy,
     InPlace,
+    /// Verified in place with a digest per chunk (specs/0137, CVL-1); asked
+    /// for only for a bundle's entry file.
+    ChunkVerified,
 }
 
 impl FileGuardKind {
@@ -734,6 +767,14 @@ fn verify_bundle_file(
 
     regular_file_metadata(path)?;
     let mut stored_file = fs::File::open(path).map_err(io_error("open", path))?;
+    if guard == FileGuardKind::ChunkVerified {
+        let chunks = crate::verified_chunks::VerifiedChunks::verify(path, stored_file, expected)?;
+        return Ok(VerifiedFile::chunk_verified(
+            expected.name.clone(),
+            path.to_path_buf(),
+            chunks,
+        ));
+    }
     if guard == FileGuardKind::InPlace {
         let (digest, byte_count) =
             hash_reader(&mut stored_file, expected.size + 1).map_err(io_error("read", path))?;
