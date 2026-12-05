@@ -5,7 +5,7 @@
 | Status | Approved |
 | Implements | Ibrahim Rayamah's decision of 2026-12-05 to make the floor machine's fast tier answer sooner by capping its reasoning ("Reasoning cap + RAM"); the research in `research.md` beside this spec |
 | Affects | `engine/crates/anet-explain` (`token_selection.rs`: ending a thinking block at a budget; the request type that carries the budget; their tests), `engine/crates/anet-serve` (`api/types.rs`, `api/messages.rs`, `api/bounds.rs`, `worker/protocol.rs`: reading and bounding the budget; their tests), `docs/engine.md` |
-| Approved by | Ibrahim Rayamah, 2026-12-05 ("Approve spec 0136") |
+| Approved by | Ibrahim Rayamah, 2026-12-05 ("Approve spec 0136"; amendment: "Approve amendment") |
 | Model change | No |
 
 ## Problem and outcome
@@ -30,6 +30,8 @@ Let each request cap the thinking block of a reasoning model by a token budget, 
 - **Read from source** (`anet-serve/src/api/messages.rs`, `api/types.rs`, `api/responses/request.rs` at `1e09aff3`): `MessagesRequest` has no `thinking` field and unknown fields are ignored; `ChatCompletionRequest` has no `reasoning_effort`; the Responses API refuses `reasoning` with a message pointing to `chat_template_kwargs`.
 - **Cited** (Anthropic extended-thinking documentation, docs.anthropic.com, read 2026-12-05): `thinking` is `{"type": "enabled", "budget_tokens": N}`, with `budget_tokens` at least 1,024 and below `max_tokens`; the fixed-budget form is being replaced by adaptive thinking on the newest hosted models. **Guess**: the `{"type": "disabled"}` form exists in the API reference; not re-read, confirmed when TBG-4 is implemented against the published request schema.
 - **Cited** (OpenAI Chat Completions reference and reasoning guide, developers.openai.com, read 2026-12-05): `reasoning_effort` takes `none`, `minimal`, `low`, `medium`, `high` and `xhigh` (the guide adds `max` for some models); which values a model accepts varies by model. It names an effort, not a token count.
+- **Read from source** (`anet-trust/src/security_log.rs`, `anet-serve/src/api/mod.rs` at `dfbcd875`): the security log has no per-request event for a chat; a refused bound is logged as `RequestRefused` with the field name.
+- **Read from source** (`anet-explain/src/token_selection.rs`, `sampler_config.rs` at `dfbcd875`): the thinking gate is used only when a grammar applies; without one, thinking text streams as answer content and `reasoning_tokens` is 0.
 - **Read from source** (`common/reasoning-budget.cpp` in `vendor/`): the reference server ends thinking by forcing the close marker once the budget is spent, which is the behaviour measured in C-18.
 
 ## Scope
@@ -38,13 +40,13 @@ In scope:
 
 - A thinking budget in tokens on the Messages API (`thinking`) and the Chat Completions API (`reasoning_effort` and an engine field `thinking_budget_tokens`), carried to the worker and enforced while tokens are chosen.
 - Bounds and refusals for every budget value a caller can send.
-- The budget in the security-relevant request log entry the engine already writes for a chat request.
 
 Out of scope:
 
 - A per-model or per-site default budget (a request without a budget is answered as today; a later spec can add a default).
 - The Responses API, which keeps refusing `reasoning`; tracked in TODO.md.
 - Judging answer quality under a budget beyond the owed check TBG-8.
+- Logging each chat request: the engine writes no per-request entry for a chat today (refusals, loads and access are logged), and a budget is not a security setting, so none is added here.
 
 ## Requirements
 
@@ -56,21 +58,23 @@ Out of scope:
 | TBG-4 | The Messages API SHALL read `thinking` as `{"type": "enabled", "budget_tokens": N}` (budget N) or `{"type": "disabled"}` (budget 0). The Chat Completions API SHALL read `thinking_budget_tokens` as the budget, and `reasoning_effort` as a budget of 0 for `none` and `minimal`, 64 for `low`, 256 for `medium` and no budget for `high`, `xhigh` and `max`. |
 | TBG-5 | IF a request's `thinking` is not one of the two forms in TBG-4, its `budget_tokens` is not a whole number from 0 to the request's `max_tokens`, `thinking_budget_tokens` is not such a number, `reasoning_effort` is not one of the seven names in TBG-4, or a request carries both `thinking_budget_tokens` and `reasoning_effort`, THEN the engine SHALL refuse the request with status 400 and an error that names the field, before any token is chosen. |
 | TBG-6 | IF a request carries a thinking budget for a model whose vocabulary has no single-token thinking markers, THEN the engine SHALL answer as it does today and SHALL report 0 reasoning tokens. |
-| TBG-7 | The engine SHALL report the thinking tokens spent in `reasoning_tokens` as today, SHALL never report more than the budget, and SHALL record the budget (or its absence) in the request's log entry. |
+| TBG-7 | Withdrawn 2026-12-05: it asked for the budget in a per-request log entry that the engine does not write (see Context); replaced by TBG-9. |
 | TBG-8 | WHEN LFM2.5-8B-A1B runs on the floor machine through `anet run` or the HTTP API with a 64-token budget, the engine SHALL return a complete answer, and its wait before the answer and total time SHALL be within 10% of the reference server's at the same budget on the same prompts. |
+| TBG-9 | The engine SHALL report `reasoning_tokens` as it does today (the thinking tokens withheld under a grammar) and SHALL never report more than the request's budget. |
 
 ## Verification
 
 | ID | How it is shown | Evidence so far |
 |---|---|---|
 | TBG-1 | Unit test over a fixture model with thinking markers: a budget of 3 gives exactly 3 thinking tokens followed by the close token. | Owed |
-| TBG-2 | Unit test: budget 0 gives an answer whose first token is not inside a thinking block and 0 reasoning tokens. | Owed |
+| TBG-2 | Unit test: with budget 0, the close marker directly follows the open marker the model chose, and 0 reasoning tokens are reported. | Owed |
 | TBG-3 | The existing thinking and grammar tests pass unchanged; a test with no budget gives the same tokens as before (`cargo test -p anet-explain --lib`). | Owed |
 | TBG-4 | Unit tests in `anet-serve` for each accepted form and each `reasoning_effort` name. | Owed |
 | TBG-5 | Unit tests: a negative, fractional, too large, wrongly typed or doubled budget, and an unknown `thinking.type` or `reasoning_effort`, each give 400 naming the field. | Owed |
 | TBG-6 | Unit test over a fixture model without thinking markers. | Owed |
-| TBG-7 | Unit test of `reasoning_tokens` under a budget; a log test that the entry carries the budget. | Owed |
+| TBG-7 | Withdrawn. | — |
 | TBG-8 | Floor machine: the eight prompts of `research.md` C-18 through anet with budgets 64 and none, against the reference server's figures. | Owed |
+| TBG-9 | Unit test: under a grammar with a budget of 3, `reasoning_tokens` is at most 3. | Owed |
 
 ## Design
 
@@ -100,3 +104,5 @@ Open-source search (SPEC-19): the runtime's reference server enforces a thinking
 |---|---|---|---|
 | 2026-12-05 | Draft | Claude for Ibrahim Rayamah | Written after the floor-machine measurement round (`research.md`). |
 | 2026-12-05 | Approved | Ibrahim Rayamah | "Approve spec 0136". |
+| 2026-12-05 | Draft | Claude for Ibrahim Rayamah | Amended before any code: the engine writes no per-request log entry for a chat, so TBG-7 is withdrawn and replaced by TBG-9 without the log clause; TBG-2's check describes the open marker followed directly by the close marker. Awaiting approval. |
+| 2026-12-05 | Approved | Ibrahim Rayamah | Amendment approved ("Approve amendment"). |
