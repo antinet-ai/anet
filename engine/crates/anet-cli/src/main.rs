@@ -1525,7 +1525,7 @@ mod tests {
 
     #[test]
     fn serve_takes_the_home_or_every_required_folder() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let home = workspace.path().join("site");
         let home_text = home.to_str().unwrap();
 
@@ -1579,7 +1579,7 @@ mod tests {
     fn the_network_listener_takes_all_three_options_and_a_private_key() {
         use std::os::unix::fs::PermissionsExt;
         assert!(network_config(&options(&[])).unwrap().is_none());
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let certificate = workspace.path().join("server.pem");
         let key = workspace.path().join("server.key");
         std::fs::write(&certificate, b"chain").unwrap();
@@ -1615,7 +1615,7 @@ mod tests {
     #[test]
     fn the_client_authority_needs_the_listener_and_a_private_file() {
         use std::os::unix::fs::PermissionsExt;
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let certificate = workspace.path().join("server.pem");
         let key = workspace.path().join("server.key");
         let authority = workspace.path().join("authority.pem");

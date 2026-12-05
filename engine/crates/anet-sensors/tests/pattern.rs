@@ -105,7 +105,7 @@ struct Loaded {
 fn site() -> Site {
     let openvino = openvino_dir();
     let export = sensor_model_dir();
-    let workspace = delete_at_exit(tempfile::tempdir().unwrap());
+    let workspace = delete_at_exit(anet_test_support::private_temp_dir());
     let store_root = workspace.join("store");
     let log_directory = workspace.join("security-log");
     let records_directory = workspace.join("decision-log");

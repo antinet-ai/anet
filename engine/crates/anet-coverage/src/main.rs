@@ -873,7 +873,7 @@ fn load(file: &Path, threads: u32, budget_bytes: u64, repack: bool) -> Result<Lo
     let parent = file
         .parent()
         .ok_or_else(|| failed("the file has no parent directory".to_string()))?;
-    let workspace = tempfile::Builder::new()
+    let workspace = anet_test_support::private_temp_dir_builder()
         .prefix(".anet-coverage-")
         .tempdir_in(parent)
         .map_err(|error| failed(format!("workspace: {error}")))?;

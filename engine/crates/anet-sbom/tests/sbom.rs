@@ -37,7 +37,7 @@ struct Vendor {
 
 impl Vendor {
     fn new() -> Self {
-        let workspace = tempfile::tempdir().expect("Failed to create a test workspace");
+        let workspace = anet_test_support::private_temp_dir();
         let signer = SignerKeyPair::generate().expect("Failed to generate a test key");
         let key_path = workspace.path().join("signing-key.json");
         let anchors_path = workspace.path().join("public-key.json");

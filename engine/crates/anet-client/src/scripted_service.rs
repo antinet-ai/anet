@@ -18,7 +18,7 @@ impl ScriptedService {
     /// Listens and, on a thread, answers one request with each of
     /// `answers`, then closes the connection.
     pub fn start(answers: Vec<Vec<u8>>) -> Self {
-        let directory = tempfile::tempdir().expect("a directory for the socket");
+        let directory = anet_test_support::private_temp_dir();
         let socket = directory.path().join("service.sock");
         let listener = UnixListener::bind(&socket).expect("the socket binds");
         let served = std::thread::spawn(move || {

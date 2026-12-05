@@ -1869,7 +1869,7 @@ mod tests {
         use rustix::fs::{OFlags, fcntl_getfl};
         use std::os::unix::fs::DirBuilderExt;
 
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let directory = workspace.path().join("security-log");
         fs::DirBuilder::new()
             .mode(0o700)
@@ -1894,7 +1894,7 @@ mod tests {
     fn record_files_cannot_be_overwritten_through_the_engine_handle() {
         use std::os::windows::fs::FileExt;
 
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let directory = workspace.path().join("security-log");
         let account = crate::windows_security::current_account_sid().unwrap();
         crate::windows_security::create_store_root(&directory, &account).unwrap();

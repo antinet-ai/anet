@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn refuses_an_existing_destination() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = anet_test_support::private_temp_dir();
         let existing = directory.path().join("model.gguf");
         std::fs::write(&existing, b"kept").unwrap();
         assert!(matches!(
@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn leaves_nothing_when_dropped_and_refuses_a_file_that_appeared() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = anet_test_support::private_temp_dir();
         let destination = directory.path().join("out.bin");
         let dropped = NewOutput::beside(&destination).unwrap();
         std::fs::write(dropped.path(), b"partial").unwrap();

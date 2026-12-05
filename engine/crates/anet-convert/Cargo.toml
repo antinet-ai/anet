@@ -24,6 +24,9 @@ tempfile = "3.23.0"
 thiserror = "2.0.3"
 tracing-subscriber = "0.3.19"
 
+[dev-dependencies]
+anet-test-support = { path = "../anet-test-support" }
+
 [package.metadata.anet]
 release = false
 

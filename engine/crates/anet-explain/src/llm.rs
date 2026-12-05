@@ -424,8 +424,8 @@ fn plan_weights(
         ComputeDevice::Cpu { repack } => {
             let estimate = memory::model_memory(header, &memory::RepackCpu::of_build(), repack)?;
             let device = PlannedDevice::Cpu { repack };
+            let held_bytes = estimate.kept_reservation(sealed);
             if sealed && estimate.repack > 0 {
-                let held_bytes = memory::with_margin(estimate.held_once());
                 return Ok(WeightsPlan {
                     model_memory: estimate,
                     device,
@@ -438,8 +438,8 @@ fn plan_weights(
                 model_memory: estimate,
                 device,
                 use_mmap: true,
-                loading_bytes: estimate.reservation(),
-                held_bytes: estimate.reservation(),
+                loading_bytes: held_bytes,
+                held_bytes,
             })
         }
         ComputeDevice::Gpu { serving } => {

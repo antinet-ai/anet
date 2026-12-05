@@ -686,7 +686,7 @@ fn cgroup_directory() -> PathBuf {
 impl Site {
     /// A site whose vision worker is the stub in `mode`.
     fn with_stub(mode: &str, configure: impl FnOnce(&AccessFixture)) -> Self {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let install = workspace.path().join("install");
         std::fs::create_dir_all(install.join("bin")).unwrap();
         std::fs::create_dir_all(install.join("lib")).unwrap();
@@ -942,6 +942,7 @@ impl Client {
             }
             None => Bytes::new(),
         };
+        self.sender.ready().await.unwrap();
         self.sender
             .send_request(request.body(Full::new(bytes)).unwrap())
             .await
@@ -1609,7 +1610,7 @@ async fn hash_body(
 #[ignore = "needs ANET_TEST_VISION_CGROUP"]
 async fn a_model_of_several_files_is_handed_over_whole() {
     let site = Site::with_stub("normal", |_| {});
-    let sources = tempfile::tempdir().unwrap();
+    let sources = anet_test_support::private_temp_dir();
     let directory = sources.path().join("vlm");
     std::fs::create_dir(&directory).unwrap();
     std::fs::write(
@@ -1691,7 +1692,7 @@ fn a_vision_service_needs_records() {
 #[ignore = "needs ANET_TEST_VISION_CGROUP"]
 async fn alarms_are_recorded_as_decisions_and_acted_on() {
     let site = Site::with_stub("normal", |_| {});
-    let sources = tempfile::tempdir().unwrap();
+    let sources = anet_test_support::private_temp_dir();
     let bundle = vision_bundle(
         sources.path(),
         "helmet",
@@ -1947,7 +1948,7 @@ async fn vision_onnx_files_are_guarded_at_import() {
     let mut site = Site::with_stub("normal", |_| {});
     site.vision.chip = anet_trust::VisionChip::X86;
     let x86: Chip<'static> = ("x86", "X86", ".onnx");
-    let sources = tempfile::tempdir().unwrap();
+    let sources = anet_test_support::private_temp_dir();
     // A ModelProto whose graph is empty, and one whose only initializer has
     // data_location EXTERNAL.
     let clean = vision_bundle(
@@ -2746,7 +2747,7 @@ async fn the_real_worker_listens_on_nothing_and_refuses_what_waits() {
     let install = PathBuf::from(
         std::env::var_os("ANET_TEST_VISION_INSTALL").expect("needs ANET_TEST_VISION_INSTALL"),
     );
-    let workspace = tempfile::tempdir().unwrap();
+    let workspace = anet_test_support::private_temp_dir();
     let site = Site::prepare(workspace, install.join("bin/anet-vision"), install, |_| {});
     let running = Running::start(&site).await;
     running.wait_until_serving(Duration::from_secs(120)).await;
@@ -3095,7 +3096,7 @@ async fn vision_bundles_are_imported_activated_handed_over_and_rolled_back() {
                 .unwrap(),
         );
     });
-    let sources = tempfile::tempdir().unwrap();
+    let sources = anet_test_support::private_temp_dir();
     let make = |name: &str, signer: &SignerKeyPair, chip: Chip<'_>, version: u64| {
         vision_bundle(
             sources.path(),
@@ -3455,7 +3456,7 @@ async fn a_refused_start_keeps_the_worker_down_until_the_set_changes() {
     running.stop().await;
 
     let site = Site::with_stub("refuse-models", |_| {});
-    let sources = tempfile::tempdir().unwrap();
+    let sources = anet_test_support::private_temp_dir();
     let bundle = vision_bundle(
         sources.path(),
         "helmet",
@@ -3516,7 +3517,7 @@ async fn a_host_change_reaches_the_helper_and_is_recorded() {
     let install = PathBuf::from(
         std::env::var_os("ANET_TEST_VISION_INSTALL").expect("needs ANET_TEST_VISION_INSTALL"),
     );
-    let workspace = tempfile::tempdir().unwrap();
+    let workspace = anet_test_support::private_temp_dir();
     let helper_directory = workspace.path().join("helper");
     std::fs::create_dir(&helper_directory).unwrap();
     let helper_socket = helper_directory.join("socket");
@@ -3582,7 +3583,7 @@ async fn the_real_worker_loads_only_the_bundles_it_is_handed() {
         !install.join("resource/models").exists(),
         "the package installs no model"
     );
-    let workspace = tempfile::tempdir().unwrap();
+    let workspace = anet_test_support::private_temp_dir();
     let site = Site::prepare(
         workspace,
         install.join("bin/anet-vision"),
@@ -3604,7 +3605,7 @@ async fn the_real_worker_loads_only_the_bundles_it_is_handed() {
     };
     let planted = [plant(&site.vision.data_directory), plant(&install)];
 
-    let sources = tempfile::tempdir().unwrap();
+    let sources = anet_test_support::private_temp_dir();
     let mut bundles = Vec::new();
     for entry in std::fs::read_dir(&presets).unwrap() {
         let preset = entry.unwrap().path();

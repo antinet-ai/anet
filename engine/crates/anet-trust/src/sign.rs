@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn invalid_spec_is_refused_before_the_directory_is_read() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let missing_directory = workspace.path().join("missing");
         let signer = SignerKeyPair::generate().unwrap();
         let spec = BundleSpec {
@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn invalid_file_list_is_refused_before_any_file_is_read() {
         use std::os::unix::fs::PermissionsExt;
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let unreadable_model = workspace.path().join("model.gguf");
         fs::write(&unreadable_model, b"weights").unwrap();
         fs::set_permissions(&unreadable_model, fs::Permissions::from_mode(0o000)).unwrap();
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn windows_device_name_is_refused_when_signing() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         fs::write(workspace.path().join("model.gguf"), b"weights").unwrap();
         fs::write(workspace.path().join("aux.json"), b"{}").unwrap();
         let signer = SignerKeyPair::generate().unwrap();

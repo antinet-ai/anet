@@ -421,7 +421,7 @@ mod tests {
     /// An archive tree with the documented layout for a platform, holding
     /// placeholder files, so every platform's names can be checked here.
     fn synthetic_archive(platform: Platform, version_text: &str) -> tempfile::TempDir {
-        let archive = tempfile::tempdir().unwrap();
+        let archive = anet_test_support::private_temp_dir();
         let version_path = archive.path().join(VERSION_FILE);
         std::fs::create_dir_all(version_path.parent().unwrap()).unwrap();
         std::fs::write(&version_path, version_text).unwrap();

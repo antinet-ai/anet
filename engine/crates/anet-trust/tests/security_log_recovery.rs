@@ -20,7 +20,7 @@ struct Site {
 
 impl Site {
     fn new() -> Self {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let directory = workspace.path().join("security-log");
         private_directory(&directory);
         Self {

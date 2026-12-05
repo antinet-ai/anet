@@ -31,7 +31,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let log_directory = workspace.path().join("security-log");
         let store_root = workspace.path().join("store");
         let sources = workspace.path().join("sources");

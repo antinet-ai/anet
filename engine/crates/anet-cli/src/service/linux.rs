@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn install_takes_only_free_paths_and_its_own_links() {
-        let root = tempfile::tempdir().unwrap();
+        let root = anet_test_support::private_temp_dir();
         let prefix = root.path().join("opt-anet");
         std::fs::create_dir(&prefix).unwrap();
         let free = root.path().join("free");

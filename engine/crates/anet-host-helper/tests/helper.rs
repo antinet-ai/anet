@@ -73,7 +73,7 @@ fn refused(result: Result<(), HelperError>) -> String {
 /// HHL-2: requests are parsed strictly and every value is checked.
 #[test]
 fn requests_are_parsed_and_checked_before_anything_runs() {
-    let work = tempfile::tempdir().unwrap();
+    let work = anet_test_support::private_temp_dir();
     let config = config(NetworkKind::Nmcli, work.path());
     for text in [
         r#"{"change":"reboot","reason":"x","now":true}"#,
@@ -139,7 +139,7 @@ fn requests_are_parsed_and_checked_before_anything_runs() {
 /// itself must be root's.
 #[test]
 fn changes_the_site_did_not_allow_are_refused() {
-    let work = tempfile::tempdir().unwrap();
+    let work = anet_test_support::private_temp_dir();
     let mut config = config(NetworkKind::Nmcli, work.path());
     config.time = false;
     config.reboot = false;
@@ -203,7 +203,7 @@ fn changes_the_site_did_not_allow_are_refused() {
 /// HHL-4: each change runs its fixed programs with checked argument lists.
 #[test]
 fn changes_run_their_fixed_programs_with_checked_arguments() {
-    let work = tempfile::tempdir().unwrap();
+    let work = anet_test_support::private_temp_dir();
     let (programs, log) = stand_ins(work.path());
     let pins = work.path().join("gpio");
     std::fs::create_dir_all(pins.join("gpio17")).unwrap();
@@ -331,7 +331,7 @@ fn static_address() -> HostChange {
 /// removed.
 #[test]
 fn an_address_change_brings_the_new_profile_up_before_it_removes_the_old() {
-    let work = tempfile::tempdir().unwrap();
+    let work = anet_test_support::private_temp_dir();
     let (programs, log) = stand_ins_with_nmcli(
         work.path(),
         "case \"$*\" in *'show id anet-eth0-next'*) exit 10;; esac\nexit 0\n",
@@ -375,7 +375,7 @@ fn an_address_change_brings_the_new_profile_up_before_it_removes_the_old() {
 /// old one is brought up again; the old one is never deleted.
 #[test]
 fn a_new_profile_that_does_not_come_up_is_undone() {
-    let work = tempfile::tempdir().unwrap();
+    let work = anet_test_support::private_temp_dir();
     let (programs, log) = stand_ins_with_nmcli(
         work.path(),
         "case \"$*\" in *'show id anet-eth0-next'*) exit 10;; *'up id anet-eth0-next'*) echo 'no carrier' >&2; exit 4;; esac\nexit 0\n",
@@ -402,7 +402,7 @@ fn a_new_profile_that_does_not_come_up_is_undone() {
 /// is still removed.
 #[test]
 fn a_first_profile_that_does_not_come_up_is_removed() {
-    let work = tempfile::tempdir().unwrap();
+    let work = anet_test_support::private_temp_dir();
     let (programs, log) = stand_ins_with_nmcli(
         work.path(),
         "case \"$*\" in *show*) exit 10;; *' up id '*) exit 4;; esac\nexit 0\n",
@@ -427,7 +427,7 @@ fn a_first_profile_that_does_not_come_up_is_removed() {
 /// the one deleted.
 #[test]
 fn a_change_that_stopped_before_its_rename_is_finished_first() {
-    let work = tempfile::tempdir().unwrap();
+    let work = anet_test_support::private_temp_dir();
     let (programs, log) = stand_ins_with_nmcli(
         work.path(),
         "case \"$*\" in *'show id anet-eth0-next'*) exit 0;; *'show id anet-eth0'*) exit 10;; esac\nexit 0\n",
@@ -450,7 +450,7 @@ fn a_change_that_stopped_before_its_rename_is_finished_first() {
 #[test]
 fn only_the_engine_account_is_served() {
     use anet_host_helper::server::{bind, handle, peer_uid};
-    let work = tempfile::tempdir().unwrap();
+    let work = anet_test_support::private_temp_dir();
     let (programs, log) = stand_ins(work.path());
     let config = config(NetworkKind::Nmcli, work.path());
     let socket = work.path().join("socket");

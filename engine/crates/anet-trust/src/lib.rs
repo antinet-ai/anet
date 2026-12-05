@@ -32,7 +32,9 @@ pub use manifest::{BundleKind, FileEntry, Manifest, ModelRole};
 pub use security_log::{
     InitialKey, SecurityEvent, SecurityEventKind, SecurityLog, SecurityLogConfig,
 };
-pub use store::{BundleSummary, CheckedManifest, ModelStore, PROJECTOR_FILE_NAME};
+pub use store::{
+    BundleSummary, CheckedManifest, MODEL_FILES_ARE_SEALED_COPIES, ModelStore, PROJECTOR_FILE_NAME,
+};
 pub use typed::{
     TypedBundleError, TypedModelEntry, TypedRuntimeCuda, TypedRuntimeEntry, check_typed_bundle,
     check_typed_manifest, check_typed_runtime_bundle,

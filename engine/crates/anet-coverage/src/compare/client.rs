@@ -138,6 +138,7 @@ pub async fn call(target: &Target, chat_call: &ChatCall) -> Result<CallResult, C
         )?)))
         .map_err(|error| CompareError::Request(error.to_string()))?;
 
+    sender.ready().await.map_err(CompareError::Http)?;
     let sent_at = Instant::now();
     let response = sender
         .send_request(request)

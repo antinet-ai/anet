@@ -466,7 +466,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_socket_is_an_error_naming_it() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = anet_test_support::private_temp_dir();
         let missing = directory.path().join("missing.sock");
         let options = ConnectOptions {
             socket: Some(missing.clone()),

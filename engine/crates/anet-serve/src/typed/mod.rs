@@ -654,7 +654,7 @@ mod tests {
 
     #[test]
     fn a_runner_over_its_reservation_is_recorded_and_refused() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = anet_test_support::private_temp_dir();
         let log_directory = directory.path().join("log");
         anet_test_support::private_directory(&log_directory);
         let (log, _) =

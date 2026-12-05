@@ -43,7 +43,7 @@ fn text(bytes: &[u8]) -> String {
 }
 
 fn private_workspace() -> tempfile::TempDir {
-    let workspace = tempfile::tempdir().unwrap();
+    let workspace = anet_test_support::private_temp_dir();
     #[cfg(unix)]
     fs::set_permissions(workspace.path(), fs::Permissions::from_mode(0o700)).unwrap();
     workspace

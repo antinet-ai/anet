@@ -895,7 +895,7 @@ mod tests {
 
     #[test]
     fn a_staging_directory_is_removed_however_its_import_ends() {
-        let imports = tempfile::tempdir().unwrap();
+        let imports = anet_test_support::private_temp_dir();
 
         let dropped = StagingDirectory::create(imports.path()).unwrap();
         let dropped_path = dropped.path().to_path_buf();
