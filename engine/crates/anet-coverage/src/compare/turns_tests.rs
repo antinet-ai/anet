@@ -58,7 +58,7 @@ fn the_order_rotates_by_one_engine_each_round() {
 
 #[tokio::test]
 async fn a_plan_with_a_twice_named_engine_or_a_remote_target_is_refused_before_anything_starts() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = anet_test_support::private_temp_dir();
     let stub = start_stub_engine(true).await;
     let twice = plan(
         folder.path(),
@@ -86,7 +86,7 @@ async fn a_plan_with_a_twice_named_engine_or_a_remote_target_is_refused_before_a
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn engines_are_started_and_stopped_in_turn_every_round_and_get_the_same_requests() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = anet_test_support::private_temp_dir();
     let starts = folder.path().join("starts");
     let first = start_stub_engine(true).await;
     let second = start_stub_engine(true).await;

@@ -615,7 +615,10 @@ async fn the_listing_estimates_what_a_load_reserves() {
     .unwrap();
     let one_context_state = load.context.kv >> 20 << 20;
     assert!(one_context_state > 0);
-    assert_eq!(estimated, load.reservation() + one_context_state, "{model}");
+    // specs/0134 FLR-1: what the loaded model keeps, which on Linux is
+    // each repacked weight once.
+    let kept = load.kept_reservation(anet_trust::MODEL_FILES_ARE_SEALED_COPIES);
+    assert_eq!(estimated, kept + one_context_state, "{model}");
 
     let (status, loaded) = connection
         .post(
@@ -658,6 +661,7 @@ impl Connection {
             .header("host", "anet")
             .body(Full::new(Bytes::new()))
             .unwrap();
+        self.sender.ready().await.unwrap();
         let response = self.sender.send_request(request).await.unwrap();
         let status = response.status().as_u16();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
@@ -678,6 +682,7 @@ impl Connection {
         if let Some(token) = token {
             request = request.header("authorization", format!("Bearer {token}"));
         }
+        self.sender.ready().await.unwrap();
         let response = self
             .sender
             .send_request(
@@ -707,6 +712,7 @@ impl Connection {
         for (name, value) in headers {
             request = request.header(*name, value);
         }
+        self.sender.ready().await.unwrap();
         let response = self
             .sender
             .send_request(request.body(Full::new(Bytes::from(body))).unwrap())

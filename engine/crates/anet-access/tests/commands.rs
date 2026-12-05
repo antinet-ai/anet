@@ -32,7 +32,7 @@ struct Installation {
 
 impl Installation {
     fn new() -> Self {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let access_directory = workspace.path().join("access");
         let log_directory = workspace.path().join("access-log");
         anet_test_support::private_directory(&access_directory);

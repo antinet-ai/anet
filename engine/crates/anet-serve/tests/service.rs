@@ -46,7 +46,7 @@ struct Site {
 
 impl Site {
     fn prepare(bind_current_account: bool, configure: impl FnOnce(&AccessFixture)) -> Self {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let store_root = workspace.path().join("store");
         let access_directory = workspace.path().join("access");
         let log_directory = workspace.path().join("log");
@@ -272,6 +272,7 @@ impl Client {
             }
             None => Bytes::new(),
         };
+        self.sender.ready().await.unwrap();
         self.sender
             .send_request(request.body(Full::new(bytes)).unwrap())
             .await
@@ -2387,7 +2388,7 @@ impl ReplaceableCertificate {
 
     fn holding(certificate: &str, key: &str) -> Self {
         let files = Self {
-            directory: tempfile::tempdir().unwrap(),
+            directory: anet_test_support::private_temp_dir(),
         };
         files.replace_key(&tls_fixture(key), 0o600);
         files.replace_certificate(&tls_fixture(certificate));
@@ -2581,7 +2582,7 @@ async fn a_bad_replacement_is_refused_and_the_listener_keeps_its_certificate() {
 /// NET-3: no binding may name a network peer.
 #[test]
 fn no_binding_names_a_network_peer() {
-    let workspace = tempfile::tempdir().unwrap();
+    let workspace = anet_test_support::private_temp_dir();
     let access = workspace.path().join("access");
     let log_directory = workspace.path().join("log");
     for directory in [&access, &log_directory] {
@@ -2750,7 +2751,7 @@ async fn a_bound_client_certificate_is_its_program() {
 /// a program, and can remove it again.
 #[test]
 fn client_authority_bindings_are_for_programs_set_by_security_admins() {
-    let workspace = tempfile::tempdir().unwrap();
+    let workspace = anet_test_support::private_temp_dir();
     let access = workspace.path().join("access");
     let log_directory = workspace.path().join("log");
     for directory in [&access, &log_directory] {
@@ -2909,7 +2910,7 @@ async fn a_bound_programs_request_id_is_recorded() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_console_and_its_browser_session() {
     let site = Site::prepare(false, |_| {});
-    let console = tempfile::tempdir().unwrap();
+    let console = anet_test_support::private_temp_dir();
     std::fs::create_dir(console.path().join("assets")).unwrap();
     std::fs::write(console.path().join("index.html"), b"<html>console</html>").unwrap();
     std::fs::write(console.path().join("assets/app.js"), b"run()").unwrap();
@@ -2987,6 +2988,7 @@ async fn the_console_and_its_browser_session() {
         .header("host", "anet")
         .header("content-type", "application/json");
     request = request.header("x-anet-request", "1");
+    browser.sender.ready().await.unwrap();
     let response = browser
         .sender
         .send_request(

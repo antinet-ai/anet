@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn site_key_file_is_checked() {
         use std::os::unix::fs::PermissionsExt;
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let path = workspace.path().join("site.key");
         fs::write(&path, "0".repeat(64)).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn a_created_site_key_file_is_private_reads_back_and_is_never_overwritten() {
         use std::os::unix::fs::PermissionsExt;
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let path = workspace.path().join("site.key");
         let created = create_site_key_file(&path).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;

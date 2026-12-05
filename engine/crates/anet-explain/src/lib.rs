@@ -117,18 +117,13 @@ pub mod test_utils {
     /// Linux the verified model is a sealed copy, read when weights are
     /// repacked (specs/0126, MOE-17).
     fn reads_sealed_copy(estimate: &crate::memory::ModelMemory) -> bool {
-        cfg!(any(target_os = "linux", target_os = "android")) && estimate.repack > 0
+        anet_trust::MODEL_FILES_ARE_SEALED_COPIES && estimate.repack > 0
     }
 
     /// What a CPU load of the test model keeps reserved once loaded
     /// (specs/0022, MEM-6; specs/0126, MOE-19).
     pub fn test_model_reservation(repack: bool) -> u64 {
-        let estimate = test_model_estimate(repack);
-        if reads_sealed_copy(&estimate) {
-            crate::memory::with_margin(estimate.held_once())
-        } else {
-            estimate.reservation()
-        }
+        test_model_estimate(repack).kept_reservation(anet_trust::MODEL_FILES_ARE_SEALED_COPIES)
     }
 
     /// What a CPU load of the test model reserves while it loads: the
@@ -174,8 +169,7 @@ pub mod test_utils {
             .expect("Test model path has no parent directory");
         // Hard links need the same filesystem as the model, so the
         // workspace sits next to it instead of in the system temp folder.
-        let workspace = tempfile::tempdir_in(model_directory)
-            .expect("Failed to create a test workspace next to the test model");
+        let workspace = anet_test_support::private_temp_dir_in(model_directory);
         let source = workspace.path().join("source");
         let store_root = workspace.path().join("store");
         let log_directory = workspace.path().join("security-log");

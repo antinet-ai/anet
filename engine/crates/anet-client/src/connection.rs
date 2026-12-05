@@ -158,7 +158,16 @@ impl Connection {
         request: hyper::Request<RequestBody>,
     ) -> Result<hyper::Response<Incoming>, AnetError> {
         let bound = self.request_timeout;
-        match tokio::time::timeout(bound, self.sender.send_request(request)).await {
+        // hyper refuses a request at once with "connection was not ready"
+        // until its connection task has taken in the previous answer's end,
+        // which on a busy machine comes after the caller has read the body
+        // (specs/0134, FLR-3).
+        let sender = &mut self.sender;
+        let sent = async move {
+            sender.ready().await?;
+            sender.send_request(request).await
+        };
+        match tokio::time::timeout(bound, sent).await {
             Err(_) => Err(self.timed_out()),
             Ok(Err(error)) => Err(self.failed(error)),
             Ok(Ok(response)) => Ok(response),

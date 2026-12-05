@@ -46,7 +46,9 @@ fn test_model_path() -> PathBuf {
 
 fn sign_test_model() -> SignedModel {
     let model_path = test_model_path().canonicalize().unwrap();
-    let workspace = delete_at_exit(tempfile::tempdir_in(model_path.parent().unwrap()).unwrap());
+    let workspace = delete_at_exit(anet_test_support::private_temp_dir_in(
+        model_path.parent().unwrap(),
+    ));
     let source = workspace.join("source");
     let store_root = workspace.join("store");
     let log_directory = workspace.join("security-log");

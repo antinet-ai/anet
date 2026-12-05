@@ -694,6 +694,13 @@ fn copy_verified_file(
     make_read_only(destination)
 }
 
+/// Whether a verified model's files reach the loader as sealed in-memory
+/// copies, which only the platforms of the sealing `verify_bundle_file`
+/// make; a loader that repacks reads such a copy instead of mapping it,
+/// and the listing estimates what it keeps from this (specs/0134, FLR-1).
+pub const MODEL_FILES_ARE_SEALED_COPIES: bool =
+    cfg!(any(target_os = "linux", target_os = "android"));
+
 /// How a verified file's bytes are kept reachable after verification. Model
 /// files get sealed in-memory copies where the platform can make them; the
 /// files of a runtime bundle must stay in their directory, because the

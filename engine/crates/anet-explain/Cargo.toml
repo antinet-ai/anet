@@ -70,7 +70,6 @@ windows-sys = { version = "0.61.2", features = ["Win32_System_Threading"] }
 [dev-dependencies]
 anet-test-support = { path = "../anet-test-support" }
 libc = "0.2.186"
-tempfile = "3.23.0"
 
 [lints]
 workspace = true

@@ -118,7 +118,7 @@ mod tests {
     use super::*;
 
     fn folder_with(names: &[&str]) -> tempfile::TempDir {
-        let folder = tempfile::tempdir().unwrap();
+        let folder = anet_test_support::private_temp_dir();
         for name in names {
             fs::write(folder.path().join(name), name.as_bytes()).unwrap();
         }

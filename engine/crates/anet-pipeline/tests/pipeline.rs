@@ -94,7 +94,7 @@ struct Loop {
 }
 
 static LOOP: LazyLock<Loop> = LazyLock::new(|| {
-    let workspace = delete_at_exit(tempfile::tempdir().unwrap());
+    let workspace = delete_at_exit(anet_test_support::private_temp_dir());
     let store_root = workspace.join("store");
     let log_directory = workspace.join("security-log");
     let records_directory = workspace.join("decision-log");
@@ -878,7 +878,7 @@ fn explanations_beyond_the_limit_are_refused_and_recorded() {
 #[test]
 fn an_unrecordable_explanation_is_an_error() {
     let the_loop = shared_loop();
-    let workspace = tempfile::tempdir().unwrap();
+    let workspace = anet_test_support::private_temp_dir();
     let directory = workspace.path().join("decision-log");
     private_directory(&directory);
     let (records, _) = DecisionRecords::create(

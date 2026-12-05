@@ -44,7 +44,7 @@ struct Site {
 
 impl Site {
     fn set_up(name: &str) -> Self {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         fs::set_permissions(workspace.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let home = workspace.path().join(name);
         let output = anet(

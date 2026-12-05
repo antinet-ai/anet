@@ -37,7 +37,7 @@ struct Site {
 
 impl Site {
     fn new() -> Self {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let access_directory = workspace.path().join("access");
         let log_directory = workspace.path().join("access-log");
         private_directory(&access_directory);
@@ -185,7 +185,7 @@ fn roles_are_the_six_well_known_ones() {
 /// nothing in the crate ships a credential.
 #[test]
 fn create_makes_one_security_admin_and_nothing_else() {
-    let workspace = tempfile::tempdir().unwrap();
+    let workspace = anet_test_support::private_temp_dir();
     let access_directory = workspace.path().join("access");
     let log_directory = workspace.path().join("log");
     private_directory(&access_directory);

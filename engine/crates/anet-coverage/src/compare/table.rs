@@ -374,7 +374,7 @@ mod tests {
     }
 
     fn written(records: &[EngineRecord]) -> (String, Vec<Finding>) {
-        let directory = tempfile::tempdir().expect("a directory");
+        let directory = anet_test_support::private_temp_dir();
         for record in records {
             std::fs::write(
                 directory
@@ -418,7 +418,7 @@ mod tests {
 
     #[test]
     fn an_empty_folder_is_an_error() {
-        let directory = tempfile::tempdir().expect("a directory");
+        let directory = anet_test_support::private_temp_dir();
         assert!(matches!(
             write(directory.path()),
             Err(CompareError::NoRecords(_))

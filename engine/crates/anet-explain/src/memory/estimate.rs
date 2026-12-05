@@ -281,6 +281,18 @@ impl ModelMemory {
     pub fn held_once(&self) -> u64 {
         self.weights - self.repacked_source + self.repack
     }
+
+    /// What a loaded CPU model keeps reserved once its files are let go:
+    /// the held figure where the load reads a sealed copy and repacks
+    /// something, otherwise the mapped file and its repacked copies
+    /// (specs/0126, MOE-19; specs/0134, FLR-1).
+    pub fn kept_reservation(&self, reads_sealed_copy: bool) -> u64 {
+        if reads_sealed_copy && self.repack > 0 {
+            with_margin(self.held_once())
+        } else {
+            self.reservation()
+        }
+    }
 }
 
 fn repack_bytes(tensor: &TensorInfo, cpu: &RepackCpu, required_rank: usize) -> Option<u64> {
@@ -508,6 +520,13 @@ impl LoadEstimate {
     pub fn reservation(&self) -> u64 {
         self.model.reservation() + self.context.reservation()
     }
+
+    /// What the loaded model and its context keep reserved, where the
+    /// model's files are or are not handed as sealed copies (specs/0134,
+    /// FLR-1).
+    pub fn kept_reservation(&self, model_files_are_sealed_copies: bool) -> u64 {
+        self.model.kept_reservation(model_files_are_sealed_copies) + self.context.reservation()
+    }
 }
 
 #[cfg(test)]
@@ -643,5 +662,34 @@ mod tests {
         assert_eq!(with_margin(100), 103);
         assert_eq!(with_margin(101), 107);
         assert_eq!(with_margin(0), 0);
+    }
+
+    /// specs/0134 FLR-1: a load that reads a sealed copy keeps each
+    /// repacked weight once; a mapped load, or one that repacks nothing,
+    /// keeps the file and its copies.
+    #[test]
+    fn the_kept_reservation_follows_how_the_weights_are_held() {
+        let repacking = ModelMemory {
+            weights: 1_000 * MIB,
+            repack: 600 * MIB,
+            repacked_tensors: 100,
+            repacked_source: 600 * MIB,
+        };
+        assert_eq!(repacking.kept_reservation(true), with_margin(1_000 * MIB));
+        assert_eq!(repacking.kept_reservation(false), with_margin(1_600 * MIB));
+        let not_repacking = ModelMemory {
+            repack: 0,
+            repacked_tensors: 0,
+            repacked_source: 0,
+            ..repacking
+        };
+        assert_eq!(
+            not_repacking.kept_reservation(true),
+            with_margin(1_000 * MIB)
+        );
+        assert_eq!(
+            not_repacking.kept_reservation(false),
+            with_margin(1_000 * MIB)
+        );
     }
 }

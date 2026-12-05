@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn console_files_are_plain_regular_files_of_allowed_kinds() {
-        let root = tempfile::tempdir().unwrap();
+        let root = anet_test_support::private_temp_dir();
         std::fs::create_dir(root.path().join("assets")).unwrap();
         std::fs::write(root.path().join("index.html"), b"<html>").unwrap();
         std::fs::write(root.path().join("assets/app.js"), b"js").unwrap();

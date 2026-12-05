@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn every_setting_is_checked() {
-        let root = tempfile::tempdir().unwrap();
+        let root = anet_test_support::private_temp_dir();
         let config = valid(root.path());
         config.check().unwrap();
 

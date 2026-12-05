@@ -185,6 +185,7 @@ impl Connection {
             }
             None => Bytes::new(),
         };
+        self.sender.ready().await.unwrap();
         let response = self
             .sender
             .send_request(request.body(Full::new(bytes)).unwrap())
@@ -219,6 +220,7 @@ impl Connection {
         for (name, value) in headers {
             request = request.header(*name, value);
         }
+        self.sender.ready().await.unwrap();
         let response = self
             .sender
             .send_request(request.body(Full::new(Bytes::from(body))).unwrap())

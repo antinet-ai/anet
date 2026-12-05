@@ -140,7 +140,7 @@ struct Site {
 
 impl Site {
     fn new() -> Self {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let store_root = workspace.path().join("store");
         let log_directory = workspace.path().join("log");
         let access_directory = workspace.path().join("access");
@@ -563,7 +563,7 @@ fn sealed_copy_from(source: &mut dyn std::io::Read) -> OwnedFd {
 #[ignore = "needs ANET_TEST_NPU_CARD_CGROUP"]
 fn a_worker_that_dies_fails_its_decisions_and_the_model_loads_again() {
     let site = Site::new();
-    let scripts = tempfile::tempdir().unwrap();
+    let scripts = anet_test_support::private_temp_dir();
     let workers = workers(stub_executable(scripts.path()));
     let input = || {
         vec![NamedTensor {

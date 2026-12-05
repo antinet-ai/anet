@@ -65,17 +65,13 @@ struct Site {
 impl Site {
     fn new() -> Self {
         Self::in_workspace(SiteWorkspace::DeletedWithTheSite(
-            tempfile::tempdir()
-                .expect("Failed to create a test workspace")
-                .into(),
+            anet_test_support::private_temp_dir().into(),
         ))
     }
 
     fn for_the_whole_process() -> Self {
         Self::in_workspace(SiteWorkspace::DeletedAtExit(
-            anet_test_support::delete_at_exit(
-                tempfile::tempdir().expect("Failed to create a test workspace"),
-            ),
+            anet_test_support::delete_at_exit(anet_test_support::private_temp_dir()),
         ))
     }
 
@@ -1538,7 +1534,7 @@ fn onnx_naming_external_data_is_refused_by_the_guard() {
 /// the data file planted in it.
 #[test]
 fn reader_resolves_external_data_against_the_working_directory() {
-    let planted = tempfile::tempdir().expect("Failed to create the planting directory");
+    let planted = anet_test_support::private_temp_dir();
     std::fs::create_dir(planted.path().join("data")).expect("Failed to plant the data directory");
     std::fs::write(
         planted.path().join("data/tensor.data"),

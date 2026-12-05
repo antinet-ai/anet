@@ -109,7 +109,7 @@ fn tokenize_and_evaluate(model: &Path, directory: &Path) -> (usize, Vec<Vec<f32>
 
 #[test]
 fn tokenizes_and_evaluates_every_position() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = anet_test_support::private_temp_dir();
     let (n_vocab, logits) = tokenize_and_evaluate(&test_model(), directory.path());
 
     // Each sequence has a context of its own, so the same ids give the same
@@ -139,7 +139,7 @@ fn arg_max(values: &[f32]) -> usize {
 
 #[test]
 fn refuses_existing_outputs_and_bad_sequences() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = anet_test_support::private_temp_dir();
     let model = test_model();
     let existing = directory.path().join("existing.json");
     std::fs::write(&existing, b"kept").unwrap();
@@ -170,7 +170,7 @@ fn refuses_existing_outputs_and_bad_sequences() {
 
 #[test]
 fn refuses_to_requantize_and_leaves_nothing() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = anet_test_support::private_temp_dir();
     let quantized = directory.path().join("requantized.gguf");
     let output = run(&[
         Path::new("quantize"),
@@ -187,7 +187,7 @@ fn refuses_to_requantize_and_leaves_nothing() {
 
 #[test]
 fn refuses_importance_matrix_types_and_existing_outputs() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = anet_test_support::private_temp_dir();
     let existing = directory.path().join("existing.gguf");
     std::fs::write(&existing, b"kept").unwrap();
     let input = directory.path().join("input.gguf");
@@ -222,7 +222,7 @@ fn refuses_importance_matrix_types_and_existing_outputs() {
 #[test]
 fn quantizes_an_f16_model_that_then_evaluates() {
     let source = model_from(F16_MODEL_VARIABLE, "an F16 GGUF to quantize");
-    let directory = tempfile::tempdir().unwrap();
+    let directory = anet_test_support::private_temp_dir();
     let quantized = directory.path().join("model-Q4_K_M.gguf");
     run_ok(&[
         Path::new("quantize"),

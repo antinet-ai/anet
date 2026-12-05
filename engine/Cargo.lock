@@ -73,8 +73,8 @@ dependencies = [
 name = "anet-audit"
 version = "0.1.0"
 dependencies = [
+ "anet-test-support",
  "anet-trust",
- "tempfile",
  "thiserror",
 ]
 
@@ -115,6 +115,7 @@ dependencies = [
 name = "anet-client"
 version = "0.1.0"
 dependencies = [
+ "anet-test-support",
  "bytes",
  "http-body-util",
  "hyper",
@@ -140,6 +141,7 @@ dependencies = [
 name = "anet-convert"
 version = "0.1.0"
 dependencies = [
+ "anet-test-support",
  "anet-lm",
  "anet-lm-sys",
  "serde",
@@ -224,7 +226,6 @@ dependencies = [
  "minijinja-contrib",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror",
  "tokio",
  "toktrie",
@@ -253,10 +254,10 @@ dependencies = [
 name = "anet-host-helper"
 version = "0.1.0"
 dependencies = [
+ "anet-test-support",
  "libc",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror",
 ]
 
@@ -344,7 +345,6 @@ dependencies = [
  "anet-trust",
  "chrono",
  "serde_json",
- "tempfile",
  "thiserror",
 ]
 
@@ -359,7 +359,6 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror",
  "zeroize",
 ]
@@ -368,6 +367,7 @@ dependencies = [
 name = "anet-sbom"
 version = "0.1.0"
 dependencies = [
+ "anet-test-support",
  "anet-trust",
  "chrono",
  "jsonschema",
@@ -390,7 +390,6 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror",
 ]
 
@@ -449,6 +448,7 @@ name = "anet-sign"
 version = "0.1.0"
 dependencies = [
  "anet-decide",
+ "anet-test-support",
  "anet-trust",
  "serde",
  "serde_json",

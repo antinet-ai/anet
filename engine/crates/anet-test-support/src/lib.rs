@@ -11,6 +11,40 @@ use chrono::{DateTime, Duration, Utc};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 
+/// A temporary directory only its owner can enter, whatever the umask: the
+/// store, the logs and the key files refuse a directory whose ancestor the
+/// group can write to, and under a umask of 002 a plain temporary directory
+/// is group-writable (specs/0134, FLR-2).
+pub fn private_temp_dir() -> tempfile::TempDir {
+    private_temp_dir_builder()
+        .tempdir()
+        .expect("Failed to create a private temporary directory")
+}
+
+/// [`private_temp_dir`] inside `parent`.
+pub fn private_temp_dir_in(parent: &Path) -> tempfile::TempDir {
+    private_temp_dir_builder()
+        .tempdir_in(parent)
+        .unwrap_or_else(|error| {
+            panic!(
+                "Failed to create a private temporary directory in {}: {error}",
+                parent.display()
+            )
+        })
+}
+
+/// The builder behind [`private_temp_dir`], for a tool that names its
+/// directories or handles the error itself.
+pub fn private_temp_dir_builder() -> tempfile::Builder<'static, 'static> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder
+}
+
 pub const SECURITY_ADMIN: &str = "security-admin";
 pub const SECURITY_ADMIN_PASSWORD: &str = "factory floor seven lamps";
 pub const PERSON_PASSWORD: &str = "turbine hall nine lanterns";
@@ -219,8 +253,7 @@ impl SignedModelSite {
             }))
             .canonicalize()
             .expect("the test model path resolves");
-        let workspace = tempfile::tempdir_in(model_path.parent().expect("a parent directory"))
-            .expect("a workspace next to the model");
+        let workspace = private_temp_dir_in(model_path.parent().expect("a parent directory"));
         let store_root = workspace.path().join("store");
         let access_directory = workspace.path().join("access");
         let log_directory = workspace.path().join("log");

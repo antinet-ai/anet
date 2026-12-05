@@ -678,7 +678,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_vision_archive_is_a_new_file_and_never_replaces_one() {
-        let work = tempfile::tempdir().unwrap();
+        let work = anet_test_support::private_temp_dir();
         let install = work.path().join("install");
         fs::create_dir_all(install.join("bin")).unwrap();
         fs::write(install.join("bin/anet-vision"), b"worker").unwrap();
@@ -719,7 +719,7 @@ mod tests {
 
     #[test]
     fn keygen_then_bundle_produces_a_signed_bundle() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let key_directory = workspace.path().join("keys");
         let bundle_directory = workspace.path().join("bundle");
         fs::create_dir(&bundle_directory).unwrap();
@@ -791,7 +791,7 @@ mod tests {
 
     #[test]
     fn a_vision_model_directory_becomes_a_bundle_for_its_code_and_chip() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let model = vision_model_directory(workspace.path(), None);
         let out = workspace.path().join("bundle");
         sign_vision(workspace.path(), &model, &out).unwrap();
@@ -820,7 +820,7 @@ mod tests {
 
     #[test]
     fn a_vision_model_directory_of_several_files_becomes_one_bundle() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let model = vision_model_directory(workspace.path(), Some("tokenizer.json"));
         fs::write(model.join("vision.rknn"), b"encoder").unwrap();
         fs::write(
@@ -845,7 +845,7 @@ mod tests {
 
     #[test]
     fn a_vision_model_directory_of_another_shape_is_refused_and_leaves_nothing() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let model = vision_model_directory(workspace.path(), None);
         let out = workspace.path().join("bundle");
         fs::create_dir(model.join("heads")).unwrap();
@@ -878,7 +878,7 @@ mod tests {
 
     #[test]
     fn keygen_refuses_an_existing_directory() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let result = run(&strings(&["keygen", workspace.path().to_str().unwrap()]));
         assert!(matches!(
             result,
@@ -893,7 +893,7 @@ mod tests {
     #[test]
     fn signing_key_is_readable_only_by_its_owner() {
         use std::os::unix::fs::PermissionsExt;
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let key_directory = workspace.path().join("keys");
         run(&strings(&["keygen", key_directory.to_str().unwrap()])).unwrap();
 
@@ -910,7 +910,7 @@ mod tests {
     #[test]
     fn key_files_are_reachable_only_by_the_account_that_made_them() {
         use anet_trust::windows_security::{current_account_sid, dacl_sddl};
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let key_directory = workspace.path().join("keys");
         run(&strings(&["keygen", key_directory.to_str().unwrap()])).unwrap();
 
@@ -968,7 +968,7 @@ mod tests {
     #[test]
     fn typed_runtime_packages_each_layout_and_refuses_bad_archives() {
         use anet_trust::envelope::unverified_manifest;
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let key_directory = workspace.path().join("keys");
         run(&strings(&["keygen", key_directory.to_str().unwrap()])).unwrap();
         let key = key_directory.join(SIGNING_KEY_FILE);
@@ -1065,7 +1065,7 @@ mod tests {
         use anet_trust::{Manifest, SignerPublicKeys, TrustAnchor, TrustAnchors};
 
         let platform = anet_decide::Platform::host().expect("a supported host");
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let key_directory = workspace.path().join("keys");
         run(&strings(&["keygen", key_directory.to_str().unwrap()])).unwrap();
 
@@ -1163,7 +1163,7 @@ mod tests {
         use anet_trust::{Manifest, SignerPublicKeys, TrustAnchor, TrustAnchors};
 
         let platform = anet_decide::Platform::LinuxX86_64;
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let key_directory = workspace.path().join("keys");
         run(&strings(&["keygen", key_directory.to_str().unwrap()])).unwrap();
         let archive = workspace.path().join("archive");

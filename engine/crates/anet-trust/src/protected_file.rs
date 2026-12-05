@@ -135,7 +135,7 @@ mod tests {
     const LIMIT: u64 = 1 << 10;
 
     fn protected_folder() -> tempfile::TempDir {
-        let folder = tempfile::tempdir().unwrap();
+        let folder = anet_test_support::private_temp_dir();
         fs::set_permissions(folder.path(), fs::Permissions::from_mode(0o755)).unwrap();
         folder
     }

@@ -28,7 +28,7 @@ fn signed_with_contents(
     version: u64,
     suffix: &str,
 ) -> Signed {
-    let workspace = tempfile::tempdir().unwrap();
+    let workspace = anet_test_support::private_temp_dir();
     let folder = workspace.path().join("release");
     std::fs::create_dir(&folder).unwrap();
     for name in names {
@@ -210,7 +210,7 @@ fn a_changed_byte_is_caught_in_place_and_on_install() {
         verify_files_in_place(&checked),
         Err(ReleaseError::FileMismatch { .. })
     ));
-    let prefix = tempfile::tempdir().unwrap();
+    let prefix = anet_test_support::private_temp_dir();
     assert!(matches!(
         install_release(&checked, prefix.path()),
         Err(ReleaseError::FileMismatch { .. })
@@ -226,7 +226,7 @@ fn an_install_copies_the_files_with_their_modes() {
     use std::os::unix::fs::PermissionsExt;
     let release = signed(2);
     let checked = check_release(&release.folder, &anchors_of(&release.keys), PLATFORM).unwrap();
-    let prefix = tempfile::tempdir().unwrap();
+    let prefix = anet_test_support::private_temp_dir();
     assert!(install_release(&checked, prefix.path()).unwrap());
     let installed = release_folder(prefix.path(), 2);
     let mode = |name: &str| {
@@ -254,7 +254,7 @@ fn an_install_copies_the_files_with_their_modes() {
 
 #[test]
 fn older_and_reused_releases_are_refused() {
-    let prefix = tempfile::tempdir().unwrap();
+    let prefix = anet_test_support::private_temp_dir();
     let second = signed(2);
     let second_checked =
         check_release(&second.folder, &anchors_of(&second.keys), PLATFORM).unwrap();
@@ -332,7 +332,7 @@ fn signed_with_vision(role: &str, version: u64, archive: &[u8]) -> Signed {
 
 #[cfg(unix)]
 fn vision_archive() -> Vec<u8> {
-    let tree = tempfile::tempdir().unwrap();
+    let tree = anet_test_support::private_temp_dir();
     std::fs::create_dir_all(tree.path().join("bin")).unwrap();
     std::fs::create_dir_all(tree.path().join("lib")).unwrap();
     std::fs::write(tree.path().join("bin/anet-vision"), b"worker").unwrap();
@@ -361,7 +361,7 @@ fn a_linux_release_carries_the_vision_tier_and_installs_it_unpacked() {
         check_vision_paths(&checked, Path::new("/x"), Path::new("/y")),
         Err(ReleaseError::VisionNotUnpacked(_))
     ));
-    let prefix = tempfile::tempdir().unwrap();
+    let prefix = anet_test_support::private_temp_dir();
     assert!(install_release(&checked, prefix.path()).unwrap());
     let installed = release_folder(prefix.path(), 4);
     let vision = installed.join(VISION_FOLDER);
@@ -426,7 +426,7 @@ fn a_linux_release_carries_the_vision_tier_and_installs_it_unpacked() {
     // VRL-8: the worker and its install must be the release's own.
     let executable = vision.join("bin/anet-vision");
     check_vision_paths(&reinstalled, &executable, &vision).unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = anet_test_support::private_temp_dir();
     std::fs::create_dir_all(elsewhere.path().join("bin")).unwrap();
     std::fs::write(elsewhere.path().join("bin/anet-vision"), b"unsigned").unwrap();
     assert!(matches!(
@@ -487,7 +487,7 @@ fn a_damaged_vision_archive_installs_nothing() {
     archive.extend(std::iter::repeat_n(0u8, 200));
     let release = signed_with_vision("engine-linux-x86-64", 6, &archive);
     let checked = check_release(&release.folder, &anchors_of(&release.keys), PLATFORM).unwrap();
-    let prefix = tempfile::tempdir().unwrap();
+    let prefix = anet_test_support::private_temp_dir();
     assert!(matches!(
         install_release(&checked, prefix.path()),
         Err(ReleaseError::VisionArchive(_))

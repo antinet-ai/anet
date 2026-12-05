@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_started_command_is_counted_with_its_children_and_stopped_as_a_group() {
-        let directory = tempfile::tempdir().expect("a directory");
+        let directory = anet_test_support::private_temp_dir();
         let mut engine = EngineProcess::start("sleep 60 & sleep 60", &directory.path().join("log"))
             .expect("the command starts");
         std::thread::sleep(Duration::from_millis(300));

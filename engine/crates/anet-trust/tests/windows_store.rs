@@ -53,7 +53,7 @@ impl Drop for RemovedOnDrop {
 
 impl Site {
     fn new() -> Self {
-        Self::in_workspace(tempfile::tempdir().unwrap())
+        Self::in_workspace(anet_test_support::private_temp_dir())
     }
 
     /// A site whose store alone lies in the directory `variable` names. The
@@ -489,7 +489,7 @@ fn state_file_granting_another_account_access_is_refused() {
 #[test]
 fn store_under_program_data_opens() {
     let program_data = std::env::var("ProgramData").unwrap();
-    let site = Site::in_workspace(tempfile::tempdir_in(program_data).unwrap());
+    let site = Site::in_workspace(anet_test_support::private_temp_dir_in(program_data));
     site.open_store().unwrap();
 }
 
@@ -501,10 +501,10 @@ fn ancestor_letting_another_account_replace_its_entries_is_refused() {
         ("WD", 0x0004_0000),
         ("WO", 0x0008_0000),
     ] {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let parent = workspace.path().join("parent");
         fs::create_dir(&parent).unwrap();
-        let site = Site::in_workspace(tempfile::tempdir_in(&parent).unwrap());
+        let site = Site::in_workspace(anet_test_support::private_temp_dir_in(&parent));
         set_dacl(
             &parent,
             &site.store_directory_dacl(true, &format!("(A;;{rights};;;BU)")),

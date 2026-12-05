@@ -290,7 +290,7 @@ impl Site {
             step: step.to_string(),
             detail,
         };
-        let workspace = tempfile::Builder::new()
+        let workspace = anet_test_support::private_temp_dir_builder()
             .prefix(".anet-coverage-decide-")
             .tempdir()
             .map_err(|error| failed("workspace", error.to_string()))?;

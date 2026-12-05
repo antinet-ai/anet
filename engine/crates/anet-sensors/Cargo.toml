@@ -19,7 +19,6 @@ thiserror = "2.0.3"
 anet-test-support = { path = "../anet-test-support" }
 anet-host = { path = "../anet-host" }
 anet-trust = { path = "../anet-trust" }
-tempfile = "3.23.0"
 
 [lints]
 workspace = true

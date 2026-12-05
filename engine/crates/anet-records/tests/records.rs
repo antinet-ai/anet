@@ -31,7 +31,7 @@ struct Site {
 
 impl Site {
     fn new(key_byte: u8, retention_days: u32) -> Self {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let directory = workspace.path().join("decision-log");
         let access_log_directory = workspace.path().join("access-log");
         let access_directory = workspace.path().join("access");

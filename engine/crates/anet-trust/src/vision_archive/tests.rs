@@ -212,7 +212,7 @@ mod on_disk {
 
     #[test]
     fn a_tree_round_trips_and_writes_the_same_bytes_twice() {
-        let work = tempfile::tempdir().unwrap();
+        let work = anet_test_support::private_temp_dir();
         let source = work.path().join("install");
         sample_tree(&source);
         let mut first = Vec::new();
@@ -251,7 +251,7 @@ mod on_disk {
 
     #[test]
     fn every_change_to_the_unpacked_tree_is_found() {
-        let work = tempfile::tempdir().unwrap();
+        let work = anet_test_support::private_temp_dir();
         let source = work.path().join("install");
         sample_tree(&source);
         let mut archive = Vec::new();
@@ -292,7 +292,7 @@ mod on_disk {
 
     #[test]
     fn trees_that_cannot_be_archived_are_refused() {
-        let work = tempfile::tempdir().unwrap();
+        let work = anet_test_support::private_temp_dir();
         let escaping = work.path().join("escaping");
         std::fs::create_dir(&escaping).unwrap();
         std::os::unix::fs::symlink("../outside", escaping.join("link")).unwrap();
@@ -316,7 +316,7 @@ mod on_disk {
 
     #[test]
     fn a_damaged_archive_unpacks_nothing_past_the_damage() {
-        let work = tempfile::tempdir().unwrap();
+        let work = anet_test_support::private_temp_dir();
         let source = work.path().join("install");
         sample_tree(&source);
         let mut archive = Vec::new();

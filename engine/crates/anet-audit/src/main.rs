@@ -301,7 +301,7 @@ mod tests {
     /// or a changed record fails.
     #[test]
     fn create_export_and_verify_work_together() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let log_directory = workspace.path().join("log");
         private_directory(&log_directory);
 
@@ -368,7 +368,7 @@ mod tests {
     /// and leaves no partial file behind.
     #[test]
     fn failed_export_leaves_no_file() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = anet_test_support::private_temp_dir();
         let log_directory = workspace.path().join("log");
         private_directory(&log_directory);
         let (log, _key) = SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();

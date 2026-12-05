@@ -715,6 +715,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             model: name.to_string(),
             error,
         })?;
+        let kept_bytes = estimate.kept_reservation(anet_trust::MODEL_FILES_ARE_SEALED_COPIES);
         let (prefix_store_megabytes, prefix_store_bytes) = if embedding {
             (0, 0)
         } else {
@@ -722,7 +723,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
                 settings.prefix_store_megabytes,
                 estimate.context.kv,
                 self.runtime.budget_bytes(),
-                estimate.reservation(),
+                kept_bytes,
             );
             let engine = WireEngineSettings::of(&settings, megabytes);
             (megabytes, engine.prefix_store_bytes())
@@ -741,7 +742,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             version: summary.version,
             signer: summary.signer,
             bytes: summary.bytes,
-            estimated_bytes: estimate.reservation().saturating_add(prefix_store_bytes),
+            estimated_bytes: kept_bytes.saturating_add(prefix_store_bytes),
             loaded,
             media,
             prefix_store_megabytes,

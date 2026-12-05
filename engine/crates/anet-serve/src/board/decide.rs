@@ -284,26 +284,34 @@ fn tensor_value(kind: ElementKind, bytes: &[u8]) -> TensorValue {
     match kind {
         ElementKind::F32 => TensorValue::F32(
             bytes
-                .chunks_exact(4)
-                .map(|word| f32::from_le_bytes([word[0], word[1], word[2], word[3]]))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| f32::from_le_bytes(*word))
                 .collect(),
         ),
         ElementKind::I32 => TensorValue::I32(
             bytes
-                .chunks_exact(4)
-                .map(|word| i32::from_le_bytes([word[0], word[1], word[2], word[3]]))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| i32::from_le_bytes(*word))
                 .collect(),
         ),
         ElementKind::F64 => TensorValue::F64(
             bytes
-                .chunks_exact(8)
-                .map(|w| f64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]))
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|word| f64::from_le_bytes(*word))
                 .collect(),
         ),
         ElementKind::I64 => TensorValue::I64(
             bytes
-                .chunks_exact(8)
-                .map(|w| i64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]))
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|word| i64::from_le_bytes(*word))
                 .collect(),
         ),
     }
