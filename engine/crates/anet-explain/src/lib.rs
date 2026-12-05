@@ -14,6 +14,7 @@ mod prefix_store;
 pub mod sampler_config;
 pub mod shared_steps;
 pub mod template;
+mod template_markers;
 mod token_selection;
 pub mod tokenizer;
 
