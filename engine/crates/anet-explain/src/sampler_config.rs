@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::errors::SamplerError;
 use crate::grammar_engine::{GrammarSource, TokenConstraint};
 use crate::llm::Model;
-use crate::token_selection::{GrammarOrder, ThinkingGate, TokenSelector};
+use crate::token_selection::{
+    BudgetedThinking, GrammarOrder, ThinkingBudget, ThinkingGate, TokenSelector,
+};
 
 /// Some simple presets, that can be useful for basic sampling.
 pub struct SamplerPresets;
@@ -83,6 +85,11 @@ pub struct SamplerConfig {
     sample_step: Option<SampleStep>,
     #[serde(skip, default = "default_seed")]
     seed: u32,
+    /// The most tokens the answer may spend inside its thinking block
+    /// before the engine closes it (specs/0136, TBG-1); `None` sets no
+    /// limit.
+    #[serde(default)]
+    thinking_budget: Option<u32>,
 }
 
 fn default_seed() -> u32 {
@@ -95,7 +102,19 @@ impl SamplerConfig {
             steps: vec![],
             seed: 1234,
             sample_step: None,
+            thinking_budget: None,
         }
+    }
+
+    /// Limits the answer's thinking block to `tokens` tokens, after which
+    /// the engine writes the model's close marker (specs/0136, TBG-1).
+    pub fn with_thinking_budget(mut self, tokens: u32) -> Self {
+        self.thinking_budget = Some(tokens);
+        self
+    }
+
+    pub fn thinking_budget(&self) -> Option<u32> {
+        self.thinking_budget
     }
 
     /// The seed of the distribution samplers, so a caller can repeat a
@@ -164,6 +183,9 @@ impl SamplerConfig {
             }
             Some(SampleStep::Dist) | Some(SampleStep::Greedy) | None => {}
         }
+        if self.thinking_budget.is_some() {
+            settings.unsupported.push("thinking_budget");
+        }
         settings
     }
 
@@ -221,11 +243,15 @@ impl SamplerConfig {
             None => None,
         };
         let chain = self.sampling_chain(&model.language_model)?;
+        let budget = self.thinking_budget.map(ThinkingBudget::new);
         Ok(match constraint {
             Some(constraint) => {
-                TokenSelector::constrained(chain, constraint, grammar_order, thinking_gate)
+                TokenSelector::constrained(chain, constraint, grammar_order, thinking_gate, budget)
             }
-            None => TokenSelector::unconstrained(chain),
+            None => TokenSelector::unconstrained(
+                chain,
+                budget.map(|budget| BudgetedThinking::new(thinking_gate, budget)),
+            ),
         })
     }
 
