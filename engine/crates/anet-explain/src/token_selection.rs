@@ -53,6 +53,16 @@ impl ThinkingMarkers {
         let close = single_token(model, THINKING_CLOSE_TEXT)?;
         Ok(open.zip(close).map(|(open, close)| Self { open, close }))
     }
+
+    #[cfg(test)]
+    pub(crate) fn open(&self) -> LlamaToken {
+        self.open
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close(&self) -> LlamaToken {
+        self.close
+    }
 }
 
 fn single_token(model: &LlamaModel, text: &str) -> Result<Option<LlamaToken>, TokenSelectionError> {
@@ -106,6 +116,44 @@ impl ThinkingGate {
     }
 }
 
+/// How many tokens an answer may spend inside its thinking block, and how
+/// many it has spent; the markers themselves are not counted (specs/0136,
+/// TBG-1 and TBG-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ThinkingBudget {
+    limit: u32,
+    spent: u32,
+}
+
+impl ThinkingBudget {
+    pub(crate) fn new(limit: u32) -> Self {
+        Self { limit, spent: 0 }
+    }
+
+    fn is_spent(&self) -> bool {
+        self.spent >= self.limit
+    }
+
+    fn count_thinking_token(&mut self) {
+        self.spent = self.spent.saturating_add(1);
+    }
+}
+
+/// The thinking state of an answer without a grammar, kept only when the
+/// request set a thinking budget, so an answer without one is chosen
+/// exactly as before (specs/0136, TBG-3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BudgetedThinking {
+    gate: ThinkingGate,
+    budget: ThinkingBudget,
+}
+
+impl BudgetedThinking {
+    pub(crate) fn new(gate: ThinkingGate, budget: ThinkingBudget) -> Self {
+        Self { gate, budget }
+    }
+}
+
 /// A chosen token, and whether it belongs to a thinking block the grammar
 /// was held back for, which is kept out of the answer's content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,15 +187,17 @@ pub(crate) enum TokenSelector {
     Unconstrained {
         chain: LlamaSampler,
         counts: SelectionCounts,
+        thinking: Option<BudgetedThinking>,
     },
     Constrained(ConstrainedSelector),
 }
 
 impl TokenSelector {
-    pub(crate) fn unconstrained(chain: LlamaSampler) -> Self {
+    pub(crate) fn unconstrained(chain: LlamaSampler, thinking: Option<BudgetedThinking>) -> Self {
         Self::Unconstrained {
             chain,
             counts: SelectionCounts::default(),
+            thinking,
         }
     }
 
@@ -156,12 +206,14 @@ impl TokenSelector {
         grammar: Box<dyn TokenConstraint>,
         order: GrammarOrder,
         gate: ThinkingGate,
+        budget: Option<ThinkingBudget>,
     ) -> Self {
         Self::Constrained(ConstrainedSelector {
             chain,
             grammar,
             order,
             gate,
+            budget,
             candidates: LlamaTokenDataArray::new(Vec::new(), false),
             counts: SelectionCounts::default(),
         })
@@ -183,8 +235,15 @@ impl TokenSelector {
         logits_at: LogitsAt,
     ) -> Result<SelectedToken, TokenSelectionError> {
         match self {
-            Self::Unconstrained { chain, counts } => {
-                let token = chain.sample(ctx, logits_at.sampler_index());
+            Self::Unconstrained {
+                chain,
+                counts,
+                thinking,
+            } => {
+                let token = match thinking {
+                    Some(thinking) => thinking.select(chain, ctx, logits_at),
+                    None => chain.sample(ctx, logits_at.sampler_index()),
+                };
                 counts.kept_tokens += 1;
                 Ok(SelectedToken {
                     token,
@@ -196,11 +255,52 @@ impl TokenSelector {
     }
 }
 
+impl BudgetedThinking {
+    /// The next token of an answer without a grammar: the chain's choice,
+    /// except that a spent budget inside the thinking block gives the
+    /// close marker. The thinking text stays in the answer's content as it
+    /// does without a budget.
+    fn select(
+        &mut self,
+        chain: &mut LlamaSampler,
+        ctx: &LlamaContext,
+        logits_at: LogitsAt,
+    ) -> LlamaToken {
+        match self.gate {
+            ThinkingGate::Open(markers) => {
+                if self.budget.is_spent() {
+                    chain.accept(markers.close);
+                    self.gate = ThinkingGate::Closed;
+                    return markers.close;
+                }
+                let token = chain.sample(ctx, logits_at.sampler_index());
+                if token == markers.close {
+                    self.gate = ThinkingGate::Closed;
+                } else {
+                    self.budget.count_thinking_token();
+                }
+                token
+            }
+            ThinkingGate::MayOpen(markers) => {
+                let token = chain.sample(ctx, logits_at.sampler_index());
+                self.gate = if token == markers.open {
+                    ThinkingGate::Open(markers)
+                } else {
+                    ThinkingGate::Closed
+                };
+                token
+            }
+            ThinkingGate::Closed => chain.sample(ctx, logits_at.sampler_index()),
+        }
+    }
+}
+
 pub(crate) struct ConstrainedSelector {
     chain: LlamaSampler,
     grammar: Box<dyn TokenConstraint>,
     order: GrammarOrder,
     gate: ThinkingGate,
+    budget: Option<ThinkingBudget>,
     candidates: LlamaTokenDataArray,
     counts: SelectionCounts,
 }
@@ -213,9 +313,17 @@ impl ConstrainedSelector {
     ) -> Result<SelectedToken, TokenSelectionError> {
         match self.gate {
             ThinkingGate::Open(markers) => {
-                let token = self.chain.sample(ctx, logits_at.sampler_index());
+                let budget_spent = self.budget.is_some_and(|budget| budget.is_spent());
+                let token = if budget_spent {
+                    self.chain.accept(markers.close);
+                    markers.close
+                } else {
+                    self.chain.sample(ctx, logits_at.sampler_index())
+                };
                 if token == markers.close {
                     self.gate = ThinkingGate::Closed;
+                } else if let Some(budget) = self.budget.as_mut() {
+                    budget.count_thinking_token();
                 }
                 self.counts.kept_tokens += 1;
                 Ok(SelectedToken {

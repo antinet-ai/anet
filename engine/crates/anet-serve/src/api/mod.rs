@@ -21,6 +21,7 @@ pub mod responses;
 mod signed_bundle;
 pub mod stream;
 pub mod tasks;
+pub mod thinking_budget;
 pub mod tools;
 pub mod typed;
 pub mod types;

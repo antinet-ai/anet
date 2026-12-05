@@ -28,6 +28,16 @@ pub struct ChatCompletionRequest {
     pub tools: Option<serde_json::Value>,
     pub tool_choice: Option<serde_json::Value>,
     pub parallel_tool_calls: Option<bool>,
+    /// The thinking budget in tokens (specs/0136, TBG-4); read as JSON and
+    /// bounded in `thinking_budget.rs` so a wrong value is refused naming it.
+    pub thinking_budget_tokens: Option<serde_json::Value>,
+    /// `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, each
+    /// standing for a thinking budget (TBG-4).
+    pub reasoning_effort: Option<serde_json::Value>,
+    /// Set by the Messages translation from its `thinking` field; never
+    /// read from a chat-completions request.
+    #[serde(skip)]
+    pub messages_thinking: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]

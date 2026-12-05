@@ -5,7 +5,7 @@
 | Status | Approved |
 | Implements | Ibrahim Rayamah's decision of 2026-12-05 to make the floor machine's fast tier answer sooner by capping its reasoning ("Reasoning cap + RAM"); the research in `research.md` beside this spec |
 | Affects | `engine/crates/anet-explain` (`token_selection.rs`: ending a thinking block at a budget; the request type that carries the budget; their tests), `engine/crates/anet-serve` (`api/types.rs`, `api/messages.rs`, `api/bounds.rs`, `worker/protocol.rs`: reading and bounding the budget; their tests), `docs/engine.md` |
-| Approved by | Ibrahim Rayamah, 2026-12-05 ("Approve spec 0136"; amendment: "Approve amendment") |
+| Approved by | Ibrahim Rayamah, 2026-12-05 ("Approve spec 0136"; amendments: "Approve amendment", "Approve and commit") |
 | Model change | No |
 
 ## Problem and outcome
@@ -60,21 +60,23 @@ Out of scope:
 | TBG-6 | IF a request carries a thinking budget for a model whose vocabulary has no single-token thinking markers, THEN the engine SHALL answer as it does today and SHALL report 0 reasoning tokens. |
 | TBG-7 | Withdrawn 2026-12-05: it asked for the budget in a per-request log entry that the engine does not write (see Context); replaced by TBG-9. |
 | TBG-8 | WHEN LFM2.5-8B-A1B runs on the floor machine through `anet run` or the HTTP API with a 64-token budget, the engine SHALL return a complete answer, and its wait before the answer and total time SHALL be within 10% of the reference server's at the same budget on the same prompts. |
-| TBG-9 | The engine SHALL report `reasoning_tokens` as it does today (the thinking tokens withheld under a grammar) and SHALL never report more than the request's budget. |
+| TBG-9 | Withdrawn 2026-12-06: `reasoning_tokens` counts the block's two markers too, so it could not stay as today and never pass the budget; replaced by TBG-10. |
+| TBG-10 | The engine SHALL report `reasoning_tokens` as it does today (the tokens of the thinking block withheld under a grammar, its two markers included) and SHALL never report more than the request's budget plus those two markers. |
 
 ## Verification
 
 | ID | How it is shown | Evidence so far |
 |---|---|---|
-| TBG-1 | Unit test over a fixture model with thinking markers: a budget of 3 gives exactly 3 thinking tokens followed by the close token. | Owed |
-| TBG-2 | Unit test: with budget 0, the close marker directly follows the open marker the model chose, and 0 reasoning tokens are reported. | Owed |
-| TBG-3 | The existing thinking and grammar tests pass unchanged; a test with no budget gives the same tokens as before (`cargo test -p anet-explain --lib`). | Owed |
-| TBG-4 | Unit tests in `anet-serve` for each accepted form and each `reasoning_effort` name. | Owed |
-| TBG-5 | Unit tests: a negative, fractional, too large, wrongly typed or doubled budget, and an unknown `thinking.type` or `reasoning_effort`, each give 400 naming the field. | Owed |
-| TBG-6 | Unit test over a fixture model without thinking markers. | Owed |
+| TBG-1 | Unit test over a fixture model with thinking markers: a budget of 3 gives exactly 3 thinking tokens followed by the close token. | Passed (macOS arm64, Qwen3 0.6B Q4_K_M test model, 2026-12-06): `a_budget_closes_the_thinking_block_after_exactly_that_many_tokens` (the three are the model's own first three, then the close marker, then the answer goes on) and, under a grammar, `a_budget_closes_the_withheld_thinking_block_before_the_grammar_applies`. |
+| TBG-2 | Unit test: with budget 0, the close marker directly follows the open marker the model chose, and 0 reasoning tokens are reported. | Passed (macOS arm64, Qwen3 0.6B Q4_K_M test model, 2026-12-06): `a_budget_of_zero_closes_the_block_at_once`. |
+| TBG-3 | The existing thinking and grammar tests pass unchanged; a test with no budget gives the same tokens as before (`cargo test -p anet-explain --lib`). | Passed (macOS arm64, Qwen3 0.6B Q4_K_M test model, 2026-12-06): `a_budget_that_is_never_reached_changes_no_token`; the whole `anet-explain` library suite, 152 passed, 0 failed, with the embedding, recurrent and sliding-window test models set. |
+| TBG-4 | Unit tests in `anet-serve` for each accepted form and each `reasoning_effort` name. | Passed 2026-12-06 on macOS arm64 and on the x86-64 floor machine (Linux): `api::thinking_budget` tests, including whole Chat Completions and Messages requests through `bound_request`; `a_thinking_budget_survives_the_wire` (worker protocol); `anet-serve` library suite 123 passed on macOS. |
+| TBG-5 | Unit tests: a negative, fractional, too large, wrongly typed or doubled budget, and an unknown `thinking.type` or `reasoning_effort`, each give 400 naming the field. | Passed 2026-12-06 (macOS and floor machine): `a_bad_exact_budget_is_refused_naming_its_field`, `a_bad_effort_is_refused_naming_its_field`, `a_bad_messages_thinking_is_refused_naming_its_field`, `both_chat_fields_together_are_refused`, and the request-level refusals. A worker without the engine's token choice refuses a budget by name: `a_thinking_budget_is_refused_naming_it` (NPU card, Linux). |
+| TBG-6 | Unit test over a fixture model without thinking markers. | Passed (macOS arm64, Qwen3 0.6B Q4_K_M test model, 2026-12-06) with the gate closed as it is for a model without markers: `a_budget_changes_nothing_when_the_answer_cannot_open_a_thinking_block` (thinking switched off, budget 0, same tokens as no budget). The test models all have markers, so the no-marker path is shown through the same closed gate. |
 | TBG-7 | Withdrawn. | — |
 | TBG-8 | Floor machine: the eight prompts of `research.md` C-18 through anet with budgets 64 and none, against the reference server's figures. | Owed |
-| TBG-9 | Unit test: under a grammar with a budget of 3, `reasoning_tokens` is at most 3. | Owed |
+| TBG-9 | Withdrawn. | — |
+| TBG-10 | Unit test: under a grammar with a budget of 3, exactly the two markers and three thinking tokens are withheld and the rest is the answer's text. | Passed (macOS arm64, Qwen3 0.6B Q4_K_M test model, 2026-12-06): `a_budget_closes_the_withheld_thinking_block_before_the_grammar_applies`. |
 
 ## Design
 
@@ -106,3 +108,5 @@ Open-source search (SPEC-19): the runtime's reference server enforces a thinking
 | 2026-12-05 | Approved | Ibrahim Rayamah | "Approve spec 0136". |
 | 2026-12-05 | Draft | Claude for Ibrahim Rayamah | Amended before any code: the engine writes no per-request log entry for a chat, so TBG-7 is withdrawn and replaced by TBG-9 without the log clause; TBG-2's check describes the open marker followed directly by the close marker. Awaiting approval. |
 | 2026-12-05 | Approved | Ibrahim Rayamah | Amendment approved ("Approve amendment"). |
+| 2026-12-06 | Draft | Claude for Ibrahim Rayamah | Second amendment, found while testing: `reasoning_tokens` includes the open and close markers, so TBG-9 (never above the budget) contradicted "as today"; TBG-9 withdrawn and replaced by TBG-10 (budget plus the two markers). No code depends on the choice. Awaiting approval. |
+| 2026-12-06 | Approved | Ibrahim Rayamah | Second amendment approved ("Approve and commit"). TBG-1 to TBG-6 and TBG-10 passed; TBG-8 owed on the floor machine once a site is set up there. |

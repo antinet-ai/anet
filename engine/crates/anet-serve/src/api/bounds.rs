@@ -4,6 +4,7 @@
 //! depth and size, tool calls and results rendered as plain content, and
 //! the sampler built here from those values alone.
 
+use super::thinking_budget::{ThinkingRequest, bound_thinking_budget, from_chat_fields};
 use super::tools::{self, ToolPlan, ToolResponse};
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
 use crate::engine::{CompletionOptions, Conversation, TemplateTools};
@@ -131,7 +132,15 @@ pub fn bound_request(
         }
         Some(seconds) => Some(seconds),
     };
-    let sampler = build_sampler(temperature, top_p, top_k, request.seed, grammar);
+    let thinking_request = match request.messages_thinking {
+        Some(thinking) => Some(ThinkingRequest::Messages(thinking)),
+        None => from_chat_fields(request.thinking_budget_tokens, request.reasoning_effort)?,
+    };
+    let thinking_budget = bound_thinking_budget(thinking_request, max_tokens.get())?;
+    let mut sampler = build_sampler(temperature, top_p, top_k, request.seed, grammar);
+    if let Some(tokens) = thinking_budget {
+        sampler = sampler.with_thinking_budget(tokens);
+    }
     Ok(BoundedRequest {
         model,
         conversation,
@@ -746,6 +755,9 @@ mod tests {
             tools: None,
             tool_choice: None,
             parallel_tool_calls: None,
+            thinking_budget_tokens: None,
+            reasoning_effort: None,
+            messages_thinking: None,
         }
     }
 

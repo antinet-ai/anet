@@ -736,6 +736,27 @@ mod tests {
         ));
     }
 
+    /// specs/0136: a thinking budget reaches the worker as the request set it.
+    #[test]
+    fn a_thinking_budget_survives_the_wire() {
+        let request = CompletionRequest {
+            system_prompt: None,
+            history: Vec::new(),
+            user_message: "now".to_string(),
+            media: Vec::new(),
+            sampler_config: SamplerConfig::default().with_thinking_budget(64),
+            max_response_tokens: NonZeroU32::new(9),
+            template_variables: None,
+            fresh_context: false,
+            owner: "application".to_string(),
+        };
+        let (wire, blobs) = encode_completion(request);
+        let json = serde_json::to_vec(&wire).unwrap();
+        let back: WireCompletion = serde_json::from_slice(&json).unwrap();
+        let decoded = decode_completion(back, blobs).unwrap();
+        assert_eq!(decoded.sampler_config.thinking_budget(), Some(64));
+    }
+
     #[test]
     fn every_refusal_survives_the_wire() {
         for refusal in [

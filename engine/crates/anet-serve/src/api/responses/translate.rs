@@ -213,6 +213,9 @@ pub(super) fn translate(
         tools,
         tool_choice,
         parallel_tool_calls: request.parallel_tool_calls,
+        thinking_budget_tokens: None,
+        reasoning_effort: None,
+        messages_thinking: None,
     };
     Ok((chat, echo))
 }

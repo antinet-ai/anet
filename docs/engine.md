@@ -43,6 +43,19 @@ anet is a Rust workspace in [`engine/`](../engine/); its crates are in `engine/c
 | `anet-worker-channel` | The private channel between the service and its workers: the language-model worker and the typed-decision runner (specs/0028, specs/0047) |
 | `anet-client`, `anet-client-c` | The Rust SDK and its C interface; see [sdks.md](sdks.md) |
 
+## Thinking budget
+
+A request can cap how many tokens a reasoning model spends thinking before it answers (specs/0136). When the budget is spent, the engine writes the model's own close marker and the answer continues; a request without a budget is answered as before.
+
+| API | Field | Budget |
+|---|---|---|
+| Anthropic Messages | `thinking: {"type": "enabled", "budget_tokens": N}` | N tokens |
+| Anthropic Messages | `thinking: {"type": "disabled"}` | 0 |
+| OpenAI Chat Completions | `thinking_budget_tokens: N` | N tokens |
+| OpenAI Chat Completions | `reasoning_effort` | `none` and `minimal` 0, `low` 64, `medium` 256, `high`, `xhigh` and `max` no limit |
+
+A budget is at most the request's `max_tokens`; any other value is refused with 400 naming the field. A worker without the engine's own token choice, such as an NPU card, refuses a budget by name.
+
 ## Operator tools
 
 | Crate | What it does |

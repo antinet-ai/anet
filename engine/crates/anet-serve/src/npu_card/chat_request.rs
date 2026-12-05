@@ -326,6 +326,15 @@ mod tests {
         assert!(message.contains("JSON schemas"), "{message}");
     }
 
+    /// specs/0136: a worker without the engine's token selection refuses a thinking budget by
+    /// name rather than answer with it ignored.
+    #[test]
+    fn a_thinking_budget_is_refused_naming_it() {
+        let asked = request(SamplerPresets::greedy().with_thinking_budget(64));
+        let refused = generate_message(&asked, None, None, "an NPU card", CARD).unwrap_err();
+        assert!(refused.to_string().contains("thinking_budget"), "{refused}");
+    }
+
     /// specs/0108 INP-4 and INP-5: a count carries the conversation; media on a text model is
     /// refused naming the missing vision part.
     #[test]

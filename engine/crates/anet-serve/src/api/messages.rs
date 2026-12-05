@@ -36,6 +36,9 @@ pub struct MessagesRequest {
     pub keep_alive: Option<i64>,
     pub tools: Option<Value>,
     pub tool_choice: Option<Value>,
+    /// `{"type": "enabled", "budget_tokens": N}` or `{"type": "disabled"}`
+    /// (specs/0136, TBG-4).
+    pub thinking: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -447,6 +450,9 @@ fn translate_conversation(request: MessagesRequest) -> Result<ChatCompletionRequ
         tools,
         tool_choice,
         parallel_tool_calls,
+        thinking_budget_tokens: None,
+        reasoning_effort: None,
+        messages_thinking: request.thinking,
     })
 }
 
