@@ -12,6 +12,8 @@ pub mod security_log;
 pub mod sign;
 pub mod store;
 pub mod typed;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod verified_chunks;
 pub mod vision;
 pub mod vision_archive;
 #[cfg(any(windows, test))]
@@ -38,6 +40,10 @@ pub use store::{
 pub use typed::{
     TypedBundleError, TypedModelEntry, TypedRuntimeCuda, TypedRuntimeEntry, check_typed_bundle,
     check_typed_manifest, check_typed_runtime_bundle,
+};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub use verified_chunks::{
+    ChunkReadError, VERIFIED_CHUNK_BYTES, VerifiedChunkReader, VerifiedChunks,
 };
 pub use vision::{VisionBundleFiles, VisionChip, VisionRole};
 

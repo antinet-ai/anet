@@ -1,5 +1,9 @@
 pub mod budget;
 pub mod chat;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod chunk_stream;
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod chunked_load_tests;
 mod context_shift;
 pub mod embed;
 mod engine_keeper;
