@@ -192,7 +192,10 @@ impl StartElsewhere for BoardStarter<'_> {
             self.record(
                 SecurityEvent::new(SecurityEventKind::WorkerExited, env!("CARGO_PKG_NAME"))
                     .field("device", format!("{} board on {port}", info.target))
-                    .field("reason", "the board's watchdog restarted it during a model run")
+                    .field(
+                        "reason",
+                        "the board's watchdog restarted it during a model run",
+                    )
                     .field("reset_reason", u64::from(info.reset_reason)),
             )?;
         }
