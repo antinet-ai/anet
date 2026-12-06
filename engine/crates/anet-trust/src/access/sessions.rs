@@ -867,7 +867,7 @@ impl Default for ServeSettings {
             max_schema_bytes: 64 << 10,
             max_requests_per_session: 2,
             max_loaded_models: 1,
-            keep_alive_seconds: 300,
+            keep_alive_seconds: 7200,
             max_queue: 16,
             context_tokens: 4096,
             device: ServeDevice::Cpu,
@@ -1183,6 +1183,13 @@ mod priority_and_store_tests {
 
         written["compute_priority"] = "realtime".into();
         assert!(serde_json::from_value::<ServeSettings>(written).is_err());
+    }
+
+    /// specs/0138 KAD-1: a model stays loaded two hours after its last
+    /// request unless the site says otherwise.
+    #[test]
+    fn a_model_stays_loaded_two_hours_by_default() {
+        assert_eq!(ServeSettings::default().keep_alive_seconds, 7200);
     }
 
     /// specs/0091 TPD-1 and TPD-2.
