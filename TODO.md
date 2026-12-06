@@ -469,6 +469,11 @@ Low risk:
 - [ ] **Inference crates:** an accelerator worker keeps a model after `Failed` (`anet-lm-worker/src/worker.rs`, `anet-npu-card/src/worker/mod.rs`); a card answer without a final event keeps its conversation key (`anet-npu-card/src/language.rs`); the one-per-process decision runtime cannot tell in progress from failed (`anet-decide/src/runtime.rs`); the engine loop repeats a plan when a decoding request has no chosen token (`anet-explain/src/engine_steps.rs`); the partial-character buffer of a request is not flushed at its end (`engine_request.rs`).
 - [ ] **Other crates:** a decision recorded as sent to a person when the explanation thread is gone (`anet-pipeline`); a board upload cut off leaves the slot erased (`anet-micro-link/src/lib.rs`); the frame parser drops `A5 A5 4E` and has no resync (`frame.rs`); device states compared as strings (`anet-micro-link`, `anet-serve/src/board`); `ProcessWatch` after a consumed event (`anet-host/src/process.rs`); the comparison client counts a cut stream as complete (`anet-coverage/src/compare/client.rs`); the SBOM's two files renamed in turn (`anet-sbom/src/main.rs`).
 
+## Home floor box findings (found 2026-12-06)
+
+- [ ] **A zero thinking budget lets the model open a second thinking block.** On the ASUS (LFM2.5-8B-A1B, served through cnet), `reasoning_effort: "none"` answered `<think></think>` followed by a new `<think>` and more reasoning (8-token reply: `<think></think>\n<think>\nThe user says`). The budget writes the close marker but does not keep the model from opening the block again (specs/0136). Next: refuse or close a reopened block while the budget is spent, with a test on a recorded LFM2.5 stream.
+- [ ] **Cached prefixes are lost on every unload.** After an idle unload, a 1,400-token conversation is read again from the start (17.7 s on the floor box against 0.6 s with the prefix kept). specs/0138 keeps models loaded two hours; pauses longer than that still cost the re-read.
+
 ## Decisions needed
 
 - [x] **Recovering a security log with a cut-off last line (found 2026-11-30, specs/0120).** Decided 2026-12-02 by Ibrahim Rayamah ("the customer is the priority"): the engine recovers at its next start by itself, keeping every byte of the cut-off write and recording it; a cut complete record is still refused (specs/0127).

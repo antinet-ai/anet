@@ -43,6 +43,8 @@ anet is a Rust workspace in [`engine/`](../engine/); its crates are in `engine/c
 | `anet-worker-channel` | The private channel between the service and its workers: the language-model worker and the typed-decision runner (specs/0028, specs/0047) |
 | `anet-client`, `anet-client-c` | The Rust SDK and its C interface; see [sdks.md](sdks.md) |
 
+A model stays loaded for two hours after its last request (`serve.keep_alive_seconds`, 7200 on a new site; specs/0138), so a pause in work does not cost a reload. A request for another model still unloads an idle one when the loaded limit is reached. A ConfigureAdmin changes the value with `PUT /v1/settings`; a request may set its own `keep_alive`.
+
 ## Thinking budget
 
 A request can cap how many tokens a reasoning model spends thinking before it answers (specs/0136). When the budget is spent, the engine writes the model's own close marker and the answer continues; a request without a budget is answered as before.

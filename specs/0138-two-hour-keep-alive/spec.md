@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | Ibrahim Rayamah's decision of 2026-12-06, after a 33-second wait in the console chat on the home floor box: "that should be the baseline rule, it can even be 2 hours" |
 | Affects | `engine/crates/anet-trust/src/access/sessions.rs` (`ServeSettings::default`), its tests, `docs/engine.md` |
 | Approved by | Ibrahim Rayamah, 2026-12-06: "Yes to both" (approve spec 0138) |
@@ -43,8 +43,8 @@ Out of scope: sites already set up, whose stored settings keep their value (a Co
 
 | ID | How it is shown | Evidence so far |
 |---|---|---|
-| KAD-1 | Unit test in `anet-trust`: `ServeSettings::default().keep_alive_seconds == 7200`; `anet setup` on a fresh home writes 7200. | |
-| KAD-2 | The existing `anet-serve` engine test that loads a second model past the limit passes unchanged with the new default. | |
+| KAD-1 | Unit test in `anet-trust`: `ServeSettings::default().keep_alive_seconds == 7200`; `anet setup` on a fresh home writes 7200. | Passed 2026-12-06 on macOS: `a_model_stays_loaded_two_hours_by_default`, and all `anet-trust` tests (182 passed) with clippy clean. A new site's access store is created with `Settings::default()` (`access/mod.rs`, read from source), so setup writes 7200. The home floor box, set up before this change, was set to 7200 with `PUT /v1/settings` (`settings_changed` in its security log, 01:59:10 UTC). |
+| KAD-2 | The existing `anet-serve` engine test that loads a second model past the limit passes unchanged with the new default. | Passed 2026-12-06 on macOS: `room_is_made_from_the_longest_idle_model_and_never_from_one_in_use` and the other `engine::` tests (3 passed). |
 
 ## Design
 
@@ -64,3 +64,4 @@ Alternatives considered:
 |---|---|---|---|
 | 2026-12-06 | Draft | Claude for Ibrahim Rayamah | Written after the owner's 33-second wait and decision. |
 | 2026-12-06 | Approved | Ibrahim Rayamah | "Yes to both". |
+| 2026-12-06 | Implemented | Claude for Ibrahim Rayamah | Default changed and checked; the floor box set to the same value. |
