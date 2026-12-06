@@ -8,7 +8,7 @@
 //! The security log directory must hold a log made with `anet-audit create`,
 //! and the site key file the site's 32-byte data key as 64 hex characters.
 
-use anet_explain::chat::CompletionRequest;
+use anet_explain::chat::{AnswerPiece, CompletionRequest};
 use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::llm::{get_model, ComputeDevice};
 use anet_explain::sampler_config::SamplerConfig;
@@ -103,8 +103,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .completion;
     completion.started.blocking_recv()??;
-    while let Some(token) = completion.stream.blocking_next_token() {
-        print!("{token}");
+    while let Some(piece) = completion.stream.blocking_next_token() {
+        match piece {
+            AnswerPiece::Answer(text) => print!("{text}"),
+            AnswerPiece::Reasoning(_) => {}
+        }
         std::io::stdout().flush()?;
     }
     println!();

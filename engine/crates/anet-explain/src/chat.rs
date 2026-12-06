@@ -23,7 +23,14 @@ pub enum Role {
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Message {
-    Message { role: Role, content: String },
+    Message {
+        role: Role,
+        content: String,
+        /// An assistant message's reasoning, apart from its content
+        /// (specs/0139, RSN-7).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning: Option<String>,
+    },
 }
 
 impl Message {
@@ -39,10 +46,17 @@ impl Message {
         }
     }
 
+    pub fn reasoning(&self) -> Option<&str> {
+        match self {
+            Message::Message { reasoning, .. } => reasoning.as_deref(),
+        }
+    }
+
     pub fn new_user(content: String) -> Self {
         Self::Message {
             role: Role::User,
             content,
+            reasoning: None,
         }
     }
 
@@ -50,6 +64,17 @@ impl Message {
         Self::Message {
             role: Role::Assistant,
             content,
+            reasoning: None,
+        }
+    }
+
+    /// An assistant message with the reasoning that came before its
+    /// content (specs/0139, RSN-7).
+    pub fn new_assistant_with_reasoning(content: String, reasoning: Option<String>) -> Self {
+        Self::Message {
+            role: Role::Assistant,
+            content,
+            reasoning,
         }
     }
 
@@ -57,6 +82,7 @@ impl Message {
         Self::Message {
             role: Role::System,
             content,
+            reasoning: None,
         }
     }
 }
@@ -106,10 +132,21 @@ pub struct Completion {
     pub stream: TokenStreamAsync,
 }
 
+/// The text one token of an answer adds, and to which part (specs/0139,
+/// RSN-5). A marker or header adds empty answer text, so every token of the
+/// answer is still one piece.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerPiece {
+    Answer(String),
+    Reasoning(String),
+}
+
 /// The tokens of one answer as the engine sends them.
 pub struct TokenStreamAsync {
     rx: tokio::sync::mpsc::UnboundedReceiver<llm::WriteOutput>,
     completed_response: Option<String>,
+    /// The reasoning the answer carried so far.
+    reasoning: String,
     refused: Option<Refusal>,
     failed: Option<GenerationFailure>,
     ended_at_context_limit: bool,
@@ -121,6 +158,7 @@ impl TokenStreamAsync {
         Self {
             rx,
             completed_response: None,
+            reasoning: String::new(),
             refused: None,
             failed: None,
             ended_at_context_limit: false,
@@ -133,10 +171,14 @@ impl TokenStreamAsync {
     }
 
     /// Takes one output, or the closed channel as `None`. Returns the
-    /// token's text when the output was a token.
-    fn take(&mut self, output: Option<llm::WriteOutput>) -> Option<String> {
+    /// token's piece when the output was a token.
+    fn take(&mut self, output: Option<llm::WriteOutput>) -> Option<AnswerPiece> {
         match output {
-            Some(llm::WriteOutput::Token(token)) => return Some(token),
+            Some(llm::WriteOutput::Token(text)) => return Some(AnswerPiece::Answer(text)),
+            Some(llm::WriteOutput::Reasoning(text)) => {
+                self.reasoning.push_str(&text);
+                return Some(AnswerPiece::Reasoning(text));
+            }
             Some(llm::WriteOutput::Done(completed_response)) => {
                 self.completed_response = Some(completed_response);
             }
@@ -153,7 +195,7 @@ impl TokenStreamAsync {
     }
 
     /// Waits for the next token, or `None` once the answer has ended.
-    pub async fn next_token(&mut self) -> Option<String> {
+    pub async fn next_token(&mut self) -> Option<AnswerPiece> {
         while !self.has_ended() {
             let output = self.rx.recv().await;
             if let Some(token) = self.take(output) {
@@ -164,7 +206,7 @@ impl TokenStreamAsync {
     }
 
     /// As [`Self::next_token`], for a caller outside an async runtime.
-    pub fn blocking_next_token(&mut self) -> Option<String> {
+    pub fn blocking_next_token(&mut self) -> Option<AnswerPiece> {
         while !self.has_ended() {
             let output = self.rx.blocking_recv();
             if let Some(token) = self.take(output) {
@@ -185,10 +227,17 @@ impl TokenStreamAsync {
         self.ended_at_context_limit
     }
 
-    /// How many of the answer's tokens were a thinking block withheld
-    /// from its text, once the stream has ended (specs/0077, EFM-9).
+    /// How many of the answer's tokens were reasoning, markers and headers
+    /// included, once the stream has ended (specs/0077, EFM-9; specs/0139,
+    /// RSN-10).
     pub fn reasoning_tokens(&self) -> u32 {
         self.reasoning_tokens
+    }
+
+    /// The reasoning the answer carried, kept apart from its text
+    /// (specs/0139, RSN-5).
+    pub fn reasoning(&self) -> &str {
+        &self.reasoning
     }
 
     fn outcome(&self) -> Result<String, CompletionError> {

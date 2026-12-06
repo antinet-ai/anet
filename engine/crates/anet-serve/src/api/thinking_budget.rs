@@ -2,6 +2,7 @@
 //! arrived in, bounded before any token is chosen (specs/0136, TBG-4 and
 //! TBG-5).
 
+use anet_explain::sampler_config::ReasoningEffort;
 use serde_json::Value;
 
 use crate::errors::ServeError;
@@ -68,6 +69,23 @@ pub fn bound_thinking_budget(
         }
         ThinkingRequest::Effort(value) => effort_budget(&value, max_tokens),
         ThinkingRequest::Messages(value) => messages_budget(&value, max_tokens),
+    }
+}
+
+/// The effort a chat template that reads `reasoning_effort` is given for
+/// a request's `reasoning_effort`: `low` for `none`, `minimal` and `low`,
+/// `medium`, and `high` for `high`, `xhigh` and `max` (specs/0139, RSN-9).
+/// Any other request gives none; an unknown name is refused by
+/// [`bound_thinking_budget`].
+pub fn template_effort(request: &ThinkingRequest) -> Option<ReasoningEffort> {
+    let ThinkingRequest::Effort(value) = request else {
+        return None;
+    };
+    match value.as_str()? {
+        "none" | "minimal" | "low" => Some(ReasoningEffort::Low),
+        "medium" => Some(ReasoningEffort::Medium),
+        "high" | "xhigh" | "max" => Some(ReasoningEffort::High),
+        _ => None,
     }
 }
 
@@ -283,6 +301,7 @@ mod request_tests {
     use super::super::messages::{MessagesRequest, translate};
     use super::super::types::ChatCompletionRequest;
     use crate::errors::ServeError;
+    use anet_explain::sampler_config::ReasoningEffort;
     use anet_trust::ServeSettings;
     use serde_json::{Value, json};
 
@@ -318,6 +337,112 @@ mod request_tests {
             Err(ServeError::Bound { field, .. }) => field,
             other => panic!("expected a refusal, got {other:?}"),
         }
+    }
+
+    fn chat_effort(extra: Value) -> Option<ReasoningEffort> {
+        let mut body = json!({
+            "model": "assistant",
+            "max_tokens": 512,
+            "messages": [{ "role": "user", "content": "Name a pump." }]
+        });
+        for (key, value) in extra.as_object().expect("extra fields are an object") {
+            body[key] = value.clone();
+        }
+        let request: ChatCompletionRequest = serde_json::from_value(body).unwrap();
+        bound_request(request, &ServeSettings::default())
+            .unwrap()
+            .options
+            .sampler
+            .reasoning_effort()
+    }
+
+    /// specs/0139 RSN-9.
+    #[test]
+    fn each_effort_name_gives_the_template_its_effort() {
+        for (name, effort) in [
+            ("none", ReasoningEffort::Low),
+            ("minimal", ReasoningEffort::Low),
+            ("low", ReasoningEffort::Low),
+            ("medium", ReasoningEffort::Medium),
+            ("high", ReasoningEffort::High),
+            ("xhigh", ReasoningEffort::High),
+            ("max", ReasoningEffort::High),
+        ] {
+            assert_eq!(
+                chat_effort(json!({ "reasoning_effort": name })),
+                Some(effort),
+                "{name}"
+            );
+        }
+        assert_eq!(chat_effort(json!({})), None);
+        assert_eq!(chat_effort(json!({ "thinking_budget_tokens": 64 })), None);
+        let request: MessagesRequest = serde_json::from_value(json!({
+            "model": "assistant",
+            "max_tokens": 512,
+            "messages": [{ "role": "user", "content": "Name a pump." }],
+            "thinking": { "type": "enabled", "budget_tokens": 64 }
+        }))
+        .unwrap();
+        let bounded = translate(request)
+            .and_then(|chat| bound_request(chat, &ServeSettings::default()))
+            .unwrap();
+        assert_eq!(bounded.options.sampler.reasoning_effort(), None);
+    }
+
+    /// specs/0139 RSN-7: an earlier answer's reasoning reaches the
+    /// conversation from either API.
+    #[test]
+    fn history_reasoning_is_read_from_either_api() {
+        let chat: ChatCompletionRequest = serde_json::from_value(json!({
+            "model": "assistant",
+            "max_tokens": 512,
+            "messages": [
+                { "role": "user", "content": "Q" },
+                { "role": "assistant", "content": "A", "reasoning_content": "R" },
+                { "role": "user", "content": "Q2" }
+            ]
+        }))
+        .unwrap();
+        let bounded = bound_request(chat, &ServeSettings::default()).unwrap();
+        assert_eq!(bounded.conversation.history[1].reasoning(), Some("R"));
+        assert_eq!(bounded.conversation.history[1].content(), "A");
+
+        let messages: MessagesRequest = serde_json::from_value(json!({
+            "model": "assistant",
+            "max_tokens": 512,
+            "messages": [
+                { "role": "user", "content": "Q" },
+                { "role": "assistant", "content": [
+                    { "type": "thinking", "thinking": "R", "signature": "s" },
+                    { "type": "text", "text": "A" }
+                ] },
+                { "role": "user", "content": "Q2" }
+            ]
+        }))
+        .unwrap();
+        let bounded = translate(messages)
+            .and_then(|chat| bound_request(chat, &ServeSettings::default()))
+            .unwrap();
+        assert_eq!(bounded.conversation.history[1].reasoning(), Some("R"));
+        assert_eq!(bounded.conversation.history[1].content(), "A");
+
+        let nul: ChatCompletionRequest = serde_json::from_value(json!({
+            "model": "assistant",
+            "max_tokens": 512,
+            "messages": [
+                { "role": "user", "content": "Q" },
+                { "role": "assistant", "content": "A", "reasoning_content": "R\u{0}" },
+                { "role": "user", "content": "Q2" }
+            ]
+        }))
+        .unwrap();
+        assert!(matches!(
+            bound_request(nul, &ServeSettings::default()),
+            Err(ServeError::Bound {
+                field: "messages",
+                ..
+            })
+        ));
     }
 
     #[test]

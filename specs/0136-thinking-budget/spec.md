@@ -61,7 +61,7 @@ Out of scope:
 | TBG-7 | Withdrawn 2026-12-05: it asked for the budget in a per-request log entry that the engine does not write (see Context); replaced by TBG-9. |
 | TBG-8 | WHEN LFM2.5-8B-A1B runs on the floor machine through `anet run` or the HTTP API with a 64-token budget, the engine SHALL return a complete answer, and its wait before the answer and total time SHALL be within 10% of the reference server's at the same budget on the same prompts. |
 | TBG-9 | Withdrawn 2026-12-06: `reasoning_tokens` counts the block's two markers too, so it could not stay as today and never pass the budget; replaced by TBG-10. |
-| TBG-10 | The engine SHALL report `reasoning_tokens` as it does today (the tokens of the thinking block withheld under a grammar, its two markers included) and SHALL never report more than the request's budget plus those two markers. |
+| TBG-10 | Withdrawn 2026-12-06 by specs/0139: reasoning is now counted for every block the engine reads, with or without a grammar (RSN-10). It read: the engine SHALL report `reasoning_tokens` as it does today (the tokens of the thinking block withheld under a grammar, its two markers included) and SHALL never report more than the request's budget plus those two markers. |
 
 ## Verification
 
@@ -111,3 +111,4 @@ Open-source search (SPEC-19): the runtime's reference server enforces a thinking
 | 2026-12-06 | Draft | Claude for Ibrahim Rayamah | Second amendment, found while testing: `reasoning_tokens` includes the open and close markers, so TBG-9 (never above the budget) contradicted "as today"; TBG-9 withdrawn and replaced by TBG-10 (budget plus the two markers). No code depends on the choice. Awaiting approval. |
 | 2026-12-06 | Approved | Ibrahim Rayamah | Second amendment approved ("Approve and commit"). TBG-1 to TBG-6 and TBG-10 passed; TBG-8 owed on the floor machine once a site is set up there. |
 | 2026-12-06 | Implemented | Claude for Ibrahim Rayamah | TBG-8 measured on the floor machine after specs/0137 let the service load the model; every requirement not withdrawn has passed. |
+| 2026-12-06 | Implemented | Claude for Ibrahim Rayamah | TBG-10 withdrawn by specs/0139 RSN-10, which counts reasoning without a grammar too. |

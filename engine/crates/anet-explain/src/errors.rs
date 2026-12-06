@@ -194,6 +194,10 @@ pub enum Refusal {
         "The conversation takes {tokens} tokens, more than the model's context of {context} even after dropping the earlier turns it may drop; shorten or summarise it"
     )]
     ConversationTooLong { tokens: u64, context: u32 },
+    #[error(
+        "Assistant message {message} of the history holds the model's reasoning markup in a form the engine cannot read; send its reasoning apart from its content"
+    )]
+    UnreadableReasoningInHistory { message: u32 },
 }
 
 /// The kind of a medium, for refusals (specs/0026).
@@ -285,6 +289,11 @@ pub enum GenerationFailure {
     )]
     AnswerEndedInsideThinking,
 
+    /// A channel-format answer held a message header the engine cannot
+    /// read (specs/0139, RSN-4).
+    #[error("the model wrote a channel header the engine cannot read: {header:?}")]
+    UnreadableChannelHeader { header: String },
+
     /// Any other error after the prompt was read, with its cause, so the
     /// caller never takes a failed answer for a finished one (specs/0077,
     /// EFM-1).
@@ -295,6 +304,16 @@ pub enum GenerationFailure {
     /// (specs/0077, EFM-2).
     #[error("the engine ended the answer without finishing it")]
     EndedUnfinished,
+}
+
+/// Why the text of a chosen token could not be sent.
+#[derive(Debug, thiserror::Error)]
+pub enum EmitError {
+    #[error("the token's text could not be read: {0}")]
+    Text(#[from] llama_cpp_2::TokenToStringError),
+
+    #[error("the answer could not be read into reasoning and answer")]
+    Reasoning(#[source] GenerationFailure),
 }
 
 impl GenerationFailure {

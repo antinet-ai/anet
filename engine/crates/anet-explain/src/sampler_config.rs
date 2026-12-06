@@ -90,6 +90,31 @@ pub struct SamplerConfig {
     /// limit.
     #[serde(default)]
     thinking_budget: Option<u32>,
+    /// The effort given to a chat template that reads `reasoning_effort`
+    /// (specs/0139, RSN-9); `None` gives it none.
+    #[serde(default)]
+    reasoning_effort: Option<ReasoningEffort>,
+}
+
+/// How hard a model whose chat template reads `reasoning_effort` reasons
+/// before it answers (specs/0139, RSN-9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    Low,
+    Medium,
+    High,
+}
+
+impl ReasoningEffort {
+    /// The value the chat template reads.
+    pub fn template_value(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
 }
 
 fn default_seed() -> u32 {
@@ -103,7 +128,19 @@ impl SamplerConfig {
             seed: 1234,
             sample_step: None,
             thinking_budget: None,
+            reasoning_effort: None,
         }
+    }
+
+    /// Gives the chat template `effort` as its `reasoning_effort`, where the
+    /// template reads one (specs/0139, RSN-9).
+    pub fn with_reasoning_effort(mut self, effort: ReasoningEffort) -> Self {
+        self.reasoning_effort = Some(effort);
+        self
+    }
+
+    pub fn reasoning_effort(&self) -> Option<ReasoningEffort> {
+        self.reasoning_effort
     }
 
     /// Limits the answer's thinking block to `tokens` tokens, after which

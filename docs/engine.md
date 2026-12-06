@@ -58,6 +58,17 @@ A request can cap how many tokens a reasoning model spends thinking before it an
 
 A budget is at most the request's `max_tokens`; any other value is refused with 400 naming the field. A worker without the engine's own token choice, such as an NPU card, refuses a budget by name.
 
+## Reasoning apart from the answer
+
+A model's reasoning comes back apart from its answer (specs/0139), for models that think in `<think>` blocks and for models that write channel messages, whose `analysis` channel is reasoning and whose `final` channel is the answer. No marker reaches either part.
+
+| API | Reasoning | Answer |
+|---|---|---|
+| OpenAI Chat Completions | `message.reasoning_content`, streamed as `delta.reasoning_content` | `message.content`, streamed as `delta.content` |
+| Anthropic Messages | a `thinking` block before the text, streamed as `thinking_delta`, without a `signature` | the `text` block |
+
+An earlier answer's reasoning sent back in a request's history (`reasoning_content`, or a `thinking` block) reaches the model's chat template, and an earlier answer whose content still holds the markup is split the same way; markup the engine cannot read is refused with 400. `usage.completion_tokens_details.reasoning_tokens` counts every reasoning token, its markers included. For a model whose chat template reads `reasoning_effort`, the request's `reasoning_effort` sets it: `low` for `none`, `minimal` and `low`, `medium`, and `high` for `high`, `xhigh` and `max`.
+
 ## Operator tools
 
 | Crate | What it does |

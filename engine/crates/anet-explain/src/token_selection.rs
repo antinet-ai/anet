@@ -55,11 +55,14 @@ impl ThinkingMarkers {
     }
 
     #[cfg(test)]
+    pub(crate) fn from_tokens(open: LlamaToken, close: LlamaToken) -> Self {
+        Self { open, close }
+    }
+
     pub(crate) fn open(&self) -> LlamaToken {
         self.open
     }
 
-    #[cfg(test)]
     pub(crate) fn close(&self) -> LlamaToken {
         self.close
     }

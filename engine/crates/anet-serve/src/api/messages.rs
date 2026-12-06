@@ -9,6 +9,7 @@ use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
 use super::{AppState, count_chat, failed_status, parse_body, start_chat};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
+use anet_explain::chat::AnswerPiece;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
@@ -250,6 +251,7 @@ fn translate_user(
                     content: Value::String(result_text),
                     tool_calls: None,
                     tool_call_id: Some(tool_use_id.to_string()),
+                    reasoning_content: None,
                     is_error,
                 });
             }
@@ -269,6 +271,7 @@ fn translate_user(
             content: Value::Array(parts),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
             is_error: false,
         });
     } else if !parts.is_empty() {
@@ -345,9 +348,24 @@ fn translate_assistant(index: usize, content: Value) -> Result<ApiMessage, Serve
     };
     let mut text = String::new();
     let mut saw_text = false;
+    let mut reasoning: Option<String> = None;
     let mut calls = Vec::new();
     for block in blocks {
         match block.get("type").and_then(Value::as_str) {
+            // An earlier answer's reasoning; its signature is the hosted
+            // service's own check and is not read (specs/0139, RSN-7).
+            Some("thinking") => {
+                let piece = block
+                    .get("thinking")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        bound(
+                            "messages",
+                            format!("message {index}: a thinking block needs a thinking string"),
+                        )
+                    })?;
+                reasoning.get_or_insert_with(String::new).push_str(piece);
+            }
             Some("text") => {
                 let piece = block.get("text").and_then(Value::as_str).ok_or_else(|| {
                     bound(
@@ -383,7 +401,9 @@ fn translate_assistant(index: usize, content: Value) -> Result<ApiMessage, Serve
             _ => {
                 return Err(bound(
                     "messages",
-                    format!("message {index}: only text and tool_use blocks are supported"),
+                    format!(
+                        "message {index}: only thinking, text and tool_use blocks are supported"
+                    ),
                 ));
             }
         }
@@ -397,6 +417,7 @@ fn translate_assistant(index: usize, content: Value) -> Result<ApiMessage, Serve
         },
         tool_calls: (!calls.is_empty()).then_some(Value::Array(calls)),
         tool_call_id: None,
+        reasoning_content: reasoning,
         is_error: false,
     })
 }
@@ -554,12 +575,14 @@ async fn collected(
         return Err(error);
     }
     let (reason, stop_sequence) = stop_reason(&generation);
+    let mut content = thinking_block(&generation).into_iter().collect::<Vec<_>>();
+    content.push(json!({ "type": "text", "text": text }));
     Ok(Json(MessageObject {
         id,
         kind: "message",
         role: "assistant",
         model,
-        content: vec![json!({ "type": "text", "text": text })],
+        content,
         stop_reason: Some(reason),
         stop_sequence,
         usage: MessagesUsage::of(&generation),
@@ -567,10 +590,23 @@ async fn collected(
     .into_response())
 }
 
-/// A tool answer's blocks (VEN-18): a text block for the reply, a
-/// `tool_use` block per call with its input as an object.
-fn tool_blocks(outcome: &ToolOutcome) -> Result<(Vec<Value>, &'static str), ServeError> {
-    let mut blocks = Vec::new();
+/// The answer's reasoning as a `thinking` block, which carries no
+/// `signature`: that is the hosted service's own check of the block, which
+/// a local engine cannot make (specs/0139, RSN-6).
+fn thinking_block(generation: &Generation) -> Option<Value> {
+    generation
+        .reasoning()
+        .map(|reasoning| json!({ "type": "thinking", "thinking": reasoning }))
+}
+
+/// A tool answer's blocks (VEN-18): the reasoning's `thinking` block, a
+/// text block for the reply, a `tool_use` block per call with its input as
+/// an object.
+fn tool_blocks(
+    outcome: &ToolOutcome,
+    thinking: Option<Value>,
+) -> Result<(Vec<Value>, &'static str), ServeError> {
+    let mut blocks: Vec<Value> = thinking.into_iter().collect();
     if let Some(content) = &outcome.content {
         blocks.push(json!({ "type": "text", "text": content }));
     }
@@ -600,7 +636,7 @@ async fn tool_collected(
     plan: ToolPlan,
 ) -> Result<Response, ServeError> {
     let outcome = collect_tool_answer(&mut generation, &plan, "toolu_").await?;
-    let (content, reason) = tool_blocks(&outcome)?;
+    let (content, reason) = tool_blocks(&outcome, thinking_block(&generation))?;
     Ok(Json(MessageObject {
         id,
         kind: "message",
@@ -667,32 +703,16 @@ fn streamed(mut generation: Generation, model: String, id: String) -> Response {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
     tokio::spawn(async move {
         let start_usage = MessagesUsage::of(&generation);
-        let opened = send_event(
+        if !send_event(
             &tx,
             "message_start",
             message_start(&id, &model, &start_usage),
-        ) && send_event(
-            &tx,
-            "content_block_start",
-            json!({
-                "type": "content_block_start",
-                "index": 0,
-                "content_block": { "type": "text", "text": "" },
-            }),
-        );
-        if !opened {
+        ) {
             return;
         }
-        while let Some(piece) = generation.next_text().await {
-            if !send_event(
-                &tx,
-                "content_block_delta",
-                json!({
-                    "type": "content_block_delta",
-                    "index": 0,
-                    "delta": { "type": "text_delta", "text": piece },
-                }),
-            ) {
+        let mut blocks = StreamedBlocks::new(&tx);
+        while let Some(piece) = generation.next_piece().await {
+            if !blocks.deliver(piece) {
                 return;
             }
         }
@@ -702,17 +722,114 @@ fn streamed(mut generation: Generation, model: String, id: String) -> Response {
         }
         let (reason, stop_sequence) = stop_reason(&generation);
         let output_tokens = generation.usage().completion_tokens;
-        if send_event(
-            &tx,
-            "content_block_stop",
-            json!({ "type": "content_block_stop", "index": 0 }),
-        ) {
+        if blocks.close_with_text_block() {
             message_end(&tx, reason, stop_sequence, output_tokens);
         }
     });
     Sse::new(UnboundedReceiverStream::new(rx))
         .keep_alive(KeepAlive::default())
         .into_response()
+}
+
+/// The content blocks of a streamed answer: a `thinking` block while the
+/// model reasons, a `text` block while it answers, each opened when its
+/// first piece comes and closed when the other kind comes (specs/0139,
+/// RSN-6).
+struct StreamedBlocks<'sender> {
+    tx: &'sender EventSender,
+    open: Option<(usize, StreamedBlock)>,
+    next_index: usize,
+    saw_text: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamedBlock {
+    Thinking,
+    Text,
+}
+
+impl<'sender> StreamedBlocks<'sender> {
+    fn new(tx: &'sender EventSender) -> Self {
+        Self {
+            tx,
+            open: None,
+            next_index: 0,
+            saw_text: false,
+        }
+    }
+
+    /// Sends one piece, in a block of its kind. Returns whether the client
+    /// is still reading.
+    fn deliver(&mut self, piece: AnswerPiece) -> bool {
+        let (kind, delta) = match piece {
+            AnswerPiece::Answer(text) => (
+                StreamedBlock::Text,
+                json!({ "type": "text_delta", "text": text }),
+            ),
+            AnswerPiece::Reasoning(thinking) => (
+                StreamedBlock::Thinking,
+                json!({ "type": "thinking_delta", "thinking": thinking }),
+            ),
+        };
+        let index = match self.open_block_of(kind) {
+            Some(index) => index,
+            None => return false,
+        };
+        send_event(
+            self.tx,
+            "content_block_delta",
+            json!({ "type": "content_block_delta", "index": index, "delta": delta }),
+        )
+    }
+
+    /// The index of the open block of `kind`, opening it and closing the
+    /// other kind's first; `None` once the client stopped reading.
+    fn open_block_of(&mut self, kind: StreamedBlock) -> Option<usize> {
+        if let Some((index, open_kind)) = self.open {
+            if open_kind == kind {
+                return Some(index);
+            }
+            if !self.close_open_block() {
+                return None;
+            }
+        }
+        let index = self.next_index;
+        self.next_index += 1;
+        let start = match kind {
+            StreamedBlock::Text => {
+                self.saw_text = true;
+                json!({ "type": "text", "text": "" })
+            }
+            StreamedBlock::Thinking => json!({ "type": "thinking", "thinking": "" }),
+        };
+        let opened = send_event(
+            self.tx,
+            "content_block_start",
+            json!({ "type": "content_block_start", "index": index, "content_block": start }),
+        );
+        self.open = Some((index, kind));
+        opened.then_some(index)
+    }
+
+    fn close_open_block(&mut self) -> bool {
+        match self.open.take() {
+            Some((index, _)) => send_event(
+                self.tx,
+                "content_block_stop",
+                json!({ "type": "content_block_stop", "index": index }),
+            ),
+            None => true,
+        }
+    }
+
+    /// Closes the last block, after opening an empty text block where the
+    /// answer had no text, as an answer always ends with one.
+    fn close_with_text_block(&mut self) -> bool {
+        if !self.saw_text && self.open_block_of(StreamedBlock::Text).is_none() {
+            return false;
+        }
+        self.close_open_block()
+    }
 }
 
 /// The streamed form of a tool answer (VEN-18): one block per text or
@@ -741,7 +858,7 @@ fn tool_streamed(
                 return;
             }
         };
-        let (blocks, reason) = match tool_blocks(&outcome) {
+        let (blocks, reason) = match tool_blocks(&outcome, thinking_block(&generation)) {
             Ok(blocks) => blocks,
             Err(error) => {
                 tracing::error!(%error, "a tool answer could not be shaped");
@@ -753,6 +870,11 @@ fn tool_streamed(
                 (
                     json!({ "type": "text", "text": "" }),
                     json!({ "type": "text_delta", "text": block["text"] }),
+                )
+            } else if block["type"] == "thinking" {
+                (
+                    json!({ "type": "thinking", "thinking": "" }),
+                    json!({ "type": "thinking_delta", "thinking": block["thinking"] }),
                 )
             } else {
                 (

@@ -1267,16 +1267,19 @@ pub(crate) struct Worker<'a> {
 
 #[derive(Debug)]
 pub enum WriteOutput {
+    /// The answer text of one token, empty for a marker or header.
     Token(String),
+    /// The reasoning text of one token (specs/0139, RSN-5).
+    Reasoning(String),
     Done(String),
     /// The answer so far, ended because no context cell was left for its
     /// next token (specs/0063, SCH-10).
     DoneAtContextLimit(String),
     Refused(crate::errors::Refusal),
     Failed(crate::errors::GenerationFailure),
-    /// How many of the answer's tokens were a thinking block withheld from
-    /// its text under a grammar; sent just before the end (specs/0077,
-    /// EFM-9).
+    /// How many of the answer's tokens were reasoning, markers and headers
+    /// included; sent just before the end (specs/0077, EFM-9; specs/0139,
+    /// RSN-10).
     ReasoningTokens(u32),
 }
 

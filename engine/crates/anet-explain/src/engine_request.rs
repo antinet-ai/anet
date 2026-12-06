@@ -6,8 +6,9 @@ use std::sync::Arc;
 use llama_cpp_2::model::LlamaModel;
 
 use crate::chat::{generated_token_bytes, CompletionStart};
-use crate::errors::{GenerationFailure, RequestError};
+use crate::errors::{EmitError, GenerationFailure, RequestError};
 use crate::llm::WriteOutput;
+use crate::reasoning_split::{ReasoningReader, TokenPlace};
 use crate::token_selection::{SelectedToken, TokenSelector};
 use crate::tokenizer::{MediaChunk, TokenizerChunk, TokenizerChunks};
 
@@ -79,8 +80,11 @@ pub(crate) struct ActiveRequest {
     started_tx: Option<tokio::sync::oneshot::Sender<Result<CompletionStart, RequestError>>>,
     output_tx: tokio::sync::mpsc::UnboundedSender<WriteOutput>,
     text_decoder: encoding_rs::Decoder,
+    /// The answer's text, without its reasoning.
     response: String,
-    withheld_tokens: u32,
+    /// Tells each token of the answer apart as reasoning, answer or
+    /// marker (specs/0139).
+    reasoning: ReasoningReader,
 }
 
 impl ActiveRequest {
@@ -89,6 +93,7 @@ impl ActiveRequest {
         prompt: TokenizerChunks,
         answer_token_limit: u32,
         token_selector: TokenSelector,
+        reasoning: ReasoningReader,
         started_tx: tokio::sync::oneshot::Sender<Result<CompletionStart, RequestError>>,
         output_tx: tokio::sync::mpsc::UnboundedSender<WriteOutput>,
     ) -> Self {
@@ -125,7 +130,7 @@ impl ActiveRequest {
             output_tx,
             text_decoder: encoding_rs::UTF_8.new_decoder(),
             response: String::new(),
-            withheld_tokens: 0,
+            reasoning,
         }
     }
 
@@ -233,21 +238,15 @@ impl ActiveRequest {
         }
     }
 
-    /// Sends the text of a chosen token. A token of a withheld thinking
-    /// block is reported without text, so it still counts (GRD-12).
-    /// Returns whether the caller is still listening.
+    /// Sends the text of a chosen token as reasoning or as answer text; a
+    /// marker or header is sent without text, so every token still counts
+    /// (GRD-12, specs/0139 RSN-2 and RSN-3). Returns whether the caller is
+    /// still listening.
     pub(crate) fn emit(
         &mut self,
         model: &LlamaModel,
         selected: SelectedToken,
-    ) -> Result<bool, llama_cpp_2::TokenToStringError> {
-        if selected.withheld {
-            self.withheld_tokens += 1;
-            return Ok(self
-                .output_tx
-                .send(WriteOutput::Token(String::new()))
-                .is_ok());
-        }
+    ) -> Result<bool, EmitError> {
         let token_bytes = generated_token_bytes(model, selected.token)?;
         let capacity = self
             .text_decoder
@@ -258,15 +257,27 @@ impl ActiveRequest {
         let (_result, _bytes_read, _had_errors) =
             self.text_decoder
                 .decode_to_string(&token_bytes, &mut text, false);
-        self.response.push_str(&text);
-        Ok(self.output_tx.send(WriteOutput::Token(text)).is_ok())
+        let kind = self.reasoning.kind_of(selected.token);
+        let output = match self
+            .reasoning
+            .read(kind, &text)
+            .map_err(EmitError::Reasoning)?
+        {
+            TokenPlace::Answer => {
+                self.response.push_str(&text);
+                WriteOutput::Token(text)
+            }
+            TokenPlace::Reasoning => WriteOutput::Reasoning(text),
+            TokenPlace::Hidden => WriteOutput::Token(String::new()),
+        };
+        Ok(self.output_tx.send(output).is_ok())
     }
 
     pub(crate) fn finish(self, at_context_limit: bool) {
         // The caller may have stopped listening.
-        let _ = self
-            .output_tx
-            .send(WriteOutput::ReasoningTokens(self.withheld_tokens));
+        let _ = self.output_tx.send(WriteOutput::ReasoningTokens(
+            self.reasoning.reasoning_tokens(),
+        ));
         let output = if at_context_limit {
             WriteOutput::DoneAtContextLimit(self.response)
         } else {

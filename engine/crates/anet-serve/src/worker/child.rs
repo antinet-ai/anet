@@ -11,7 +11,7 @@ use super::protocol::{
 };
 use super::transport::{ChannelWriter, ReceivedDescriptor, inherited_channel};
 use anet_explain::EngineBudget;
-use anet_explain::chat::CompletionRequest;
+use anet_explain::chat::{AnswerPiece, CompletionRequest};
 use anet_explain::embed::EmbeddingHandle;
 use anet_explain::engine_loop::{ModelEngine, RequestId};
 use anet_explain::errors::{
@@ -509,8 +509,12 @@ impl Worker {
             },
             Vec::new(),
         );
-        while let Some(text) = running.stream.next_token().await {
-            self.reply(request, &WorkerMessage::Token { text }, Vec::new());
+        while let Some(piece) = running.stream.next_token().await {
+            let message = match piece {
+                AnswerPiece::Answer(text) => WorkerMessage::Token { text },
+                AnswerPiece::Reasoning(text) => WorkerMessage::Reasoning { text },
+            };
+            self.reply(request, &message, Vec::new());
         }
         let ended = match running.stream.completed().await {
             Ok(_) => WorkerMessage::Finished {

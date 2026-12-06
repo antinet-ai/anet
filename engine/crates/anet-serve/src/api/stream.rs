@@ -10,6 +10,7 @@ use super::types::{
 };
 use crate::engine::CompletionHandle;
 use crate::errors::ServeError;
+use anet_explain::chat::AnswerPiece;
 use anet_explain::errors::RequestError;
 use aws_lc_rs::rand::SecureRandom;
 use axum::Json;
@@ -74,16 +75,24 @@ impl Generation {
         self
     }
 
-    /// The next text to deliver, or `None` once the answer has ended.
-    pub async fn next_text(&mut self) -> Option<String> {
+    /// The next piece to deliver, reasoning or answer text, or `None` once
+    /// the answer has ended. Stop strings apply to the answer text only
+    /// (specs/0139, RSN-5).
+    pub async fn next_piece(&mut self) -> Option<AnswerPiece> {
         while self.finished.is_none() {
             match self.handle.completion.stream.next_token().await {
-                Some(token) => {
+                Some(AnswerPiece::Reasoning(text)) => {
+                    self.completion_tokens += 1;
+                    if !text.is_empty() {
+                        return Some(AnswerPiece::Reasoning(text));
+                    }
+                }
+                Some(AnswerPiece::Answer(token)) => {
                     self.completion_tokens += 1;
                     match self.stops.push(&token) {
                         StopOutcome::Emit(text) => {
                             if !text.is_empty() {
-                                return Some(text);
+                                return Some(AnswerPiece::Answer(text));
                             }
                         }
                         StopOutcome::Stopped { text, stop } => {
@@ -91,7 +100,7 @@ impl Generation {
                             self.finished = Some("stop");
                             self.stopped_by = Some(stop);
                             if !text.is_empty() {
-                                return Some(text);
+                                return Some(AnswerPiece::Answer(text));
                             }
                         }
                     }
@@ -102,12 +111,30 @@ impl Generation {
                     self.finished = Some(if out_of_room { "length" } else { "stop" });
                     let rest = self.stops.flush();
                     if !rest.is_empty() {
-                        return Some(rest);
+                        return Some(AnswerPiece::Answer(rest));
                     }
                 }
             }
         }
         None
+    }
+
+    /// The next answer text to deliver, or `None` once the answer has
+    /// ended; reasoning is passed over and kept for [`Self::reasoning`].
+    pub async fn next_text(&mut self) -> Option<String> {
+        while let Some(piece) = self.next_piece().await {
+            if let AnswerPiece::Answer(text) = piece {
+                return Some(text);
+            }
+        }
+        None
+    }
+
+    /// The reasoning read so far, or `None` when the answer had none
+    /// (specs/0139, RSN-5).
+    pub fn reasoning(&self) -> Option<String> {
+        let reasoning = self.handle.completion.stream.reasoning();
+        (!reasoning.is_empty()).then(|| reasoning.to_string())
     }
 
     pub fn finish_reason(&self) -> &'static str {
@@ -277,6 +304,7 @@ pub async fn collected_response(
             message: ResponseMessage {
                 role: "assistant",
                 content: Some(content),
+                reasoning_content: generation.reasoning(),
                 tool_calls: None,
             },
             finish_reason: generation.finish_reason(),
@@ -390,6 +418,7 @@ pub async fn tool_collected_response(
             message: ResponseMessage {
                 role: "assistant",
                 content: outcome.content,
+                reasoning_content: generation.reasoning(),
                 tool_calls: (!outcome.tool_calls.is_empty()).then_some(outcome.tool_calls),
             },
             finish_reason: outcome.finish_reason,
@@ -451,6 +480,21 @@ pub fn tool_sse_response(
                 return;
             }
         };
+        if let Some(reasoning) = generation.reasoning()
+            && !send(chunk(
+                vec![ChunkChoice {
+                    index: 0,
+                    delta: Delta {
+                        reasoning_content: Some(reasoning),
+                        ..Delta::default()
+                    },
+                    finish_reason: None,
+                }],
+                None,
+            ))
+        {
+            return;
+        }
         if let Some(content) = outcome.content
             && !send(chunk(
                 vec![ChunkChoice {
@@ -540,14 +584,21 @@ pub fn sse_response(mut generation: Generation, model: String) -> Result<Respons
         )) {
             return;
         }
-        while let Some(text) = generation.next_text().await {
+        while let Some(piece) = generation.next_piece().await {
+            let delta = match piece {
+                AnswerPiece::Answer(text) => Delta {
+                    content: Some(text),
+                    ..Delta::default()
+                },
+                AnswerPiece::Reasoning(text) => Delta {
+                    reasoning_content: Some(text),
+                    ..Delta::default()
+                },
+            };
             if !send(chunk(
                 vec![ChunkChoice {
                     index: 0,
-                    delta: Delta {
-                        content: Some(text),
-                        ..Delta::default()
-                    },
+                    delta,
                     finish_reason: None,
                 }],
                 None,

@@ -1,0 +1,468 @@
+//! Reads a generated answer, token by token, into the model's reasoning and
+//! its answer text, for models that think in `<think>` blocks and for
+//! models that write channel messages (specs/0139, RSN-1 to RSN-4, RSN-10).
+//! Markers are recognised by token id, so marker text a user typed or a
+//! model spelled out of ordinary tokens is never taken for one.
+
+use llama_cpp_2::model::{AddBos, LlamaModel};
+use llama_cpp_2::token::LlamaToken;
+
+use crate::errors::{GenerationFailure, TokenSelectionError};
+use crate::token_selection::{ThinkingGate, ThinkingMarkers};
+
+const CHANNEL_START_TEXT: &str = "<|start|>";
+const CHANNEL_TEXT: &str = "<|channel|>";
+const CHANNEL_MESSAGE_TEXT: &str = "<|message|>";
+const CHANNEL_END_TEXT: &str = "<|end|>";
+const CHANNEL_RETURN_TEXT: &str = "<|return|>";
+const CHANNEL_CONSTRAIN_TEXT: &str = "<|constrain|>";
+
+/// The longest header a channel message may have before `<|message|>`.
+pub(crate) const MAX_CHANNEL_HEADER_BYTES: usize = 256;
+
+/// The role every generated channel message carries.
+const ASSISTANT_ROLE: &str = "assistant";
+
+/// The channel that a stray header before the real one may name, with or
+/// without this recipient; the reference reader accepts both.
+const STRAY_COMMENTARY: &str = "commentary";
+const STRAY_COMMENTARY_TO_ASSISTANT: &str = "commentary to=assistant";
+
+/// The vocabulary tokens that frame a channel message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChannelMarkers {
+    start: LlamaToken,
+    message: LlamaToken,
+    end: LlamaToken,
+}
+
+/// How a model writes its reasoning, found once when its engine starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReasoningFormat {
+    /// `<think>` … `</think>` around the reasoning.
+    Think(ThinkingMarkers),
+    /// `<|start|>assistant<|channel|>analysis<|message|>` … `<|end|>` messages.
+    Channel(ChannelMarkers),
+}
+
+impl ReasoningFormat {
+    /// The format of `model`, whose chat template is `template_text`, or
+    /// `None` when its answers hold no reasoning the engine can tell apart
+    /// (RSN-1).
+    pub(crate) fn of(
+        model: &LlamaModel,
+        template_text: &str,
+        thinking_markers: Option<ThinkingMarkers>,
+    ) -> Result<Option<Self>, TokenSelectionError> {
+        if template_text.contains(CHANNEL_TEXT) {
+            let start = single_token(model, CHANNEL_START_TEXT)?;
+            let channel = single_token(model, CHANNEL_TEXT)?;
+            let message = single_token(model, CHANNEL_MESSAGE_TEXT)?;
+            let end = single_token(model, CHANNEL_END_TEXT)?;
+            let answer_return = single_token(model, CHANNEL_RETURN_TEXT)?;
+            if let (Some(start), Some(_), Some(message), Some(end), Some(_)) =
+                (start, channel, message, end, answer_return)
+            {
+                return Ok(Some(Self::Channel(ChannelMarkers {
+                    start,
+                    message,
+                    end,
+                })));
+            }
+        }
+        Ok(thinking_markers.map(Self::Think))
+    }
+}
+
+fn single_token(model: &LlamaModel, text: &str) -> Result<Option<LlamaToken>, TokenSelectionError> {
+    let tokens = model.str_to_token(text, AddBos::Never)?;
+    match tokens.as_slice() {
+        [token] => Ok(Some(*token)),
+        _ => Ok(None),
+    }
+}
+
+/// What a token of the answer is, as far as the reader cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TokenKind {
+    ThinkOpen,
+    ThinkClose,
+    ChannelStart,
+    ChannelMessage,
+    ChannelEnd,
+    Other,
+}
+
+/// Where the text of one token goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TokenPlace {
+    Reasoning,
+    Answer,
+    /// A marker or a header: in neither part, still one of the answer's
+    /// tokens.
+    Hidden,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChannelBody {
+    Analysis,
+    Answer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReaderState {
+    /// Every token is answer text.
+    Plain,
+    ThinkAnswer,
+    ThinkBlock,
+    /// Between `<|start|>` (or the prompt's) and `<|message|>`: the header
+    /// text and how many tokens it took, its opening marker included.
+    ChannelHeader {
+        text: String,
+        tokens: u32,
+    },
+    ChannelBody(ChannelBody),
+    /// After `<|end|>`, before the next message's header.
+    ChannelBetween,
+}
+
+/// Reads one answer.
+#[derive(Debug, Clone)]
+pub(crate) struct ReasoningReader {
+    format: Option<ReasoningFormat>,
+    state: ReaderState,
+    reasoning_tokens: u32,
+}
+
+impl ReasoningReader {
+    /// The reader of an answer to a prompt that ends with `prompt_tail`. A
+    /// request under a grammar on a channel-format model is read as plain
+    /// answer text: the grammar applies from the first token, so the model
+    /// writes no channel header (specs/0139, Scope).
+    pub(crate) fn for_prompt(
+        model: &LlamaModel,
+        format: Option<ReasoningFormat>,
+        has_grammar: bool,
+        prompt_tail: &[LlamaToken],
+    ) -> Self {
+        let state = match format {
+            None => ReaderState::Plain,
+            Some(ReasoningFormat::Channel(_)) if has_grammar => ReaderState::Plain,
+            Some(ReasoningFormat::Channel(_)) => ReaderState::ChannelHeader {
+                text: String::new(),
+                tokens: 0,
+            },
+            Some(ReasoningFormat::Think(markers)) => {
+                match ThinkingGate::for_prompt(model, Some(markers), false, prompt_tail) {
+                    ThinkingGate::Open(_) => ReaderState::ThinkBlock,
+                    ThinkingGate::MayOpen(_) | ThinkingGate::Closed => ReaderState::ThinkAnswer,
+                }
+            }
+        };
+        Self::starting_in(format, state)
+    }
+
+    fn starting_in(format: Option<ReasoningFormat>, state: ReaderState) -> Self {
+        Self {
+            format,
+            state,
+            reasoning_tokens: 0,
+        }
+    }
+
+    /// What `token` is to this reader's format.
+    pub(crate) fn kind_of(&self, token: LlamaToken) -> TokenKind {
+        match self.format {
+            Some(ReasoningFormat::Think(markers)) if token == markers.open() => {
+                TokenKind::ThinkOpen
+            }
+            Some(ReasoningFormat::Think(markers)) if token == markers.close() => {
+                TokenKind::ThinkClose
+            }
+            Some(ReasoningFormat::Channel(markers)) if token == markers.start => {
+                TokenKind::ChannelStart
+            }
+            Some(ReasoningFormat::Channel(markers)) if token == markers.message => {
+                TokenKind::ChannelMessage
+            }
+            Some(ReasoningFormat::Channel(markers)) if token == markers.end => {
+                TokenKind::ChannelEnd
+            }
+            _ => TokenKind::Other,
+        }
+    }
+
+    /// Where the next token of the answer, of `kind` and with `text`, goes.
+    pub(crate) fn read(
+        &mut self,
+        kind: TokenKind,
+        text: &str,
+    ) -> Result<TokenPlace, GenerationFailure> {
+        let state = std::mem::replace(&mut self.state, ReaderState::Plain);
+        let (next, place, counts_as_reasoning) = match (state, kind) {
+            (ReaderState::Plain, _) => (ReaderState::Plain, TokenPlace::Answer, false),
+
+            (ReaderState::ThinkAnswer, TokenKind::ThinkOpen) => {
+                (ReaderState::ThinkBlock, TokenPlace::Hidden, true)
+            }
+            (ReaderState::ThinkAnswer, TokenKind::ThinkClose) => {
+                (ReaderState::ThinkAnswer, TokenPlace::Hidden, false)
+            }
+            (ReaderState::ThinkAnswer, _) => (ReaderState::ThinkAnswer, TokenPlace::Answer, false),
+            (ReaderState::ThinkBlock, TokenKind::ThinkClose) => {
+                (ReaderState::ThinkAnswer, TokenPlace::Hidden, true)
+            }
+            (ReaderState::ThinkBlock, TokenKind::ThinkOpen) => {
+                (ReaderState::ThinkBlock, TokenPlace::Hidden, true)
+            }
+            (ReaderState::ThinkBlock, _) => (ReaderState::ThinkBlock, TokenPlace::Reasoning, true),
+
+            (ReaderState::ChannelBetween, TokenKind::ChannelStart) => (
+                ReaderState::ChannelHeader {
+                    text: String::new(),
+                    tokens: 1,
+                },
+                TokenPlace::Hidden,
+                false,
+            ),
+            (ReaderState::ChannelBetween, TokenKind::ChannelEnd) => {
+                return Err(unreadable_header(CHANNEL_END_TEXT));
+            }
+            (ReaderState::ChannelBetween, _) => {
+                let mut header = String::new();
+                return self.grow_header(&mut header, 0, kind, text);
+            }
+            (
+                ReaderState::ChannelHeader {
+                    text: mut header,
+                    tokens,
+                },
+                kind,
+            ) => {
+                return self.grow_header(&mut header, tokens, kind, text);
+            }
+            (ReaderState::ChannelBody(body), TokenKind::ChannelEnd) => (
+                ReaderState::ChannelBetween,
+                TokenPlace::Hidden,
+                body == ChannelBody::Analysis,
+            ),
+            (ReaderState::ChannelBody(ChannelBody::Analysis), _) => (
+                ReaderState::ChannelBody(ChannelBody::Analysis),
+                TokenPlace::Reasoning,
+                true,
+            ),
+            (ReaderState::ChannelBody(ChannelBody::Answer), _) => (
+                ReaderState::ChannelBody(ChannelBody::Answer),
+                TokenPlace::Answer,
+                false,
+            ),
+        };
+        self.state = next;
+        if counts_as_reasoning {
+            self.reasoning_tokens = self.reasoning_tokens.saturating_add(1);
+        }
+        Ok(place)
+    }
+
+    /// Takes one more token into a channel header, and reads the header
+    /// when the token is `<|message|>`.
+    fn grow_header(
+        &mut self,
+        header: &mut String,
+        tokens: u32,
+        kind: TokenKind,
+        text: &str,
+    ) -> Result<TokenPlace, GenerationFailure> {
+        let tokens = tokens.saturating_add(1);
+        match kind {
+            TokenKind::ChannelMessage => {
+                let body = read_channel_header(header)?;
+                if body == ChannelBody::Analysis {
+                    self.reasoning_tokens = self.reasoning_tokens.saturating_add(tokens);
+                }
+                self.state = ReaderState::ChannelBody(body);
+                Ok(TokenPlace::Hidden)
+            }
+            TokenKind::ChannelEnd => {
+                header.push_str(CHANNEL_END_TEXT);
+                Err(unreadable_header(header))
+            }
+            TokenKind::ChannelStart if !header.is_empty() => {
+                header.push_str(CHANNEL_START_TEXT);
+                Err(unreadable_header(header))
+            }
+            TokenKind::ChannelStart
+            | TokenKind::ThinkOpen
+            | TokenKind::ThinkClose
+            | TokenKind::Other => {
+                if kind != TokenKind::ChannelStart {
+                    header.push_str(text);
+                }
+                if header.len() > MAX_CHANNEL_HEADER_BYTES {
+                    return Err(unreadable_header(header));
+                }
+                self.state = ReaderState::ChannelHeader {
+                    text: std::mem::take(header),
+                    tokens,
+                };
+                Ok(TokenPlace::Hidden)
+            }
+        }
+    }
+
+    /// The tokens of every reasoning block read so far, markers and
+    /// headers included (RSN-10).
+    pub(crate) fn reasoning_tokens(&self) -> u32 {
+        self.reasoning_tokens
+    }
+}
+
+fn unreadable_header(header: &str) -> GenerationFailure {
+    GenerationFailure::UnreadableChannelHeader {
+        header: header.chars().take(MAX_CHANNEL_HEADER_BYTES + 16).collect(),
+    }
+}
+
+/// The body a header opens: `analysis` is reasoning; `final`, and
+/// `commentary` without a recipient, are answer text (RSN-2, RSN-4).
+fn read_channel_header(header: &str) -> Result<ChannelBody, GenerationFailure> {
+    let unreadable = || unreadable_header(header);
+    let after_role = header.strip_prefix(ASSISTANT_ROLE).unwrap_or(header);
+    let mut segments = after_role.split(CHANNEL_TEXT);
+    if segments.next() != Some("") {
+        return Err(unreadable());
+    }
+    let segments: Vec<&str> = segments.collect();
+    let Some((channel, stray)) = segments.split_last() else {
+        return Err(unreadable());
+    };
+    if !stray
+        .iter()
+        .all(|segment| *segment == STRAY_COMMENTARY || *segment == STRAY_COMMENTARY_TO_ASSISTANT)
+    {
+        return Err(unreadable());
+    }
+    let (name, constraint) = match channel.split_once(' ') {
+        Some((name, rest)) => (name, Some(rest)),
+        None => match channel.split_once(CHANNEL_CONSTRAIN_TEXT) {
+            Some((name, rest)) => (name, Some(rest)),
+            None => (*channel, None),
+        },
+    };
+    if constraint.is_some_and(|constraint| !is_constraint(constraint)) {
+        return Err(unreadable());
+    }
+    match name {
+        "analysis" => Ok(ChannelBody::Analysis),
+        "final" | "commentary" => Ok(ChannelBody::Answer),
+        _ => Err(unreadable()),
+    }
+}
+
+/// ` <|constrain|>json`, `<|constrain|>json` or `json` after the channel
+/// name: the format the body is written in.
+fn is_constraint(text: &str) -> bool {
+    let text = text.strip_prefix(CHANNEL_CONSTRAIN_TEXT).unwrap_or(text);
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'))
+}
+
+/// The reasoning and the content of an earlier answer whose content still
+/// holds the model's reasoning markup, as an answer is read (specs/0139,
+/// RSN-8); `None` when it holds none. The markers are found as text here:
+/// each is one token of the vocabulary, so the tokenizer would split the
+/// content at the same places.
+pub(crate) fn split_earlier_answer(
+    format: Option<ReasoningFormat>,
+    content: &str,
+) -> Result<Option<(String, String)>, GenerationFailure> {
+    let (markers, state): (&[(&str, TokenKind)], ReaderState) = match format {
+        None => return Ok(None),
+        Some(ReasoningFormat::Channel(_)) => {
+            if !content.contains(CHANNEL_TEXT) && !content.contains(CHANNEL_MESSAGE_TEXT) {
+                return Ok(None);
+            }
+            (
+                &[
+                    (CHANNEL_START_TEXT, TokenKind::ChannelStart),
+                    (CHANNEL_MESSAGE_TEXT, TokenKind::ChannelMessage),
+                    (CHANNEL_END_TEXT, TokenKind::ChannelEnd),
+                ],
+                ReaderState::ChannelHeader {
+                    text: String::new(),
+                    tokens: 0,
+                },
+            )
+        }
+        Some(ReasoningFormat::Think(_)) => {
+            let first_open = content.find(THINK_OPEN_TEXT);
+            let Some(first_close) = content.find(THINK_CLOSE_TEXT) else {
+                if first_open.is_none() {
+                    return Ok(None);
+                }
+                return Ok(Some(read_earlier_answer(
+                    content,
+                    &THINK_MARKERS,
+                    ReaderState::ThinkAnswer,
+                )?));
+            };
+            // An answer whose block the prompt opened starts with its
+            // reasoning and holds no opening marker before the first close.
+            let state = match first_open {
+                Some(open) if open < first_close => ReaderState::ThinkAnswer,
+                _ => ReaderState::ThinkBlock,
+            };
+            (&THINK_MARKERS[..], state)
+        }
+    };
+    read_earlier_answer(content, markers, state).map(Some)
+}
+
+const THINK_OPEN_TEXT: &str = "<think>";
+const THINK_CLOSE_TEXT: &str = "</think>";
+const THINK_MARKERS: [(&str, TokenKind); 2] = [
+    (THINK_OPEN_TEXT, TokenKind::ThinkOpen),
+    (THINK_CLOSE_TEXT, TokenKind::ThinkClose),
+];
+
+fn read_earlier_answer(
+    content: &str,
+    markers: &[(&str, TokenKind)],
+    state: ReaderState,
+) -> Result<(String, String), GenerationFailure> {
+    let mut reader = ReasoningReader::starting_in(None, state);
+    let mut reasoning = String::new();
+    let mut answer = String::new();
+    let mut rest = content;
+    while !rest.is_empty() {
+        let next_marker = markers
+            .iter()
+            .filter_map(|(text, kind)| rest.find(text).map(|at| (at, *text, *kind)))
+            .min_by_key(|(at, _, _)| *at);
+        let (piece, kind, after) = match next_marker {
+            Some((0, text, kind)) => (text, kind, &rest[text.len()..]),
+            Some((at, _, _)) => (&rest[..at], TokenKind::Other, &rest[at..]),
+            None => (rest, TokenKind::Other, ""),
+        };
+        match reader.read(kind, piece)? {
+            TokenPlace::Reasoning => reasoning.push_str(piece),
+            TokenPlace::Answer => answer.push_str(piece),
+            TokenPlace::Hidden => {}
+        }
+        rest = after;
+    }
+    Ok((
+        reasoning.trim().to_string(),
+        answer.trim_start().to_string(),
+    ))
+}
+
+#[cfg(test)]
+#[path = "reasoning_split_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "reasoning_template_tests.rs"]
+mod template_tests;

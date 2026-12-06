@@ -4,7 +4,9 @@
 //! depth and size, tool calls and results rendered as plain content, and
 //! the sampler built here from those values alone.
 
-use super::thinking_budget::{ThinkingRequest, bound_thinking_budget, from_chat_fields};
+use super::thinking_budget::{
+    ThinkingRequest, bound_thinking_budget, from_chat_fields, template_effort,
+};
 use super::tools::{self, ToolPlan, ToolResponse};
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
 use crate::engine::{CompletionOptions, Conversation, TemplateTools};
@@ -136,10 +138,14 @@ pub fn bound_request(
         Some(thinking) => Some(ThinkingRequest::Messages(thinking)),
         None => from_chat_fields(request.thinking_budget_tokens, request.reasoning_effort)?,
     };
+    let reasoning_effort = thinking_request.as_ref().and_then(template_effort);
     let thinking_budget = bound_thinking_budget(thinking_request, max_tokens.get())?;
     let mut sampler = build_sampler(temperature, top_p, top_k, request.seed, grammar);
     if let Some(tokens) = thinking_budget {
         sampler = sampler.with_thinking_budget(tokens);
+    }
+    if let Some(effort) = reasoning_effort {
+        sampler = sampler.with_reasoning_effort(effort);
     }
     Ok(BoundedRequest {
         model,
@@ -478,6 +484,10 @@ fn bound_messages(
                 history.push(Message::new_user(content));
             }
             "assistant" => {
+                let reasoning = message
+                    .reasoning_content
+                    .map(|reasoning| without_marker(index, without_nul(index, reasoning)?))
+                    .transpose()?;
                 let content = match message.tool_calls {
                     Some(calls) => {
                         // Rendering checks the content is a string or null.
@@ -500,7 +510,7 @@ fn bound_messages(
                         content
                     }
                 };
-                history.push(Message::new_assistant(content));
+                history.push(Message::new_assistant_with_reasoning(content, reasoning));
             }
             "tool" => {
                 let tool_call_id = message.tool_call_id.ok_or_else(|| {
@@ -538,6 +548,7 @@ fn bound_messages(
         Some(Message::Message {
             role: anet_explain::chat::Role::User,
             content,
+            ..
         }) => content,
         _ => {
             return Err(bound(
@@ -998,6 +1009,7 @@ mod tests {
             content: serde_json::Value::String("21".to_string()),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
             is_error: false,
         });
         assert_eq!(field(orphan), "messages");
@@ -1040,6 +1052,7 @@ mod tests {
                 { "id": "call_a", "type": "function", "function": { "name": "get_weather", "arguments": "{\"city\":\"Paris\"}" } }
             ])),
             tool_call_id: None,
+            reasoning_content: None,
             is_error: false,
         });
         for (id, text) in [("call_a", "21 C"), ("call_b", "sunny")] {
@@ -1048,6 +1061,7 @@ mod tests {
                 content: serde_json::Value::String(text.to_string()),
                 tool_calls: None,
                 tool_call_id: Some(id.to_string()),
+                reasoning_content: None,
                 is_error: false,
             });
         }

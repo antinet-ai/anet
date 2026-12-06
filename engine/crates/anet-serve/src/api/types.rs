@@ -48,6 +48,10 @@ pub struct ApiMessage {
     pub content: serde_json::Value,
     pub tool_calls: Option<serde_json::Value>,
     pub tool_call_id: Option<String>,
+    /// An assistant message's reasoning, as an answer returned it
+    /// (specs/0139, RSN-7).
+    #[serde(default)]
+    pub reasoning_content: Option<String>,
     /// Set by the Messages translation for a `tool_result` block whose
     /// tool failed (VEN-12); never read from a chat-completions request.
     #[serde(skip)]
@@ -61,6 +65,7 @@ impl ApiMessage {
             content: serde_json::Value::String(content),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
             is_error: false,
         }
     }
@@ -128,6 +133,9 @@ pub struct FunctionCallObject {
 pub struct ResponseMessage {
     pub role: &'static str,
     pub content: Option<String>,
+    /// The model's reasoning, apart from its answer (specs/0139, RSN-5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCallObject>>,
 }
@@ -166,6 +174,9 @@ pub struct Delta {
     pub role: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    /// A piece of the model's reasoning (specs/0139, RSN-5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCallDelta>>,
 }
