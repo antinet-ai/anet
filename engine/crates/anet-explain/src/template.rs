@@ -7,6 +7,7 @@ use tracing::trace;
 use crate::{
     chat::{Message, Role},
     errors::SelectTemplateError,
+    sampler_config::ReasoningEffort,
     template_markers::prepare_template_text,
 };
 
@@ -42,7 +43,13 @@ pub struct ChatTemplate {
     /// load as the runtime does; every content is then passed as one text
     /// part (specs/0026, VIS-3).
     typed_content: bool,
+    /// The template reads a `reasoning_effort` variable (specs/0139,
+    /// RSN-9).
+    reads_reasoning_effort: bool,
 }
+
+/// The variable a template reads the request's reasoning effort from.
+const REASONING_EFFORT_VARIABLE: &str = "reasoning_effort";
 
 /// A content no template writes by itself, looked for in the probe render.
 const PROBE_CONTENT: &str = "anet-probe-\u{E001}";
@@ -55,11 +62,14 @@ impl ChatTemplate {
     ) -> Result<Self, minijinja::Error> {
         trace!("Loading chat template: {}", original_template);
 
+        let prepared = prepare_template_text(original_template).into_owned();
+        let reads_reasoning_effort = prepared.contains(REASONING_EFFORT_VARIABLE);
         let mut template = Self {
-            template: prepare_template_text(original_template).into_owned(),
+            template: prepared,
             bos_token: bos_token.to_string(),
             eos_token: eos_token.to_string(),
             typed_content: false,
+            reads_reasoning_effort,
         };
         let probe = [Message::new_user(PROBE_CONTENT.to_string())];
         let context = ChatTemplateContext::new(HashMap::new());
@@ -79,32 +89,57 @@ impl ChatTemplate {
         Ok(template)
     }
 
+    /// The template's text as it is compiled.
+    pub fn source(&self) -> &str {
+        &self.template
+    }
+
     /// Whether contents reach the template as typed parts.
     pub fn typed_content(&self) -> bool {
         self.typed_content
     }
 
-    /// The messages as the template reads them.
+    /// The messages as the template reads them. An assistant message's
+    /// reasoning is given under both names templates read it by,
+    /// `reasoning_content` and `thinking` (specs/0139, RSN-7).
     fn messages_value(&self, messages: &[Message]) -> Value {
-        if !self.typed_content {
+        let carries_reasoning = messages.iter().any(|message| message.reasoning().is_some());
+        if !self.typed_content && !carries_reasoning {
             return Value::from_serialize(messages);
+        }
+        if !self.typed_content {
+            let with_reasoning: Vec<Value> = messages
+                .iter()
+                .map(|message| {
+                    let mut fields = vec![
+                        ("role", Value::from(role_name(message.role()))),
+                        ("content", Value::from(message.content())),
+                    ];
+                    if let Some(reasoning) = message.reasoning() {
+                        fields.push(("reasoning_content", Value::from(reasoning)));
+                        fields.push(("thinking", Value::from(reasoning)));
+                    }
+                    Value::from_iter(fields)
+                })
+                .collect();
+            return Value::from(with_reasoning);
         }
         let typed: Vec<Value> = messages
             .iter()
             .map(|message| {
-                let role = match message.role() {
-                    Role::User => "user",
-                    Role::Assistant => "assistant",
-                    Role::System => "system",
-                };
                 let part = Value::from_iter([
                     ("type", Value::from("text")),
                     ("text", Value::from(message.content())),
                 ]);
-                Value::from_iter([
-                    ("role", Value::from(role)),
+                let mut fields = vec![
+                    ("role", Value::from(role_name(message.role()))),
                     ("content", Value::from(vec![part])),
-                ])
+                ];
+                if let Some(reasoning) = message.reasoning() {
+                    fields.push(("reasoning_content", Value::from(reasoning)));
+                    fields.push(("thinking", Value::from(reasoning)));
+                }
+                Value::from_iter(fields)
             })
             .collect();
         Value::from(typed)
@@ -147,6 +182,12 @@ impl ChatTemplate {
         for (key, value) in &ctx.template_variables {
             context_pairs.push((key.clone(), Value::from(*value)));
         }
+        if let (Some(effort), true) = (ctx.reasoning_effort, self.reads_reasoning_effort) {
+            context_pairs.push((
+                REASONING_EFFORT_VARIABLE.to_string(),
+                Value::from(effort.template_value()),
+            ));
+        }
 
         let merged_context = Value::from_iter(context_pairs);
         let rendered_messages = template.render(merged_context)?;
@@ -162,12 +203,31 @@ impl ChatTemplate {
 pub struct ChatTemplateContext {
     /// Template variables to pass to the chat template (e.g., enable_thinking, etc.)
     pub template_variables: HashMap<String, bool>,
+    /// The effort a template that reads `reasoning_effort` is given
+    /// (specs/0139, RSN-9).
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 impl ChatTemplateContext {
     /// Create a new ChatTemplateContext with the given template variables.
     pub fn new(template_variables: HashMap<String, bool>) -> Self {
-        Self { template_variables }
+        Self {
+            template_variables,
+            reasoning_effort: None,
+        }
+    }
+
+    pub fn with_reasoning_effort(mut self, effort: Option<ReasoningEffort>) -> Self {
+        self.reasoning_effort = effort;
+        self
+    }
+}
+
+fn role_name(role: &Role) -> &'static str {
+    match role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+        Role::System => "system",
     }
 }
 
@@ -219,9 +279,7 @@ mod tests {
         let eos = "<|end_of_text|>";
         let mut template_vars = HashMap::default();
         template_vars.insert("enable_thinking".to_string(), true);
-        let ctx = ChatTemplateContext {
-            template_variables: template_vars,
-        };
+        let ctx = ChatTemplateContext::new(template_vars);
 
         let chat_template = ChatTemplate::new(template, bos, eos).unwrap();
 
@@ -307,9 +365,7 @@ mod tests {
 
         let mut template_vars = HashMap::default();
         template_vars.insert("enable_thinking".to_string(), true);
-        let ctx = ChatTemplateContext {
-            template_variables: template_vars,
-        };
+        let ctx = ChatTemplateContext::new(template_vars);
 
         let chat_template = ChatTemplate::new(template, bos, eos).unwrap();
 
@@ -383,9 +439,7 @@ mod tests {
 
         let mut template_vars = HashMap::default();
         template_vars.insert("enable_thinking".to_string(), true);
-        let ctx = ChatTemplateContext {
-            template_variables: template_vars,
-        };
+        let ctx = ChatTemplateContext::new(template_vars);
         let chat_template = ChatTemplate::new(template, bos, eos).unwrap();
 
         // Test 1: Single user message

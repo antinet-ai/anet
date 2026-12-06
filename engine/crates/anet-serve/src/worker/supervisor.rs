@@ -558,6 +558,12 @@ impl Connection {
                     }
                     _ => return Err(unexpected("a token")),
                 },
+                WorkerMessage::Reasoning { text } => match pending.get_mut(&request) {
+                    Some(Pending::Completion(route)) if route.started.is_none() => {
+                        abandoned = route.tokens.send(WriteOutput::Reasoning(text)).is_err();
+                    }
+                    _ => return Err(unexpected("a reasoning token")),
+                },
                 WorkerMessage::Finished {
                     at_context_limit,
                     reasoning_tokens,

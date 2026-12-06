@@ -15,6 +15,7 @@ pub mod grammar_engine;
 pub mod llm;
 pub mod memory;
 mod prefix_store;
+mod reasoning_split;
 pub mod sampler_config;
 pub mod shared_steps;
 pub mod template;

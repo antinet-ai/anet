@@ -66,7 +66,7 @@ fn chat_messages(request: &CompletionRequest, frame: Option<Frame>) -> Vec<Strin
     if let Some(system) = &request.system_prompt {
         messages.push(message("system", system));
     }
-    for Message::Message { role, content } in &request.history {
+    for Message::Message { role, content, .. } in &request.history {
         messages.push(message(role_name(role), content));
     }
     messages.push(message("user", &request.user_message));

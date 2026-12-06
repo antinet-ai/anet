@@ -590,14 +590,24 @@ fn drop_repeated_leading_bos(tokens: &mut Vec<LmToken>, bos: LmToken) {
 }
 
 fn with_placeholder_content(message: &Message) -> Message {
-    let Message::Message { role, content } = message;
-    Message::Message {
-        role: role.clone(),
-        content: if content.is_empty() {
+    let placeholder = |text: &str| {
+        if text.is_empty() {
             String::new()
         } else {
             CONTENT_PLACEHOLDER.to_string()
-        },
+        }
+    };
+    let Message::Message {
+        role,
+        content,
+        reasoning,
+    } = message;
+    Message::Message {
+        role: role.clone(),
+        content: placeholder(content),
+        // Reasoning is message text as well, so a control token it spells
+        // is caught the same way (specs/0018 CTL-1, specs/0139 RSN-7).
+        reasoning: reasoning.as_deref().map(placeholder),
     }
 }
 

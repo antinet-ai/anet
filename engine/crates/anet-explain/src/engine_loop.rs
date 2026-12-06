@@ -267,3 +267,7 @@ fn run_engine_thread(
 #[cfg(test)]
 #[path = "engine_loop_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "engine_reasoning_tests.rs"]
+mod reasoning_tests;

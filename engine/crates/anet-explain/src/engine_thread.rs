@@ -12,13 +12,14 @@ use anet_engine::{
 };
 use tracing::error;
 
-use crate::chat::{request_messages, CompletionRequest, Message};
+use crate::chat::{request_messages, CompletionRequest, Message, Role};
 use crate::context_shift::shifted_messages;
 use crate::engine_loop::{Command, EngineSettings, EngineStats};
 use crate::engine_request::{ActiveRequest, CacheUse};
 use crate::errors::{EngineRequestError, InitWorkerError, Refusal, SharedStepError};
 use crate::llm::Model;
 use crate::prefix_store::PrefixStore;
+use crate::reasoning_split::{split_earlier_answer, ReasoningFormat, ReasoningReader};
 use crate::shared_steps::SharedStepContext;
 use crate::template::{select_template, ChatTemplate, ChatTemplateContext};
 use crate::token_selection::{ThinkingGate, ThinkingMarkers};
@@ -40,6 +41,15 @@ fn draft_limit(memory_can_be_cut: bool, max_draft_tokens: u32) -> u32 {
 #[path = "engine_steps.rs"]
 mod steps;
 
+/// A request the scheduler took, with what its answer is read with.
+struct AcceptedRequest {
+    prompt: TokenizerChunks,
+    answer_token_limit: u32,
+    token_selector: crate::token_selection::TokenSelector,
+    reasoning: ReasoningReader,
+    shared_head_end: Option<u32>,
+}
+
 pub(crate) struct EngineThread<'model> {
     context: SharedStepContext<'model>,
     scheduler: Scheduler,
@@ -52,6 +62,7 @@ pub(crate) struct EngineThread<'model> {
     tokenizer: Tokenizer<'model>,
     chat_template: ChatTemplate,
     thinking_markers: Option<ThinkingMarkers>,
+    reasoning_format: Option<ReasoningFormat>,
     started_at: Instant,
     /// The model again, to hand to a thread that compiles a grammar, and
     /// the engine's own queue, where that thread puts the request back.
@@ -88,6 +99,12 @@ impl<'model> EngineThread<'model> {
         });
         let thinking_markers = ThinkingMarkers::of(&model.language_model)
             .map_err(|error| InitWorkerError::ThinkingMarkers(error.to_string()))?;
+        let reasoning_format = ReasoningFormat::of(
+            &model.language_model,
+            chat_template.source(),
+            thinking_markers,
+        )
+        .map_err(|error| InitWorkerError::ThinkingMarkers(error.to_string()))?;
         Ok(Self {
             context,
             scheduler,
@@ -98,6 +115,7 @@ impl<'model> EngineThread<'model> {
                 .with_projector(model.projector_context()),
             chat_template,
             thinking_markers,
+            reasoning_format,
             started_at: Instant::now(),
             shared_model: Arc::clone(shared_model),
             commands,
@@ -155,7 +173,13 @@ impl<'model> EngineThread<'model> {
                 let owner = request.owner.clone();
                 let reads_from_cache = !request.fresh_context;
                 match self.accept(id, *request, class) {
-                    Ok((prompt, answer_token_limit, token_selector, shared_head_end)) => {
+                    Ok(AcceptedRequest {
+                        prompt,
+                        answer_token_limit,
+                        token_selector,
+                        reasoning,
+                        shared_head_end,
+                    }) => {
                         self.active.insert(
                             id,
                             ActiveRequest::new(
@@ -167,6 +191,7 @@ impl<'model> EngineThread<'model> {
                                 prompt,
                                 answer_token_limit,
                                 token_selector,
+                                reasoning,
                                 started_tx,
                                 output_tx,
                             ),
@@ -278,15 +303,7 @@ impl<'model> EngineThread<'model> {
         id: RequestId,
         request: CompletionRequest,
         class: RequestClass,
-    ) -> Result<
-        (
-            TokenizerChunks,
-            u32,
-            crate::token_selection::TokenSelector,
-            Option<u32>,
-        ),
-        EngineRequestError,
-    > {
+    ) -> Result<AcceptedRequest, EngineRequestError> {
         let prompt = self.render(&request, true)?;
         let prompt_tokens = prompt.n_tokens() as u32;
         let shared_head_end = if self.prefix_store.stores_shared_heads()
@@ -320,6 +337,13 @@ impl<'model> EngineThread<'model> {
         let token_selector = request
             .sampler_config
             .to_token_selector(self.context.model(), thinking_gate)?;
+        let has_grammar = request.sampler_config.grammar_source()?.is_some();
+        let reasoning = ReasoningReader::for_prompt(
+            language_model,
+            self.reasoning_format,
+            has_grammar,
+            prompt_tail,
+        );
         let cells_after_prompt = self.context.context_cells().saturating_sub(prompt_tokens);
         let output_limit = request
             .max_response_tokens
@@ -344,7 +368,13 @@ impl<'model> EngineThread<'model> {
                 }
                 other => EngineRequestError::Scheduler(other.to_string()),
             })?;
-        Ok((prompt, output_limit, token_selector, shared_head_end))
+        Ok(AcceptedRequest {
+            prompt,
+            answer_token_limit: output_limit,
+            token_selector,
+            reasoning,
+            shared_head_end,
+        })
     }
 
     /// Where the rendered conversation stops being the same whatever the
@@ -384,7 +414,8 @@ impl<'model> EngineThread<'model> {
         shorten_to_fit: bool,
     ) -> Result<TokenizerChunks, EngineRequestError> {
         let template_context =
-            ChatTemplateContext::new(request.template_variables.clone().unwrap_or_default());
+            ChatTemplateContext::new(request.template_variables.clone().unwrap_or_default())
+                .with_reasoning_effort(request.sampler_config.reasoning_effort());
         let render_messages = |messages: &[Message]| {
             self.tokenizer.tokenize_conversation(
                 &self.chat_template,
@@ -395,7 +426,7 @@ impl<'model> EngineThread<'model> {
         };
         let messages = request_messages(
             request.system_prompt.clone(),
-            request.history.clone(),
+            self.history_with_reasoning_apart(&request.history)?,
             request.user_message.clone(),
         );
         let prompt = render_messages(&messages)?;
@@ -410,6 +441,36 @@ impl<'model> EngineThread<'model> {
             |messages| Ok(render_messages(messages)?.n_tokens()),
         )?;
         Ok(render_messages(&shortened)?)
+    }
+
+    /// The history with each earlier answer whose content still holds the
+    /// model's reasoning markup given as reasoning and content apart, as
+    /// the chat template expects (specs/0139, RSN-8).
+    fn history_with_reasoning_apart(
+        &self,
+        history: &[Message],
+    ) -> Result<Vec<Message>, EngineRequestError> {
+        let mut apart = Vec::with_capacity(history.len());
+        for (index, message) in history.iter().enumerate() {
+            if *message.role() != Role::Assistant || message.reasoning().is_some() {
+                apart.push(message.clone());
+                continue;
+            }
+            let split =
+                split_earlier_answer(self.reasoning_format, message.content()).map_err(|_| {
+                    EngineRequestError::Refused(Refusal::UnreadableReasoningInHistory {
+                        message: u32::try_from(index).unwrap_or(u32::MAX),
+                    })
+                })?;
+            apart.push(match split {
+                Some((reasoning, content)) => Message::new_assistant_with_reasoning(
+                    content,
+                    (!reasoning.is_empty()).then_some(reasoning),
+                ),
+                None => message.clone(),
+            });
+        }
+        Ok(apart)
     }
 
     fn drop_request(&mut self, id: RequestId) {

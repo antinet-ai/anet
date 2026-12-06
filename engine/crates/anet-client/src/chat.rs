@@ -27,6 +27,10 @@ pub struct Message {
     pub tool_calls: Option<Vec<ToolCall>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// An answer's reasoning, apart from its content; sent back with the
+    /// message in the next request's history (specs/0139).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
 }
 
 impl Message {
@@ -36,6 +40,7 @@ impl Message {
             content: Some(content.into()),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
         }
     }
 
@@ -231,6 +236,9 @@ pub struct Delta {
     pub role: Option<Role>,
     #[serde(default)]
     pub content: Option<String>,
+    /// A piece of the answer's reasoning (specs/0139).
+    #[serde(default)]
+    pub reasoning_content: Option<String>,
     #[serde(default)]
     pub tool_calls: Option<Vec<IndexedToolCall>>,
 }

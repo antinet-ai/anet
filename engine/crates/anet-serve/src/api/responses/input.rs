@@ -217,6 +217,7 @@ pub(super) fn translate_input(
                             content: message_content(content, index, "user")?,
                             tool_calls: None,
                             tool_call_id: None,
+                            reasoning_content: None,
                             is_error: false,
                         });
                         assistant_open = false;
@@ -227,6 +228,7 @@ pub(super) fn translate_input(
                             content: message_content(content, index, "assistant")?,
                             tool_calls: None,
                             tool_call_id: None,
+                            reasoning_content: None,
                             is_error: false,
                         });
                         assistant_open = true;
@@ -266,6 +268,7 @@ pub(super) fn translate_input(
                         content: Value::Null,
                         tool_calls: Some(Value::Array(vec![call])),
                         tool_call_id: None,
+                        reasoning_content: None,
                         is_error: false,
                     });
                 }
@@ -278,6 +281,7 @@ pub(super) fn translate_input(
                     content: Value::String(call_output_text(item.get("output"), index)?),
                     tool_calls: None,
                     tool_call_id: Some(call_id.to_string()),
+                    reasoning_content: None,
                     is_error: false,
                 });
                 assistant_open = false;

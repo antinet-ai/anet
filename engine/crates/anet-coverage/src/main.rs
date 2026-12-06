@@ -14,7 +14,7 @@ mod speed_shared;
 mod speed_table;
 
 use anet_explain::EngineBudget;
-use anet_explain::chat::{Completion, CompletionRequest, Message};
+use anet_explain::chat::{AnswerPiece, Completion, CompletionRequest, Message};
 use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::errors::{LoadModelError, Refusal, RequestError};
 use anet_explain::grammar_engine::GrammarSource;
@@ -1191,12 +1191,16 @@ async fn check_answer(chat: &ModelEngine, system_prompt: Option<&str>, record: &
     let mut first_token = None;
     let mut tokens = 0u32;
     let mut text = String::new();
-    while let Some(token) = completion.stream.next_token().await {
+    while let Some(piece) = completion.stream.next_token().await {
         if first_token.is_none() {
             first_token = Some(started_at.elapsed());
         }
         tokens += 1;
-        text.push_str(&token);
+        match piece {
+            AnswerPiece::Answer(piece_text) | AnswerPiece::Reasoning(piece_text) => {
+                text.push_str(&piece_text)
+            }
+        }
     }
     let total = started_at.elapsed();
     let first = first_token.unwrap_or(total);

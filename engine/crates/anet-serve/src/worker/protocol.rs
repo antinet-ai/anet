@@ -22,8 +22,10 @@ pub use anet_worker_channel::framing::{
 
 /// Version 2 adds the count and the reused prefix (specs/0050, RSP-10);
 /// version 3 the refusal of a conversation too long for the context
-/// (specs/0052, SFT-4).
-pub const PROTOCOL_VERSION: u32 = 8;
+/// (specs/0052, SFT-4); version 9 an answer's reasoning apart from its
+/// text, a history message's reasoning and the reasoning effort
+/// (specs/0139, RSN-12).
+pub const PROTOCOL_VERSION: u32 = 9;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -182,6 +184,7 @@ pub enum WireRefusal {
     AudioSampleRate { found: u32, required: u32 },
     MediaMarkerInContent,
     ConversationTooLong { tokens: u64, context: u32 },
+    UnreadableReasoningInHistory { message: u32 },
 }
 
 impl From<Refusal> for WireRefusal {
@@ -201,6 +204,9 @@ impl From<Refusal> for WireRefusal {
             Refusal::MediaMarkerInContent => Self::MediaMarkerInContent,
             Refusal::ConversationTooLong { tokens, context } => {
                 Self::ConversationTooLong { tokens, context }
+            }
+            Refusal::UnreadableReasoningInHistory { message } => {
+                Self::UnreadableReasoningInHistory { message }
             }
         }
     }
@@ -223,6 +229,9 @@ impl From<WireRefusal> for Refusal {
             WireRefusal::MediaMarkerInContent => Self::MediaMarkerInContent,
             WireRefusal::ConversationTooLong { tokens, context } => {
                 Self::ConversationTooLong { tokens, context }
+            }
+            WireRefusal::UnreadableReasoningInHistory { message } => {
+                Self::UnreadableReasoningInHistory { message }
             }
         }
     }
@@ -365,12 +374,17 @@ pub enum WorkerMessage {
     Token {
         text: String,
     },
+    /// One token's reasoning text, kept apart from the answer's text
+    /// (specs/0139, RSN-12).
+    Reasoning {
+        text: String,
+    },
     Finished {
         /// The answer ended because the context had no cell left for its
         /// next token (specs/0063, SCH-10).
         at_context_limit: bool,
-        /// The answer's tokens that were a thinking block withheld from its
-        /// text (specs/0077, EFM-9).
+        /// The answer's tokens that were reasoning, markers and headers
+        /// included (specs/0077, EFM-9; specs/0139, RSN-10).
         reasoning_tokens: u32,
     },
     Refused {
@@ -757,6 +771,56 @@ mod tests {
         assert_eq!(decoded.sampler_config.thinking_budget(), Some(64));
     }
 
+    /// specs/0139 RSN-12: reasoning crosses the channel as its own message,
+    /// a message of no known kind is refused, and a history message's
+    /// reasoning and the effort reach the worker.
+    #[test]
+    fn reasoning_crosses_the_wire_apart_from_the_answer() {
+        let piece = WorkerMessage::Reasoning {
+            text: "Two and two.".to_string(),
+        };
+        let json = serde_json::to_vec(&piece).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<WorkerMessage>(&json).unwrap(),
+            piece
+        );
+        for unknown in [
+            r#"{"type":"reasonings","text":"x"}"#,
+            r#"{"type":"reasoning","text":"x","part":"answer"}"#,
+            r#"{"type":"reasoning"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<WorkerMessage>(unknown).is_err(),
+                "{unknown}"
+            );
+        }
+
+        let request = CompletionRequest {
+            system_prompt: None,
+            history: vec![Message::new_assistant_with_reasoning(
+                "4".to_string(),
+                Some("Two and two.".to_string()),
+            )],
+            user_message: "now".to_string(),
+            media: Vec::new(),
+            sampler_config: SamplerConfig::default()
+                .with_reasoning_effort(anet_explain::sampler_config::ReasoningEffort::Low),
+            max_response_tokens: NonZeroU32::new(9),
+            template_variables: None,
+            fresh_context: false,
+            owner: "application".to_string(),
+        };
+        let (wire, blobs) = encode_completion(request);
+        let json = serde_json::to_vec(&wire).unwrap();
+        let back: WireCompletion = serde_json::from_slice(&json).unwrap();
+        let decoded = decode_completion(back, blobs).unwrap();
+        assert_eq!(decoded.history[0].reasoning(), Some("Two and two."));
+        assert_eq!(
+            decoded.sampler_config.reasoning_effort(),
+            Some(anet_explain::sampler_config::ReasoningEffort::Low)
+        );
+    }
+
     #[test]
     fn every_refusal_survives_the_wire() {
         for refusal in [
@@ -773,6 +837,7 @@ mod tests {
                 required: 16_000,
             },
             Refusal::MediaMarkerInContent,
+            Refusal::UnreadableReasoningInHistory { message: 3 },
         ] {
             let wire = WireRefusal::from(refusal);
             let json = serde_json::to_vec(&wire).unwrap();
