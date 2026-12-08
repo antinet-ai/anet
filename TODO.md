@@ -95,6 +95,12 @@ The MVP is a service anyone can set up to run language, decision and ML models, 
 
 Vision tier done 2026-11-21: specs/0036, 0042, 0043, 0044, 0037 and 0039 are Implemented; what is owed on hardware is listed under the vision items below. Paused: classifiers with fixed labels described by their bundle (specs/0045, superseded; its work is in a local Git stash), the typed-decision desktop app and website (imported, not built, until a product decision on them), the training loop, alarm and sensor intake, mutual TLS between machines, language models on the NPU, worker sandboxing and decision models in the worker.
 
+## TNet (TrainNet), after stable CNet and anet (decided 2026-12-09)
+
+Antinet is three modules: TNet (TrainNet) trains models, CNet (ComputeNet) serves them and anet runs them. Each can be used on its own, and together they work as one product with one store, one log and one release. TNet begins only once CNet and anet have reached stable versions; until then it stays here and the training loop below is not started.
+
+- [ ] **TNet, built from specialist open-source projects made ours, one per training job.** A programmable training API with reinforcement learning, interchangeable backends and our own inference integration; general model customization covering language, vision-language, audio, embedding and classification models; training acceleration through optimized kernels and memory-efficient fine-tuning; large-scale distributed training with advanced parallelism for large and mixture-of-experts models; quantization-aware training, so models keep their accuracy at the precision they are deployed in; computer-vision customization for object detection, classification, segmentation and industrial inspection; and tabular and time-series learning for industrial measurements, forecasting and classification. Its first spec decides where TNet lives, how its models are signed and handed to CNet and anet, and how the per-site adapter of the training loop runs on it.
+
 ## Object detection and sensor tasks
 
 - [ ] **Fire and smoke detector (asked 2026-11-19).** The `object-detection` task tracks people and dangerous objects (`person`, `knife`, `scissors`), the only hazards its COCO detector knows. Fire and smoke need a detector trained on them, exported with the same `[1, 4 + labels, anchors]` output, signed and imported; they then become tracked kinds in the task settings with no code change.
