@@ -1,0 +1,177 @@
+{
+  "model": "gpt-oss-20b",
+  "runs": [
+    {
+      "effort": "low",
+      "prompt": "What is 17 times 23?",
+      "seconds": 4.58,
+      "reasoning_tokens": 13,
+      "completion_tokens": 28,
+      "finish_reason": "stop",
+      "content": "17 × 23 = 391.",
+      "reasoning_chars": 20
+    },
+    {
+      "effort": "low",
+      "prompt": "A train leaves at 12:47 and the trip takes 35 minutes. When does it arrive?",
+      "seconds": 4.32,
+      "reasoning_tokens": 19,
+      "completion_tokens": 41,
+      "finish_reason": "stop",
+      "content": "The train arrives at **13:22** (1:22 p.m.).",
+      "reasoning_chars": 29
+    },
+    {
+      "effort": "low",
+      "prompt": "A tank holds 2,400 litres and drains at 15 litres a minute. How long until it is empty?",
+      "seconds": 14.75,
+      "reasoning_tokens": 44,
+      "completion_tokens": 158,
+      "finish_reason": "stop",
+      "content": "The drain empties the tank at a constant rate of 15 L per minute.\n\n\\[\n\\text{Time}=\\frac{\\text{Volume}}{\\text{Rate}}\n          =\\frac{2400\\ \\text{L}}{15\\ \\text{L/min}}\n          =160\\ \\text{minutes}\n\\]\n\n\\(160\\) minutes is \\(2\\) hours and \\(40\\) minutes.\n\n**Answer:** It will take **2 hours 40 minutes** for the tank to empty.",
+      "reasoning_chars": 117
+    },
+    {
+      "effort": "low",
+      "prompt": "Name three causes of bearing wear in a centrifugal pump.",
+      "seconds": 12.38,
+      "reasoning_tokens": 11,
+      "completion_tokens": 136,
+      "finish_reason": "stop",
+      "content": "Three common causes of bearing wear in a centrifugal pump are:\n\n1. **Improper lubrication** – insufficient oil flow, wrong oil viscosity, or contaminated lubricant can lead to increased friction and heat, accelerating bearing wear.\n\n2. **Misalignment or shaft imbalance** – misaligned impeller or shaft, or an unbalanced rotating assembly, creates uneven load distribution on the bearings, causing premature wear or failure.\n\n3. **Excessive operating temperature or vibration** – high ambient or operating temperatures, or sustained vibration from cavitation or mechanical resonances, can degrade bearing materials and lead to accelerated wear.",
+      "reasoning_chars": 35
+    },
+    {
+      "effort": "low",
+      "prompt": "Explain in two sentences what a pressure relief valve does.",
+      "seconds": 6.34,
+      "reasoning_tokens": 8,
+      "completion_tokens": 67,
+      "finish_reason": "stop",
+      "content": "A pressure relief valve automatically opens when the pressure in a system exceeds a preset limit, allowing excess fluid or gas to escape and preventing over‑pressure conditions. Once the pressure drops back below the threshold, the valve closes again, maintaining normal operation and protecting equipment and personnel.",
+      "reasoning_chars": 19
+    },
+    {
+      "effort": "low",
+      "prompt": "Is 221 a prime number?",
+      "seconds": 4.2,
+      "reasoning_tokens": 18,
+      "completion_tokens": 42,
+      "finish_reason": "stop",
+      "content": "No.  \n\\(221 = 13 \\times 17\\), so it is composite.",
+      "reasoning_chars": 36
+    },
+    {
+      "effort": "low",
+      "prompt": "Write a one-line shift handover note about a conveyor stopped for a belt change.",
+      "seconds": 4.04,
+      "reasoning_tokens": 10,
+      "completion_tokens": 37,
+      "finish_reason": "stop",
+      "content": "Conveyor #3 halted for belt replacement; new belt installed, motor restarted, and system is back online.",
+      "reasoning_chars": 27
+    },
+    {
+      "effort": "low",
+      "prompt": "Convert 72 degrees Fahrenheit to Celsius.",
+      "seconds": 14.36,
+      "reasoning_tokens": 39,
+      "completion_tokens": 156,
+      "finish_reason": "stop",
+      "content": "To convert Fahrenheit to Celsius, use the formula  \n\n\\[\nC = \\frac{5}{9}\\,(F - 32)\n\\]\n\nPlugging in \\(F = 72^\\circ\\text{F}\\):\n\n\\[\nC = \\frac{5}{9}\\,(72 - 32) = \\frac{5}{9}\\,(40) = \\frac{200}{9} \\approx 22.22^\\circ\\text{C}\n\\]\n\nSo, **72 °F is approximately 22.2 °C**.",
+      "reasoning_chars": 57
+    },
+    {
+      "effort": "high",
+      "prompt": "What is 17 times 23?",
+      "seconds": 11.29,
+      "reasoning_tokens": 71,
+      "completion_tokens": 85,
+      "finish_reason": "stop",
+      "content": "17 × 23 = 391",
+      "reasoning_chars": 180
+    },
+    {
+      "effort": "high",
+      "prompt": "A train leaves at 12:47 and the trip takes 35 minutes. When does it arrive?",
+      "seconds": 25.83,
+      "reasoning_tokens": 240,
+      "completion_tokens": 270,
+      "finish_reason": "stop",
+      "content": "The train would arrive at **1:22 p.m.** (13:22 in 24‑hour time).",
+      "reasoning_chars": 654
+    },
+    {
+      "effort": "high",
+      "prompt": "A tank holds 2,400 litres and drains at 15 litres a minute. How long until it is empty?",
+      "seconds": 45.91,
+      "reasoning_tokens": 326,
+      "completion_tokens": 407,
+      "finish_reason": "stop",
+      "content": "The time to empty is simply the volume divided by the drain rate:\n\n\\[\n\\text{Time}=\\frac{2400\\ \\text{litres}}{15\\ \\text{litres/min}}=160\\ \\text{minutes}.\n\\]\n\nSo the tank will be empty after **160 minutes**, which is **2 hours 40 minutes**.",
+      "reasoning_chars": 1195
+    },
+    {
+      "effort": "high",
+      "prompt": "Name three causes of bearing wear in a centrifugal pump.",
+      "seconds": 175.86,
+      "reasoning_tokens": 2048,
+      "completion_tokens": 2048,
+      "finish_reason": "length",
+      "content": "",
+      "reasoning_chars": 9666
+    },
+    {
+      "effort": "high",
+      "prompt": "Explain in two sentences what a pressure relief valve does.",
+      "seconds": 34.06,
+      "reasoning_tokens": 263,
+      "completion_tokens": 310,
+      "finish_reason": "stop",
+      "content": "A pressure relief valve automatically opens to release excess pressure when the system pressure exceeds a set threshold, preventing damage or failure. Once the pressure drops back to a safe level, the valve closes to maintain normal operation.",
+      "reasoning_chars": 1362
+    },
+    {
+      "effort": "high",
+      "prompt": "Is 221 a prime number?",
+      "seconds": 21.76,
+      "reasoning_tokens": 149,
+      "completion_tokens": 202,
+      "finish_reason": "stop",
+      "content": "No – 221 is **not** a prime number.  \nIt factors as  \n\n\\[\n221 = 13 \\times 17\n\\]\n\nSo it has divisors other than 1 and itself, making it a composite number.",
+      "reasoning_chars": 514
+    },
+    {
+      "effort": "high",
+      "prompt": "Write a one-line shift handover note about a conveyor stopped for a belt change.",
+      "seconds": 165.25,
+      "reasoning_tokens": 2048,
+      "completion_tokens": 2048,
+      "finish_reason": "length",
+      "content": "",
+      "reasoning_chars": 8591
+    },
+    {
+      "effort": "high",
+      "prompt": "Convert 72 degrees Fahrenheit to Celsius.",
+      "seconds": 24.77,
+      "reasoning_tokens": 139,
+      "completion_tokens": 228,
+      "finish_reason": "stop",
+      "content": "72 °F is approximately **22.2 °C**.\n\n(Using the formula \\(C = (F - 32) \\times \\frac{5}{9}\\):  \n\\(C = (72 - 32) \\times \\frac{5}{9} = 40 \\times \\frac{5}{9} = \\frac{200}{9} \\approx 22.22\\).)",
+      "reasoning_chars": 445
+    }
+  ],
+  "reasoning_tokens_total": {
+    "low": 162,
+    "high": 5284
+  },
+  "second_turn": {
+    "seconds": 4.58,
+    "content": "17 × 24 = 408."
+  },
+  "old_shape_history": {
+    "seconds": 2.89,
+    "content": "Hello again!"
+  }
+}

@@ -281,15 +281,43 @@ def check_messages_count(client: anthropic.Anthropic) -> None:
     print(f"messages count: {counted.input_tokens} input tokens")
 
 
+def check_messages_thinking(client: anthropic.Anthropic) -> None:
+    """specs/0139 RSN-6: a thinking block without a signature reads, whole and streamed."""
+    request = {
+        "model": MODEL,
+        "messages": [{"role": "user", "content": "Name one valve type."}],
+        "max_tokens": 64,
+        "thinking": {"type": "enabled", "budget_tokens": 16},
+        "extra_body": {"temperature": 0},
+    }
+    answered = client.messages.create(**request)
+    kinds = [block.type for block in answered.content]
+    check(kinds == ["thinking", "text"], f"blocks {kinds}")
+    thinking = answered.content[0]
+    check(thinking.thinking.strip() != "", f"thinking {thinking.thinking!r}")
+    check("<think>" not in thinking.thinking, f"thinking {thinking.thinking!r}")
+    with client.messages.stream(**request) as stream:
+        streamed = stream.get_final_message()
+    streamed_kinds = [block.type for block in streamed.content]
+    check(streamed_kinds == ["thinking", "text"], f"streamed blocks {streamed_kinds}")
+    check(
+        streamed.content[0].thinking == thinking.thinking,
+        f"streamed {streamed.content[0].thinking!r} against {thinking.thinking!r}",
+    )
+    print(f"messages thinking: {len(thinking.thinking)} characters, whole and streamed")
+
+
 def main() -> None:
     http, token = logged_in_client(httpx, httpcore)
     check_responses(
         openai.OpenAI(base_url="http://anet/v1", api_key=token, http_client=http, max_retries=0)
     )
     http, token = logged_in_client(httpx2, httpcore2)
-    check_messages_count(
-        anthropic.Anthropic(base_url="http://anet", api_key=token, http_client=http, max_retries=0)
+    anthropic_client = anthropic.Anthropic(
+        base_url="http://anet", api_key=token, http_client=http, max_retries=0
     )
+    check_messages_count(anthropic_client)
+    check_messages_thinking(anthropic_client)
     print("all SDK checks passed")
 
 
