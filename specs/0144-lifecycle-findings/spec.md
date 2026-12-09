@@ -36,7 +36,7 @@ Medium risk:
 | ID | Requirement |
 |---|---|
 | LCF-1 | WHEN an access-control change is made, the store SHALL write the changed file first, then change the state in memory, then record the event; IF the write fails, THEN the state in memory SHALL be unchanged and the change SHALL fail. |
-| LCF-2 | IF an operator action names a decision id that was never recorded, or a decision that already has an action, THEN the records store SHALL refuse it with an error naming the case. |
+| LCF-2 | IF an operator action names a decision id that was never recorded, or a decision already closed by a `confirm` or `dismiss`, THEN the records store SHALL refuse it with an error naming the case; a `reassign` SHALL leave the decision open, so its assignee can still confirm or dismiss it. |
 | LCF-3 | WHEN the model store lists its bundles and one no longer verifies, the listing SHALL leave that bundle out, record a security event naming it, and list the others. |
 | LCF-4 | A person with the store-changing permission SHALL be able to remove a stored bundle by its digest; the removal SHALL be recorded, and a loaded bundle SHALL be refused removal until it is unloaded. |
 | LCF-5 | `anet setup` SHALL build the site in a private folder beside its place and move it into place only after the auditor's keys were written out; IF any step, the printing of the keys included, fails, THEN nothing of the site SHALL be left at its place. |
@@ -90,3 +90,4 @@ Each fix replaces the flag, option, string or file that stood for a state with a
 |---|---|---|---|
 | 2026-12-09 | Draft | Claude for Ibrahim Rayamah | Written from the lifecycle findings in `TODO.md`. |
 | 2026-12-09 | Approved | Ibrahim Rayamah | By the instruction of 2026-12-09 quoted in the header. |
+| 2026-12-09 | Approved | Claude for Ibrahim Rayamah | LCF-2 amended under the delegation: a reassigned decision stays open for its assignee, since refusing every second action would block the hand-over a `reassign` exists for. |

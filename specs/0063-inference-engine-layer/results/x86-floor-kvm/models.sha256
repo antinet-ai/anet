@@ -1,0 +1,4 @@
+9acfc1e001311f34b4252001b626f2e466d592a42065f66571bff3790d4e1b14  /home/antinet/antinet/models/test/qwen3-0.6b/Qwen_Qwen3-0.6B-Q4_K_M.gguf
+74bb7c53538ab2cc81b93f0c64da14a503159de68cff3c6770428d3850479db3  /home/antinet/antinet/models/bench/Qwen_Qwen3-1.7B-Q8_0.gguf
+3a2ec1c2a78cb29d901e29bbf5162dcd03381e13803d2cbdcff838d4d08142eb  /home/antinet/antinet/models/moe/granite-3.1-1b-a400m-instruct-Q4_K_M.gguf
+48e0edcd578fd4462f26127f04c651d0e650741110185297741089aea01a82b3  /home/antinet/antinet/models/moe/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf

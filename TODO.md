@@ -484,6 +484,8 @@ Low risk:
 - [x] **A GPU load with experts in RAM briefly needs the sealed copy as well (found 2026-12-06).** Fixed 2026-12-09 (specs/0140, TBR-4): in-process GPU loads read the file through verified chunks, so the peak is the host experts plus one chunk. Owed: the laptop run under an 18,000 MiB cap with the next image; the worker processes still keep sealed copies.
 - [x] **A new site serves on the CPU even when a CUDA build finds a GPU (found 2026-12-06).** Fixed 2026-12-09 (specs/0140, TBR-3): `anet setup` in a CUDA build that finds a discrete NVIDIA card with a passing driver starts the site on the GPU and says so. Owed: the laptop run with the next image.
 
+- [ ] **A release that adds a site setting cannot be rolled back (found 2026-12-09).** `ServeSettings` refuses unknown fields, so once a release writes a new setting (here `serve.prefix_park_seconds`, specs/0143) the release before it refuses the site's `settings.json` ("unknown field"), measured on the GTX laptop with the previous `anet-access`. `anet update rollback` therefore leaves a site that does not start whenever the newer release added a setting, against AGENTS.md's "keep rollback". Next spec: settings carry a format version and a rollback rewrites them to the older release's set, or unknown fields from a newer release are kept and ignored only when the file's version says they came from a newer release.
+
 ## Decisions needed
 
 - [x] **Recovering a security log with a cut-off last line (found 2026-11-30, specs/0120).** Decided 2026-12-02 by Ibrahim Rayamah ("the customer is the priority"): the engine recovers at its next start by itself, keeping every byte of the cut-off write and recording it; a cut complete record is still refused (specs/0127).

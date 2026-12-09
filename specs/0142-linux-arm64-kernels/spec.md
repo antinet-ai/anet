@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | Ibrahim Rayamah's instruction of 2026-12-09 to finish the open engine work ("finsih these work and push all decsions are on you including critical ones"); the `TODO.md` finding "Linux arm64 builds use none of the runtime's fast CPU kernels" of 2026-12-02, which kept specs/0131 WWO-8 and specs/0137's Linux arm64 checks from meaning anything |
 | Affects | `engine/patches/llama-cpp-sys-2/build.rs` (the Linux arm64 level), `engine/crates/anet-host` (`cpu.rs`: the arm64 check; `errors.rs`: the minimum per architecture), `docs/install.md` |
 | Approved by | Ibrahim Rayamah, 2026-12-09, by the instruction quoted above |
@@ -44,9 +44,9 @@ Out: per-CPU kernel selection at run time (several levels in one release), which
 
 | ID | How it is shown | Evidence so far |
 |---|---|---|
-| ARM-1 | Code read; the Linux arm64 build's repack estimate is not zero (the repacked-load tests below). | Code read 2026-12-09. |
-| ARM-2 | Code read of `ensure_supported_cpu` and its guard; the compile-time guard stops a build that would compile the check out. | Code read 2026-12-09. No A53 machine is at hand to see the refusal. |
-| ARM-3 | Docker arm64 on the M4: `cargo test -p anet-explain --lib` and `-p anet-engine`. | Owed. |
+| ARM-1 | Code read; the Linux arm64 build's repack estimate is not zero (the repacked-load tests below). | Passed 2026-12-09 in Docker arm64 on the M4 (Debian 12, rust:1-bookworm): after `cargo clean -p llama-cpp-sys-2` the runtime's CMake cache holds the new level, and `a_chunk_verified_load_reserves_no_copy_of_the_file` and `a_sealed_cpu_load_reads_the_copy_and_lets_it_go`, which need repacked weights and failed on the `armv8-a` build with "this build repacks none of the model's weights", pass. A first run reused the old build: Cargo did not rerun the build script for the changed default, so a build machine must clean `llama-cpp-sys-2` once after this change. |
+| ARM-2 | Code read of `ensure_supported_cpu` and its guard; the compile-time guard stops a build that would compile the check out. | Code read 2026-12-09; `anet-host` 15 passed in Docker arm64, where the M4 has both instructions. The refusal on a Cortex-A53 is owed until such a board is at hand (`TODO.md`). |
+| ARM-3 | Docker arm64 on the M4: `cargo test -p anet-explain --lib` and `-p anet-engine`. | Passed 2026-12-09 in Docker arm64: `anet-explain` 183 of 185, the two others being the GPT-OSS template tests, which need the 12 GB model file the container does not hold and pass on macOS; `anet-engine` 56 passed; `anet-serve --test worker` 14 of 15, the other needing a writable cgroup the container does not give. |
 
 ## Design
 
@@ -65,3 +65,4 @@ Alternatives: `armv8.6-a+i8mm` gained nothing over dot-product in the measuremen
 |---|---|---|---|
 | 2026-12-09 | Draft | Claude for Ibrahim Rayamah | Written after the Linux arm64 suites failed on the repacked-load tests. |
 | 2026-12-09 | Approved | Ibrahim Rayamah | By the instruction of 2026-12-09 quoted in the header. |
+| 2026-12-09 | Implemented | Claude for Ibrahim Rayamah | Built and run in Docker arm64; the refusal on a CPU without the instructions is owed until an A53 board is at hand. |
