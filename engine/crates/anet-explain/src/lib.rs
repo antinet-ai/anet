@@ -14,6 +14,7 @@ pub mod errors;
 pub mod grammar_engine;
 pub mod llm;
 pub mod memory;
+pub mod prefix_park;
 mod prefix_store;
 mod reasoning_split;
 pub mod sampler_config;

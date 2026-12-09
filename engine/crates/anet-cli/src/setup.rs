@@ -10,7 +10,7 @@ use anet_trust::store::{
 };
 use anet_trust::{
     AccessConfig, AccessControl, InitialKey, Password, SecurityEvent, SecurityEventKind,
-    SecurityLog, SecurityLogConfig, SignerPublicKeys,
+    SecurityLog, SecurityLogConfig, ServeDevice, SignerPublicKeys,
 };
 use std::fs;
 use std::io::{BufRead, Write};
@@ -41,8 +41,16 @@ pub fn setup(arguments: &[String]) -> Result<(), CliError> {
     };
     let password = terminal::read_new_password(&format!("Password for {admin}"))?;
 
+    let (serve_device, device_note) = anet_serve::new_site_device();
     let mut created = Vec::new();
-    let site = match create_site(&home, home_exists, &admin, &password, &mut created) {
+    let site = match create_site(
+        &home,
+        home_exists,
+        &admin,
+        &password,
+        serve_device,
+        &mut created,
+    ) {
         Ok(site) => site,
         Err(source) => {
             let left_behind = remove_created(&created);
@@ -59,6 +67,7 @@ pub fn setup(arguments: &[String]) -> Result<(), CliError> {
         site.signing_keys.ed25519_key_id(),
         site.signing_keys.ml_dsa_65_key_id()
     );
+    eprintln!("anet: {device_note}; a ConfigureAdmin changes it with serve.device");
     eprintln!(
         "anet: give the two keys below to the site's auditor and keep them off this machine. Nothing on it can produce them again, and `anet-audit verify` needs them to check the logs."
     );
@@ -151,6 +160,7 @@ fn create_site(
     home_exists: bool,
     admin: &str,
     password: &Password,
+    serve_device: ServeDevice,
     created: &mut Vec<PathBuf>,
 ) -> Result<CreatedSite, CliError> {
     if !home_exists {
@@ -172,7 +182,8 @@ fn create_site(
     create_private_folder(&access_directory)?;
     created.push(access_directory.clone());
     let access = AccessControl::create(
-        AccessConfig::new(&access_directory, site_key.clone(), Arc::clone(&log)),
+        AccessConfig::new(&access_directory, site_key.clone(), Arc::clone(&log))
+            .with_serve_device(serve_device),
         admin,
         password,
     )?;

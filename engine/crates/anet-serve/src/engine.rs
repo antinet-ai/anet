@@ -17,6 +17,7 @@ use anet_explain::engine_loop::{ModelEngine, RequestClass};
 use anet_explain::errors::{EmbedError, LoadModelError, RequestError};
 use anet_explain::llm::{ComputeDevice, get_model};
 use anet_explain::memory::LoadEstimate;
+use anet_explain::prefix_park::{ParkTag, PrefixPark};
 use anet_explain::sampler_config::SamplerConfig;
 use anet_npu_card::compiled::CompiledKind;
 use anet_trust::{
@@ -368,6 +369,11 @@ pub trait ModelRuntime: Send + Sync + 'static {
     /// verified chunks instead of a sealed copy (specs/0137, CVL-2), which
     /// decides what the listing states as its peak (CVL-5).
     fn reads_verified_chunks(&self) -> bool;
+
+    /// Where the runtime keeps a chat model's stored prefixes after the
+    /// model unloads (specs/0143); `None` for a runtime whose models keep
+    /// them in another process.
+    fn prefix_park(&self) -> Option<&PrefixPark>;
 }
 
 struct LoadedModel<R: ModelRuntime> {
@@ -416,6 +422,7 @@ impl<R: ModelRuntime> LoadedModel<R> {
 pub struct InProcessRuntime {
     store: Arc<ModelStore>,
     budget: Arc<EngineBudget>,
+    prefix_park: Arc<PrefixPark>,
 }
 
 /// A request that asks for a fresh context is one whose answer must be
@@ -506,10 +513,27 @@ impl ModelRuntime for InProcessRuntime {
         self.budget
             .set_compute_priority(WirePriority::of(settings.compute_priority).compute_priority());
         let device = compute_device(settings, info.role.is_embedding())?;
-        // A CPU language model is read once into the runtime's buffers, so
-        // it is verified in chunks and read in place instead of through a
-        // sealed copy held beside them (specs/0137, CVL-2).
-        let reads_chunks = !info.role.is_embedding() && matches!(device, ComputeDevice::Cpu { .. });
+        let engine_settings = WireEngineSettings::of(settings, info.prefix_store_megabytes)
+            .for_context(settings.context_tokens);
+        let park_tag = ParkTag {
+            model: info.digest.to_string(),
+            settings: engine_settings.clone(),
+        };
+        // Parked prefixes of another model or configuration can never be
+        // used by this load, so their memory is freed before it reserves its
+        // own (specs/0143, PRK-3).
+        if !info.role.is_embedding() {
+            if settings.prefix_park_seconds == 0 {
+                self.prefix_park.release();
+            } else {
+                self.prefix_park.release_unless(&park_tag);
+            }
+        }
+        // A language model is read once into the runtime's buffers, on the
+        // CPU or a GPU, so it is verified in chunks and read in place instead
+        // of through a sealed copy held beside them (specs/0137, CVL-2;
+        // specs/0140, TBR-4).
+        let reads_chunks = !info.role.is_embedding();
         let bundle = if reads_chunks {
             self.store.verified_bundle_chunked(info.digest)?
         } else {
@@ -531,10 +555,12 @@ impl ModelRuntime for InProcessRuntime {
                 context_tokens,
             )?)))
         } else {
-            Ok(RuntimeModel::Chat(Arc::new(ModelEngine::start(
+            let park = (settings.prefix_park_seconds > 0)
+                .then(|| (Arc::clone(&self.prefix_park), park_tag));
+            Ok(RuntimeModel::Chat(Arc::new(ModelEngine::start_with_park(
                 model,
-                WireEngineSettings::of(settings, info.prefix_store_megabytes)
-                    .for_context(settings.context_tokens),
+                engine_settings,
+                park,
             )?)))
         }
     }
@@ -545,6 +571,10 @@ impl ModelRuntime for InProcessRuntime {
 
     fn reads_verified_chunks(&self) -> bool {
         anet_trust::MODEL_FILES_ARE_SEALED_COPIES
+    }
+
+    fn prefix_park(&self) -> Option<&PrefixPark> {
+        Some(&self.prefix_park)
     }
 }
 
@@ -577,6 +607,26 @@ pub fn compute_device(
     }
 }
 
+/// The device a new site's language models run on, and a sentence for the
+/// person setting it up (specs/0140, TBR-3): the GPU in a CUDA build that
+/// finds a discrete NVIDIA card with a new enough driver, else the CPU.
+pub fn new_site_device() -> (ServeDevice, String) {
+    match anet_explain::memory::usable_cuda_card() {
+        Ok(Some(card)) => (
+            ServeDevice::Gpu,
+            format!("language models run on the GPU ({card})"),
+        ),
+        Ok(None) => (
+            ServeDevice::Cpu,
+            "language models run on the CPU".to_string(),
+        ),
+        Err(reason) => (
+            ServeDevice::Cpu,
+            format!("language models run on the CPU, because the GPU cannot be used: {reason}"),
+        ),
+    }
+}
+
 pub struct ManagedEngine<R: ModelRuntime> {
     store: Arc<ModelStore>,
     access: Arc<AccessControl>,
@@ -606,6 +656,7 @@ impl ManagedEngine<WithCard<InProcessRuntime>> {
         let runtime = InProcessRuntime {
             store: Arc::clone(&store),
             budget: Arc::clone(&budget),
+            prefix_park: Arc::new(PrefixPark::new()),
         };
         let runtime = WithCard::new(
             runtime,
@@ -818,6 +869,17 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         self.record_unloaded(session, &model, reason)?;
         drop(model);
         Ok(())
+    }
+
+    /// Frees the prefixes parked for an unloaded model, and says whether
+    /// there were any.
+    fn release_parked_prefixes(&self) -> bool {
+        let Some(park) = self.runtime.prefix_park() else {
+            return false;
+        };
+        let had_parked = park.parked() != (0, 0);
+        park.release();
+        had_parked
     }
 
     fn lock_loading(&self) -> MutexGuard<'_, ()> {
@@ -1078,16 +1140,30 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         let runtime_model = match load() {
             Ok(runtime_model) => runtime_model,
             Err(ServeError::Load(LoadModelError::Budget(first_refusal))) => {
-                // One retry after making room (SRV-16); a second refusal is
-                // the answer.
-                self.unload_one_idle(session)
-                    .map_err(|_| ServeError::Budget(first_refusal.to_string()))?;
-                load().map_err(|error| match error {
-                    ServeError::Load(LoadModelError::Budget(refusal)) => {
-                        ServeError::Budget(refusal.to_string())
+                // Room is made first from prefixes parked for a model that is
+                // not loaded, which nothing uses (specs/0143, PRK-3), then by
+                // unloading the longest idle model once (SRV-16); a refusal
+                // after that is the answer.
+                let parked_released = self.release_parked_prefixes();
+                let after_park = if parked_released {
+                    load()
+                } else {
+                    Err(ServeError::Load(LoadModelError::Budget(first_refusal)))
+                };
+                match after_park {
+                    Ok(runtime_model) => runtime_model,
+                    Err(ServeError::Load(LoadModelError::Budget(refusal))) => {
+                        self.unload_one_idle(session)
+                            .map_err(|_| ServeError::Budget(refusal.to_string()))?;
+                        load().map_err(|error| match error {
+                            ServeError::Load(LoadModelError::Budget(refusal)) => {
+                                ServeError::Budget(refusal.to_string())
+                            }
+                            other => other,
+                        })?
                     }
-                    other => other,
-                })?
+                    Err(error) => return Err(error),
+                }
             }
             Err(error) => return Err(error),
         };
@@ -1146,6 +1222,9 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             for chat in &chat_models {
                 chat.forget_owner(owner)?;
             }
+            if let Some(park) = self.runtime.prefix_park() {
+                park.forget_owner(owner);
+            }
             self.cache_owners.dropped_prefixes_of(owner);
         }
         Ok(gone)
@@ -1160,6 +1239,10 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return Ok(Vec::new()),
         };
+        if let Some(park) = self.runtime.prefix_park() {
+            let longest_wait = self.access.settings().serve.prefix_park_seconds;
+            park.expire(Duration::from_secs(u64::from(longest_wait)));
+        }
         let mut unloaded = Vec::new();
         loop {
             let expired =
@@ -1336,6 +1419,10 @@ mod tests {
 
         fn reads_verified_chunks(&self) -> bool {
             false
+        }
+
+        fn prefix_park(&self) -> Option<&PrefixPark> {
+            None
         }
     }
 

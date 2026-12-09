@@ -170,9 +170,21 @@ impl PrefixStore {
     /// Drops the rewind point of a request whose state is not stored
     /// (RPR-5). Its buffer is wiped as it is freed.
     pub(crate) fn drop_pending_rewind_point(&mut self, request: RequestId) {
-        if let Some(rewind_point) = self.pending_rewind_points.remove(&request) {
+        if let Some(mut rewind_point) = self.pending_rewind_points.remove(&request) {
             self.index.release_pending(rewind_point.charged_bytes);
+            rewind_point.state.wipe();
         }
+    }
+
+    /// Leaves only what later requests can start from: the rewind points of
+    /// requests that will never end here and the spare buffers go, wiped,
+    /// before the store waits for its model's next load (specs/0143, PRK-1).
+    pub(crate) fn prepare_to_park(&mut self) {
+        let requests: Vec<RequestId> = self.pending_rewind_points.keys().copied().collect();
+        for request in requests {
+            self.drop_pending_rewind_point(request);
+        }
+        self.spare_buffers.clear();
     }
 
     /// The bytes the index is charged for what it keeps.
@@ -421,6 +433,24 @@ impl PrefixStore {
             .min_by_key(|(_, state)| state.capacity())
             .map(|(index, _)| index)?;
         Some(self.spare_buffers.swap_remove(best_fit))
+    }
+}
+
+/// A stored state holds the content of the prompt it was saved from, so it
+/// is wiped before its memory is freed, whether the store ends with its
+/// model or leaves the park (specs/0143, PRK-6).
+impl Drop for PrefixStore {
+    fn drop(&mut self) {
+        for state in self.states.values_mut() {
+            state.wipe();
+        }
+        for rewind_point in self
+            .rewind_points
+            .values_mut()
+            .chain(self.pending_rewind_points.values_mut())
+        {
+            rewind_point.state.wipe();
+        }
     }
 }
 

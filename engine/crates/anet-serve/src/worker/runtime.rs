@@ -146,6 +146,12 @@ impl ModelRuntime for WorkerRuntime {
     fn reads_verified_chunks(&self) -> bool {
         false
     }
+
+    /// A worker's stored prefixes live in its own process and end with it
+    /// (specs/0143, out of scope).
+    fn prefix_park(&self) -> Option<&anet_explain::prefix_park::PrefixPark> {
+        None
+    }
 }
 
 impl WorkerModel {

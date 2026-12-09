@@ -2,6 +2,7 @@
 //! HPS-1 to HPS-4, HPS-7 and HPS-10).
 
 use super::*;
+use crate::prefix_park::{ParkTag, PrefixPark};
 
 const STORED_PREFIXES: u32 = 16;
 const STORE_BYTES: u64 = 256 << 20;
@@ -199,4 +200,108 @@ fn buffers_of_evicted_states_are_reused_within_the_limit() {
         forgotten.spare_prefix_bytes > 0 && forgotten.spare_prefix_bytes <= SMALL_STORE_BYTES,
         "{forgotten:?}"
     );
+}
+
+fn parked_engine(park: &Arc<PrefixPark>, tag: &ParkTag) -> ModelEngine {
+    ModelEngine::start_with_park(
+        test_utils::load_test_model(),
+        tag.settings.clone(),
+        Some((Arc::clone(park), tag.clone())),
+    )
+    .expect("the engine starts")
+}
+
+fn park_tag(context_cells: u32) -> ParkTag {
+    ParkTag {
+        model: "the test model".to_string(),
+        settings: store_settings(context_cells, STORE_BYTES),
+    }
+}
+
+/// specs/0143 PRK-1 and PRK-2: an engine that ends parks its stored
+/// prefixes, and the next engine of the same tag starts from them, so the
+/// same prompt is read again only at its end.
+#[test]
+fn stored_prefixes_outlive_their_engine_in_the_park() {
+    let park = Arc::new(PrefixPark::new());
+    let tag = park_tag(2048);
+
+    let first_engine = parked_engine(&park, &tag);
+    let first = answered(
+        &first_engine,
+        request_with_system(SYSTEM_ONE, PROMPTS[0]),
+        OWNER,
+    );
+    let stored = stats_of(&first_engine).stored_prefixes;
+    assert!(stored > 0);
+    drop(first_engine);
+    let (parked, parked_bytes) = park.parked();
+    assert_eq!(parked as u64, stored);
+    assert!(parked_bytes > 0);
+
+    let second_engine = parked_engine(&park, &tag);
+    assert_eq!(park.parked(), (0, 0), "the store left the park");
+    assert_eq!(stats_of(&second_engine).stored_prefixes, stored);
+    let again = answered(
+        &second_engine,
+        request_with_system(SYSTEM_ONE, PROMPTS[0]),
+        OWNER,
+    );
+    assert!(
+        again.start.cached_tokens + 1 >= first.start.prompt_tokens,
+        "{} of {} prompt tokens were found",
+        again.start.cached_tokens,
+        first.start.prompt_tokens
+    );
+}
+
+/// specs/0143 PRK-3 to PRK-5: a store parked for another configuration is
+/// never handed out and is dropped before such a load; a gone principal's
+/// prefixes and a store that waited too long leave the park.
+#[test]
+fn a_parked_store_goes_to_its_own_tag_only_and_leaves_when_told() {
+    let park = Arc::new(PrefixPark::new());
+    let tag = park_tag(2048);
+    let first_engine = parked_engine(&park, &tag);
+    answered(
+        &first_engine,
+        request_with_system(SYSTEM_ONE, PROMPTS[0]),
+        OWNER,
+    );
+    answered(
+        &first_engine,
+        request_with_system(SYSTEM_TWO, PROMPTS[1]),
+        OTHER_OWNER,
+    );
+    drop(first_engine);
+    assert_eq!(park.parked().0, 2);
+
+    park.forget_owner(OWNER);
+    assert_eq!(park.parked().0, 1);
+
+    let wider = park_tag(4096);
+    let other_engine = parked_engine(&park, &wider);
+    assert_eq!(stats_of(&other_engine).stored_prefixes, 0);
+    assert_eq!(
+        park.parked().0,
+        1,
+        "a store of another tag stays where it is"
+    );
+    park.release_unless(&wider);
+    assert_eq!(park.parked(), (0, 0));
+    drop(other_engine);
+
+    assert_eq!(park.parked().0, 0, "the wider engine parked an empty store");
+    park.release();
+    let third_engine = parked_engine(&park, &tag);
+    answered(
+        &third_engine,
+        request_with_system(SYSTEM_ONE, PROMPTS[0]),
+        OWNER,
+    );
+    drop(third_engine);
+    assert_eq!(park.parked().0, 1);
+    assert!(!park.expire(Duration::from_secs(3600)));
+    assert!(park.expire(Duration::ZERO));
+    assert_eq!(park.parked(), (0, 0));
 }

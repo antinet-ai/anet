@@ -256,6 +256,53 @@ async fn keep_alive_zero_unloads_after_the_request_and_records_it() {
     running.stop().await;
 }
 
+/// specs/0143 PRK-1, PRK-2: a model unloaded for idleness parks its stored
+/// prefixes, so the same request after the reload reads only its last token.
+#[tokio::test]
+async fn a_reloaded_model_starts_from_the_prefixes_it_parked() {
+    let site = Site::prepare(|fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.keep_alive_seconds = 0;
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    });
+    let running = Running::start(&site, 16 << 30).await;
+    let request = serde_json::json!({
+        "model": MODEL_NAME,
+        "instructions": "You are a helpful assistant.",
+        "input": "Name one kind of valve. Answer with one word.",
+        "max_output_tokens": 8,
+        "temperature": 0,
+        "chat_template_kwargs": { "enable_thinking": false }
+    });
+    let (status, first) = post(&site.socket_path, "/v1/responses", request.clone()).await;
+    assert_eq!(status, 200, "{first}");
+    let (first_input, _) = responses_input_tokens(&first);
+    let mut unloaded = Vec::new();
+    for _ in 0..150 {
+        unloaded = site.events_named(&running.log, "model_unloaded");
+        if !unloaded.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(unloaded.len(), 1, "{unloaded:?}");
+
+    let (status, again) = post(&site.socket_path, "/v1/responses", request).await;
+    assert_eq!(status, 200, "{again}");
+    let (input, cached) = responses_input_tokens(&again);
+    assert_eq!(input, first_input);
+    assert_eq!(
+        cached,
+        input - 1,
+        "the reloaded model read more than one token: {again}"
+    );
+    assert_eq!(site.events_named(&running.log, "model_loaded").len(), 2);
+    running.stop().await;
+}
+
 /// specs/0108 INP-6: with `serve.device` `npu` a GGUF model is refused naming the setting, never
 /// run on another device instead.
 #[tokio::test]
