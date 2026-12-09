@@ -171,6 +171,25 @@ impl Connection {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> (u16, String, Bytes) {
+        let response = self.open_request(method, path, body).await;
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .map(|value| value.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, content_type, body)
+    }
+
+    /// Sends a request and answers with its head, leaving the body to the
+    /// caller: a streamed answer is still open then.
+    pub async fn open_request(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> hyper::Response<hyper::body::Incoming> {
         let mut request = hyper::Request::builder()
             .method(method)
             .uri(path)
@@ -186,19 +205,10 @@ impl Connection {
             None => Bytes::new(),
         };
         self.sender.ready().await.unwrap();
-        let response = self
-            .sender
+        self.sender
             .send_request(request.body(Full::new(bytes)).unwrap())
             .await
-            .unwrap();
-        let status = response.status().as_u16();
-        let content_type = response
-            .headers()
-            .get("content-type")
-            .map(|value| value.to_str().unwrap().to_string())
-            .unwrap_or_default();
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        (status, content_type, body)
+            .unwrap()
     }
 
     /// A request with a body of bytes and extra headers; the answer's

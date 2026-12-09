@@ -41,7 +41,18 @@ fn assert_no_markers(text: &str) {
 
 #[tokio::test]
 async fn chat_completions_return_the_reasoning_apart_whole_and_streamed() {
-    let site = Site::prepare(|_| {});
+    // No stored prefix, so the streamed request reads its prompt in the
+    // same steps as the whole one: a prompt read in other step shapes gives
+    // logits that differ in the last bits, and greedy answers then part at
+    // near ties (measured 2026-12-09, specs/0063 PCH-5).
+    let site = Site::prepare(|fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.prefix_store_megabytes = Some(0);
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    });
     let running = Running::start(config(&site, 16 << 30)).await;
     let mut connection = running.connect().await;
     let question = json!([{ "role": "user", "content": QUESTION }]);
@@ -111,7 +122,18 @@ async fn chat_completions_return_the_reasoning_apart_whole_and_streamed() {
 
 #[tokio::test]
 async fn messages_return_a_thinking_block_before_the_text_whole_and_streamed() {
-    let site = Site::prepare(|_| {});
+    // No stored prefix, so the streamed request reads its prompt in the
+    // same steps as the whole one: a prompt read in other step shapes gives
+    // logits that differ in the last bits, and greedy answers then part at
+    // near ties (measured 2026-12-09, specs/0063 PCH-5).
+    let site = Site::prepare(|fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.prefix_store_megabytes = Some(0);
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    });
     let running = Running::start(config(&site, 16 << 30)).await;
     let mut connection = running.connect().await;
     let question = json!([{ "role": "user", "content": QUESTION }]);

@@ -15,6 +15,7 @@ use anet_serve::worker::protocol::{
 use anet_serve::{ServeConfig, ServeError, Service, WorkerConfig};
 use anet_test_support::{SIGNED_MODEL_NAME as MODEL_NAME, SignedModelSite as Site};
 use common::{Running, events_named};
+use http_body_util::BodyExt;
 use std::num::NonZeroU32;
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
@@ -473,20 +474,33 @@ async fn a_killed_worker_fails_its_request_and_the_next_one_is_served() {
     assert_eq!(status, 200, "{state}");
     assert!(state["reserved_bytes"].as_u64().unwrap() > 0, "{state}");
 
-    // A streamed answer that loses its worker ends without `[DONE]`.
+    // A streamed answer that loses its worker ends without `[DONE]`. The
+    // worker is killed once the stream has sent its first event, so the
+    // test holds however slowly the machine reads the prompt (a fixed wait
+    // failed on Linux arm64 in Docker, 2026-12-09).
     let mut streaming = running.connect().await;
-    let stream = tokio::spawn(async move {
-        let mut request = chat("Count from one to five hundred in words.", 2000);
-        request["stream"] = serde_json::json!(true);
-        streaming
-            .raw("POST", "/v1/chat/completions", Some(request))
+    let mut request = chat("Count from one to five hundred in words.", 2000);
+    request["stream"] = serde_json::json!(true);
+    let response = streaming
+        .open_request("POST", "/v1/chat/completions", Some(request))
+        .await;
+    assert_eq!(response.status().as_u16(), 200);
+    let mut body_stream = response.into_body();
+    let mut received = Vec::new();
+    while !String::from_utf8_lossy(&received).contains("data:") {
+        let frame = body_stream
+            .frame()
             .await
-    });
-    wait_for_generation(&mut control).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+            .expect("the stream sends an event before it ends")
+            .unwrap();
+        if let Ok(data) = frame.into_data() {
+            received.extend_from_slice(&data);
+        }
+    }
     kill(second_worker);
-    let (status, _, body) = stream.await.unwrap();
-    assert_eq!(status, 200);
+    let rest = body_stream.collect().await.unwrap().to_bytes();
+    received.extend_from_slice(&rest);
+    let body = received;
     let text = String::from_utf8_lossy(&body);
     assert!(text.contains("data:"), "{text}");
     assert!(!text.contains("[DONE]"), "{text}");
@@ -897,10 +911,11 @@ fn a_greeted_worker_answers_and_exits_with_its_channel() {
     // owner of specs/0063, and 4, before the dropping of a principal's
     // cached prefixes (PCH-8), and 5, before the prefix store's limit and
     // the compute priority of specs/0065, and 7, before the GPU placement
-    // and the release of read files of specs/0126, are refused like any
-    // version but this one.
-    assert_eq!(PROTOCOL_VERSION, 8);
-    for version in [1, 2, 3, 4, 5, 6, 7, PROTOCOL_VERSION + 1] {
+    // and the release of read files of specs/0126, and 8, before the
+    // reasoning parts of specs/0139, are refused like any version but this
+    // one.
+    assert_eq!(PROTOCOL_VERSION, 9);
+    for version in [1, 2, 3, 4, 5, 6, 7, 8, PROTOCOL_VERSION + 1] {
         let mut other_version = HandDrivenWorker::start();
         other_version.hello(version, this_process);
         assert_eq!(
