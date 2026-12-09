@@ -57,12 +57,57 @@ pub fn ensure_supported_cpu() -> Result<(), UnsupportedCpuError> {
     if missing.is_empty() {
         return Ok(());
     }
-    Err(UnsupportedCpuError { missing })
+    Err(UnsupportedCpuError {
+        missing,
+        minimum: "The minimum supported machine is a 64-bit x86 CPU with AVX2, such as an Intel N97, N100 or N150, or a Core processor of 6th generation or later",
+    })
 }
 
-// The pinned instruction sets are x86 ones. Builds for other architectures
-// use that architecture's baseline, which every supported CPU has.
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_os = "linux",
+    any(target_feature = "dotprod", target_feature = "fp16"),
+))]
+compile_error!(
+    "anet-host must be compiled for the default arm64 CPU on Linux. Remove any \
+     -C target-cpu or -C target-feature flag that enables dotprod or fp16: it \
+     would compile out the CPU check (specs/0142)"
+);
+
+/// A Linux arm64 build's runtime is built for Armv8.2 with the dot-product
+/// and half-precision instructions (specs/0142, ARM-1), so an older core,
+/// such as the Cortex-A53, would die at its first such instruction.
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+pub fn ensure_supported_cpu() -> Result<(), UnsupportedCpuError> {
+    let instruction_sets = [
+        (
+            "dotprod",
+            std::arch::is_aarch64_feature_detected!("dotprod"),
+        ),
+        ("fp16", std::arch::is_aarch64_feature_detected!("fp16")),
+    ];
+    let missing: Vec<&'static str> = instruction_sets
+        .iter()
+        .filter(|(_, detected)| !detected)
+        .map(|(name, _)| *name)
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(UnsupportedCpuError {
+        missing,
+        minimum: "The minimum supported 64-bit ARM CPU has the Armv8.2 dot-product and half-precision instructions, such as a Cortex-A55, A76 or later",
+    })
+}
+
+// Other builds use their architecture's baseline, or are built for the
+// machine they run on (macOS on Apple silicon), which every supported CPU
+// has.
+#[cfg(not(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_os = "linux"),
+)))]
 pub fn ensure_supported_cpu() -> Result<(), UnsupportedCpuError> {
     Ok(())
 }

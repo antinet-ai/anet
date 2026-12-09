@@ -873,10 +873,17 @@ fn main() {
         && target_triple.contains("aarch64")
         && target_cpu != Some("native".into())
     {
-        // If the target-cpu is not specified as native, we take off the native ARM64 support.
-        // It is useful in docker environments where the native feature is not enabled.
+        // A Linux arm64 build is not built for the machine it runs on, so the level is named:
+        // the dot-product and half-precision instructions of Armv8.2, which every ARM machine
+        // the engine supports has (the Cortex-A76 floor, Jetson Orin, RK3588, i.MX 95) and which
+        // the repacked Q4_K kernels need; plain armv8-a read prompts 2.2 times slower (specs/0142,
+        // ARM-1). `GGML_CPU_ARM_ARCH` names another level, and anet-host refuses a CPU without
+        // these instructions before any model loads (ARM-2).
+        println!("cargo:rerun-if-env-changed=GGML_CPU_ARM_ARCH");
+        let arm_arch = std::env::var("GGML_CPU_ARM_ARCH")
+            .unwrap_or_else(|_| "armv8.2-a+dotprod+fp16".to_string());
         config.define("GGML_NATIVE", "OFF");
-        config.define("GGML_CPU_ARM_ARCH", "armv8-a");
+        config.define("GGML_CPU_ARM_ARCH", &arm_arch);
     }
 
     if cfg!(feature = "vulkan") {
