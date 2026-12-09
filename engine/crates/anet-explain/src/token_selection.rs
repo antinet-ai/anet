@@ -145,15 +145,24 @@ impl ThinkingBudget {
 /// The thinking state of an answer without a grammar, kept only when the
 /// request set a thinking budget, so an answer without one is chosen
 /// exactly as before (specs/0136, TBG-3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BudgetedThinking {
     gate: ThinkingGate,
     budget: ThinkingBudget,
+    /// The markers of a thinking block that is over or was never opened:
+    /// a second block would think outside the budget, so its open marker
+    /// is never chosen again (specs/0140, TBR-1).
+    block_over: Option<ThinkingMarkers>,
+    candidates: LlamaTokenDataArray,
 }
 
 impl BudgetedThinking {
     pub(crate) fn new(gate: ThinkingGate, budget: ThinkingBudget) -> Self {
-        Self { gate, budget }
+        Self {
+            gate,
+            budget,
+            block_over: None,
+            candidates: LlamaTokenDataArray::new(Vec::new(), false),
+        }
     }
 }
 
@@ -244,7 +253,7 @@ impl TokenSelector {
                 thinking,
             } => {
                 let token = match thinking {
-                    Some(thinking) => thinking.select(chain, ctx, logits_at),
+                    Some(thinking) => thinking.select(chain, ctx, logits_at)?,
                     None => chain.sample(ctx, logits_at.sampler_index()),
                 };
                 counts.kept_tokens += 1;
@@ -261,40 +270,79 @@ impl TokenSelector {
 impl BudgetedThinking {
     /// The next token of an answer without a grammar: the chain's choice,
     /// except that a spent budget inside the thinking block gives the
-    /// close marker. The thinking text stays in the answer's content as it
-    /// does without a budget.
+    /// close marker, and a block that is over is never opened again. The
+    /// thinking text stays in the answer's content as it does without a
+    /// budget.
     fn select(
         &mut self,
         chain: &mut LlamaSampler,
         ctx: &LlamaContext,
         logits_at: LogitsAt,
-    ) -> LlamaToken {
+    ) -> Result<LlamaToken, TokenSelectionError> {
         match self.gate {
             ThinkingGate::Open(markers) => {
                 if self.budget.is_spent() {
                     chain.accept(markers.close);
-                    self.gate = ThinkingGate::Closed;
-                    return markers.close;
+                    self.close_block(markers);
+                    return Ok(markers.close);
                 }
                 let token = chain.sample(ctx, logits_at.sampler_index());
                 if token == markers.close {
-                    self.gate = ThinkingGate::Closed;
+                    self.close_block(markers);
                 } else {
                     self.budget.count_thinking_token();
                 }
-                token
+                Ok(token)
             }
             ThinkingGate::MayOpen(markers) => {
                 let token = chain.sample(ctx, logits_at.sampler_index());
-                self.gate = if token == markers.open {
-                    ThinkingGate::Open(markers)
+                if token == markers.open {
+                    self.gate = ThinkingGate::Open(markers);
                 } else {
-                    ThinkingGate::Closed
-                };
-                token
+                    self.close_block(markers);
+                }
+                Ok(token)
             }
-            ThinkingGate::Closed => chain.sample(ctx, logits_at.sampler_index()),
+            ThinkingGate::Closed => match self.block_over {
+                Some(markers) => self.select_without(chain, ctx, logits_at, markers.open),
+                None => Ok(chain.sample(ctx, logits_at.sampler_index())),
+            },
         }
+    }
+
+    fn close_block(&mut self, markers: ThinkingMarkers) {
+        self.gate = ThinkingGate::Closed;
+        self.block_over = Some(markers);
+    }
+
+    /// The chain's choice with `banned` taken out of the vocabulary, then
+    /// accepted by the chain, as `LlamaSampler::sample` does for its own
+    /// choice.
+    fn select_without(
+        &mut self,
+        chain: &mut LlamaSampler,
+        ctx: &LlamaContext,
+        logits_at: LogitsAt,
+        banned: LlamaToken,
+    ) -> Result<LlamaToken, TokenSelectionError> {
+        self.candidates.data.clear();
+        match logits_at {
+            LogitsAt::Row(row) => self.candidates.data.extend(ctx.candidates_ith(row)),
+        }
+        self.candidates.selected = None;
+        self.candidates.sorted = false;
+        for candidate in self.candidates.data.iter_mut() {
+            if candidate.id() == banned {
+                candidate.set_logit(f32::NEG_INFINITY);
+            }
+        }
+        chain.apply(&mut self.candidates);
+        let token = self
+            .candidates
+            .selected_token()
+            .ok_or(TokenSelectionError::ChainSelectedNothing)?;
+        chain.accept(token);
+        Ok(token)
     }
 }
 

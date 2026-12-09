@@ -77,6 +77,7 @@ impl<'model> EngineThread<'model> {
         shared_model: &'model Arc<Model>,
         settings: &EngineSettings,
         commands: Sender<Command>,
+        parked: Option<PrefixStore>,
     ) -> Result<Self, InitWorkerError> {
         let model: &'model Model = shared_model;
         let chat_template = select_template(&model.language_model)?;
@@ -85,8 +86,10 @@ impl<'model> EngineThread<'model> {
         let running_sequences = settings.sequence_count.get();
         let context =
             SharedStepContext::new(model, settings.context_cells, settings.sequence_count)?;
-        let prefix_store =
-            PrefixStore::new(model, settings.prefix_store_bytes, settings.stored_prefixes)?;
+        let prefix_store = match parked {
+            Some(parked) => parked,
+            None => PrefixStore::new(model, settings.prefix_store_bytes, settings.stored_prefixes)?,
+        };
         let scheduler = Scheduler::new(SchedulerSettings {
             sequence_count: running_sequences,
             context_cells: context.context_cells(),
@@ -122,6 +125,14 @@ impl<'model> EngineThread<'model> {
             draft_tuner: DraftTuner::new(),
             stats: EngineStats::default(),
         })
+    }
+
+    /// The stored prefixes, ready to wait for the model's next load
+    /// (specs/0143, PRK-1). Requests still running end with the engine.
+    pub(crate) fn into_prefix_store(self) -> PrefixStore {
+        let mut prefix_store = self.prefix_store;
+        prefix_store.prepare_to_park();
+        prefix_store
     }
 
     pub(crate) fn handle(&mut self, command: Command) {

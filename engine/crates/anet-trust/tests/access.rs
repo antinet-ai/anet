@@ -12,7 +12,7 @@ use anet_trust::errors::AccessError;
 use anet_trust::security_log;
 use anet_trust::{
     AccessConfig, AccessControl, Action, Binding, Clock, Password, PeerAccount, PeerIdentity,
-    ProgramPurpose, Resource, Role, SecurityLog, SecurityLogConfig, Session, Settings,
+    ProgramPurpose, Resource, Role, SecurityLog, SecurityLogConfig, ServeDevice, Session, Settings,
     Sha256Digest, SignerKeyPair, SiteKey,
 };
 use base64::Engine;
@@ -221,6 +221,34 @@ fn create_makes_one_security_admin_and_nothing_else() {
             let text = fs::read_to_string(&path).unwrap();
             assert!(!holds_a_full_hash(&text), "{} ships a hash", path.display());
         }
+    }
+}
+
+/// specs/0140, TBR-3: the device setup chose is the new site's serve
+/// device; without a choice the site starts on the CPU.
+#[test]
+fn a_new_site_starts_on_the_device_setup_chose() {
+    for (chosen, expected) in [
+        (Some(ServeDevice::Gpu), ServeDevice::Gpu),
+        (None, ServeDevice::Cpu),
+    ] {
+        let workspace = anet_test_support::private_temp_dir();
+        let access_directory = workspace.path().join("access");
+        let log_directory = workspace.path().join("log");
+        private_directory(&access_directory);
+        private_directory(&log_directory);
+        let (log, _) = SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
+        let mut config = AccessConfig::new(&access_directory, site_key(), log);
+        if let Some(device) = chosen {
+            config = config.with_serve_device(device);
+        }
+        let control = AccessControl::create(
+            config,
+            "first-admin",
+            &password("factory floor seven lamps"),
+        )
+        .unwrap();
+        assert_eq!(control.settings().serve.device, expected);
     }
 }
 

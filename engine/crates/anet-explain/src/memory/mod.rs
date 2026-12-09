@@ -161,6 +161,31 @@ pub(crate) fn gpu_card() -> Result<(usize, placement::CardFacts), MemoryError> {
     ))
 }
 
+/// The discrete NVIDIA card a CUDA build would load language models on,
+/// by its description, once its driver is checked; builds without CUDA
+/// and machines without such a card have none (specs/0140, TBR-3). An
+/// integrated GPU is never chosen here: it shares the host's memory and
+/// the CPU path is the measured default for it.
+pub fn usable_cuda_card() -> Result<Option<String>, MemoryError> {
+    #[cfg(feature = "cuda")]
+    {
+        std::sync::LazyLock::force(&crate::llm::LLAMA_BACKEND);
+        let Some(gpu) = select_best_gpu() else {
+            return Ok(None);
+        };
+        let discrete = matches!(gpu.device_type, llama_cpp_2::LlamaBackendDeviceType::Gpu);
+        if gpu.backend != CUDA_BACKEND || !discrete {
+            return Ok(None);
+        }
+        check_driver_for(&gpu)?;
+        Ok(Some(gpu.description))
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        Ok(None)
+    }
+}
+
 // --- Context planning ---
 
 pub struct ContextPlan {

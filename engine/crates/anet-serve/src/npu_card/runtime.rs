@@ -154,6 +154,10 @@ impl<R: ModelRuntime> ModelRuntime for WithCard<R> {
     fn reads_verified_chunks(&self) -> bool {
         self.inner.reads_verified_chunks()
     }
+
+    fn prefix_park(&self) -> Option<&anet_explain::prefix_park::PrefixPark> {
+        self.inner.prefix_park()
+    }
 }
 
 impl<R: ModelRuntime> WithCard<R> {

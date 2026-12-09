@@ -27,7 +27,9 @@ pub mod worker;
 pub use certificate_reload::{CERTIFICATE_CHECK_INTERVAL, CertificateFiles};
 pub use config::{NetworkConfig, RunningRelease, ServeConfig};
 pub use decisions::{TaskRegistration, TaskRegistry};
-pub use engine::{EmbeddingBatch, Engine, InProcessEngine, ModelInfo, UnloadReason};
+pub use engine::{
+    EmbeddingBatch, Engine, InProcessEngine, ModelInfo, UnloadReason, new_site_device,
+};
 pub use errors::ServeError;
 pub use lm_worker::LmWorkerConfig;
 pub use npu_card::NpuCardConfig;

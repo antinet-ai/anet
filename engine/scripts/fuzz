@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Runs `cargo +nightly fuzz` for a fuzz crate of the engine with the C and C++ parts (llama.cpp,
+# llguidance's C code) compiled by a clang whose LLVM major version is the nightly toolchain's own
+# (specs/0140, TBR-2). The sanitizer and coverage runtimes come from the nightly's LLVM, and
+# objects compiled by another LLVM, such as Apple clang 17 against LLVM 23, fail to link with
+# `___asan_version_mismatch_check_apple_clang_1700` (found 2026-12-06).
+#
+# Usage: engine/scripts/fuzz <fuzz crate folder> <cargo fuzz arguments>
+#   e.g. engine/scripts/fuzz engine/crates/anet-serve run worker_protocol -- -max_total_time=600
+#
+# ANET_FUZZ_LLVM_BIN names the folder holding that clang; by default it is looked for in
+# Homebrew's llvm@<major> and llvm on macOS and in /usr/lib/llvm-<major>/bin on Linux.
+set -euo pipefail
+
+crate="${1:?a fuzz crate folder, such as engine/crates/anet-serve}"
+shift
+if [ ! -d "$crate/fuzz" ]; then
+  echo "fuzz: $crate has no fuzz folder" >&2
+  exit 2
+fi
+
+nightly_llvm="$(rustc +nightly -vV | sed -n 's/^LLVM version: //p')"
+if [ -z "$nightly_llvm" ]; then
+  echo "fuzz: the nightly toolchain does not state its LLVM version" >&2
+  exit 1
+fi
+major="${nightly_llvm%%.*}"
+
+clang_major_in() {
+  "$1/clang" --version 2>/dev/null | sed -n 's/.*clang version \([0-9]*\)\..*/\1/p' | head -n 1
+}
+
+candidates=()
+if [ -n "${ANET_FUZZ_LLVM_BIN:-}" ]; then
+  candidates+=("$ANET_FUZZ_LLVM_BIN")
+else
+  for prefix in /opt/homebrew/opt /usr/local/opt; do
+    candidates+=("$prefix/llvm@$major/bin" "$prefix/llvm/bin")
+  done
+  candidates+=("/usr/lib/llvm-$major/bin")
+fi
+
+llvm_bin=""
+for candidate in "${candidates[@]}"; do
+  if [ -x "$candidate/clang" ] && [ "$(clang_major_in "$candidate")" = "$major" ]; then
+    llvm_bin="$candidate"
+    break
+  fi
+done
+if [ -z "$llvm_bin" ]; then
+  echo "fuzz: no clang $major found for the nightly toolchain's LLVM $nightly_llvm; looked in ${candidates[*]}; install LLVM $major or set ANET_FUZZ_LLVM_BIN" >&2
+  exit 1
+fi
+
+cd "$crate"
+CC="$llvm_bin/clang" CXX="$llvm_bin/clang++" AR="$llvm_bin/llvm-ar" \
+  exec cargo +nightly fuzz "$@"

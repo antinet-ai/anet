@@ -18,8 +18,9 @@ use crate::chat::{Completion, CompletionRequest, TokenStreamAsync};
 use crate::engine_thread::EngineThread;
 use crate::errors::{InitWorkerError, RequestError};
 use crate::llm::{Model, WriteOutput};
+use crate::prefix_park::{ParkTag, PrefixPark};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineSettings {
     pub context_cells: u32,
     /// How many requests may be computed at once.
@@ -124,13 +125,26 @@ pub struct ModelEngine {
 
 impl ModelEngine {
     pub fn start(model: Arc<Model>, settings: EngineSettings) -> Result<Self, InitWorkerError> {
+        Self::start_with_park(model, settings, None)
+    }
+
+    /// Starts the engine with the prefixes parked for `park`'s tag, where
+    /// there are any, and parks its own there when it shuts down
+    /// (specs/0143, PRK-1, PRK-2).
+    pub fn start_with_park(
+        model: Arc<Model>,
+        settings: EngineSettings,
+        park: Option<(Arc<PrefixPark>, ParkTag)>,
+    ) -> Result<Self, InitWorkerError> {
         let (commands, command_queue) = std::sync::mpsc::channel();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
             .name("anet-engine".to_string())
             .spawn({
                 let commands = commands.clone();
-                move || run_engine_thread(&model, &settings, commands, &command_queue, &ready_tx)
+                move || {
+                    run_engine_thread(&model, &settings, park, commands, &command_queue, &ready_tx)
+                }
             })
             .map_err(InitWorkerError::Spawn)?;
         ready_rx.recv().map_err(|_| InitWorkerError::NoResponse)??;
@@ -225,11 +239,13 @@ impl ModelEngine {
 fn run_engine_thread(
     model: &Arc<Model>,
     settings: &EngineSettings,
+    park: Option<(Arc<PrefixPark>, ParkTag)>,
     commands: Sender<Command>,
     command_queue: &Receiver<Command>,
     ready_tx: &std::sync::mpsc::SyncSender<Result<(), InitWorkerError>>,
 ) {
-    let mut engine = match EngineThread::new(model, settings, commands) {
+    let parked = park.as_ref().and_then(|(park, tag)| park.take(tag));
+    let mut engine = match EngineThread::new(model, settings, commands, parked) {
         Ok(engine) => engine,
         Err(error) => {
             let _ = ready_tx.send(Err(error));
@@ -254,7 +270,12 @@ fn run_engine_thread(
             }
         };
         match command {
-            Some(Command::Shutdown) => return,
+            Some(Command::Shutdown) => {
+                if let Some((park, tag)) = park {
+                    park.park(tag, engine.into_prefix_store());
+                }
+                return;
+            }
             Some(command) => {
                 engine.handle(command);
                 has_work = true;

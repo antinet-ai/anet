@@ -452,6 +452,11 @@ pub struct ServeSettings {
     /// budget leaves after the model (specs/0077, EFM-10).
     #[serde(default)]
     pub prefix_store_megabytes: Option<u32>,
+    /// How long, in seconds, a chat model's stored prefixes wait in host
+    /// memory after the model unloads, for its next load with the same
+    /// settings to start from (specs/0143, PRK-5); 0 keeps none.
+    #[serde(default = "prefix_park_seconds_default")]
+    pub prefix_park_seconds: u32,
     /// Chat template settings per model name, such as `enable_thinking`,
     /// applied to every chat request to that model and overridden one by
     /// one by the settings a request sends (specs/0091, TPD-1).
@@ -517,6 +522,10 @@ fn max_comment_bytes_default() -> u32 {
 
 fn records_retention_days_default() -> u32 {
     30
+}
+
+fn prefix_park_seconds_default() -> u32 {
+    86_400
 }
 
 fn max_tools_default() -> u32 {
@@ -643,6 +652,9 @@ impl ServeSettings {
     pub const MAX_TEMPLATE_MODEL_NAME_BYTES: usize = 128;
     pub const MAX_TEMPLATE_SETTINGS: usize = 16;
     pub const MAX_TEMPLATE_SETTING_NAME_BYTES: usize = 64;
+    /// A week: parked prefixes hold the content of prompts, so they are
+    /// never kept longer than a working week's pause.
+    pub const MAX_PREFIX_PARK_SECONDS: u32 = 7 * 86_400;
 
     pub fn validate(&self) -> Result<(), AccessError> {
         let reason = if self.max_request_bytes == 0
@@ -687,6 +699,8 @@ impl ServeSettings {
             "the explanation cap must be at least 1 and below the explanation context size"
         } else if self.max_retained_explanations == 0 {
             "at least one explanation must be retained"
+        } else if self.prefix_park_seconds > Self::MAX_PREFIX_PARK_SECONDS {
+            "stored prefixes may wait at most 604800 seconds after their model unloads"
         } else if self.max_records_per_read == 0 {
             "a records read must be allowed at least one record"
         } else if self.max_tools == 0 {
@@ -918,6 +932,7 @@ impl Default for ServeSettings {
             draft_tokens: draft_tokens_default(),
             compute_priority: ServePriority::default(),
             prefix_store_megabytes: None,
+            prefix_park_seconds: prefix_park_seconds_default(),
             template_defaults: BTreeMap::new(),
         }
     }

@@ -43,7 +43,9 @@ anet is a Rust workspace in [`engine/`](../engine/); its crates are in `engine/c
 | `anet-worker-channel` | The private channel between the service and its workers: the language-model worker and the typed-decision runner (specs/0028, specs/0047) |
 | `anet-client`, `anet-client-c` | The Rust SDK and its C interface; see [sdks.md](sdks.md) |
 
-A model stays loaded for two hours after its last request (`serve.keep_alive_seconds`, 7200 on a new site; specs/0138), so a pause in work does not cost a reload. A request for another model still unloads an idle one when the loaded limit is reached. A ConfigureAdmin changes the value with `PUT /v1/settings`; a request may set its own `keep_alive`.
+A model stays loaded for two hours after its last request (`serve.keep_alive_seconds`, 7200 on a new site; specs/0138), so a pause in work does not cost a reload. A request for another model still unloads an idle one when the loaded limit is reached. A ConfigureAdmin changes the value with `PUT /v1/settings`; a request may set its own `keep_alive`. When a chat model unloads, the conversations it had stored wait in memory for up to a day (`serve.prefix_park_seconds`, 86400; 0 keeps none; specs/0143), so its next load with the same settings continues them without reading them again; another model's load frees them first.
+
+`anet setup` chooses where a new site's language models run (`serve.device`; specs/0140): a CUDA build that finds a discrete NVIDIA card with a new enough driver starts the site on the GPU, and every other build starts it on the CPU. Setup says which it chose and why, and a ConfigureAdmin changes it with `PUT /v1/settings`. With a thinking budget (`reasoning_effort` or `thinking_budget_tokens`), an answer has at most one thinking block: once the block is closed, or the answer started without one, the model cannot open another.
 
 ## Thinking budget
 
@@ -85,3 +87,5 @@ An earlier answer's reasoning sent back in a request's history (`reasoning_conte
 | `anet-test-support` | Shared test fixtures |
 | `anet-coverage` | Runs model files through the runtimes and records whether their guarantees hold (specs/0021, 0024) |
 | `anet-convert` | Quantizes, tokenizes and evaluates GGUF files on the engine's own llama.cpp for the [conversion tools](conversion-tools.md) (specs/0027) |
+
+Every answer that carries text a model wrote, on `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, `/v1/audio/translations` and a decision's explanation, has the header `anet-content-origin: ai-generated` (EU AI Act Article 50(2); specs/0141). A vendor or site that shows such text to people tells them it was written by a model where that is not obvious, and discloses it where it publishes the text to inform the public.

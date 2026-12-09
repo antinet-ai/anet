@@ -456,11 +456,7 @@ fn plan_weights(
             })
         }
         ComputeDevice::Gpu { serving } => {
-            if reads_verified_chunks(files) {
-                return Err(LoadModelError::VerifiedFileHandoff(
-                    "a chunk-verified model file is read on the CPU only",
-                ));
-            }
+            let chunk_stream_bytes = verified_chunk_stream_bytes(files);
             let entry_bytes = entry_bytes_of(files)?;
             let (device_index, card) = memory::gpu_card()?;
             let context_bytes = serving_context_memory(shape, serving)?.reservation();
@@ -483,12 +479,19 @@ fn plan_weights(
             };
             if placement.splits_experts() {
                 let held_bytes = memory::with_margin(placement.host_bytes);
-                let sealed_copy = if sealed { entry_bytes } else { 0 };
+                // A chunk-verified entry is read in place, so only one chunk
+                // and the digest list sit beside the host experts while the
+                // model loads, not a whole sealed copy (specs/0140, TBR-4).
+                let beside_held = match chunk_stream_bytes {
+                    Some(stream_bytes) => stream_bytes,
+                    None if sealed => entry_bytes,
+                    None => 0,
+                };
                 return Ok(WeightsPlan {
                     model_memory: estimate,
                     device,
                     use_mmap: false,
-                    loading_bytes: sealed_copy.saturating_add(held_bytes),
+                    loading_bytes: beside_held.saturating_add(held_bytes),
                     held_bytes,
                 });
             }
@@ -503,8 +506,8 @@ fn plan_weights(
             Ok(WeightsPlan {
                 model_memory: estimate,
                 device,
-                use_mmap: !sealed,
-                loading_bytes: reserved_bytes,
+                use_mmap: !sealed && chunk_stream_bytes.is_none(),
+                loading_bytes: reserved_bytes.saturating_add(chunk_stream_bytes.unwrap_or(0)),
                 held_bytes: reserved_bytes,
             })
         }
@@ -627,11 +630,6 @@ impl ModelFiles for VerifiedBundle {
     fn entry_chunks(&self) -> Option<&anet_trust::VerifiedChunks> {
         VerifiedBundle::entry_chunks(self)
     }
-}
-
-/// Whether the entry reaches the loader in the chunk-verified form.
-fn reads_verified_chunks(files: &dyn ModelFiles) -> bool {
-    verified_chunk_stream_bytes(files).is_some()
 }
 
 /// What reading a chunk-verified entry holds besides the loaded weights:

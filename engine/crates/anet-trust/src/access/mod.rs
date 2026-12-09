@@ -75,6 +75,7 @@ pub struct AccessConfig {
     site_key: SiteKey,
     log: Arc<SecurityLog>,
     clock: Arc<dyn Clock>,
+    serve_device: ServeDevice,
 }
 
 impl AccessConfig {
@@ -84,7 +85,15 @@ impl AccessConfig {
             site_key,
             log,
             clock: Arc::new(SystemClock),
+            serve_device: ServeSettings::default().device,
         }
+    }
+
+    /// The device a new site's language models run on, chosen by setup
+    /// from what the machine has (specs/0140, TBR-3).
+    pub fn with_serve_device(mut self, device: ServeDevice) -> Self {
+        self.serve_device = device;
+        self
     }
 
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
@@ -204,7 +213,8 @@ impl AccessControl {
             failed_logins: Vec::new(),
             locked_until: None,
         })?;
-        let settings = Settings::default();
+        let mut settings = Settings::default();
+        settings.serve.device = config.serve_device;
         store.write(
             store::PRINCIPALS_FILE,
             &principals.to_bytes().map_err(AccessError::Serialize)?,
