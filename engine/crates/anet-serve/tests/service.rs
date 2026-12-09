@@ -566,6 +566,33 @@ async fn health_needs_no_login_and_unknown_routes_are_404() {
     running.stop().await;
 }
 
+/// specs/0141, AIM-1: an answer with model-written text carries the
+/// machine-readable mark, whole and streamed; a listing does not.
+#[tokio::test]
+async fn model_written_answers_are_marked_as_generated() {
+    let site = Site::prepare(true, |_| {});
+    let engine = StubEngine::new(vec!["Hello"]);
+    let running = Running::start(&site, engine).await;
+    let mut client = running.connect().await;
+
+    let listing = client.open("GET", "/v1/models", &[], None).await;
+    assert!(listing.headers().get("anet-content-origin").is_none());
+
+    let mut streamed = chat_body("again");
+    streamed["stream"] = serde_json::Value::Bool(true);
+    for body in [chat_body("hi"), streamed] {
+        let response = client
+            .open("POST", "/v1/chat/completions", &[], Some(body))
+            .await;
+        assert_eq!(response.status().as_u16(), 200);
+        assert_eq!(
+            response.headers().get("anet-content-origin").unwrap(),
+            "ai-generated"
+        );
+        response.into_body().collect().await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn bound_peer_gets_a_program_session_and_chats() {
     let site = Site::prepare(true, |_| {});
