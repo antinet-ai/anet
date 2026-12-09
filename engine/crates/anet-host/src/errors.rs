@@ -27,11 +27,14 @@ pub enum BudgetError {
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "this CPU lacks {}, which the engine is built for. The minimum supported machine is a 64-bit x86 CPU with AVX2, such as an Intel N97, N100 or N150, or a Core processor of 6th generation or later",
-    .missing.join(", ")
+    "this CPU lacks {}, which the engine is built for. {}",
+    .missing.join(", "),
+    .minimum
 )]
 pub struct UnsupportedCpuError {
     pub missing: Vec<&'static str>,
+    /// The smallest supported CPU of this build's architecture, in words.
+    pub minimum: &'static str,
 }
 
 /// The physical core count of specs/0005 DEC-10 could not be used.

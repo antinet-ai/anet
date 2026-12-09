@@ -7,6 +7,10 @@ cd engine
 cargo build
 ```
 
+### On Linux arm64
+
+The runtime is built for Armv8.2 with the dot-product and half-precision instructions (specs/0142), which every supported ARM CPU has, from the Cortex-A55 and A76 on. `ANET_CPU_ARM_ARCH` names another level for a build meant for other machines, such as `armv8.6-a+i8mm`. On a CPU without these instructions the engine refuses to start inference and names what is missing.
+
 ### On Windows
 
 Build from a shell where the Visual Studio 2022 Build Tools environment is loaded (`vcvars64.bat`), with CMake, NASM, LLVM and the Vulkan SDK installed and `VULKAN_SDK` set. Two settings are needed for the runtime Vulkan build:
