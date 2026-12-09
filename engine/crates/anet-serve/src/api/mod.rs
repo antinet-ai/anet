@@ -13,6 +13,7 @@ pub mod embeddings;
 #[cfg(fuzzing)]
 #[doc(hidden)]
 pub mod fuzzing;
+pub mod generated_mark;
 pub mod messages;
 mod model_import;
 pub mod program_requests;
@@ -377,21 +378,43 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/status", get(status))
         .route("/v1/board/key", get(board::device_key))
-        .route("/v1/chat/completions", post(chat_completions))
-        .route("/v1/messages", post(messages::messages))
+        .route(
+            "/v1/chat/completions",
+            post(chat_completions).layer(axum::middleware::map_response(
+                generated_mark::mark_generated,
+            )),
+        )
+        .route(
+            "/v1/messages",
+            post(messages::messages).layer(axum::middleware::map_response(
+                generated_mark::mark_generated,
+            )),
+        )
         .route("/v1/messages/count_tokens", post(messages::count_tokens))
-        .route("/v1/responses", post(responses::create))
+        .route(
+            "/v1/responses",
+            post(responses::create).layer(axum::middleware::map_response(
+                generated_mark::mark_generated,
+            )),
+        )
         .route("/v1/responses/input_tokens", post(responses::input_tokens))
         .route("/v1/embeddings", post(embeddings::embeddings))
         .route("/v1/audio/transcriptions", post(audio::transcriptions))
-        .route("/v1/audio/translations", post(audio::translations))
+        .route(
+            "/v1/audio/translations",
+            post(audio::translations).layer(axum::middleware::map_response(
+                generated_mark::mark_generated,
+            )),
+        )
         .route("/v1/tasks", get(tasks::list_tasks))
         .route("/v1/tasks/{task}/load", post(tasks::load_task))
         .route("/v1/tasks/{task}/unload", post(tasks::unload_task))
         .route("/v1/tasks/{task}/decisions", post(tasks::decide))
         .route(
             "/v1/tasks/{task}/decisions/{id}/explanation",
-            get(tasks::explanation),
+            get(tasks::explanation).layer(axum::middleware::map_response(
+                generated_mark::mark_generated,
+            )),
         )
         .route("/v1/tasks/{task}/decisions/{id}/actions", post(tasks::act))
         .route("/v1/records", get(records::read_records))
