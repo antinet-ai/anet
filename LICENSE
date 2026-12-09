@@ -1,0 +1,19 @@
+Copyright (c) 2026 Antinet. All rights reserved.
+
+This repository and every program built from it, the anet engine and its
+tools among them, are proprietary software of Antinet. No licence to use,
+copy, modify or distribute them is granted except by a written agreement
+with Antinet, and only on that agreement's terms.
+
+Parts of the repository carry their own licence, stated in a LICENSE file
+in their folder or in their package manifest, and those terms apply to
+those parts:
+
+- The software development kits: sdk/python, sdk/node, sdk/dotnet, sdk/cpp,
+  engine/crates/anet-client and engine/crates/anet-client-c (Apache-2.0).
+- The typed-decision workspace under typed/ (Apache-2.0, as its manifest
+  states).
+- Third-party code kept in the repository, under the licences its release
+  SBOM records.
+
+Security reports go to hi@antinet.co, as SECURITY.md describes.

@@ -1,6 +1,6 @@
 # Security bug process
 
-This is how Antinet receives, rates, fixes and discloses security bugs (AGENTS.md section 1, specs/0019). It covers the engine and the tools in this repository. The threat model is in `security/threat-model.md`.
+This is how Antinet receives, rates, fixes and discloses security bugs in the engine and the tools in this repository.
 
 ## Reporting a vulnerability
 
@@ -25,11 +25,11 @@ A report is rated with the CVSS 4.0 base score, because the security teams of ve
 | Medium | 4.0 to 6.9 | 90 days |
 | Low | 0.1 to 3.9 | The next release |
 
-A mitigation is a change a site can apply before the fixed release, such as a setting, a policy or a binding. Every release is supported with security fixes for at least five years (AGENTS.md section 2).
+A mitigation is a change a site can apply before the fixed release, such as a setting, a policy or a binding. Every release is supported with security fixes for at least five years.
 
 ## Telling customers
 
-When a fix or mitigation is available, every customer that runs or ships an affected release receives an advisory within 24 hours, and before the details are public: sites Antinet supplies directly, and vendors that offer or embed Antinet. The advisory names the affected releases and platforms, the CVSS rating and vector, what an attacker needs, the mitigation, the fixed release, and the SBOM component that changed (specs/0006). For an actively exploited vulnerability, customers are told at the time of the EU early warning, with whatever mitigation exists then. Vendors tell the sites they supplied under their own contracts. Details are published after the fix is available and customers have had the advisory. An air-gapped site receives the advisory and the fixed release through whatever channel its contract names, since nothing reaches it over a network.
+When a fix or mitigation is available, every customer that runs or ships an affected release receives an advisory within 24 hours, and before the details are public: sites Antinet supplies directly, and vendors that offer or embed Antinet. The advisory names the affected releases and platforms, the CVSS rating and vector, what an attacker needs, the mitigation, the fixed release, and the SBOM component that changed. For an actively exploited vulnerability, customers are told at the time of the EU early warning, with whatever mitigation exists then. Vendors tell the sites they supplied under their own contracts. Details are published after the fix is available and customers have had the advisory. An air-gapped site receives the advisory and the fixed release through whatever channel its contract names, since nothing reaches it over a network.
 
 ## The EU Cyber Resilience Act
 
@@ -40,8 +40,8 @@ Since 11 September 2026, Article 14 of Regulation (EU) 2024/2847 requires a manu
 | An actively exploited vulnerability | Within 24 hours of becoming aware | Within 72 hours of becoming aware | No later than 14 days after a corrective or mitigating measure is available |
 | A severe incident affecting the security of the product | Within 24 hours of becoming aware | Within 72 hours of becoming aware | Within one month of the notification |
 
-The 72-hour notification describes the vulnerability and the exploit, an initial assessment, the measures taken and the measures users can take. Which legal entity submits for Antinet as a product, and how Antinet and each vendor that supplies it tell each other within the same 24 hours, is decided with legal counsel (TODO.md, "Decisions needed"). The deadlines above are copied from a guide to the Regulation (specs/0019, Context); the binding text of Articles 14 to 17 prevails.
+The 72-hour notification describes the vulnerability and the exploit, an initial assessment, the measures taken and the measures users can take. Antinet, as the manufacturer of the anet engine and its tools, submits these reports for Antinet's own releases, to the CSIRT of the member state of its main establishment in the Union. A vendor that offers or embeds Antinet is the manufacturer of its own product and reports for that product. Antinet and the vendor tell each other within the same 24 hours: Antinet sends the vendor's product security contact the early warning's content when it submits, and a vendor that learns of an actively exploited vulnerability in Antinet writes to hi@antinet.co at once with the same content, and Antinet submits for Antinet. Each vendor contract names its security contact and this duty. Where this summary and the text of Articles 14 to 17 differ, the Regulation prevails.
 
 ## Records
 
-Every report is kept with the dates of receipt, acknowledgement, triage, rating, fix, each advisory and each EU submission, so that the deadlines above can be shown to have been met (IEC 62443-4-1 asks for the records, not the intentions). The record stays private until the details are published. The tracker that holds these records is part of the open decision in TODO.md.
+Every report is kept with the dates of receipt, acknowledgement, triage, rating, fix, each advisory and each EU submission, so that the deadlines above can be shown to have been met (IEC 62443-4-1 asks for the records, not the intentions). The record stays private until the details are published. The records are kept as private security advisories, one per report, readable only by the people who handle reports; the advisory's history holds the dates, and an air-gapped site's report is entered there by whoever received it.

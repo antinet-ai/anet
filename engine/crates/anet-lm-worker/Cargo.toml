@@ -1,6 +1,7 @@
 [package]
 name = "anet-lm-worker"
 version = "0.1.0"
+license = "LicenseRef-Antinet-Proprietary"
 edition = "2024"
 rust-version = "1.95"
 publish = false
