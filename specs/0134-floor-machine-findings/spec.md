@@ -62,11 +62,11 @@ Out of scope:
 
 | ID | Check | Evidence |
 |---|---|---|
-| FLR-1 | `the_listing_estimates_what_a_load_reserves` compares the listing with the held figure the load reports and `/v1/status`; unit test of the shared function for a sealed and a mapped load. | Owed. |
-| FLR-2 | The suite on the floor machine under umask 002 has no `UnprotectedAncestor` failure; `git grep` finds no `tempfile::tempdir()` or `TempDir::new()` in test code outside the helper. | Owed. |
-| FLR-3 | `anet-client` unit and SDK tests; `anet-serve --test service` in the full suite on the floor machine. | Owed. |
-| FLR-4 | Clippy on the floor machine (1.100.1) and on the Mac (1.98.0). | Owed. |
-| FLR-5 | The floor machine's full run, its counts recorded in this spec and in `TODO.md`. | Owed. |
+| FLR-1 | `the_listing_estimates_what_a_load_reserves` compares the listing with the held figure the load reports and `/v1/status`; unit test of the shared function for a sealed and a mapped load. | macOS arm64, 2026-12-10 (`a9a8718d`): `the_kept_reservation_follows_how_the_weights_are_held` passes, and `the_listing_estimates_what_a_load_reserves` passes on the mapped load. Linux arm64 in Docker, same day: the listing gives 1,975,793,252 bytes against the 1,974,729,892 the test expects; the difference, 1,063,360 bytes, is one 1 MiB chunk and 462 chunk digests, which specs/0137 CVL-5 adds so the listing shows the load's peak. The two requirements disagree on Linux (kept figure here, load peak there); the owner's decision is owed before this row can pass. |
+| FLR-2 | The suite on the floor machine under umask 002 has no `UnprotectedAncestor` failure; `git grep` finds no `tempfile::tempdir()` or `TempDir::new()` in test code outside the helper. | macOS, 2026-12-10: `git grep` on `a9a8718d` found one test outside the helper, `anet-trust/src/verified_chunks.rs` (added by specs/0137 after this spec's code), now on `private_temp_dir`; its six tests pass on Linux arm64 in Docker (`anet-trust` library 109 passed). The run under umask 002 on the floor machine is owed (`TODO.md`, "Not yet verified"). |
+| FLR-3 | `anet-client` unit and SDK tests; `anet-serve --test service` in the full suite on the floor machine. | macOS arm64, 2026-12-10: `cargo test -p anet-client` 17 passed (outside the command sandbox, which refuses local sockets). The floor machine's full suite is owed (`TODO.md`). |
+| FLR-4 | Clippy on the floor machine (1.100.1) and on the Mac (1.98.0). | 2026-12-10: `cargo clippy --workspace --all-targets -- -D warnings` clean on macOS arm64 with Rust 1.98.0 and on Linux arm64 in Docker with Rust 1.100.0. Rust 1.100.1 on the floor machine is owed (`TODO.md`). |
+| FLR-5 | The floor machine's full run, its counts recorded in this spec and in `TODO.md`. | Owed: the floor machine was off the network on 2026-12-10 (`TODO.md`, "Not yet verified"). |
 
 ## Design
 
