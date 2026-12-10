@@ -251,7 +251,7 @@ mod tests {
     }
 
     fn fixture(size: usize) -> Fixture {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = anet_test_support::private_temp_dir();
         let path = directory.path().join("model.gguf");
         let bytes: Vec<u8> = (0..size).map(|index| (index * 7 % 251) as u8).collect();
         std::fs::File::create(&path)

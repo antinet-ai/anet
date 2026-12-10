@@ -294,10 +294,16 @@ async fn a_reloaded_model_starts_from_the_prefixes_it_parked() {
     assert_eq!(status, 200, "{again}");
     let (input, cached) = responses_input_tokens(&again);
     assert_eq!(input, first_input);
+    // A worker's store ends with its process; parking is for the
+    // in-process runtime only (specs/0143, Scope).
+    let cached_after_reload = if common::engine_under_test().is_some() {
+        0
+    } else {
+        input - 1
+    };
     assert_eq!(
-        cached,
-        input - 1,
-        "the reloaded model read more than one token: {again}"
+        cached, cached_after_reload,
+        "the reloaded model read other than expected: {again}"
     );
     assert_eq!(site.events_named(&running.log, "model_loaded").len(), 2);
     running.stop().await;
