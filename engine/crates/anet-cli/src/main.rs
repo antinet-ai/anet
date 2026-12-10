@@ -46,7 +46,7 @@ const USAGE: &str = "usage:
   anet list [--as <person>] [--socket <path>]
   anet status [--as <person>] [--socket <path>]
   anet import <model file> --name <name> --version <n> [--role explanation|embedding|micro-chat] [--projector <mmproj gguf>]
-             [--as <person>] [--socket <path>]
+             [--drafter <draft gguf>] [--as <person>] [--socket <path>]
   anet import <model.tflite|model.micro-trees> --for-board --ports <ports.json> --role <task> --name <name> --version <n>
              [--as <person>] [--socket <path>]
   anet import <signed bundle directory> [--as <person>] [--socket <path>]
@@ -238,6 +238,8 @@ struct Options {
     version: Option<u64>,
     role: Option<String>,
     projector: Option<PathBuf>,
+    /// An explanation model's block drafter (specs/0146, BDS-3).
+    drafter: Option<PathBuf>,
     /// The model runs on a board as a task's model (specs/0133 BDG-12).
     for_board: bool,
     ports: Option<PathBuf>,
@@ -310,6 +312,7 @@ impl Options {
                 }
                 "--role" => options.role = Some(value("--role")?),
                 "--projector" => options.projector = Some(PathBuf::from(value("--projector")?)),
+                "--drafter" => options.drafter = Some(PathBuf::from(value("--drafter")?)),
                 "--for-board" => options.for_board = true,
                 "--ports" => options.ports = Some(PathBuf::from(value("--ports")?)),
                 "--store" => options.store = Some(PathBuf::from(value("--store")?)),
@@ -1226,11 +1229,12 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
             || options.version.is_some()
             || options.role.is_some()
             || options.projector.is_some()
+            || options.drafter.is_some()
             || options.for_board
             || options.ports.is_some()
         {
             return Err(CliError::Usage(
-                "a signed bundle carries its own name, version and role; --name, --version, --role, --projector, --for-board and --ports are for a model file".to_string(),
+                "a signed bundle carries its own name, version and role; --name, --version, --role, --projector, --drafter, --for-board and --ports are for a model file".to_string(),
             ));
         }
         return send_signed_bundle(&options, Path::new(file), "/v1/bundles").await;
@@ -1242,12 +1246,14 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
             "a board model is imported with both --for-board and --ports <ports.json>".to_string(),
         ));
     }
+    let drafter = import_drafter(&options)?;
     let import = anet_client::ModelImport {
         model: PathBuf::from(file),
         name: name.clone(),
         version,
         role: options.role.clone(),
         projector: options.projector.clone(),
+        drafter,
         for_board: options.for_board,
         ports: options.ports.clone(),
     };
@@ -1496,6 +1502,25 @@ fn worker_and_cgroup(
     }
 }
 
+/// The drafter to send with a model file: only an explanation model drafts,
+/// so `--drafter` with another role or a board model is refused (specs/0146, BDS-3).
+fn import_drafter(options: &Options) -> Result<Option<PathBuf>, CliError> {
+    let Some(drafter) = &options.drafter else {
+        return Ok(None);
+    };
+    let explanation = options
+        .role
+        .as_deref()
+        .is_none_or(|role| role == anet_trust::ModelRole::EXPLANATION);
+    if options.for_board || !explanation {
+        return Err(CliError::Usage(
+            "--drafter is for an explanation model; a board, embedding or micro-chat model takes no drafter"
+                .to_string(),
+        ));
+    }
+    Ok(Some(drafter.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1503,6 +1528,32 @@ mod tests {
     fn options(arguments: &[&str]) -> Options {
         let arguments: Vec<String> = arguments.iter().map(|text| text.to_string()).collect();
         Options::parse(&arguments).unwrap()
+    }
+
+    /// specs/0146 BDS-3: a drafter goes with an explanation model only.
+    #[test]
+    fn the_drafter_goes_with_an_explanation_model_only() {
+        assert_eq!(import_drafter(&options(&[])).unwrap(), None);
+        for arguments in [
+            &["--drafter", "draft.gguf"][..],
+            &["--drafter", "draft.gguf", "--role", "explanation"][..],
+        ] {
+            assert_eq!(
+                import_drafter(&options(arguments)).unwrap(),
+                Some(PathBuf::from("draft.gguf"))
+            );
+        }
+        for arguments in [
+            &["--drafter", "d", "--role", "embedding"][..],
+            &["--drafter", "d", "--role", "micro-chat"][..],
+            &["--drafter", "d", "--for-board", "--ports", "p"][..],
+        ] {
+            let refusal = import_drafter(&options(arguments));
+            assert!(
+                matches!(&refusal, Err(CliError::Usage(message)) if message.contains("--drafter is for an explanation model")),
+                "{arguments:?}: {refusal:?}"
+            );
+        }
     }
 
     /// specs/0107 NAB-6: the AMD NPU worker is named with the cgroup its processes are capped in.

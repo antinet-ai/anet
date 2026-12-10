@@ -7,6 +7,7 @@ use anet_engine::{EndReason, EntryOutcome, PlannedWork, RequestId, StepPlan};
 use tracing::{debug, info};
 
 use super::EngineThread;
+use crate::drafter::DraftRequest;
 use crate::engine_keeper::EngineKeeper;
 use crate::engine_request::{ActiveRequest, PromptPiece};
 use crate::errors::SharedStepError;
@@ -189,7 +190,8 @@ impl EngineThread<'_> {
 
         let mut outcomes = Vec::with_capacity(plan.entries.len());
         let mut answer_ends = Vec::new();
-        let entries = self.entries_to_run(plan, &mut outcomes, &mut answer_ends)?;
+        let (entries, drafting_seconds) =
+            self.entries_to_run(plan, &mut outcomes, &mut answer_ends)?;
         let step_entries: Vec<StepEntry<'_>> = entries
             .iter()
             .map(|entry| StepEntry {
@@ -205,7 +207,8 @@ impl EngineThread<'_> {
         } else {
             self.context.run_step(&step_entries)?
         };
-        let step_seconds = step_started_at.elapsed().as_secs_f64();
+        // A drafter's pass is part of what a drafted step costs (BDS-8).
+        let step_seconds = step_started_at.elapsed().as_secs_f64() + drafting_seconds;
         debug!(
             entries = step_entries.len(),
             seconds = step_seconds,
@@ -279,8 +282,12 @@ impl EngineThread<'_> {
         plan: &StepPlan,
         outcomes: &mut Vec<(RequestId, EntryOutcome)>,
         answer_ends: &mut Vec<(RequestId, AnswerEnd)>,
-    ) -> Result<Vec<RunEntry>, SharedStepError> {
+    ) -> Result<(Vec<RunEntry>, f64), SharedStepError> {
         let mut entries = Vec::with_capacity(plan.entries.len());
+        let drafts_from_drafter = self.context.drafter_block().is_some();
+        // The decode entries the drafter drafts for once every entry is
+        // known, so all their blocks are drafted in one pass (BDS-5).
+        let mut block_requests: Vec<(usize, DraftRequest, u32)> = Vec::new();
         for entry in &plan.entries {
             let Some(request) = self.active.get_mut(&entry.request) else {
                 continue;
@@ -356,7 +363,19 @@ impl EngineThread<'_> {
                     let most_drafts = draft_budget.min(request.answer_tokens_left);
                     let draft_length = self.draft_tuner.draft_length(most_drafts);
                     let mut tokens = vec![chosen.token.0];
-                    tokens.extend(request.draft(draft_length));
+                    if drafts_from_drafter && draft_length > 0 {
+                        block_requests.push((
+                            entries.len(),
+                            DraftRequest {
+                                sequence: entry.sequence,
+                                next_position: entry.first_position,
+                                last_token: chosen.token.0,
+                            },
+                            draft_length,
+                        ));
+                    } else {
+                        tokens.extend(request.draft(draft_length));
+                    }
                     entries.push(RunEntry {
                         request: entry.request,
                         sequence: entry.sequence,
@@ -368,7 +387,31 @@ impl EngineThread<'_> {
                 }
             }
         }
-        Ok(entries)
+        let mut drafting_seconds = 0.0;
+        if !block_requests.is_empty() {
+            let requests: Vec<DraftRequest> = block_requests
+                .iter()
+                .map(|(_, request, _)| *request)
+                .collect();
+            let drafting_started_at = Instant::now();
+            let blocks = self.context.draft_blocks(&requests)?;
+            drafting_seconds = drafting_started_at.elapsed().as_secs_f64();
+            for ((entry_index, _, draft_length), block) in block_requests.into_iter().zip(blocks) {
+                let entry = &mut entries[entry_index];
+                if block.is_empty() {
+                    // Where the drafter proposes nothing, the request's own
+                    // context may still repeat (SPD-1).
+                    if let Some(request) = self.active.get(&entry.request) {
+                        entry.tokens.extend(request.draft(draft_length));
+                    }
+                } else {
+                    entry
+                        .tokens
+                        .extend(block.into_iter().take(draft_length as usize));
+                }
+            }
+        }
+        Ok((entries, drafting_seconds))
     }
 
     /// Chooses the tokens that follow an entry from its logits of the step
@@ -541,7 +584,7 @@ mod decode_tests {
 
         let mut outcomes = Vec::new();
         let mut answer_ends = Vec::new();
-        let entries = thread
+        let (entries, _) = thread
             .entries_to_run(&plan, &mut outcomes, &mut answer_ends)
             .expect("the plan is read");
 

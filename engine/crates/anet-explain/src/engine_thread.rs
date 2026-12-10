@@ -28,13 +28,14 @@ use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
 const THINKING_TEMPLATE_VARIABLE: &str = "enable_thinking";
 
 /// The tokens a step may draft ahead. A refused draft is cut out of the
-/// model's memory again, which a model with recurrent layers cannot do, so
-/// such a model drafts nothing (specs/0120, LCS-16).
-fn draft_limit(memory_can_be_cut: bool, max_draft_tokens: u32) -> u32 {
-    if memory_can_be_cut {
-        max_draft_tokens
+/// model's memory again; a model with recurrent layers can be cut back only
+/// as far as the runtime kept snapshots of their state, and one with none
+/// drafts nothing (specs/0120, LCS-16; specs/0146, BDS-10).
+fn draft_limit(has_recurrent_layers: bool, rollback_tokens: u32, max_draft_tokens: u32) -> u32 {
+    if has_recurrent_layers {
+        max_draft_tokens.min(rollback_tokens)
     } else {
-        0
+        max_draft_tokens
     }
 }
 
@@ -82,10 +83,14 @@ impl<'model> EngineThread<'model> {
         let model: &'model Model = shared_model;
         let chat_template = select_template(&model.language_model)?;
         let shape = model.shape();
-        let memory_can_be_cut = !(0..shape.n_layer).any(|layer| shape.is_recurrent(layer));
+        let has_recurrent_layers = (0..shape.n_layer).any(|layer| shape.is_recurrent(layer));
         let running_sequences = settings.sequence_count.get();
-        let context =
-            SharedStepContext::new(model, settings.context_cells, settings.sequence_count)?;
+        let context = SharedStepContext::with_rollback(
+            model,
+            settings.context_cells,
+            settings.sequence_count,
+            settings.max_draft_tokens,
+        )?;
         let prefix_store = match parked {
             Some(parked) => parked,
             None => PrefixStore::new(model, settings.prefix_store_bytes, settings.stored_prefixes)?,
@@ -98,7 +103,11 @@ impl<'model> EngineThread<'model> {
             output_reserve_cells: settings.output_reserve_cells,
             prompt_chunk_beside_answers: settings.prompt_chunk_beside_answers,
             prompt_chunk_without_answers: context.micro_batch_tokens(),
-            max_draft_tokens: draft_limit(memory_can_be_cut, settings.max_draft_tokens),
+            max_draft_tokens: draft_limit(
+                has_recurrent_layers,
+                context.rollback_tokens(),
+                settings.max_draft_tokens,
+            ),
         });
         let thinking_markers = ThinkingMarkers::of(&model.language_model)
             .map_err(|error| InitWorkerError::ThinkingMarkers(error.to_string()))?;
@@ -513,8 +522,15 @@ mod tests {
 
     #[test]
     fn a_model_whose_memory_cannot_be_cut_drafts_nothing() {
-        assert_eq!(draft_limit(true, 8), 8);
-        assert_eq!(draft_limit(true, 0), 0);
-        assert_eq!(draft_limit(false, 8), 0);
+        assert_eq!(draft_limit(false, 0, 8), 8);
+        assert_eq!(draft_limit(false, 0, 0), 0);
+        assert_eq!(draft_limit(true, 0, 8), 0);
+    }
+
+    #[test]
+    fn a_recurrent_model_drafts_as_far_as_its_snapshots_reach() {
+        assert_eq!(draft_limit(true, 8, 8), 8);
+        assert_eq!(draft_limit(true, 4, 8), 4);
+        assert_eq!(draft_limit(true, 8, 0), 0);
     }
 }

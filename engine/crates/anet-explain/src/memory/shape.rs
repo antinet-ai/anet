@@ -107,6 +107,15 @@ enum WindowPattern {
 }
 
 impl ModelShape {
+    /// Whether a cut back of this model's recurrent state through the
+    /// runtime's snapshots restores it exactly: measured for the short
+    /// convolutions (specs/0146, BDS-1); the gated delta-net snapshots of
+    /// the runtime copy differ from a sequence that never read the cut
+    /// tokens, so those models draft nothing.
+    pub fn recurrent_rollback_is_exact(&self) -> bool {
+        SHORT_CONVOLUTION.contains(&self.architecture.as_str())
+    }
+
     pub fn from_header(header: &GgufHeader) -> Result<ModelShape, MemoryError> {
         let architecture = header
             .string("general.architecture")?

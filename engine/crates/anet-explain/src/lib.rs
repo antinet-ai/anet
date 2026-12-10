@@ -5,6 +5,7 @@ mod chunk_stream;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod chunked_load_tests;
 mod context_shift;
+pub mod drafter;
 pub mod embed;
 mod engine_keeper;
 pub mod engine_loop;
@@ -168,6 +169,15 @@ pub mod test_utils {
 
     /// `signed_test_store` for any GGUF file.
     pub fn signed_store_of(path: &std::path::Path) -> TestStore {
+        signed_store_with(path, &[])
+    }
+
+    /// `signed_store_of` with further files signed into the bundle under
+    /// the names given, such as a drafter as `draft.gguf`.
+    pub fn signed_store_with(
+        path: &std::path::Path,
+        companions: &[(&std::path::Path, &str)],
+    ) -> TestStore {
         let model_directory = path
             .canonicalize()
             .unwrap_or_else(|e| panic!("Test model {} is not readable: {e}", path.display()));
@@ -205,6 +215,10 @@ pub mod test_utils {
                 .expect("Failed to create the test security log");
         std::fs::hard_link(path, source.join("model.gguf"))
             .expect("Failed to link the test model into the test bundle");
+        for (companion, name) in companions {
+            std::fs::hard_link(companion, source.join(name))
+                .expect("Failed to link a companion file into the test bundle");
+        }
 
         let signer = SignerKeyPair::generate().expect("Failed to generate a test signing key");
         let spec = BundleSpec {
@@ -371,6 +385,36 @@ pub mod test_utils {
     /// loaded for one test.
     pub fn load_test_lfm3_model() -> Arc<Model> {
         load_model_named_by("ANET_TEST_LFM3_MODEL", "an LFM3 language model")
+    }
+
+    /// The LFM3 model with the block drafter named by
+    /// `ANET_TEST_LFM3_DRAFTER` signed into its bundle (specs/0146).
+    pub fn load_test_lfm3_model_with_drafter() -> Arc<Model> {
+        let model = std::env::var_os("ANET_TEST_LFM3_MODEL")
+            .expect("Set ANET_TEST_LFM3_MODEL to an LFM3 GGUF file");
+        let drafter = std::env::var_os("ANET_TEST_LFM3_DRAFTER")
+            .expect("Set ANET_TEST_LFM3_DRAFTER to its block drafter's GGUF file");
+        let test_store = signed_store_with(
+            std::path::Path::new(&model),
+            &[(
+                std::path::Path::new(&drafter),
+                anet_trust::DRAFTER_FILE_NAME,
+            )],
+        );
+        let bundle = test_store
+            .store
+            .verified_bundle(test_store.digest)
+            .unwrap_or_else(|e| panic!("Failed to verify the bundle with a drafter: {e:?}"));
+        let model = get_model(
+            &test_store.access.product,
+            bundle,
+            ComputeDevice::Cpu { repack: true },
+            test_thread_count(),
+            &test_budget(),
+        )
+        .unwrap_or_else(|e| panic!("Failed to load the model with its drafter: {e:?}"));
+        drop(test_store);
+        Arc::new(model)
     }
 
     pub fn load_test_sliding_window_model() -> Arc<Model> {

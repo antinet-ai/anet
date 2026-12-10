@@ -329,6 +329,7 @@ impl WorkerModel {
                 device: reply.device,
                 flash_attention: reply.flash_attention,
                 projector,
+                drafter: None,
                 gpu_placement: reply.gpu_placement.map(|placement| (*placement).into()),
                 files_released: reply.files_released,
             },

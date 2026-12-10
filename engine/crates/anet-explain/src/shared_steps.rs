@@ -12,6 +12,7 @@ use anet_lm::model::AddBos;
 use anet_lm::token::LmToken;
 
 use crate::budget::MemoryReservation;
+use crate::drafter::{BlockDrafter, DraftRequest};
 use crate::errors::{InitWorkerError, SharedStepError, TokenSelectionError};
 use crate::llm::{FlashAttention, Model, Placement, GLOBAL_INFERENCE_LOCK, LM_BACKEND};
 use crate::memory;
@@ -43,6 +44,8 @@ pub enum LogitsWanted {
 pub struct LogitsRow(i32);
 
 pub struct SharedStepContext<'model> {
+    // Declared first so it drops before the target context it reads.
+    drafter: Option<BlockDrafter<'model>>,
     ctx: LmContext<'model>,
     batch: LmBatch<'model>,
     model: &'model Model,
@@ -56,6 +59,21 @@ impl<'model> SharedStepContext<'model> {
         model: &'model Model,
         context_cells: u32,
         sequence_count: NonZeroU32,
+    ) -> Result<Self, InitWorkerError> {
+        Self::with_rollback(model, context_cells, sequence_count, 0)
+    }
+
+    /// A context that keeps the recurrent state of the last
+    /// `rollback_tokens` tokens of each step, or of the drafter's block if
+    /// the model carries a drafter and it is longer, so drafts can be cut
+    /// back (specs/0146, BDS-1). The runtime keeps none for an
+    /// architecture that cannot roll back; [`Self::rollback_tokens`] says
+    /// what it kept.
+    pub fn with_rollback(
+        model: &'model Model,
+        context_cells: u32,
+        sequence_count: NonZeroU32,
+        rollback_tokens: u32,
     ) -> Result<Self, InitWorkerError> {
         // First, so that neither the context nor any step runs outside
         // the budget's scheduling class (specs/0065, PRI-2).
@@ -81,9 +99,19 @@ impl<'model> SharedStepContext<'model> {
             model.placement,
             model.shape(),
         )?;
-        let memory = model
-            .budget
-            .reserve(context_memory.reservation(), "shared-step context")?;
+        let rollback_tokens = if model.shape().recurrent_rollback_is_exact() {
+            model.drafter().map_or(rollback_tokens, |drafter| {
+                rollback_tokens.max(drafter.block_size())
+            })
+        } else {
+            0
+        };
+        let snapshot_bytes =
+            recurrent_snapshot_bytes(model.shape(), sequence_count.get(), rollback_tokens);
+        let memory = model.budget.reserve(
+            context_memory.reservation() + snapshot_bytes,
+            "shared-step context",
+        )?;
         let parameters = LmContextParams::default()
             .with_n_ctx(NonZeroU32::new(plan.n_ctx))
             .with_n_batch(plan.n_ctx)
@@ -93,12 +121,24 @@ impl<'model> SharedStepContext<'model> {
             .with_flash_attention_policy(FlashAttention::for_placement(model.placement).policy())
             .with_n_threads(model.n_threads)
             .with_n_threads_batch(model.n_threads)
-            .with_op_offload(matches!(model.placement, Placement::Gpu { .. }));
+            .with_op_offload(matches!(model.placement, Placement::Gpu { .. }))
+            .with_n_rs_seq(rollback_tokens);
         let ctx = model
             .language_model
             .new_context(&LM_BACKEND, parameters)?;
         let batch = LmBatch::new(ctx.n_ctx() as usize, 1);
+        let drafter = match model.drafter() {
+            Some(drafter) => Some(BlockDrafter::new(
+                drafter,
+                &ctx,
+                sequence_count.get(),
+                model.n_threads,
+                &model.budget,
+            )?),
+            None => None,
+        };
         Ok(Self {
+            drafter,
             ctx,
             batch,
             model,
@@ -187,8 +227,44 @@ impl<'model> SharedStepContext<'model> {
             .lock()
             .map_err(|_| SharedStepError::LockPoisoned)?;
         self.ctx.decode(&mut self.batch)?;
+        if let Some(drafter) = &mut self.drafter {
+            drafter.read_target_step(&self.batch)?;
+        }
         drop(step_lock);
         Ok(rows)
+    }
+
+    /// The tokens a sequence can be cut back by after a step, which the
+    /// runtime kept recurrent-state snapshots for; 0 for a model without
+    /// recurrent layers, which can be cut anywhere, and for one whose
+    /// architecture keeps no snapshots.
+    pub fn rollback_tokens(&self) -> u32 {
+        // SAFETY: the context is alive.
+        unsafe { anet_lm_sys::lm_n_rs_seq(self.ctx.as_ptr()) }
+    }
+
+    /// The most tokens the model's block drafter proposes, if it has one.
+    pub fn drafter_block(&self) -> Option<u32> {
+        self.drafter.as_ref().map(BlockDrafter::block_size)
+    }
+
+    /// Drafts a block for each request from the model's block drafter, in
+    /// one pass (specs/0146, BDS-5).
+    pub(crate) fn draft_blocks(
+        &mut self,
+        requests: &[DraftRequest],
+    ) -> Result<Vec<Vec<i32>>, SharedStepError> {
+        let Some(drafter) = &mut self.drafter else {
+            return Err(SharedStepError::Drafter(
+                "the model carries no drafter".to_string(),
+            ));
+        };
+        let step_lock = GLOBAL_INFERENCE_LOCK
+            .lock()
+            .map_err(|_| SharedStepError::LockPoisoned)?;
+        let drafted = drafter.draft(requests);
+        drop(step_lock);
+        drafted
     }
 
     /// The logits of an entry of the last step.
@@ -253,6 +329,9 @@ impl<'model> SharedStepContext<'model> {
         let to = i32::try_from(to).map_err(|_| SharedStepError::PositionOutOfRange)?;
         self.ctx
             .kv_cache_seq_cp(from, to, Some(0), Some(end_position))?;
+        if let Some(drafter) = &mut self.drafter {
+            drafter.share_prefix(from, to, end_position)?;
+        }
         Ok(())
     }
 
@@ -320,6 +399,10 @@ impl<'model> SharedStepContext<'model> {
         state: &SeqState,
         sequence: u32,
     ) -> Result<(), SharedStepError> {
+        if let Some(drafter) = &mut self.drafter {
+            // The drafter read none of a restored sequence's positions.
+            drafter.remove_from(sequence, 0)?;
+        }
         let sequence = i32::try_from(sequence).map_err(|_| SharedStepError::PositionOutOfRange)?;
         self.ctx.state_seq_set(state, sequence)?;
         Ok(())
@@ -357,6 +440,9 @@ impl<'model> SharedStepContext<'model> {
             .ctx
             .clear_kv_cache_seq(Some(sequence), Some(from_position), None)?;
         if removed {
+            if let Some(drafter) = &mut self.drafter {
+                drafter.remove_from(sequence, from_position)?;
+            }
             Ok(())
         } else {
             Err(SharedStepError::CannotCutSequence {
@@ -365,6 +451,20 @@ impl<'model> SharedStepContext<'model> {
             })
         }
     }
+}
+
+/// The bytes the runtime keeps beside each recurrent layer's state for
+/// `rollback_tokens` snapshots of every sequence (specs/0146, BDS-1).
+fn recurrent_snapshot_bytes(
+    shape: &memory::ModelShape,
+    sequence_count: u32,
+    rollback_tokens: u32,
+) -> u64 {
+    let recurrent_layers = (0..shape.n_layer)
+        .filter(|layer| shape.is_recurrent(*layer))
+        .count() as u64;
+    let state_floats = shape.n_embd_r + shape.n_embd_s;
+    recurrent_layers * state_floats * 4 * u64::from(sequence_count) * u64::from(rollback_tokens)
 }
 
 #[cfg(test)]

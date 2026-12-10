@@ -6,8 +6,9 @@ use anet_test_support::AccessFixture;
 use anet_trust::errors::{AccessError, StoreError, VerifyError};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
-    BundleKind, ENVELOPE_FILE_NAME, ModelRole, ModelStore, RolePatterns, SecurityLog,
-    SecurityLogConfig, Sha256Digest, SignerKeyPair, SiteKey, TrustAnchor, TrustAnchors,
+    BundleKind, DRAFTER_FILE_NAME, ENVELOPE_FILE_NAME, ModelRole, ModelStore, PROJECTOR_FILE_NAME,
+    RolePatterns, SecurityLog, SecurityLogConfig, Sha256Digest, SignerKeyPair, SiteKey,
+    TrustAnchor, TrustAnchors,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -273,6 +274,54 @@ fn every_listed_file_is_reachable_through_the_bundle() {
     assert_eq!(read_listed("tokenizer.json"), b"{}");
     assert!(bundle.file_path("vocab.txt").is_none());
     assert_eq!(Some(bundle.entry_path()), bundle.file_path("model.gguf"));
+}
+
+/// specs/0146, BDS-3: a drafter rides in the bundle as a projector does, listed,
+/// signed and verified with it.
+#[test]
+fn a_drafter_and_a_projector_are_listed_and_verified_with_the_bundle() {
+    let site = Site::new();
+    let store = site.store();
+    let directory = site.sources.join("with-drafter");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("model.gguf"), b"weights").unwrap();
+    fs::write(directory.join(PROJECTOR_FILE_NAME), b"projector").unwrap();
+    fs::write(directory.join(DRAFTER_FILE_NAME), b"drafter").unwrap();
+    let digest = sign_bundle_directory(&directory, &base_spec(1), &site.vendor).unwrap();
+    store.import(&site.access.engineer, &directory).unwrap();
+    let (plain_source, plain) = site.base("plain", 2);
+    store.import(&site.access.engineer, &plain_source).unwrap();
+
+    let listed = store.list(&site.access.engineer).unwrap();
+    let summary = |wanted| {
+        listed
+            .iter()
+            .find(|bundle| bundle.digest == wanted)
+            .unwrap()
+    };
+    assert_eq!(
+        summary(digest).drafter_path,
+        Some(fs::canonicalize(stored_file(&site, digest, DRAFTER_FILE_NAME)).unwrap())
+    );
+    assert_eq!(
+        summary(digest).projector_path,
+        Some(fs::canonicalize(stored_file(&site, digest, PROJECTOR_FILE_NAME)).unwrap())
+    );
+    assert_eq!(summary(plain).drafter_path, None);
+    assert_eq!(summary(plain).projector_path, None);
+
+    let bundle = store.verified_bundle(digest).unwrap();
+    assert_eq!(
+        fs::read(bundle.file_path(DRAFTER_FILE_NAME).unwrap()).unwrap(),
+        b"drafter"
+    );
+    drop(bundle);
+
+    overwrite_read_only(&stored_file(&site, digest, DRAFTER_FILE_NAME), b"Drafter");
+    assert!(matches!(
+        store.verified_bundle(digest),
+        Err(StoreError::FileDigestMismatch { name }) if name == DRAFTER_FILE_NAME
+    ));
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]

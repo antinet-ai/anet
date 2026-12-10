@@ -10,9 +10,9 @@ use crate::board::ports::{PORTS_FILE, parse_ports};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use anet_trust::BundleKind;
-use anet_trust::PROJECTOR_FILE_NAME;
 use anet_trust::micro_model::MICRO_DEVICE_SIGNATURE_FILE;
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
+use anet_trust::{DRAFTER_FILE_NAME, PROJECTOR_FILE_NAME};
 use anet_trust::{ModelRole, SignerKeyPair};
 use axum::Json;
 use axum::body::Body;
@@ -31,8 +31,8 @@ fn refused(reason: impl Into<String>) -> ServeError {
 }
 
 /// The files to stage, in the order their bytes arrive, under the names the
-/// bundle uses: `<name>.gguf` for the model and `mmproj.gguf` for a
-/// projector (TMF-5).
+/// bundle uses: `<name>.gguf` for the model, `mmproj.gguf` for a
+/// projector (TMF-5) and `draft.gguf` for a chat model's drafter (BDS-3).
 /// The name the model file is stored under: a board model is no GGUF file (specs/0073, DGW-1).
 fn entry_name(name: &str, role: &ModelRole) -> String {
     if role.is_micro_chat() {
@@ -124,6 +124,7 @@ fn staged_files(
     }
     let mut model_seen = false;
     let mut projector_seen = false;
+    let mut drafter_seen = false;
     let mut total: u64 = 0;
     let mut staged = Vec::with_capacity(description.files.len());
     for file in &description.files {
@@ -139,12 +140,21 @@ fn staged_files(
                 projector_seen = true;
                 PROJECTOR_FILE_NAME.to_string()
             }
-            MODEL_IMPORT_FILE | PROJECTOR_FILE_NAME => {
+            DRAFTER_FILE_NAME if !role.is_explanation() => {
+                return Err(refused(format!(
+                    "a {role} model takes no drafter; only an explanation model drafts"
+                )));
+            }
+            DRAFTER_FILE_NAME if !drafter_seen => {
+                drafter_seen = true;
+                DRAFTER_FILE_NAME.to_string()
+            }
+            MODEL_IMPORT_FILE | PROJECTOR_FILE_NAME | DRAFTER_FILE_NAME => {
                 return Err(refused(format!("{:?} is sent twice", file.name)));
             }
             other => {
                 return Err(refused(format!(
-                    "{other:?} is not a file the import takes; it takes {MODEL_IMPORT_FILE} and {PROJECTOR_FILE_NAME}"
+                    "{other:?} is not a file the import takes; it takes {MODEL_IMPORT_FILE}, {PROJECTOR_FILE_NAME} and {DRAFTER_FILE_NAME}"
                 )));
             }
         };
@@ -314,6 +324,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_chat_model_takes_one_drafter_under_its_bundle_name() {
+        let staged = staged_files(
+            &description(&[("model.gguf", 10), ("mmproj.gguf", 5), ("draft.gguf", 3)]),
+            &ModelRole::explanation(),
+            100,
+        )
+        .unwrap();
+        assert_eq!(
+            staged,
+            vec![
+                ("site-model.gguf".to_string(), 10),
+                ("mmproj.gguf".to_string(), 5),
+                ("draft.gguf".to_string(), 3)
+            ]
+        );
+        let twice = staged_files(
+            &description(&[("model.gguf", 10), ("draft.gguf", 3), ("draft.gguf", 3)]),
+            &ModelRole::explanation(),
+            100,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(twice.contains("sent twice"), "{twice}");
+        let embedding = staged_files(
+            &description(&[("model.gguf", 10), ("draft.gguf", 3)]),
+            &ModelRole::embedding(),
+            100,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(embedding.contains("takes no drafter"), "{embedding}");
+    }
+
     fn board_description(files: &[(&str, u64)]) -> ModelImportDescription {
         ModelImportDescription {
             for_board: true,
@@ -420,5 +464,28 @@ mod tests {
             ),
             Err(ServeError::ModelImportRefused(_))
         ));
+        assert!(matches!(
+            staged_files(
+                &description(&[("model.gguf", 10), ("draft.gguf", 5)]),
+                &role,
+                100
+            ),
+            Err(ServeError::ModelImportRefused(_))
+        ));
+    }
+
+    #[test]
+    fn a_task_board_model_takes_no_drafter() {
+        let refusal = staged_files(
+            &board_description(&[("model.tflite", 10), ("ports.json", 10), ("draft.gguf", 5)]),
+            &board_role(Some("sensor-patterns")).unwrap(),
+            1000,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            refusal.contains("not a file a board model's import takes"),
+            "{refusal}"
+        );
     }
 }

@@ -265,7 +265,8 @@ pub struct ModelImportDescription {
     pub for_board: bool,
 }
 
-/// `model.gguf`, and `mmproj.gguf` for a projector (specs/0026, VIS-1).
+/// `model.gguf`, `mmproj.gguf` for a projector (specs/0026, VIS-1) and
+/// `draft.gguf` for a drafter (specs/0146, BDS-3).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelImportFile {

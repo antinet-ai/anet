@@ -35,7 +35,8 @@ pub use security_log::{
     InitialKey, SecurityEvent, SecurityEventKind, SecurityLog, SecurityLogConfig,
 };
 pub use store::{
-    BundleSummary, CheckedManifest, MODEL_FILES_ARE_SEALED_COPIES, ModelStore, PROJECTOR_FILE_NAME,
+    BundleSummary, CheckedManifest, DRAFTER_FILE_NAME, MODEL_FILES_ARE_SEALED_COPIES, ModelStore,
+    PROJECTOR_FILE_NAME,
 };
 pub use typed::{
     TypedBundleError, TypedModelEntry, TypedRuntimeCuda, TypedRuntimeEntry, check_typed_bundle,

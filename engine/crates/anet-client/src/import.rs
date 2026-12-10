@@ -1,5 +1,5 @@
 //! Importing a language or embedding model (specs/0067, TMF-9): the file,
-//! and its projector, go over the connection after a JSON description, read
+//! its projector and its drafter go over the connection after a JSON description, read
 //! from disk in pieces so a model of many gigabytes never sits in memory.
 
 use crate::connection::RequestBody;
@@ -18,6 +18,7 @@ const IMPORT_PATH: &str = "/v1/models/import";
 const DESCRIPTION_LENGTH_HEADER: &str = "x-anet-model-header-bytes";
 const MODEL_FILE: &str = "model.gguf";
 const PROJECTOR_FILE: &str = "mmproj.gguf";
+const DRAFTER_FILE: &str = "draft.gguf";
 /// A board model's files (specs/0133 BDG-12): the entry by its format, and its ports.
 const BOARD_RUNTIME_FILE: &str = "model.tflite";
 const BOARD_TREES_FILE: &str = "model.micro-trees";
@@ -28,7 +29,7 @@ const PIECE_BYTES: usize = 1 << 20;
 const PIECES_AHEAD: usize = 4;
 
 /// What `Client::import_model` sends: a GGUF model, its name, version and
-/// role, and an optional projector.
+/// role, and an optional projector and drafter.
 #[derive(Debug, Clone)]
 pub struct ModelImport {
     pub model: PathBuf,
@@ -37,6 +38,8 @@ pub struct ModelImport {
     /// `explanation` (the service's default) or `embedding`.
     pub role: Option<String>,
     pub projector: Option<PathBuf>,
+    /// The block drafter of an explanation model (specs/0146, BDS-3).
+    pub drafter: Option<PathBuf>,
     /// A task's model that runs on a board: the service adds the device signature (specs/0133).
     pub for_board: bool,
     /// The board model's inputs and outputs, required with `for_board`.
@@ -174,6 +177,13 @@ impl Client {
                 wire_name: PROJECTOR_FILE,
                 size: file_size(projector)?,
                 path: projector.clone(),
+            });
+        }
+        if let Some(drafter) = &import.drafter {
+            files.push(SentFile {
+                wire_name: DRAFTER_FILE,
+                size: file_size(drafter)?,
+                path: drafter.clone(),
             });
         }
         let mut description = serde_json::json!({

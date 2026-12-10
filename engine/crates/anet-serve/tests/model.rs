@@ -538,6 +538,7 @@ async fn a_site_import_is_signed_listed_and_served() {
             version: 1,
             role: None,
             projector: None,
+            drafter: None,
             for_board: false,
             ports: None,
         })

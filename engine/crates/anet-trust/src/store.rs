@@ -95,6 +95,10 @@ impl StoreState {
 /// (specs/0026).
 pub const PROJECTOR_FILE_NAME: &str = "mmproj.gguf";
 
+/// The block-drafter file a language-model bundle may list beside its entry
+/// (specs/0146, BDS-3).
+pub const DRAFTER_FILE_NAME: &str = "draft.gguf";
+
 /// One stored bundle as `ModelStore::list` describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleSummary {
@@ -111,6 +115,8 @@ pub struct BundleSummary {
     /// The bundle's `mmproj.gguf`, when it lists one (specs/0026, VIS-8),
     /// for the listing's reader of its header.
     pub projector_path: Option<PathBuf>,
+    /// The bundle's `draft.gguf`, when it lists one (specs/0146, BDS-3).
+    pub drafter_path: Option<PathBuf>,
     pub bytes: u64,
 }
 
@@ -251,12 +257,12 @@ impl ModelStore {
                 version: checked.manifest.version,
                 signer: checked.signer.name().to_string(),
                 entry_path: entry.path().join(&checked.manifest.entry),
-                projector_path: checked
-                    .manifest
-                    .files
-                    .iter()
-                    .find(|file| file.name == PROJECTOR_FILE_NAME)
-                    .map(|file| entry.path().join(&file.name)),
+                projector_path: listed_file_path(
+                    &entry.path(),
+                    &checked.manifest,
+                    PROJECTOR_FILE_NAME,
+                ),
+                drafter_path: listed_file_path(&entry.path(), &checked.manifest, DRAFTER_FILE_NAME),
                 entry: checked.manifest.entry.clone(),
                 bytes,
             });
@@ -753,6 +759,15 @@ impl ModelStore {
         fs::rename(&temporary_path, &final_path).map_err(io_error("replace", &final_path))?;
         sync_directory(&self.root)
     }
+}
+
+/// Where a stored bundle keeps a file its manifest lists by `name`.
+fn listed_file_path(bundle_directory: &Path, manifest: &Manifest, name: &str) -> Option<PathBuf> {
+    manifest
+        .files
+        .iter()
+        .find(|file| file.name == name)
+        .map(|file| bundle_directory.join(&file.name))
 }
 
 /// A refusal is recorded before it is returned. If the record cannot be
