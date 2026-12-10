@@ -668,10 +668,25 @@ async fn the_listing_estimates_what_a_load_reserves() {
     .unwrap();
     let one_context_state = load.context.kv >> 20 << 20;
     assert!(one_context_state > 0);
-    // specs/0134 FLR-1: what the loaded model keeps, which on Linux is
-    // each repacked weight once.
+    // specs/0134 FLR-1 and specs/0137 CVL-5: the listing is the load's
+    // peak, what the loaded model keeps (each repacked weight once on
+    // Linux) plus what the load reads the file through beside it.
     let kept = load.kept_reservation(anet_trust::MODEL_FILES_ARE_SEALED_COPIES);
-    assert_eq!(estimated, kept + one_context_state, "{model}");
+    let file_bytes = std::fs::metadata(std::env::var("TEST_MODEL").unwrap())
+        .unwrap()
+        .len();
+    let read_beside_kept = if common::engine_under_test().is_none() {
+        anet_explain::llm::verified_chunk_stream_bytes_for(file_bytes)
+    } else if anet_trust::MODEL_FILES_ARE_SEALED_COPIES && load.model.repack > 0 {
+        file_bytes
+    } else {
+        0
+    };
+    assert_eq!(
+        estimated,
+        kept + read_beside_kept + one_context_state,
+        "{model}"
+    );
 
     let (status, loaded) = connection
         .post(
@@ -684,7 +699,11 @@ async fn the_listing_estimates_what_a_load_reserves() {
     assert_eq!(loaded["estimated_bytes"], estimated);
     let (status, state) = connection.get("/v1/status").await;
     assert_eq!(status, 200, "{state}");
-    assert_eq!(state["reserved_bytes"], estimated, "{state}");
+    assert_eq!(
+        state["reserved_bytes"],
+        kept + one_context_state,
+        "{state}"
+    );
     running.stop().await;
 }
 
