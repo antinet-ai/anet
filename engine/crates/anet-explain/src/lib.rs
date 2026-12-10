@@ -367,6 +367,12 @@ pub mod test_utils {
         )
     }
 
+    /// The LFM3 language model named by `ANET_TEST_LFM3_MODEL` (specs/0145),
+    /// loaded for one test.
+    pub fn load_test_lfm3_model() -> Arc<Model> {
+        load_model_named_by("ANET_TEST_LFM3_MODEL", "an LFM3 language model")
+    }
+
     pub fn load_test_sliding_window_model() -> Arc<Model> {
         Arc::clone(&TEST_SLIDING_WINDOW_MODEL)
     }

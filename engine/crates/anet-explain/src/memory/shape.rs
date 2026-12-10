@@ -30,9 +30,18 @@ const NO_MEMORY: &[&str] = &[
 /// Architectures whose every layer is recurrent (`llm_arch_is_recurrent`).
 const RECURRENT: &[&str] = &["mamba", "mamba2", "rwkv6", "rwkv6qwen2", "rwkv7", "arwkv7"];
 
+/// Hybrids whose recurrent layers are short convolutions.
+const SHORT_CONVOLUTION: &[&str] = &["lfm2", "lfm2moe", "lfm3"];
+
 /// Hybrids whose recurrent layers are the ones without key-value heads.
-const RECURRENT_WHERE_NO_KV_HEADS: &[&str] =
-    &["jamba", "plamo2", "granitehybrid", "lfm2", "lfm2moe"];
+const RECURRENT_WHERE_NO_KV_HEADS: &[&str] = &[
+    "jamba",
+    "plamo2",
+    "granitehybrid",
+    "lfm2",
+    "lfm2moe",
+    "lfm3",
+];
 
 /// Architectures whose cache rules the estimator does not transcribe: the
 /// spec covers what the floor runs, and a model of one of these is
@@ -323,7 +332,13 @@ impl Keys<'_> {
         let n_embd = u64::from(n_embd);
         let wkv_head_size = u64::from(self.u32_or("wkv.head_size", 0)?);
         let token_shift_count = u64::from(self.u32_or("token_shift_count", 2)?);
-        let shortconv_cache = u64::from(self.u32_or("shortconv.l_cache", 0)?);
+        // The runtime requires the convolution length of these models and
+        // reports a missing one only in its log, so it is named here first.
+        let shortconv_cache = if SHORT_CONVOLUTION.contains(&self.architecture) {
+            u64::from(self.required_u32("shortconv.l_cache")?)
+        } else {
+            u64::from(self.u32_or("shortconv.l_cache", 0)?)
+        };
         let ssm_d_conv = u64::from(self.u32_or("ssm.conv_kernel", 0)?);
         let ssm_d_inner = u64::from(self.u32_or("ssm.inner_size", 0)?);
         let ssm_d_state = u64::from(self.u32_or("ssm.state_size", 0)?);
@@ -475,6 +490,7 @@ impl Keys<'_> {
                 ),
                 _ => return Ok(none),
             },
+            "lfm3" => (required_window()?, WindowPattern::Layers),
             "lfm2" | "lfm2moe" => match window {
                 Some(n_swa) if n_swa > 0 => {
                     let layers = recurrent_layers
@@ -597,5 +613,53 @@ mod tests {
             ModelShape::from_header(&no_interval),
             Err(MemoryError::InvalidArchitecture(_))
         ));
+    }
+
+    #[test]
+    fn lfm3_recurs_without_kv_heads_and_windows_the_layers_its_pattern_names() {
+        use anet_gguf::MetadataArray;
+        use anet_gguf::MetadataValue::{Array, String as Text, U32};
+        let kv_heads = [0, 0, 4, 0, 4, 0, 4, 0];
+        let windowed = [false, false, false, false, true, false, false, false];
+        let mut metadata = std::collections::BTreeMap::new();
+        for (key, value) in [
+            ("general.architecture", Text("lfm3".to_string())),
+            ("lfm3.block_count", U32(8)),
+            ("lfm3.embedding_length", U32(64)),
+            ("lfm3.vocab_size", U32(100)),
+            ("lfm3.feed_forward_length", U32(128)),
+            ("lfm3.attention.head_count", U32(4)),
+            (
+                "lfm3.attention.head_count_kv",
+                Array(MetadataArray::U32(kv_heads.to_vec())),
+            ),
+            ("lfm3.attention.key_length", U32(16)),
+            ("lfm3.attention.value_length", U32(16)),
+            ("lfm3.attention.sliding_window", U32(256)),
+            (
+                "lfm3.attention.sliding_window_pattern",
+                Array(MetadataArray::Bool(windowed.to_vec())),
+            ),
+            ("lfm3.shortconv.l_cache", U32(7)),
+        ] {
+            metadata.insert(key.to_string(), value);
+        }
+        let header = GgufHeader {
+            version: 3,
+            alignment: 32,
+            metadata,
+            tensors: Vec::new(),
+            data_offset: 0,
+            data_size: 0,
+        };
+        let shape = ModelShape::from_header(&header).expect("an lfm3 shape");
+        let recurrent: Vec<bool> = (0..8).map(|layer| shape.is_recurrent(layer)).collect();
+        assert_eq!(
+            recurrent,
+            vec![true, true, false, true, false, true, false, true]
+        );
+        assert_eq!(shape.swa_layers, windowed.to_vec());
+        assert_eq!(shape.n_swa, 256);
+        assert_eq!(shape.n_embd_r, 64 * 6);
     }
 }
