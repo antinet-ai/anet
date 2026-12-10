@@ -47,11 +47,17 @@ public sealed class AnetClient : IDisposable, IAsyncDisposable
     public async Task LoginAsync(string name, string password, CancellationToken cancellationToken = default) =>
         _credentials.Token = await SendAsync(Routes.Login(name, password), cancellationToken).ConfigureAwait(false);
 
-    /// <summary>Ends the person's session.</summary>
+    /// <summary>Ends the person's session; the token is forgotten whatever the service answers.</summary>
     public async Task LogoutAsync(CancellationToken cancellationToken = default)
     {
-        await SendAsync(Routes.Logout(), cancellationToken).ConfigureAwait(false);
-        _credentials.Token = null;
+        try
+        {
+            await SendAsync(Routes.Logout(), cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _credentials.Token = null;
+        }
     }
 
     /// <summary>The official OpenAI client over this connection, with retries off; its placeholder key never leaves the process.</summary>
@@ -168,6 +174,10 @@ public sealed class AnetClient : IDisposable, IAsyncDisposable
             status = (int)response.StatusCode;
             reason = response.ReasonPhrase;
             text = await response.Content.ReadAsStringAsync(bounded.Token).ConfigureAwait(false);
+        }
+        catch (HttpRequestException error) when (error.InnerException is AnetException { Code: Credentials.SessionEnded } ended)
+        {
+            throw ended;
         }
         catch (HttpRequestException error)
         {

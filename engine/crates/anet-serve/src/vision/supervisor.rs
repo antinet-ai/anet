@@ -21,7 +21,7 @@ use anet_trust::{
     VerifiedBundle, VisionChip,
 };
 use bytes::Bytes;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
@@ -229,10 +229,58 @@ enum Startup {
 #[derive(Default)]
 struct Waiting {
     answers: HashMap<u64, AnswerSender>,
-    abandoned: HashSet<u64>,
-    /// Who sent each request still being served, for the record of a host
+    /// Requests whose caller stopped waiting, with who sent each: the worker
+    /// may still make a host change while serving one (specs/0039, HHL-5).
+    abandoned: HashMap<u64, Option<String>>,
+    /// Who sent each request still waited for, for the record of a host
     /// change the worker makes while serving it (specs/0039, HHL-5).
     callers: HashMap<u64, String>,
+}
+
+impl Waiting {
+    /// Who sent `request`, whether its caller still waits or left.
+    fn caller_of(&self, request: u64) -> Option<&str> {
+        self.callers
+            .get(&request)
+            .or_else(|| self.abandoned.get(&request).and_then(Option::as_ref))
+            .map(String::as_str)
+    }
+
+    /// Moves `request` from the callers to the abandoned requests once its
+    /// caller stopped waiting (specs/0144, LCF-23).
+    fn abandon(&mut self, request: u64) {
+        if self.answers.remove(&request).is_some() {
+            let caller = self.callers.remove(&request);
+            self.abandoned.insert(request, caller);
+        }
+    }
+
+    /// Forgets every request, as the worker that serves them is gone, and
+    /// gives the senders of those still waited for.
+    fn release(&mut self) -> Vec<AnswerSender> {
+        self.abandoned.clear();
+        self.callers.clear();
+        self.answers.drain().map(|(_, sender)| sender).collect()
+    }
+
+    /// Forgets `request` once the worker has answered it.
+    fn finish(&mut self, request: u64) -> Finished {
+        self.callers.remove(&request);
+        if let Some(sender) = self.answers.remove(&request) {
+            return Finished::Waited(sender);
+        }
+        match self.abandoned.remove(&request) {
+            Some(_) => Finished::Abandoned,
+            None => Finished::Unknown,
+        }
+    }
+}
+
+/// Who an answer from the worker goes to.
+enum Finished {
+    Waited(AnswerSender),
+    Abandoned,
+    Unknown,
 }
 
 pub(crate) struct Connection {
@@ -334,10 +382,7 @@ impl Connection {
     }
 
     fn abandon(&self, request: u64) {
-        let mut waiting = lock(&self.waiting);
-        if waiting.answers.remove(&request).is_some() {
-            waiting.abandoned.insert(request);
-        }
+        lock(&self.waiting).abandon(request);
     }
 
     fn dispatch(self: &Arc<Self>, received: Received<VisionWorkerMessage>) -> Result<(), String> {
@@ -462,16 +507,14 @@ impl Connection {
                 return Err(format!("a start-up or event message for request {request}"));
             }
         };
-        let mut waiting = lock(&self.waiting);
-        waiting.callers.remove(&request);
-        match waiting.answers.remove(&request) {
-            Some(sender) => {
-                drop(waiting);
+        let finished = lock(&self.waiting).finish(request);
+        match finished {
+            Finished::Waited(sender) => {
                 let _ = sender.send(outcome);
                 Ok(())
             }
-            None if waiting.abandoned.remove(&request) => Ok(()),
-            None => Err(format!(
+            Finished::Abandoned => Ok(()),
+            Finished::Unknown => Err(format!(
                 "an answer to request {request}, which no request waits for"
             )),
         }
@@ -518,21 +561,17 @@ impl Connection {
     /// Gives a streamed answer to the request waiting for it. A caller that
     /// left in the meantime drops it, which cancels the stream.
     fn hand_over(self: &Arc<Self>, request: u64, answer: Answer) -> Result<(), String> {
-        let mut waiting = lock(&self.waiting);
-        waiting.callers.remove(&request);
-        match waiting.answers.remove(&request) {
-            Some(sender) => {
-                drop(waiting);
+        let finished = lock(&self.waiting).finish(request);
+        match finished {
+            Finished::Waited(sender) => {
                 let _ = sender.send(Ok(answer));
                 Ok(())
             }
-            None if waiting.abandoned.remove(&request) => {
-                drop(waiting);
+            Finished::Abandoned => {
                 drop(answer);
                 Ok(())
             }
-            None => {
-                drop(waiting);
+            Finished::Unknown => {
                 lock(&self.streams).remove(&request);
                 Err(format!(
                     "a stream for request {request}, which no request waits for"
@@ -601,9 +640,8 @@ impl Connection {
         let asked_by = match serving {
             None => "worker".to_string(),
             Some(request) => lock(&self.waiting)
-                .callers
-                .get(&request)
-                .cloned()
+                .caller_of(request)
+                .map(str::to_string)
                 .ok_or_else(|| {
                     format!("a host change for request {request}, which is not being served")
                 })?,
@@ -727,11 +765,7 @@ impl Connection {
     fn release_waiting(&self, reason: &str) {
         // Dropping each stream's queue ends its body short of its length.
         lock(&self.streams).clear();
-        let answers: Vec<AnswerSender> = {
-            let mut waiting = lock(&self.waiting);
-            waiting.abandoned.clear();
-            waiting.answers.drain().map(|(_, sender)| sender).collect()
-        };
+        let answers = lock(&self.waiting).release();
         for sender in answers {
             let _ = sender.send(Err(ServeError::VisionUnavailable(reason.to_string())));
         }
@@ -805,6 +839,37 @@ struct State {
     /// Raised by every change of the active set, so the supervisor starts
     /// the worker again at once instead of after its restart delay.
     models_generation: u64,
+}
+
+/// The worker's state as the requests and the model routes both see it
+/// (specs/0032, VMT-7).
+enum WorkerState {
+    Serving(Arc<Connection>),
+    Starting,
+    Stopping,
+    Refused(String),
+    Restarting,
+}
+
+impl State {
+    fn worker_state(&self) -> WorkerState {
+        match &self.current {
+            Some(connection) if connection.is_serving() => {
+                return WorkerState::Serving(Arc::clone(connection));
+            }
+            Some(connection) if connection.alive.load(Ordering::SeqCst) => {
+                return WorkerState::Starting;
+            }
+            _ => {}
+        }
+        if self.stopping {
+            return WorkerState::Stopping;
+        }
+        match &self.refused {
+            Some(reason) => WorkerState::Refused(reason.clone()),
+            None => WorkerState::Restarting,
+        }
+    }
 }
 
 struct Shared {
@@ -925,20 +990,18 @@ impl VisionWorker {
     }
 
     pub(crate) fn serving(&self) -> Result<Arc<Connection>, ServeError> {
-        let state = lock(&self.shared.state);
-        match &state.current {
-            Some(connection) if connection.is_serving() => Ok(Arc::clone(connection)),
-            Some(connection) if connection.alive.load(Ordering::SeqCst) => Err(
-                ServeError::VisionUnavailable("the worker is starting".to_string()),
-            ),
-            _ if state.stopping => Err(ServeError::VisionUnavailable(
+        match lock(&self.shared.state).worker_state() {
+            WorkerState::Serving(connection) => Ok(connection),
+            WorkerState::Starting => Err(ServeError::VisionUnavailable(
+                "the worker is starting".to_string(),
+            )),
+            WorkerState::Stopping => Err(ServeError::VisionUnavailable(
                 "the service is stopping".to_string(),
             )),
-            _ if state.refused.is_some() => Err(ServeError::VisionUnavailable(format!(
-                "the worker is not started until the active vision models change: {}",
-                state.refused.as_deref().unwrap_or_default()
+            WorkerState::Refused(reason) => Err(ServeError::VisionUnavailable(format!(
+                "the worker is not started until the active vision models change: {reason}"
             ))),
-            _ => Err(ServeError::VisionUnavailable(
+            WorkerState::Restarting => Err(ServeError::VisionUnavailable(
                 "the worker is not running; it is being started again".to_string(),
             )),
         }
@@ -1001,13 +1064,12 @@ impl VisionWorker {
     /// The worker's state as the model routes report it, which they do
     /// whatever that state is (specs/0032, VMT-7).
     pub(crate) fn state_description(&self) -> String {
-        let state = lock(&self.shared.state);
-        match (&state.current, &state.refused) {
-            (_, Some(reason)) => format!("refused: {reason}"),
-            (Some(connection), None) if connection.is_serving() => "serving".to_string(),
-            (Some(_), None) => "starting".to_string(),
-            (None, None) if state.stopping => "stopping".to_string(),
-            (None, None) => "restarting".to_string(),
+        match lock(&self.shared.state).worker_state() {
+            WorkerState::Serving(_) => "serving".to_string(),
+            WorkerState::Starting => "starting".to_string(),
+            WorkerState::Stopping => "stopping".to_string(),
+            WorkerState::Refused(reason) => format!("refused: {reason}"),
+            WorkerState::Restarting => "restarting".to_string(),
         }
     }
 
@@ -1047,7 +1109,10 @@ impl VisionWorker {
             match self.start_once() {
                 Ok(connection) => {
                     let mut state = lock(&self.shared.state);
-                    while connection.alive.load(Ordering::SeqCst) && !state.stopping {
+                    while connection.alive.load(Ordering::SeqCst)
+                        && !state.stopping
+                        && state.models_generation == generation
+                    {
                         state = self
                             .shared
                             .changed
@@ -1063,6 +1128,15 @@ impl VisionWorker {
                         .is_some_and(|current| Arc::ptr_eq(current, &connection))
                     {
                         state.current = None;
+                    }
+                    // A change of the active set while the worker started
+                    // found no worker to stop, so the one that started on
+                    // the old set is stopped here and started on the new.
+                    if state.models_generation != generation {
+                        drop(state);
+                        connection.shut_down();
+                        delay = FIRST_RESTART_DELAY;
+                        continue;
                     }
                 }
                 Err(ServeError::VisionStartRefused(reason)) => {
@@ -1267,7 +1341,10 @@ impl VisionWorker {
             }
             state.current = Some(Arc::clone(&connection));
         }
-        self.greet(&connection, &startup_rx)?;
+        if let Err(error) = self.greet(&connection, &startup_rx) {
+            connection.fail(&format!("the worker could not be greeted: {error}"));
+            return Err(error);
+        }
         self.hand_over(&connection, &startup_rx, &models)?;
         let handed: Vec<String> = models
             .iter()
@@ -1544,5 +1621,50 @@ fn end_unstarted(child: &mut Child) {
     }
     if let Err(error) = child.wait() {
         tracing::warn!(%error, "the vision worker could not be reaped");
+    }
+}
+
+#[cfg(test)]
+mod waiting_tests {
+    use super::*;
+
+    const ENGINEER: &str = "engineer";
+
+    fn waiting_on(request: u64) -> (Waiting, oneshot::Receiver<Result<Answer, ServeError>>) {
+        let mut waiting = Waiting::default();
+        let (sender, receiver) = oneshot::channel();
+        waiting.answers.insert(request, sender);
+        waiting.callers.insert(request, ENGINEER.to_string());
+        (waiting, receiver)
+    }
+
+    /// specs/0144 LCF-23: an abandoned request leaves the callers, while a
+    /// host change the worker still makes for it is recorded with its
+    /// caller, and the worker's answer to it forgets it.
+    #[test]
+    fn an_abandoned_request_leaves_the_callers() {
+        let (mut waiting, _receiver) = waiting_on(7);
+        waiting.abandon(7);
+        assert!(waiting.callers.is_empty());
+        assert!(waiting.answers.is_empty());
+        assert_eq!(waiting.caller_of(7), Some(ENGINEER));
+        assert!(matches!(waiting.finish(7), Finished::Abandoned));
+        assert!(waiting.abandoned.is_empty());
+        assert_eq!(waiting.caller_of(7), None);
+    }
+
+    /// specs/0144 LCF-23: a worker that ends leaves no caller behind, of a
+    /// request waited for or of one abandoned.
+    #[test]
+    fn a_gone_worker_leaves_no_callers() {
+        let (mut waiting, _receiver) = waiting_on(7);
+        let (sender, _second_receiver) = oneshot::channel();
+        waiting.answers.insert(8, sender);
+        waiting.callers.insert(8, ENGINEER.to_string());
+        waiting.abandon(7);
+        assert_eq!(waiting.release().len(), 1);
+        assert!(waiting.callers.is_empty());
+        assert!(waiting.abandoned.is_empty());
+        assert!(waiting.answers.is_empty());
     }
 }

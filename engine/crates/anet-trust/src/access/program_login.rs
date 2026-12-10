@@ -4,7 +4,7 @@
 
 use crate::digest::Sha256Digest;
 use crate::envelope::sign_envelope;
-use crate::errors::SignError;
+use crate::errors::{AccessError, SignError};
 use crate::keys::SignerKeyPair;
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use base64::Engine;
@@ -16,8 +16,10 @@ use std::collections::VecDeque;
 pub const LOGIN_PAYLOAD_TYPE: &str = "application/vnd.anet.login+json";
 pub const CHALLENGE_BYTES: usize = 32;
 pub const CHALLENGE_LIFETIME_SECONDS: i64 = 60;
-/// Unauthenticated callers can ask for challenges, so the table is bounded
-/// and the oldest challenge is dropped when it is full.
+/// Unauthenticated callers can ask for challenges, so the table is bounded.
+/// When it is full of challenges still in their lifetime a new one is
+/// refused: dropping a pending one would let anyone who asks fast enough
+/// end every program's login in progress (specs/0144, LCF-26).
 pub const MAX_OPEN_CHALLENGES: usize = 1024;
 
 /// What the engine hands a program to sign.
@@ -73,6 +75,7 @@ pub(crate) struct ChallengeTable {
     open: VecDeque<OpenChallenge>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ChallengeCheck {
     Accepted,
     Unknown,
@@ -84,12 +87,18 @@ impl ChallengeTable {
         &mut self,
         now: DateTime<Utc>,
         log_id: Sha256Digest,
-    ) -> Result<Challenge, aws_lc_rs::error::Unspecified> {
-        let mut nonce = [0u8; CHALLENGE_BYTES];
-        SystemRandom::new().fill(&mut nonce)?;
-        while self.open.len() >= MAX_OPEN_CHALLENGES {
-            self.open.pop_front();
+    ) -> Result<Challenge, AccessError> {
+        self.open
+            .retain(|open| check_age(open.issued, now) == ChallengeCheck::Accepted);
+        if self.open.len() >= MAX_OPEN_CHALLENGES {
+            return Err(AccessError::TooManyChallenges {
+                open: self.open.len(),
+            });
         }
+        let mut nonce = [0u8; CHALLENGE_BYTES];
+        SystemRandom::new()
+            .fill(&mut nonce)
+            .map_err(|_| AccessError::Random)?;
         self.open.push_back(OpenChallenge { nonce, issued: now });
         Ok(Challenge {
             challenge: BASE64.encode(nonce),
@@ -111,10 +120,48 @@ impl ChallengeTable {
         let Some(open) = self.open.remove(index) else {
             return ChallengeCheck::Unknown;
         };
-        let age = now.signed_duration_since(open.issued);
-        if age.num_seconds() > CHALLENGE_LIFETIME_SECONDS || age.num_seconds() < 0 {
-            return ChallengeCheck::Expired;
+        check_age(open.issued, now)
+    }
+}
+
+fn check_age(issued: DateTime<Utc>, now: DateTime<Utc>) -> ChallengeCheck {
+    let age = now.signed_duration_since(issued);
+    if age.num_seconds() > CHALLENGE_LIFETIME_SECONDS || age.num_seconds() < 0 {
+        return ChallengeCheck::Expired;
+    }
+    ChallengeCheck::Accepted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// specs/0144, LCF-26: a full table refuses a new challenge and keeps
+    /// every pending one; once they expire there is room again.
+    #[test]
+    fn a_full_table_refuses_a_new_challenge_and_keeps_the_pending_ones() {
+        let log_id = Sha256Digest::of_bytes(b"log");
+        let issued = Utc::now();
+        let mut table = ChallengeTable::default();
+        let first = table.issue(issued, log_id).unwrap();
+        for _ in 1..MAX_OPEN_CHALLENGES {
+            table.issue(issued, log_id).unwrap();
         }
-        ChallengeCheck::Accepted
+        let refused = table.issue(issued, log_id);
+        assert!(
+            matches!(
+                refused,
+                Err(AccessError::TooManyChallenges {
+                    open: MAX_OPEN_CHALLENGES
+                })
+            ),
+            "{refused:?}"
+        );
+        let first_nonce = decode_nonce(&first.challenge).unwrap();
+        assert_eq!(table.take(&first_nonce, issued), ChallengeCheck::Accepted);
+
+        let after_lifetime = issued + chrono::Duration::seconds(CHALLENGE_LIFETIME_SECONDS + 1);
+        table.issue(after_lifetime, log_id).unwrap();
+        assert_eq!(table.open.len(), 1);
     }
 }

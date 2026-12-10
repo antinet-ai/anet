@@ -454,10 +454,9 @@ fn runtime_loads_from_its_bundle_and_reserves_its_files() {
         "the C API reports build {build}"
     );
     assert!(loaded.budget.reserved_bytes() >= loaded.files.total_bytes);
-    assert_eq!(
-        DecisionRuntime::attempted_digest(),
-        Some(loaded.digest),
-        "the attempt was not recorded"
+    assert!(
+        matches!(DecisionRuntime::attempt(), crate::RuntimeAttempt::Loaded { digest, .. } if digest == loaded.digest),
+        "the attempt was not recorded as loaded"
     );
     assert!(DecisionRuntime::loaded().is_some());
 }
@@ -507,7 +506,10 @@ fn helper_runtime_with_a_bad_load_order_is_refused() {
         "{result:?}"
     );
     assert!(DecisionRuntime::loaded().is_none());
-    assert_eq!(DecisionRuntime::attempted_digest(), Some(digest));
+    assert!(matches!(
+        DecisionRuntime::attempt(),
+        crate::RuntimeAttempt::Failed { digest: failed } if failed == digest
+    ));
     println!("runtime_refused=library");
 }
 
@@ -554,7 +556,7 @@ fn second_runtime_attempt_is_refused_with_the_first_digest() {
         &big_budget(),
     );
     assert!(
-        matches!(same, Err(LoadRuntimeError::AlreadyAttempted { digest }) if digest == loaded.digest),
+        matches!(same, Err(LoadRuntimeError::AlreadyLoaded { digest }) if digest == loaded.digest),
         "{same:?}"
     );
     let other_site = Site::new();
@@ -569,7 +571,7 @@ fn second_runtime_attempt_is_refused_with_the_first_digest() {
         &big_budget(),
     );
     assert!(
-        matches!(result, Err(LoadRuntimeError::AlreadyAttempted { digest }) if digest == loaded.digest),
+        matches!(result, Err(LoadRuntimeError::AlreadyLoaded { digest }) if digest == loaded.digest),
         "{result:?}"
     );
 }
@@ -1157,7 +1159,10 @@ fn helper_runtime_is_not_handed_out_when_the_load_cannot_be_recorded() {
         "{result:?}"
     );
     assert!(DecisionRuntime::loaded().is_none());
-    assert_eq!(DecisionRuntime::attempted_digest(), Some(digest));
+    assert!(matches!(
+        DecisionRuntime::attempt(),
+        crate::RuntimeAttempt::Failed { digest: failed } if failed == digest
+    ));
     println!("runtime_refused=security_log");
 }
 

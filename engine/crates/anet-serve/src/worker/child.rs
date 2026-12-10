@@ -50,6 +50,8 @@ enum WorkerError {
     Protocol(#[from] ProtocolError),
     #[error("The service sent {0}, which the worker does not expect here")]
     Unexpected(&'static str),
+    #[error("The service asked to unload model {0:?} while its load is in progress")]
+    UnloadDuringLoad(String),
     #[error("The service that started the worker could not be watched: {0}")]
     ServiceWatch(#[from] ProcessWatchError),
     #[error("The budget the service sent cannot be used: {0}")]
@@ -76,11 +78,54 @@ struct Worker {
     /// Held for a whole load, so what one load reserved can be read from
     /// the budget.
     loading: Mutex<()>,
+    /// The names of the loads received and not yet answered.
+    loads_in_progress: Arc<LoadsInProgress>,
     forwarding: tokio::runtime::Runtime,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The models whose load the worker received and has not answered. The
+/// service never unloads a model it is loading, so an unload of one breaks
+/// the protocol: answering it would leave the model loaded once its load
+/// ends (specs/0144, LCF-25).
+#[derive(Default)]
+struct LoadsInProgress {
+    names: Mutex<Vec<String>>,
+}
+
+/// One load in progress, which ends when this is dropped.
+struct LoadInProgress {
+    loads: Arc<LoadsInProgress>,
+    name: String,
+}
+
+impl LoadsInProgress {
+    fn begin(self: &Arc<Self>, name: &str) -> LoadInProgress {
+        lock(&self.names).push(name.to_string());
+        LoadInProgress {
+            loads: Arc::clone(self),
+            name: name.to_string(),
+        }
+    }
+
+    fn refuse_unload(&self, name: &str) -> Result<(), WorkerError> {
+        if lock(&self.names).iter().any(|loading| loading == name) {
+            return Err(WorkerError::UnloadDuringLoad(name.to_string()));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for LoadInProgress {
+    fn drop(&mut self) {
+        let mut names = lock(&self.loads.names);
+        if let Some(index) = names.iter().position(|loading| *loading == self.name) {
+            names.swap_remove(index);
+        }
+    }
 }
 
 /// The entry point of the `anet-worker` executable.
@@ -168,6 +213,7 @@ fn serve() -> Result<(), WorkerError> {
         models: Mutex::new(HashMap::new()),
         generating: Mutex::new(HashMap::new()),
         loading: Mutex::new(()),
+        loads_in_progress: Arc::new(LoadsInProgress::default()),
         forwarding: tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_time()
@@ -244,6 +290,9 @@ impl Worker {
                     let Some(admitted) = self.lifetime.admit() else {
                         return Ok(());
                     };
+                    // Marked here, on the reading thread, so an unload read
+                    // next finds it before the load's own thread starts.
+                    let in_progress = self.loads_in_progress.begin(&name);
                     let descriptors = received.descriptors;
                     spawn("anet-worker load", move || {
                         let reply = match worker.load(LoadRequest {
@@ -261,11 +310,13 @@ impl Worker {
                             Ok(loaded) => loaded,
                             Err(refusal) => refusal,
                         };
+                        drop(in_progress);
                         worker.reply(request, &reply, Vec::new());
                         drop(admitted);
                     })?;
                 }
                 ServiceMessage::Unload { name } => {
+                    self.loads_in_progress.refuse_unload(&name)?;
                     let Some(admitted) = self.lifetime.admit() else {
                         return Ok(());
                     };
@@ -762,5 +813,23 @@ impl ModelFiles for HandedFiles {
 
     fn is_sealed_in_memory(&self) -> bool {
         cfg!(any(target_os = "linux", target_os = "android"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// specs/0144 LCF-25: an unload of a model whose load is in progress is
+    /// refused naming it, and allowed once the load has ended.
+    #[test]
+    fn an_unload_during_its_load_is_refused_naming_it() {
+        let loads = Arc::new(LoadsInProgress::default());
+        let loading = loads.begin("qwen3");
+        loads.refuse_unload("other").unwrap();
+        let refused = loads.refuse_unload("qwen3").unwrap_err();
+        assert!(refused.to_string().contains("\"qwen3\""), "{refused}");
+        drop(loading);
+        loads.refuse_unload("qwen3").unwrap();
     }
 }

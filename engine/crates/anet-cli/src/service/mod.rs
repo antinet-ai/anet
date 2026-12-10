@@ -106,6 +106,13 @@ pub enum ServiceError {
     NothingToRollBackTo(u64),
     #[error("The site setup failed; the service was not installed")]
     SetupFailed,
+    #[error(
+        "{cause}; undoing the steps already taken failed too, so these are left as they are: {left}"
+    )]
+    UndoFailed {
+        cause: Box<ServiceError>,
+        left: String,
+    },
     #[error(transparent)]
     Release(#[from] ReleaseError),
     #[error("Could not {action} {path}: {source}")]
@@ -139,6 +146,58 @@ pub async fn install(budget: Budget, admin: Option<&str>) -> Result<(), ServiceE
 
 pub fn uninstall() -> Result<(), ServiceError> {
     platform::uninstall()
+}
+
+type UndoStep = Box<dyn FnOnce() -> Result<(), ServiceError>>;
+
+/// The steps an install, update or uninstall has taken so far, each with
+/// what puts it back, so a step that fails leaves the machine as it was
+/// before the command ran (specs/0144, LCF-15).
+#[derive(Default)]
+pub struct UndoLog {
+    steps: Vec<(String, UndoStep)>,
+}
+
+impl UndoLog {
+    /// Notes a step just taken and how to put it back.
+    pub fn taken(
+        &mut self,
+        step: impl Into<String>,
+        undo: impl FnOnce() -> Result<(), ServiceError> + 'static,
+    ) {
+        self.steps.push((step.into(), Box::new(undo)));
+    }
+
+    /// Puts back every step taken, newest first, and returns the error
+    /// that stopped the command, naming any step that could not be put
+    /// back.
+    pub fn undo(self, cause: ServiceError) -> ServiceError {
+        let mut left = Vec::new();
+        for (step, undo) in self.steps.into_iter().rev() {
+            if let Err(error) = undo() {
+                left.push(format!("{step} ({error})"));
+            }
+        }
+        if left.is_empty() {
+            cause
+        } else {
+            ServiceError::UndoFailed {
+                cause: Box::new(cause),
+                left: left.join("; "),
+            }
+        }
+    }
+
+    /// Runs `command` against this log, undoing its steps when it fails.
+    pub fn run<T>(
+        mut self,
+        command: impl FnOnce(&mut Self) -> Result<T, ServiceError>,
+    ) -> Result<T, ServiceError> {
+        match command(&mut self) {
+            Ok(value) => Ok(value),
+            Err(cause) => Err(self.undo(cause)),
+        }
+    }
 }
 
 /// Waits until the service answers `GET /health` on its socket (SVC-7).
@@ -194,4 +253,63 @@ fn run_command(program: &str, arguments: &[&str]) -> Result<String, ServiceError
         });
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod undo_tests {
+    use super::{ServiceError, UndoLog};
+    use std::sync::{Arc, Mutex};
+
+    fn failure(text: &str) -> ServiceError {
+        ServiceError::Command {
+            command: text.to_string(),
+            detail: "failed".to_string(),
+        }
+    }
+
+    /// specs/0144, LCF-15: a failed step puts back every step before it,
+    /// newest first, and names a step that could not be put back.
+    #[test]
+    fn a_failed_step_undoes_the_steps_before_it_newest_first() {
+        let undone = Arc::new(Mutex::new(Vec::new()));
+        let result: Result<(), ServiceError> = UndoLog::default().run(|log| {
+            for step in ["account", "release", "unit"] {
+                let undone = Arc::clone(&undone);
+                log.taken(step, move || {
+                    undone.lock().unwrap().push(step);
+                    Ok(())
+                });
+            }
+            Err(failure("systemctl enable"))
+        });
+        assert!(matches!(result, Err(ServiceError::Command { .. })));
+        assert_eq!(*undone.lock().unwrap(), vec!["unit", "release", "account"]);
+
+        let result: Result<(), ServiceError> = UndoLog::default().run(|log| {
+            log.taken("links", || Err(failure("rm")));
+            log.taken("unit", || Ok(()));
+            Err(failure("systemctl enable"))
+        });
+        match result {
+            Err(ServiceError::UndoFailed { cause, left }) => {
+                assert!(matches!(*cause, ServiceError::Command { .. }));
+                assert!(left.starts_with("links"), "{left}");
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let kept = Arc::new(Mutex::new(false));
+        let flag = Arc::clone(&kept);
+        let value = UndoLog::default()
+            .run(|log| {
+                log.taken("unit", move || {
+                    *flag.lock().unwrap() = true;
+                    Ok(())
+                });
+                Ok(7)
+            })
+            .unwrap();
+        assert_eq!(value, 7);
+        assert!(!*kept.lock().unwrap());
+    }
 }

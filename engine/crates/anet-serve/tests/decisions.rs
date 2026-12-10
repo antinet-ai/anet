@@ -502,16 +502,26 @@ async fn decisions_are_recorded_and_explained(
     assert_eq!(body["error"]["type"], "explanation_unknown");
 
     // Actions under the operator's own login (VEN-6).
+    // A reassign leaves the decision open and a dismiss closes it (LCF-2).
     for action in [
-        serde_json::json!({ "action": "confirm" }),
-        serde_json::json!({ "action": "dismiss", "comment": "false alarm" }),
         serde_json::json!({ "action": "reassign", "assignee": "night shift" }),
+        serde_json::json!({ "action": "reassign", "assignee": "day shift" }),
+        serde_json::json!({ "action": "dismiss", "comment": "false alarm" }),
     ] {
         let (status, body) = operator
             .request("POST", &actions_path(&calm_id), Some(action))
             .await;
         assert_eq!(status, 204, "{body}");
     }
+    let (status, body) = operator
+        .request(
+            "POST",
+            &actions_path(&calm_id),
+            Some(serde_json::json!({ "action": "confirm" })),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["type"], "decision_closed");
     let (status, body) = product
         .request(
             "POST",
@@ -578,9 +588,10 @@ async fn decisions_are_recorded_and_explained(
         .filter(|record| record["kind"] == "action" && record["decision"] == calm_id)
         .collect();
     assert_eq!(actions.len(), 3, "{body}");
-    assert_eq!(actions[2]["action"], "reassign");
-    assert_eq!(actions[2]["assignee"], "night shift");
-    assert_eq!(actions[1]["comment"], "false alarm");
+    assert_eq!(actions[0]["action"], "reassign");
+    assert_eq!(actions[0]["assignee"], "night shift");
+    assert_eq!(actions[2]["action"], "dismiss");
+    assert_eq!(actions[2]["comment"], "false alarm");
     assert_eq!(actions[0]["operator"].as_str().unwrap().len(), 64);
     let (status, body) = observer
         .request(

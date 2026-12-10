@@ -79,6 +79,14 @@ impl Worker {
         self.model.is_some() || holds_language
     }
 
+    fn drop_models(&mut self) {
+        self.model = None;
+        #[cfg(card_language_models)]
+        {
+            self.language = None;
+        }
+    }
+
     /// Why no card can take a model: the scan's failure, or that none was found.
     fn no_card_reason(&self) -> String {
         match &self.scan_failure {
@@ -215,6 +223,11 @@ pub fn run() -> Result<(), WorkerError> {
                 Vec::new(),
             ),
         };
+        // specs/0144 LCF-27: after a runtime failure the card's model may be unusable, so the
+        // worker holds none and the service loads it again or stops the worker.
+        if matches!(reply, FromWorker::Failed { .. }) {
+            worker.drop_models();
+        }
         worker.reply(request, &reply, blobs)?;
     }
 }

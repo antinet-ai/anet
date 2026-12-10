@@ -173,16 +173,22 @@ impl Watcher {
                 });
             }
         };
+        if certified.cert != self.identity.current().cert {
+            // A reload the log cannot hold does not take effect, and the
+            // files stay unmatched so the next check tries it again
+            // (specs/0144, LCF-22).
+            let recorded = self.log.record(
+                SecurityEvent::new(SecurityEventKind::NetworkCertificateReloaded, SOURCE)
+                    .field("certificate", leaf_digest),
+            );
+            if let Err(error) = recorded {
+                tracing::error!(%error, "the certificate reload could not be recorded, so the certificate in use is kept");
+                return;
+            }
+            self.identity.replace(certified);
+        }
         self.matched = Some(stamp);
         self.recorded_refusal = None;
-        if certified.cert == self.identity.current().cert {
-            return;
-        }
-        self.identity.replace(certified);
-        self.record(
-            SecurityEvent::new(SecurityEventKind::NetworkCertificateReloaded, SOURCE)
-                .field("certificate", leaf_digest),
-        );
     }
 
     fn pair_stamp(&self) -> Result<PairStamp, String> {
@@ -268,7 +274,7 @@ pub fn watch_certificate_files(
 
 #[cfg(test)]
 mod tests {
-    use super::certified_key;
+    use super::*;
 
     const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tls");
 
@@ -304,5 +310,55 @@ mod tests {
             damaged[position] ^= 0x55;
             let _ = certified_key(&chain, &damaged, &provider);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reload_the_log_cannot_record_does_not_take_effect() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
+        let workspace = anet_test_support::private_temp_dir();
+        let log_directory = workspace.path().join("security-log");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&log_directory)
+            .unwrap();
+        let (log, _key) =
+            anet_trust::SecurityLog::create(anet_trust::SecurityLogConfig::new(&log_directory))
+                .unwrap();
+        let files = CertificateFiles {
+            certificate_chain: workspace.path().join("server.pem"),
+            key: workspace.path().join("server.key"),
+            check_every: CERTIFICATE_CHECK_INTERVAL,
+        };
+        let chain_path = files.certificate_chain.clone();
+        let key_path = files.key.clone();
+        let write_pair = |chain: &str, key: &str| {
+            std::fs::write(&chain_path, fixture(chain)).unwrap();
+            std::fs::write(&key_path, fixture(key)).unwrap();
+            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        write_pair("server.pem", "server.key");
+        let (started, _) =
+            certified_key(&fixture("server.pem"), &fixture("server.key"), &provider).unwrap();
+        let started_chain = started.cert.clone();
+        let identity = Arc::new(ServerIdentity::new(started));
+        let mut watcher = Watcher {
+            files,
+            identity: Arc::clone(&identity),
+            provider,
+            log,
+            matched: None,
+            recorded_refusal: None,
+        };
+        write_pair("renewed-server.pem", "renewed-server.key");
+        // A directory where the key state's temporary file goes stops the
+        // log's key from evolving, so every record fails.
+        std::fs::create_dir(log_directory.join("key.state.tmp")).unwrap();
+
+        watcher.check();
+
+        assert!(identity.current().cert == started_chain);
+        assert!(watcher.matched.is_none());
     }
 }

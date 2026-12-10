@@ -172,6 +172,9 @@ pub struct AlarmRecord {
     /// Whether the condition became active while suppressed, which makes
     /// the alarm new to the operator when suppression ends.
     activated_while_suppressed: bool,
+    /// Whether the condition was active when suppression began, so a
+    /// latching alarm that cleared underneath lands latched.
+    active_when_suppressed: bool,
     /// Whether an alarm that became active and cleared while suppressed
     /// is shown as Return to Normal Unacknowledged afterwards.
     keep_cleared_while_suppressed: bool,
@@ -219,8 +222,12 @@ impl AlarmRecord {
             state: observed.state,
             priority,
             condition_active: observed.condition_active,
-            acknowledged: observed.acknowledged,
+            acknowledged: match observed.state.acknowledged() {
+                Some(acknowledged_by_state) => acknowledged_by_state,
+                None => observed.acknowledged,
+            },
             activated_while_suppressed: false,
+            active_when_suppressed: observed.state.is_suppressed() && observed.condition_active,
             keep_cleared_while_suppressed,
             latching: observed.latching,
             shelving: observed.shelving,
@@ -312,6 +319,7 @@ impl AlarmRecord {
                 time,
             });
         }
+        self.check_shelving_time(event, time)?;
         let next = self.next_state(event)?;
         let from = self.state;
         self.commit(event, next);
@@ -325,6 +333,26 @@ impl AlarmRecord {
             actor,
         });
         Ok(next)
+    }
+
+    /// A timed shelving must end after the event that starts it and may
+    /// expire only once its end is reached, both by the event's own time.
+    fn check_shelving_time(
+        &self,
+        event: AlarmEvent,
+        time: DateTime<Utc>,
+    ) -> Result<(), TransitionError> {
+        match (event, self.shelving) {
+            (AlarmEvent::Shelve(ShelvingKind::Timed { until }), _) if until <= time => {
+                Err(TransitionError::ShelvingEndsBeforeIt { until, time })
+            }
+            (AlarmEvent::ShelvingExpired, Some(ShelvingKind::Timed { until }))
+                if self.state == AlarmState::Shelved && time < until =>
+            {
+                Err(TransitionError::ShelvingNotEnded { until, time })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The transition table of specs/0008. A suppressed state records the
@@ -404,17 +432,29 @@ impl AlarmRecord {
         self.landing_for(false)
     }
 
+    /// A cleared alarm lands as the clearing would have left it unsuppressed:
+    /// a latching alarm that was in alarm during the suppression lands
+    /// latched, acknowledged only if the operator acknowledged it while it
+    /// was active and it did not become active again unseen.
     fn landing_for(&self, active: bool) -> AlarmState {
         if active {
-            if self.acknowledged && !self.activated_while_suppressed {
+            return if self.acknowledged && !self.activated_while_suppressed {
                 AlarmState::Acknowledged
             } else {
                 AlarmState::Unacknowledged
+            };
+        }
+        let new_to_operator = self.activated_while_suppressed && self.keep_cleared_while_suppressed;
+        let in_alarm_during_suppression =
+            self.active_when_suppressed || self.activated_while_suppressed;
+        if !self.acknowledged || new_to_operator {
+            if self.latching && in_alarm_during_suppression {
+                AlarmState::LatchedUnacknowledged
+            } else {
+                AlarmState::ReturnToNormalUnacknowledged
             }
-        } else if !self.acknowledged
-            || (self.activated_while_suppressed && self.keep_cleared_while_suppressed)
-        {
-            AlarmState::ReturnToNormalUnacknowledged
+        } else if self.latching && self.active_when_suppressed {
+            AlarmState::LatchedAcknowledged
         } else {
             AlarmState::Normal
         }
@@ -425,9 +465,14 @@ impl AlarmRecord {
     fn commit(&mut self, event: AlarmEvent, next: AlarmState) {
         match event {
             AlarmEvent::ConditionActive => {
+                let was_active = self.condition_active;
                 self.condition_active = true;
+                // A repeated activation of a condition already active is no
+                // new alarm, so it keeps the acknowledgement.
                 if self.state.is_suppressed() {
-                    self.activated_while_suppressed = true;
+                    if !was_active {
+                        self.activated_while_suppressed = true;
+                    }
                 } else if next == AlarmState::Unacknowledged {
                     self.acknowledged = false;
                 }
@@ -444,10 +489,14 @@ impl AlarmRecord {
             | AlarmEvent::RemoveFromService
             | AlarmEvent::ReturnToService => {}
         }
+        if next.is_suppressed() && !self.state.is_suppressed() {
+            self.active_when_suppressed = self.condition_active;
+        }
         if !next.is_suppressed() {
             self.shelving = None;
             if self.state.is_suppressed() {
                 self.activated_while_suppressed = false;
+                self.active_when_suppressed = false;
             }
             if let Some(acknowledged) = next.acknowledged() {
                 self.acknowledged = acknowledged;
@@ -889,6 +938,147 @@ mod tests {
             record.apply(AlarmEvent::ShelvingExpired, at(9), Actor::System),
             Err(TransitionError::NotDefined { .. })
         ));
+    }
+
+    /// specs/0144, LCF-13: a latching alarm that was in alarm while
+    /// suppressed lands latched when the suppression ends, acknowledged only
+    /// when the operator acknowledged it active before it was suppressed.
+    #[test]
+    fn leaving_suppression_applies_latching() {
+        let mut acknowledged_then_cleared = in_state(AlarmState::Acknowledged, true);
+        acknowledged_then_cleared
+            .apply(
+                AlarmEvent::Shelve(ShelvingKind::Timed { until: at(20) }),
+                at(5),
+                operator(),
+            )
+            .unwrap();
+        acknowledged_then_cleared
+            .apply(AlarmEvent::ConditionCleared, at(6), Actor::System)
+            .unwrap();
+        assert_eq!(
+            acknowledged_then_cleared
+                .apply(AlarmEvent::ShelvingExpired, at(20), Actor::System)
+                .unwrap(),
+            AlarmState::LatchedAcknowledged
+        );
+
+        let mut unacknowledged_then_cleared = in_state(AlarmState::Unacknowledged, true);
+        unacknowledged_then_cleared
+            .apply(AlarmEvent::SuppressByDesign, at(5), Actor::System)
+            .unwrap();
+        unacknowledged_then_cleared
+            .apply(AlarmEvent::ConditionCleared, at(6), Actor::System)
+            .unwrap();
+        assert_eq!(
+            unacknowledged_then_cleared
+                .apply(AlarmEvent::Unsuppress, at(7), Actor::System)
+                .unwrap(),
+            AlarmState::LatchedUnacknowledged
+        );
+
+        let mut active_and_cleared_unseen = in_state(AlarmState::OutOfService, true);
+        active_and_cleared_unseen
+            .apply(AlarmEvent::ConditionActive, at(5), Actor::System)
+            .unwrap();
+        active_and_cleared_unseen
+            .apply(AlarmEvent::ConditionCleared, at(6), Actor::System)
+            .unwrap();
+        assert_eq!(
+            active_and_cleared_unseen
+                .apply(AlarmEvent::ReturnToService, at(7), Actor::Maintenance)
+                .unwrap(),
+            AlarmState::LatchedUnacknowledged
+        );
+
+        let mut one_shot_cleared = in_state(AlarmState::Unacknowledged, true);
+        one_shot_cleared
+            .apply(AlarmEvent::Shelve(ShelvingKind::OneShot), at(5), operator())
+            .unwrap();
+        assert_eq!(
+            one_shot_cleared
+                .apply(AlarmEvent::ConditionCleared, at(6), Actor::System)
+                .unwrap(),
+            AlarmState::LatchedUnacknowledged
+        );
+
+        // Reset before the suppression: nothing was in alarm underneath.
+        let mut reset_before = in_state(AlarmState::LatchedUnacknowledged, true);
+        reset_before
+            .apply(AlarmEvent::Reset, at(5), operator())
+            .unwrap();
+        reset_before
+            .apply(AlarmEvent::SuppressByDesign, at(6), Actor::System)
+            .unwrap();
+        assert_eq!(
+            reset_before
+                .apply(AlarmEvent::Unsuppress, at(7), Actor::System)
+                .unwrap(),
+            AlarmState::ReturnToNormalUnacknowledged
+        );
+    }
+
+    /// specs/0144, LCF-13: a condition already active that is reported
+    /// active again while suppressed is no new alarm, so the operator's
+    /// acknowledgement holds when the suppression ends.
+    #[test]
+    fn a_repeated_activation_while_suppressed_keeps_the_acknowledgement() {
+        let mut record = in_state(AlarmState::Acknowledged, false);
+        record
+            .apply(AlarmEvent::SuppressByDesign, at(5), Actor::System)
+            .unwrap();
+        record
+            .apply(AlarmEvent::ConditionActive, at(6), Actor::System)
+            .unwrap();
+        assert_eq!(
+            record
+                .apply(AlarmEvent::Unsuppress, at(7), Actor::System)
+                .unwrap(),
+            AlarmState::Acknowledged
+        );
+        assert!(record.is_acknowledged());
+    }
+
+    /// specs/0144, LCF-13: a timed shelving is compared with the event's
+    /// own time, both when it starts and when it expires.
+    #[test]
+    fn a_timed_shelving_is_compared_with_the_events_time() {
+        let mut record = in_state(AlarmState::Unacknowledged, false);
+        let before = record.clone();
+        assert_eq!(
+            record.apply(
+                AlarmEvent::Shelve(ShelvingKind::Timed { until: at(5) }),
+                at(5),
+                operator()
+            ),
+            Err(TransitionError::ShelvingEndsBeforeIt {
+                until: at(5),
+                time: at(5)
+            })
+        );
+        assert_eq!(record, before);
+        record
+            .apply(
+                AlarmEvent::Shelve(ShelvingKind::Timed { until: at(20) }),
+                at(5),
+                operator(),
+            )
+            .unwrap();
+        let shelved = record.clone();
+        assert_eq!(
+            record.apply(AlarmEvent::ShelvingExpired, at(19), Actor::System),
+            Err(TransitionError::ShelvingNotEnded {
+                until: at(20),
+                time: at(19)
+            })
+        );
+        assert_eq!(record, shelved);
+        assert_eq!(
+            record
+                .apply(AlarmEvent::ShelvingExpired, at(20), Actor::System)
+                .unwrap(),
+            AlarmState::Unacknowledged
+        );
     }
 
     /// specs/0011, PIP-7: a transition reference names the alarm and the

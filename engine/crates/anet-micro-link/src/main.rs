@@ -307,7 +307,7 @@ fn chat<T: std::io::Read + std::io::Write>(
             written(writeln!(stdout))?;
         } else {
             written(writeln!(stdout))?;
-            if record.end == "stop request" {
+            if record.end == anet_micro_link::ReplyEnd::StopRequest {
                 eprintln!("(stopped)");
             }
             if options.records {

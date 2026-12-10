@@ -129,6 +129,7 @@ fn answer_cut_at_the_limit(reasoning_streamed: bool) -> CallResult {
         text: String::new(),
         finish_reason: Some("length".to_string()),
         refusal: None,
+        stream_end: StreamEnd::EndMarker,
     }
 }
 

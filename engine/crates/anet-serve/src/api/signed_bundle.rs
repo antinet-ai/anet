@@ -143,6 +143,7 @@ async fn read_and_import(
     body: Body,
     staging: &Path,
     read: &BundleRead<'_>,
+    import_hold: Option<super::ModelImportHold>,
 ) -> Result<ImportedBundle, Box<ImportRefusal>> {
     let checks = read.checks;
     let envelope_bytes = envelope_length(headers, read.refused)?;
@@ -247,9 +248,8 @@ async fn read_and_import(
     let store = Arc::clone(&state.store);
     let session = session.clone();
     let source = staging.to_path_buf();
-    tokio::task::spawn_blocking(move || store.import(&session, &source))
-        .await
-        .map_err(|error| ServeError::Engine(format!("the import task failed: {error}")))?
+    super::import_blocking(import_hold, move || store.import(&session, &source))
+        .await?
         .map_err(|error| {
             Box::new(ImportRefusal {
                 error: error.into(),
@@ -288,7 +288,9 @@ pub(super) fn record_refusal(
 /// Reads a signed bundle from the body into a private staging directory
 /// and imports it, removing the staging directory whatever the outcome
 /// and recording every refusal the store did not record itself. The
-/// caller holds the route's import lock and has authorised the session.
+/// caller holds the route's import lock and has authorised the session;
+/// `import_hold`, the model-import lock, is held until the store's import
+/// ends (specs/0144, LCF-11).
 pub(super) async fn import_signed_bundle(
     state: &AppState,
     connection: &ConnectionInfo,
@@ -296,10 +298,20 @@ pub(super) async fn import_signed_bundle(
     headers: &HeaderMap,
     body: Body,
     read: BundleRead<'_>,
+    import_hold: Option<super::ModelImportHold>,
 ) -> Result<ImportedBundle, ServeError> {
     let principal = state.access.pseudonym(session.principal())?;
     let staging = crate::service::StagingDirectory::create(&state.import_directory)?;
-    let outcome = read_and_import(state, session, headers, body, staging.path(), &read).await;
+    let outcome = read_and_import(
+        state,
+        session,
+        headers,
+        body,
+        staging.path(),
+        &read,
+        import_hold,
+    )
+    .await;
     let removed = run_blocking(|| staging.remove());
     match outcome {
         Ok(imported) => {

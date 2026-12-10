@@ -583,6 +583,10 @@ pub(super) async fn import(
         .access
         .authorize(&session, Action::ImportBundle, Resource::Engine)
         .map_err(|error| state.settle(&connection, error.into()))?;
+    // The version check below reads the store, so two imports beside each
+    // other could both pass it; the typed route takes the one model-import
+    // lock the other routes take (specs/0144, LCF-11).
+    let import_hold = state.hold_model_import()?;
     let settings = state.settings();
     let (header, mut reader): (ImportHeader, _) = read_import_description(
         &headers,
@@ -636,7 +640,7 @@ pub(super) async fn import(
         let session_for_import = session.clone();
         let store = Arc::clone(&state.store);
         let version = header.version;
-        tokio::task::spawn_blocking(move || {
+        super::import_blocking(Some(import_hold), move || {
             sign_bundle_directory(
                 &staged_directory,
                 &BundleSpec {
@@ -650,8 +654,7 @@ pub(super) async fn import(
             )?;
             Ok::<_, ServeError>(store.import(&session_for_import, &staged_directory)?)
         })
-        .await
-        .map_err(|error| ServeError::Engine(format!("the import task failed: {error}")))?
+        .await?
     }
     .await;
     let removed = staging.remove();

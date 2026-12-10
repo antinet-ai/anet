@@ -86,6 +86,14 @@ pub fn record_from_snapshot(
     let shelving = match snapshot.shelving {
         ShelvingSnapshot::Unshelved => None,
         ShelvingSnapshot::OneShot => Some(ShelvingKind::OneShot),
+        ShelvingSnapshot::Timed { until }
+            if state == AlarmState::Shelved && until <= snapshot.event_time =>
+        {
+            return Err(SnapshotError::ShelvingEnded {
+                until,
+                event_time: snapshot.event_time,
+            });
+        }
         ShelvingSnapshot::Timed { until } => Some(ShelvingKind::Timed { until }),
     };
     Ok(AlarmRecord::observed(
@@ -237,6 +245,39 @@ mod tests {
         );
         let record = record_from_snapshot(&active_latched, &bands, true).unwrap();
         assert!(record.is_latching());
+    }
+
+    /// specs/0144, LCF-13: a cleared, unacknowledged condition the server no
+    /// longer retains is Normal, and its record is acknowledged as Normal
+    /// says.
+    #[test]
+    fn a_snapshot_never_builds_normal_unacknowledged() {
+        let mut not_retained = snapshot();
+        not_retained.acknowledged = false;
+        not_retained.retain = false;
+        let bands = PriorityBands::new(401, 601, 801, None).unwrap();
+        let record = record_from_snapshot(&not_retained, &bands, true).unwrap();
+        assert_eq!(record.state(), AlarmState::Normal);
+        assert!(record.is_acknowledged());
+    }
+
+    /// specs/0144, LCF-13: a timed shelving that ended by the snapshot's own
+    /// time is refused, not built as shelved.
+    #[test]
+    fn a_snapshot_shelved_past_its_end_is_refused() {
+        let bands = PriorityBands::new(401, 601, 801, None).unwrap();
+        let mut ended = snapshot();
+        ended.active = true;
+        ended.shelving = ShelvingSnapshot::Timed {
+            until: ended.event_time,
+        };
+        assert_eq!(
+            record_from_snapshot(&ended, &bands, true),
+            Err(SnapshotError::ShelvingEnded {
+                until: ended.event_time,
+                event_time: ended.event_time
+            })
+        );
     }
 
     /// ALM-5: the refusals, and the record carries the shelving.

@@ -34,6 +34,13 @@ pub(crate) enum PositionKey {
     },
 }
 
+/// A decode was planned for a request that holds no chosen token to decode,
+/// a state no step leads to; the request fails rather than be planned
+/// again for ever (specs/0144, LCF-27).
+#[derive(Debug, thiserror::Error)]
+#[error("A decode step was planned for a request that has no chosen token to decode")]
+pub(crate) struct NoChosenTokenToDecode;
+
 /// Whose stored prefixes a request may start from, and where else its
 /// state is stored on the way.
 pub(crate) struct CacheUse {
@@ -85,6 +92,9 @@ pub(crate) struct ActiveRequest {
     /// Tells each token of the answer apart as reasoning, answer or
     /// marker (specs/0139).
     reasoning: ReasoningReader,
+    /// Where the last token's text went, which is where bytes of a
+    /// character it left unfinished go when the answer ends.
+    last_token_place: Option<TokenPlace>,
 }
 
 impl ActiveRequest {
@@ -131,6 +141,7 @@ impl ActiveRequest {
             text_decoder: encoding_rs::UTF_8.new_decoder(),
             response: String::new(),
             reasoning,
+            last_token_place: None,
         }
     }
 
@@ -210,6 +221,11 @@ impl ActiveRequest {
         self.cached_positions.get_or_insert(positions);
     }
 
+    /// The token chosen from the last logits, taken to be decoded.
+    pub(crate) fn take_chosen_token(&mut self) -> Result<SelectedToken, NoChosenTokenToDecode> {
+        self.chosen_token.take().ok_or(NoChosenTokenToDecode)
+    }
+
     pub(crate) fn record_decoded(&mut self, token: i32) {
         self.decoded_answer.push(token);
         self.history.push(token);
@@ -258,11 +274,12 @@ impl ActiveRequest {
             self.text_decoder
                 .decode_to_string(&token_bytes, &mut text, false);
         let kind = self.reasoning.kind_of(selected.token);
-        let output = match self
+        let place = self
             .reasoning
             .read(kind, &text)
-            .map_err(EmitError::Reasoning)?
-        {
+            .map_err(EmitError::Reasoning)?;
+        self.last_token_place = Some(place);
+        let output = match place {
             TokenPlace::Answer => {
                 self.response.push_str(&text);
                 WriteOutput::Token(text)
@@ -273,7 +290,29 @@ impl ActiveRequest {
         Ok(self.output_tx.send(output).is_ok())
     }
 
-    pub(crate) fn finish(self, at_context_limit: bool) {
+    /// The bytes of a character the answer's last token left unfinished,
+    /// decoded as a replacement character into the place that token's text
+    /// went (specs/0144, LCF-27).
+    fn flush_unfinished_character(&mut self) -> Option<WriteOutput> {
+        let text = flush_text_decoder(&mut self.text_decoder);
+        if text.is_empty() {
+            return None;
+        }
+        match self.last_token_place? {
+            TokenPlace::Answer => {
+                self.response.push_str(&text);
+                Some(WriteOutput::Token(text))
+            }
+            TokenPlace::Reasoning => Some(WriteOutput::Reasoning(text)),
+            TokenPlace::Hidden => None,
+        }
+    }
+
+    pub(crate) fn finish(mut self, at_context_limit: bool) {
+        if let Some(flushed) = self.flush_unfinished_character() {
+            // The caller may have stopped listening.
+            let _ = self.output_tx.send(flushed);
+        }
         // The caller may have stopped listening.
         let _ = self.output_tx.send(WriteOutput::ReasoningTokens(
             self.reasoning.reasoning_tokens(),
@@ -302,6 +341,20 @@ impl ActiveRequest {
     }
 }
 
+/// Ends the decoder's input, so the bytes of an unfinished character come
+/// out as a replacement character.
+fn flush_text_decoder(decoder: &mut encoding_rs::Decoder) -> String {
+    const FLUSH_ROOM_BYTES: usize = 16;
+    let mut text = String::new();
+    loop {
+        text.reserve(FLUSH_ROOM_BYTES);
+        let (result, _bytes_read, _had_errors) = decoder.decode_to_string(&[], &mut text, true);
+        if result == encoding_rs::CoderResult::InputEmpty {
+            return text;
+        }
+    }
+}
+
 /// The error's text followed by each source's text that it does not
 /// already contain, so the cause a caller reads names the root failure.
 fn error_with_sources(error: &(dyn std::error::Error + 'static)) -> String {
@@ -317,3 +370,7 @@ fn error_with_sources(error: &(dyn std::error::Error + 'static)) -> String {
     }
     text
 }
+
+#[cfg(test)]
+#[path = "engine_request_tests.rs"]
+pub(crate) mod tests;

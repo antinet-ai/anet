@@ -6,6 +6,9 @@
 pub mod chat;
 pub mod frame;
 pub mod records;
+pub mod states;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod testing;
 
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
@@ -14,6 +17,7 @@ pub use chat::{ChatInfo, ChatLoadRecord, ChatRecord, PromptRead};
 use frame::{ANSWER_BIT, ERROR_TYPE, Frame, Parsed, Parser, RequestType};
 pub use records::{Answer, DeviceError, Info, LoadRecord, OperatorInfo};
 pub use serialport::SerialPort;
+pub use states::{ChatModelState, ReplyEnd, ScreenState, SlotState, TextMode};
 
 /// The device's code for a request that is out of sequence; its answer names the next sequence.
 pub(crate) const SEQUENCE_ERROR: u16 = 2;
@@ -37,6 +41,15 @@ pub enum LinkError {
     Timeout(Duration),
     #[error("the device refused the request (code {}): {}", .0.code, .0.message)]
     Device(DeviceError),
+    #[error(
+        "the device sent an error for request {found} while request {expected} waited (code {}): {}",
+        .error.code, .error.message
+    )]
+    ErrorOfAnotherRequest {
+        expected: u32,
+        found: u32,
+        error: DeviceError,
+    },
     #[error("the device's record is malformed: {0}")]
     Record(&'static str),
     #[error("the model is empty")]
@@ -77,6 +90,9 @@ pub struct Link<T: Read + Write> {
     parser: Parser,
     pub(crate) sequence: u32,
     device_log: Vec<u8>,
+    /// A chat reply the engine gave up on: the board was told to stop, and what it still sends
+    /// for that request is read and dropped before the next request goes out.
+    pub(crate) abandoned_reply: Option<u32>,
 }
 
 impl<T: Read + Write> Link<T> {
@@ -86,6 +102,7 @@ impl<T: Read + Write> Link<T> {
             parser: Parser::default(),
             sequence: 0,
             device_log: Vec::new(),
+            abandoned_reply: None,
         }
     }
 
@@ -101,17 +118,19 @@ impl<T: Read + Write> Link<T> {
     ) -> Result<Frame, LinkError> {
         let mut byte = [0u8; 1];
         loop {
+            while let Some(parsed) = self.parser.next_found() {
+                match parsed {
+                    Parsed::Outside(outside) => self.device_log.push(outside),
+                    Parsed::Damaged(reason) => return Err(LinkError::Damaged(reason)),
+                    Parsed::Frame(frame) => return Ok(frame),
+                }
+            }
             if Instant::now() > deadline {
                 return Err(LinkError::Timeout(limit));
             }
             match self.transport.read(&mut byte) {
                 Ok(0) => continue,
-                Ok(_) => match self.parser.push(byte[0]) {
-                    None => {}
-                    Some(Parsed::Outside(outside)) => self.device_log.push(outside),
-                    Some(Parsed::Damaged(reason)) => return Err(LinkError::Damaged(reason)),
-                    Some(Parsed::Frame(frame)) => return Ok(frame),
-                },
+                Ok(_) => self.parser.push(byte[0]),
                 Err(error) if error.kind() == std::io::ErrorKind::TimedOut => continue,
                 Err(error) => return Err(LinkError::Port(error)),
             }
@@ -124,6 +143,7 @@ impl<T: Read + Write> Link<T> {
         payload: &[u8],
         limit: Duration,
     ) -> Result<Frame, LinkError> {
+        self.finish_abandoned_reply()?;
         let deadline = Instant::now() + limit;
         let sequence = self.sequence.wrapping_add(1);
         self.transport
@@ -131,17 +151,17 @@ impl<T: Read + Write> Link<T> {
         self.transport.flush()?;
         loop {
             let answer = self.read_frame(deadline, limit)?;
-            // An answer to an earlier request that timed out is skipped; one to a later sequence
-            // cannot exist.
-            if answer.sequence != sequence && answer.frame_type != ERROR_TYPE {
-                continue;
-            }
             if answer.frame_type == ERROR_TYPE {
-                let error = records::decode_error(&answer.payload)?;
+                let error = error_of_request(&answer, sequence)?;
                 if error.code != SEQUENCE_ERROR {
                     self.sequence = sequence;
                 }
                 return Err(LinkError::Device(error));
+            }
+            // An answer to an earlier request that timed out is skipped; one to a later sequence
+            // cannot exist.
+            if answer.sequence != sequence {
+                continue;
             }
             if answer.frame_type != request as u8 | ANSWER_BIT {
                 return Err(LinkError::UnexpectedAnswer {
@@ -272,6 +292,19 @@ impl<T: Read + Write> Link<T> {
     }
 }
 
+/// The device's error in `frame`, refused when it answers a request other than `sequence`.
+pub(crate) fn error_of_request(frame: &Frame, sequence: u32) -> Result<DeviceError, LinkError> {
+    let error = records::decode_error(&frame.payload)?;
+    if frame.sequence != sequence {
+        return Err(LinkError::ErrorOfAnotherRequest {
+            expected: sequence,
+            found: frame.sequence,
+            error,
+        });
+    }
+    Ok(error)
+}
+
 /// Espressif's USB serial and JTAG unit, which every ESP32-S3 board answers on.
 const ESPRESSIF_USB_VENDOR: u16 = 0x303A;
 const ESP32S3_USB_SERIAL_JTAG: u16 = 0x1001;
@@ -334,3 +367,6 @@ mod tests;
 
 #[cfg(test)]
 mod board_tests;
+
+#[cfg(test)]
+mod lifecycle_tests;

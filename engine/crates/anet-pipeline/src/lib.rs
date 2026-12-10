@@ -241,6 +241,10 @@ pub enum PipelineError {
         "Decision {decision} was recorded as sent to a person, but the explanation worker is gone and nothing was written for it"
     )]
     ExplanationLost { decision: DecisionId },
+    #[error(
+        "The case needs a person, but the explanation worker has ended, so the decision was not recorded"
+    )]
+    ExplanationWorkerGone,
     #[error("The explanation limit must be at least 1")]
     ExplanationLimitZero,
     #[error(
@@ -397,6 +401,9 @@ impl<T: Task> Pipeline<T> {
             return Err(PipelineError::ConfidenceOutOfRange(verdict.confidence));
         }
         let to_person = verdict.confidence < self.threshold;
+        if to_person && !self.explanation_worker_is_running() {
+            return Err(PipelineError::ExplanationWorkerGone);
+        }
         let id = self.records.record_decision(DecisionInput {
             time: now,
             input: InputReference {
@@ -427,10 +434,19 @@ impl<T: Task> Pipeline<T> {
         Ok(Decision { id, verdict, route })
     }
 
+    /// Whether the explanation thread still takes jobs; a decision is not
+    /// recorded as sent to a person once it is gone (specs/0144, LCF-28).
+    fn explanation_worker_is_running(&self) -> bool {
+        self.explanation_worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+    }
+
     /// Hands the job to the worker while the run lock is held, so the
-    /// queue order is the record order (EXP-2). A worker that is gone
-    /// leaves the handle to report the loss. A full queue refuses the
-    /// explanation and records the refusal now (specs/0090 EQB-2).
+    /// queue order is the record order (EXP-2). A worker that ended after
+    /// the decision was recorded has its loss recorded as the explanation's
+    /// outcome. A full queue refuses the explanation and records the
+    /// refusal now (specs/0090 EQB-2).
     fn queue_explanation(
         &self,
         decision: DecisionId,
@@ -449,10 +465,19 @@ impl<T: Task> Pipeline<T> {
         if let Some(queue) = &self.explanation_queue {
             match queue.try_send(job) {
                 Ok(()) => {}
-                Err(mpsc::TrySendError::Full(job)) => self.refuse_explanation(job),
-                // The worker thread has ended; the job's reply sender is
-                // dropped with the job, so `wait` sees the loss.
-                Err(mpsc::TrySendError::Disconnected(_)) => {}
+                Err(mpsc::TrySendError::Full(job)) => {
+                    let refusal = PipelineError::ExplanationQueueFull {
+                        decision: job.decision,
+                        limit: self.explanation_limit,
+                    };
+                    self.record_unwritten_explanation(job, refusal);
+                }
+                Err(mpsc::TrySendError::Disconnected(job)) => {
+                    let loss = PipelineError::ExplanationLost {
+                        decision: job.decision,
+                    };
+                    self.record_unwritten_explanation(job, loss);
+                }
             }
         }
         PendingExplanation {
@@ -463,13 +488,9 @@ impl<T: Task> Pipeline<T> {
         }
     }
 
-    /// EQB-2 and EQB-3: the refused explanation's record, written now, and
-    /// the handle's answer.
-    fn refuse_explanation(&self, job: ExplanationJob) {
-        let refusal = PipelineError::ExplanationQueueFull {
-            decision: job.decision,
-            limit: self.explanation_limit,
-        };
+    /// EQB-2 and EQB-3: the record of an explanation that will not be
+    /// written, written now, and the handle's answer.
+    fn record_unwritten_explanation(&self, job: ExplanationJob, refusal: PipelineError) {
         let record = ExplanationRecord {
             decision: job.decision,
             time: job.time,

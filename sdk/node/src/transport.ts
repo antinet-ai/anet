@@ -6,9 +6,13 @@
  * logged in. The fetch also owns the credentials: it strips whatever
  * `authorization` or `x-api-key` a caller such as the OpenAI client adds, and
  * sends the logged-in person's token, or nothing, so the service knows a
- * program by its account.
+ * program by its account. When that connection closes, the session ends with
+ * it: the next connection drops the token and its request fails as
+ * `session_ended` (specs/0144, LCF-17), rather than carry a dead token or run
+ * as the program.
  */
-import { Agent, Headers, fetch as undiciFetch } from "undici";
+import { Agent, Headers, buildConnector, fetch as undiciFetch } from "undici";
+import { AnetError } from "./errors.ts";
 
 export const UNIX_SOCKET = "/var/run/anet/anet.sock";
 export const WINDOWS_PIPE = "\\\\.\\pipe\\anet";
@@ -48,6 +52,25 @@ export interface Credentials {
   token: string | null;
 }
 
+export const SESSION_ENDED = "session_ended";
+
+/**
+ * Called as a connection opens: a token belongs to an earlier one, whose
+ * close ended the person's session, so it is dropped and the request that
+ * asked for the connection is refused.
+ */
+export function endSessionForNewConnection(credentials: Credentials): AnetError | null {
+  if (credentials.token === null) {
+    return null;
+  }
+  credentials.token = null;
+  return new AnetError(
+    null,
+    SESSION_ENDED,
+    "the connection that held the logged-in session closed, and the session ended with it; log in again",
+  );
+}
+
 export function authorise(headers: Headers, credentials: Credentials): void {
   headers.delete("authorization");
   headers.delete("x-api-key");
@@ -63,10 +86,17 @@ export interface Connection {
 }
 
 export function openConnection(socket: string, credentials: Credentials, timeouts: Timeouts): Connection {
+  const openSocket = buildConnector({ socketPath: socket, timeout: timeouts.connectMs });
   const agent = new Agent({
-    socketPath: socket,
     connections: 1,
-    connectTimeout: timeouts.connectMs,
+    connect: (options, callback) => {
+      const ended = endSessionForNewConnection(credentials);
+      if (ended !== null) {
+        callback(ended, null);
+        return;
+      }
+      openSocket(options, callback);
+    },
     headersTimeout: timeouts.requestMs,
     bodyTimeout: timeouts.requestMs,
     keepAliveTimeout: LONGEST_TIMER_MS,

@@ -15,7 +15,7 @@ use anet_pipeline::{
     JsonTask, PendingExplanation, Pipeline, PipelineError, Route, TaskError,
     explanation_system_prompt, explanation_user_message,
 };
-use anet_records::{DecisionId, DecisionRecords, OperatorAction};
+use anet_records::{DecisionId, DecisionRecords, OperatorAction, RecordsError};
 use anet_trust::{
     AccessControl, Action, BundleKind, BundleSummary, ModelRole, ModelStore, Resource,
     SecurityEvent, SecurityEventKind, SecurityLog, ServeSettings, Session, Sha256Digest,
@@ -395,7 +395,9 @@ impl LoadedTask {
 }
 
 /// A pipeline error as the client sees it: a refusal keeps its status, a
-/// bad case names the field, and anything else is the engine's (VEN-4).
+/// bad case names the field, an action on a decision never recorded or
+/// already closed is the client's (specs/0144, LCF-2), and anything else
+/// is the engine's (VEN-4).
 fn pipeline_error(error: PipelineError) -> ServeError {
     match error {
         PipelineError::Access(error) => ServeError::Access(error),
@@ -403,6 +405,9 @@ fn pipeline_error(error: PipelineError) -> ServeError {
             field: "case",
             reason,
         },
+        PipelineError::Records(
+            error @ (RecordsError::DecisionNeverRecorded(_) | RecordsError::DecisionClosed { .. }),
+        ) => ServeError::Records(error),
         other => ServeError::Pipeline(other),
     }
 }
@@ -718,18 +723,11 @@ impl Tasks {
         let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
         self.registration(name)?;
         access.authorize(session, Action::UnloadModel, Resource::Engine)?;
-        let Some(task) = self
-            .loaded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(name)
-        else {
+        let Some(task) = self.take_unused(name)? else {
             return Ok(false);
         };
         let explanation_model = task.explanation_model.clone();
         let model_digest = task.model_digest;
-        // Every handle to the task is gone once the map's is, except a
-        // request still running on it, which finishes first.
         drop(task);
         engine.unpin(&explanation_model)?;
         log.record(
@@ -739,6 +737,33 @@ impl Tasks {
                 .field("principal", access.pseudonym(session.principal())?),
         )?;
         Ok(true)
+    }
+
+    /// Takes the loaded task `name` out of the table, or `None` when it is
+    /// not loaded. A reader takes its handle under the table's lock, so with
+    /// the lock held the count says whether a request still runs on the
+    /// task; while one does, the unload is refused, since the task's
+    /// explanation model must stay pinned until it ends (specs/0144, LCF-20).
+    fn take_unused(&self, name: &str) -> Result<Option<Arc<LoadedTask>>, ServeError> {
+        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        match loaded.get(name) {
+            None => Ok(None),
+            Some(task) if Arc::strong_count(task) > 1 => {
+                Err(ServeError::TaskInUse(name.to_string()))
+            }
+            Some(_) => Ok(loaded.remove(name)),
+        }
+    }
+
+    /// The bundles the loaded tasks run on: each task's model and runtime,
+    /// and the decision runtime the process holds (specs/0144, LCF-4).
+    pub fn loaded_bundles(&self) -> Vec<Sha256Digest> {
+        let loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        loaded
+            .values()
+            .flat_map(|task| [task.model_digest, task.runtime_digest])
+            .chain(DecisionRuntime::loaded().map(|runtime| runtime.bundle_digest()))
+            .collect()
     }
 
     /// Unloads every task at shutdown, releasing nothing the engine's own
@@ -925,6 +950,71 @@ mod tests {
 
     fn never_waits(_source: TextSource) -> Waited<TextSource> {
         panic!("a stored outcome is read without a wait")
+    }
+
+    struct NoDecisions;
+
+    impl DecisionSurface for NoDecisions {
+        fn decide(
+            &self,
+            _session: &Session,
+            _case: &serde_json::Value,
+            _now: DateTime<Utc>,
+            _caller_request_id: Option<String>,
+        ) -> Result<Decision, PipelineError> {
+            unreachable!("the test decides nothing")
+        }
+
+        fn act(
+            &self,
+            _session: &Session,
+            _decision: DecisionId,
+            _action: OperatorAction,
+            _comment: Option<String>,
+            _now: DateTime<Utc>,
+        ) -> Result<(), PipelineError> {
+            unreachable!("the test acts on nothing")
+        }
+    }
+
+    #[test]
+    fn a_task_is_not_unloaded_while_a_reader_holds_it() {
+        let tasks = Tasks::new(
+            Vec::new(),
+            None,
+            None,
+            crate::board::Boards::new(None, None),
+        );
+        let task = Arc::new(LoadedTask {
+            name: "task".to_string(),
+            model_digest: Sha256Digest::of_bytes(b"model"),
+            model_version: 1,
+            runtime_digest: Sha256Digest::of_bytes(b"runtime"),
+            explanation_model: "explainer".to_string(),
+            threshold: 0.5,
+            pipeline: Box::new(NoDecisions),
+            explanations: Mutex::new(ExplanationTable {
+                slots: HashMap::new(),
+                order: VecDeque::new(),
+                max: 1,
+                retention: Duration::from_secs(1),
+            }),
+        });
+        tasks
+            .loaded
+            .lock()
+            .unwrap()
+            .insert("task".to_string(), Arc::clone(&task));
+
+        assert!(matches!(
+            tasks.take_unused("task"),
+            Err(ServeError::TaskInUse(name)) if name == "task"
+        ));
+        assert!(tasks.loaded.lock().unwrap().contains_key("task"));
+
+        drop(task);
+        assert!(tasks.take_unused("task").unwrap().is_some());
+        assert!(tasks.take_unused("task").unwrap().is_none());
     }
 
     #[tokio::test]

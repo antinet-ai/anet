@@ -1,3 +1,4 @@
+use crate::records::DecisionId;
 use anet_trust::errors::{AccessError, KeyError, SecurityLogError};
 use chrono::NaiveDate;
 use std::path::PathBuf;
@@ -36,4 +37,13 @@ pub enum RecordsError {
     Random,
     #[error("The decision's answer is not valid: {0}")]
     InvalidAnswer(String),
+    #[error("No decision {0} was ever recorded, so it cannot be acted on")]
+    DecisionNeverRecorded(DecisionId),
+    #[error("Decision {decision} was closed by {closed_by}, so it takes no further action")]
+    DecisionClosed {
+        decision: DecisionId,
+        closed_by: &'static str,
+    },
+    #[error("The decision index {path} is not usable: {reason}")]
+    DecisionIndex { path: PathBuf, reason: String },
 }

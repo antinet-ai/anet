@@ -213,9 +213,7 @@ pub(super) async fn import(
         .access
         .site_signing_key_pair(&session)
         .map_err(|error| state.settle(&connection, error.into()))?;
-    let Ok(_import) = state.model_import.try_lock() else {
-        return Err(ServeError::ModelImportBusy.into());
-    };
+    let import_hold = state.hold_model_import()?;
     let settings = state.settings();
     let (description, mut reader): (ModelImportDescription, _) = read_import_description(
         &headers,
@@ -251,7 +249,7 @@ pub(super) async fn import(
             base_bundle: None,
             entry,
         };
-        tokio::task::spawn_blocking(move || {
+        super::import_blocking(Some(import_hold), move || {
             if for_board {
                 let ports_path = staged_directory.join(PORTS_FILE);
                 let ports =
@@ -264,8 +262,7 @@ pub(super) async fn import(
             sign_bundle_directory(&staged_directory, &spec, &signer)?;
             Ok::<_, ServeError>(store.import(&session_for_import, &staged_directory)?)
         })
-        .await
-        .map_err(|error| ServeError::Engine(format!("the import task failed: {error}")))?
+        .await?
     }
     .await;
     let removed = staging.remove();

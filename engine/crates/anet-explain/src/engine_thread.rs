@@ -317,6 +317,7 @@ impl<'model> EngineThread<'model> {
     ) -> Result<AcceptedRequest, EngineRequestError> {
         let prompt = self.render(&request, true)?;
         let prompt_tokens = prompt.n_tokens() as u32;
+        let prompt_cells = prompt.n_cells() as u32;
         let shared_head_end = if self.prefix_store.stores_shared_heads()
             && !request.fresh_context
             && request.media.is_empty()
@@ -355,7 +356,7 @@ impl<'model> EngineThread<'model> {
             has_grammar,
             prompt_tail,
         );
-        let cells_after_prompt = self.context.context_cells().saturating_sub(prompt_tokens);
+        let cells_after_prompt = self.context.context_cells().saturating_sub(prompt_cells);
         let output_limit = request
             .max_response_tokens
             .map_or(cells_after_prompt, NonZeroU32::get);
@@ -365,6 +366,7 @@ impl<'model> EngineThread<'model> {
                     id,
                     class,
                     prompt_tokens,
+                    prompt_cells,
                     output_limit,
                 },
                 self.started_at.elapsed(),
@@ -442,14 +444,14 @@ impl<'model> EngineThread<'model> {
         );
         let prompt = render_messages(&messages)?;
         let context_cells = self.context.context_cells();
-        if !shorten_to_fit || (prompt.n_tokens() as u64) < u64::from(context_cells) {
+        if !shorten_to_fit || (prompt.n_cells() as u64) < u64::from(context_cells) {
             return Ok(prompt);
         }
         let shortened = shifted_messages(
             &messages,
             context_cells,
             !request.media.is_empty(),
-            |messages| Ok(render_messages(messages)?.n_tokens()),
+            |messages| Ok(render_messages(messages)?.n_cells()),
         )?;
         Ok(render_messages(&shortened)?)
     }

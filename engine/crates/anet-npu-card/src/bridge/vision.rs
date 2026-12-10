@@ -145,7 +145,7 @@ impl VisionModel {
         if code != OK {
             return Err(error_from(code, &message));
         }
-        Ok((super::language::end_of(end), pieces))
+        Ok((super::language::end_of(end)?.reported(), pieces))
     }
 }
 

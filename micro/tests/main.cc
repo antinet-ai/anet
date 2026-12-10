@@ -33,6 +33,8 @@ const TestCase kTests[] = {
      ARestartServesTheActiveSlotOnlyIfItVerifies},
     {"bad frames and sequences change nothing", BadFramesAndSequencesChangeNothing},
     {"a failed state write keeps the earlier model", AFailedStateWriteKeepsTheEarlierModel},
+    {"a cut-off upload keeps the earlier model while none is served",
+     ACutOffUploadKeepsTheEarlierModelWhileNoneIsServed},
 #endif
 #if defined(ANET_MICRO_STM32N6_NPU)
     {"a verified file that is not a relocatable model is refused",

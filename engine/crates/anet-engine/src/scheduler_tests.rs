@@ -29,6 +29,7 @@ pub(crate) fn request(
         id: RequestId(id),
         class,
         prompt_tokens,
+        prompt_cells: prompt_tokens,
         output_limit,
     }
 }
@@ -304,6 +305,24 @@ fn an_overdue_request_that_does_not_fit_holds_back_later_ones_that_would() {
 
     simulation.run_until_idle();
     assert_eq!(simulation.order_of_first_work(), vec![0, 1, 2]);
+}
+
+/// specs/0144, LCF-12: an image under M-RoPE takes fewer positions than cells, and the prompt is
+/// fitted by the cells it fills.
+#[test]
+fn a_prompt_is_fitted_by_its_cells_not_its_positions() {
+    let mut scheduler = Scheduler::new(settings(1, 100));
+    let image_prompt = NewRequest {
+        prompt_cells: 120,
+        ..standard(0, 20, 4)
+    };
+    assert_eq!(
+        scheduler.submit(image_prompt, Duration::ZERO),
+        Err(SubmitError::NeverFits {
+            needed: 121,
+            context_cells: 100
+        })
+    );
 }
 
 #[test]

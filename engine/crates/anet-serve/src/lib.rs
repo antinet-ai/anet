@@ -12,6 +12,7 @@ pub mod config;
 pub mod decisions;
 pub mod engine;
 pub mod errors;
+mod first_request;
 pub mod listener;
 pub mod lm_worker;
 pub mod npu_card;

@@ -145,11 +145,20 @@ pub fn run<B: LanguageBackend>() -> Result<(), WorkerError> {
                 format!("{} runs language models handed as their files", B::LABEL),
             )),
         };
+        worker.after_answer(&answer);
         worker.reply(request, &answer)?;
     }
 }
 
 impl<B: LanguageBackend> Worker<B> {
+    /// specs/0144 LCF-27: after a runtime failure the model may be unusable, so the worker holds
+    /// none and the service loads it again or stops the worker.
+    fn after_answer(&mut self, answer: &FromWorker) {
+        if matches!(answer, FromWorker::Failed { .. }) {
+            self.model = None;
+        }
+    }
+
     fn reply(&mut self, request: u64, message: &FromWorker) -> Result<(), WorkerError> {
         let packet = Packet::message(request, message, Vec::new())?;
         self.writer
@@ -396,4 +405,89 @@ fn json_array(objects: &[String]) -> Result<String, String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     serde_json::to_string(&parsed).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::Opened;
+
+    const DEVICE: &str = "CPU";
+
+    /// A runtime whose every answer fails.
+    struct FailingRuntime;
+
+    impl LanguageBackend for FailingRuntime {
+        const RUNTIME: &'static str = "the failing test runtime";
+        const LABEL: &'static str = "the test language worker";
+
+        fn devices() -> Result<Vec<String>, RuntimeError> {
+            Ok(vec![DEVICE.to_string()])
+        }
+
+        fn open(_files: ModelFiles<'_>) -> Result<Opened<Self>, Refusal> {
+            Err(refusal(
+                RefusalCode::UnsupportedModel,
+                "the test runtime opens nothing",
+            ))
+        }
+
+        fn generate(
+            &mut self,
+            _request: &AnswerRequest<'_>,
+            _events: AnswerEvents<'_>,
+        ) -> Result<(u32, AnswerEnd), RuntimeError> {
+            Err(RuntimeError::Failed("the test runtime failed".to_string()))
+        }
+
+        fn count(&mut self, _prompt: &Prompt<'_>) -> Result<u32, RuntimeError> {
+            Err(RuntimeError::Failed("the test runtime failed".to_string()))
+        }
+    }
+
+    fn ask(worker: &mut Worker<FailingRuntime>) -> FromWorker {
+        let settings = GenerationSettings {
+            max_tokens: 4,
+            temperature: 0.0,
+            top_p: None,
+            top_k: None,
+            seed: None,
+        };
+        let answer = worker
+            .generate(
+                1,
+                &[r#"{"role":"user","content":"Hi"}"#.to_string()],
+                &BTreeMap::new(),
+                &[],
+                &settings,
+                None,
+            )
+            .unwrap();
+        worker.after_answer(&answer);
+        answer
+    }
+
+    /// specs/0144 LCF-27: a runtime failure leaves the worker holding no model, so the next
+    /// request is refused instead of run on a model that may be broken.
+    #[test]
+    fn a_failed_answer_drops_the_model() {
+        let (reader, writer, _worker_end) =
+            anet_worker_channel::transport::service_channel().unwrap();
+        let mut worker = Worker {
+            reader,
+            writer,
+            devices: vec![DEVICE.to_string()],
+            scan_failure: None,
+            model: Some(FailingRuntime),
+        };
+        assert!(matches!(ask(&mut worker), FromWorker::Failed { .. }));
+        assert!(worker.model.is_none());
+        assert!(matches!(
+            ask(&mut worker),
+            FromWorker::Refused {
+                code: RefusalCode::OutOfOrder,
+                ..
+            }
+        ));
+    }
 }

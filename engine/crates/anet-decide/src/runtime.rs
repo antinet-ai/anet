@@ -3,6 +3,7 @@
 
 use crate::errors::{DescriptorError, LoadRuntimeError};
 use crate::images::{LoadedLibrary, check_runtime_images};
+use crate::runtime_attempt::{AttemptRecord, LoadingAttempt, RuntimeAttempt};
 use anet_host::{EngineBudget, MemoryReservation};
 use anet_trust::{
     Action, BundleKind, Resource, SecurityEvent, SecurityEventKind, SecurityLog, Session,
@@ -10,7 +11,7 @@ use anet_trust::{
 };
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::Arc;
 
 pub const DESCRIPTOR_FORMAT_VERSION: u32 = 1;
 
@@ -77,13 +78,12 @@ fn is_c_api_library(name: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('.'))
 }
 
-/// The process-wide record of the one runtime attempt. It is written before
-/// the first library opens, because `openvino-sys` keeps the first bound
-/// library for the life of the process and loaded images may never unload,
-/// so a later attempt must be refused whether or not the first one
+/// The process-wide record of the one runtime attempt. It is marked loading
+/// before the first library opens, because `openvino-sys` keeps the first
+/// bound library for the life of the process and loaded images may never
+/// unload, so a later attempt must be refused whether or not the first one
 /// succeeded (DEC-2).
-static ATTEMPT: Mutex<Option<Sha256Digest>> = Mutex::new(None);
-static LOADED: OnceLock<Arc<DecisionRuntime>> = OnceLock::new();
+static ATTEMPT: AttemptRecord<DecisionRuntime> = AttemptRecord::new();
 
 #[derive(Debug)]
 pub struct DecisionRuntime {
@@ -112,7 +112,7 @@ impl DecisionRuntime {
         let digest = bundle.digest();
         let security_log = Arc::clone(bundle.security_log());
         match Self::load_unrecorded(bundle, budget) {
-            Ok(runtime) => {
+            Ok((runtime, attempt)) => {
                 let event =
                     SecurityEvent::new(SecurityEventKind::RuntimeLoaded, SECURITY_EVENT_SOURCE)
                         .field("bundle", digest)
@@ -125,10 +125,11 @@ impl DecisionRuntime {
                         .field("library_build", runtime.library_build.as_str())
                         .field("directory", runtime.directory.display().to_string());
                 // A failed record leaves the process without a runtime for
-                // good, since the C API is already bound (DEC-1, DEC-13).
+                // good, since the C API is already bound (DEC-1, DEC-13):
+                // the attempt is dropped unfinished, which marks it failed.
                 security_log.record(event)?;
                 let runtime = Arc::new(runtime);
-                let _ = LOADED.set(Arc::clone(&runtime));
+                attempt.finish(Arc::clone(&runtime));
                 Ok(runtime)
             }
             Err(error) => {
@@ -145,19 +146,24 @@ impl DecisionRuntime {
 
     /// The runtime this process loaded, if any.
     pub fn loaded() -> Option<Arc<Self>> {
-        LOADED.get().map(Arc::clone)
+        match ATTEMPT.state() {
+            RuntimeAttempt::Loaded { runtime, .. } => Some(runtime),
+            RuntimeAttempt::NotAttempted
+            | RuntimeAttempt::Loading { .. }
+            | RuntimeAttempt::Failed { .. } => None,
+        }
     }
 
-    /// The digest of the runtime bundle this process attempted to load, if
-    /// any, whether or not the attempt succeeded.
-    pub fn attempted_digest() -> Option<Sha256Digest> {
-        *ATTEMPT.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Where this process's one runtime attempt stands: not attempted,
+    /// loading, failed or loaded, with the bundle's digest.
+    pub fn attempt() -> RuntimeAttempt<Self> {
+        ATTEMPT.state()
     }
 
     fn load_unrecorded(
         bundle: VerifiedBundle,
         budget: &Arc<EngineBudget>,
-    ) -> Result<Self, LoadRuntimeError> {
+    ) -> Result<(Self, LoadingAttempt<'static, Self>), LoadRuntimeError> {
         if !bundle.role().is_inference_runtime() || bundle.kind() != BundleKind::Base {
             return Err(LoadRuntimeError::NotARuntimeBundle {
                 role: bundle.role(),
@@ -183,13 +189,7 @@ impl DecisionRuntime {
         // Committed before the first library opens: an image that was loaded
         // once cannot be relied on to unload again (dyld never unloads images
         // with thread-local storage), so a later attempt would mix bundles.
-        {
-            let mut attempt = ATTEMPT.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(existing) = *attempt {
-                return Err(LoadRuntimeError::AlreadyAttempted { digest: existing });
-            }
-            *attempt = Some(bundle.digest());
-        }
+        let attempt = ATTEMPT.begin(bundle.digest())?;
         let mut libraries = Vec::with_capacity(dependencies.len());
         for name in dependencies {
             let path = verified_path(&bundle, name)?;
@@ -227,7 +227,7 @@ impl DecisionRuntime {
             _libraries: libraries,
         };
         runtime.check_images()?;
-        Ok(runtime)
+        Ok((runtime, attempt))
     }
 
     /// Checks that every OpenVINO and TBB image in the process comes from

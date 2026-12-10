@@ -4,7 +4,7 @@ use super::answer::{
     Answer, Ending, OutputItem, function_call_item, item_status, message_item, text_part,
     tool_items, usage,
 };
-use crate::api::stream::{Generation, collect_tool_answer, random_id};
+use crate::api::stream::{Generation, collect_tool_answer_for, random_id};
 use crate::api::tools::ToolPlan;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -181,13 +181,15 @@ pub(super) fn tool_streamed(
         if !events.opened(&answer) {
             return;
         }
-        let outcome = match collect_tool_answer(&mut generation, &plan, "call_").await {
-            Ok(outcome) => outcome,
-            Err(error) => {
+        let collected = collect_tool_answer_for(&events.tx, &mut generation, &plan, "call_").await;
+        let outcome = match collected {
+            Some(Ok(outcome)) => outcome,
+            Some(Err(error)) => {
                 tracing::error!(%error, "a tool answer could not be parsed");
                 events.failed(&answer, Vec::new(), error.to_string());
                 return;
             }
+            None => return,
         };
         let ending = Ending::of(outcome.finish_reason);
         let items = match tool_items(&outcome, item_status(ending)) {

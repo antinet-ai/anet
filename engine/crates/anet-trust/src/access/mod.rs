@@ -434,12 +434,16 @@ impl AccessControl {
             self.note_wrong_password(&mut state, name, now)?;
             return Err(LoginFailure::Refused("wrong password"));
         }
-        let Some(record) = state.principals.get_mut(name) else {
+        let Some(record) = state.principals.get(name) else {
             return Err(LoginFailure::Refused("unknown principal"));
         };
-        if record.clear_failures() {
-            self.write_principals(&state)?;
+        if record.has_failures() {
+            self.change_principals(&mut state, |principals| {
+                principals.existing_mut(name)?.clear_failures();
+                Ok(())
+            })?;
         }
+        self.end_expired_sessions(&mut state, now)?;
         let limit = state.settings.max_person_sessions as usize;
         while state.sessions.count_of_principal(name) >= limit {
             let Some(oldest) = state.sessions.oldest_of_principal(name) else {
@@ -473,12 +477,14 @@ impl AccessControl {
         name: &str,
         now: DateTime<Utc>,
     ) -> Result<(), AccessError> {
-        let Some(record) = state.principals.get_mut(name) else {
+        if state.principals.get(name).is_none() {
             return Ok(());
-        };
-        let locked = record.note_failed_login(now);
-        let locked_until = record.locked_until;
-        self.write_principals(state)?;
+        }
+        let (locked, locked_until) = self.change_principals(state, |principals| {
+            let record = principals.existing_mut(name)?;
+            let locked = record.note_failed_login(now);
+            Ok((locked, record.locked_until))
+        })?;
         if locked {
             let pseudonym = self.pseudonym(name)?;
             self.record(
@@ -499,10 +505,7 @@ impl AccessControl {
     /// A challenge for a program to sign (ACC-10).
     pub fn challenge(&self) -> Result<Challenge, AccessError> {
         let now = self.clock.now();
-        self.lock_state()
-            .challenges
-            .issue(now, self.log.log_id())
-            .map_err(|_| AccessError::Random)
+        self.lock_state().challenges.issue(now, self.log.log_id())
     }
 
     /// A program's login with the envelope it signed over a challenge
@@ -569,6 +572,7 @@ impl AccessControl {
         {
             return Err(LoginFailure::Refused("unknown principal"));
         }
+        self.end_expired_sessions(&mut state, now)?;
         let incarnation = state.incarnation_of(name)?;
         Ok(state
             .sessions
@@ -673,6 +677,20 @@ impl AccessControl {
         if let Some(reason) = principal_state {
             self.end_session_in(state, session.id(), reason)?;
             return Err(AccessError::SessionEnded);
+        }
+        Ok(())
+    }
+
+    /// Ends every session whose limits ran out under the limit that ended
+    /// it, so a login counts and displaces open sessions only (specs/0144,
+    /// LCF-26).
+    fn end_expired_sessions(
+        &self,
+        state: &mut State,
+        now: DateTime<Utc>,
+    ) -> Result<(), AccessError> {
+        for (session, reason) in state.sessions.remove_expired(&state.settings, now) {
+            self.record_session_ended(&session, reason)?;
         }
         Ok(())
     }
@@ -837,17 +855,18 @@ impl AccessControl {
         passwords::check_rules(name, &normalised)?;
         let phc = passwords::hash(self.pepper.as_ref(), &normalised)?;
         let mut state = self.lock_state();
-        state.principals.insert_new(PrincipalRecord {
-            name: name.to_string(),
-            kind: PrincipalKind::Person,
-            purpose: None,
-            roles: BTreeSet::new(),
-            enabled: true,
-            credential: Credential::Password { phc },
-            failed_logins: Vec::new(),
-            locked_until: None,
+        self.change_principals(&mut state, |principals| {
+            principals.insert_new(PrincipalRecord {
+                name: name.to_string(),
+                kind: PrincipalKind::Person,
+                purpose: None,
+                roles: BTreeSet::new(),
+                enabled: true,
+                credential: Credential::Password { phc },
+                failed_logins: Vec::new(),
+                locked_until: None,
+            })
         })?;
-        self.write_principals(&state)?;
         self.record_change(admin, name, SecurityEventKind::PrincipalCreated, |event| {
             event.field("kind", PrincipalKind::Person.name())
         })
@@ -866,17 +885,18 @@ impl AccessControl {
             reason: "the key file is not UTF-8".to_string(),
         })?;
         let mut state = self.lock_state();
-        state.principals.insert_new(PrincipalRecord {
-            name: name.to_string(),
-            kind: PrincipalKind::Program,
-            purpose: Some(purpose),
-            roles: BTreeSet::new(),
-            enabled: true,
-            credential: Credential::Keys { keys_json },
-            failed_logins: Vec::new(),
-            locked_until: None,
+        self.change_principals(&mut state, |principals| {
+            principals.insert_new(PrincipalRecord {
+                name: name.to_string(),
+                kind: PrincipalKind::Program,
+                purpose: Some(purpose),
+                roles: BTreeSet::new(),
+                enabled: true,
+                credential: Credential::Keys { keys_json },
+                failed_logins: Vec::new(),
+                locked_until: None,
+            })
         })?;
-        self.write_principals(&state)?;
         self.record_change(admin, name, SecurityEventKind::PrincipalCreated, |event| {
             event
                 .field("kind", PrincipalKind::Program.name())
@@ -896,9 +916,31 @@ impl AccessControl {
         if record.is_enabled_security_admin() && state.principals.enabled_security_admins() == 1 {
             return Err(AccessError::LastSecurityAdmin);
         }
-        state.principals.remove(name);
-        self.write_principals(&state)?;
+        // The bindings go first: a binding left behind by a removal cut
+        // off between the two files would log in a principal created later
+        // under the same name (specs/0144, LCF-26).
+        let removed_bindings =
+            self.change_bindings(
+                &mut state,
+                |bindings| Ok(bindings.remove_of_principal(name)),
+            )?;
+        self.change_principals(&mut state, |principals| {
+            principals
+                .remove(name)
+                .map(|_| ())
+                .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))
+        })?;
         self.end_sessions_of(&mut state, name, SessionEndReason::PrincipalRemoved)?;
+        drop(state);
+        for binding in &removed_bindings {
+            self.record_binding_change(
+                admin,
+                name,
+                &binding.account,
+                "removed",
+                binding.executable_sha256.is_some(),
+            )?;
+        }
         self.record_change(admin, name, SecurityEventKind::PrincipalRemoved, |event| {
             event
         })
@@ -939,10 +981,10 @@ impl AccessControl {
         {
             return Err(AccessError::LastSecurityAdmin);
         }
-        if let Some(record) = state.principals.get_mut(name) {
-            record.enabled = enabled;
-        }
-        self.write_principals(&state)?;
+        self.change_principals(&mut state, |principals| {
+            principals.existing_mut(name)?.enabled = enabled;
+            Ok(())
+        })?;
         if !enabled {
             self.end_sessions_of(&mut state, name, SessionEndReason::PrincipalDisabled)?;
         }
@@ -958,12 +1000,10 @@ impl AccessControl {
     pub fn unlock(&self, admin: &Session, name: &str) -> Result<(), AccessError> {
         self.authorize(admin, Action::ManagePrincipals, Resource::Engine)?;
         let mut state = self.lock_state();
-        let record = state
-            .principals
-            .get_mut(name)
-            .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))?;
-        record.clear_failures();
-        self.write_principals(&state)?;
+        self.change_principals(&mut state, |principals| {
+            principals.existing_mut(name)?.clear_failures();
+            Ok(())
+        })?;
         self.record_change(admin, name, SecurityEventKind::PrincipalUnlocked, |event| {
             event
         })
@@ -980,16 +1020,15 @@ impl AccessControl {
         passwords::check_rules(name, &normalised)?;
         let phc = passwords::hash(self.pepper.as_ref(), &normalised)?;
         let mut state = self.lock_state();
-        let record = state
-            .principals
-            .get_mut(name)
-            .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))?;
-        if record.kind != PrincipalKind::Person {
-            return Err(AccessError::NotAPerson(name.to_string()));
-        }
-        record.credential = Credential::Password { phc };
-        record.clear_failures();
-        self.write_principals(&state)?;
+        self.change_principals(&mut state, |principals| {
+            let record = principals.existing_mut(name)?;
+            if record.kind != PrincipalKind::Person {
+                return Err(AccessError::NotAPerson(name.to_string()));
+            }
+            record.credential = Credential::Password { phc };
+            record.clear_failures();
+            Ok(())
+        })?;
         self.record_change(admin, name, SecurityEventKind::CredentialChanged, |event| {
             event.field("credential", "password")
         })?;
@@ -1041,12 +1080,10 @@ impl AccessControl {
         if !Self::still_holds_password(&state, name, &stored_phc, self.clock.now()) {
             return Err(AccessError::LoginRefused);
         }
-        let record = state
-            .principals
-            .get_mut(name)
-            .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))?;
-        record.credential = Credential::Password { phc };
-        self.write_principals(&state)?;
+        self.change_principals(&mut state, |principals| {
+            principals.existing_mut(name)?.credential = Credential::Password { phc };
+            Ok(())
+        })?;
         self.record_change(
             session,
             name,
@@ -1072,15 +1109,14 @@ impl AccessControl {
             reason: "the key file is not UTF-8".to_string(),
         })?;
         let mut state = self.lock_state();
-        let record = state
-            .principals
-            .get_mut(name)
-            .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))?;
-        if record.kind != PrincipalKind::Program {
-            return Err(AccessError::NotAProgram(name.to_string()));
-        }
-        record.credential = Credential::Keys { keys_json };
-        self.write_principals(&state)?;
+        self.change_principals(&mut state, |principals| {
+            let record = principals.existing_mut(name)?;
+            if record.kind != PrincipalKind::Program {
+                return Err(AccessError::NotAProgram(name.to_string()));
+            }
+            record.credential = Credential::Keys { keys_json };
+            Ok(())
+        })?;
         self.record_change(admin, name, SecurityEventKind::CredentialChanged, |event| {
             event
                 .field("credential", "keys")
@@ -1093,12 +1129,10 @@ impl AccessControl {
     pub fn assign_role(&self, admin: &Session, name: &str, role: Role) -> Result<(), AccessError> {
         self.authorize(admin, Action::ManageRoles, Resource::Engine)?;
         let mut state = self.lock_state();
-        let record = state
-            .principals
-            .get_mut(name)
-            .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))?;
-        record.roles.insert(role);
-        self.write_principals(&state)?;
+        self.change_principals(&mut state, |principals| {
+            principals.existing_mut(name)?.roles.insert(role);
+            Ok(())
+        })?;
         self.record_change(admin, name, SecurityEventKind::RoleAssigned, |event| {
             event.field("role", role.name())
         })
@@ -1117,10 +1151,10 @@ impl AccessControl {
         {
             return Err(AccessError::LastSecurityAdmin);
         }
-        if let Some(record) = state.principals.get_mut(name) {
-            record.roles.remove(&role);
-        }
-        self.write_principals(&state)?;
+        self.change_principals(&mut state, |principals| {
+            principals.existing_mut(name)?.roles.remove(&role);
+            Ok(())
+        })?;
         self.record_change(admin, name, SecurityEventKind::RoleRevoked, |event| {
             event.field("role", role.name())
         })
@@ -1236,8 +1270,10 @@ impl AccessControl {
         let account = binding.account.clone();
         let pinned = binding.executable_sha256.is_some();
         let principal = binding.principal.clone();
-        state.bindings.set(binding);
-        self.write_bindings(&state)?;
+        self.change_bindings(&mut state, |bindings| {
+            bindings.set(binding);
+            Ok(())
+        })?;
         self.record_binding_change(admin, &principal, &account, "set", pinned)
     }
 
@@ -1248,8 +1284,7 @@ impl AccessControl {
     ) -> Result<(), AccessError> {
         self.authorize(admin, Action::ManageBindings, Resource::Engine)?;
         let mut state = self.lock_state();
-        let removed = state.bindings.remove(account)?;
-        self.write_bindings(&state)?;
+        let removed = self.change_bindings(&mut state, |bindings| bindings.remove(account))?;
         self.record_binding_change(admin, &removed.principal, account, "removed", false)
     }
 
@@ -1318,6 +1353,9 @@ impl AccessControl {
                 _ => None,
             },
         };
+        if refusal.is_none() {
+            self.end_expired_sessions(&mut state, now)?;
+        }
         let outcome = match refusal {
             Some(reason) => Err(LoginFailure::Refused(reason)),
             None => state
@@ -1434,9 +1472,20 @@ impl AccessControl {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn write_bindings(&self, state: &State) -> Result<(), AccessError> {
-        let bytes = state.bindings.to_bytes().map_err(AccessError::Serialize)?;
-        self.store.write(store::BINDINGS_FILE, &bytes)
+    /// Applies `change` to a copy of the bindings and writes the copy; the
+    /// state in memory takes it only once the file holds it, so a failed
+    /// write leaves memory as the file is (specs/0144, LCF-1).
+    fn change_bindings<T>(
+        &self,
+        state: &mut State,
+        change: impl FnOnce(&mut BindingTable) -> Result<T, AccessError>,
+    ) -> Result<T, AccessError> {
+        let mut changed = state.bindings.clone();
+        let outcome = change(&mut changed)?;
+        let bytes = changed.to_bytes().map_err(AccessError::Serialize)?;
+        self.store.write(store::BINDINGS_FILE, &bytes)?;
+        state.bindings = changed;
+        Ok(outcome)
     }
 
     fn record_binding_change(
@@ -1457,12 +1506,20 @@ impl AccessControl {
         )
     }
 
-    fn write_principals(&self, state: &State) -> Result<(), AccessError> {
-        let bytes = state
-            .principals
-            .to_bytes()
-            .map_err(AccessError::Serialize)?;
-        self.store.write(store::PRINCIPALS_FILE, &bytes)
+    /// Applies `change` to a copy of the principals and writes the copy;
+    /// the state in memory takes it only once the file holds it, so a
+    /// failed write leaves memory as the file is (specs/0144, LCF-1).
+    fn change_principals<T>(
+        &self,
+        state: &mut State,
+        change: impl FnOnce(&mut PrincipalTable) -> Result<T, AccessError>,
+    ) -> Result<T, AccessError> {
+        let mut changed = state.principals.clone();
+        let outcome = change(&mut changed)?;
+        let bytes = changed.to_bytes().map_err(AccessError::Serialize)?;
+        self.store.write(store::PRINCIPALS_FILE, &bytes)?;
+        state.principals = changed;
+        Ok(outcome)
     }
 
     fn record(&self, event: SecurityEvent) -> Result<(), AccessError> {

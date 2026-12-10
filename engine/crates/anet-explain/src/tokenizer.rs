@@ -110,6 +110,9 @@ pub enum TokenizerChunk {
 pub struct MediaChunk {
     chunk: MtmdInputChunk<'static>,
     n_positions: usize,
+    /// The context cells the chunk fills: one per embedding, more than its positions under
+    /// M-RoPE (specs/0144, LCF-12).
+    n_cells: usize,
 }
 
 // SAFETY: the chunk is plain data the runtime wrote once; nothing mutates it
@@ -133,6 +136,7 @@ impl std::fmt::Debug for MediaChunk {
         formatter
             .debug_struct("MediaChunk")
             .field("n_positions", &self.n_positions)
+            .field("n_cells", &self.n_cells)
             .finish()
     }
 }
@@ -198,6 +202,15 @@ impl TokenizerChunk {
             TokenizerChunk::Media(chunk, _) => chunk.n_positions,
         }
     }
+
+    /// The context cells the chunk fills: one per token for text, one per embedding for a
+    /// medium.
+    pub fn n_cells(&self) -> usize {
+        match self {
+            TokenizerChunk::Text(tokens, _) => tokens.len(),
+            TokenizerChunk::Media(chunk, _) => chunk.n_cells,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -222,6 +235,10 @@ impl std::iter::IntoIterator for TokenizerChunks {
 impl TokenizerChunks {
     pub fn n_tokens(&self) -> usize {
         self.chunks.iter().map(|chunk| chunk.n_tokens()).sum()
+    }
+
+    pub fn n_cells(&self) -> usize {
+        self.chunks.iter().map(|chunk| chunk.n_cells()).sum()
     }
 
     pub fn token_ids(&self) -> Vec<Option<i32>> {
@@ -528,6 +545,7 @@ impl<'a> Tokenizer<'a> {
                     let owned = chunk.copy()?;
                     let n_positions = usize::try_from(chunk.n_positions())
                         .map_err(|_| TokenizationError::MediaChunkWithoutPositions)?;
+                    let n_cells = chunk.n_tokens();
                     let medium = chunk
                         .id()
                         .filter(|id| media.iter().any(|item| &item.sha256 == id))
@@ -539,6 +557,7 @@ impl<'a> Tokenizer<'a> {
                         Arc::new(MediaChunk {
                             chunk: owned,
                             n_positions,
+                            n_cells,
                         }),
                         id,
                     ));

@@ -5,6 +5,9 @@ service binds a person's session to the connection that logged in. The
 transport also owns the credentials: it strips whatever ``Authorization`` or
 ``x-api-key`` a caller such as the OpenAI SDK adds, and sends the logged-in
 person's token, or nothing, so the service knows a program by its account.
+When that connection closes, the session ends with it: the next connection
+drops the token and its request fails as ``session_ended`` (specs/0144,
+LCF-17), rather than carry a dead token or run as the program.
 """
 
 from __future__ import annotations
@@ -13,7 +16,10 @@ import os
 import sys
 from dataclasses import dataclass
 
+import httpcore
 import httpx
+
+from ._errors import AnetError
 
 UNIX_SOCKET = "/var/run/anet/anet.sock"
 WINDOWS_PIPE = r"\\.\pipe\anet"
@@ -37,11 +43,65 @@ def resolve_socket(socket: str | None) -> str:
     return WINDOWS_PIPE if sys.platform == "win32" else UNIX_SOCKET
 
 
+SESSION_ENDED = "session_ended"
+
+
 @dataclass
 class Credentials:
     """The token of the person logged in on this client's connection."""
 
     token: str | None = None
+
+    def end_session_for_new_connection(self) -> None:
+        """Called as a connection opens: a token belongs to an earlier one,
+        whose close ended the person's session, so it is dropped and the
+        request that asked for the connection is refused."""
+        if self.token is None:
+            return
+        self.token = None
+        raise AnetError(
+            None,
+            SESSION_ENDED,
+            "the connection that held the logged-in session closed, and the session ended with it; log in again",
+        )
+
+
+class _SessionBackend(httpcore.NetworkBackend):
+    def __init__(self, inner: httpcore.NetworkBackend, credentials: Credentials) -> None:
+        self._inner = inner
+        self._credentials = credentials
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        self._credentials.end_session_for_new_connection()
+        return self._inner.connect_tcp(
+            host, port, timeout=timeout, local_address=local_address, socket_options=socket_options
+        )
+
+    def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        self._credentials.end_session_for_new_connection()
+        return self._inner.connect_unix_socket(path, timeout=timeout, socket_options=socket_options)
+
+    def sleep(self, seconds: float) -> None:
+        self._inner.sleep(seconds)
+
+
+class _AsyncSessionBackend(httpcore.AsyncNetworkBackend):
+    def __init__(self, inner: httpcore.AsyncNetworkBackend, credentials: Credentials) -> None:
+        self._inner = inner
+        self._credentials = credentials
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        self._credentials.end_session_for_new_connection()
+        return await self._inner.connect_tcp(
+            host, port, timeout=timeout, local_address=local_address, socket_options=socket_options
+        )
+
+    async def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        self._credentials.end_session_for_new_connection()
+        return await self._inner.connect_unix_socket(path, timeout=timeout, socket_options=socket_options)
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
 
 
 def _authorise(request: httpx.Request, credentials: Credentials) -> None:
@@ -79,19 +139,41 @@ class _AsyncCredentialTransport(httpx.AsyncBaseTransport):
 
 def sync_transport(path: str, credentials: Credentials) -> httpx.BaseTransport:
     if sys.platform == "win32":
-        from ._pipe import sync_pipe_transport
+        from ._pipe import _PipeBackend
 
-        inner = sync_pipe_transport(path, _ONE_PINNED_CONNECTION)
+        inner: httpcore.NetworkBackend = _PipeBackend(path)
+        uds = None
     else:
-        inner = httpx.HTTPTransport(uds=path, limits=_ONE_PINNED_CONNECTION)
-    return _CredentialTransport(inner, credentials)
+        inner = httpcore.SyncBackend()
+        uds = path
+    transport = httpx.HTTPTransport(limits=_ONE_PINNED_CONNECTION)
+    # httpx 0.28 builds its pool without a way to pass a backend; the pool is
+    # replaced with one of the same limits whose backend sees each new connection.
+    transport._pool = httpcore.ConnectionPool(
+        max_connections=_ONE_PINNED_CONNECTION.max_connections,
+        max_keepalive_connections=_ONE_PINNED_CONNECTION.max_keepalive_connections,
+        keepalive_expiry=_ONE_PINNED_CONNECTION.keepalive_expiry,
+        uds=uds,
+        network_backend=_SessionBackend(inner, credentials),
+    )
+    return _CredentialTransport(transport, credentials)
 
 
 def async_transport(path: str, credentials: Credentials) -> httpx.AsyncBaseTransport:
     if sys.platform == "win32":
-        from ._pipe import async_pipe_transport
+        from ._pipe import _AsyncPipeBackend
 
-        inner = async_pipe_transport(path, _ONE_PINNED_CONNECTION)
+        inner: httpcore.AsyncNetworkBackend = _AsyncPipeBackend(path)
+        uds = None
     else:
-        inner = httpx.AsyncHTTPTransport(uds=path, limits=_ONE_PINNED_CONNECTION)
-    return _AsyncCredentialTransport(inner, credentials)
+        inner = httpcore.AnyIOBackend()
+        uds = path
+    transport = httpx.AsyncHTTPTransport(limits=_ONE_PINNED_CONNECTION)
+    transport._pool = httpcore.AsyncConnectionPool(
+        max_connections=_ONE_PINNED_CONNECTION.max_connections,
+        max_keepalive_connections=_ONE_PINNED_CONNECTION.max_keepalive_connections,
+        keepalive_expiry=_ONE_PINNED_CONNECTION.keepalive_expiry,
+        uds=uds,
+        network_backend=_AsyncSessionBackend(inner, credentials),
+    )
+    return _AsyncCredentialTransport(transport, credentials)

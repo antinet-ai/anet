@@ -116,6 +116,10 @@ pub enum AccessError {
     PasswordHashing(String),
     #[error("The random number source failed")]
     Random,
+    #[error(
+        "{open} program login challenges are pending, the most the engine keeps; ask again once one is used or expires"
+    )]
+    TooManyChallenges { open: usize },
     #[error("Login refused")]
     LoginRefused,
     #[error("The session has ended")]
@@ -417,6 +421,20 @@ pub enum StoreError {
     MacosMetadataFile(PathBuf),
     #[error("Bundle {0} is not in the store")]
     BundleNotFound(Sha256Digest),
+    #[error("Bundle directory {directory} holds the envelope of bundle {found}")]
+    BundleDirectoryMismatch {
+        directory: PathBuf,
+        found: Sha256Digest,
+    },
+    #[error("bundle_loaded: bundle {0} is loaded; unload it before removing it from the store")]
+    BundleLoaded(Sha256Digest),
+    #[error(
+        "bundle_is_base: bundle {base} is the base of adapter {adapter} in the store; remove the adapter first"
+    )]
+    BundleIsBase {
+        base: Sha256Digest,
+        adapter: Sha256Digest,
+    },
     #[error("Envelope stored under bundle {expected} actually signs bundle {found}")]
     BundleDigestMismatch {
         expected: Sha256Digest,

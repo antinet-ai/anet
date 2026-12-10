@@ -841,3 +841,151 @@ fn a_key_file_with_a_day_both_keyed_and_shredded_is_refused() {
         Err(RecordsError::KeyFile { reason, .. }) if reason.contains("2026-11-01")
     ));
 }
+
+/// specs/0144, LCF-2 as amended: an action is refused for a decision never
+/// recorded and for one a confirm or a dismiss closed, each with its own
+/// error; reassigns leave the decision open for its assignee. The rule
+/// holds after a reopen, after the index is rebuilt from the stream, and
+/// after an index entry was cut off part-way.
+#[test]
+fn a_decision_stays_open_through_reassigns_until_confirmed_or_dismissed() {
+    let mut site = Site::new(7, 30);
+    let never_recorded = DecisionId(digest(99));
+    let refused = site
+        .records()
+        .record_action(action(never_recorded, at(3, 11), "jane"));
+    assert!(
+        matches!(refused, Err(RecordsError::DecisionNeverRecorded(id)) if id == never_recorded),
+        "{refused:?}"
+    );
+
+    let confirmed = site
+        .records()
+        .record_decision(decision(at(3, 10), 1))
+        .unwrap();
+    let dismissed = site
+        .records()
+        .record_decision(decision(at(3, 10), 2))
+        .unwrap();
+    let open = site
+        .records()
+        .record_decision(decision(at(3, 10), 3))
+        .unwrap();
+    for (id, closing) in [
+        (confirmed, OperatorAction::Confirm),
+        (dismissed, OperatorAction::Dismiss),
+    ] {
+        site.records()
+            .record_action(action(id, at(3, 11), "jane"))
+            .unwrap();
+        site.records()
+            .record_action(action(id, at(3, 12), "john"))
+            .unwrap();
+        site.records()
+            .record_action(closing_action(id, at(3, 13), closing))
+            .unwrap();
+    }
+    site.records()
+        .record_action(action(open, at(3, 11), "jane"))
+        .unwrap();
+
+    let check = |records: &DecisionRecords| {
+        for (id, by) in [(confirmed, "confirm"), (dismissed, "dismiss")] {
+            for after in [
+                action(id, at(3, 14), "jane"),
+                closing_action(id, at(3, 14), OperatorAction::Confirm),
+            ] {
+                let refused = records.record_action(after);
+                assert!(
+                    matches!(
+                        &refused,
+                        Err(RecordsError::DecisionClosed { decision, closed_by })
+                            if *decision == id && *closed_by == by
+                    ),
+                    "{refused:?}"
+                );
+            }
+        }
+        assert!(matches!(
+            records.record_action(action(never_recorded, at(3, 14), "jane")),
+            Err(RecordsError::DecisionNeverRecorded(_))
+        ));
+    };
+    check(site.records());
+
+    let index_directory = site.directory.join("decision-index");
+    let reopened = site.reopen(7).unwrap();
+    check(&reopened);
+    drop(reopened);
+
+    std::fs::remove_dir_all(&index_directory).unwrap();
+    let rebuilt = site.reopen(7).unwrap();
+    check(&rebuilt);
+    drop(rebuilt);
+
+    let bucket = index_directory.join(format!("bucket-{:02x}", open.0.as_bytes()[0]));
+    let mut cut_off = std::fs::read(&bucket).unwrap();
+    cut_off.extend_from_slice(&[0xAB; 17]);
+    std::fs::write(&bucket, cut_off).unwrap();
+    let trimmed = site.reopen(7).unwrap();
+    check(&trimmed);
+    trimmed
+        .record_action(action(open, at(3, 14), "john"))
+        .unwrap();
+    trimmed
+        .record_action(closing_action(open, at(3, 15), OperatorAction::Dismiss))
+        .unwrap();
+    assert!(matches!(
+        trimmed.record_action(closing_action(open, at(3, 16), OperatorAction::Confirm)),
+        Err(RecordsError::DecisionClosed {
+            closed_by: "dismiss",
+            ..
+        })
+    ));
+}
+
+fn closing_action(
+    decision: DecisionId,
+    time: DateTime<Utc>,
+    closing: OperatorAction,
+) -> ActionInput {
+    ActionInput {
+        decision,
+        time,
+        operator: "jane".to_string(),
+        action: closing,
+        comment: None,
+    }
+}
+
+/// specs/0144, LCF-2: an index rebuilt after the action's day was shredded
+/// cannot read which action it was, and takes it as closing the decision.
+#[test]
+fn an_action_in_a_shredded_day_closes_its_decision() {
+    let mut site = Site::new(7, 2);
+    let id = site
+        .records()
+        .record_decision(decision(at(1, 10), 1))
+        .unwrap();
+    site.records()
+        .record_action(action(id, at(1, 11), "jane"))
+        .unwrap();
+    site.records()
+        .shred_day(
+            &site.access.configure_admin,
+            at(1, 10).date_naive(),
+            at(9, 12),
+        )
+        .unwrap();
+    std::fs::remove_dir_all(site.directory.join("decision-index")).unwrap();
+    let rebuilt = site.reopen(7).unwrap();
+    let refused = rebuilt.record_action(action(id, at(9, 13), "jane"));
+    assert!(
+        matches!(
+            &refused,
+            Err(RecordsError::DecisionClosed { closed_by, .. })
+                if *closed_by == "an action whose day was shredded"
+        ),
+        "{refused:?}"
+    );
+}

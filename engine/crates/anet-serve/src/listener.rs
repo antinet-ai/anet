@@ -4,6 +4,7 @@
 //! their connection's sessions when they close (SRV-7).
 
 use crate::certificate_reload::ServerIdentity;
+use crate::first_request::{FIRST_REQUEST_DEADLINE, FirstRequestDeadline};
 use crate::peer::ConnectionInfo;
 use crate::sessions::ConnectionSessions;
 use anet_trust::{SecurityEvent, SecurityEventKind, SecurityLog};
@@ -298,12 +299,13 @@ impl Connected<IncomingStream<'_, PeerListener>> for ConnectionInfo {
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 
 type TlsConnection = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+type NetworkStream = FirstRequestDeadline<TlsConnection>;
 
 /// The network listener (specs/0035): TLS 1.3 over TCP, at most a bounded
 /// number of connections, each handshake done off the accept path so a
 /// slow peer holds only its own place.
 pub struct TlsListener {
-    ready: tokio::sync::mpsc::Receiver<(TrackedStream<TlsConnection>, ConnectionInfo)>,
+    ready: tokio::sync::mpsc::Receiver<(TrackedStream<NetworkStream>, ConnectionInfo)>,
     address: std::net::SocketAddr,
     acceptor: tokio::task::JoinHandle<()>,
 }
@@ -356,6 +358,8 @@ impl TlsListener {
                     match handshake {
                         Ok(Ok(connection)) => {
                             let peer = network_peer(&connection, remote, client_authority);
+                            let connection =
+                                FirstRequestDeadline::new(connection, FIRST_REQUEST_DEADLINE);
                             let (mut tracked, info) = accepting.track(connection, peer);
                             tracked._slot = Some(slot);
                             let _ = sender.send((tracked, info)).await;
@@ -381,7 +385,7 @@ impl TlsListener {
 }
 
 impl Listener for TlsListener {
-    type Io = TrackedStream<TlsConnection>;
+    type Io = TrackedStream<NetworkStream>;
     type Addr = ConnectionInfo;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {

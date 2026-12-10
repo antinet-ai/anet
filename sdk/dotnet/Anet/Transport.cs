@@ -7,7 +7,26 @@ namespace Anet;
 /// <summary>The token of the person logged in on a client's connection.</summary>
 internal sealed class Credentials
 {
+    internal const string SessionEnded = "session_ended";
+
     public volatile string? Token;
+
+    /// <summary>
+    /// Called as a connection opens: a token belongs to an earlier one, whose
+    /// close ended the person's session, so it is dropped and the request that
+    /// asked for the connection is refused (specs/0144, LCF-17).
+    /// </summary>
+    internal AnetException? EndSessionForNewConnection()
+    {
+        if (Interlocked.Exchange(ref Token, null) is null)
+        {
+            return null;
+        }
+        return new AnetException(
+            null,
+            SessionEnded,
+            "the connection that held the logged-in session closed, and the session ended with it; log in again");
+    }
 }
 
 /// <summary>
@@ -84,7 +103,10 @@ internal static class Transport
             UseProxy = false,
             UseCookies = false,
             AllowAutoRedirect = false,
-            ConnectCallback = (_, cancellationToken) => ConnectAsync(socket, cancellationToken),
+            ConnectCallback = (_, cancellationToken) =>
+                credentials.EndSessionForNewConnection() is { } ended
+                    ? ValueTask.FromException<Stream>(ended)
+                    : ConnectAsync(socket, cancellationToken),
         };
         // HttpClient's own 100 s limit would cut off a long stream; each path
         // sets its own bound instead (CS-11).

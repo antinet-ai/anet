@@ -53,8 +53,11 @@ fuzz_target!(|data: &[u8]| {
         1 => {
             let mut parser = Parser::default();
             for byte in rest {
-                if let Some(Parsed::Frame(frame)) = parser.push(*byte) {
-                    let _ = chat::decode_chat_record(&frame.payload);
+                parser.push(*byte);
+                while let Some(parsed) = parser.next_found() {
+                    if let Parsed::Frame(frame) = parsed {
+                        let _ = chat::decode_chat_record(&frame.payload);
+                    }
                 }
             }
         }

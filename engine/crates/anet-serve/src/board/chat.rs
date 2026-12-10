@@ -2,15 +2,15 @@
 //! time continues the board's own conversation or starts a new one, the reply streams as the board
 //! writes it, and its record goes to `anet`'s records.
 
-use super::{BoardLink, BoardState, Talk};
+use super::{BoardLink, BoardState, Boards, Talk, link_is_dead};
 use crate::engine::{ChatModel, ModelInfo, RunningCompletion, TemplateTools};
 use crate::errors::ServeError;
 use anet_explain::chat::{Completion, CompletionRequest, CompletionStart, TokenStreamAsync};
 use anet_explain::errors::{GenerationFailure, RequestError};
 use anet_explain::llm::WriteOutput;
-use anet_micro_link::ChatRecord;
+use anet_micro_link::{ChatRecord, ReplyEnd};
 use anet_records::{BoardReplyRecord, DecisionRecords};
-use anet_trust::{SecurityEvent, SecurityEventKind, SecurityLog, Sha256Digest};
+use anet_trust::{ModelStore, SecurityEvent, SecurityEventKind, SecurityLog, Sha256Digest};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -50,10 +50,25 @@ pub struct BoardChatModel {
     model: Arc<BoardModelRef>,
 }
 
+/// What a board chat model is made from when the board serves it.
+pub(crate) struct BoardModelSource {
+    pub(crate) boards: Boards,
+    /// The store the model is read from again when the board serves another one since.
+    pub(crate) store: Arc<ModelStore>,
+    pub(crate) info: ModelInfo,
+    /// The principal whose permitted load the model is.
+    pub(crate) loaded_by: String,
+    pub(crate) model_sha256: String,
+    pub(crate) records: Arc<DecisionRecords>,
+    pub(crate) log: Arc<SecurityLog>,
+}
+
 /// What a reply needs of the model, shared with its thread.
 struct BoardModelRef {
-    state: Arc<Mutex<BoardState>>,
-    talk: Arc<Mutex<Talk>>,
+    boards: Boards,
+    store: Arc<ModelStore>,
+    info: ModelInfo,
+    loaded_by: String,
     name: String,
     version: u64,
     digest: Sha256Digest,
@@ -80,26 +95,37 @@ impl BoardModelRef {
     }
 
     fn lock_talk(&self) -> std::sync::MutexGuard<'_, Talk> {
-        self.talk.lock().unwrap_or_else(PoisonError::into_inner)
+        self.boards
+            .talk
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn state(&self) -> &Arc<Mutex<BoardState>> {
+        &self.boards.state
     }
 }
 
 impl BoardChatModel {
-    pub(crate) fn new(
-        state: Arc<Mutex<BoardState>>,
-        talk: Arc<Mutex<Talk>>,
-        info: &ModelInfo,
-        model_sha256: String,
-        records: Arc<DecisionRecords>,
-        log: Arc<SecurityLog>,
-    ) -> Self {
+    pub(crate) fn new(source: BoardModelSource) -> Self {
+        let BoardModelSource {
+            boards,
+            store,
+            info,
+            loaded_by,
+            model_sha256,
+            records,
+            log,
+        } = source;
         Self {
             model: Arc::new(BoardModelRef {
-                state,
-                talk,
+                boards,
+                store,
                 name: info.name.clone(),
                 version: info.version,
                 digest: info.digest,
+                info,
+                loaded_by,
                 model_sha256,
                 records,
                 log,
@@ -171,10 +197,20 @@ impl ChatModel for BoardChatModel {
     fn forget_owner(&self, owner: &str) -> Result<(), ServeError> {
         let mut talk = self.model.lock_talk();
         if talk.owner.as_deref() == Some(owner) {
-            talk.conversation.clear();
-            talk.owner = None;
+            talk.forget_conversation();
         }
         Ok(())
+    }
+
+    /// A model the engine holds loaded while the board serves another since is served again, so
+    /// a load never reports a model the board does not serve (specs/0144, LCF-7).
+    fn ensure_ready(&self) -> Result<(), ServeError> {
+        if self.model.lock_talk().holder == Some(self.model.digest) {
+            return Ok(());
+        }
+        self.model
+            .boards
+            .serve_again(&self.model.store, &self.model.info, &self.model.loaded_by)
     }
 }
 
@@ -190,7 +226,7 @@ struct Reply {
 
 impl Reply {
     fn run(mut self) {
-        let state_handle = Arc::clone(&self.model.state);
+        let state_handle = Arc::clone(self.model.state());
         let mut state = state_handle.lock().unwrap_or_else(PoisonError::into_inner);
         if let Err(reason) = self.converse(&mut state) {
             self.fail(reason);
@@ -215,25 +251,39 @@ impl Reply {
                 return Err(self.board_failed(state, &error));
             }
             let mut talk = self.model.lock_talk();
-            talk.conversation.clear();
+            talk.forget_conversation();
             talk.owner = Some(self.request.owner.clone());
         }
         let Some(link) = state.link.as_mut() else {
             return Err("the board link is not open; load the model again".to_string());
         };
-        match self.ask(link) {
-            Ok((record, text)) => {
-                {
-                    let mut talk = self.model.lock_talk();
-                    talk.conversation
-                        .push((USER.to_string(), self.request.user_message.clone()));
-                    talk.conversation
-                        .push((ASSISTANT.to_string(), text.clone()));
-                }
-                self.finish(&record, text)
+        let (record, text) = match self.ask(link) {
+            Ok(answered) => answered,
+            Err(error) => return Err(self.board_failed(state, &error)),
+        };
+        // The board has taken the turn whether or not its record is kept, so a reply that is not
+        // finished leaves a conversation this service no longer knows.
+        let end = match self.record(&record) {
+            Ok(end) => end,
+            Err(reason) => {
+                self.model.lock_talk().forget_conversation();
+                return Err(reason);
             }
-            Err(error) => Err(self.board_failed(state, &error)),
+        };
+        {
+            let mut talk = self.model.lock_talk();
+            talk.conversation
+                .push((USER.to_string(), self.request.user_message.clone()));
+            talk.conversation
+                .push((ASSISTANT.to_string(), text.clone()));
         }
+        let ended = if end == ReplyEnd::FullContext {
+            WriteOutput::DoneAtContextLimit(text)
+        } else {
+            WriteOutput::Done(text)
+        };
+        let _ = self.tokens.send(ended);
+        Ok(())
     }
 
     /// Sends the message and streams the reply as the board writes it (DGW-7, DGW-13).
@@ -273,9 +323,10 @@ impl Reply {
         Ok((record, text))
     }
 
-    /// Records the reply (DGW-8), then ends the stream.
-    fn finish(&mut self, record: &ChatRecord, text: String) -> Result<(), String> {
+    /// Records the reply (DGW-8) from the model this one is, and says how it ended.
+    fn record(&self, record: &ChatRecord) -> Result<ReplyEnd, String> {
         if record.model_sha256 != self.model.model_sha256 {
+            self.model.lock_talk().forget_model();
             return Err(format!(
                 "the board answered with a model of SHA-256 {}, not {}",
                 record.model_sha256, self.model.model_sha256
@@ -299,27 +350,17 @@ impl Reply {
             .records
             .record_board_reply(board_reply)
             .map_err(|error| format!("the reply could not be recorded: {error}"))?;
-        let end = if record.end == "full context" {
-            WriteOutput::DoneAtContextLimit(text)
-        } else {
-            WriteOutput::Done(text)
-        };
-        let _ = self.tokens.send(end);
-        Ok(())
+        Ok(record.end)
     }
 
     /// A failed exchange leaves the board's conversation unknown, so the next request must start
     /// a new one; a failed port is closed, so the next load opens it again.
     fn board_failed(&self, state: &mut BoardState, error: &anet_micro_link::LinkError) -> String {
         let mut talk = self.model.lock_talk();
-        talk.conversation.clear();
-        talk.owner = None;
-        if matches!(
-            error,
-            anet_micro_link::LinkError::Port(_) | anet_micro_link::LinkError::Timeout(_)
-        ) {
+        talk.forget_conversation();
+        if link_is_dead(error) {
             state.link = None;
-            talk.holder = None;
+            talk.forget_model();
         }
         format!("the board: {error}")
     }

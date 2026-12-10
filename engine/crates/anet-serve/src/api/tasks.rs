@@ -387,9 +387,21 @@ pub async fn write_settings(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Settings>, ApiError> {
-    let current = state.settings();
     let session = state.authenticate(&connection, &headers)?;
-    let settings: Settings = parse_body(&body, &current)?;
+    let settings: Settings = parse_body(&body, &state.settings())?;
+    // The vision routes change their part of the settings under the models
+    // lock; read and written outside it, the settings here could put back
+    // an active set, outbound set or listener set those routes had just
+    // changed (specs/0144, LCF-21). A service without the vision tier has
+    // no vision route to race.
+    #[cfg(unix)]
+    let vision = state.vision.clone();
+    #[cfg(unix)]
+    let _changing = match &vision {
+        Some(vision) => Some(vision.models_lock.lock().await),
+        None => None,
+    };
+    let current = state.settings();
     #[cfg(unix)]
     super::vision_models::refuse_active_set_change(&current, &settings.serve)?;
     #[cfg(unix)]
@@ -406,7 +418,7 @@ pub async fn write_settings(
     // The worker reads its OpenVINO device in the hello (specs/0037, OVN-3);
     // a service without the vision tier has no worker to restart.
     #[cfg(unix)]
-    if openvino_device_changed && let Ok(vision) = state.vision() {
+    if openvino_device_changed && let Some(vision) = &vision {
         vision.restart_with_new_settings();
     }
     Ok(Json(state.access.settings()))

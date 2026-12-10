@@ -9,6 +9,7 @@ use anet_trust::{
     BundleKind, ENVELOPE_FILE_NAME, ModelRole, ModelStore, RolePatterns, SecurityLog,
     SecurityLogConfig, Sha256Digest, SignerKeyPair, SiteKey, TrustAnchor, TrustAnchors,
 };
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -807,5 +808,222 @@ fn import_needs_the_import_permit() {
     assert_eq!(
         store.import(&site.access.training, &source).unwrap(),
         digest
+    );
+}
+
+#[test]
+fn a_bundle_that_no_longer_verifies_is_left_out_of_the_listing_and_recorded() {
+    let site = Site::new();
+    let store = site.store();
+    let (kept_source, kept) = site.base("kept", 1);
+    let (broken_source, broken) = site.base("broken", 2);
+    store.import(&site.access.engineer, &kept_source).unwrap();
+    store.import(&site.access.engineer, &broken_source).unwrap();
+    overwrite_read_only(
+        &stored_file(&site, broken, ENVELOPE_FILE_NAME),
+        b"not an envelope",
+    );
+
+    let listed = store.list(&site.access.engineer).unwrap();
+
+    assert_eq!(
+        listed
+            .iter()
+            .map(|bundle| bundle.digest)
+            .collect::<Vec<_>>(),
+        vec![kept]
+    );
+    let failures = logged_events(&site, "bundle_verification_failed");
+    let failure = failures.last().expect("the broken bundle is recorded");
+    assert_eq!(
+        failure["fields"]["bundle"].as_str(),
+        Some(broken.to_string().as_str())
+    );
+}
+
+#[test]
+fn an_envelope_moved_under_another_bundle_name_is_left_out_of_the_listing() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, digest) = site.base("moved", 1);
+    store.import(&site.access.engineer, &source).unwrap();
+    let bundles = site.store_root.join("bundles");
+    let other_name = Sha256Digest::of_bytes(b"another bundle").to_string();
+    fs::rename(bundles.join(digest.to_string()), bundles.join(&other_name)).unwrap();
+
+    assert!(store.list(&site.access.engineer).unwrap().is_empty());
+    let failures = logged_events(&site, "bundle_verification_failed");
+    assert_eq!(
+        failures.last().unwrap()["fields"]["bundle"].as_str(),
+        Some(other_name.as_str())
+    );
+}
+
+#[test]
+fn a_stored_bundle_is_removed_by_digest_and_recorded() {
+    let site = Site::new();
+    let store = site.store();
+    let (older_source, older) = site.base("older", 1);
+    let (newer_source, newer) = site.base("newer", 2);
+    store.import(&site.access.engineer, &older_source).unwrap();
+    store.import(&site.access.engineer, &newer_source).unwrap();
+
+    store
+        .remove(&site.access.engineer, older, &BTreeSet::new())
+        .unwrap();
+
+    assert!(!store.contains(older).unwrap());
+    assert!(
+        !site
+            .store_root
+            .join("staging")
+            .join(format!("removing-{older}"))
+            .exists()
+    );
+    assert_eq!(
+        store
+            .list(&site.access.engineer)
+            .unwrap()
+            .iter()
+            .map(|bundle| bundle.digest)
+            .collect::<Vec<_>>(),
+        vec![newer]
+    );
+    let removals = logged_events(&site, "bundle_removed");
+    let removal = removals.last().expect("the removal is recorded");
+    assert_eq!(
+        removal["fields"]["bundle"].as_str(),
+        Some(older.to_string().as_str())
+    );
+    assert_eq!(removal["fields"]["principal"].as_str().unwrap().len(), 64);
+    assert_eq!(removal["fields"]["version"], 1);
+}
+
+#[test]
+fn removing_the_newest_bundle_does_not_let_an_older_version_back_in() {
+    let site = Site::new();
+    let store = site.store();
+    let (older_source, _) = site.base("older", 1);
+    let (newer_source, newer) = site.base("newer", 2);
+    store.import(&site.access.engineer, &newer_source).unwrap();
+    store
+        .remove(&site.access.engineer, newer, &BTreeSet::new())
+        .unwrap();
+
+    let result = store.import(&site.access.engineer, &older_source);
+    assert!(
+        matches!(result, Err(StoreError::VersionNotNewer { highest: 2, .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_loaded_bundle_is_refused_removal_until_it_is_unloaded() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, digest) = site.base("loaded", 1);
+    store.import(&site.access.engineer, &source).unwrap();
+
+    let result = store.remove(&site.access.engineer, digest, &BTreeSet::from([digest]));
+
+    assert!(
+        matches!(result, Err(StoreError::BundleLoaded(refused)) if refused == digest),
+        "{result:?}"
+    );
+    assert!(store.contains(digest).unwrap());
+    let refusals = logged_events(&site, "bundle_removal_refused");
+    assert_eq!(
+        refusals.last().unwrap()["fields"]["bundle"].as_str(),
+        Some(digest.to_string().as_str())
+    );
+    store
+        .remove(&site.access.engineer, digest, &BTreeSet::new())
+        .unwrap();
+    assert!(!store.contains(digest).unwrap());
+}
+
+#[test]
+fn a_base_is_refused_removal_while_an_adapter_on_it_is_stored() {
+    let site = Site::new();
+    let store = site.store();
+    let (base_source, base) = site.base("base", 1);
+    store.import(&site.access.engineer, &base_source).unwrap();
+    let (adapter_source, adapter) =
+        site.bundle("adapter", b"adapter", adapter_spec(1, base), &site.site);
+    store
+        .import(&site.access.engineer, &adapter_source)
+        .unwrap();
+
+    let result = store.remove(&site.access.engineer, base, &BTreeSet::new());
+    assert!(
+        matches!(result, Err(StoreError::BundleIsBase { base: refused, adapter: named })
+            if refused == base && named == adapter),
+        "{result:?}"
+    );
+
+    store
+        .remove(&site.access.engineer, adapter, &BTreeSet::new())
+        .unwrap();
+    store
+        .remove(&site.access.engineer, base, &BTreeSet::new())
+        .unwrap();
+}
+
+#[test]
+fn a_bundle_that_no_longer_verifies_can_be_removed() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, digest) = site.base("broken", 1);
+    store.import(&site.access.engineer, &source).unwrap();
+    overwrite_read_only(
+        &stored_file(&site, digest, ENVELOPE_FILE_NAME),
+        b"not an envelope",
+    );
+
+    store
+        .remove(&site.access.engineer, digest, &BTreeSet::new())
+        .unwrap();
+
+    assert!(!store.contains(digest).unwrap());
+    let removals = logged_events(&site, "bundle_removed");
+    assert!(removals.last().unwrap()["fields"]["unverified"].is_string());
+}
+
+#[test]
+fn removal_needs_the_store_changing_permit() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, digest) = site.base("kept", 1);
+    store.import(&site.access.engineer, &source).unwrap();
+    for session in [
+        &site.access.observer,
+        &site.access.operator,
+        &site.access.supervisor,
+        &site.access.security_admin,
+        &site.access.product,
+        &site.access.audit,
+    ] {
+        let result = store.remove(session, digest, &BTreeSet::new());
+        assert!(
+            matches!(
+                &result,
+                Err(StoreError::Access(AccessError::Refused {
+                    action: anet_trust::Action::ImportBundle,
+                    ..
+                }))
+            ),
+            "{} removed: {result:?}",
+            session.principal()
+        );
+    }
+    assert!(store.contains(digest).unwrap());
+    let result = store.remove(
+        &site.access.engineer,
+        Sha256Digest::of_bytes(b"absent"),
+        &BTreeSet::new(),
+    );
+    assert!(
+        matches!(result, Err(StoreError::BundleNotFound(_))),
+        "{result:?}"
     );
 }

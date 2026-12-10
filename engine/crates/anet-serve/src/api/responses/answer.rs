@@ -2,7 +2,7 @@
 //! output items, and the collected answers (specs/0050, RSP-4, RSP-5).
 
 use super::request::Echo;
-use crate::api::stream::{Generation, ToolOutcome, collect_tool_answer, random_id};
+use crate::api::stream::{FinishReason, Generation, ToolOutcome, collect_tool_answer, random_id};
 use crate::api::tools::ToolPlan;
 use crate::errors::ServeError;
 use axum::Json;
@@ -27,11 +27,10 @@ pub(super) enum Ending {
 }
 
 impl Ending {
-    pub(super) fn of(finish_reason: &str) -> Self {
-        if finish_reason == "length" {
-            Self::Incomplete
-        } else {
-            Self::Completed
+    pub(super) fn of(finish_reason: FinishReason) -> Self {
+        match finish_reason {
+            FinishReason::Length => Self::Incomplete,
+            FinishReason::Stop | FinishReason::ToolCalls => Self::Completed,
         }
     }
 

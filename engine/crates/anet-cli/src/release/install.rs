@@ -89,8 +89,8 @@ pub fn installed_releases(prefix: &Path) -> Result<Vec<u64>, ReleaseError> {
 /// answer says whether anything was copied.
 pub fn install_release(release: &Release, prefix: &Path) -> Result<bool, ReleaseError> {
     let state = ReleaseState::read(prefix)?;
-    if state.is_none() && !installed_releases(prefix)?.is_empty() {
-        return Err(ReleaseError::RecordMissing(prefix.join(STATE_FILE)));
+    if state.is_none() {
+        remove_cut_off_first_install(prefix)?;
     }
     if let Some(state) = state {
         if release.number < state.highest {
@@ -132,6 +132,49 @@ pub fn install_release(release: &Release, prefix: &Path) -> Result<bool, Release
     }
     .write(prefix)?;
     Ok(true)
+}
+
+/// Takes back an install of release `number` that a later step of the service install refused:
+/// its folder goes and the install record is put back as `record_before` held it, so a retry
+/// copies the release again instead of finding it installed (specs/0144, LCF-15).
+#[cfg(any(target_os = "linux", test))]
+pub fn take_back_install(
+    prefix: &Path,
+    number: u64,
+    record_before: Option<ReleaseState>,
+) -> Result<(), ReleaseError> {
+    remove_if_present(&release_folder(prefix, number))?;
+    match record_before {
+        Some(record) => record.write(prefix),
+        None => {
+            let path = prefix.join(STATE_FILE);
+            match fs::remove_file(&path) {
+                Ok(()) => sync_folder(prefix),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(source) => Err(io_error("remove", &path)(source)),
+            }
+        }
+    }
+}
+
+/// With no record, one release folder is a first install cut off between
+/// moving its folder into place and writing the record: it is named and
+/// removed, so it does not block every later install (specs/0144,
+/// LCF-16). More than one means a record that existed is gone, and the
+/// machine no longer knows which releases are too old (REL-5).
+fn remove_cut_off_first_install(prefix: &Path) -> Result<(), ReleaseError> {
+    match installed_releases(prefix)?.as_slice() {
+        [] => Ok(()),
+        [cut_off] => {
+            let folder = release_folder(prefix, *cut_off);
+            eprintln!(
+                "anet: {} has no install record, so its install was cut off; it is replaced",
+                folder.display()
+            );
+            remove_if_present(&folder)
+        }
+        _ => Err(ReleaseError::RecordMissing(prefix.join(STATE_FILE))),
+    }
 }
 
 fn copy_release(release: &Release, partial: &Path) -> Result<(), ReleaseError> {

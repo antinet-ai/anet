@@ -248,3 +248,68 @@ async fn signed_bundles_are_imported_over_the_service_and_refusals_recorded() {
     assert!(staging_is_empty(&site), "the staging directory is emptied");
     running.stop().await;
 }
+
+/// `DELETE /v1/bundles/{digest}` (specs/0144, LCF-4): the import's permit
+/// removes a stored bundle, a loaded one is refused, and both are recorded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stored_bundle_is_removed_over_the_service_unless_it_is_loaded() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(config(&site, 2 << 30)).await;
+    let sensor = signed_bundle(
+        &site,
+        "sensor",
+        SENSOR_ROLE,
+        &[("model.xml", b"<net/>"), ("model.bin", &[1, 2, 3, 4])],
+        &site.vendor_keys,
+    );
+    let mut engineer = running.connect().await;
+    engineer.login("engineer").await;
+    let (body, envelope_bytes) = import_body(&sensor);
+    let (status, value) = send(&mut engineer, body, envelope_bytes).await;
+    assert_eq!(status, 200, "{value}");
+    let digest = value["digest"].as_str().unwrap().to_string();
+    let path = format!("/v1/bundles/{digest}");
+
+    let mut operator = running.connect().await;
+    operator.login("operator").await;
+    let (status, value) = operator.request("DELETE", &path, None).await;
+    assert_eq!(status, 403, "{value}");
+
+    let (status, value) = engineer
+        .request("DELETE", "/v1/bundles/not-a-digest", None)
+        .await;
+    assert_eq!(status, 400, "{value}");
+
+    let (status, value) = engineer.request("DELETE", &path, None).await;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(value["removed"], true);
+    let (status, value) = engineer.request("DELETE", &path, None).await;
+    assert_eq!(status, 404, "{value}");
+    assert_eq!(value["error"]["type"], "bundle_not_found", "{value}");
+    let removals = events_named(&site, &running.log, "bundle_removed");
+    assert!(
+        removals
+            .iter()
+            .any(|event| event.to_string().contains(&digest)),
+        "{removals:?}"
+    );
+
+    let (status, value) = engineer
+        .request(
+            "POST",
+            "/v1/models/load",
+            Some(serde_json::json!({ "model": anet_test_support::SIGNED_MODEL_NAME })),
+        )
+        .await;
+    assert_eq!(status, 200, "{value}");
+    let loaded_path = format!("/v1/bundles/{}", site.digest);
+    let (status, value) = engineer.request("DELETE", &loaded_path, None).await;
+    assert_eq!(status, 409, "{value}");
+    assert_eq!(value["error"]["type"], "bundle_loaded", "{value}");
+    assert!(
+        events_named(&site, &running.log, "bundle_removal_refused")
+            .iter()
+            .any(|event| event.to_string().contains(&site.digest.to_string()))
+    );
+    running.stop().await;
+}

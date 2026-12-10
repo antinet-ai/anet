@@ -699,11 +699,7 @@ async fn the_listing_estimates_what_a_load_reserves() {
     assert_eq!(loaded["estimated_bytes"], estimated);
     let (status, state) = connection.get("/v1/status").await;
     assert_eq!(status, 200, "{state}");
-    assert_eq!(
-        state["reserved_bytes"],
-        kept + one_context_state,
-        "{state}"
-    );
+    assert_eq!(state["reserved_bytes"], kept + one_context_state, "{state}");
     running.stop().await;
 }
 
@@ -1824,6 +1820,19 @@ async fn a_disabled_or_recreated_principal_finds_no_cached_prompt() {
             &keys.public_keys().unwrap(),
         )
         .unwrap();
+    // The binding went with the first principal (specs/0144, LCF-26), so the new one is bound
+    // again before it can call.
+    running
+        .access
+        .set_binding(
+            &admin,
+            anet_trust::Binding {
+                principal: BOUND_PROGRAM.to_string(),
+                account: anet_test_support::current_peer_account(),
+                executable_sha256: None,
+            },
+        )
+        .unwrap();
     assert_eq!(
         cached_tokens_of_a_request().await,
         0,
@@ -2182,6 +2191,39 @@ async fn a_second_model_import_is_refused_while_one_is_in_progress() {
         .await;
     assert_eq!(status, 409, "{refused}");
     assert_eq!(refused["error"]["type"], "model_import_in_progress");
+
+    // specs/0144, LCF-11: the typed-model import takes the same lock, so it
+    // is refused before it reads its header.
+    let mut typed = Connection::open(&site.socket_path).await;
+    let (status, token) = typed
+        .post(
+            "/v1/login",
+            None,
+            serde_json::json!({ "name": "engineer", "password": anet_test_support::PERSON_PASSWORD }),
+        )
+        .await;
+    assert_eq!(status, 200, "{token}");
+    let (status, _, refused) = typed
+        .bytes(
+            "POST",
+            "/v1/typed/import",
+            &[
+                ("x-anet-typed-header-bytes", "1".to_string()),
+                (
+                    "authorization",
+                    format!("Bearer {}", token["token"].as_str().unwrap()),
+                ),
+            ],
+            b"{".to_vec(),
+        )
+        .await;
+    assert_eq!(status, 409, "{refused}");
+    assert!(
+        refused
+            .to_string()
+            .contains("Another model is being imported"),
+        "{refused}"
+    );
     drop(held);
     running.stop().await;
 }

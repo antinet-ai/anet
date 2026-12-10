@@ -26,6 +26,7 @@ void UploadsSwitchSlotsAndRollBack();
 void ARestartServesTheActiveSlotOnlyIfItVerifies();
 void BadFramesAndSequencesChangeNothing();
 void AFailedStateWriteKeepsTheEarlierModel();
+void ACutOffUploadKeepsTheEarlierModelWhileNoneIsServed();
 #if defined(ANET_MICRO_STM32N6_NPU)
 void AVerifiedFileThatIsNotARelocatableModelIsRefused();
 #endif

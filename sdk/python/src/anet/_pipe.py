@@ -14,7 +14,6 @@ import time
 import typing
 
 import httpcore
-import httpx
 
 ERROR_PIPE_BUSY = 231
 _BUSY_WAIT_MILLISECONDS = 10_000
@@ -152,27 +151,3 @@ class _AsyncPipeBackend(httpcore.AsyncNetworkBackend):
 
     async def sleep(self, seconds: float) -> None:
         await asyncio.sleep(seconds)
-
-
-def sync_pipe_transport(path: str, limits: httpx.Limits) -> httpx.HTTPTransport:
-    transport = httpx.HTTPTransport(limits=limits)
-    # httpx 0.28 builds its pool without a way to pass a backend; the pool is
-    # replaced with one of the same limits over the pipe.
-    transport._pool = httpcore.ConnectionPool(
-        max_connections=limits.max_connections,
-        max_keepalive_connections=limits.max_keepalive_connections,
-        keepalive_expiry=limits.keepalive_expiry,
-        network_backend=_PipeBackend(path),
-    )
-    return transport
-
-
-def async_pipe_transport(path: str, limits: httpx.Limits) -> httpx.AsyncHTTPTransport:
-    transport = httpx.AsyncHTTPTransport(limits=limits)
-    transport._pool = httpcore.AsyncConnectionPool(
-        max_connections=limits.max_connections,
-        max_keepalive_connections=limits.max_keepalive_connections,
-        keepalive_expiry=limits.keepalive_expiry,
-        network_backend=_AsyncPipeBackend(path),
-    )
-    return transport

@@ -1,7 +1,7 @@
 //! specs/0133: the decision firmware's information record version 5, upload chunks sized to the
 //! board, and ST-LINK boards found by their USB IDs.
 
-use super::tests::{ScriptedDevice, load_payload, usb_port};
+use super::tests::{ScriptedDevice, load_payload, sent_frames, usb_port};
 use super::*;
 
 /// A decision information record of `version` with `largest_chunk`, and for version 5 a 4 KiB
@@ -74,22 +74,17 @@ fn an_upload_takes_the_chunk_size_the_board_reports() {
     let mut link = Link::new(device);
     link.put(&model, &[9u8; 64], ModelKind::Runtime)
         .expect("upload");
-    let mut parser = Parser::default();
-    let chunks: Vec<(u32, usize)> = link
-        .transport
-        .written
-        .iter()
-        .filter_map(|byte| match parser.push(*byte) {
-            Some(Parsed::Frame(frame)) if frame.frame_type == RequestType::PutChunk as u8 => {
-                let offset = u32::from_le_bytes([
-                    frame.payload[0],
-                    frame.payload[1],
-                    frame.payload[2],
-                    frame.payload[3],
-                ]);
-                Some((offset, frame.payload.len() - 4))
-            }
-            _ => None,
+    let chunks: Vec<(u32, usize)> = sent_frames(&link.transport.written)
+        .into_iter()
+        .filter(|frame| frame.frame_type == RequestType::PutChunk as u8)
+        .map(|frame| {
+            let offset = u32::from_le_bytes([
+                frame.payload[0],
+                frame.payload[1],
+                frame.payload[2],
+                frame.payload[3],
+            ]);
+            (offset, frame.payload.len() - 4)
         })
         .collect();
     assert_eq!(chunks, vec![(0, 4096), (4096, 4096), (8192, 2048)]);

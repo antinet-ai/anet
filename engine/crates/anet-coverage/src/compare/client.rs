@@ -34,6 +34,18 @@ pub struct CallResult {
     pub finish_reason: Option<String>,
     /// The body of an answer that was not 200.
     pub refusal: Option<String>,
+    pub stream_end: StreamEnd,
+}
+
+/// How a 200 answer's event stream ended: engines that speak the OpenAI
+/// stream close a complete answer with `data: [DONE]`, and anet leaves it out
+/// of an answer that failed after it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamEnd {
+    EndMarker,
+    CutBeforeEndMarker,
+    /// The answer was not 200, so its body was no stream.
+    NotAStream,
 }
 
 impl ChatCall {
@@ -70,6 +82,7 @@ struct StreamReading {
     cached_tokens: Option<u64>,
     text: String,
     finish_reason: Option<String>,
+    end_marker_seen: bool,
 }
 
 impl StreamReading {
@@ -89,6 +102,7 @@ impl StreamReading {
         };
         let data = data.trim();
         if data == "[DONE]" {
+            self.end_marker_seen = true;
             return Ok(());
         }
         let event: serde_json::Value = serde_json::from_str(data)
@@ -161,6 +175,13 @@ pub async fn call(target: &Target, chat_call: &ChatCall) -> Result<CallResult, C
         }
     }
     connection_task.abort();
+    let stream_end = if status != 200 {
+        StreamEnd::NotAStream
+    } else if reading.end_marker_seen {
+        StreamEnd::EndMarker
+    } else {
+        StreamEnd::CutBeforeEndMarker
+    };
 
     Ok(CallResult {
         status,
@@ -177,6 +198,7 @@ pub async fn call(target: &Target, chat_call: &ChatCall) -> Result<CallResult, C
         text: reading.text,
         finish_reason: reading.finish_reason,
         refusal: (status != 200).then(|| String::from_utf8_lossy(&refusal).into_owned()),
+        stream_end,
     })
 }
 
@@ -235,6 +257,55 @@ mod tests {
             )
             .expect("the event is read");
         assert_eq!(reading.finish_reason.as_deref(), Some("length"));
+    }
+
+    /// An engine that sends two tokens with a 200 and closes the connection
+    /// before `data: [DONE]`.
+    async fn engine_that_cuts_its_stream() -> crate::compare::target::Target {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("Failed to bind a loopback port");
+        let target = crate::compare::target::Target::Loopback(
+            listener.local_addr().expect("Failed to read the address"),
+        );
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("Failed to accept");
+            let mut request = Vec::new();
+            while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                let mut chunk = [0_u8; 4096];
+                let count = stream.read(&mut chunk).await.expect("Failed to read");
+                assert!(count > 0, "the request ended early");
+                request.extend_from_slice(&chunk[..count]);
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n\
+                      data: {\"choices\":[{\"delta\":{\"content\":\"A \"}}]}\n\n\
+                      data: {\"choices\":[{\"delta\":{\"content\":\"pump\"}}]}\n\n",
+                )
+                .await
+                .expect("Failed to write");
+        });
+        target
+    }
+
+    #[tokio::test]
+    async fn a_stream_cut_before_its_end_marker_counts_as_failed() {
+        let target = engine_that_cuts_its_stream().await;
+        let chat_call = ChatCall {
+            model: "m".to_string(),
+            user_text: "Name a machine.".to_string(),
+            output_token_limit: 8,
+            answer_schema: None,
+            no_thinking_fields: serde_json::Map::new(),
+        };
+        let result = call(&target, &chat_call).await.expect("the call is read");
+        assert_eq!(result.text, "A pump");
+        assert_eq!(result.stream_end, StreamEnd::CutBeforeEndMarker);
+        let failure =
+            crate::compare::workloads::failure_of(&result).expect("a cut stream is a failure");
+        assert!(failure.contains("before its end marker"), "{failure}");
     }
 
     #[test]

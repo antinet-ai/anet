@@ -24,8 +24,9 @@ const LOCK_FILE: &str = "store.lock";
 const STATE_FORMAT_VERSION: u32 = 2;
 
 /// The engine's private copy of every imported bundle. Bundles are verified
-/// when imported and again every time they are opened, and no bundle is
-/// ever removed, so any earlier version stays available for rollback.
+/// when imported and again every time they are opened. A bundle leaves the
+/// store only when a person permitted to change it removes it (specs/0144,
+/// LCF-4), so any earlier version stays available for rollback until then.
 #[derive(Debug)]
 pub struct ModelStore {
     root: PathBuf,
@@ -201,9 +202,10 @@ impl ModelStore {
     /// Every bundle in the store whose envelope verifies under the anchors,
     /// for a caller permitted `ReadModels` (specs/0015, SRV-14). Signatures
     /// are checked here; the files are re-hashed by `verified_bundle` at
-    /// load. A bundle whose envelope no longer verifies fails the whole
-    /// listing, since a store with an unverifiable bundle is a store that
-    /// needs an operator's attention, not a shorter list.
+    /// load. A bundle whose envelope no longer verifies is left out and
+    /// recorded as a failed verification naming it, so one broken bundle
+    /// cannot hide every other model; it stays in the store until it is
+    /// removed (specs/0144, LCF-3).
     pub fn list(&self, session: &Session) -> Result<Vec<BundleSummary>, StoreError> {
         self.access
             .authorize(session, Action::ReadModels, Resource::Engine)?;
@@ -228,8 +230,19 @@ impl ModelStore {
             if !file_type.is_dir() {
                 continue;
             }
-            let envelope_bytes = read_envelope(&entry.path().join(ENVELOPE_FILE_NAME))?;
-            let checked = self.check_envelope(&envelope_bytes)?;
+            let checked = match self.check_listed_bundle(&entry) {
+                Ok(checked) => checked,
+                Err(error) => {
+                    let event = SecurityEvent::new(
+                        SecurityEventKind::BundleVerificationFailed,
+                        SECURITY_EVENT_SOURCE,
+                    )
+                    .display_field("bundle", entry.file_name().to_string_lossy())
+                    .display_field("error", &error);
+                    self.security_log.record(event)?;
+                    continue;
+                }
+            };
             let bytes = checked.manifest.files.iter().map(|file| file.size).sum();
             summaries.push(BundleSummary {
                 digest: checked.digest,
@@ -256,6 +269,141 @@ impl ModelStore {
             ))
         });
         Ok(summaries)
+    }
+
+    /// The envelope of one bundle directory the listing found, once it
+    /// verifies and signs the bundle the directory is named after.
+    fn check_listed_bundle(&self, entry: &fs::DirEntry) -> Result<CheckedEnvelope<'_>, StoreError> {
+        let envelope_bytes = read_envelope(&entry.path().join(ENVELOPE_FILE_NAME))?;
+        let checked = self.check_envelope(&envelope_bytes)?;
+        if entry.file_name().to_str() != Some(checked.digest.to_string().as_str()) {
+            return Err(StoreError::BundleDirectoryMismatch {
+                directory: entry.path(),
+                found: checked.digest,
+            });
+        }
+        Ok(checked)
+    }
+
+    /// Removes the stored bundle `digest` for a caller permitted
+    /// `ImportBundle`, the permission that changes the store (specs/0144,
+    /// LCF-4). `loaded_bundles` are the bundles the caller has in use; one
+    /// of them, or the base of an adapter still in the store, is refused.
+    /// A bundle that no longer verifies can be removed, since that is how
+    /// a listing that leaves it out is cleared. The highest version
+    /// recorded for its signer is kept, so removing a bundle never lets an
+    /// older one back in. The removal is recorded once it is durable, and
+    /// a record that cannot be written fails the call (LOG-6).
+    pub fn remove(
+        &self,
+        session: &Session,
+        digest: Sha256Digest,
+        loaded_bundles: &BTreeSet<Sha256Digest>,
+    ) -> Result<(), StoreError> {
+        self.access
+            .authorize(session, Action::ImportBundle, Resource::Engine)?;
+        let remover = self.access.pseudonym(session.principal())?;
+        match self.remove_from_store(digest, loaded_bundles) {
+            Ok(removed) => {
+                let mut event =
+                    SecurityEvent::new(SecurityEventKind::BundleRemoved, SECURITY_EVENT_SOURCE)
+                        .field("principal", remover)
+                        .field("bundle", digest);
+                match removed {
+                    Ok(manifest) => {
+                        event = event
+                            .field("role", manifest.manifest.role.as_str())
+                            .display_field("kind", format_args!("{:?}", manifest.manifest.kind))
+                            .field("version", manifest.manifest.version)
+                            .field("signer", manifest.signer);
+                    }
+                    Err(unverified) => {
+                        event = event.display_field("unverified", &unverified);
+                    }
+                }
+                self.security_log.record(event)?;
+                Ok(())
+            }
+            Err(error) => {
+                let event = SecurityEvent::new(
+                    SecurityEventKind::BundleRemovalRefused,
+                    SECURITY_EVENT_SOURCE,
+                )
+                .field("principal", remover)
+                .field("bundle", digest)
+                .display_field("error", &error);
+                Err(record_failure(&self.security_log, event, error))
+            }
+        }
+    }
+
+    /// Takes the bundle out of `bundles` in one rename, so no listing or
+    /// load sees it half removed, then deletes its files. Returns its
+    /// manifest, or why its envelope no longer verifies, for the record.
+    fn remove_from_store(
+        &self,
+        digest: Sha256Digest,
+        loaded_bundles: &BTreeSet<Sha256Digest>,
+    ) -> Result<Result<CheckedManifest, StoreError>, StoreError> {
+        let _store_lock = self.lock()?;
+        let directory = self.existing_bundle_directory(digest)?;
+        if loaded_bundles.contains(&digest) {
+            return Err(StoreError::BundleLoaded(digest));
+        }
+        if let Some(adapter) = self.adapter_on(digest)? {
+            return Err(StoreError::BundleIsBase {
+                base: digest,
+                adapter,
+            });
+        }
+        let removed = read_envelope(&directory.join(ENVELOPE_FILE_NAME))
+            .and_then(|envelope| self.check_envelope_bytes(&envelope))
+            .and_then(|checked| {
+                if checked.digest == digest {
+                    Ok(checked)
+                } else {
+                    Err(StoreError::BundleDigestMismatch {
+                        expected: digest,
+                        found: checked.digest,
+                    })
+                }
+            });
+        let removing = self
+            .root
+            .join(STAGING_DIRECTORY)
+            .join(format!("removing-{digest}"));
+        // A directory left here can only come from a removal that was cut
+        // off after its rename; removals hold the store lock.
+        if path_exists(&removing)? {
+            fs::remove_dir_all(&removing).map_err(io_error("remove", &removing))?;
+        }
+        fs::rename(&directory, &removing).map_err(io_error("move out of the store", &directory))?;
+        sync_directory(&self.root.join(BUNDLES_DIRECTORY))?;
+        fs::remove_dir_all(&removing).map_err(io_error("remove", &removing))?;
+        Ok(removed)
+    }
+
+    /// An adapter in the store whose verified envelope names `base` as its
+    /// base. An adapter whose envelope no longer verifies cannot load, so
+    /// it does not hold its base.
+    fn adapter_on(&self, base: Sha256Digest) -> Result<Option<Sha256Digest>, StoreError> {
+        let bundles_directory = self.root.join(BUNDLES_DIRECTORY);
+        for entry in
+            fs::read_dir(&bundles_directory).map_err(io_error("list", &bundles_directory))?
+        {
+            let entry = entry.map_err(io_error("list", &bundles_directory))?;
+            let checked = match self.check_listed_bundle(&entry) {
+                Ok(checked) => checked,
+                Err(unverified) => {
+                    tracing::warn!(bundle = ?entry.file_name(), %unverified, "an unverifiable bundle holds no base");
+                    continue;
+                }
+            };
+            if checked.manifest.base_bundle == Some(base) {
+                return Ok(Some(checked.digest));
+            }
+        }
+        Ok(None)
     }
 
     /// Opens a stored bundle, checking its signatures and re-hashing every

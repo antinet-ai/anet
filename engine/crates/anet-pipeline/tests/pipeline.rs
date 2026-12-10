@@ -765,6 +765,87 @@ fn a_dropped_pipeline_finishes_its_queue() {
     explanation.wait(&shared_loop().access.operator).unwrap();
 }
 
+/// An explainer whose thread dies on its first explanation.
+struct Panicking;
+
+impl Explainer for Panicking {
+    fn identity(&self) -> ExplainerIdentity {
+        ExplainerIdentity {
+            digest: stand_digest(),
+            version: STAND_VERSION,
+        }
+    }
+
+    fn generation(&self) -> anet_pipeline::GenerationFacts {
+        STAND_GENERATION
+    }
+
+    fn explain(
+        &self,
+        _session: &Session,
+        _request: &ExplanationRequest,
+    ) -> Result<String, ExplainError> {
+        panic!("the explanation thread ends in this test");
+    }
+}
+
+fn decision_recorded_for(reference: &str) -> bool {
+    all_records(&shared_loop().records)
+        .into_iter()
+        .any(|record| match record {
+            ReadRecord::Decision { record, .. } => record.decision.input.reference == reference,
+            _ => false,
+        })
+}
+
+/// specs/0144, LCF-28: once the explanation thread is gone, an unsure case
+/// is refused before its decision is recorded as sent to a person.
+#[test]
+fn no_decision_is_sent_to_a_person_once_the_explanation_thread_is_gone() {
+    let the_loop = shared_loop();
+    let pipeline = Pipeline::new(
+        ScoredSum::new(),
+        Arc::clone(&the_loop.model),
+        Arc::new(Panicking),
+        Arc::clone(&the_loop.records),
+        0.8,
+    )
+    .unwrap();
+    let first = pipeline
+        .decide(
+            &the_loop.access.product,
+            &case("kills-explainer", 0.2),
+            at(40),
+        )
+        .unwrap();
+    let lost = pending(first).wait(&the_loop.access.operator);
+    assert!(
+        matches!(lost, Err(PipelineError::ExplanationLost { .. })),
+        "{lost:?}"
+    );
+    // The reply sender is dropped while the thread unwinds; the thread ends
+    // just after.
+    std::thread::sleep(Duration::from_millis(500));
+    let refused = pipeline.decide(
+        &the_loop.access.product,
+        &case("after-explainer-died", 0.2),
+        at(41),
+    );
+    assert!(
+        matches!(refused, Err(PipelineError::ExplanationWorkerGone)),
+        "{refused:?}"
+    );
+    assert!(!decision_recorded_for("line-3/after-explainer-died"));
+    let confident = pipeline
+        .decide(
+            &the_loop.access.product,
+            &case("confident-after-explainer-died", 0.95),
+            at(42),
+        )
+        .unwrap();
+    assert!(matches!(confident.route, Route::Advice));
+}
+
 /// specs/0090 EQB-1: a pipeline with no room for an explanation is refused,
 /// and the default room is 32.
 #[test]

@@ -77,7 +77,11 @@ impl WorkerConfig {
 /// (WRK-10).
 pub(crate) trait ReleasedWithWorker: Send + Sync {
     /// Lets go of what is held for `gone` only: by the time this runs the
-    /// model may already be loaded again in another worker.
+    /// model may already be loaded again in another worker. Returns false,
+    /// having let go of nothing, while a load or a request holds the model.
+    fn release_unless_held(&self, gone: &Connection) -> bool;
+
+    /// As `release_unless_held`, waiting for whoever holds the model.
     fn release_after_worker_exit(&self, gone: &Connection);
 }
 
@@ -374,10 +378,24 @@ impl Connection {
         }
     }
 
-    pub(crate) fn register_model(&self, name: String, model: Weak<dyn ReleasedWithWorker>) {
+    /// Refused once the worker is gone: a worker that ended between its
+    /// load reply and this registration never releases the model, so the
+    /// load gives back what it reserved itself (specs/0144, LCF-8).
+    pub(crate) fn register_model(
+        &self,
+        name: String,
+        model: Weak<dyn ReleasedWithWorker>,
+    ) -> Result<(), ServeError> {
         let mut models = lock(&self.models);
+        // Checked under the models lock, which `fail` takes after marking
+        // the worker gone, so a model is either refused here or released
+        // there.
+        if !self.is_alive() {
+            return Err(self.gone());
+        }
         models.retain(|(_, model)| model.strong_count() > 0);
         models.push((name, model));
+        Ok(())
     }
 
     /// A worker found outside the class the service put it in is a broken
@@ -666,7 +684,7 @@ impl Connection {
     /// Ends a worker that exited, broke the protocol or hung, once: every
     /// waiting request fails, every model gives back what it held, and the
     /// exit is recorded (WRK-10).
-    pub(crate) fn fail(&self, reason: &str) {
+    pub(crate) fn fail(self: &Arc<Self>, reason: &str) {
         if !self.alive.swap(false, Ordering::SeqCst) {
             return;
         }
@@ -675,9 +693,12 @@ impl Connection {
         let models: Vec<(String, Weak<dyn ReleasedWithWorker>)> =
             lock(&self.models).drain(..).collect();
         let mut model_names = Vec::new();
+        let mut held_by_others: Vec<Arc<dyn ReleasedWithWorker>> = Vec::new();
         for (name, model) in models {
             if let Some(model) = model.upgrade() {
-                model.release_after_worker_exit(self);
+                if !model.release_unless_held(self) {
+                    held_by_others.push(model);
+                }
                 model_names.push(name);
             }
         }
@@ -700,6 +721,33 @@ impl Connection {
             if let Pending::Completion(route) = pending {
                 *lock(&route.failure) = Some(CompletionFailure::WorkerGone(reason.to_string()));
             }
+        }
+        self.release_when_free(held_by_others);
+    }
+
+    /// Releases models a load or a request holds once they are let go, on a
+    /// thread of its own: a reload holds its model while it waits on a
+    /// worker, and that worker's exit must not wait on the reload (specs/0144,
+    /// LCF-8).
+    fn release_when_free(self: &Arc<Self>, models: Vec<Arc<dyn ReleasedWithWorker>>) {
+        if models.is_empty() {
+            return;
+        }
+        let gone = Arc::clone(self);
+        let release = move || {
+            for model in models {
+                model.release_after_worker_exit(&gone);
+            }
+        };
+        // Every waiting request has failed by now, so a release run here
+        // when no thread starts waits on nothing that waits on this worker.
+        let release_here = release.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("anet-serve worker release".to_string())
+            .spawn(release)
+        {
+            tracing::error!(%error, "the release thread could not start, so the models are released here");
+            release_here();
         }
     }
 
@@ -1055,6 +1103,126 @@ impl Drop for Supervisor {
         let connection = lock(&self.current).connection.take();
         if let Some(connection) = connection {
             connection.shut_down();
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::TryLockError;
+
+    /// A model whose holder the test plays: a load or a request in progress
+    /// holds `in_use`.
+    #[derive(Default)]
+    struct ModelInUse {
+        in_use: Mutex<()>,
+        released: AtomicBool,
+    }
+
+    impl ReleasedWithWorker for ModelInUse {
+        fn release_unless_held(&self, _gone: &Connection) -> bool {
+            match self.in_use.try_lock() {
+                Ok(_) | Err(TryLockError::Poisoned(_)) => {
+                    self.released.store(true, Ordering::SeqCst);
+                    true
+                }
+                Err(TryLockError::WouldBlock) => false,
+            }
+        }
+
+        fn release_after_worker_exit(&self, _gone: &Connection) {
+            let _in_use = lock(&self.in_use);
+            self.released.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// A connection to a process that is not a worker, enough for the
+    /// bookkeeping `fail` and `register_model` do.
+    fn connection_to_sleeper() -> (Arc<Connection>, tempfile::TempDir) {
+        let directory = anet_test_support::private_temp_dir();
+        let log_directory = directory.path().join("log");
+        anet_test_support::private_directory(&log_directory);
+        let (log, _) =
+            SecurityLog::create(anet_trust::SecurityLogConfig::new(&log_directory)).unwrap();
+        let (_reader, writer, _worker_end) = super::super::transport::service_channel().unwrap();
+        let child = Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let identity = ProcessIdentity::of_running(child.id()).unwrap();
+        let connection = Arc::new(Connection {
+            identity,
+            writer: Mutex::new(writer),
+            pending: Mutex::new(HashMap::new()),
+            next_request: AtomicU64::new(HELLO_REQUEST + 1),
+            alive: AtomicBool::new(true),
+            gone_reason: Mutex::new(None),
+            child: Mutex::new(Some(child)),
+            cap: Mutex::new(None),
+            models: Mutex::new(Vec::new()),
+            log,
+        });
+        (connection, directory)
+    }
+
+    /// specs/0144 LCF-8: a worker gone before its model is registered
+    /// refuses the registration, so the load gives back its reservation.
+    #[test]
+    fn a_model_is_not_registered_on_a_gone_worker() {
+        let (connection, _directory) = connection_to_sleeper();
+        let model: Arc<dyn ReleasedWithWorker> = Arc::new(ModelInUse::default());
+        connection
+            .register_model("first".to_string(), Arc::downgrade(&model))
+            .unwrap();
+        connection.fail("the test ended the worker");
+        let refused = connection
+            .register_model("second".to_string(), Arc::downgrade(&model))
+            .unwrap_err();
+        assert!(matches!(refused, ServeError::WorkerExited(_)), "{refused}");
+        assert!(lock(&connection.models).is_empty());
+    }
+
+    /// specs/0144 LCF-8: a worker's exit fails its waiting requests without
+    /// waiting for a model that a reload holds, and releases that model once
+    /// the reload lets it go.
+    #[test]
+    fn an_exit_does_not_wait_behind_a_reload() {
+        let (connection, _directory) = connection_to_sleeper();
+        let free = Arc::new(ModelInUse::default());
+        let reloading = Arc::new(ModelInUse::default());
+        for (name, model) in [("free", &free), ("reloading", &reloading)] {
+            let model: Arc<dyn ReleasedWithWorker> = Arc::clone(model) as _;
+            connection
+                .register_model(name.to_string(), Arc::downgrade(&model))
+                .unwrap();
+        }
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        lock(&connection.pending).insert(7, Pending::Unload(reply_tx));
+        let reload = lock(&reloading.in_use);
+
+        let failing = Arc::clone(&connection);
+        let failed = std::thread::spawn(move || failing.fail("the test ended the worker"));
+        assert_eq!(
+            reply_rx.recv_timeout(Duration::from_secs(10)),
+            Err(mpsc::RecvTimeoutError::Disconnected),
+            "the waiting request did not fail while a reload held a model"
+        );
+        failed.join().unwrap();
+        assert!(free.released.load(Ordering::SeqCst));
+        assert!(!reloading.released.load(Ordering::SeqCst));
+
+        drop(reload);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !reloading.released.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < deadline,
+                "the model was not released after the reload"
+            );
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }

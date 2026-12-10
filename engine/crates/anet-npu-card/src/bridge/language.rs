@@ -1,12 +1,10 @@
 //! Language models on the card through the chat library (specs/0092, specs/0094, specs/0095).
 
 use super::{BridgeError, MESSAGE_BYTES, OK, error_from, take_json};
-use anet_worker_protocol::{GeneratedCall, GenerationEnd, GenerationSettings};
+use crate::answer::CardAnswerEnd;
+use anet_worker_protocol::{GeneratedCall, GenerationSettings};
 use serde::Deserialize;
 use std::ffi::{CString, c_char, c_int, c_void};
-
-const END_MAX_TOKENS: c_int = 1;
-const END_FINISHED: c_int = 2;
 
 #[repr(C)]
 struct RawLanguageModel {
@@ -41,12 +39,8 @@ pub(super) fn raw_settings(settings: &GenerationSettings) -> RawGenerationSettin
     }
 }
 
-pub(super) fn end_of(end: c_int) -> GenerationEnd {
-    match end {
-        END_MAX_TOKENS => GenerationEnd::MaxTokens,
-        END_FINISHED => GenerationEnd::Finished,
-        _ => GenerationEnd::Aborted,
-    }
+pub(super) fn end_of(end: c_int) -> Result<CardAnswerEnd, BridgeError> {
+    CardAnswerEnd::from_code(end).map_err(BridgeError::Failed)
 }
 
 unsafe extern "C" {
@@ -194,7 +188,7 @@ impl LanguageModel {
         fresh: bool,
         settings: &GenerationSettings,
         sink: &mut dyn AnswerSink,
-    ) -> Result<(GenerationEnd, u32, Vec<GeneratedCall>), BridgeError> {
+    ) -> Result<(CardAnswerEnd, u32, Vec<GeneratedCall>), BridgeError> {
         let to_c = |text: &str| {
             CString::new(text).map_err(|_| {
                 BridgeError::Failed("a chat message or tool holds a NUL byte".to_string())
@@ -247,7 +241,7 @@ impl LanguageModel {
         if code != OK {
             return Err(error_from(code, &message));
         }
-        Ok((end_of(end), pieces, take_json(tool_calls)?))
+        Ok((end_of(end)?, pieces, take_json(tool_calls)?))
     }
 }
 

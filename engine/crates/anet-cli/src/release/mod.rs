@@ -7,6 +7,9 @@ mod install;
 #[cfg(any(target_os = "linux", windows, test))]
 pub use install::{install_release, installed_releases, release_folder};
 
+#[cfg(any(target_os = "linux", test))]
+pub use install::{ReleaseState, take_back_install};
+
 use anet_trust::envelope::verify_envelope;
 use anet_trust::manifest::MANIFEST_PAYLOAD_TYPE;
 use anet_trust::platform::Platform;

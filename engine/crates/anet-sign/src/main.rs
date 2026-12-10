@@ -148,18 +148,64 @@ fn write_vision_archive(install_directory: &Path, archive: &Path) -> Result<(), 
 }
 
 /// Writes a new signer into a directory that must not exist yet, so an
-/// existing key can never be overwritten by mistake.
+/// existing key can never be overwritten by mistake. Both files are written
+/// in a private folder beside it, which is renamed into place whole: a run
+/// cut off part-way leaves no half-written key directory that a retry would
+/// refuse, only that folder, which the next run replaces (specs/0144,
+/// LCF-26).
 fn generate_key(key_directory: &Path) -> Result<(), CliError> {
     let key_pair = SignerKeyPair::generate()?;
     let secret_json = key_pair.to_secret_json()?;
     let public_json = key_pair.public_keys()?.to_json()?;
 
-    create_key_directory(key_directory)?;
-
-    write_new_file(&key_directory.join(SIGNING_KEY_FILE), &secret_json, 0o600)?;
-    write_new_file(&key_directory.join(PUBLIC_KEY_FILE), &public_json, 0o644)?;
+    if path_exists(key_directory)? {
+        return Err(CliError::Io {
+            action: "create",
+            path: key_directory.to_path_buf(),
+            source: std::io::Error::from(std::io::ErrorKind::AlreadyExists),
+        });
+    }
+    let staging = key_staging_directory(key_directory)?;
+    if path_exists(&staging)? {
+        fs::remove_dir_all(&staging)
+            .map_err(io_error("remove the cut-off key folder", &staging))?;
+    }
+    create_key_directory(&staging)?;
+    let written = write_new_file(&staging.join(SIGNING_KEY_FILE), &secret_json, 0o600)
+        .and_then(|()| write_new_file(&staging.join(PUBLIC_KEY_FILE), &public_json, 0o644))
+        .and_then(|()| {
+            fs::rename(&staging, key_directory).map_err(io_error("move into place", key_directory))
+        });
+    if let Err(error) = written {
+        fs::remove_dir_all(&staging)
+            .map_err(io_error("remove the partial key folder", &staging))?;
+        return Err(error);
+    }
     println!("{}", key_directory.join(PUBLIC_KEY_FILE).display());
     Ok(())
+}
+
+/// The folder a key directory is written in before it is moved into
+/// place: beside it, so the move is a rename on one file system.
+fn key_staging_directory(key_directory: &Path) -> Result<PathBuf, CliError> {
+    let name = key_directory.file_name().ok_or_else(|| {
+        CliError::Usage(format!(
+            "{} names no folder for the key",
+            key_directory.display()
+        ))
+    })?;
+    let mut staging_name = std::ffi::OsString::from(".");
+    staging_name.push(name);
+    staging_name.push(".keygen-partial");
+    Ok(key_directory.with_file_name(staging_name))
+}
+
+fn path_exists(path: &Path) -> Result<bool, CliError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(io_error("inspect", path)(source)),
+    }
 }
 
 fn sign_bundle(bundle_directory: &Path, options: &[String]) -> Result<(), CliError> {
@@ -887,6 +933,29 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// specs/0144, LCF-26: a key folder left by a cut-off run is replaced
+    /// by the next run, which leaves only the finished key directory.
+    #[test]
+    fn keygen_replaces_the_folder_a_cut_off_run_left() {
+        let workspace = anet_test_support::private_temp_dir();
+        let key_directory = workspace.path().join("keys");
+        let staging = key_staging_directory(&key_directory).unwrap();
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join(SIGNING_KEY_FILE), b"half a key").unwrap();
+
+        run(&strings(&["keygen", key_directory.to_str().unwrap()])).unwrap();
+
+        assert!(!staging.exists());
+        let secret_json = fs::read(key_directory.join(SIGNING_KEY_FILE)).unwrap();
+        SignerKeyPair::from_secret_json(&secret_json).unwrap();
+        assert!(key_directory.join(PUBLIC_KEY_FILE).is_file());
+        let names: Vec<_> = fs::read_dir(workspace.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("keys")]);
     }
 
     #[cfg(unix)]

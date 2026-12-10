@@ -33,6 +33,10 @@ pub enum ProcessWatchError {
         #[source]
         source: io::Error,
     },
+    #[error(
+        "The watch on process {process_id} failed in an earlier wait, which may have taken its exit notice with it; make a new watch"
+    )]
+    Spent { process_id: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -102,7 +106,51 @@ impl ProcessIdentity {
 pub struct ProcessWatch {
     identity: ProcessIdentity,
     observer: platform::Observer,
-    exited: bool,
+    state: WatchState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WatchState {
+    Watching,
+    Exited,
+    /// A wait failed after the notice may have been taken: the macOS queue
+    /// delivers its one-shot exit event once, even when it carries an error,
+    /// so a later wait could never see the exit and would report a running
+    /// process.
+    Spent,
+}
+
+impl WatchState {
+    fn wait_until(
+        &mut self,
+        identity: ProcessIdentity,
+        deadline: Instant,
+        mut observe: impl FnMut(Instant) -> Result<bool, ProcessWatchError>,
+    ) -> Result<bool, ProcessWatchError> {
+        loop {
+            match self {
+                Self::Exited => return Ok(true),
+                Self::Spent => {
+                    return Err(ProcessWatchError::Spent {
+                        process_id: identity.process_id,
+                    });
+                }
+                Self::Watching => {}
+            }
+            match observe(deadline) {
+                Ok(true) => {
+                    *self = Self::Exited;
+                    return Ok(true);
+                }
+                Ok(false) if Instant::now() >= deadline => return Ok(false),
+                Ok(false) => {}
+                Err(error) => {
+                    *self = Self::Spent;
+                    return Err(error);
+                }
+            }
+        }
+    }
 }
 
 impl ProcessWatch {
@@ -117,7 +165,7 @@ impl ProcessWatch {
         Ok(Self {
             identity,
             observer,
-            exited: false,
+            state: WatchState::Watching,
         })
     }
 
@@ -130,20 +178,12 @@ impl ProcessWatch {
     }
 
     /// Whether the exit was seen by `deadline`; `false` means only that the
-    /// deadline passed first.
+    /// deadline passed first. After a wait that failed, every later wait is
+    /// refused as [`ProcessWatchError::Spent`].
     pub fn wait_until(&mut self, deadline: Instant) -> Result<bool, ProcessWatchError> {
-        loop {
-            if self.exited {
-                return Ok(true);
-            }
-            if self.observer.wait(deadline)? {
-                self.exited = true;
-                return Ok(true);
-            }
-            if Instant::now() >= deadline {
-                return Ok(false);
-            }
-        }
+        let observer = &self.observer;
+        self.state
+            .wait_until(self.identity, deadline, |deadline| observer.wait(deadline))
     }
 }
 
@@ -670,6 +710,30 @@ mod tests {
         );
         assert!(watch.has_exited().expect("Failed to poll the watch"));
         child.wait().expect("Failed to reap the child");
+    }
+
+    #[test]
+    fn a_wait_after_a_failed_wait_is_refused_not_reported_as_running() {
+        let identity = ProcessIdentity::new(4242, 7).expect("Failed to build an identity");
+        let mut state = WatchState::Watching;
+        let deadline = Instant::now();
+        let failed = state.wait_until(identity, deadline, |_| {
+            Err(ProcessWatchError::Observation {
+                operation: "wait for the process's exit",
+                source: io::Error::from_raw_os_error(5),
+            })
+        });
+        assert!(matches!(failed, Err(ProcessWatchError::Observation { .. })));
+        let mut observed_again = false;
+        let later = state.wait_until(identity, deadline, |_| {
+            observed_again = true;
+            Ok(false)
+        });
+        assert!(matches!(
+            later,
+            Err(ProcessWatchError::Spent { process_id: 4242 })
+        ));
+        assert!(!observed_again);
     }
 
     #[test]

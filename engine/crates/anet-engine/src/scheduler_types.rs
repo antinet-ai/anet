@@ -44,6 +44,10 @@ pub struct NewRequest {
     pub class: RequestClass,
     /// The positions of the whole prompt, cached or not.
     pub prompt_tokens: u32,
+    /// The context cells the whole prompt takes. A medium under M-RoPE takes more cells than
+    /// positions, so fitting is counted in cells and reading progress in positions (specs/0144,
+    /// LCF-12).
+    pub prompt_cells: u32,
     /// The most tokens the answer may have.
     pub output_limit: u32,
 }

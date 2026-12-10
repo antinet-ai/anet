@@ -4,6 +4,7 @@
 use serde::Serialize;
 
 use crate::LinkError;
+use crate::states::SlotState;
 
 /// Precision and output type codes: the micro tier's tensor types, and 64 for a 64-bit tree model.
 pub fn type_name(code: u8) -> &'static str {
@@ -23,7 +24,7 @@ pub fn type_name(code: u8) -> &'static str {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SlotInfo {
-    pub state: &'static str,
+    pub state: SlotState,
     pub kind: &'static str,
     pub size: u32,
     pub sha256: String,
@@ -187,13 +188,7 @@ pub fn decode_info(payload: &[u8]) -> Result<Info, LinkError> {
     let serving = reader.u8()? == 1;
     let mut slots = Vec::new();
     for _ in 0..2 {
-        let state = match reader.u8()? {
-            0 => "empty",
-            1 => "verified",
-            2 => "refused",
-            3 => "not checked",
-            _ => return Err(LinkError::Record("an unknown slot state")),
-        };
+        let state = SlotState::from_code(reader.u8()?)?;
         let kind = kind_name(reader.u8()?)?;
         slots.push(SlotInfo {
             state,

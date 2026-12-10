@@ -6,7 +6,9 @@ use crate::engine::{ModelInfo, card_listing, model_name, runs_on_card};
 use crate::errors::ServeError;
 use crate::npu_card::CardWorkers;
 use anet_explain::EngineBudget;
-use anet_trust::{AccessControl, Action, BundleKind, ModelStore, Resource, SecurityLog, Session};
+use anet_trust::{
+    AccessControl, Action, BundleKind, ModelStore, Resource, SecurityLog, Session, Sha256Digest,
+};
 use anet_worker_protocol::{SpeechSegment, SpeechTask};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -42,9 +44,16 @@ pub struct Transcriptions {
     budget: Arc<EngineBudget>,
     /// The card worker `--npu-card-worker` names; without it a speech model is refused.
     card: Option<CardWorkers>,
-    loaded: Mutex<HashMap<String, Arc<SpeechModel>>>,
+    loaded: Mutex<HashMap<String, LoadedSpeech>>,
     /// Held for the whole of a load, so two clips for one cold model load it once.
     loading: Mutex<()>,
+}
+
+/// A loaded speech model and the bundle it was loaded from, which a newer version of the same
+/// name is not.
+struct LoadedSpeech {
+    digest: Sha256Digest,
+    model: Arc<SpeechModel>,
 }
 
 impl Transcriptions {
@@ -112,7 +121,9 @@ impl Transcriptions {
         for (name, summary) in entries {
             match speech_kind(&summary) {
                 Ok(()) => {
-                    let is_loaded = loaded.contains_key(&name);
+                    let is_loaded = loaded
+                        .get(&name)
+                        .is_some_and(|loaded| loaded.digest == summary.digest);
                     models.push(card_listing(&name, summary, is_loaded, vec!["audio"]));
                 }
                 Err(reason) => {
@@ -123,22 +134,37 @@ impl Transcriptions {
         Ok(models)
     }
 
+    /// A loaded model answers without waiting for another model's load; a cold one is loaded
+    /// once, checked again under the load lock.
     fn model(&self, session: &Session, name: &str) -> Result<Arc<SpeechModel>, ServeError> {
-        let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(model) = self
-            .loaded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(name)
-        {
-            return Ok(Arc::clone(model));
+        if let Some(model) = self.loaded_model(name) {
+            return Ok(model);
         }
-        let model = Arc::new(self.load(session, name)?);
+        let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(model) = self.loaded_model(name) {
+            return Ok(model);
+        }
+        let (digest, model) = self.load(session, name)?;
+        let model = Arc::new(model);
         self.loaded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.to_string(), Arc::clone(&model));
+            .insert(
+                name.to_string(),
+                LoadedSpeech {
+                    digest,
+                    model: Arc::clone(&model),
+                },
+            );
         Ok(model)
+    }
+
+    fn loaded_model(&self, name: &str) -> Option<Arc<SpeechModel>> {
+        self.loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .map(|loaded| Arc::clone(&loaded.model))
     }
 
     /// The highest version of the speech model `name` in the store.
@@ -159,7 +185,11 @@ impl Transcriptions {
             .ok_or_else(|| ServeError::UnknownModel(name.to_string()))
     }
 
-    fn load(&self, session: &Session, name: &str) -> Result<SpeechModel, ServeError> {
+    fn load(
+        &self,
+        session: &Session,
+        name: &str,
+    ) -> Result<(Sha256Digest, SpeechModel), ServeError> {
         let summary = self.resolve(session, name)?;
         self.access
             .authorize(session, Action::LoadModel, Resource::Engine)?;
@@ -168,7 +198,8 @@ impl Transcriptions {
                 "model {name:?} is a speech-to-text model, which runs on an NPU card, and the service was started without --npu-card-worker"
             )));
         };
-        self.load_on_card(workers, &summary)
+        let model = self.load_on_card(workers, &summary)?;
+        Ok((summary.digest, model))
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -229,5 +260,127 @@ fn speech_kind(summary: &anet_trust::BundleSummary) -> Result<(), String> {
             "the compiled model is a {kind:?} model, not a speech-to-text model"
         )),
         Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The listing and the loaded check on the model the store holds; elsewhere than Linux a speech
+/// model is a unit, so a test can mark one loaded without a card.
+#[cfg(all(test, not(any(target_os = "linux", target_os = "android"))))]
+mod tests {
+    use super::*;
+    use anet_npu_card::testing::{SPEECH_CONFIGURATION, compiled_model_bytes};
+    use anet_test_support::{PERSON_PASSWORD, SignedModelSite};
+    use anet_trust::sign::{BundleSpec, sign_bundle_directory};
+    use anet_trust::{ModelRole, Password};
+    use std::num::NonZeroU32;
+    use std::time::Duration;
+
+    const SPEECH_MODEL: &str = "speech-model";
+    const COMPILED_MODEL_BYTES: usize = 4096;
+
+    struct SpeechSite {
+        _site: SignedModelSite,
+        transcriptions: Arc<Transcriptions>,
+        engineer: Session,
+        first: Sha256Digest,
+        second: Sha256Digest,
+    }
+
+    /// A site holding versions 1 and 2 of one speech model.
+    fn speech_site() -> SpeechSite {
+        let site = SignedModelSite::prepare(|_| {});
+        let opened = site.open();
+        let engineer = opened
+            .access
+            .login_person("engineer", &Password::new(PERSON_PASSWORD))
+            .unwrap();
+        let import = |version: u64| {
+            let source = site.workspace.path().join(format!("speech-{version}"));
+            anet_test_support::private_directory(&source);
+            let entry = format!("{SPEECH_MODEL}.hef");
+            let filler = u8::try_from(version).unwrap();
+            std::fs::write(
+                source.join(&entry),
+                compiled_model_bytes(SPEECH_CONFIGURATION, COMPILED_MODEL_BYTES, filler),
+            )
+            .unwrap();
+            sign_bundle_directory(
+                &source,
+                &BundleSpec {
+                    role: ModelRole::transcription(),
+                    kind: BundleKind::Base,
+                    version,
+                    base_bundle: None,
+                    entry,
+                },
+                &site.vendor_keys,
+            )
+            .unwrap();
+            opened.store.import(&engineer, &source).unwrap()
+        };
+        let first = import(1);
+        let second = import(2);
+        let budget = EngineBudget::new(1 << 30, NonZeroU32::new(1).unwrap()).unwrap();
+        let transcriptions = Arc::new(Transcriptions::new(
+            Arc::new(opened.store),
+            opened.access,
+            opened.log,
+            budget,
+            None,
+        ));
+        SpeechSite {
+            _site: site,
+            transcriptions,
+            engineer,
+            first,
+            second,
+        }
+    }
+
+    fn mark_loaded(transcriptions: &Transcriptions, digest: Sha256Digest) {
+        transcriptions.loaded.lock().unwrap().insert(
+            SPEECH_MODEL.to_string(),
+            LoadedSpeech {
+                digest,
+                model: Arc::new(SpeechModel),
+            },
+        );
+    }
+
+    /// specs/0144 LCF-24: a version imported after the loaded one is listed, and not as loaded.
+    #[test]
+    fn only_the_loaded_version_is_listed_as_loaded() {
+        let site = speech_site();
+        mark_loaded(&site.transcriptions, site.first);
+        let listed = site.transcriptions.models(&site.engineer).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].digest, site.second);
+        assert!(!listed[0].loaded, "version 1 is loaded, not version 2");
+
+        mark_loaded(&site.transcriptions, site.second);
+        let listed = site.transcriptions.models(&site.engineer).unwrap();
+        assert!(listed[0].loaded);
+    }
+
+    /// specs/0144 LCF-24: a loaded speech model answers while another model's load holds the
+    /// load lock.
+    #[test]
+    fn a_loaded_model_does_not_wait_for_another_load() {
+        let site = speech_site();
+        mark_loaded(&site.transcriptions, site.first);
+        let another_load = site.transcriptions.loading.lock().unwrap();
+        let (answered_tx, answered_rx) = std::sync::mpsc::channel();
+        let transcriptions = Arc::clone(&site.transcriptions);
+        let engineer = site.engineer.clone();
+        std::thread::spawn(move || {
+            let answered = transcriptions.model(&engineer, SPEECH_MODEL).is_ok();
+            let _ = answered_tx.send(answered);
+        });
+        assert_eq!(
+            answered_rx.recv_timeout(Duration::from_secs(10)),
+            Ok(true),
+            "the loaded model waited for the load lock"
+        );
+        drop(another_load);
     }
 }

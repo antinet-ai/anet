@@ -13,6 +13,18 @@ pub enum TransitionError {
         last: DateTime<Utc>,
         time: DateTime<Utc>,
     },
+    #[error(
+        "A timed shelving ending at {until} cannot start at {time}, which is not before its end"
+    )]
+    ShelvingEndsBeforeIt {
+        until: DateTime<Utc>,
+        time: DateTime<Utc>,
+    },
+    #[error("The timed shelving ends at {until}, so it cannot expire at {time}")]
+    ShelvingNotEnded {
+        until: DateTime<Utc>,
+        time: DateTime<Utc>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -23,6 +35,13 @@ pub enum SnapshotError {
     SeverityOutOfRange(u16),
     #[error("The condition's flags fit no ISA-18.2 state: {0}")]
     InconsistentFlags(&'static str),
+    #[error(
+        "The condition is reported shelved until {until}, which is not after the event's time {event_time}"
+    )]
+    ShelvingEnded {
+        until: DateTime<Utc>,
+        event_time: DateTime<Utc>,
+    },
     #[error(transparent)]
     Priority(#[from] PriorityError),
 }

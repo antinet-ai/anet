@@ -1,11 +1,12 @@
 //! The record stream: a security log of its own plus the day key file
 //! (REC-1 to REC-9).
 
+use crate::decision_index::{DecisionIndex, DecisionStanding, LineStage, Stage};
 use crate::errors::RecordsError;
 use crate::keys::{DayKey, SiteKey, key_file_key};
 use crate::records::{
     ActionInput, ActionRecord, BoardReplyRecord, DecisionId, DecisionInput, DecisionRecord,
-    ExplanationRecord, OperatorPseudonym, ReadRecord,
+    ExplanationRecord, OperatorAction, OperatorPseudonym, ReadRecord,
 };
 use crate::sealing::{open, seal};
 use anet_trust::security_log::InitialKey;
@@ -23,8 +24,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 const SOURCE: &str = "anet-records";
 const KEY_FILE_NAME: &str = "day-keys.json";
 const KEY_FILE_VERSION: u32 = 1;
-const DECISION_EVENT: &str = "decision_recorded";
-const ACTION_EVENT: &str = "operator_action_recorded";
+pub(crate) const DECISION_EVENT: &str = "decision_recorded";
+pub(crate) const ACTION_EVENT: &str = "operator_action_recorded";
 const EXPLANATION_EVENT: &str = "explanation_recorded";
 const BOARD_REPLY_EVENT: &str = "board_reply_recorded";
 
@@ -81,6 +82,9 @@ pub struct DecisionRecords {
     site_key: SiteKey,
     retention_days: u32,
     key_file: Mutex<KeyFile>,
+    /// Taken before `key_file` by everything that writes to the stream,
+    /// so the index reads the stream only while nothing is written to it.
+    index: Mutex<DecisionIndex>,
 }
 
 impl std::fmt::Debug for DecisionRecords {
@@ -110,6 +114,7 @@ impl DecisionRecords {
             shredded: BTreeMap::new(),
         };
         write_key_file(directory, &key_file)?;
+        let index = DecisionIndex::open(&log)?;
         Ok((
             Self {
                 directory: directory.to_path_buf(),
@@ -118,6 +123,7 @@ impl DecisionRecords {
                 site_key,
                 retention_days,
                 key_file: Mutex::new(key_file),
+                index: Mutex::new(index),
             },
             initial_key,
         ))
@@ -131,14 +137,20 @@ impl DecisionRecords {
     ) -> Result<Self, RecordsError> {
         let log = SecurityLog::open(SecurityLogConfig::new(directory))?;
         let key_file = read_key_file(directory)?;
-        Ok(Self {
+        let index = DecisionIndex::open(&log)?;
+        let records = Self {
             directory: directory.to_path_buf(),
             log,
             access,
             site_key,
             retention_days,
             key_file: Mutex::new(key_file),
-        })
+            index: Mutex::new(index),
+        };
+        // Brought up to the stream now, so an index that cannot be read
+        // refuses the open rather than the first action.
+        drop(records.lock_index_caught_up()?);
+        Ok(records)
     }
 
     pub fn log(&self) -> &Arc<SecurityLog> {
@@ -167,19 +179,37 @@ impl DecisionRecords {
             decision: input,
         };
         let body = serde_json::to_vec(&record).map_err(RecordsError::Serialize)?;
-        self.append(
+        let mut index = self.lock_index_caught_up()?;
+        let seq = self.append(
             SecurityEventKind::DecisionRecorded,
             DECISION_EVENT,
             id,
             record.decision.time,
             &body,
         )?;
+        index.note(id, Stage::Recorded, seq)?;
         Ok(id)
     }
 
     /// Appends an operator action with the operator replaced by the
-    /// pseudonym before anything is sealed (REC-2).
+    /// pseudonym before anything is sealed (REC-2). A decision takes one
+    /// action: one never recorded, or already acted on, is refused
+    /// (specs/0144, LCF-2).
     pub fn record_action(&self, input: ActionInput) -> Result<(), RecordsError> {
+        let mut index = self.lock_index_caught_up()?;
+        match index.standing_of(input.decision)? {
+            DecisionStanding::Open => {}
+            DecisionStanding::NeverRecorded => {
+                return Err(RecordsError::DecisionNeverRecorded(input.decision));
+            }
+            DecisionStanding::Closed { by } => {
+                return Err(RecordsError::DecisionClosed {
+                    decision: input.decision,
+                    closed_by: by,
+                });
+            }
+        }
+        let stage = stage_of_action(&input.action);
         let record = ActionRecord {
             decision: input.decision,
             time: input.time,
@@ -188,25 +218,28 @@ impl DecisionRecords {
             comment: input.comment,
         };
         let body = serde_json::to_vec(&record).map_err(RecordsError::Serialize)?;
-        self.append(
+        let seq = self.append(
             SecurityEventKind::OperatorActionRecorded,
             ACTION_EVENT,
             record.decision,
             record.time,
             &body,
-        )
+        )?;
+        index.note(record.decision, stage, seq)
     }
 
     /// Appends what the explainer did for a decision (specs/0012, EXP-3).
     pub fn record_explanation(&self, record: ExplanationRecord) -> Result<(), RecordsError> {
         let body = serde_json::to_vec(&record).map_err(RecordsError::Serialize)?;
+        let _index = self.lock_index_caught_up()?;
         self.append(
             SecurityEventKind::ExplanationRecorded,
             EXPLANATION_EVENT,
             record.decision,
             record.time,
             &body,
-        )
+        )?;
+        Ok(())
     }
 
     /// Appends a board's reply (specs/0073, DGW-8). Its id is the digest of the record, which
@@ -214,6 +247,7 @@ impl DecisionRecords {
     pub fn record_board_reply(&self, record: BoardReplyRecord) -> Result<DecisionId, RecordsError> {
         let body = serde_json::to_vec(&record).map_err(RecordsError::Serialize)?;
         let id = DecisionId(anet_trust::Sha256Digest::of_bytes(&body));
+        let _index = self.lock_index_caught_up()?;
         self.append(
             SecurityEventKind::BoardReplyRecorded,
             BOARD_REPLY_EVENT,
@@ -231,7 +265,7 @@ impl DecisionRecords {
         decision: DecisionId,
         time: DateTime<Utc>,
         body: &[u8],
-    ) -> Result<(), RecordsError> {
+    ) -> Result<u64, RecordsError> {
         let day = time.date_naive();
         let sealed = {
             let mut key_file = self.lock_key_file();
@@ -249,8 +283,7 @@ impl DecisionRecords {
             .field("at", time.to_rfc3339())
             .field("day", day.to_string())
             .field("sealed", sealed);
-        self.log.record(event)?;
-        Ok(())
+        Ok(self.log.record(event)?)
     }
 
     /// Reads records `from_seq` to `to_seq` inclusive from the live log,
@@ -394,6 +427,7 @@ impl DecisionRecords {
                 reason: "it is within the retention period",
             });
         }
+        let _index = self.lock_index();
         // Held from the key's removal to the note that its event is
         // recorded, so two callers cannot both find the event owed.
         let mut key_file = self.lock_key_file();
@@ -431,6 +465,50 @@ impl DecisionRecords {
     /// The days that still have a key, oldest first.
     pub fn readable_days(&self) -> Vec<NaiveDate> {
         self.lock_key_file().days.keys().copied().collect()
+    }
+
+    fn lock_index(&self) -> std::sync::MutexGuard<'_, DecisionIndex> {
+        // An entry that was being written when a thread panicked left the
+        // index marked behind, and it is read again from the stream.
+        self.index.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_index_caught_up(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, DecisionIndex>, RecordsError> {
+        let mut index = self.lock_index();
+        index.catch_up(&self.log, &mut |line| {
+            let key_file = self.lock_key_file();
+            self.stage_of_line(&key_file, line)
+        })?;
+        Ok(index)
+    }
+
+    /// What a stream line did to its decision, read as `read` reads it.
+    /// An action in a shredded day can no longer say which it was.
+    fn stage_of_line(&self, key_file: &KeyFile, line: &[u8]) -> Result<LineStage, RecordsError> {
+        Ok(match self.read_line(key_file, line)? {
+            ReadRecord::Decision { seq, record } => Some((record.id, Stage::Recorded, seq)),
+            ReadRecord::Action { seq, record } => {
+                Some((record.decision, stage_of_action(&record.action), seq))
+            }
+            ReadRecord::Shredded {
+                seq,
+                event,
+                decision,
+                ..
+            } if event == DECISION_EVENT => Some((decision, Stage::Recorded, seq)),
+            ReadRecord::Shredded {
+                seq,
+                event,
+                decision,
+                ..
+            } if event == ACTION_EVENT => Some((decision, Stage::ShreddedAction, seq)),
+            ReadRecord::Shredded { .. }
+            | ReadRecord::Explanation { .. }
+            | ReadRecord::BoardReply { .. }
+            | ReadRecord::Other { .. } => None,
+        })
     }
 
     fn lock_key_file(&self) -> std::sync::MutexGuard<'_, KeyFile> {
@@ -487,6 +565,14 @@ impl DecisionRecords {
         let key = key_file_key(&self.site_key).ok()?;
         let bytes = open(&key, day.to_string().as_bytes(), sealed)?;
         DayKey::from_bytes(&bytes)
+    }
+}
+
+fn stage_of_action(action: &OperatorAction) -> Stage {
+    match action {
+        OperatorAction::Confirm => Stage::Confirmed,
+        OperatorAction::Dismiss => Stage::Dismissed,
+        OperatorAction::Reassign { .. } => Stage::Reassigned,
     }
 }
 

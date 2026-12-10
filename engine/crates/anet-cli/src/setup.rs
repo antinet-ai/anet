@@ -42,18 +42,25 @@ pub fn setup(arguments: &[String]) -> Result<(), CliError> {
     let password = terminal::read_new_password(&format!("Password for {admin}"))?;
 
     let (serve_device, device_note) = anet_serve::new_site_device();
-    let mut created = Vec::new();
-    let site = match create_site(
-        &home,
-        home_exists,
-        &admin,
-        &password,
-        serve_device,
-        &mut created,
-    ) {
+    // The site is built in a private folder beside its place and moved
+    // there only once the auditor holds its keys: a setup that fails, or
+    // whose keys cannot be printed, or that is cut off, leaves nothing at
+    // the site's place that a new setup would refuse (specs/0144, LCF-5).
+    let staging = staging_home(&home)?;
+    remove_cut_off_staging(&staging)?;
+    let built = create_site(&staging, &admin, &password, serve_device)
+        .and_then(|site| {
+            eprintln!(
+                "anet: give the two keys below to the site's auditor and keep them off this machine. Nothing on it can produce them again, and `anet-audit verify` needs them to check the logs."
+            );
+            print_auditor_keys(&site)?;
+            move_into_place(&staging, &home, home_exists)?;
+            Ok(site)
+        });
+    let site = match built {
         Ok(site) => site,
         Err(source) => {
-            let left_behind = remove_created(&created);
+            let left_behind = remove_created(&[staging.root().to_path_buf()]);
             return Err(CliError::SetupFailed {
                 source: Box::new(source),
                 left_behind,
@@ -68,9 +75,17 @@ pub fn setup(arguments: &[String]) -> Result<(), CliError> {
         site.signing_keys.ml_dsa_65_key_id()
     );
     eprintln!("anet: {device_note}; a ConfigureAdmin changes it with serve.device");
-    eprintln!(
-        "anet: give the two keys below to the site's auditor and keep them off this machine. Nothing on it can produce them again, and `anet-audit verify` needs them to check the logs."
-    );
+    match &options.home {
+        Some(_) => eprintln!(
+            "anet: start the service with `anet serve --home {}`",
+            home.root().display()
+        ),
+        None => eprintln!("anet: start the service with `anet serve`"),
+    }
+    Ok(())
+}
+
+fn print_auditor_keys(site: &CreatedSite) -> Result<(), CliError> {
     let mut stdout = std::io::stdout().lock();
     writeln!(
         stdout,
@@ -87,16 +102,47 @@ pub fn setup(arguments: &[String]) -> Result<(), CliError> {
         )
     })
     .and_then(|()| stdout.flush())
-    .map_err(io_error("write to", Path::new("standard output")))?;
-    drop(stdout);
-    match &options.home {
-        Some(_) => eprintln!(
-            "anet: start the service with `anet serve --home {}`",
-            home.root().display()
-        ),
-        None => eprintln!("anet: start the service with `anet serve`"),
+    .map_err(io_error("write to", Path::new("standard output")))
+}
+
+/// The private folder beside the home that a site is built in: on the same
+/// file system, so it moves into place with one rename.
+fn staging_home(home: &SiteHome) -> Result<SiteHome, CliError> {
+    let root = home.root();
+    let name = root
+        .file_name()
+        .ok_or_else(|| CliError::Usage(format!("{} does not name a folder", root.display())))?;
+    let mut staging_name = std::ffi::OsString::from(".");
+    staging_name.push(name);
+    staging_name.push(".setup-partial");
+    Ok(SiteHome::find(Some(&root.with_file_name(staging_name)))?)
+}
+
+/// A staging folder that is already there was left by a setup that was cut
+/// off before it could remove it; no site was ever moved out of it.
+fn remove_cut_off_staging(staging: &SiteHome) -> Result<(), CliError> {
+    let root = staging.root();
+    match fs::symlink_metadata(root) {
+        Ok(_) => {
+            fs::remove_dir_all(root).map_err(io_error("remove the cut-off setup folder", root))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(CliError::Io {
+            action: "inspect",
+            path: root.to_path_buf(),
+            source,
+        }),
     }
-    Ok(())
+}
+
+/// Moves the built site to its place. An empty home that already existed
+/// is replaced: on Unix the rename replaces an empty folder in one step;
+/// Windows refuses to rename over a folder, so the empty one goes first.
+fn move_into_place(staging: &SiteHome, home: &SiteHome, home_exists: bool) -> Result<(), CliError> {
+    if home_exists && cfg!(windows) {
+        fs::remove_dir(home.root()).map_err(io_error("remove the empty home", home.root()))?;
+    }
+    fs::rename(staging.root(), home.root()).map_err(io_error("move the site into", home.root()))
 }
 
 /// Refuses a home that holds anything or that other accounts could change
@@ -151,36 +197,27 @@ fn read_admin_name() -> Result<String, CliError> {
     Ok(name.to_string())
 }
 
-/// Each path is noted only once this run has created it, so the clean-up
-/// can never remove a folder another process made in the meantime. Every
-/// store opened here is closed when this returns, which Windows needs
-/// before the files can be removed.
+/// Builds the whole site in `home`, a folder this creates. Every store
+/// opened here is closed when this returns, which Windows needs before the
+/// folder can be moved or removed.
 fn create_site(
     home: &SiteHome,
-    home_exists: bool,
     admin: &str,
     password: &Password,
     serve_device: ServeDevice,
-    created: &mut Vec<PathBuf>,
 ) -> Result<CreatedSite, CliError> {
-    if !home_exists {
-        create_private_folder(home.root())?;
-        created.push(home.root().to_path_buf());
-        open_private_directory(home.root())?;
-    }
+    create_private_folder(home.root())?;
+    open_private_directory(home.root())?;
 
     let log_directory = home.security_log();
     create_private_folder(&log_directory)?;
-    created.push(log_directory.clone());
     let (log, security_log_key) = SecurityLog::create(SecurityLogConfig::new(&log_directory))?;
 
     let site_key_file = home.site_key_file();
     let site_key = site_key::create_site_key_file(&site_key_file)?;
-    created.push(site_key_file);
 
     let access_directory = home.access();
     create_private_folder(&access_directory)?;
-    created.push(access_directory.clone());
     let access = AccessControl::create(
         AccessConfig::new(&access_directory, site_key.clone(), Arc::clone(&log))
             .with_serve_device(serve_device),
@@ -192,11 +229,9 @@ fn create_site(
 
     let models_directory = home.models();
     create_private_folder(&models_directory)?;
-    created.push(models_directory);
 
     let records_directory = home.records();
     create_private_folder(&records_directory)?;
-    created.push(records_directory.clone());
     let retention_days = access.settings().serve.records_retention_days;
     let (records, records_key) = DecisionRecords::create(
         &records_directory,
@@ -222,7 +257,8 @@ fn create_site(
 }
 
 /// Removes what setup created, newest first, and returns what could not be
-/// removed so the person can do it by hand (SET-6).
+/// removed so the person can do it by hand (SET-6). Before anything is moved
+/// into place, that is the staging folder alone.
 fn remove_created(created: &[PathBuf]) -> Vec<(PathBuf, std::io::Error)> {
     let mut left_behind = Vec::new();
     for path in created.iter().rev() {

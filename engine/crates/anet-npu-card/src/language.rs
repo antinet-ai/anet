@@ -239,9 +239,11 @@ impl LoadedLanguage {
         }
         Ok(match generated {
             Ok((end, pieces, tool_calls)) => {
-                self.last = Some(key);
+                if end.leaves_a_conversation() {
+                    self.last = Some(key);
+                }
                 FromWorker::Generated {
-                    end,
+                    end: end.reported(),
                     pieces,
                     tool_calls,
                 }

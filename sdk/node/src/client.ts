@@ -72,6 +72,9 @@ export class Client {
     try {
       response = await this.fetch(`${BASE_URL}${call.path}`, init);
     } catch (error) {
+      if (error instanceof Error && error.cause instanceof AnetError) {
+        throw error.cause;
+      }
       throw new AnetError(null, null, `could not reach the service at ${this.socket}: ${describe(error)}`, {
         cause: error,
       });
@@ -83,9 +86,13 @@ export class Client {
     this.#credentials.token = await this.#send(routes.login(name, password));
   }
 
+  /** Ends the person's session; the token is forgotten whatever the service answers. */
   async logout(): Promise<void> {
-    await this.#send(routes.logout());
-    this.#credentials.token = null;
+    try {
+      await this.#send(routes.logout());
+    } finally {
+      this.#credentials.token = null;
+    }
   }
 
   /** The official OpenAI client over this connection, retries off. */

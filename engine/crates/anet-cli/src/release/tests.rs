@@ -1,4 +1,3 @@
-use super::install::ReleaseState;
 use super::*;
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{ModelRole, SignerKeyPair};
@@ -541,4 +540,61 @@ fn an_engine_takes_only_releases_of_its_own_variant() {
         false,
     ));
     assert!(reason.contains("engine-linux-x86-64-cuda"), "{reason}");
+}
+
+/// specs/0144, LCF-16: a first install cut off before its record leaves a
+/// folder without one; the next install names it and replaces it, even
+/// with an older release, since no record ever said which are too old.
+#[test]
+fn a_release_folder_without_its_record_is_replaced() {
+    let prefix = anet_test_support::private_temp_dir();
+    let third = signed(3);
+    let third_checked = check_release(&third.folder, &anchors_of(&third.keys), PLATFORM).unwrap();
+    assert!(install_release(&third_checked, prefix.path()).unwrap());
+    std::fs::remove_file(prefix.path().join("release-state.json")).unwrap();
+
+    let second = signed(2);
+    let second_checked =
+        check_release(&second.folder, &anchors_of(&second.keys), PLATFORM).unwrap();
+    assert!(install_release(&second_checked, prefix.path()).unwrap());
+    assert_eq!(installed_releases(prefix.path()).unwrap(), vec![2]);
+    assert_eq!(
+        ReleaseState::read(prefix.path()).unwrap(),
+        Some(ReleaseState {
+            highest: 2,
+            digest: second_checked.digest
+        })
+    );
+
+    std::fs::remove_file(prefix.path().join("release-state.json")).unwrap();
+    assert!(install_release(&second_checked, prefix.path()).unwrap());
+    assert_eq!(installed_releases(prefix.path()).unwrap(), vec![2]);
+}
+
+/// specs/0144, LCF-15: a release whose service install is taken back leaves the record as it was,
+/// so installing it again copies it, and the release before it is still the highest.
+#[test]
+fn a_taken_back_install_is_copied_again() {
+    let prefix = anet_test_support::private_temp_dir();
+    let second = signed(2);
+    let second_checked =
+        check_release(&second.folder, &anchors_of(&second.keys), PLATFORM).unwrap();
+    assert!(install_release(&second_checked, prefix.path()).unwrap());
+    let record_before = ReleaseState::read(prefix.path()).unwrap();
+
+    let third = signed(3);
+    let third_checked = check_release(&third.folder, &anchors_of(&third.keys), PLATFORM).unwrap();
+    assert!(install_release(&third_checked, prefix.path()).unwrap());
+    take_back_install(prefix.path(), 3, record_before).unwrap();
+    assert_eq!(installed_releases(prefix.path()).unwrap(), vec![2]);
+    assert_eq!(ReleaseState::read(prefix.path()).unwrap(), record_before);
+
+    assert!(install_release(&third_checked, prefix.path()).unwrap());
+    assert_eq!(installed_releases(prefix.path()).unwrap(), vec![2, 3]);
+
+    let first_install = anet_test_support::private_temp_dir();
+    assert!(install_release(&second_checked, first_install.path()).unwrap());
+    take_back_install(first_install.path(), 2, None).unwrap();
+    assert_eq!(ReleaseState::read(first_install.path()).unwrap(), None);
+    assert!(install_release(&second_checked, first_install.path()).unwrap());
 }

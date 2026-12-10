@@ -170,7 +170,7 @@ pub(super) async fn import_bundle(
         refusal_event: SecurityEventKind::VisionBundleImportRefused,
     };
     let imported =
-        import_signed_bundle(&state, &connection, &session, &headers, body, read).await?;
+        import_signed_bundle(&state, &connection, &session, &headers, body, read, None).await?;
     Ok(Json(imported))
 }
 

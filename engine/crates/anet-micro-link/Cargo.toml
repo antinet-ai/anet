@@ -14,6 +14,10 @@ serde_json = "1.0.154"
 serialport = { version = "4.10.1", default-features = false }
 thiserror = "2.0.21"
 
+[features]
+# A serial port pair for the tests of the link's users (specs/0144).
+test-support = []
+
 [package.metadata.anet]
 release = true
 

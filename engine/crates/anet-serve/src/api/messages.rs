@@ -3,7 +3,9 @@
 //! the same path, and the answer, the stream and the errors take the
 //! Messages shape, with tools translated both ways.
 
-use super::stream::{Generation, ToolOutcome, collect_tool_answer, random_id};
+use super::stream::{
+    FinishReason, Generation, ToolOutcome, collect_tool_answer, collect_tool_answer_for, random_id,
+};
 use super::tools::ToolPlan;
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
 use super::{AppState, count_chat, failed_status, parse_body, start_chat};
@@ -480,7 +482,7 @@ fn translate_conversation(request: MessagesRequest) -> Result<ChatCompletionRequ
 /// Why an answer ended, in the Messages vocabulary (MSG-3).
 fn stop_reason(generation: &Generation) -> (&'static str, Option<String>) {
     match (generation.finish_reason(), generation.stopped_by()) {
-        ("length", _) => ("max_tokens", None),
+        (FinishReason::Length, _) => ("max_tokens", None),
         (_, Some(stop)) => ("stop_sequence", Some(stop.to_string())),
         _ => ("end_turn", None),
     }
@@ -622,9 +624,9 @@ fn tool_blocks(
         }));
     }
     let reason = match outcome.finish_reason {
-        "tool_calls" => "tool_use",
-        "length" => "max_tokens",
-        _ => "end_turn",
+        FinishReason::ToolCalls => "tool_use",
+        FinishReason::Length => "max_tokens",
+        FinishReason::Stop => "end_turn",
     };
     Ok((blocks, reason))
 }
@@ -851,12 +853,13 @@ fn tool_streamed(
         ) {
             return;
         }
-        let outcome = match collect_tool_answer(&mut generation, &plan, "toolu_").await {
-            Ok(outcome) => outcome,
-            Err(error) => {
+        let outcome = match collect_tool_answer_for(&tx, &mut generation, &plan, "toolu_").await {
+            Some(Ok(outcome)) => outcome,
+            Some(Err(error)) => {
                 tracing::error!(%error, "a tool answer could not be parsed");
                 return;
             }
+            None => return,
         };
         let (blocks, reason) = match tool_blocks(&outcome, thinking_block(&generation)) {
             Ok(blocks) => blocks,

@@ -16,9 +16,23 @@ use aws_lc_rs::rand::SecureRandom;
 use axum::Json;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
+use serde::Serialize;
 use std::convert::Infallible;
 use std::num::NonZeroU32;
 use tokio_stream::wrappers::UnboundedReceiverStream;
+
+/// Why an answer ended, as the chat-completions shape names it; each route
+/// maps it to its own vocabulary (specs/0144, LCF-10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FinishReason {
+    /// The model ended its answer, or a stop string did.
+    Stop,
+    /// The output cap or the context ended the answer.
+    Length,
+    /// The answer is tool calls.
+    ToolCalls,
+}
 
 pub struct Generation {
     handle: CompletionHandle,
@@ -27,7 +41,7 @@ pub struct Generation {
     prompt_tokens: u32,
     cached_tokens: u32,
     completion_tokens: u32,
-    finished: Option<&'static str>,
+    finished: Option<FinishReason>,
     stopped_by: Option<String>,
     /// The request's place among its session's requests in flight, where
     /// the request came over the API. A streamed answer is still being
@@ -97,7 +111,7 @@ impl Generation {
                         }
                         StopOutcome::Stopped { text, stop } => {
                             self.handle.stop();
-                            self.finished = Some("stop");
+                            self.finished = Some(FinishReason::Stop);
                             self.stopped_by = Some(stop);
                             if !text.is_empty() {
                                 return Some(AnswerPiece::Answer(text));
@@ -108,7 +122,11 @@ impl Generation {
                 None => {
                     let out_of_room = self.completion_tokens >= self.max_tokens.get()
                         || self.handle.completion.stream.ended_at_context_limit();
-                    self.finished = Some(if out_of_room { "length" } else { "stop" });
+                    self.finished = Some(if out_of_room {
+                        FinishReason::Length
+                    } else {
+                        FinishReason::Stop
+                    });
                     let rest = self.stops.flush();
                     if !rest.is_empty() {
                         return Some(AnswerPiece::Answer(rest));
@@ -137,20 +155,23 @@ impl Generation {
         (!reasoning.is_empty()).then(|| reasoning.to_string())
     }
 
-    pub fn finish_reason(&self) -> &'static str {
-        self.finished.unwrap_or("stop")
+    pub fn finish_reason(&self) -> FinishReason {
+        self.finished.unwrap_or(FinishReason::Stop)
     }
 
     /// Why the answer ended before it finished, where the engine can tell
-    /// (specs/0028, WRK-10); read once the text has ended.
+    /// (specs/0028, WRK-10); read once the text has ended. A refusal the
+    /// worker sent after the answer started is one (specs/0144, LCF-10).
     pub fn failure(&self) -> Option<ServeError> {
-        self.handle.failure().or_else(|| {
-            self.handle
-                .completion
-                .stream
-                .failure()
-                .map(|failure| ServeError::Engine(failure.to_string()))
-        })
+        let stream = &self.handle.completion.stream;
+        self.handle
+            .failure()
+            .or_else(|| stream.refusal().map(ServeError::Refused))
+            .or_else(|| {
+                stream
+                    .failure()
+                    .map(|failure| ServeError::Engine(failure.to_string()))
+            })
     }
 
     /// Ends the generation before its answer is read, as a stop string
@@ -158,7 +179,7 @@ impl Generation {
     pub fn stop(&mut self) {
         if self.finished.is_none() {
             self.handle.stop();
-            self.finished = Some("stop");
+            self.finished = Some(FinishReason::Stop);
         }
     }
 
@@ -319,7 +340,7 @@ pub async fn collected_response(
 pub struct ToolOutcome {
     pub content: Option<String>,
     pub tool_calls: Vec<ToolCallObject>,
-    pub finish_reason: &'static str,
+    pub finish_reason: FinishReason,
 }
 
 /// Collects the whole answer, since the JSON is only parseable whole, and
@@ -343,11 +364,11 @@ pub async fn collect_tool_answer(
     if let Some(error) = generation.failure() {
         return Err(error);
     }
-    if generation.finish_reason() == "length" {
+    if generation.finish_reason() == FinishReason::Length {
         return Ok(ToolOutcome {
             content: Some(text),
             tool_calls: Vec::new(),
-            finish_reason: "length",
+            finish_reason: FinishReason::Length,
         });
     }
     match parse_tool_answer(&text, plan)? {
@@ -359,7 +380,7 @@ pub async fn collect_tool_answer(
             Ok(ToolOutcome {
                 content: Some(content),
                 tool_calls: Vec::new(),
-                finish_reason: "stop",
+                finish_reason: FinishReason::Stop,
             })
         }
         ToolAnswer::Calls(calls) => {
@@ -378,10 +399,30 @@ pub async fn collect_tool_answer(
             Ok(ToolOutcome {
                 content: None,
                 tool_calls,
-                finish_reason: "tool_calls",
+                finish_reason: FinishReason::ToolCalls,
             })
         }
     }
+}
+
+/// `collect_tool_answer` for a streamed answer, whose client is the
+/// receiver of `client`. Nothing reaches the client while the answer is
+/// collected, so its leaving is watched here: the generation is stopped and
+/// `None` returned once it has left (specs/0144, LCF-19).
+pub async fn collect_tool_answer_for<T>(
+    client: &tokio::sync::mpsc::UnboundedSender<T>,
+    generation: &mut Generation,
+    plan: &ToolPlan,
+    id_prefix: &str,
+) -> Option<Result<ToolOutcome, ServeError>> {
+    let collected = tokio::select! {
+        outcome = collect_tool_answer(generation, plan, id_prefix) => Some(outcome),
+        () = client.closed() => None,
+    };
+    if collected.is_none() {
+        generation.stop();
+    }
+    collected
 }
 
 /// `text` up to the stop string that comes first in it, and that stop
@@ -471,14 +512,15 @@ pub fn tool_sse_response(
         )) {
             return;
         }
-        let outcome = match collect_tool_answer(&mut generation, &plan, "call_").await {
-            Ok(outcome) => outcome,
-            Err(error) => {
+        let outcome = match collect_tool_answer_for(&tx, &mut generation, &plan, "call_").await {
+            Some(Ok(outcome)) => outcome,
+            Some(Err(error)) => {
                 // The stream ends without `[DONE]`, which tells the client
                 // the answer did not complete; the cause is logged once.
                 tracing::error!(%error, "a tool answer could not be parsed");
                 return;
             }
+            None => return,
         };
         if let Some(reasoning) = generation.reasoning()
             && !send(chunk(
@@ -632,6 +674,106 @@ pub fn sse_response(mut generation: Generation, model: String) -> Result<Respons
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anet_explain::chat::{Completion, CompletionStart, TokenStreamAsync};
+    use anet_explain::errors::Refusal;
+    use anet_explain::llm::WriteOutput;
+
+    async fn generation_of(outputs: Vec<WriteOutput>) -> Generation {
+        generation_still_writing(outputs).await.0
+    }
+
+    /// A generation whose runtime has not ended it: the sender is the
+    /// runtime's side, kept by the caller.
+    async fn generation_still_writing(
+        outputs: Vec<WriteOutput>,
+    ) -> (Generation, tokio::sync::mpsc::UnboundedSender<WriteOutput>) {
+        let (started, started_receiver) = tokio::sync::oneshot::channel();
+        started
+            .send(Ok(CompletionStart {
+                prompt_tokens: 3,
+                cached_tokens: 0,
+            }))
+            .unwrap();
+        let (tokens, token_receiver) = tokio::sync::mpsc::unbounded_channel();
+        for output in outputs {
+            tokens.send(output).unwrap();
+        }
+        let handle = CompletionHandle::new(
+            Completion {
+                started: started_receiver,
+                stream: TokenStreamAsync::new(token_receiver),
+            },
+            Box::new(|| {}),
+            Box::new(|| {}),
+        );
+        let generation =
+            Generation::start(handle, "model", Vec::new(), NonZeroU32::new(16).unwrap())
+                .await
+                .unwrap();
+        (generation, tokens)
+    }
+
+    #[tokio::test]
+    async fn a_tool_answer_stops_once_its_client_has_left() {
+        let (mut generation, _runtime) =
+            generation_still_writing(vec![WriteOutput::Token("{".to_string())]).await;
+        let plan = ToolPlan {
+            tools: Vec::new(),
+            mode: crate::api::tools::ToolMode::Auto,
+            max_calls: 1,
+            schema: serde_json::Value::Null,
+        };
+        let (client, client_reader) = tokio::sync::mpsc::unbounded_channel::<()>();
+        drop(client_reader);
+
+        let collected = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            collect_tool_answer_for(&client, &mut generation, &plan, "call_"),
+        )
+        .await
+        .expect("the collection ends once the client has left");
+
+        assert!(collected.is_none());
+        assert_eq!(generation.finish_reason(), FinishReason::Stop);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_after_the_answer_started_ends_it_with_that_error() {
+        let mut generation = generation_of(vec![
+            WriteOutput::Token("partial".to_string()),
+            WriteOutput::Refused(Refusal::ControlTokenInContent),
+        ])
+        .await;
+
+        assert_eq!(generation.next_text().await.as_deref(), Some("partial"));
+        assert_eq!(generation.next_text().await, None);
+
+        assert!(
+            matches!(
+                generation.failure(),
+                Some(ServeError::Refused(Refusal::ControlTokenInContent))
+            ),
+            "the refusal is the answer's end, not a finish"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_finished_answer_has_a_typed_finish_reason() {
+        let mut generation = generation_of(vec![
+            WriteOutput::Token("whole".to_string()),
+            WriteOutput::Done("whole".to_string()),
+        ])
+        .await;
+
+        while generation.next_text().await.is_some() {}
+
+        assert!(generation.failure().is_none());
+        assert_eq!(generation.finish_reason(), FinishReason::Stop);
+        assert_eq!(
+            serde_json::to_value(FinishReason::ToolCalls).unwrap(),
+            "tool_calls"
+        );
+    }
 
     #[test]
     fn stop_strings_are_caught_across_tokens_and_held_back_text_is_flushed() {

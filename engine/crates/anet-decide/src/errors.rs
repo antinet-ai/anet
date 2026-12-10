@@ -23,9 +23,15 @@ pub enum LoadRuntimeError {
     #[error("The engine budget refused the runtime: {0}")]
     Budget(#[from] BudgetError),
     #[error(
-        "A runtime load was already attempted in this process with bundle {digest}; a process keeps its first runtime, so loading another needs a new process"
+        "This process already loaded runtime bundle {digest}; a process keeps its first runtime, so loading another needs a new process"
     )]
-    AlreadyAttempted { digest: Sha256Digest },
+    AlreadyLoaded { digest: Sha256Digest },
+    #[error("Runtime bundle {digest} is being loaded in this process; its load has not ended yet")]
+    LoadInProgress { digest: Sha256Digest },
+    #[error(
+        "This process's load of runtime bundle {digest} failed after its libraries were opened; a process cannot load a runtime again, so loading one needs a new process"
+    )]
+    EarlierAttemptFailed { digest: Sha256Digest },
     #[error("Could not load the runtime library {name}: {source}")]
     Library {
         name: String,

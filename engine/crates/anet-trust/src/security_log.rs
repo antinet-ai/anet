@@ -203,6 +203,9 @@ pub enum SecurityEventKind {
     BundleImportRefused,
     BundleVerified,
     BundleVerificationFailed,
+    /// A stored bundle was removed from the model store (specs/0144, LCF-4).
+    BundleRemoved,
+    BundleRemovalRefused,
     ModelLoadRefused,
     ModelLoaded,
     RuntimeLoadRefused,
@@ -291,6 +294,8 @@ impl SecurityEventKind {
             Self::BundleImportRefused => "bundle_import_refused",
             Self::BundleVerified => "bundle_verified",
             Self::BundleVerificationFailed => "bundle_verification_failed",
+            Self::BundleRemoved => "bundle_removed",
+            Self::BundleRemovalRefused => "bundle_removal_refused",
             Self::ModelLoadRefused => "model_load_refused",
             Self::ModelLoaded => "model_loaded",
             Self::RuntimeLoadRefused => "runtime_load_refused",
@@ -361,7 +366,9 @@ impl SecurityEventKind {
             | Self::BundleImported
             | Self::BundleImportRefused
             | Self::BundleVerified
-            | Self::BundleVerificationFailed => EventCategory::Store,
+            | Self::BundleVerificationFailed
+            | Self::BundleRemoved
+            | Self::BundleRemovalRefused => EventCategory::Store,
             Self::ModelLoadRefused
             | Self::ModelLoaded
             | Self::RuntimeLoadRefused
@@ -429,6 +436,7 @@ impl SecurityEventKind {
     pub fn outcome(self) -> EventOutcome {
         match self {
             Self::BundleImported
+            | Self::BundleRemoved
             | Self::BundleVerified
             | Self::ModelLoaded
             | Self::RuntimeLoaded
@@ -476,6 +484,7 @@ impl SecurityEventKind {
             | Self::ProgramRequest => EventOutcome::Success,
             Self::StoreOpenRefused
             | Self::BundleImportRefused
+            | Self::BundleRemovalRefused
             | Self::ModelLoadRefused
             | Self::TypedRunnerOverBudget
             | Self::RuntimeLoadRefused
@@ -504,6 +513,8 @@ impl SecurityEventKind {
             Self::BundleImportRefused => "Refused to import a bundle into the model store",
             Self::BundleVerified => "Verified a stored bundle before use",
             Self::BundleVerificationFailed => "A stored bundle failed verification",
+            Self::BundleRemoved => "Removed a stored bundle from the model store",
+            Self::BundleRemovalRefused => "Refused to remove a bundle from the model store",
             Self::ModelLoadRefused => "Refused to load a bundle as a model",
             Self::ModelLoaded => "Loaded a verified model",
             Self::RuntimeLoadRefused => "Refused to load a bundle as an inference runtime",

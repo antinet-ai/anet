@@ -109,6 +109,9 @@ fn stub_vision_worker() {
         },
         None,
     );
+    if mode == "exit-after-hello" {
+        std::process::exit(0);
+    }
     let handed = receive_models(&mut reader);
     if mode == "refuse-models" && !handed.is_empty() {
         let digest = handed[0]["digest"].as_str().unwrap().to_string();
@@ -3504,6 +3507,19 @@ async fn a_refused_start_keeps_the_worker_down_until_the_set_changes() {
     let (status, value) = client.activate(&admin, &[&digest], &[]).await;
     assert_eq!(status, 200, "{value}");
     running.wait_until_serving(Duration::from_secs(20)).await;
+    running.stop().await;
+}
+
+/// specs/0144 LCF-6: a worker that ended while starting is reported as
+/// restarting, the state requests are refused with, not as starting.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn a_worker_that_ended_while_starting_is_reported_as_restarting() {
+    let site = Site::with_stub("exit-after-hello", |_| {});
+    let running = Running::start(&site).await;
+    running
+        .wait_for_worker_state("restarting", Duration::from_secs(20))
+        .await;
     running.stop().await;
 }
 

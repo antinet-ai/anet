@@ -3,6 +3,7 @@
 //! reads and the objects it answers with. Unknown request fields are
 //! ignored, never passed on.
 
+use super::stream::FinishReason;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -144,7 +145,7 @@ pub struct ResponseMessage {
 pub struct Choice {
     pub index: u32,
     pub message: ResponseMessage,
-    pub finish_reason: &'static str,
+    pub finish_reason: FinishReason,
 }
 
 #[derive(Debug, Serialize)]
@@ -185,7 +186,7 @@ pub struct Delta {
 pub struct ChunkChoice {
     pub index: u32,
     pub delta: Delta,
-    pub finish_reason: Option<&'static str>,
+    pub finish_reason: Option<FinishReason>,
 }
 
 #[derive(Debug, Serialize)]

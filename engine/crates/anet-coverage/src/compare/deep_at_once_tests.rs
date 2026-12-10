@@ -1,4 +1,5 @@
 use super::*;
+use crate::compare::client::StreamEnd;
 use crate::compare::record::Cell;
 use crate::compare::stub_engine::{WAIT_BEFORE_THE_FIRST_TOKEN, start_stub_engine};
 use std::collections::BTreeSet;
@@ -31,6 +32,7 @@ fn answer(seconds_to_first_token: f64, finish_reason: &str) -> CallResult {
         text: "A pump".to_string(),
         finish_reason: Some(finish_reason.to_string()),
         refusal: None,
+        stream_end: StreamEnd::EndMarker,
     }
 }
 

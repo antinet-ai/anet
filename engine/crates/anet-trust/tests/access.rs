@@ -1657,3 +1657,136 @@ fn settings_are_bounded() {
     let (reopened, _workspace) = site.reopen();
     assert_eq!(reopened.unwrap().settings(), allowed);
 }
+
+/// specs/0144, LCF-1: a change whose file cannot be written fails and
+/// leaves the state in memory and the log as they were.
+#[test]
+fn a_change_whose_file_fails_leaves_memory_unchanged() {
+    let site = Site::new();
+    let control = site.control();
+    let admin = site.admin();
+    // A directory where a store file's temporary file goes stops every
+    // write of that file.
+    let principals_blocker = site.store_file("principals.json.tmp");
+    fs::create_dir(&principals_blocker).unwrap();
+    let created_before = site.events_named("principal_created").len();
+    assert!(
+        control
+            .create_person(admin, "newcomer", &password(PERSON_PASSWORD))
+            .is_err()
+    );
+    assert!(
+        control
+            .assign_role(admin, "observer", Role::SecurityAdmin)
+            .is_err()
+    );
+    let listed = control.principals(admin).unwrap();
+    assert!(listed.iter().all(|principal| principal.name != "newcomer"));
+    let observer = listed
+        .iter()
+        .find(|principal| principal.name == "observer")
+        .unwrap();
+    assert!(!observer.roles.contains(&Role::SecurityAdmin));
+    assert_eq!(site.events_named("principal_created").len(), created_before);
+    fs::remove_dir(&principals_blocker).unwrap();
+    control
+        .create_person(admin, "newcomer", &password(PERSON_PASSWORD))
+        .unwrap();
+
+    let bindings_blocker = site.store_file("bindings.json.tmp");
+    fs::create_dir(&bindings_blocker).unwrap();
+    let binding = Binding {
+        principal: "audit-tool".to_string(),
+        account: PeerAccount::Unix { uid: 4242 },
+        executable_sha256: None,
+    };
+    assert!(control.set_binding(admin, binding).is_err());
+    assert!(control.bindings(admin).unwrap().is_empty());
+    assert!(
+        control
+            .peer_binding(&PeerAccount::Unix { uid: 4242 })
+            .is_none()
+    );
+}
+
+/// specs/0144, LCF-26: a session whose limit ran out ends under that
+/// limit at the next login, and is not counted or displaced as open.
+#[test]
+fn an_expired_session_is_swept_not_displaced() {
+    let site = Site::new();
+    let control = site.control();
+    let first = &site.fixture.engineer;
+    site.fixture.clock.advance(Duration::minutes(16));
+    let second = control
+        .login_person("engineer", &password(PERSON_PASSWORD))
+        .unwrap();
+    let ended: Vec<serde_json::Value> = site
+        .events_named("session_ended")
+        .into_iter()
+        .filter(|record| record["fields"]["session"] == first.id().to_string())
+        .collect();
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["fields"]["reason"], "idle");
+    let third = control
+        .login_person("engineer", &password(PERSON_PASSWORD))
+        .unwrap();
+    assert!(
+        site.events_named("session_ended")
+            .iter()
+            .all(|record| record["fields"]["reason"] != "displaced")
+    );
+    for open in [&second, &third] {
+        control
+            .authorize(open, Action::ReadDecisionRecords, Resource::Engine)
+            .unwrap();
+    }
+}
+
+/// specs/0144, LCF-26: removing a program removes its bindings, so a
+/// program created again under its name is not logged in by them.
+#[test]
+fn a_binding_is_removed_with_its_principal() {
+    let site = Site::new();
+    let control = site.control();
+    let admin = site.admin();
+    let account = PeerAccount::Unix { uid: 4343 };
+    control
+        .set_binding(
+            admin,
+            Binding {
+                principal: "audit-tool".to_string(),
+                account: account.clone(),
+                executable_sha256: None,
+            },
+        )
+        .unwrap();
+    control.remove_principal(admin, "audit-tool").unwrap();
+    assert!(control.peer_binding(&account).is_none());
+    let removal = site.last_event_named("binding_changed");
+    assert_eq!(removal["fields"]["change"], "removed");
+
+    control
+        .create_program(
+            admin,
+            "audit-tool",
+            ProgramPurpose::Audit,
+            &site.fixture.audit_keys.public_keys().unwrap(),
+        )
+        .unwrap();
+    let peer = PeerIdentity {
+        account,
+        pid: None,
+        network_address: None,
+    };
+    assert!(matches!(
+        control.login_bound(&peer, None),
+        Err(AccessError::UnboundPeer(_))
+    ));
+    let (reopened, _workspace) = site.reopen();
+    assert!(
+        reopened
+            .unwrap()
+            .peer_binding(&PeerAccount::Unix { uid: 4343 })
+            .is_none()
+    );
+}

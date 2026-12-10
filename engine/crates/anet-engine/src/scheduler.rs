@@ -50,7 +50,7 @@ impl Scheduler {
         if request.output_limit == 0 {
             return Err(SubmitError::NoOutputAllowed);
         }
-        let needed = u64::from(request.prompt_tokens) + 1;
+        let needed = u64::from(request.prompt_cells) + 1;
         if needed > u64::from(self.settings.context_cells) {
             return Err(SubmitError::NeverFits {
                 needed,
@@ -209,7 +209,7 @@ impl Scheduler {
         let cells_after_the_prompt = self
             .settings
             .context_cells
-            .saturating_sub(request.prompt_tokens);
+            .saturating_sub(request.prompt_cells);
         request
             .output_limit
             .min(self.settings.output_reserve_cells)
@@ -220,7 +220,7 @@ impl Scheduler {
     /// the larger of its answer so far and its output reserve. A cached
     /// prefix is counted too, although its cells may be shared.
     fn claimed_cells(&self, request: &NewRequest, decoded_tokens: u32) -> u64 {
-        u64::from(request.prompt_tokens)
+        u64::from(request.prompt_cells)
             + u64::from(decoded_tokens.max(self.output_reserve_of(request)))
     }
 
@@ -491,6 +491,7 @@ impl Scheduler {
         self.waiting.push(Waiting {
             request: NewRequest {
                 prompt_tokens: victim.request.prompt_tokens + victim.decoded_tokens,
+                prompt_cells: victim.request.prompt_cells + victim.decoded_tokens,
                 output_limit: victim.request.output_limit - victim.decoded_tokens,
                 ..victim.request
             },

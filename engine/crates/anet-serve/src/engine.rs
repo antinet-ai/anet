@@ -374,6 +374,10 @@ pub trait ModelRuntime: Send + Sync + 'static {
     /// model unloads (specs/0143); `None` for a runtime whose models keep
     /// them in another process.
     fn prefix_park(&self) -> Option<&PrefixPark>;
+
+    /// Whether the board serves the bundle `digest` now (specs/0144, LCF-7); a board chat model
+    /// the engine holds counts as loaded only while it does.
+    fn board_serves(&self, digest: Sha256Digest) -> bool;
 }
 
 struct LoadedModel<R: ModelRuntime> {
@@ -575,6 +579,10 @@ impl ModelRuntime for InProcessRuntime {
 
     fn prefix_park(&self) -> Option<&PrefixPark> {
         Some(&self.prefix_park)
+    }
+
+    fn board_serves(&self, _digest: Sha256Digest) -> bool {
+        false
     }
 }
 
@@ -967,6 +975,16 @@ fn bundle_is_loaded<R: ModelRuntime>(
         .is_some_and(|model| model.info.digest == digest)
 }
 
+/// Whether a bundle the engine holds is listed as loaded: a board chat model only while the
+/// board serves it (specs/0144, LCF-7).
+fn listed_as_loaded(
+    held_by_engine: bool,
+    role: &ModelRole,
+    board_serves: impl FnOnce() -> bool,
+) -> bool {
+    held_by_engine && (!role.is_micro_chat() || board_serves())
+}
+
 pub(crate) fn runs_on_card(entry: &str) -> bool {
     matches!(
         anet_decide::model::EntryFormat::from_entry_name(entry),
@@ -1105,7 +1123,11 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         let mut models = Vec::new();
         for (name, summary) in self.catalogue(session)? {
             let digest = summary.digest;
-            let is_loaded = bundle_is_loaded(&loaded, &name, digest);
+            let is_loaded = listed_as_loaded(
+                bundle_is_loaded(&loaded, &name, digest),
+                &summary.role,
+                || self.runtime.board_serves(digest),
+            );
             match self.info_of(&name, summary, is_loaded) {
                 Ok(info) => models.push(info),
                 Err(
@@ -1424,9 +1446,26 @@ mod tests {
         fn prefix_park(&self) -> Option<&PrefixPark> {
             None
         }
+
+        fn board_serves(&self, _digest: Sha256Digest) -> bool {
+            false
+        }
     }
 
     type Table = HashMap<String, LoadedModel<StubRuntime>>;
+
+    /// specs/0144 LCF-7: a board chat model the engine holds is listed as loaded only while the
+    /// board serves it; other models as the engine holds them.
+    #[test]
+    fn a_board_model_is_listed_loaded_only_while_the_board_serves_it() {
+        let board_chat = ModelRole::new(ModelRole::MICRO_CHAT).unwrap();
+        let explanation = ModelRole::new(ModelRole::EXPLANATION).unwrap();
+        assert!(!listed_as_loaded(true, &board_chat, || false));
+        assert!(listed_as_loaded(true, &board_chat, || true));
+        assert!(!listed_as_loaded(false, &board_chat, || true));
+        assert!(listed_as_loaded(true, &explanation, || false));
+        assert!(!listed_as_loaded(false, &explanation, || true));
+    }
 
     fn digest_of(version: u64) -> Sha256Digest {
         Sha256Digest::of_bytes(&version.to_le_bytes())

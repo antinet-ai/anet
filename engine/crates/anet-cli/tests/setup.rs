@@ -433,3 +433,46 @@ fn serve_refuses_a_vendor_key_file_others_can_change() {
         text(&output.stderr)
     );
 }
+
+/// specs/0144, LCF-5: keys that cannot be written out leave nothing of the
+/// site at its place, and a staging folder a cut-off setup left behind is
+/// replaced by the next setup, which then succeeds.
+#[test]
+fn a_setup_whose_keys_cannot_be_printed_leaves_no_site() {
+    let workspace = private_workspace();
+    let home = workspace.path().join("site");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_anet"))
+        .args(["setup", "--home", home.to_str().unwrap(), "--admin", ADMIN])
+        .env_remove("ANET_HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The reading end goes before setup writes, so its writes fail.
+    drop(child.stdout.take());
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{PERSON_PASSWORD}\n{PERSON_PASSWORD}\n").as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stderr = text(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("standard output"), "{stderr}");
+    assert!(!home.exists());
+    assert_eq!(fs::read_dir(workspace.path()).unwrap().count(), 0);
+
+    let cut_off = workspace.path().join(".site.setup-partial");
+    private_folder(&cut_off);
+    fs::write(cut_off.join("site.key"), b"left by a cut-off setup").unwrap();
+    let output = anet(
+        &["setup", "--home", home.to_str().unwrap(), "--admin", ADMIN],
+        &format!("{PERSON_PASSWORD}\n{PERSON_PASSWORD}\n"),
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(!cut_off.exists());
+    assert_eq!(printed_keys(&text(&output.stdout)).len(), 2);
+    read_site_key(&home.join("site.key")).unwrap();
+}

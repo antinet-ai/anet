@@ -6,6 +6,7 @@
 //! cases marked at decision time, and old days shredded by removing their
 //! key while the chain of hashes stays whole.
 
+mod decision_index;
 pub mod errors;
 mod keys;
 pub mod records;

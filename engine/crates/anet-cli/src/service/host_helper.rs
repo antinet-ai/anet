@@ -2,7 +2,7 @@
 //! HHL-7): its unit, and the root-owned file of what the site allows.
 
 use super::unit::PREFIX;
-use super::{ACCOUNT, ServiceError, io_error, run_command};
+use super::{ACCOUNT, ServiceError, UndoLog, io_error, run_command};
 use anet_host_helper::HelperConfig;
 use anet_host_helper::config::NetworkKind;
 use std::io::Write;
@@ -99,10 +99,20 @@ pub fn install(choice: &HostHelperChoice, release_folder: &Path) -> Result<(), S
         .map_err(io_error("create", folder))?;
     let text = serde_json::to_vec_pretty(&config)
         .map_err(|error| ServiceError::HostHelper(error.to_string()))?;
-    write_root_file(Path::new(anet_host_helper::CONFIG), &text)?;
-    write_root_file(Path::new(UNIT_PATH), unit_text().as_bytes())?;
-    run_command("systemctl", &["daemon-reload"])?;
-    run_command("systemctl", &["enable", "--now", UNIT_NAME])?;
+    // A step that fails puts back the ones before it (specs/0144, LCF-15).
+    UndoLog::default().run(|undo| {
+        write_root_file(Path::new(anet_host_helper::CONFIG), &text)?;
+        undo.taken(anet_host_helper::CONFIG, || {
+            remove_file(Path::new(anet_host_helper::CONFIG))
+        });
+        write_root_file(Path::new(UNIT_PATH), unit_text().as_bytes())?;
+        undo.taken(UNIT_PATH, || {
+            remove_file(Path::new(UNIT_PATH))?;
+            run_command("systemctl", &["daemon-reload"]).map(|_| ())
+        });
+        run_command("systemctl", &["daemon-reload"])?;
+        run_command("systemctl", &["enable", "--now", UNIT_NAME]).map(|_| ())
+    })?;
     eprintln!(
         "anet: the host helper runs as root and serves {ACCOUNT} on {}; it allows only what {} names.\n\
          Give the vision service `--host-helper {}`.",
@@ -124,6 +134,14 @@ pub fn uninstall() -> Result<(), ServiceError> {
         .map_err(io_error("remove", Path::new(anet_host_helper::CONFIG)))?;
     run_command("systemctl", &["daemon-reload"])?;
     Ok(())
+}
+
+fn remove_file(path: &Path) -> Result<(), ServiceError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(io_error("remove", path)(source)),
+    }
 }
 
 /// Writes a file root owns and only root may change (0644).

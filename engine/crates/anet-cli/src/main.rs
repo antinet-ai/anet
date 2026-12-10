@@ -843,12 +843,23 @@ async fn service_command(arguments: &[String]) -> Result<(), CliError> {
                 ));
             }
             service::install(budget, options.admin.as_deref()).await?;
+            // The helper is the install's last step: when it fails, the
+            // service just installed is removed again (specs/0144, LCF-15).
             #[cfg(target_os = "linux")]
-            if options.with_host_helper {
-                service::host_helper::install(
+            if options.with_host_helper
+                && let Err(cause) = service::host_helper::install(
                     &choice,
                     &std::path::Path::new(service::INSTALL_PREFIX).join("current"),
-                )?;
+                )
+            {
+                return Err(match service::uninstall() {
+                    Ok(()) => cause,
+                    Err(undo) => service::ServiceError::UndoFailed {
+                        cause: Box::new(cause),
+                        left: format!("the service ({undo})"),
+                    },
+                }
+                .into());
             }
             Ok(())
         }

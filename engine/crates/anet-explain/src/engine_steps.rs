@@ -188,7 +188,8 @@ impl EngineThread<'_> {
         }
 
         let mut outcomes = Vec::with_capacity(plan.entries.len());
-        let entries = self.entries_to_run(plan, &mut outcomes)?;
+        let mut answer_ends = Vec::new();
+        let entries = self.entries_to_run(plan, &mut outcomes, &mut answer_ends)?;
         let step_entries: Vec<StepEntry<'_>> = entries
             .iter()
             .map(|entry| StepEntry {
@@ -219,7 +220,6 @@ impl EngineThread<'_> {
 
         // The logits of this step are read before anything else touches
         // the context.
-        let mut answer_ends = Vec::new();
         for (entry, entry_rows) in entries.iter().zip(&rows) {
             let read = self.read_answer_tokens(entry, entry_rows)?;
             if entry.decodes {
@@ -272,11 +272,13 @@ impl EngineThread<'_> {
 
     /// The tokens each planned entry adds to the step. A media chunk is
     /// read here, in steps of its own, and a decode entry gets the drafted
-    /// tokens to verify beside the token it decodes.
+    /// tokens to verify beside the token it decodes. A decode planned for a
+    /// request with no chosen token ends that request as failed.
     fn entries_to_run(
         &mut self,
         plan: &StepPlan,
         outcomes: &mut Vec<(RequestId, EntryOutcome)>,
+        answer_ends: &mut Vec<(RequestId, AnswerEnd)>,
     ) -> Result<Vec<RunEntry>, SharedStepError> {
         let mut entries = Vec::with_capacity(plan.entries.len());
         for entry in &plan.entries {
@@ -343,8 +345,12 @@ impl EngineThread<'_> {
                     }
                 }
                 PlannedWork::DecodeNext { draft_budget } => {
-                    let Some(chosen) = request.chosen_token.take() else {
-                        continue;
+                    let chosen = match request.take_chosen_token() {
+                        Ok(chosen) => chosen,
+                        Err(error) => {
+                            answer_ends.push((entry.request, AnswerEnd::Failed(Box::new(error))));
+                            continue;
+                        }
                     };
                     request.record_decoded(chosen.token.0);
                     let most_drafts = draft_budget.min(request.answer_tokens_left);
@@ -481,5 +487,69 @@ mod stranded_tests {
         assert!(!requests_are_stranded(0, 0));
         assert!(!requests_are_stranded(3, 1));
         assert!(!requests_are_stranded(0, 2));
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::*;
+    use crate::engine_loop::EngineSettings;
+    use crate::engine_request::tests::request_on;
+    use crate::test_utils;
+    use anet_engine::PlannedEntry;
+    use std::num::NonZeroU32;
+    use std::time::Duration;
+
+    const REQUEST: RequestId = RequestId(1);
+
+    fn settings() -> EngineSettings {
+        EngineSettings {
+            context_cells: 512,
+            sequence_count: NonZeroU32::new(1).expect("non-zero"),
+            stored_prefixes: 0,
+            prefix_store_bytes: 0,
+            max_waiting: 1,
+            waiting_limit: Duration::from_secs(30),
+            output_reserve_cells: 16,
+            prompt_chunk_beside_answers: 256,
+            max_draft_tokens: 0,
+        }
+    }
+
+    /// specs/0144, LCF-27: a decode planned for a request that holds no
+    /// chosen token ends that request as failed and runs nothing for it,
+    /// so the next plan does not decode it again.
+    #[test]
+    fn a_decode_without_a_chosen_token_fails_the_request() {
+        let model = test_utils::load_test_model();
+        let (commands, _command_queue) = std::sync::mpsc::channel();
+        let mut thread =
+            EngineThread::new(&model, &settings(), commands, None).expect("the engine thread");
+        let (output_tx, _output_rx) = tokio::sync::mpsc::unbounded_channel();
+        thread
+            .active
+            .insert(REQUEST, request_on(&model.language_model, output_tx));
+        let plan = StepPlan {
+            entries: vec![PlannedEntry {
+                request: REQUEST,
+                sequence: 0,
+                first_position: 0,
+                work: PlannedWork::DecodeNext { draft_budget: 0 },
+            }],
+            ..StepPlan::default()
+        };
+
+        let mut outcomes = Vec::new();
+        let mut answer_ends = Vec::new();
+        let entries = thread
+            .entries_to_run(&plan, &mut outcomes, &mut answer_ends)
+            .expect("the plan is read");
+
+        assert!(entries.is_empty());
+        assert!(outcomes.is_empty());
+        assert!(
+            matches!(answer_ends.as_slice(), [(REQUEST, AnswerEnd::Failed(_))]),
+            "the request was not ended as failed"
+        );
     }
 }

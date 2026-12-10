@@ -1010,6 +1010,23 @@ struct OpenSession {
     last_used: DateTime<Utc>,
 }
 
+impl OpenSession {
+    /// The limit this session is over at `now`, if any (ACC-13).
+    fn limit_reached(&self, settings: &Settings, now: DateTime<Utc>) -> Option<SessionEndReason> {
+        let kind = self.session.kind();
+        if now.signed_duration_since(self.created) > settings.lifetime(kind) {
+            Some(SessionEndReason::Lifetime)
+        } else if settings
+            .idle_limit(kind)
+            .is_some_and(|limit| now.signed_duration_since(self.last_used) > limit)
+        {
+            Some(SessionEndReason::Idle)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SessionTable {
     open: BTreeMap<SessionId, OpenSession>,
@@ -1055,18 +1072,7 @@ impl SessionTable {
         let Some(open) = self.open.get_mut(&id) else {
             return Err(None);
         };
-        let kind = open.session.kind();
-        let over = if now.signed_duration_since(open.created) > settings.lifetime(kind) {
-            Some(SessionEndReason::Lifetime)
-        } else if settings
-            .idle_limit(kind)
-            .is_some_and(|limit| now.signed_duration_since(open.last_used) > limit)
-        {
-            Some(SessionEndReason::Idle)
-        } else {
-            None
-        };
-        match over {
+        match open.limit_reached(settings, now) {
             Some(reason) => {
                 self.open.remove(&id);
                 Err(Some(reason))
@@ -1076,6 +1082,26 @@ impl SessionTable {
                 Ok(open.session.clone())
             }
         }
+    }
+
+    /// Takes out every session whose limits ran out, with the limit that
+    /// ended it. Without it a session nobody uses again stays in the table
+    /// for ever and is later displaced, as if it had still been open
+    /// (specs/0144, LCF-26).
+    pub(crate) fn remove_expired(
+        &mut self,
+        settings: &Settings,
+        now: DateTime<Utc>,
+    ) -> Vec<(Session, SessionEndReason)> {
+        let expired: Vec<(SessionId, SessionEndReason)> = self
+            .open
+            .iter()
+            .filter_map(|(id, open)| Some((*id, open.limit_reached(settings, now)?)))
+            .collect();
+        expired
+            .into_iter()
+            .filter_map(|(id, reason)| Some((self.open.remove(&id)?.session, reason)))
+            .collect()
     }
 
     pub(crate) fn remove(&mut self, id: SessionId) -> Option<Session> {

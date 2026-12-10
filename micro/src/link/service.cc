@@ -155,6 +155,20 @@ bool SwitchTo(anet_micro_device_service* service, int slot, Failure* failure) {
   return false;
 }
 
+// The slot an upload erases, whose model is lost if the upload is cut off: the one not served while
+// a model is served; while none is, the active slot, whose model did not load, so a verified model
+// in the other slot stays for a rollback (specs/0144, LCF-28).
+int UploadSlot(const anet_micro_device_service& service) {
+  const uint8_t active = service.state.active_slot;
+  if (active == kNoSlot) {
+    return 0;
+  }
+  if (service.serving) {
+    return active == 0 ? 1 : 0;
+  }
+  return active;
+}
+
 }  // namespace
 
 bool HandlePutBegin(anet_micro_device_service* service, ByteReader* reader, Failure* failure,
@@ -169,7 +183,7 @@ bool HandlePutBegin(anet_micro_device_service* service, ByteReader* reader, Fail
     *failure = {ANET_MICRO_LINK_ERROR_PAYLOAD, "the upload's kind or size is not acceptable"};
     return false;
   }
-  const int slot = service->state.active_slot == 0 ? 1 : 0;
+  const int slot = UploadSlot(*service);
   // The slot's old entry goes first, so the record never names bytes that are being erased.
   if (service->state.slots[slot].present) {
     StateRecord updated = service->state;

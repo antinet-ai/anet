@@ -317,4 +317,39 @@ void AFailedStateWriteKeepsTheEarlierModel() {
   ANET_CHECK(TreeAnswersRowZero(&link));
 }
 
+// specs/0144 LCF-28: while the active slot's model does not load, an upload is written over it,
+// so one cut off leaves the earlier verified model in the other slot to roll back to.
+void ACutOffUploadKeepsTheEarlierModelWhileNoneIsServed() {
+  Link link;
+  ResetLinkBoard(&link.board, 16 * 1024);
+  ANET_CHECK(Start(&link));
+  const TreeFixture& fixture = FirstFloatTree();
+  Reply reply;
+  ANET_CHECK(Upload(&link, fixture.file, *fixture.file_size, ANET_MICRO_MODEL_TREES, &reply));
+  ANET_CHECK(Upload(&link, LoadCheckModel(), LoadCheckModelSize(),
+                    ANET_MICRO_MODEL_RUNTIME, &reply));
+  ANET_CHECK(reply.type == anet_micro_link_answer_type(ANET_MICRO_LINK_PUT_END));
+  LinkSlotBytes(1)[1000] ^= 1;
+  ANET_CHECK(Start(&link));
+  ANET_CHECK(Request(&link, ANET_MICRO_LINK_INFER, request_payload, 4, &reply));
+  ANET_CHECK(ErrorCode(reply) == ANET_MICRO_LINK_ERROR_NO_MODEL);
+
+  uint8_t begin[72] = {};
+  begin[0] = ANET_MICRO_MODEL_TREES;
+  PutU32(begin + 4, static_cast<uint32_t>(*fixture.file_size));
+  SignWithFixtureKey(fixture.file, *fixture.file_size, begin + 8);
+  ANET_CHECK(Request(&link, ANET_MICRO_LINK_PUT_BEGIN, begin, sizeof(begin), &reply));
+  ANET_CHECK(reply.type == anet_micro_link_answer_type(ANET_MICRO_LINK_PUT_BEGIN));
+  ANET_CHECK(reply.payload[0] == 1);
+  PutU32(request_payload, 0);
+  std::memcpy(request_payload + 4, fixture.file, 8);
+  ANET_CHECK(Request(&link, ANET_MICRO_LINK_PUT_CHUNK, request_payload, 12, &reply));
+  ANET_CHECK(reply.type == anet_micro_link_answer_type(ANET_MICRO_LINK_PUT_CHUNK));
+
+  ANET_CHECK(Request(&link, ANET_MICRO_LINK_ROLLBACK, nullptr, 0, &reply));
+  ANET_CHECK(reply.type == anet_micro_link_answer_type(ANET_MICRO_LINK_ROLLBACK));
+  ANET_CHECK(AfterOrigin(reply.payload)[0] == 0);
+  ANET_CHECK(TreeAnswersRowZero(&link));
+}
+
 }  // namespace anet_micro_test

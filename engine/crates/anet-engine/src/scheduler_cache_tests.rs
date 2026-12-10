@@ -143,6 +143,7 @@ fn a_reproducible_request_is_never_given_a_draft_budget() {
         id: RequestId(0),
         class: RequestClass::Exact,
         prompt_tokens: 10,
+        prompt_cells: 10,
         output_limit: 100,
     });
     next_draft_budget(&mut simulation, None);

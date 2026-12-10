@@ -75,8 +75,12 @@ class Client:
         self._credentials.token = self._send(routes.login(name, password))
 
     def logout(self) -> None:
-        self._send(routes.logout())
-        self._credentials.token = None
+        """Ends the person's session; the token is forgotten whatever the
+        service answers, since a refused logout leaves no session to use."""
+        try:
+            self._send(routes.logout())
+        finally:
+            self._credentials.token = None
 
     def openai(self) -> openai.OpenAI:
         """The official OpenAI client over this connection, retries off."""
@@ -190,8 +194,10 @@ class AsyncClient:
         self._credentials.token = await self._send(routes.login(name, password))
 
     async def logout(self) -> None:
-        await self._send(routes.logout())
-        self._credentials.token = None
+        try:
+            await self._send(routes.logout())
+        finally:
+            self._credentials.token = None
 
     def openai(self) -> openai.AsyncOpenAI:
         return _openai_module().AsyncOpenAI(

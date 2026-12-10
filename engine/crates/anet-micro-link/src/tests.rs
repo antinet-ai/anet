@@ -4,7 +4,7 @@ use super::*;
 use std::collections::VecDeque;
 
 /// One frame a scripted device answers with: type, its own sequence or the request's, payload.
-type Scripted = (u8, Option<u32>, Vec<u8>);
+pub(crate) type Scripted = (u8, Option<u32>, Vec<u8>);
 
 /// Records what the host writes and answers each request with the next scripted reply, encoded
 /// with the request's sequence unless the reply names its own. A streamed reply is several frames.
@@ -21,7 +21,7 @@ impl ScriptedDevice {
         Self::streaming(replies.into_iter().map(|reply| vec![reply]).collect())
     }
 
-    fn streaming(replies: Vec<Vec<Scripted>>) -> Self {
+    pub(crate) fn streaming(replies: Vec<Vec<Scripted>>) -> Self {
         Self {
             written: Vec::new(),
             replies: replies.into(),
@@ -48,7 +48,11 @@ impl Write for ScriptedDevice {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.written.extend_from_slice(bytes);
         for byte in bytes {
-            if let Some(Parsed::Frame(request)) = self.parser.push(*byte) {
+            self.parser.push(*byte);
+            while let Some(parsed) = self.parser.next_found() {
+                let Parsed::Frame(request) = parsed else {
+                    continue;
+                };
                 let frames = self.replies.pop_front().expect("a scripted reply");
                 self.pending.extend(self.noise.drain(..));
                 for (frame_type, sequence, payload) in frames {
@@ -67,7 +71,22 @@ impl Write for ScriptedDevice {
     }
 }
 
-fn error_payload(code: u16, next_sequence: u32) -> Vec<u8> {
+/// The frames in what the host wrote.
+pub(crate) fn sent_frames(written: &[u8]) -> Vec<Frame> {
+    let mut parser = Parser::default();
+    let mut frames = Vec::new();
+    for byte in written {
+        parser.push(*byte);
+        while let Some(parsed) = parser.next_found() {
+            if let Parsed::Frame(frame) = parsed {
+                frames.push(frame);
+            }
+        }
+    }
+    frames
+}
+
+pub(crate) fn error_payload(code: u16, next_sequence: u32) -> Vec<u8> {
     let mut bytes = code.to_le_bytes().to_vec();
     bytes.extend(next_sequence.to_le_bytes());
     bytes.push(3);
@@ -149,16 +168,7 @@ fn an_upload_sends_begin_chunks_and_end_in_order() {
         .put(&model, &[9u8; 64], ModelKind::Trees)
         .expect("upload");
     assert_eq!(record.model_bytes, 7824);
-    let mut parser = Parser::default();
-    let sent: Vec<Frame> = link
-        .transport
-        .written
-        .iter()
-        .filter_map(|byte| match parser.push(*byte) {
-            Some(Parsed::Frame(frame)) => Some(frame),
-            _ => None,
-        })
-        .collect();
+    let sent = sent_frames(&link.transport.written);
     let types: Vec<u8> = sent.iter().map(|frame| frame.frame_type).collect();
     assert_eq!(types, vec![1, 2, 3, 3, 3, 4]);
     let offsets: Vec<u32> = sent[2..5]
@@ -191,20 +201,20 @@ fn name_bytes(bytes: &mut Vec<u8>, text: &str) {
     bytes.extend_from_slice(text.as_bytes());
 }
 
-fn chat_part(text: &str) -> Scripted {
+pub(crate) fn chat_part(text: &str) -> Scripted {
     let mut payload = vec![0];
     payload.extend_from_slice(text.as_bytes());
     (RequestType::Chat as u8 | ANSWER_BIT, None, payload)
 }
 
-fn chat_prompt() -> Scripted {
+pub(crate) fn chat_prompt() -> Scripted {
     let mut payload = vec![2];
     payload.extend(40u32.to_le_bytes());
     payload.extend(61u32.to_le_bytes());
     (RequestType::Chat as u8 | ANSWER_BIT, None, payload)
 }
 
-fn chat_record(end: u8) -> Scripted {
+pub(crate) fn chat_record(end: u8) -> Scripted {
     let mut payload = vec![1];
     name_bytes(&mut payload, "esp32s3");
     name_bytes(&mut payload, "anet-chat esp32s3 simd, two cores");
@@ -248,7 +258,7 @@ fn a_reply_streams_its_parts_then_its_record() {
         vec![b"The capital ".to_vec(), b"is Berlin.".to_vec()]
     );
     assert_eq!((record.prompt_tokens, record.reply_tokens), (40, 9));
-    assert_eq!(record.end, "end of turn");
+    assert_eq!(record.end, ReplyEnd::EndOfTurn);
     assert_eq!(record.history_fnv1a, "93db9cd8");
     assert!((record.tokens_per_second - 2.571).abs() < 1e-9);
     assert_eq!(link.sequence, 1);
@@ -266,7 +276,7 @@ fn a_stop_is_one_byte_sent_once() {
     let record = link
         .chat(b"A story", |_| {}, |_| {}, || true)
         .expect("a reply");
-    assert_eq!(record.end, "stop request");
+    assert_eq!(record.end, ReplyEnd::StopRequest);
     let stops = link
         .transport
         .written
@@ -339,7 +349,7 @@ fn chat_device_info(payload: Vec<u8>) -> Result<ChatInfo, LinkError> {
 #[test]
 fn the_chat_firmwares_information_is_told_apart_by_version() {
     let info = chat_device_info(chat_info_payload(2, &[])).expect("decodes");
-    assert_eq!(info.model_state, "refused");
+    assert_eq!(info.model_state, ChatModelState::Refused);
     assert_eq!(
         info.not_served_because,
         "the model's signature does not verify"
@@ -350,10 +360,10 @@ fn the_chat_firmwares_information_is_told_apart_by_version() {
 #[test]
 fn the_screen_state_is_read_from_version_3() {
     for (byte, state) in [
-        (0, "none built in"),
-        (1, "working"),
-        (2, "absent"),
-        (3, "failed"),
+        (0, ScreenState::NoneBuiltIn),
+        (1, ScreenState::Working),
+        (2, ScreenState::Absent),
+        (3, ScreenState::Failed),
     ] {
         let info = chat_device_info(chat_info_payload(3, &[byte])).expect("decodes");
         assert_eq!(info.screen, Some(state));
@@ -375,9 +385,13 @@ fn the_screen_state_is_read_from_version_3() {
 
 #[test]
 fn the_text_mode_is_read_from_version_4() {
-    for (byte, mode) in [(0, "none"), (1, "chat"), (2, "completion")] {
+    for (byte, mode) in [
+        (0, TextMode::None),
+        (1, TextMode::Chat),
+        (2, TextMode::Completion),
+    ] {
         let info = chat_device_info(chat_info_payload(4, &[0, byte])).expect("decodes");
-        assert_eq!(info.screen, Some("none built in"));
+        assert_eq!(info.screen, Some(ScreenState::NoneBuiltIn));
         assert_eq!(info.text_mode, Some(mode));
     }
     assert!(matches!(

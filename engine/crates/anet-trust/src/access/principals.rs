@@ -54,11 +54,13 @@ impl PrincipalRecord {
         false
     }
 
-    pub(crate) fn clear_failures(&mut self) -> bool {
-        let had_failures = !self.failed_logins.is_empty() || self.locked_until.is_some();
+    pub(crate) fn has_failures(&self) -> bool {
+        !self.failed_logins.is_empty() || self.locked_until.is_some()
+    }
+
+    pub(crate) fn clear_failures(&mut self) {
         self.failed_logins.clear();
         self.locked_until = None;
-        had_failures
     }
 
     pub(crate) fn is_enabled_security_admin(&self) -> bool {
@@ -101,7 +103,7 @@ struct PrincipalsFile {
     principals: Vec<PrincipalRecord>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct PrincipalTable {
     by_name: BTreeMap<String, PrincipalRecord>,
     /// A number per principal, new for each principal created or loaded
@@ -167,8 +169,10 @@ impl PrincipalTable {
         self.by_name.get(name)
     }
 
-    pub(crate) fn get_mut(&mut self, name: &str) -> Option<&mut PrincipalRecord> {
-        self.by_name.get_mut(name)
+    pub(crate) fn existing_mut(&mut self, name: &str) -> Result<&mut PrincipalRecord, AccessError> {
+        self.by_name
+            .get_mut(name)
+            .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))
     }
 
     pub(crate) fn insert_new(&mut self, record: PrincipalRecord) -> Result<(), AccessError> {

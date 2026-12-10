@@ -71,6 +71,8 @@ pub enum ServeError {
     TaskNotReady { task: String, missing: String },
     #[error("Task {0:?} is not loaded")]
     TaskNotLoaded(String),
+    #[error("Task {0:?} is answering a request; unload it once the request ends")]
+    TaskInUse(String),
     #[error("Decision {0} was routed as advice, so it has no explanation")]
     NoExplanation(String),
     #[error("Decision {0} is unknown to this service or its explanation is no longer held")]
@@ -277,7 +279,8 @@ impl ServeError {
             | ServeError::VisionRouteUnknown(_)
             | ServeError::VisionMediaUnknown(_)
             | ServeError::VisionLiveUnknown(_)
-            | ServeError::ConsoleUnknown => 404,
+            | ServeError::ConsoleUnknown
+            | ServeError::Records(RecordsError::DecisionNeverRecorded(_)) => 404,
             ServeError::VisionMethod { .. } => 405,
             ServeError::TypedBundle(_)
             | ServeError::TypedRefused { .. }
@@ -290,13 +293,19 @@ impl ServeError {
             ServeError::VisionContentType(_) => 415,
             ServeError::VisionAnswerTooLarge { .. } => 502,
             ServeError::VisionTimeout { .. } => 504,
+            ServeError::Store(StoreError::BundleNotFound(_)) => 404,
+            ServeError::Store(StoreError::BundleLoaded(_) | StoreError::BundleIsBase { .. }) => 409,
             ServeError::ModelPinned(_)
             | ServeError::TaskNotLoaded(_)
+            | ServeError::TaskInUse(_)
             | ServeError::TypedModelNotLoaded(_)
             | ServeError::VisionImportBusy
             | ServeError::ModelImportBusy
-            | ServeError::VisionModelsStale => 409,
-            ServeError::QueueFull(_) | ServeError::TooManyInFlight(_) => 429,
+            | ServeError::VisionModelsStale
+            | ServeError::Records(RecordsError::DecisionClosed { .. }) => 409,
+            ServeError::QueueFull(_)
+            | ServeError::TooManyInFlight(_)
+            | ServeError::Access(AccessError::TooManyChallenges { .. }) => 429,
             ServeError::Budget(_)
             | ServeError::NoIdleModel
             | ServeError::ShuttingDown
@@ -357,6 +366,7 @@ impl ServeError {
             ServeError::Access(AccessError::SessionEnded) => "session_ended",
             ServeError::Access(AccessError::UnboundPeer(_)) => "unbound_peer",
             ServeError::Access(AccessError::UnboundCertificate(_)) => "unbound_certificate",
+            ServeError::Access(AccessError::TooManyChallenges { .. }) => "too_many_challenges",
             ServeError::AmbiguousIdentity => "ambiguous_identity",
             ServeError::Unauthenticated(_) => "unauthenticated",
             ServeError::Bound { .. } => "bound",
@@ -379,6 +389,9 @@ impl ServeError {
             ServeError::NoIdleModel => "no_idle_model",
             ServeError::ShuttingDown => "shutting_down",
             ServeError::Access(_) => "access",
+            ServeError::Store(StoreError::BundleNotFound(_)) => "bundle_not_found",
+            ServeError::Store(StoreError::BundleLoaded(_)) => "bundle_loaded",
+            ServeError::Store(StoreError::BundleIsBase { .. }) => "bundle_is_base",
             ServeError::Store(_) => "store",
             ServeError::Sign(_) => "sign",
             ServeError::SecurityLog(_) => "security_log",
@@ -395,6 +408,7 @@ impl ServeError {
             ServeError::UnknownTask(_) => "unknown_task",
             ServeError::TaskNotReady { .. } => "task_not_ready",
             ServeError::TaskNotLoaded(_) => "task_not_loaded",
+            ServeError::TaskInUse(_) => "task_in_use",
             ServeError::NoExplanation(_) => "no_explanation",
             ServeError::ExplanationUnknown(_) => "explanation_unknown",
             ServeError::RuntimeLoad(LoadRuntimeError::Budget(_))
@@ -405,6 +419,10 @@ impl ServeError {
             )) => "device_not_available",
             ServeError::DecisionModelLoad(_) => "decision_model_load",
             ServeError::Pipeline(_) => "pipeline",
+            ServeError::Records(RecordsError::DecisionNeverRecorded(_)) => {
+                "decision_never_recorded"
+            }
+            ServeError::Records(RecordsError::DecisionClosed { .. }) => "decision_closed",
             ServeError::Records(_) => "records",
             ServeError::NoRecords => "no_records",
             ServeError::Io { .. } | ServeError::Listener(_) => "io",

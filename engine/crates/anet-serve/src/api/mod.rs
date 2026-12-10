@@ -50,7 +50,7 @@ use anet_trust::{
 use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use bytes::Bytes;
 use std::collections::HashMap;
@@ -86,6 +86,25 @@ pub struct AppState {
     /// One language or embedding model import at a time (specs/0067, TMF-8).
     model_import: Arc<tokio::sync::Mutex<()>>,
     in_flight: Arc<Mutex<HashMap<SessionId, u32>>>,
+}
+
+/// A held model-import lock (LCF-11).
+pub(super) type ModelImportHold = tokio::sync::OwnedMutexGuard<()>;
+
+/// Runs an import's blocking work holding `hold` until the work ends, so a
+/// request dropped while the work runs does not let a second import start
+/// beside it (specs/0144, LCF-11).
+async fn import_blocking<T: Send + 'static>(
+    hold: Option<ModelImportHold>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ServeError> {
+    tokio::task::spawn_blocking(move || {
+        let done = work();
+        drop(hold);
+        done
+    })
+    .await
+    .map_err(|error| ServeError::Engine(format!("the import task failed: {error}")))
 }
 
 impl AppState {
@@ -134,6 +153,16 @@ impl AppState {
             model_import: Arc::new(tokio::sync::Mutex::new(())),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// The one model import a service runs at a time, whichever route it
+    /// came by (specs/0067 TMF-8, specs/0086 PSM-5). The guard is owned so
+    /// it can go with the blocking import and be held until that ends,
+    /// even when the request that started it is gone (specs/0144, LCF-11).
+    fn hold_model_import(&self) -> Result<ModelImportHold, ServeError> {
+        Arc::clone(&self.model_import)
+            .try_lock_owned()
+            .map_err(|_| ServeError::ModelImportBusy)
     }
 
     pub(crate) fn with_console(self, console: Option<PathBuf>) -> Self {
@@ -433,6 +462,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/bundles",
             post(bundles::import).layer(DefaultBodyLimit::disable()),
         )
+        .route("/v1/bundles/{digest}", delete(bundles::remove))
         .route(
             "/v1/settings",
             get(tasks::read_settings).put(tasks::write_settings),
@@ -830,4 +860,32 @@ async fn count_chat(
     .await
     .map_err(|error| ServeError::Engine(format!("the count task failed: {error}")))?;
     counted.map_err(|error| state.settle(connection, error))
+}
+
+#[cfg(test)]
+mod import_lock_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dropped_import_request_keeps_the_lock_until_the_import_ends() {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let hold = Arc::clone(&lock).try_lock_owned().unwrap();
+        let (started, import_started) = tokio::sync::oneshot::channel();
+        let (finish, import_may_finish) = std::sync::mpsc::channel::<()>();
+        let request = tokio::spawn(import_blocking(Some(hold), move || {
+            started.send(()).unwrap();
+            import_may_finish.recv().unwrap();
+        }));
+        import_started.await.unwrap();
+
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+
+        assert!(lock.try_lock().is_err(), "the import still runs");
+        finish.send(()).unwrap();
+        let regained = tokio::time::timeout(std::time::Duration::from_secs(10), lock.lock())
+            .await
+            .expect("the lock is given back once the import ends");
+        drop(regained);
+    }
 }

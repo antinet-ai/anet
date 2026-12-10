@@ -97,7 +97,7 @@ pub struct Binding {
     pub executable_sha256: Option<Sha256Digest>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BindingTable {
     format_version: u32,
@@ -143,6 +143,18 @@ impl BindingTable {
             .position(|binding| binding.account == *account)
             .ok_or_else(|| AccessError::UnknownBinding(account.to_string()))?;
         Ok(self.bindings.remove(position))
+    }
+
+    /// Takes out every binding naming `principal`, so a principal created
+    /// later under the same name is never logged in by a binding made for
+    /// the one removed (specs/0144, LCF-26).
+    pub(crate) fn remove_of_principal(&mut self, principal: &str) -> Vec<Binding> {
+        let (removed, kept) = self
+            .bindings
+            .drain(..)
+            .partition(|binding| binding.principal == principal);
+        self.bindings = kept;
+        removed
     }
 
     pub(crate) fn all(&self) -> Vec<Binding> {

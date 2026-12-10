@@ -4,7 +4,7 @@
 //! signature the site key made at import, and the board verifies it before loading.
 
 use super::ports::{BoardPorts, PORTS_FILE, element_bytes, parse_ports};
-use super::{BoardState, Boards, device_signature};
+use super::{BoardState, Boards, device_signature, link_is_dead};
 use anet_decide::elsewhere::{ElsewhereError, ModelElsewhere, StartElsewhere, StartedElsewhere};
 use anet_decide::errors::InferError;
 use anet_decide::{ElementKind, EntryFormat, InputShape, NamedTensor, TensorSpec, TensorValue};
@@ -66,6 +66,14 @@ fn link_failure(port: &str, error: LinkError) -> ElsewhereError {
         ),
         other => failed(format!("the board on {port}: {other}")),
     }
+}
+
+/// A link found dead while loading is closed, so the next load opens the port again.
+fn load_failed(state: &mut BoardState, port: &str, error: LinkError) -> ElsewhereError {
+    if link_is_dead(&error) {
+        state.link = None;
+    }
+    link_failure(port, error)
 }
 
 /// The task's declared inputs must be the ports' inputs, name for name and shape for shape.
@@ -172,12 +180,10 @@ impl StartElsewhere for BoardStarter<'_> {
             .link
             .as_mut()
             .ok_or_else(|| failed("the board link is not open".to_string()))?;
-        let info = match link
-            .device_info()
-            .map_err(|error| link_failure(&port, error))?
-        {
-            DeviceInfo::Decision(info) => info,
-            DeviceInfo::Chat(_) => {
+        let info = match link.device_info() {
+            Ok(DeviceInfo::Decision(info)) => info,
+            Err(error) => return Err(load_failed(&mut state, &port, error)),
+            Ok(DeviceInfo::Chat(_)) => {
                 return Err(refused(
                     "firmware",
                     format!(
@@ -213,6 +219,8 @@ impl StartElsewhere for BoardStarter<'_> {
                 .field("model_sha256", model_sha256.as_str())
         };
         if !holds_it {
+            // The board erases the chat model it may have had before the upload.
+            self.boards.lock_talk().forget_model();
             match link.put(&model, &signature, kind) {
                 Ok(loaded) if loaded.model_sha256 == model_sha256 => {
                     self.record(event(SecurityEventKind::ModelLoaded).field("uploaded", true))?;
@@ -231,7 +239,7 @@ impl StartElsewhere for BoardStarter<'_> {
                     return Err(error);
                 }
                 Err(error) => {
-                    let error = link_failure(&port, error);
+                    let error = load_failed(&mut state, &port, error);
                     self.record(
                         event(SecurityEventKind::ModelLoadRefused).display_field("error", &error),
                     )?;

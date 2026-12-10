@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use crate::frame::{ANSWER_BIT, ERROR_TYPE, RequestType, encode};
 use crate::records::{self, Reader};
+use crate::states::{ChatModelState, ReplyEnd, ScreenState, TextMode};
 use crate::{Link, LinkError, SEQUENCE_ERROR};
 
 /// The chat firmware's information record version; version 4 adds how the served model takes a
@@ -30,6 +31,16 @@ const PROMPT_PART: u8 = 2;
 const FIRST_PART_LIMIT: Duration = Duration::from_secs(600);
 const NEXT_PART_LIMIT: Duration = Duration::from_secs(120);
 
+/// Where a chat request stands while its reply is read.
+struct ReplyStream {
+    sequence: u32,
+    resent: bool,
+    stop_sent: bool,
+    prompt_read: bool,
+    /// The board ended the reply, with its record or an error, so nothing more of it will come.
+    ended: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChatInfo {
     pub target: String,
@@ -37,20 +48,19 @@ pub struct ChatInfo {
     pub firmware: String,
     pub reset_reason: u32,
     pub reset_by_watchdog: bool,
-    pub model_state: &'static str,
+    pub model_state: ChatModelState,
     pub model_bytes: u32,
     pub model_sha256: String,
     pub context_size: u32,
     pub context_used: u32,
     pub device_key: String,
     pub not_served_because: String,
-    /// "none built in", "working", "absent" or "failed"; absent from a version 2 record.
+    /// Absent from a version 2 record.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub screen: Option<&'static str>,
-    /// "none" (no model served), "chat" (turns of a conversation) or "completion" (each message
-    /// is the start of a new text); absent from records before version 4.
+    pub screen: Option<ScreenState>,
+    /// Absent from records before version 4.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub text_mode: Option<&'static str>,
+    pub text_mode: Option<TextMode>,
 }
 
 /// What the board says once a reply's prompt is read, before any text (specs/0073, DGW-13).
@@ -86,7 +96,7 @@ pub struct ChatRecord {
     pub context_used: u32,
     pub context_size: u32,
     pub dropped_turns: u32,
-    pub end: &'static str,
+    pub end: ReplyEnd,
     pub history_fnv1a: String,
 }
 
@@ -107,13 +117,7 @@ pub fn decode_chat_info(payload: &[u8]) -> Result<ChatInfo, LinkError> {
         firmware: reader.name()?,
         reset_reason: reader.u32()?,
         reset_by_watchdog: reader.u8()? == 1,
-        model_state: match reader.u8()? {
-            0 => "none",
-            1 => "served",
-            2 => "refused",
-            3 => "upload in progress",
-            _ => return Err(LinkError::Record("an unknown model state")),
-        },
+        model_state: ChatModelState::from_code(reader.u8()?)?,
         model_bytes: reader.u32()?,
         model_sha256: reader.hex(32)?,
         context_size: reader.u32()?,
@@ -124,21 +128,10 @@ pub fn decode_chat_info(payload: &[u8]) -> Result<ChatInfo, LinkError> {
         text_mode: None,
     };
     if version >= CHAT_INFO_VERSION_WITHOUT_TEXT_MODE {
-        info.screen = Some(match reader.u8()? {
-            0 => "none built in",
-            1 => "working",
-            2 => "absent",
-            3 => "failed",
-            _ => return Err(LinkError::Record("an unknown screen state")),
-        });
+        info.screen = Some(ScreenState::from_code(reader.u8()?)?);
     }
     if version >= CHAT_INFO_VERSION {
-        info.text_mode = Some(match reader.u8()? {
-            0 => "none",
-            1 => "chat",
-            2 => "completion",
-            _ => return Err(LinkError::Record("an unknown text mode")),
-        });
+        info.text_mode = Some(TextMode::from_code(reader.u8()?)?);
     }
     reader.finish()?;
     Ok(info)
@@ -175,13 +168,7 @@ pub fn decode_chat_record(payload: &[u8]) -> Result<ChatRecord, LinkError> {
         context_used: reader.u32()?,
         context_size: reader.u32()?,
         dropped_turns: reader.u32()?,
-        end: match reader.u8()? {
-            0 => "end of turn",
-            1 => "reply token limit",
-            2 => "full context",
-            3 => "stop request",
-            _ => return Err(LinkError::Record("an unknown reply end")),
-        },
+        end: ReplyEnd::from_code(reader.u8()?)?,
         history_fnv1a: format!("{:08x}", reader.u32()?),
     };
     reader.finish()?;
@@ -192,42 +179,64 @@ impl<T: Read + Write> Link<T> {
     /// Sends a message and streams the reply: `on_prompt` learns the prompt's size once it is
     /// read, `on_text` gets each part as it arrives, always whole UTF-8 characters, and the
     /// reply's record ends it. When `should_stop` first returns true, the board is asked to stop,
-    /// and the record then says so.
+    /// and the record then says so. When the reply fails before its end, the board is told to
+    /// stop, and what it still sends for this request is dropped before the next request.
     pub fn chat(
         &mut self,
         message: &[u8],
-        mut on_prompt: impl FnMut(PromptRead),
-        mut on_text: impl FnMut(&[u8]),
-        mut should_stop: impl FnMut() -> bool,
+        on_prompt: impl FnMut(PromptRead),
+        on_text: impl FnMut(&[u8]),
+        should_stop: impl FnMut() -> bool,
     ) -> Result<ChatRecord, LinkError> {
         if message.is_empty() || message.len() > MAX_MESSAGE_BYTES {
             return Err(LinkError::MessageSize {
                 size: message.len(),
             });
         }
-        let mut sequence = self.sequence.wrapping_add(1);
-        self.send_request(RequestType::Chat, sequence, message)?;
-        let mut resent = false;
-        let mut stop_sent = false;
-        let mut prompt_read = false;
+        self.finish_abandoned_reply()?;
+        let mut reply = ReplyStream {
+            sequence: self.sequence.wrapping_add(1),
+            resent: false,
+            stop_sent: false,
+            prompt_read: false,
+            ended: false,
+        };
+        self.send_request(RequestType::Chat, reply.sequence, message)?;
+        match self.stream_reply(&mut reply, message, on_prompt, on_text, should_stop) {
+            Ok(record) => Ok(record),
+            Err(error) if reply.ended => Err(error),
+            Err(error) => Err(self.abandon_reply(&reply, error)),
+        }
+    }
+
+    fn stream_reply(
+        &mut self,
+        reply: &mut ReplyStream,
+        message: &[u8],
+        mut on_prompt: impl FnMut(PromptRead),
+        mut on_text: impl FnMut(&[u8]),
+        mut should_stop: impl FnMut() -> bool,
+    ) -> Result<ChatRecord, LinkError> {
         let mut limit = FIRST_PART_LIMIT;
         loop {
             let frame = self.read_frame(Instant::now() + limit, limit)?;
-            if frame.sequence != sequence && frame.frame_type != ERROR_TYPE {
-                continue;
-            }
             if frame.frame_type == ERROR_TYPE {
-                let error = records::decode_error(&frame.payload)?;
-                if error.code == SEQUENCE_ERROR && !resent {
-                    resent = true;
-                    sequence = error.next_sequence;
-                    self.send_request(RequestType::Chat, sequence, message)?;
+                let error = crate::error_of_request(&frame, reply.sequence)?;
+                reply.ended = true;
+                if error.code == SEQUENCE_ERROR && !reply.resent {
+                    reply.resent = true;
+                    reply.ended = false;
+                    reply.sequence = error.next_sequence;
+                    self.send_request(RequestType::Chat, reply.sequence, message)?;
                     continue;
                 }
                 if error.code != SEQUENCE_ERROR {
-                    self.sequence = sequence;
+                    self.sequence = reply.sequence;
                 }
                 return Err(LinkError::Device(error));
+            }
+            if frame.sequence != reply.sequence {
+                continue;
             }
             if frame.frame_type != RequestType::Chat as u8 | ANSWER_BIT {
                 return Err(LinkError::UnexpectedAnswer {
@@ -235,11 +244,11 @@ impl<T: Read + Write> Link<T> {
                     found: frame.frame_type,
                 });
             }
-            self.sequence = sequence;
+            self.sequence = reply.sequence;
             limit = NEXT_PART_LIMIT;
             match frame.payload.split_first() {
-                Some((&PROMPT_PART, prompt)) if !prompt_read => {
-                    prompt_read = true;
+                Some((&PROMPT_PART, prompt)) if !reply.prompt_read => {
+                    reply.prompt_read = true;
                     let mut reader = Reader::new(prompt);
                     let read = PromptRead {
                         prompt_tokens: reader.u32()?,
@@ -248,19 +257,75 @@ impl<T: Read + Write> Link<T> {
                     reader.finish()?;
                     on_prompt(read);
                 }
-                Some((&TEXT_PART, text)) if prompt_read => on_text(text),
-                Some((&RECORD_PART, record)) if prompt_read => return decode_chat_record(record),
+                Some((&TEXT_PART, text)) if reply.prompt_read => on_text(text),
+                Some((&RECORD_PART, record)) if reply.prompt_read => {
+                    reply.ended = true;
+                    return decode_chat_record(record);
+                }
                 Some((&PROMPT_PART | &TEXT_PART | &RECORD_PART, _)) => {
                     return Err(LinkError::Record("the reply's parts are out of order"));
                 }
                 _ => return Err(LinkError::Record("an answer part of an unknown kind")),
             }
-            if !stop_sent && should_stop() {
-                stop_sent = true;
-                self.transport.write_all(&[STOP_BYTE])?;
-                self.transport.flush()?;
+            if !reply.stop_sent && should_stop() {
+                reply.stop_sent = true;
+                self.send_stop()?;
             }
         }
+    }
+
+    /// Gives up on a reply that may still be running: the board is told to stop, unless it was,
+    /// and the reply is marked so its remaining frames are dropped before the next request.
+    fn abandon_reply(&mut self, reply: &ReplyStream, given_up: LinkError) -> LinkError {
+        self.abandoned_reply = Some(reply.sequence);
+        if reply.stop_sent || matches!(given_up, LinkError::Port(_)) {
+            return given_up;
+        }
+        match self.send_stop() {
+            Ok(()) => given_up,
+            // A port that takes no byte is dead, which is what the caller must act on; the reason
+            // the reply was given up is kept in the message.
+            Err(LinkError::Port(stop_failure)) => LinkError::Port(std::io::Error::new(
+                stop_failure.kind(),
+                format!("{given_up}; then the stop could not be sent: {stop_failure}"),
+            )),
+            Err(other) => other,
+        }
+    }
+
+    /// Reads what the board still sends for an abandoned reply, up to its record or its error,
+    /// and drops it, so the next request is neither swallowed by the reply nor answered by it.
+    pub(crate) fn finish_abandoned_reply(&mut self) -> Result<(), LinkError> {
+        let Some(sequence) = self.abandoned_reply else {
+            return Ok(());
+        };
+        let deadline = Instant::now() + NEXT_PART_LIMIT;
+        loop {
+            let frame = self.read_frame(deadline, NEXT_PART_LIMIT)?;
+            if frame.sequence != sequence {
+                continue;
+            }
+            let reply_ended = frame.frame_type == ERROR_TYPE
+                || (frame.frame_type == RequestType::Chat as u8 | ANSWER_BIT
+                    && frame.payload.first() == Some(&RECORD_PART));
+            if !reply_ended {
+                continue;
+            }
+            self.abandoned_reply = None;
+            // The board took the request unless it answered that the request was out of sequence.
+            let accepted = frame.frame_type != ERROR_TYPE
+                || records::decode_error(&frame.payload)?.code != SEQUENCE_ERROR;
+            if accepted {
+                self.sequence = sequence;
+            }
+            return Ok(());
+        }
+    }
+
+    fn send_stop(&mut self) -> Result<(), LinkError> {
+        self.transport.write_all(&[STOP_BYTE])?;
+        self.transport.flush()?;
+        Ok(())
     }
 
     /// Starts a new conversation and gives the context the system turn uses, in tokens.

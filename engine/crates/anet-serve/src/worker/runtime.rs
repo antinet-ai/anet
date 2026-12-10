@@ -129,8 +129,11 @@ impl ModelRuntime for WorkerRuntime {
             held: Mutex::new(None),
             this: this.clone(),
         });
-        let held = model.establish(Some(session))?;
-        *model.lock_held() = Some(held);
+        // Held across the load, so a worker that ends before the model is
+        // stored releases it once it is (specs/0144, LCF-8).
+        let mut held = model.lock_held();
+        *held = Some(model.establish(Some(session))?);
+        drop(held);
         Ok(if embedding {
             RuntimeModel::Embedding(model)
         } else {
@@ -151,6 +154,10 @@ impl ModelRuntime for WorkerRuntime {
     /// (specs/0143, out of scope).
     fn prefix_park(&self) -> Option<&anet_explain::prefix_park::PrefixPark> {
         None
+    }
+
+    fn board_serves(&self, _digest: anet_trust::Sha256Digest) -> bool {
+        false
     }
 }
 
@@ -222,6 +229,11 @@ impl WorkerModel {
                 return Err(error);
             }
         };
+        let this: Weak<dyn ReleasedWithWorker> = self.this.clone();
+        if let Err(error) = connection.register_model(parameters.name.clone(), this) {
+            self.supervisor.release(&connection);
+            return Err(error);
+        }
         let recorded = reservation
             .shrink_to(reserved_bytes)
             .map_err(|_| {
@@ -244,8 +256,6 @@ impl WorkerModel {
             self.supervisor.release(&connection);
             return Err(error);
         }
-        let this: Weak<dyn ReleasedWithWorker> = self.this.clone();
-        connection.register_model(parameters.name.clone(), this);
         // A worker that read the files holds none of them, so the verified
         // copy is let go: on Linux a sealed copy is memory the service's
         // cgroup would otherwise carry for the model's life. A reload
@@ -328,14 +338,27 @@ impl WorkerModel {
 }
 
 impl ReleasedWithWorker for WorkerModel {
+    fn release_unless_held(&self, gone: &Connection) -> bool {
+        let mut held = match self.held.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        release_if_on(&mut held, gone);
+        true
+    }
+
     fn release_after_worker_exit(&self, gone: &Connection) {
-        let mut held = self.lock_held();
-        if held
-            .as_ref()
-            .is_some_and(|held| std::ptr::eq(Arc::as_ptr(&held.connection), gone))
-        {
-            *held = None;
-        }
+        release_if_on(&mut self.lock_held(), gone);
+    }
+}
+
+fn release_if_on(held: &mut Option<Held>, gone: &Connection) {
+    if held
+        .as_ref()
+        .is_some_and(|held| std::ptr::eq(Arc::as_ptr(&held.connection), gone))
+    {
+        *held = None;
     }
 }
 

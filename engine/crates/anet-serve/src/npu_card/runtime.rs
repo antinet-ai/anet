@@ -158,6 +158,10 @@ impl<R: ModelRuntime> ModelRuntime for WithCard<R> {
     fn prefix_park(&self) -> Option<&anet_explain::prefix_park::PrefixPark> {
         self.inner.prefix_park()
     }
+
+    fn board_serves(&self, digest: anet_trust::Sha256Digest) -> bool {
+        self.boards.serves(digest)
+    }
 }
 
 impl<R: ModelRuntime> WithCard<R> {
@@ -168,27 +172,9 @@ impl<R: ModelRuntime> WithCard<R> {
         session: &Session,
         info: &ModelInfo,
     ) -> Result<RuntimeModel<Self>, ServeError> {
-        let bundle = self.board_store.verified_bundle(info.digest)?;
-        // The engine's own load check also asks for a GGUF role, so a board model is checked for
-        // the permission and its own role here.
-        bundle.access().authorize(
-            session,
-            anet_trust::access::Action::LoadModel,
-            anet_trust::access::Resource::Engine,
-        )?;
-        if !bundle.role().is_micro_chat() || bundle.kind() != anet_trust::BundleKind::Base {
-            return Err(ServeError::Engine(format!(
-                "bundle {} is a {} model, not a base micro-chat model",
-                info.digest,
-                bundle.role()
-            )));
-        }
-        let model = std::fs::read(bundle.entry_path())
-            .map_err(ServeError::io("read", bundle.entry_path()))?;
-        let signature = crate::board::device_signature(&bundle)?;
-        let log = Arc::clone(bundle.security_log());
-        drop(bundle);
-        let chat = self.boards.load(session, info, model, signature, log)?;
+        let chat = self
+            .boards
+            .load(session, info, Arc::clone(&self.board_store))?;
         Ok(RuntimeModel::Chat(Arc::new(MixedChat::Board(chat))))
     }
 

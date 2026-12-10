@@ -3,7 +3,7 @@
 //! (specs/0064, CMP-1, CMP-7, CMP-12 and CMP-13).
 
 use super::CompareError;
-use super::client::{CallResult, ChatCall, call};
+use super::client::{CallResult, ChatCall, StreamEnd, call};
 use super::record::{Better, Cell, measured, percentile};
 use super::target::Target;
 use std::collections::BTreeMap;
@@ -62,6 +62,9 @@ pub(super) fn failure_of(result: &CallResult) -> Option<String> {
         let body = result.refusal.as_deref().unwrap_or("");
         let shown: String = body.chars().take(200).collect();
         return Some(format!("the engine answered {}: {shown}", result.status));
+    }
+    if result.stream_end == StreamEnd::CutBeforeEndMarker {
+        return Some("the engine's stream ended before its end marker".to_string());
     }
     // Some engines stream the reasoning of such an answer and some do not;
     // both read the same here (CMP-13).
