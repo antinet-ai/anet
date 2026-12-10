@@ -488,6 +488,15 @@ Low risk:
 
 - [ ] **A release that adds a site setting cannot be rolled back (found 2026-12-09).** `ServeSettings` refuses unknown fields, so once a release writes a new setting (here `serve.prefix_park_seconds`, specs/0143) the release before it refuses the site's `settings.json` ("unknown field"), measured on the GTX laptop with the previous `anet-access`. `anet update rollback` therefore leaves a site that does not start whenever the newer release added a setting, against AGENTS.md's "keep rollback". Next spec: settings carry a format version and a rollback rewrites them to the older release's set, or unknown fields from a newer release are kept and ignored only when the file's version says they came from a newer release.
 
+## Runtime status findings (found 2026-12-10)
+
+Found while writing the runtime status table in `docs/engine.md` ("Which runtimes serve today").
+
+- [ ] **An import spec at Implemented reads as a runtime that serves.** specs/0109 is Implemented while nothing in `anet` starts `engine/edge-llm` and its full build and unit tests (TEL-4, TEL-5) have never run; `engine/rack-llm` (specs/0110, Approved) likewise has no worker. Keep the status table in `docs/engine.md` current with every runtime spec, and give each import spec's status log a line saying that the runtime is not yet wired.
+- [ ] **No signed release ships a language or card worker.** `engine/scripts/release.sh` packages `anet`, `anet-worker` and `anet-typed`; `anet-lm-worker`, `anet-npu-lm-worker` and `anet-npu-card` are built only by their own scripts, so a site cannot install or update them through `anet update`. Add them, with their runtimes, to the release and its SBOM in the spec that ships each worker.
+- [ ] **No tree-ensemble record on x86-64.** The engine's tree library has records from macOS arm64 only (specs/0081); run the tree fixtures through `anet-coverage` on the x86-64 floor machine and commit the records.
+- [ ] **Two Hardware coverage items name where imported runtimes came from.** The items "NVIDIA GPUs and data-center GPUs" and "Jetson Orin Nano, Orin NX, AGX Orin and Thor" name the projects behind `engine/rack-llm` and `engine/edge-llm`, against DOC-8; describe each runtime by its role instead.
+
 ## Decisions needed
 
 - [x] **Recovering a security log with a cut-off last line (found 2026-11-30, specs/0120).** Decided 2026-12-02 by Ibrahim Rayamah ("the customer is the priority"): the engine recovers at its next start by itself, keeping every byte of the cut-off write and recording it; a cut complete record is still refused (specs/0127).
