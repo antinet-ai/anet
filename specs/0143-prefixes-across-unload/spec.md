@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | Ibrahim Rayamah's instruction of 2026-12-09 to finish the open engine work, the home-box finding "Saved prompt prefixes are lost whenever a model unloads" among it ("finsih these work and push all decsions are on you including critical ones"); `TODO.md` "Cached prefixes are lost on every unload" |
 | Affects | `engine/crates/anet-explain` (`prefix_park.rs`, new; `prefix_store.rs`: parking and wiping on drop; `engine_loop.rs`: `ModelEngine::start_with_park`; `engine_thread.rs`; `engine_store_tests.rs`), `engine/crates/anet-trust` (`access/sessions.rs`: `serve.prefix_park_seconds`), `engine/crates/anet-serve` (`engine.rs`: the in-process runtime's park, room made from it first, a gone principal's and an old store's prefixes dropped; `npu_card/runtime.rs`, `worker/runtime.rs`; `tests/model.rs`), `docs/engine.md`, `security/threat-model.md` |
 | Approved by | Ibrahim Rayamah, 2026-12-09, by the instruction quoted above |
@@ -73,3 +73,4 @@ Alternatives:
 |---|---|---|---|
 | 2026-12-09 | Draft | Claude for Ibrahim Rayamah | Written from the home-box finding of 2026-12-06. |
 | 2026-12-09 | Approved | Ibrahim Rayamah | By the instruction of 2026-12-09 quoted in the header. |
+| 2026-12-10 | Implemented | Claude for Ibrahim Rayamah | Every requirement passed on macOS arm64 on 2026-12-09 (owner's instruction of 2026-12-10 to finish the specs that need no floor box). |

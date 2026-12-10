@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | Ibrahim Rayamah's request of 2026-12-05 to run LFM2.5-8B-A1B on anet on the x86-64 floor machine as the fast tier of a two-machine router; the standing rule that every failure found is recorded and fixed in the next spec |
 | Affects | `engine/crates/anet-explain` (`template.rs` and a new `template_markers.rs`: how a model's chat template is prepared before it is compiled; their tests) |
 | Approved by | Ibrahim Rayamah, 2026-12-05 ("Approve spec 0135 and implement the fix") |
@@ -54,7 +54,7 @@ Out:
 | GEN-2 | Unit test: the prepared text of a template with no marker equals the model's text; the existing template tests pass unchanged (`cargo test -p anet-explain --lib template`). | Passed 2026-12-05: `cargo test -p anet-explain --lib template` 15 passed, 0 failed, the four existing template tests unchanged among them; `cargo clippy -p anet-explain --all-targets -- -D warnings` clean. |
 | GEN-3 | Unit test: a template with only `{% generation %}` fails `ChatTemplate::new` with a compile error. | Passed 2026-12-05: `an_unpaired_marker_is_refused_at_load` (either marker alone gives `SyntaxError`). |
 | GEN-4 | Unit test: `{{ "{% generation %}" }}` and `{% set generation = 1 %}{{ generation }}` render unchanged. | Passed 2026-12-05: `marker_words_outside_a_marker_tag_render_unchanged`; `the_words_elsewhere_stay_as_written` adds comments, raw sections, strings inside statements and nested brackets. |
-| GEN-5 | Floor machine: `anet-coverage speed` record for LFM2.5-8B-A1B Q4_0 at 5 threads; `anet import` then a two-turn `anet run`. | Partly passed 2026-12-05 on the floor machine (commit `5333837f`, 5 threads): `anet-coverage` signed, imported, verified and loaded the model and every check passed, the template among them (54 prompt tokens), 18.1 tokens/s, first token 569 ms, 5,297 MiB reserved (`results/x86-floor/`). The `speed` run passed the template step and was stopped at the owner's request before its timings. Owed: `anet import` and a two-turn `anet run` on a site the owner sets up there (`anet setup` takes the owner's own password). |
+| GEN-5 | Floor machine: `anet-coverage speed` record for LFM2.5-8B-A1B Q4_0 at 5 threads; `anet import` then a two-turn `anet run`. | Partly passed 2026-12-05 on the floor machine (commit `5333837f`, 5 threads): `anet-coverage` signed, imported, verified and loaded the model and every check passed, the template among them (54 prompt tokens), 18.1 tokens/s, first token 569 ms, 5,297 MiB reserved (`results/x86-floor/`). The `speed` run passed the template step and was stopped at the owner's request before its timings. Owed: `anet import` and a two-turn `anet run` on a site the owner sets up there (`anet setup` takes the owner's own password). Listed in `TODO.md` under "Not yet verified"; the box was off the network on 2026-12-10. |
 
 ## Design
 
@@ -79,3 +79,4 @@ Reversible: the preparation is one function called at load; removing it returns 
 | 2026-12-05 | Draft | Written after the floor machine failed to start LFM2.5-8B-A1B at the chat-template step. |
 | 2026-12-05 | Approved | Approved by Ibrahim Rayamah ("Approve spec 0135 and implement the fix"). The scanner lives in its own module, `template_markers.rs`, to keep `template.rs` short. |
 | 2026-12-05 | Approved | GEN-1 to GEN-4 passed; GEN-5 loaded and answered on the floor machine; `anet import` and the two-turn `anet run` wait for a site the owner sets up there. |
+| 2026-12-10 | Implemented | GEN-1 to GEN-4 passed on the Mac; GEN-5's `speed` timings and the two-turn `anet run` after `anet import` on the floor machine are owed in `TODO.md` under "Not yet verified" (owner's instruction of 2026-12-10 to finish the specs that need no floor box). |

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | Ibrahim Rayamah's instruction of 2026-12-09 to finish the open engine work, the home-box bugs of 2026-12-06 among it: "finsih these work and push all decsions are on you including critical ones i wont be around finsh everyting"; the findings recorded in `TODO.md` under "Home floor box findings" |
 | Affects | `engine/crates/anet-explain` (`token_selection.rs`: one thinking block per budgeted answer; `memory/mod.rs`: `usable_cuda_card`; `llm.rs`: GPU loads read verified chunks; `constrained_answer_tests.rs`), `engine/crates/anet-trust` (`access/mod.rs`: `AccessConfig::with_serve_device`; `tests/access.rs`), `engine/crates/anet-serve` (`engine.rs`: `new_site_device`, GPU language-model loads ask for the chunk-verified form; `tests/sdk/check_sdks.py`), `engine/crates/anet-cli` (`setup.rs`), `engine/scripts/fuzz` (new), `docs/engine.md`, `security/threat-model.md` |
 | Approved by | Ibrahim Rayamah, 2026-12-09, by the instruction quoted above, which hands every decision to Claude |
@@ -53,7 +53,7 @@ Out: keeping stored prefixes across an unload, which needs an encrypted store on
 
 | ID | How it is shown | Evidence so far |
 |---|---|---|
-| TBR-1 | Test on the Qwen3 0.6B test model: a budget of 0 over three prompts and 96 tokens gives exactly one open marker; the test that a budget never reached changes no token passes, now through the path that bans the marker. Floor box: `reasoning_effort: "none"` on LFM2.5-8B-A1B gives no second block. | Passed 2026-12-09 on macOS arm64: `a_spent_budget_never_lets_the_answer_open_a_second_block`, and all 18 `constrained_answer_tests` (`a_budget_that_is_never_reached_changes_no_token` among them). Floor box run owed. |
+| TBR-1 | Test on the Qwen3 0.6B test model: a budget of 0 over three prompts and 96 tokens gives exactly one open marker; the test that a budget never reached changes no token passes, now through the path that bans the marker. Floor box: `reasoning_effort: "none"` on LFM2.5-8B-A1B gives no second block. | Passed 2026-12-09 on macOS arm64: `a_spent_budget_never_lets_the_answer_open_a_second_block`, and all 18 `constrained_answer_tests` (`a_budget_that_is_never_reached_changes_no_token` among them). Floor box run owed: the box was off the network on 2026-12-10, so it is listed in `TODO.md` under "Not yet verified". |
 | TBR-2 | `engine/scripts/fuzz` builds `anet-trust`'s targets and runs `anet-serve`'s `worker_protocol` on the Mac. | Passed 2026-12-09 on macOS arm64 (nightly LLVM 23.1.5, Homebrew clang 23.1.4): `engine/scripts/fuzz engine/crates/anet-trust build` finished; `worker_protocol` built and ran 600 s (specs/0139 RSN-12). |
 | TBR-3 | Test in `anet-trust`: a store created with `with_serve_device(Gpu)` holds `gpu`, one created without holds `cpu`. Code read of `usable_cuda_card`. GTX laptop: `anet setup` from a CUDA build. | Passed 2026-12-09 on macOS arm64: `a_new_site_starts_on_the_device_setup_chose`; clippy clean on `anet-explain`, `anet-serve`, `anet-cli` and `anet-trust`. Passed 2026-12-09 on the GTX laptop (CUDA build of `e6fbe03f` for compute 7.5, in the served image's container): `anet setup` on a new site printed "language models run on the GPU (NVIDIA GeForce GTX 1650 with Max-Q Design)", and the next load went to the GPU without a settings change. |
 | TBR-4 | Code read of the plan; the existing `anet-explain` and `anet-serve` suites; GTX laptop: GPT-OSS 20B on the GPU loads under an 18,000 MiB cap. | Passed 2026-12-09 on the GTX laptop, same build: `anet serve --memory-mib 18000 --threads 6`, GPT-OSS 20B MXFP4 imported and loaded on the GPU with 23 layers' experts in RAM (`host_bytes` 10.37 GB, `card_bytes` 1.73 GB), `use_mmap=false`, reserved 10.68 GB at the peak against 22.8 GB on 2026-12-06, and answered `391` to "What is 17 times 23?"; `anet status` showed 11,694 MB reserved of 18,000. |
@@ -84,3 +84,4 @@ Alternative: asking at setup would stop an unattended setup (the cnet start scri
 |---|---|---|---|
 | 2026-12-09 | Draft | Claude for Ibrahim Rayamah | Written from the home-box findings of 2026-12-06. |
 | 2026-12-09 | Approved | Ibrahim Rayamah | By the instruction of 2026-12-09 quoted in the header, which hands every decision to Claude. |
+| 2026-12-10 | Implemented | Claude for Ibrahim Rayamah | Every check that runs here passed; the LFM2.5 run of TBR-1 on the floor box is owed in `TODO.md` under "Not yet verified" (owner's instruction of 2026-12-10 to finish the specs that need no floor box). |
