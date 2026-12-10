@@ -116,6 +116,7 @@ pub(super) struct RepackedExperts {
     context: *mut runtime::anet_context,
     buffer: runtime::anet_backend_buffer_t,
     pub(super) tensor: *mut runtime::anet_tensor,
+    pub(super) quantized_before_repack: Vec<u8>,
 }
 
 impl RepackedExperts {
@@ -143,10 +144,11 @@ impl RepackedExperts {
             let buffer =
                 runtime::anet_backend_alloc_ctx_tensors_from_buft(context, repack_buffer_type);
             assert!(!buffer.is_null());
-            let experts = RepackedExperts {
+            let mut experts = RepackedExperts {
                 context,
                 buffer,
                 tensor,
+                quantized_before_repack: vec![0u8; runtime::anet_nbytes(tensor)],
             };
             if (*tensor).extra.is_null() {
                 return None;
@@ -154,18 +156,22 @@ impl RepackedExperts {
 
             let rows = OUTPUT_WIDTH * experts_held;
             let plain = numbers.numbers(INPUT_WIDTH * rows);
-            let mut quantized = vec![0u8; runtime::anet_nbytes(tensor)];
             let written = runtime::anet_quantize_chunk(
                 weight_type,
                 plain.as_ptr(),
-                quantized.as_mut_ptr().cast(),
+                experts.quantized_before_repack.as_mut_ptr().cast(),
                 0,
                 rows,
                 INPUT_WIDTH,
                 std::ptr::null(),
             );
-            assert_eq!(written, quantized.len());
-            runtime::anet_backend_tensor_set(tensor, quantized.as_ptr().cast(), 0, quantized.len());
+            assert_eq!(written, experts.quantized_before_repack.len());
+            runtime::anet_backend_tensor_set(
+                tensor,
+                experts.quantized_before_repack.as_ptr().cast(),
+                0,
+                experts.quantized_before_repack.len(),
+            );
             Some(experts)
         }
     }

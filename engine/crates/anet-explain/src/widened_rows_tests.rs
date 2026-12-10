@@ -99,6 +99,140 @@ fn many_rows_against_widened_weights_agree_with_rows_in_small_steps() {
     println!("dense: the farthest of {ROWS_MANY} rows is {largest} of its length away");
 }
 
+/// The runtime's `block_q4_K`: two 16-bit scales, twelve bytes of packed 6-bit
+/// sub-block scales and minimums, and 128 bytes of 4-bit values.
+const Q4_K_BLOCK_BYTES: usize = 144;
+const VALUES_IN_BLOCK: usize = 256;
+const VALUES_IN_SUB_BLOCK: usize = 32;
+/// WWO-1: a widened weight is off by at most this many steps of 127 of its
+/// row and block's largest magnitude.
+const LARGEST_STEPS_OFF: f32 = 0.7;
+
+/// One row of one Q4_K block, read as the runtime's dequantization reads it.
+struct Q4kRowOfBlock {
+    values: [f32; VALUES_IN_BLOCK],
+    /// The largest of the magnitudes each sub-block can hold, its lowest
+    /// value and its lowest plus fifteen steps, which is what the widening
+    /// divides into 127 steps (specs/0131, Design).
+    largest_magnitude: f32,
+}
+
+fn sub_block_scale_and_minimum(packed: &[u8], sub_block: usize) -> (u8, u8) {
+    if sub_block < 4 {
+        (packed[sub_block] & 63, packed[sub_block + 4] & 63)
+    } else {
+        (
+            (packed[sub_block + 4] & 0x0f) | ((packed[sub_block - 4] >> 6) << 4),
+            (packed[sub_block + 4] >> 4) | ((packed[sub_block] >> 6) << 4),
+        )
+    }
+}
+
+fn read_q4_k_block(block: &[u8]) -> Q4kRowOfBlock {
+    let half = |at: usize| unsafe {
+        runtime::anet_fp16_to_fp32(u16::from_le_bytes([block[at], block[at + 1]]))
+    };
+    let d = half(0);
+    let dmin = half(2);
+    let packed_scales = &block[4..16];
+    let four_bit_values = &block[16..Q4_K_BLOCK_BYTES];
+
+    let mut row = Q4kRowOfBlock {
+        values: [0.0; VALUES_IN_BLOCK],
+        largest_magnitude: 0.0,
+    };
+    for sub_block in 0..VALUES_IN_BLOCK / VALUES_IN_SUB_BLOCK {
+        let (scale, minimum) = sub_block_scale_and_minimum(packed_scales, sub_block);
+        let step = d * f32::from(scale);
+        let lowest = -dmin * f32::from(minimum);
+        row.largest_magnitude = row
+            .largest_magnitude
+            .max(lowest.abs())
+            .max((lowest + 15.0 * step).abs());
+        // A pair of sub-blocks shares 32 bytes: the first takes the low four
+        // bits of each, the second the high four.
+        let bytes_of_pair =
+            &four_bit_values[(sub_block / 2) * VALUES_IN_SUB_BLOCK..][..VALUES_IN_SUB_BLOCK];
+        for (index, byte) in bytes_of_pair.iter().enumerate() {
+            let four_bit = if sub_block % 2 == 0 {
+                byte & 0x0f
+            } else {
+                byte >> 4
+            };
+            row.values[sub_block * VALUES_IN_SUB_BLOCK + index] =
+                step * f32::from(four_bit) + lowest;
+        }
+    }
+    row
+}
+
+/// WWO-1 and WWO-2 for each weight on its own: input row `j` holds 1 at
+/// column `j` and 0 elsewhere, so its result is column `j` of every weight
+/// row. All 512 rows in one step are multiplied against widened weights, and
+/// the same rows in steps too small to widen give the Q4_K kernel's values.
+#[test]
+fn each_widened_weight_is_within_its_step_of_the_weight() {
+    let backend = CpuBackend::with_threads(THREADS);
+    let mut numbers = NumberSource(0xD1B5_4A32_D192_ED03);
+    let Some(weights) = repacked_q4_k(&backend, 1, &mut numbers) else {
+        println!("this build does not repack Q4_K");
+        return;
+    };
+    let width = usize::try_from(INPUT_WIDTH).expect("a count");
+    let out_width = usize::try_from(OUTPUT_WIDTH).expect("a count");
+    let mut single_columns = vec![0.0f32; width * width];
+    for column in 0..width {
+        single_columns[column * width + column] = 1.0;
+    }
+    let widened = dense_multiply(&backend, &weights, &single_columns);
+    let rows_in_a_small_step = usize::try_from(FEWEST_ROWS_WIDENED - 1).expect("a count");
+    let mut exact = Vec::new();
+    for rows in single_columns.chunks(rows_in_a_small_step * width) {
+        exact.extend(dense_multiply(&backend, &weights, rows));
+    }
+
+    let blocks_in_row = width / VALUES_IN_BLOCK;
+    assert_eq!(
+        weights.quantized_before_repack.len(),
+        out_width * blocks_in_row * Q4_K_BLOCK_BYTES
+    );
+    let mut largest_steps_off = 0.0f32;
+    for (weight_row, row_bytes) in weights
+        .quantized_before_repack
+        .chunks(blocks_in_row * Q4_K_BLOCK_BYTES)
+        .enumerate()
+    {
+        for (block_index, block) in row_bytes.chunks(Q4_K_BLOCK_BYTES).enumerate() {
+            let read = read_q4_k_block(block);
+            assert!(
+                read.largest_magnitude > 0.0,
+                "a block of random weights is all zero"
+            );
+            let one_step = read.largest_magnitude / 127.0;
+            for (index, value) in read.values.iter().enumerate() {
+                let column = block_index * VALUES_IN_BLOCK + index;
+                let at = column * out_width + weight_row;
+                assert!(
+                    (exact[at] - value).abs() <= 1e-5 * read.largest_magnitude,
+                    "row {weight_row}, column {column}: the Q4_K kernel gives {}, the weight is {value}",
+                    exact[at]
+                );
+                let steps_off = (widened[at] - value).abs() / one_step;
+                assert!(
+                    steps_off <= LARGEST_STEPS_OFF,
+                    "row {weight_row}, column {column}: widened {} against {value}, {steps_off} steps off",
+                    widened[at]
+                );
+                largest_steps_off = largest_steps_off.max(steps_off);
+            }
+        }
+    }
+    println!(
+        "each weight: the farthest of {} widened weights is {largest_steps_off} of a step off",
+        out_width * width
+    );
+}
+
 /// Expert 0 receives every token (72 rows in eights and three left over),
 /// experts 1 and 2 about half each (eights, one four and a row or two left
 /// over) and expert 3 five rows, too few to widen.
