@@ -3,6 +3,7 @@
 //! so the same inputs give the same bytes.
 
 use crate::accelerators_lock::{AcceleratorItems, CardRequirements, PinnedItem};
+use crate::bundled_deps::{BundledLibrary, COMPILING_CRATE, RUNTIME_DEPS_FOLDER};
 use crate::bundles::BundleComponent;
 use crate::cuda::CudaRelease;
 use crate::graph::{CrateOrigin, ResolvedCrate};
@@ -259,6 +260,43 @@ fn pinned_item_component(item: &PinnedItem) -> Component {
     }
 }
 
+fn bundled_library_reference(library: &BundledLibrary) -> String {
+    format!("anet-bundled:{}@{}", library.name, library.version)
+}
+
+/// A library the runtime compiles in unedited from its `deps/` folder (specs/0148, PUB-13). A
+/// single-file library carries that file's hash; every file and its hash is also a property.
+fn bundled_library_component(library: &BundledLibrary) -> Component {
+    let hashes = match library.files.as_slice() {
+        [only] => vec![sha256(&only.sha256)],
+        _ => Vec::new(),
+    };
+    let mut properties = vec![property("anet:source", RUNTIME_DEPS_FOLDER)];
+    properties.extend(
+        library
+            .files
+            .iter()
+            .map(|file| property("anet:file", format!("{} sha256:{}", file.path, file.sha256))),
+    );
+    Component {
+        kind: "library",
+        bom_ref: bundled_library_reference(library),
+        name: library.name.clone(),
+        version: Some(library.version.clone()),
+        hashes,
+        licenses: vec![LicenseExpression {
+            expression: library.licence.clone(),
+        }],
+        purl: None,
+        external_references: vec![ExternalReference {
+            url: library.url.clone(),
+            kind: "distribution",
+        }],
+        components: Vec::new(),
+        properties,
+    }
+}
+
 fn card_driver_reference(requirements: &CardRequirements) -> String {
     format!(
         "anet-npu-card-driver:{}@{}",
@@ -403,12 +441,18 @@ pub fn write_bom(
     release: &Release,
     crates: &[ResolvedCrate],
     bundles: &[BundleComponent],
+    bundled_libraries: &[BundledLibrary],
     accelerators: Option<&AcceleratorItems>,
     cuda: Option<&CudaRelease>,
 ) -> Result<Vec<u8>, serde_json::Error> {
     let engine = engine_component(release);
     let mut components: Vec<Component> = crates.iter().map(crate_component).collect();
     components.extend(bundles.iter().map(bundle_component));
+    components.extend(bundled_libraries.iter().map(bundled_library_component));
+    let bundled_references: Vec<String> = bundled_libraries
+        .iter()
+        .map(bundled_library_reference)
+        .collect();
     let accelerator_externals = accelerators.map_or(&[][..], |items| items.externals.as_slice());
     components.extend(accelerator_externals.iter().map(pinned_item_component));
     let mut accelerator_references: Vec<String> = accelerator_externals
@@ -446,13 +490,23 @@ pub fn write_bom(
         });
     }
     for resolved in crates {
+        let mut depends_on: Vec<String> = resolved
+            .depends_on
+            .iter()
+            .map(|key| format!("pkg:cargo/{key}"))
+            .collect();
+        if resolved.name == COMPILING_CRATE {
+            depends_on.extend(bundled_references.iter().cloned());
+        }
         dependencies.push(Dependency {
             reference: cargo_purl(&resolved.name, &resolved.version),
-            depends_on: resolved
-                .depends_on
-                .iter()
-                .map(|key| format!("pkg:cargo/{key}"))
-                .collect(),
+            depends_on,
+        });
+    }
+    for reference in &bundled_references {
+        dependencies.push(Dependency {
+            reference: reference.clone(),
+            depends_on: Vec::new(),
         });
     }
     for bundle in bundles {
