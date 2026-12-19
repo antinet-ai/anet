@@ -160,6 +160,10 @@ pub enum AccessError {
     UnboundPeer(String),
     #[error("a network peer has no operating-system identity, so no binding may name it")]
     NetworkBinding,
+    #[error(
+        "a site's profile changes only through `anet setup --enterprise`, and only from personal to enterprise"
+    )]
+    ProfileChange,
     #[error("No binding maps the client authority {0} to a program")]
     UnboundCertificate(String),
     #[error("No binding exists for account {0}")]

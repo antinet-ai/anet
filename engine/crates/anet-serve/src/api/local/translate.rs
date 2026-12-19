@@ -208,7 +208,12 @@ fn apply_common(
     }
     chat.response_format = format.map(response_format).transpose()?.flatten();
     chat.keep_alive = keep_alive.map(keep_alive_seconds).transpose()?;
-    chat.reasoning_effort = think.map(reasoning_effort).transpose()?.flatten();
+    if let Some(think) = think {
+        let (enabled, effort) = thinking(think)?;
+        chat.chat_template_kwargs =
+            Some([("enable_thinking".to_string(), Value::Bool(enabled))].into());
+        chat.reasoning_effort = effort;
+    }
     Ok(())
 }
 
@@ -292,14 +297,15 @@ fn response_format(format: Value) -> Result<Option<ResponseFormat>, ServeError> 
     }
 }
 
-/// `think`: `false` turns thinking off, `true` leaves it as the model's
-/// template has it, and a level names a budget.
-fn reasoning_effort(think: Value) -> Result<Option<Value>, ServeError> {
+/// `think`: `false` turns thinking off through the model's own template
+/// and a zero budget, `true` turns it on, and a level also names a budget.
+/// Returns the template switch and the effort.
+fn thinking(think: Value) -> Result<(bool, Option<Value>), ServeError> {
     match think {
-        Value::Bool(false) => Ok(Some(json!("none"))),
-        Value::Bool(true) => Ok(None),
+        Value::Bool(false) => Ok((false, Some(json!("none")))),
+        Value::Bool(true) => Ok((true, None)),
         Value::String(level) if matches!(level.as_str(), "low" | "medium" | "high") => {
-            Ok(Some(Value::String(level)))
+            Ok((true, Some(Value::String(level))))
         }
         _ => Err(refused(
             "think",
@@ -518,6 +524,10 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(request.reasoning_effort, Some(json!("none")));
+        assert_eq!(
+            request.chat_template_kwargs.unwrap()["enable_thinking"],
+            Value::Bool(false)
+        );
         assert_eq!(request.response_format.unwrap().kind, "json_object");
         assert_eq!(request.keep_alive, Some(5400));
         assert_eq!(parse_duration("-1m"), Some(-60));

@@ -4,6 +4,9 @@
 //! person at the keyboard exactly as to a program.
 
 mod home;
+mod local_store;
+mod personal;
+mod pull;
 mod release;
 #[cfg(any(target_os = "linux", windows))]
 mod service;
@@ -105,6 +108,8 @@ enum CliError {
     #[error(transparent)]
     Client(#[from] AnetError),
     #[error(transparent)]
+    Pull(#[from] anet_pull::PullError),
+    #[error(transparent)]
     Serve(#[from] anet_serve::ServeError),
     #[error(transparent)]
     Terminal(#[from] terminal::TerminalError),
@@ -204,6 +209,8 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
         Some((command, rest)) if command == "status" => status(rest).await,
         Some((command, rest)) if command == "board" => board(rest).await,
         Some((command, rest)) if command == "import" => import(rest).await,
+        Some((command, rest)) if command == "pull" => pull::pull(rest).await,
+        Some((command, rest)) if command == "audit" => audit(rest),
         Some((command, rest)) if command == "typed" => typed(rest).await,
         Some((command, _)) => Err(CliError::Usage(format!("unknown command {command}"))),
         None => Err(CliError::Usage("a command is required".to_string())),
@@ -263,6 +270,11 @@ struct Options {
     socket_group: Option<String>,
     board_port: Option<String>,
     service: bool,
+    /// `anet setup --enterprise`: today's site with an administrator and
+    /// password, or the step from a personal site to one (specs/0147).
+    enterprise: bool,
+    /// `anet import --from-ollama` (specs/0147, TWI-11).
+    from_local_store: bool,
 }
 
 impl Options {
@@ -352,6 +364,8 @@ impl Options {
                 "--socket-group" => options.socket_group = Some(value("--socket-group")?),
                 "--board-port" => options.board_port = Some(value("--board-port")?),
                 "--service" => options.service = true,
+                "--enterprise" => options.enterprise = true,
+                "--from-ollama" => options.from_local_store = true,
                 "--with-host-helper" => options.with_host_helper = true,
                 "--host-network" => options.host_network = Some(value("--host-network")?),
                 "--host-interface" => options.host_interfaces.push(value("--host-interface")?),
@@ -369,14 +383,28 @@ impl Options {
         Ok(options)
     }
 
-    fn socket(&self) -> PathBuf {
+    fn socket(&self) -> Result<PathBuf, CliError> {
         if let Some(socket) = &self.socket {
-            return socket.clone();
+            return Ok(socket.clone());
         }
         if let Some(socket) = std::env::var_os("ANET_SOCKET") {
-            return PathBuf::from(socket);
+            return Ok(PathBuf::from(socket));
         }
-        PathBuf::from(anet_client::DEFAULT_SOCKET)
+        // A personal site's service listens in its own home (specs/0147);
+        // with no personal site, the system service's socket is meant.
+        if let Some(home) = self.personal_home()? {
+            return personal::socket_path(&home);
+        }
+        Ok(PathBuf::from(anet_client::DEFAULT_SOCKET))
+    }
+
+    /// The personal site this command works with, if the account has one.
+    fn personal_home(&self) -> Result<Option<SiteHome>, CliError> {
+        match SiteHome::find(self.home.as_deref()) {
+            Ok(home) if personal::is_personal(&home) => Ok(Some(home)),
+            Ok(_) | Err(home::HomeError::NotFound) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn required<'a, T>(&self, value: &'a Option<T>, name: &str) -> Result<&'a T, CliError> {
@@ -483,7 +511,7 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) ->
 /// A connected client, logged in as a person when `--as` was given.
 async fn connect(options: &Options) -> Result<Client, CliError> {
     let mut client = Client::connect(&ConnectOptions {
-        socket: Some(options.socket()),
+        socket: Some(options.socket()?),
         ..ConnectOptions::default()
     })
     .await?;
@@ -662,14 +690,20 @@ async fn serve_until(
         },
     );
     let config = ServeConfig {
-        listener_path: options.socket(),
+        listener_path: options.socket()?,
         store_root: folders.store,
         access_directory: folders.access,
         security_log_directory: folders.security_log,
         records_directory: folders.records,
         site_key,
         vendor_anchors,
-        memory_bytes: options.memory_mib.unwrap_or(DEFAULT_MEMORY_MIB) << 20,
+        memory_bytes: match options.memory_mib {
+            Some(memory_mib) => memory_mib,
+            None if options.personal_home()?.is_some() => {
+                personal::personal_memory_mib(DEFAULT_MEMORY_MIB)?
+            }
+            None => DEFAULT_MEMORY_MIB,
+        } << 20,
         threads,
         // The product's assembly names the application tasks it serves
         // (specs/0023, VEN-1, VEN-10).
@@ -692,7 +726,7 @@ async fn serve_until(
     // `Service::open` adds from the access store; a site with neither has
     // nothing it could ever load, and the trust anchors say so.
     let service = Service::open(config)?;
-    eprintln!("anet: serving on {}", options.socket().display());
+    eprintln!("anet: serving on {}", options.socket()?.display());
     service.run_with_ready(shutdown, ready).await?;
     eprintln!("anet: stopped");
     Ok(())
@@ -1004,6 +1038,15 @@ async fn send_signed_bundle(
 
 async fn import(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
+    if options.from_local_store {
+        if !options.positional.is_empty() || options.name.is_some() || options.version.is_some() {
+            return Err(CliError::Usage(
+                "--from-ollama copies every model of that store under its own name; it takes no file, --name or --version".to_string(),
+            ));
+        }
+        pull::ensure_ready(&options)?;
+        return pull::import_local_store(&options).await;
+    }
     let file = options.positional.first().ok_or_else(|| {
         CliError::Usage("the model file or bundle directory is required".to_string())
     })?;
@@ -1024,8 +1067,17 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
         }
         return send_signed_bundle(&options, Path::new(file), "/v1/bundles").await;
     }
-    let name = options.required(&options.name, "--name")?;
-    let version = *options.required(&options.version, "--version")?;
+    let mut client = connect(&options).await?;
+    // Without --name the file's own name is used, and without --version
+    // the next free one (specs/0147, TWI-13); both are said below.
+    let name = match &options.name {
+        Some(name) => name.clone(),
+        None => name_from_file(Path::new(file))?,
+    };
+    let version = match options.version {
+        Some(version) => version,
+        None => pull::next_version(&mut client, &name).await?,
+    };
     if options.for_board != options.ports.is_some() {
         return Err(CliError::Usage(
             "a board model is imported with both --for-board and --ports <ports.json>".to_string(),
@@ -1041,8 +1093,8 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
         drafter,
         for_board: options.for_board,
         ports: options.ports.clone(),
+        source: None,
     };
-    let mut client = connect(&options).await?;
     eprintln!(
         "anet: sending {} to be signed and imported as {name} v{version}",
         import.model.display()
@@ -1067,6 +1119,8 @@ async fn chat(arguments: &[String]) -> Result<(), CliError> {
         .cloned()
         .ok_or_else(|| CliError::Usage("the model name is required".to_string()))?;
     let one_shot = options.positional.get(1).cloned();
+    pull::ensure_ready(&options)?;
+    let model = pull::model_for_run(&options, &model).await?;
     let mut client = connect(&options).await?;
     let mut messages: Vec<Message> = Vec::new();
     if let Some(system) = &options.system {
@@ -1289,6 +1343,57 @@ fn worker_and_cgroup(
 
 /// The drafter to send with a model file: only an explanation model drafts,
 /// so `--drafter` with another role or a board model is refused (specs/0146, BDS-3).
+/// A store name from a model file's name: its stem in lower case, with
+/// any character a stored name cannot hold made '-'.
+fn name_from_file(file: &Path) -> Result<String, CliError> {
+    let stem = file
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| {
+            CliError::Usage(format!(
+                "{} has no file name to name the model by; give --name",
+                file.display()
+            ))
+        })?;
+    let name: String = stem
+        .to_ascii_lowercase()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let name = name.trim_start_matches('.').to_string();
+    if name.is_empty() {
+        return Err(CliError::Usage(format!(
+            "{} gives no usable name; give --name",
+            file.display()
+        )));
+    }
+    Ok(name)
+}
+
+/// The stored name for a model as a person or an app writes it.
+pub(crate) fn local_name(text: &str) -> String {
+    anet_serve::api::store_model_name(text)
+}
+
+/// `anet audit keys` (specs/0147, TWI-3).
+fn audit(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    match options.positional.as_slice() {
+        [command] if command == "keys" => {
+            personal::audit_keys(&SiteHome::find(options.home.as_deref())?)
+        }
+        _ => Err(CliError::Usage(
+            "anet audit keys shows a personal site's auditor keys".to_string(),
+        )),
+    }
+}
+
 fn import_drafter(options: &Options) -> Result<Option<PathBuf>, CliError> {
     let Some(drafter) = &options.drafter else {
         return Ok(None);

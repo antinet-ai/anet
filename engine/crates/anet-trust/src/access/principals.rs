@@ -20,6 +20,10 @@ pub(crate) enum Credential {
     Password { phc: String },
     /// The program's public keys in the key file form of `SignerPublicKeys`.
     Keys { keys_json: String },
+    /// The owner of a personal site, who signs in only as the computer
+    /// account that created the site, through its binding; nothing secret
+    /// is stored, so nothing can be guessed or leaked (specs/0147, TWI-14).
+    OperatingSystemAccount,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

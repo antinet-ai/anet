@@ -1643,6 +1643,7 @@ fn settings_are_bounded() {
         max_person_sessions: 10,
         serve: anet_trust::ServeSettings::default(),
         tasks: Default::default(),
+        profile: anet_trust::access::SiteProfile::Enterprise,
     };
     assert!(matches!(
         control.set_settings(site.admin(), allowed.clone()),

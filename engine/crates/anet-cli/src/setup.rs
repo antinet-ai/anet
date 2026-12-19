@@ -20,10 +20,10 @@ use std::sync::Arc;
 const SOURCE: &str = "anet-cli";
 
 /// What a finished setup hands back once every store is closed.
-struct CreatedSite {
-    security_log_key: InitialKey,
-    records_key: InitialKey,
-    signing_keys: SignerPublicKeys,
+pub(crate) struct CreatedSite {
+    pub(crate) security_log_key: InitialKey,
+    pub(crate) records_key: InitialKey,
+    pub(crate) signing_keys: SignerPublicKeys,
 }
 
 pub fn setup(arguments: &[String]) -> Result<(), CliError> {
@@ -34,6 +34,23 @@ pub fn setup(arguments: &[String]) -> Result<(), CliError> {
         )));
     }
     let home = SiteHome::find(options.home.as_deref())?;
+    if !options.enterprise {
+        if options.admin.is_some() {
+            return Err(CliError::Usage(
+                "--admin names an enterprise site's first administrator; add --enterprise"
+                    .to_string(),
+            ));
+        }
+        crate::personal::create_personal_site(&home)?;
+        eprintln!(
+            "anet: set up a personal site in {}; you sign in as this computer account, and `anet run <model>` starts the service",
+            home.root().display()
+        );
+        return Ok(());
+    }
+    if crate::personal::is_personal(&home) {
+        return crate::personal::become_enterprise(&home, options.admin.as_deref());
+    }
     let home_exists = check_home_is_new(&home)?;
     let admin = match &options.admin {
         Some(admin) => admin.clone(),
@@ -85,7 +102,7 @@ pub fn setup(arguments: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
-fn print_auditor_keys(site: &CreatedSite) -> Result<(), CliError> {
+pub(crate) fn print_auditor_keys(site: &CreatedSite) -> Result<(), CliError> {
     let mut stdout = std::io::stdout().lock();
     writeln!(
         stdout,
@@ -107,7 +124,7 @@ fn print_auditor_keys(site: &CreatedSite) -> Result<(), CliError> {
 
 /// The private folder beside the home that a site is built in: on the same
 /// file system, so it moves into place with one rename.
-fn staging_home(home: &SiteHome) -> Result<SiteHome, CliError> {
+pub(crate) fn staging_home(home: &SiteHome) -> Result<SiteHome, CliError> {
     let root = home.root();
     let name = root
         .file_name()
@@ -120,7 +137,7 @@ fn staging_home(home: &SiteHome) -> Result<SiteHome, CliError> {
 
 /// A staging folder that is already there was left by a setup that was cut
 /// off before it could remove it; no site was ever moved out of it.
-fn remove_cut_off_staging(staging: &SiteHome) -> Result<(), CliError> {
+pub(crate) fn remove_cut_off_staging(staging: &SiteHome) -> Result<(), CliError> {
     let root = staging.root();
     match fs::symlink_metadata(root) {
         Ok(_) => {
@@ -138,7 +155,11 @@ fn remove_cut_off_staging(staging: &SiteHome) -> Result<(), CliError> {
 /// Moves the built site to its place. An empty home that already existed
 /// is replaced: on Unix the rename replaces an empty folder in one step;
 /// Windows refuses to rename over a folder, so the empty one goes first.
-fn move_into_place(staging: &SiteHome, home: &SiteHome, home_exists: bool) -> Result<(), CliError> {
+pub(crate) fn move_into_place(
+    staging: &SiteHome,
+    home: &SiteHome,
+    home_exists: bool,
+) -> Result<(), CliError> {
     if home_exists && cfg!(windows) {
         fs::remove_dir(home.root()).map_err(io_error("remove the empty home", home.root()))?;
     }
@@ -147,7 +168,7 @@ fn move_into_place(staging: &SiteHome, home: &SiteHome, home_exists: bool) -> Re
 
 /// Refuses a home that holds anything or that other accounts could change
 /// (SET-3), and says whether the home folder already exists.
-fn check_home_is_new(home: &SiteHome) -> Result<bool, CliError> {
+pub(crate) fn check_home_is_new(home: &SiteHome) -> Result<bool, CliError> {
     let root = home.root();
     match fs::symlink_metadata(root) {
         Ok(_) => {
@@ -178,7 +199,7 @@ fn check_home_is_new(home: &SiteHome) -> Result<bool, CliError> {
     }
 }
 
-fn read_admin_name() -> Result<String, CliError> {
+pub(crate) fn read_admin_name() -> Result<String, CliError> {
     let mut stderr = std::io::stderr();
     write!(stderr, "Name of the first SecurityAdmin: ")
         .and_then(|()| stderr.flush())
@@ -259,7 +280,7 @@ fn create_site(
 /// Removes what setup created, newest first, and returns what could not be
 /// removed so the person can do it by hand (SET-6). Before anything is moved
 /// into place, that is the staging folder alone.
-fn remove_created(created: &[PathBuf]) -> Vec<(PathBuf, std::io::Error)> {
+pub(crate) fn remove_created(created: &[PathBuf]) -> Vec<(PathBuf, std::io::Error)> {
     let mut left_behind = Vec::new();
     for path in created.iter().rev() {
         let removed = match fs::symlink_metadata(path) {

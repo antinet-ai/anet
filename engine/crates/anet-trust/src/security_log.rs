@@ -201,6 +201,10 @@ pub enum SecurityEventKind {
     StoreOpenRefused,
     BundleImported,
     BundleImportRefused,
+    /// A model downloaded by `anet pull` was checked and imported, or
+    /// refused (specs/0147, TWI-6).
+    ModelPulled,
+    ModelPullRefused,
     BundleVerified,
     BundleVerificationFailed,
     /// A stored bundle was removed from the model store (specs/0144, LCF-4).
@@ -278,6 +282,8 @@ impl SecurityEventKind {
             Self::StoreOpenRefused => "store_open_refused",
             Self::BundleImported => "bundle_imported",
             Self::BundleImportRefused => "bundle_import_refused",
+            Self::ModelPulled => "model_pulled",
+            Self::ModelPullRefused => "model_pull_refused",
             Self::BundleVerified => "bundle_verified",
             Self::BundleVerificationFailed => "bundle_verification_failed",
             Self::BundleRemoved => "bundle_removed",
@@ -341,6 +347,8 @@ impl SecurityEventKind {
             Self::StoreOpenRefused
             | Self::BundleImported
             | Self::BundleImportRefused
+            | Self::ModelPulled
+            | Self::ModelPullRefused
             | Self::BundleVerified
             | Self::BundleVerificationFailed
             | Self::BundleRemoved
@@ -402,6 +410,7 @@ impl SecurityEventKind {
     pub fn outcome(self) -> EventOutcome {
         match self {
             Self::BundleImported
+            | Self::ModelPulled
             | Self::BundleRemoved
             | Self::BundleVerified
             | Self::ModelLoaded
@@ -443,6 +452,7 @@ impl SecurityEventKind {
             | Self::ProgramRequest => EventOutcome::Success,
             Self::StoreOpenRefused
             | Self::BundleImportRefused
+            | Self::ModelPullRefused
             | Self::BundleRemovalRefused
             | Self::ModelLoadRefused
             | Self::TypedRunnerOverBudget
@@ -467,6 +477,8 @@ impl SecurityEventKind {
             Self::StoreOpenRefused => "Refused to open the model store",
             Self::BundleImported => "Imported a signed bundle into the model store",
             Self::BundleImportRefused => "Refused to import a bundle into the model store",
+            Self::ModelPulled => "Checked and imported a pulled or copied model",
+            Self::ModelPullRefused => "Refused a pulled or copied model",
             Self::BundleVerified => "Verified a stored bundle before use",
             Self::BundleVerificationFailed => "A stored bundle failed verification",
             Self::BundleRemoved => "Removed a stored bundle from the model store",

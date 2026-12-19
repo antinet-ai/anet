@@ -15,9 +15,11 @@ pub mod embeddings;
 pub mod fuzzing;
 pub mod generated_mark;
 mod local;
+pub use local::store_model_name;
 pub mod messages;
 mod model_import;
 pub mod program_requests;
+mod pull_check;
 pub mod records;
 pub mod responses;
 mod signed_bundle;
@@ -658,6 +660,7 @@ async fn status(
         reserved_bytes: state.budget.reserved_bytes(),
         threads: state.budget.threads().get(),
         waiting: state.queues.waiting(),
+        allow_pull: state.settings().allow_pull,
     }))
 }
 

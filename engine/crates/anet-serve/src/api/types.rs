@@ -263,6 +263,9 @@ pub struct ModelImportDescription {
     /// A task's model that runs on a board; the service adds its device signature (specs/0133).
     #[serde(default)]
     pub for_board: bool,
+    /// Set by `anet pull` for a model it downloaded (specs/0147, TWI-15).
+    #[serde(default)]
+    pub source: Option<super::pull_check::PullSource>,
 }
 
 /// `model.gguf`, `mmproj.gguf` for a projector (specs/0026, VIS-1) and
@@ -298,6 +301,9 @@ pub struct StatusResponse {
     pub reserved_bytes: u64,
     pub threads: u32,
     pub waiting: u32,
+    /// Whether `anet pull` may bring models in (specs/0147, TWI-6), so the
+    /// command can say so before it downloads anything.
+    pub allow_pull: bool,
 }
 
 /// `POST /v1/embeddings` (VEN-22): `input` is read as JSON so that a

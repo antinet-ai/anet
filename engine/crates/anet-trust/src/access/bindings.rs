@@ -50,6 +50,25 @@ impl fmt::Display for PeerAccount {
     }
 }
 
+impl PeerAccount {
+    /// The account this process runs as, as a connecting process of it
+    /// would be seen.
+    pub fn current() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            Ok(PeerAccount::Unix {
+                uid: rustix::process::geteuid().as_raw(),
+            })
+        }
+        #[cfg(windows)]
+        {
+            Ok(PeerAccount::Windows {
+                sid: crate::windows_security::current_account_sid()?,
+            })
+        }
+    }
+}
+
 /// What the operating system says about a connecting process, read before
 /// any byte of the connection (SRV-2).
 #[derive(Clone, Debug, PartialEq, Eq)]

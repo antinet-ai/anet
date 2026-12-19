@@ -44,6 +44,21 @@ pub struct ModelImport {
     pub for_board: bool,
     /// The board model's inputs and outputs, required with `for_board`.
     pub ports: Option<PathBuf>,
+    /// Where a downloaded or copied model came from, for the service to
+    /// check the file against and log (specs/0147, TWI-15).
+    pub source: Option<ModelSource>,
+}
+
+/// A model's origin as `anet pull` or `anet import --from-ollama` found it:
+/// its address, its SHA-256, whether that digest came from the signed
+/// catalog (`signed-catalog`), its publisher (`publisher`) or the file's
+/// name in a local store (`local-copy`), and its licence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelSource {
+    pub url: String,
+    pub sha256: String,
+    pub digest_source: String,
+    pub licence: Option<String>,
 }
 
 struct SentFile {
@@ -198,6 +213,16 @@ impl Client {
         // Sent only for a board model, so a service from before specs/0133 still takes the rest.
         if import.for_board {
             description["for_board"] = serde_json::Value::Bool(true);
+        }
+        // Sent only for a pulled or copied model, so a service from before
+        // specs/0147 still takes the rest.
+        if let Some(source) = &import.source {
+            description["source"] = serde_json::json!({
+                "url": source.url,
+                "sha256": source.sha256,
+                "digest_source": source.digest_source,
+                "licence": source.licence,
+            });
         }
         let description = serde_json::to_vec(&description)
             .map_err(|error| AnetError::Request(error.to_string()))?;

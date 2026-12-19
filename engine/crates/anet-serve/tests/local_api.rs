@@ -29,7 +29,11 @@ async fn chat_and_generate_answer_whole_and_streamed() {
     let (status, tags) = connection.request("GET", "/api/tags", None).await;
     assert_eq!(status, 200, "{tags}");
     assert!(
-        tags["models"].as_array().unwrap().iter().any(|model| model["name"] == MODEL_NAME),
+        tags["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|model| model["name"] == MODEL_NAME),
         "{tags}"
     );
 
@@ -47,7 +51,14 @@ async fn chat_and_generate_answer_whole_and_streamed() {
     assert_eq!(status, 200, "{whole}");
     assert_eq!(whole["done"], true);
     assert_eq!(whole["model"], MODEL_NAME);
-    assert!(!whole["message"]["content"].as_str().unwrap().trim().is_empty(), "{whole}");
+    assert!(
+        !whole["message"]["content"]
+            .as_str()
+            .unwrap()
+            .trim()
+            .is_empty(),
+        "{whole}"
+    );
     assert!(whole["eval_count"].as_u64().unwrap() > 0, "{whole}");
 
     let (status, headers, bytes) = connection
@@ -82,11 +93,17 @@ async fn chat_and_generate_answer_whole_and_streamed() {
         )
         .await;
     assert_eq!(status, 200, "{generated}");
-    assert!(!generated["response"].as_str().unwrap().trim().is_empty(), "{generated}");
+    assert!(
+        !generated["response"].as_str().unwrap().trim().is_empty(),
+        "{generated}"
+    );
 
     let (status, running_models) = connection.request("GET", "/api/ps", None).await;
     assert_eq!(status, 200, "{running_models}");
-    assert_eq!(running_models["models"][0]["name"], MODEL_NAME, "{running_models}");
+    assert_eq!(
+        running_models["models"][0]["name"], MODEL_NAME,
+        "{running_models}"
+    );
 }
 
 #[tokio::test]
@@ -105,10 +122,17 @@ async fn what_cannot_be_honoured_is_refused_in_the_api_shape() {
         )
         .await;
     assert_eq!(status, 400, "{refused}");
-    assert!(refused["error"].as_str().unwrap().contains("mirostat"), "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("mirostat"),
+        "{refused}"
+    );
 
     let (status, unknown) = connection
-        .request("POST", "/api/show", Some(json!({ "model": "no-such-model:latest" })))
+        .request(
+            "POST",
+            "/api/show",
+            Some(json!({ "model": "no-such-model:latest" })),
+        )
         .await;
     assert_eq!(status, 404, "{unknown}");
     assert!(unknown["error"].is_string(), "{unknown}");

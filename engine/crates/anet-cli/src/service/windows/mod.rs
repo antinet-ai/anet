@@ -207,7 +207,7 @@ pub async fn install(budget: Budget, admin: Option<&str>) -> Result<(), ServiceE
 
 fn set_up_site(folder: &Path, home: &Path, admin: Option<&str>) -> Result<(), ServiceError> {
     let mut command = std::process::Command::new(folder.join("anet.exe"));
-    command.arg("setup").arg("--home").arg(home);
+    command.arg("setup").arg("--enterprise").arg("--home").arg(home);
     if let Some(admin) = admin {
         command.args(["--admin", admin]);
     }

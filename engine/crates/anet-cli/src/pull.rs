@@ -1,0 +1,241 @@
+//! `anet pull` and what builds on it (specs/0147): a model pulled by name
+//! (TWI-4 to TWI-6, TWI-15 to TWI-17), pulled by `anet run` when it is
+//! missing (TWI-1, TWI-8), and models copied from another engine's store on
+//! this machine (TWI-11). The download happens here, in the command; the
+//! service checks the file again, signs it and logs it.
+
+use crate::{CliError, Options, connect, io_error, personal};
+use anet_client::{AnetError, Client, ModelImport, ModelSource};
+use anet_pull::{DigestSource, HttpsClient, ModelReference, PinnedFile, Progress};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// The store's name for a reference: `name-tag` from the catalog, the
+/// file's own name for a hub file, both as the local API maps an app's
+/// `name:tag` (specs/0147, amendment 2).
+pub fn store_name(reference: &ModelReference, pinned: &PinnedFile) -> Result<String, CliError> {
+    match reference {
+        ModelReference::Catalog { name, .. } => {
+            let catalog = anet_pull::Catalog::embedded()?;
+            let entry = catalog
+                .entries()
+                .iter()
+                .find(|entry| entry.name == *name && entry.sha256 == pinned.sha256)
+                .ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "{name} resolved to a file its catalog does not list"
+                    ))
+                })?;
+            Ok(format!("{name}-{}", entry.tag))
+        }
+        ModelReference::Hub { .. } => {
+            Ok(pinned.file.trim_end_matches(".gguf").to_ascii_lowercase())
+        }
+    }
+}
+
+struct Bar {
+    label: String,
+    shown_percent: u64,
+}
+
+impl Progress for Bar {
+    fn advanced(&mut self, received: u64, total: u64) {
+        let percent = received.saturating_mul(100) / total.max(1);
+        if percent != self.shown_percent || received == total {
+            self.shown_percent = percent;
+            eprint!(
+                "\ranet: pulling {}  {} / {} MiB  {percent}%",
+                self.label,
+                received >> 20,
+                total >> 20
+            );
+            let _ = std::io::stderr().flush();
+        }
+    }
+}
+
+/// The version the next import of `name` takes: one past the highest
+/// stored, or 1 (TWI-13).
+pub async fn next_version(client: &mut Client, name: &str) -> Result<u64, CliError> {
+    let highest = client
+        .models()
+        .await?
+        .iter()
+        .filter(|model| model["id"] == name)
+        .filter_map(|model| model["version"].as_u64())
+        .max();
+    Ok(highest.map_or(1, |version| version + 1))
+}
+
+/// A private folder for downloads in progress: the site's own home for a
+/// personal site, else one under the account's temporary folder.
+fn staging_folder(options: &Options) -> Result<PathBuf, CliError> {
+    let folder = match options.personal_home()? {
+        Some(home) => home.root().join("pulls"),
+        None => std::env::temp_dir().join(format!("anet-pull-{}", std::process::id())),
+    };
+    if std::fs::symlink_metadata(&folder).is_err() {
+        anet_trust::store::create_private_folder(&folder)?;
+    }
+    anet_trust::store::open_private_directory(&folder)?;
+    Ok(folder)
+}
+
+/// Pulls `text` into the store and answers with its stored name.
+pub async fn pull_model(options: &Options, text: &str) -> Result<String, CliError> {
+    let reference = ModelReference::parse(text)?;
+    let mut client = connect(options).await?;
+    let status = client.status().await?;
+    if status["allow_pull"] != true {
+        return Err(CliError::Usage(
+            "pulling models is off on this site; a ConfigureAdmin turns it on with serve.allow_pull".to_string(),
+        ));
+    }
+    let https = HttpsClient::new()?;
+    let pinned = anet_pull::resolve(&reference, &https).await?;
+    let name = store_name(&reference, &pinned)?;
+    let version = next_version(&mut client, &name).await?;
+    let staging = staging_folder(options)?;
+    let mut bar = Bar {
+        label: name.clone(),
+        shown_percent: u64::MAX,
+    };
+    let path = anet_pull::download(&https, &pinned, &staging, &mut bar).await?;
+    eprintln!();
+    let source = ModelSource {
+        url: pinned.download_url(),
+        sha256: pinned.sha256.clone(),
+        digest_source: match pinned.digest_source {
+            DigestSource::SignedCatalog => "signed-catalog",
+            DigestSource::Publisher => "publisher",
+        }
+        .to_string(),
+        licence: pinned.licence.clone(),
+    };
+    let imported = import_checked(&mut client, &path, &name, version, None, source).await;
+    std::fs::remove_file(&path).map_err(io_error("remove", &path))?;
+    imported?;
+    eprintln!("anet: pulled {name} v{version} from {}", pinned.repository);
+    Ok(name)
+}
+
+async fn import_checked(
+    client: &mut Client,
+    model: &Path,
+    name: &str,
+    version: u64,
+    projector: Option<PathBuf>,
+    source: ModelSource,
+) -> Result<(), CliError> {
+    eprintln!("anet: checking and signing {name}");
+    client
+        .import_model(&ModelImport {
+            model: model.to_path_buf(),
+            name: name.to_string(),
+            version,
+            role: None,
+            projector,
+            drafter: None,
+            for_board: false,
+            ports: None,
+            source: Some(source),
+        })
+        .await?;
+    Ok(())
+}
+
+/// `anet pull <model>`: on a machine with no site, a personal site is
+/// created first, and its service started.
+pub async fn pull(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    let text = options.positional.first().ok_or_else(|| {
+        CliError::Usage("name a model, such as qwen3:4b or hf.co/<owner>/<repository>".to_string())
+    })?;
+    ensure_ready(&options)?;
+    let name = pull_model(&options, text).await?;
+    println!("{name}");
+    Ok(())
+}
+
+/// A personal site exists and its service answers, when the account has
+/// no other site to use (TWI-1). A site the person named or the system
+/// service is used as it is.
+pub fn ensure_ready(options: &Options) -> Result<(), CliError> {
+    if options.socket.is_some() || std::env::var_os("ANET_SOCKET").is_some() {
+        return Ok(());
+    }
+    let home = crate::home::SiteHome::find(options.home.as_deref())?;
+    if std::fs::symlink_metadata(home.root()).is_err() {
+        if Path::new(anet_client::DEFAULT_SOCKET).exists() {
+            return Ok(());
+        }
+        personal::create_personal_site(&home)?;
+        eprintln!("anet: set up a personal site in {}", home.root().display());
+    }
+    if personal::is_personal(&home) {
+        personal::ensure_service(&home)?;
+    }
+    Ok(())
+}
+
+/// The stored name `anet run` uses for `text`, pulling the model first when
+/// the store does not hold it (TWI-8).
+pub async fn model_for_run(options: &Options, text: &str) -> Result<String, CliError> {
+    let stored = crate::local_name(text);
+    let mut client = connect(options).await?;
+    if client
+        .models()
+        .await?
+        .iter()
+        .any(|model| model["id"] == stored.as_str())
+    {
+        return Ok(stored);
+    }
+    match ModelReference::parse(text) {
+        Ok(_) => pull_model(options, text).await,
+        Err(_) => Err(AnetError::Answer(format!("{text} is not in the store")).into()),
+    }
+}
+
+/// `anet import --from-ollama`: every model in the other engine's store on
+/// this machine, checked against the digest its file is named by (TWI-11).
+pub async fn import_local_store(options: &Options) -> Result<(), CliError> {
+    let root = local_store_root()?;
+    let models = crate::local_store::models(&root)?;
+    if models.is_empty() {
+        eprintln!("anet: {} holds no models", root.display());
+        return Ok(());
+    }
+    let mut client = connect(options).await?;
+    for model in models {
+        let version = next_version(&mut client, &model.name).await?;
+        eprintln!("anet: copying {} ({} MiB)", model.name, model.size >> 20);
+        let source = ModelSource {
+            url: format!("local:{}", model.manifest.display()),
+            sha256: model.sha256.clone(),
+            digest_source: "local-copy".to_string(),
+            licence: None,
+        };
+        import_checked(
+            &mut client,
+            &model.blob,
+            &model.name,
+            version,
+            model.projector.clone(),
+            source,
+        )
+        .await?;
+        println!("imported {} v{version}", model.name);
+    }
+    Ok(())
+}
+
+fn local_store_root() -> Result<PathBuf, CliError> {
+    if let Some(folder) = std::env::var_os("OLLAMA_MODELS") {
+        return Ok(PathBuf::from(folder));
+    }
+    let home = std::env::home_dir()
+        .ok_or_else(|| CliError::Usage("this account has no home folder".to_string()))?;
+    Ok(home.join(".ollama").join("models"))
+}

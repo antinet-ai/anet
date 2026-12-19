@@ -33,7 +33,7 @@ pub use chat::{
 pub use connection::{ConnectOptions, DEFAULT_SOCKET};
 pub use decisions::{Action, Decision, Explanation};
 pub use errors::AnetError;
-pub use import::ModelImport;
+pub use import::{ModelImport, ModelSource};
 pub use typed::{Question, TypedAnswer, TypedDecision, TypedValue};
 
 use bytes::Bytes;

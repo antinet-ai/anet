@@ -432,7 +432,7 @@ fn set_up_site(account: &Account, admin: Option<&str>) -> Result<(), ServiceErro
         .map_err(io_error("give to the account", home));
     let setup = prepared.and_then(|()| {
         let mut command = std::process::Command::new(prefix()?.join("current/anet"));
-        command.args(["setup", "--home", SITE_HOME]);
+        command.args(["setup", "--enterprise", "--home", SITE_HOME]);
         if let Some(admin) = admin {
             command.args(["--admin", admin]);
         }

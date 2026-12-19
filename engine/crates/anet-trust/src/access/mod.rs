@@ -27,7 +27,7 @@ pub use program_login::{CHALLENGE_LIFETIME_SECONDS, Challenge, LOGIN_PAYLOAD_TYP
 pub use roles::{PrincipalKind, ProgramPurpose, Role};
 pub use sessions::{
     ServeDevice, ServePriority, ServeSettings, Session, SessionEndReason, SessionId, Settings,
-    TaskDevice, TaskSettings,
+    SiteProfile, TaskDevice, TaskSettings,
 };
 
 use crate::digest::Sha256Digest;
@@ -197,13 +197,9 @@ impl AccessControl {
         principals::validate_name(first_security_admin)?;
         let normalised = passwords::normalise(password);
         passwords::check_rules(first_security_admin, &normalised)?;
-        let engine = PolicyEngine::new()?;
         let pepper = config.site_key.derive_bytes(PEPPER_INFO)?;
-        let tag_key = config.site_key.derive_hmac_key(TAG_KEY_INFO)?;
-        let store = store::AccessStore::create(&config.directory, tag_key)?;
         let phc = passwords::hash(pepper.as_ref(), &normalised)?;
-        let mut principals = PrincipalTable::default();
-        principals.insert_new(PrincipalRecord {
+        let first = PrincipalRecord {
             name: first_security_admin.to_string(),
             kind: PrincipalKind::Person,
             purpose: None,
@@ -212,9 +208,72 @@ impl AccessControl {
             credential: Credential::Password { phc },
             failed_logins: Vec::new(),
             locked_until: None,
-        })?;
+        };
+        Self::create_store(
+            config,
+            first,
+            BindingTable::default(),
+            SiteProfile::Enterprise,
+        )
+    }
+
+    /// Creates a personal site's store (specs/0147, TWI-14): its one
+    /// principal is `owner`, a person holding every role who signs in only
+    /// as `account`, the computer account that created the site.
+    pub fn create_personal(
+        config: AccessConfig,
+        owner: &str,
+        account: PeerAccount,
+    ) -> Result<Arc<Self>, AccessError> {
+        principals::validate_name(owner)?;
+        if !matches!(
+            account,
+            PeerAccount::Unix { .. } | PeerAccount::Windows { .. }
+        ) {
+            return Err(AccessError::NetworkBinding);
+        }
+        let first = PrincipalRecord {
+            name: owner.to_string(),
+            kind: PrincipalKind::Person,
+            purpose: None,
+            roles: BTreeSet::from(Role::ALL),
+            enabled: true,
+            credential: Credential::OperatingSystemAccount,
+            failed_logins: Vec::new(),
+            locked_until: None,
+        };
+        let mut bindings = BindingTable::default();
+        bindings.set(Binding {
+            principal: owner.to_string(),
+            account,
+            executable_sha256: None,
+        });
+        Self::create_store(config, first, bindings, SiteProfile::Personal)
+    }
+
+    fn create_store(
+        config: AccessConfig,
+        first: PrincipalRecord,
+        bindings: BindingTable,
+        profile: SiteProfile,
+    ) -> Result<Arc<Self>, AccessError> {
+        let first_security_admin = first.name.clone();
+        let engine = PolicyEngine::new()?;
+        let pepper = config.site_key.derive_bytes(PEPPER_INFO)?;
+        let tag_key = config.site_key.derive_hmac_key(TAG_KEY_INFO)?;
+        let store = store::AccessStore::create(&config.directory, tag_key)?;
+        let mut principals = PrincipalTable::default();
+        principals.insert_new(first)?;
         let mut settings = Settings::default();
         settings.serve.device = config.serve_device;
+        settings.serve.allow_pull = profile == SiteProfile::Personal;
+        // On a person's own machine the engine is the work they asked for,
+        // so it computes at normal priority; an enterprise site keeps the
+        // idle class so it never slows the site's other software.
+        if profile == SiteProfile::Personal {
+            settings.serve.compute_priority = ServePriority::Normal;
+        }
+        settings.profile = profile;
         store.write(
             store::PRINCIPALS_FILE,
             &principals.to_bytes().map_err(AccessError::Serialize)?,
@@ -224,7 +283,6 @@ impl AccessControl {
             store::SETTINGS_FILE,
             &serde_json::to_vec_pretty(&settings).map_err(AccessError::Serialize)?,
         )?;
-        let bindings = BindingTable::default();
         store.write(
             store::BINDINGS_FILE,
             &bindings.to_bytes().map_err(AccessError::Serialize)?,
@@ -250,11 +308,12 @@ impl AccessControl {
                 site_signing_public_keys: None,
             }),
         });
-        let admin_pseudonym = control.pseudonym(first_security_admin)?;
+        let admin_pseudonym = control.pseudonym(&first_security_admin)?;
         control.record(
             SecurityEvent::new(SecurityEventKind::AccessStoreCreated, SOURCE)
                 .display_field("directory", control.store.directory().display())
-                .field("first_security_admin", admin_pseudonym),
+                .field("first_security_admin", admin_pseudonym)
+                .field("profile", profile.name()),
         )?;
         Ok(control)
     }
@@ -411,6 +470,9 @@ impl AccessControl {
                 Some(record) => match &record.credential {
                     Credential::Password { phc } => Ok(phc.clone()),
                     Credential::Keys { .. } => Err("person has no password"),
+                    Credential::OperatingSystemAccount => {
+                        Err("person signs in as their computer account")
+                    }
                 },
             }
         };
@@ -536,7 +598,7 @@ impl AccessControl {
                 }
                 Some(record) => match &record.credential {
                     Credential::Keys { keys_json } => keys_json.clone(),
-                    Credential::Password { .. } => {
+                    Credential::Password { .. } | Credential::OperatingSystemAccount => {
                         return Err(LoginFailure::Refused("program has no keys"));
                     }
                 },
@@ -948,6 +1010,41 @@ impl AccessControl {
         })
     }
 
+    /// Turns a personal site into an enterprise site (specs/0147, TWI-10):
+    /// `admin` becomes its SecurityAdmin with `password`, and the owner,
+    /// whose session this is, is removed with their binding. Models, logs
+    /// and records stay as they are.
+    pub fn become_enterprise(
+        &self,
+        owner: &Session,
+        admin: &str,
+        password: &Password,
+    ) -> Result<(), AccessError> {
+        if self.settings().profile != SiteProfile::Personal {
+            return Err(AccessError::ProfileChange);
+        }
+        self.create_person(owner, admin, password)?;
+        self.assign_role(owner, admin, Role::SecurityAdmin)?;
+        {
+            let mut state = self.lock_state();
+            let mut settings = state.settings.clone();
+            settings.profile = SiteProfile::Enterprise;
+            self.store.write(
+                store::SETTINGS_FILE,
+                &serde_json::to_vec_pretty(&settings).map_err(AccessError::Serialize)?,
+            )?;
+            state.settings = settings;
+        }
+        let pseudonym = self.pseudonym(owner.principal())?;
+        self.record(
+            SecurityEvent::new(SecurityEventKind::SettingsChanged, SOURCE)
+                .field("principal", pseudonym)
+                .field("profile", SiteProfile::Enterprise.name()),
+        )?;
+        let owner_name = owner.principal().to_string();
+        self.remove_principal(owner, &owner_name)
+    }
+
     /// Whether the principal a cache owner key names still exists, is
     /// enabled and is the same principal the key was made for. The
     /// service asks this for the owners whose prompts a model still holds,
@@ -1196,6 +1293,9 @@ impl AccessControl {
         self.authorize(session, Action::ChangeSettings, Resource::Engine)?;
         settings.validate()?;
         let mut state = self.lock_state();
+        if settings.profile != state.settings.profile {
+            return Err(AccessError::ProfileChange);
+        }
         self.store.write(
             store::SETTINGS_FILE,
             &serde_json::to_vec_pretty(&settings).map_err(AccessError::Serialize)?,
@@ -1344,9 +1444,26 @@ impl AccessControl {
                 AccessError::UnboundPeer(peer.account.to_string())
             });
         };
+        // A personal site's owner is a person bound to the computer account
+        // that created the site (TWI-14); every other binding names a program.
+        let owner = state.settings.profile == SiteProfile::Personal
+            && state
+                .principals
+                .get(&binding.principal)
+                .is_some_and(|record| {
+                    record.kind == PrincipalKind::Person
+                        && record.credential == Credential::OperatingSystemAccount
+                });
+        let kind = if owner {
+            PrincipalKind::Person
+        } else {
+            PrincipalKind::Program
+        };
         let refusal = match state.principals.get(&binding.principal) {
             None => Some("unknown principal"),
-            Some(record) if record.kind != PrincipalKind::Program => Some("not a program"),
+            Some(record) if record.kind != PrincipalKind::Program && !owner => {
+                Some("not a program")
+            }
             Some(record) if !record.enabled => Some("principal is disabled"),
             Some(_) => match binding.executable_sha256 {
                 Some(expected) if executable_sha256 != Some(expected) => {
@@ -1363,12 +1480,9 @@ impl AccessControl {
             None => state
                 .incarnation_of(&binding.principal)
                 .and_then(|incarnation| {
-                    state.sessions.open(
-                        &binding.principal,
-                        incarnation,
-                        PrincipalKind::Program,
-                        now,
-                    )
+                    state
+                        .sessions
+                        .open(&binding.principal, incarnation, kind, now)
                 })
                 .map_err(LoginFailure::Fault),
         };
@@ -1379,7 +1493,7 @@ impl AccessControl {
                 self.record(with_address(
                     SecurityEvent::new(SecurityEventKind::LoginSucceeded, SOURCE)
                         .field("principal", pseudonym)
-                        .field("kind", PrincipalKind::Program.name())
+                        .field("kind", kind.name())
                         .field("session", session.id().to_string())
                         .field("reason", "bound")
                         .field("peer", account_pseudonym),
@@ -1390,7 +1504,7 @@ impl AccessControl {
                 self.record(with_address(
                     SecurityEvent::new(SecurityEventKind::LoginRefused, SOURCE)
                         .field("principal", pseudonym)
-                        .field("kind", PrincipalKind::Program.name())
+                        .field("kind", kind.name())
                         .field("reason", reason)
                         .field("peer", account_pseudonym),
                 ))?;

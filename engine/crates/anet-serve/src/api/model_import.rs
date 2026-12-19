@@ -238,6 +238,13 @@ pub(super) async fn import(
     } else {
         import_role(description.role.as_deref())?
     };
+    let source = description.source.clone();
+    if let Some(source) = &source
+        && let Err(error) = super::pull_check::check_allowed(source, &settings)
+    {
+        record_pull(&state, &session, source, &description.name, Err(&error))?;
+        return Err(error.into());
+    }
     let files = staged_files(&description, &role, settings.model_max_import_bytes)?;
     let for_board = description.for_board;
     // The entry is the first staged file of a board model, and named by role otherwise.
@@ -251,6 +258,9 @@ pub(super) async fn import(
         stage_files(&mut reader, staging.path(), &files).await?;
         let staged_directory = staging.path().to_path_buf();
         let session_for_import = session.clone();
+        let pulled = source.clone();
+        let check_settings = settings.clone();
+        let budget_bytes = state.budget.memory_bytes();
         let store = Arc::clone(&state.store);
         let spec = BundleSpec {
             role: role.clone(),
@@ -260,6 +270,14 @@ pub(super) async fn import(
             entry,
         };
         super::import_blocking(Some(import_hold), move || {
+            if let Some(pulled) = &pulled {
+                super::pull_check::check_staged(
+                    &staged_directory.join(&spec.entry),
+                    pulled,
+                    &check_settings,
+                    budget_bytes,
+                )?;
+            }
             if for_board {
                 let ports_path = staged_directory.join(PORTS_FILE);
                 let ports =
@@ -276,6 +294,15 @@ pub(super) async fn import(
     }
     .await;
     let removed = staging.remove();
+    if let Some(source) = &source {
+        record_pull(
+            &state,
+            &session,
+            source,
+            &description.name,
+            outcome.as_ref().map(|digest| digest.to_string()),
+        )?;
+    }
     let digest = outcome.map_err(|error| state.settle(&connection, error))?;
     removed?;
     Ok(Json(ImportResponse {
@@ -284,6 +311,33 @@ pub(super) async fn import(
         role: role.to_string(),
         digest: digest.to_string(),
     }))
+}
+
+/// Every pull is logged with where it came from, its digest and whether
+/// it entered the store (TWI-6).
+fn record_pull(
+    state: &AppState,
+    session: &anet_trust::Session,
+    source: &super::pull_check::PullSource,
+    name: &str,
+    outcome: Result<String, &ServeError>,
+) -> Result<(), ServeError> {
+    use anet_trust::security_log::{SecurityEvent, SecurityEventKind};
+    let event = match &outcome {
+        Ok(_) => SecurityEvent::new(SecurityEventKind::ModelPulled, "anet-serve"),
+        Err(_) => SecurityEvent::new(SecurityEventKind::ModelPullRefused, "anet-serve"),
+    }
+    .field("principal", state.access.pseudonym(session.principal())?)
+    .field("model", name)
+    .field("url", source.url.as_str())
+    .field("sha256", source.sha256.as_str())
+    .field("digest_source", source.digest_source.as_str());
+    let event = match outcome {
+        Ok(bundle) => event.field("bundle", bundle),
+        Err(error) => event.display_field("error", error),
+    };
+    state.log.record(event)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -297,6 +351,7 @@ mod tests {
             version: 1,
             role: None,
             for_board: false,
+            source: None,
             files: files
                 .iter()
                 .map(|(name, size)| ModelImportFile {

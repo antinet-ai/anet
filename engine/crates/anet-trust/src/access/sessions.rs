@@ -153,6 +153,31 @@ pub struct Settings {
     /// before that spec still opens.
     #[serde(default)]
     pub tasks: BTreeMap<String, TaskSettings>,
+    /// Personal or enterprise (specs/0147). Defaulted so a settings file
+    /// written before that spec opens as the enterprise site it was.
+    #[serde(default)]
+    pub profile: SiteProfile,
+}
+
+/// Who a site is for (specs/0147). A personal site's owner signs in as
+/// their computer account and holds every role; an enterprise site has
+/// people with passwords and programs bound by a SecurityAdmin. Only
+/// `anet setup` changes it, and only from personal to enterprise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SiteProfile {
+    #[default]
+    Enterprise,
+    Personal,
+}
+
+impl SiteProfile {
+    pub fn name(self) -> &'static str {
+        match self {
+            SiteProfile::Enterprise => "enterprise",
+            SiteProfile::Personal => "personal",
+        }
+    }
 }
 
 /// What a site sets for one decision task (specs/0023): the confidence
@@ -236,6 +261,12 @@ pub struct ServeSettings {
     /// Seconds a model stays loaded after its last request; 0 unloads at
     /// once, a negative value never unloads.
     pub keep_alive_seconds: i64,
+    /// Whether `anet pull` may bring models into this site (specs/0147,
+    /// TWI-6): on for a personal site, off for an enterprise site until a
+    /// ConfigureAdmin turns it on. Defaulted off so an earlier settings file
+    /// opens as it was.
+    #[serde(default)]
+    pub allow_pull: bool,
     pub max_queue: u32,
     pub context_tokens: u32,
     pub device: ServeDevice,
@@ -632,6 +663,7 @@ impl Default for ServeSettings {
             max_requests_per_session: 2,
             max_loaded_models: 1,
             keep_alive_seconds: 7200,
+            allow_pull: false,
             max_queue: 16,
             context_tokens: 4096,
             device: ServeDevice::Cpu,
@@ -769,6 +801,7 @@ impl Default for Settings {
             max_person_sessions: 2,
             serve: ServeSettings::default(),
             tasks: BTreeMap::new(),
+            profile: SiteProfile::Enterprise,
         }
     }
 }

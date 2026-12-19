@@ -17,9 +17,11 @@ name = "anet"
 path = "src/main.rs"
 
 [dependencies]
+anet-host = { path = "../anet-host" }
 anet-host-helper = { path = "../anet-host-helper" }
 anet-access = { path = "../anet-access" }
 anet-client = { path = "../anet-client" }
+anet-pull = { path = "../anet-pull" }
 anet-records = { path = "../anet-records" }
 anet-objects = { path = "../anet-objects" }
 anet-sensors = { path = "../anet-sensors" }
