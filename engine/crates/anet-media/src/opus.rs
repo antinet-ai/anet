@@ -1,6 +1,6 @@
 //! Opus in Ogg and WebM (specs/0104, CFU-5): the container is read by `symphonia`, which hands
 //! over the Opus identification header and the packets, and the packets are decoded by
-//! `opus-decoder`, a decoder in safe Rust.
+//! `anet-opus`, a decoder in safe Rust.
 //!
 //! The decoder always decodes two channels. Its stereo output passed the 12 RFC 8251 test vectors
 //! under the reference `opus_compare` check, with the range coder's final state equal to the
@@ -8,7 +8,7 @@
 //! 2026-11-25, specs/0104 status log). The two channels are averaged here, as every other format's
 //! channels are.
 
-use opus_decoder::OpusDecoder;
+use anet_opus::OpusDecoder;
 use symphonia::core::formats::FormatReader;
 
 use crate::audio::check_duration;

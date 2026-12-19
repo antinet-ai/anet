@@ -1,6 +1,6 @@
 //! Audio clips (specs/0026, specs/0099 SPL-1 and SPL-2): WAV, FLAC, MP3, AAC in MP4 or M4A,
 //! Vorbis in Ogg, and Opus in Ogg or WebM (specs/0104, CFU-5), recognised from the bytes, decoded
-//! by `symphonia` (Opus by `opus-decoder`) into mono f32 samples, and resampled by `rubato` to the
+//! by `symphonia` (Opus by `anet-opus`) into mono f32 samples, and resampled by `rubato` to the
 //! rate a model takes (SPL-3).
 
 use std::io::Cursor;

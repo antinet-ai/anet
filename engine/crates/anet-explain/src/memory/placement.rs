@@ -11,7 +11,7 @@ use anet_gguf::TensorInfo;
 use std::ffi::CString;
 
 /// The runtime always keeps the input layer in host memory
-/// (`src/llama-model.cpp`, `dev_input`).
+/// (`src/lm-model.cpp`, `dev_input`).
 const TOKEN_EMBEDDING: &str = "token_embd.weight";
 const OUTPUT: &str = "output.weight";
 

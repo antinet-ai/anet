@@ -164,7 +164,7 @@ mod tests {
     }
 
     /// Reads through the C stream exactly as the runtime does: seek, tell
-    /// and fixed-size reads (`llama_file` over a `FILE *`).
+    /// and fixed-size reads (`lm_file` over a `FILE *`).
     fn read_through_stdio(stream: &ChunkStream<'_>, start: i64, length: usize) -> Option<Vec<u8>> {
         let file = stream.as_ptr();
         let mut output = vec![0u8; length];

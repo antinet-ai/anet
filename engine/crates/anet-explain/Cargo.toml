@@ -25,16 +25,14 @@ minijinja = { version = "2.11.0", features = ["builtins", "json", "loader"] }
 minijinja-contrib = { version = "2.11.0", features = ["pycompat"] }
 serde = { version = "1.0.215", features = ["derive"] }
 chrono = "0.4.39"
-# Pinned exactly: anet-lm routinely ships breaking changes in patch
-# releases, so a caret requirement could break fresh builds.
-anet-lm = { version = "=0.1.154", default-features = false, features = [
+anet-lm = { path = "../../runtime/lm", default-features = false, features = [
     "openmp",
     "android-static-stdcxx",
     "mtmd",
 ] }
-# The same pin as anet-lm, for anet's own CPU feature answers, which
+# The raw runtime interface, for anet's own CPU feature answers, which
 # decide the repack set (specs/0022, MEM-3).
-anet-lm-sys = { version = "=0.1.154", default-features = false }
+anet-lm-sys = { path = "../../runtime/lm-sys", default-features = false }
 lazy_static = "1.5.0"
 tokio = { version = "1.43.0", features = [
     "sync",
@@ -54,7 +52,7 @@ ahash = "0.8.12"
 
 # Enable Vulkan for x86_64, x86, and aarch64 targets (excluding macOS, iOS, Android)
 [target.'cfg(all(not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"), any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")))'.dependencies]
-anet-lm = { version = "=0.1.154", default-features = false, features = [
+anet-lm = { path = "../../runtime/lm", default-features = false, features = [
     "openmp",
     "vulkan",
     "android-static-stdcxx",

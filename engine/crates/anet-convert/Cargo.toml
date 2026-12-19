@@ -12,13 +12,12 @@ name = "anet-convert"
 path = "src/main.rs"
 
 [dependencies]
-# The engine's pin (anet-explain), patched by the workspace, so the file is
-# quantized and read by the same runtime that loads it on site.
-anet-lm = { version = "=0.1.154", default-features = false, features = [
+# The same runtime that loads the file on site quantizes and reads it.
+anet-lm = { path = "../../runtime/lm", default-features = false, features = [
     "openmp",
     "android-static-stdcxx",
 ] }
-anet-lm-sys = { version = "=0.1.154", default-features = false }
+anet-lm-sys = { path = "../../runtime/lm-sys", default-features = false }
 serde = "1.0.215"
 serde_json = "1.0.140"
 tempfile = "3.23.0"
