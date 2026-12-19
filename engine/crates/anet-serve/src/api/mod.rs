@@ -463,6 +463,7 @@ pub fn router(state: AppState) -> Router {
             state.clone(),
             console::refuse_cross_site,
         ))
+        .layer(axum::middleware::from_fn(local::refuse_foreign_requests))
         .layer(DefaultBodyLimit::max(
             ServeSettings::MAX_REQUEST_BYTES as usize,
         ))

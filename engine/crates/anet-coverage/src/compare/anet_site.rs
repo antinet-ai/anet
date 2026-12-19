@@ -64,6 +64,7 @@ pub fn serve(options: &AnetSiteOptions) -> Result<(), CompareError> {
         tasks: TaskRegistry::new(),
         worker: None,
         network: None,
+        local_api: None,
         console: None,
         typed_runner: None,
         npu_card: None,

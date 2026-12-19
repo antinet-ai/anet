@@ -48,7 +48,14 @@ impl Site {
         fs::set_permissions(workspace.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let home = workspace.path().join(name);
         let output = anet(
-            &["setup", "--enterprise", "--home", home.to_str().unwrap(), "--admin", ADMIN],
+            &[
+                "setup",
+                "--enterprise",
+                "--home",
+                home.to_str().unwrap(),
+                "--admin",
+                ADMIN,
+            ],
             &format!("{PERSON_PASSWORD}\n{PERSON_PASSWORD}\n"),
         );
         assert!(output.status.success(), "{}", text(&output.stderr));

@@ -489,7 +489,9 @@ fn state_file_granting_another_account_access_is_refused() {
 #[test]
 fn store_under_program_data_opens() {
     let program_data = std::env::var("ProgramData").unwrap();
-    let site = Site::in_workspace(anet_test_support::private_temp_dir_in(program_data));
+    let site = Site::in_workspace(anet_test_support::private_temp_dir_in(
+        std::path::Path::new(&program_data),
+    ));
     site.open_store().unwrap();
 }
 

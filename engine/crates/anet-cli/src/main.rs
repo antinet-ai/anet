@@ -713,6 +713,21 @@ async fn serve_until(
         ],
         worker,
         network: network_config(&options)?,
+        // A personal site answers the apps that expect a local model
+        // service on loopback, where the kernel can name each caller's
+        // account (specs/0147, TWI-7).
+        local_api: match options.personal_home()? {
+            Some(_) if anet_serve::loopback::SUPPORTED => {
+                Some(anet_serve::loopback::LOOPBACK_ADDRESS)
+            }
+            Some(_) => {
+                eprintln!(
+                    "anet: the local API port needs Linux or Windows; apps reach this site over its socket"
+                );
+                None
+            }
+            None => None,
+        },
         console: options.console.clone(),
         typed_runner: options.typed_runner.clone(),
         npu_card,

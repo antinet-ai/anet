@@ -32,6 +32,7 @@ fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
         tasks: Vec::new(),
         worker: common::engine_under_test(),
         network: None,
+        local_api: None,
         console: None,
         typed_runner: None,
         npu_card: None,

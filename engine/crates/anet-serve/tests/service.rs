@@ -106,6 +106,7 @@ impl Site {
             records_directory: None,
             worker: None,
             network: None,
+            local_api: None,
             console: None,
             typed_runner: None,
             npu_card: None,

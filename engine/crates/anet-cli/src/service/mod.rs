@@ -189,6 +189,8 @@ impl UndoLog {
     }
 
     /// Runs `command` against this log, undoing its steps when it fails.
+    /// The Linux install and uninstall run their steps through it.
+    #[cfg(any(target_os = "linux", test))]
     pub fn run<T>(
         mut self,
         command: impl FnOnce(&mut Self) -> Result<T, ServiceError>,

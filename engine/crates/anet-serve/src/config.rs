@@ -36,6 +36,9 @@ pub struct ServeConfig {
     /// The network listener over TLS, off unless the site configures it
     /// (specs/0035, NET-1).
     pub network: Option<NetworkConfig>,
+    /// The personal site's loopback listener for desktop apps (specs/0147,
+    /// TWI-7); `None` on an enterprise site.
+    pub local_api: Option<std::net::SocketAddrV4>,
     /// The built console served at `/console/` (specs/0042, CON-1).
     pub console: Option<PathBuf>,
     /// The typed-decision runner executable (specs/0047, TSV-5); without it

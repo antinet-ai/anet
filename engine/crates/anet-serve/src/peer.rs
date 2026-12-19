@@ -11,6 +11,9 @@ use std::path::PathBuf;
 pub struct ConnectionInfo {
     pub id: u64,
     pub peer: PeerIdentity,
+    /// Accepted on the personal site's loopback listener (specs/0147,
+    /// TWI-7), whose requests must name a local host and page.
+    pub loopback: bool,
 }
 
 #[cfg(unix)]

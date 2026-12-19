@@ -24,6 +24,7 @@ async fn list_status_run_and_import_work_over_the_socket() {
         tasks: Vec::new(),
         worker: None,
         network: None,
+        local_api: None,
         console: None,
         typed_runner: None,
         npu_card: None,

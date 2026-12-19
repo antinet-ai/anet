@@ -52,6 +52,32 @@ impl IntoResponse for LocalError {
     }
 }
 
+/// On the loopback listener, a request that names another host, or that a
+/// web page from another site sent, is refused before any route reads it:
+/// that is how a page in the person's browser would reach the service
+/// (TWI-7). The socket and the network listener have their own checks.
+pub async fn refuse_foreign_requests(
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if connection.loopback {
+        let header = |name: axum::http::HeaderName| {
+            request
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+        };
+        if !crate::loopback::request_is_local(
+            header(axum::http::header::HOST),
+            header(axum::http::header::ORIGIN),
+        ) {
+            return LocalError(ServeError::CrossSiteRequest).into_response();
+        }
+    }
+    next.run(request).await
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(running).head(running))

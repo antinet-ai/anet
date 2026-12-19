@@ -81,15 +81,31 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for TrackedStream<S> {
     }
 }
 
-/// Shared by both listeners: numbers connections and records refusals.
-struct Accepting {
+/// Shared by the listeners: numbers connections and records refusals.
+pub struct Accepting {
     log: Arc<SecurityLog>,
     sessions: Arc<ConnectionSessions>,
     next_connection_id: AtomicU64,
 }
 
 impl Accepting {
-    fn refuse(&self, error: &dyn std::fmt::Display) {
+    /// Connection ids are keys of the shared session table, so each
+    /// listener numbers its connections from its own start: the socket
+    /// from 1, the loopback listener from 2^62, the network listener from
+    /// 2^63.
+    pub fn new(
+        log: Arc<SecurityLog>,
+        sessions: Arc<ConnectionSessions>,
+        first_connection_id: u64,
+    ) -> Self {
+        Self {
+            log,
+            sessions,
+            next_connection_id: AtomicU64::new(first_connection_id),
+        }
+    }
+
+    pub(crate) fn refuse(&self, error: &dyn std::fmt::Display) {
         let event = SecurityEvent::new(SecurityEventKind::PeerRefused, SOURCE)
             .display_field("error", error);
         if let Err(log_error) = self.log.record(event) {
@@ -110,12 +126,26 @@ impl Accepting {
                 sessions: Arc::clone(&self.sessions),
                 _slot: None,
             },
-            ConnectionInfo { id, peer },
+            ConnectionInfo {
+                id,
+                peer,
+                loopback: false,
+            },
         )
+    }
+
+    pub(crate) fn track_loopback<S>(
+        &self,
+        stream: S,
+        peer: anet_trust::PeerIdentity,
+    ) -> (TrackedStream<S>, ConnectionInfo) {
+        let (stream, mut connection) = self.track(stream, peer);
+        connection.loopback = true;
+        (stream, connection)
     }
 }
 
-async fn accept_backoff(error: std::io::Error) {
+pub(crate) async fn accept_backoff(error: std::io::Error) {
     tracing::error!(%error, "accept failed; retrying");
     tokio::time::sleep(Duration::from_millis(50)).await;
 }

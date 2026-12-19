@@ -133,7 +133,7 @@ pub fn install_release(release: &Release, prefix: &Path) -> Result<bool, Release
 /// Takes back an install of release `number` that a later step of the service install refused:
 /// its folder goes and the install record is put back as `record_before` held it, so a retry
 /// copies the release again instead of finding it installed (specs/0144, LCF-15).
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", windows, test))]
 pub fn take_back_install(
     prefix: &Path,
     number: u64,

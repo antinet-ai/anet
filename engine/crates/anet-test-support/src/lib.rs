@@ -36,13 +36,17 @@ pub fn private_temp_dir_in(parent: &Path) -> tempfile::TempDir {
 /// The builder behind [`private_temp_dir`], for a tool that names its
 /// directories or handles the error itself.
 pub fn private_temp_dir_builder() -> tempfile::Builder<'static, 'static> {
-    let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        let mut builder = tempfile::Builder::new();
         builder.permissions(std::fs::Permissions::from_mode(0o700));
+        builder
     }
-    builder
+    #[cfg(not(unix))]
+    {
+        tempfile::Builder::new()
+    }
 }
 
 pub const SECURITY_ADMIN: &str = "security-admin";

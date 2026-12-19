@@ -165,7 +165,14 @@ fn setup_creates_a_whole_site_and_hands_over_both_keys_once() {
     let home = workspace.path().join("site");
     let home_text = home.to_str().unwrap();
     let output = anet(
-        &["setup", "--enterprise", "--home", home_text, "--admin", ADMIN],
+        &[
+            "setup",
+            "--enterprise",
+            "--home",
+            home_text,
+            "--admin",
+            ADMIN,
+        ],
         &format!("{PERSON_PASSWORD}\n{PERSON_PASSWORD}\n"),
     );
     let stdout = text(&output.stdout);
@@ -247,7 +254,14 @@ fn setup_refuses_a_home_with_files_and_mismatched_passwords() {
     private_folder(&home);
     fs::write(home.join("notes.txt"), "kept").unwrap();
     let output = anet(
-        &["setup", "--enterprise", "--home", home.to_str().unwrap(), "--admin", ADMIN],
+        &[
+            "setup",
+            "--enterprise",
+            "--home",
+            home.to_str().unwrap(),
+            "--admin",
+            ADMIN,
+        ],
         &format!("{PERSON_PASSWORD}\n{PERSON_PASSWORD}\n"),
     );
     assert!(!output.status.success());
@@ -291,7 +305,14 @@ fn a_setup_that_fails_part_way_removes_everything_it_made() {
     // The access store refuses a password this short only after the
     // security log and the site key file exist, so the clean-up runs.
     let output = anet(
-        &["setup", "--enterprise", "--home", home.to_str().unwrap(), "--admin", ADMIN],
+        &[
+            "setup",
+            "--enterprise",
+            "--home",
+            home.to_str().unwrap(),
+            "--admin",
+            ADMIN,
+        ],
         "short\nshort\n",
     );
     let stderr = text(&output.stderr);
@@ -327,7 +348,14 @@ fn serve_runs_the_site_in_the_home_with_its_decision_records() {
     let home = workspace.path().join("site");
     let home_text = home.to_str().unwrap();
     let output = anet(
-        &["setup", "--enterprise", "--home", home_text, "--admin", ADMIN],
+        &[
+            "setup",
+            "--enterprise",
+            "--home",
+            home_text,
+            "--admin",
+            ADMIN,
+        ],
         &format!("{PERSON_PASSWORD}\n{PERSON_PASSWORD}\n"),
     );
     assert!(output.status.success(), "{}", text(&output.stderr));
@@ -408,7 +436,14 @@ fn serve_refuses_a_vendor_key_file_others_can_change() {
     let home = workspace.path().join("site");
     let home_text = home.to_str().unwrap();
     let output = anet(
-        &["setup", "--enterprise", "--home", home_text, "--admin", ADMIN],
+        &[
+            "setup",
+            "--enterprise",
+            "--home",
+            home_text,
+            "--admin",
+            ADMIN,
+        ],
         &format!("{PERSON_PASSWORD}\n{PERSON_PASSWORD}\n"),
     );
     assert!(output.status.success(), "{}", text(&output.stderr));
@@ -444,7 +479,14 @@ fn a_setup_whose_keys_cannot_be_printed_leaves_no_site() {
     let workspace = private_workspace();
     let home = workspace.path().join("site");
     let mut child = Command::new(env!("CARGO_BIN_EXE_anet"))
-        .args(["setup", "--enterprise", "--home", home.to_str().unwrap(), "--admin", ADMIN])
+        .args([
+            "setup",
+            "--enterprise",
+            "--home",
+            home.to_str().unwrap(),
+            "--admin",
+            ADMIN,
+        ])
         .env_remove("ANET_HOME")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -470,7 +512,14 @@ fn a_setup_whose_keys_cannot_be_printed_leaves_no_site() {
     private_folder(&cut_off);
     fs::write(cut_off.join("site.key"), b"left by a cut-off setup").unwrap();
     let output = anet(
-        &["setup", "--enterprise", "--home", home.to_str().unwrap(), "--admin", ADMIN],
+        &[
+            "setup",
+            "--enterprise",
+            "--home",
+            home.to_str().unwrap(),
+            "--admin",
+            ADMIN,
+        ],
         &format!("{PERSON_PASSWORD}\n{PERSON_PASSWORD}\n"),
     );
     assert!(output.status.success(), "{}", text(&output.stderr));

@@ -38,6 +38,7 @@ pub struct Service {
     release: Option<crate::config::RunningRelease>,
     memory_bytes: u64,
     network: Option<Network>,
+    local_api: Option<std::net::SocketAddrV4>,
 }
 
 /// The network listener, checked and not yet bound.
@@ -225,6 +226,7 @@ impl Service {
             release: config.release,
             memory_bytes: config.memory_bytes,
             network,
+            local_api: config.local_api,
         })
     }
 
@@ -256,6 +258,7 @@ impl Service {
             release,
             memory_bytes,
             network,
+            local_api,
         } = self;
         let listener = bind(&listener_path, socket_group, &state)?;
         let settings = state.access.settings().serve;
@@ -279,6 +282,7 @@ impl Service {
             local: listener,
             closed_connections: closed_rx,
             network,
+            local_api,
             max_network_connections: settings.max_network_connections as usize,
         };
         let served = serve_until_stopped(&state, &mut running, endpoints, shutdown, ready).await;
@@ -301,6 +305,7 @@ struct Running {
     /// Turns the caller's shutdown into the stop signal.
     stop_relay: Option<tokio::task::JoinHandle<()>>,
     network_listener: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
+    local_listener: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
     certificate_watcher: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -312,6 +317,7 @@ impl Running {
             keep_alive: None,
             stop_relay: None,
             network_listener: None,
+            local_listener: None,
             certificate_watcher: None,
         }
     }
@@ -336,6 +342,7 @@ impl Running {
             keep_alive,
             stop_relay,
             network_listener,
+            local_listener,
             certificate_watcher,
         } = self;
         // Given already when the service was told to stop; given here when
@@ -349,6 +356,16 @@ impl Running {
                 .await
                 .map_err(|source| ServeError::BackgroundTask {
                     task: "network listener",
+                    source,
+                })
+                .and_then(|served| served.map_err(ServeError::Listener)),
+            None => Ok(()),
+        };
+        let local_result = match local_listener {
+            Some(serving) => serving
+                .await
+                .map_err(|source| ServeError::BackgroundTask {
+                    task: "local API listener",
                     source,
                 })
                 .and_then(|served| served.map_err(ServeError::Listener)),
@@ -389,6 +406,7 @@ impl Running {
             .record(SecurityEvent::new(SecurityEventKind::ServeStopped, SOURCE))
             .map_err(ServeError::from);
         network_result?;
+        local_result?;
         certificate_watcher_result?;
         keep_alive_result?;
         stop_result?;
@@ -404,6 +422,7 @@ struct Endpoints {
     /// The connections the listeners report closed, for the session closer.
     closed_connections: mpsc::UnboundedReceiver<u64>,
     network: Option<Network>,
+    local_api: Option<std::net::SocketAddrV4>,
     max_network_connections: usize,
 }
 
@@ -422,6 +441,7 @@ async fn serve_until_stopped(
         local,
         closed_connections,
         network,
+        local_api,
         max_network_connections,
     } = endpoints;
     let (stop_closer, closer_stop) = tokio::sync::oneshot::channel();
@@ -475,6 +495,37 @@ async fn serve_until_stopped(
             .with_graceful_shutdown(running.stopped())
             .into_future(),
         ));
+    }
+    if let Some(address) = local_api {
+        let accepting = crate::listener::Accepting::new(
+            Arc::clone(&state.log),
+            Arc::clone(&state.sessions),
+            crate::loopback::FIRST_CONNECTION_ID,
+        );
+        match crate::loopback::LoopbackListener::bind(address, accepting).await {
+            Ok(loopback) => {
+                tracing::info!(address = %loopback.address(), "the local API listens on loopback");
+                let loopback_app = app.clone();
+                running.local_listener = Some(tokio::spawn(
+                    axum::serve(
+                        loopback,
+                        loopback_app.into_make_service_with_connect_info::<ConnectionInfo>(),
+                    )
+                    .with_graceful_shutdown(running.stopped())
+                    .into_future(),
+                ));
+            }
+            // Another program, often another local model service, holds the
+            // port: the site still serves on its socket, and says why the
+            // apps that expect the port do not reach it.
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                tracing::warn!(
+                    %address,
+                    "the local API is off: another program listens on {address}; stop it and restart anet"
+                );
+            }
+            Err(error) => return Err(ServeError::Listener(error)),
+        }
     }
     ready();
     axum::serve(
