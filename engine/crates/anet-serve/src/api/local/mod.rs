@@ -1,0 +1,393 @@
+//! The local-model API that desktop apps and their libraries speak, served
+//! on loopback in the personal profile (specs/0147, TWI-7). Each route
+//! authenticates like every other route and is translated into the engine's
+//! own chat, embedding and model calls; nothing here bypasses a bound.
+
+mod reply;
+mod translate;
+
+use super::{ApiError, AppState, parse_body, start_chat};
+use crate::errors::ServeError;
+use crate::peer::ConnectionInfo;
+use anet_trust::access::{Action, Resource};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use bytes::Bytes;
+use reply::Shape;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::time::Instant;
+pub use translate::store_model_name;
+
+/// The API level these routes answer as, which apps read to decide what
+/// they may ask for.
+const API_VERSION: &str = "0.40.0";
+
+/// An error in the API's own shape, `{"error": "..."}`.
+pub struct LocalError(ServeError);
+
+impl From<ServeError> for LocalError {
+    fn from(error: ServeError) -> Self {
+        Self(error)
+    }
+}
+
+impl From<ApiError> for LocalError {
+    fn from(error: ApiError) -> Self {
+        Self(error.0)
+    }
+}
+
+impl IntoResponse for LocalError {
+    fn into_response(self) -> Response {
+        let status =
+            StatusCode::from_u16(self.0.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        if status.is_server_error() {
+            tracing::error!(error = %self.0, "request failed");
+        }
+        (status, Json(json!({ "error": self.0.to_string() }))).into_response()
+    }
+}
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/", get(running).head(running))
+        .route("/api/version", get(version))
+        .route("/api/tags", get(tags).head(tags))
+        .route("/api/show", post(show))
+        .route("/api/ps", get(running_models))
+        .route(
+            "/api/chat",
+            post(chat).layer(axum::middleware::map_response(
+                super::generated_mark::mark_generated,
+            )),
+        )
+        .route(
+            "/api/generate",
+            post(generate).layer(axum::middleware::map_response(
+                super::generated_mark::mark_generated,
+            )),
+        )
+        .route("/api/embed", post(embed))
+        .route("/api/embeddings", post(embeddings_single))
+}
+
+async fn running() -> &'static str {
+    "anet is running"
+}
+
+async fn version() -> Json<Value> {
+    Json(json!({ "version": API_VERSION }))
+}
+
+fn digest_of(info: &crate::engine::ModelInfo) -> String {
+    info.digest.to_string()
+}
+
+fn capabilities(info: &crate::engine::ModelInfo) -> Vec<&'static str> {
+    if info.role == anet_trust::ModelRole::embedding() {
+        return vec!["embedding"];
+    }
+    let mut capabilities = vec!["completion", "tools"];
+    if info.media.contains(&"vision") {
+        capabilities.push("vision");
+    }
+    capabilities
+}
+
+async fn tags(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, LocalError> {
+    let session = state.authenticate(&connection, &headers)?;
+    let models = state
+        .engine
+        .models(&session)
+        .map_err(|error| state.settle(&connection, error))?;
+    let listed: Vec<Value> = models
+        .iter()
+        .map(|info| {
+            json!({
+                "name": info.name,
+                "model": info.name,
+                "modified_at": reply::now(),
+                "size": info.bytes,
+                "digest": digest_of(info),
+                "details": { "format": "gguf" },
+                "capabilities": capabilities(info),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "models": listed })))
+}
+
+#[derive(Deserialize)]
+struct ShowRequest {
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    name: String,
+}
+
+async fn show(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, LocalError> {
+    let settings = state.settings();
+    let session = state.authenticate(&connection, &headers)?;
+    let request: ShowRequest = state.refuse_recorded(&session, parse_body(&body, &settings))?;
+    let requested = if request.model.is_empty() {
+        request.name
+    } else {
+        request.model
+    };
+    let name = store_model_name(&requested);
+    let models = state
+        .engine
+        .models(&session)
+        .map_err(|error| state.settle(&connection, error))?;
+    let info = models
+        .iter()
+        .find(|info| info.name == name)
+        .ok_or_else(|| ServeError::UnknownModel(requested.clone()))?;
+    Ok(Json(json!({
+        "details": { "format": "gguf" },
+        "model_info": { "anet.digest": digest_of(info), "anet.version": info.version, "anet.signer": info.signer },
+        "capabilities": capabilities(info),
+        "modified_at": reply::now(),
+    })))
+}
+
+async fn running_models(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, LocalError> {
+    let session = state.authenticate(&connection, &headers)?;
+    state
+        .access
+        .authorize(&session, Action::ReadModels, Resource::Engine)
+        .map_err(|error| state.settle(&connection, error.into()))?;
+    let models = state
+        .engine
+        .models(&session)
+        .map_err(|error| state.settle(&connection, error))?;
+    let default_keep_alive = state.settings().keep_alive_seconds;
+    let listed: Vec<Value> = state
+        .engine
+        .loaded()
+        .into_iter()
+        .filter_map(|loaded| {
+            let info = models.iter().find(|info| info.name == loaded.name)?;
+            let keep_alive = loaded.keep_alive_seconds.unwrap_or(default_keep_alive);
+            let expires_at = match u64::try_from(keep_alive) {
+                Ok(seconds) => {
+                    chrono::Utc::now()
+                        + chrono::Duration::from_std(
+                            std::time::Duration::from_secs(seconds).saturating_sub(loaded.idle),
+                        )
+                        .unwrap_or(chrono::Duration::MAX)
+                }
+                // A negative keep-alive keeps the model loaded.
+                Err(_) => chrono::DateTime::<chrono::Utc>::MAX_UTC,
+            };
+            Some(json!({
+                "name": info.name,
+                "model": info.name,
+                "size": info.estimated_bytes,
+                "digest": digest_of(info),
+                "details": { "format": "gguf" },
+                "expires_at": expires_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            }))
+        })
+        .collect();
+    Ok(Json(json!({ "models": listed })))
+}
+
+async fn chat(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, LocalError> {
+    let started_at = Instant::now();
+    let settings = state.settings();
+    let session = state.authenticate(&connection, &headers)?;
+    let request: translate::LocalChatRequest =
+        state.refuse_recorded(&session, parse_body(&body, &settings))?;
+    let requested = request.model.clone();
+    let request = state.refuse_recorded(&session, translate::chat_request(request))?;
+    answer(
+        &state,
+        &connection,
+        &session,
+        request,
+        requested,
+        Shape::Chat,
+        started_at,
+    )
+    .await
+}
+
+async fn generate(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, LocalError> {
+    let started_at = Instant::now();
+    let settings = state.settings();
+    let session = state.authenticate(&connection, &headers)?;
+    let request: translate::LocalGenerateRequest =
+        state.refuse_recorded(&session, parse_body(&body, &settings))?;
+    let requested = request.model.clone();
+    let request = state.refuse_recorded(&session, translate::generate_request(request))?;
+    answer(
+        &state,
+        &connection,
+        &session,
+        request,
+        requested,
+        Shape::Generate,
+        started_at,
+    )
+    .await
+}
+
+async fn answer(
+    state: &AppState,
+    connection: &ConnectionInfo,
+    session: &anet_trust::Session,
+    request: super::types::ChatCompletionRequest,
+    requested: String,
+    shape: Shape,
+    started_at: Instant,
+) -> Result<Response, LocalError> {
+    let started = start_chat(state, connection, session, request).await?;
+    // The answer names the model as the app asked for it, so an app that
+    // matches answers to its requests by name finds them.
+    if started.stream {
+        Ok(reply::streamed(
+            started.generation,
+            requested,
+            shape,
+            started.tool_plan,
+            started_at,
+        ))
+    } else {
+        Ok(reply::collected(
+            started.generation,
+            requested,
+            shape,
+            started.tool_plan,
+            started_at,
+        )
+        .await?)
+    }
+}
+
+#[derive(Deserialize)]
+struct EmbedRequest {
+    model: String,
+    input: Value,
+    keep_alive: Option<Value>,
+    #[serde(default)]
+    truncate: Option<bool>,
+    dimensions: Option<u32>,
+}
+
+async fn run_embeddings(
+    state: AppState,
+    connection: ConnectionInfo,
+    headers: HeaderMap,
+    model: &str,
+    input: Value,
+) -> Result<(Vec<Value>, u32), LocalError> {
+    let body = json!({ "model": store_model_name(model), "input": input });
+    let response = super::embeddings::embeddings(
+        State(state),
+        ConnectInfo(connection),
+        headers,
+        Bytes::from(body.to_string()),
+    )
+    .await?
+    .0;
+    let vectors = response
+        .data
+        .into_iter()
+        .map(|object| object.embedding)
+        .collect();
+    Ok((vectors, response.usage.prompt_tokens))
+}
+
+async fn embed(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, LocalError> {
+    let started_at = Instant::now();
+    let settings = state.settings();
+    let request: EmbedRequest = parse_body(&body, &settings)?;
+    if request.dimensions.is_some() {
+        return Err(ServeError::Bound {
+            field: "dimensions",
+            reason: "is not supported; the model's own width is answered".to_string(),
+        }
+        .into());
+    }
+    if request.truncate == Some(false) || request.keep_alive.is_some() {
+        return Err(ServeError::Bound {
+            field: if request.keep_alive.is_some() {
+                "keep_alive"
+            } else {
+                "truncate"
+            },
+            reason: "is not supported on embeddings; the site's settings apply".to_string(),
+        }
+        .into());
+    }
+    let (embeddings, prompt_tokens) =
+        run_embeddings(state, connection, headers, &request.model, request.input).await?;
+    Ok(Json(json!({
+        "model": request.model,
+        "embeddings": embeddings,
+        "total_duration": started_at.elapsed().as_nanos() as u64,
+        "prompt_eval_count": prompt_tokens,
+    })))
+}
+
+#[derive(Deserialize)]
+struct SingleEmbeddingRequest {
+    model: String,
+    prompt: String,
+}
+
+/// The older one-input route, which answers `{"embedding": [...]}`.
+async fn embeddings_single(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, LocalError> {
+    let settings = state.settings();
+    let request: SingleEmbeddingRequest = parse_body(&body, &settings)?;
+    let (mut embeddings, _) = run_embeddings(
+        state,
+        connection,
+        headers,
+        &request.model,
+        Value::String(request.prompt),
+    )
+    .await?;
+    let embedding = embeddings.pop().ok_or_else(|| {
+        ServeError::Engine("the engine answered no embedding for one input".to_string())
+    })?;
+    Ok(Json(json!({ "embedding": embedding })))
+}

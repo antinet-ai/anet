@@ -14,6 +14,7 @@ pub mod embeddings;
 #[doc(hidden)]
 pub mod fuzzing;
 pub mod generated_mark;
+mod local;
 pub mod messages;
 mod model_import;
 pub mod program_requests;
@@ -449,7 +450,8 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/settings",
             get(tasks::read_settings).put(tasks::write_settings),
-        );
+        )
+        .merge(local::routes());
     router
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

@@ -543,6 +543,7 @@ impl Engine for StubEngine {
                 in_flight: 0,
                 idle: Duration::ZERO,
                 pinned: false,
+                keep_alive_seconds: None,
             }]
         } else {
             Vec::new()

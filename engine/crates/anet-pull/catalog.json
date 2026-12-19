@@ -1,0 +1,55 @@
+{
+  "format_version": 1,
+  "models": [
+    {
+      "name": "qwen3",
+      "tag": "0.6b",
+      "repository": "Qwen/Qwen3-0.6B-GGUF",
+      "revision": "23749fefcc72300e3a2ad315e1317431b06b590a",
+      "file": "Qwen3-0.6B-Q8_0.gguf",
+      "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
+      "size": 639446688,
+      "licence": "apache-2.0"
+    },
+    {
+      "name": "qwen3",
+      "tag": "4b",
+      "repository": "Qwen/Qwen3-4B-GGUF",
+      "revision": "bc640142c66e1fdd12af0bd68f40445458f3869b",
+      "file": "Qwen3-4B-Q4_K_M.gguf",
+      "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+      "size": 2497280256,
+      "licence": "apache-2.0"
+    },
+    {
+      "name": "lfm2",
+      "tag": "8b-a1b",
+      "repository": "LiquidAI/LFM2-8B-A1B-GGUF",
+      "revision": "145e98524a2ed11d35a45e0080febcee063749b6",
+      "file": "LFM2-8B-A1B-Q4_K_M.gguf",
+      "sha256": "d2185b22630fc68043dac7182f12e86e5ad14990229a90b6c9ad3f4421ddaf82",
+      "size": 5044779712,
+      "licence": "lfm1.0"
+    },
+    {
+      "name": "lfm2.5",
+      "tag": "8b-a1b",
+      "repository": "LiquidAI/LFM2.5-8B-A1B-GGUF",
+      "revision": "49c14831707011e64d70b2ebd8462ba08d608434",
+      "file": "LFM2.5-8B-A1B-Q4_K_M.gguf",
+      "sha256": "4923ec14f06b968b74d663e5949867d2d9c3bf13a20b8be1a9f9af39989b2bb0",
+      "size": 5155564768,
+      "licence": "lfm1.0"
+    },
+    {
+      "name": "gpt-oss",
+      "tag": "20b",
+      "repository": "ggml-org/gpt-oss-20b-GGUF",
+      "revision": "41e8a94d15d62070b36cf4553a0250717ecf46b8",
+      "file": "gpt-oss-20b-MXFP4.gguf",
+      "sha256": "27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901",
+      "size": 12109566624,
+      "licence": "apache-2.0"
+    }
+  ]
+}

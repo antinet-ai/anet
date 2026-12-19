@@ -143,6 +143,9 @@ pub struct LoadedSummary {
     /// Held by a loaded task, so never unloaded for idleness or room
     /// (VEN-29).
     pub pinned: bool,
+    /// The keep-alive a request set for this model, which replaces the
+    /// site's until the model unloads; `None` when no request set one.
+    pub keep_alive_seconds: Option<i64>,
 }
 
 /// Says why a completion ended without finishing, once it has; `None`
@@ -1387,6 +1390,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
                 in_flight: model.in_flight.load(Ordering::SeqCst),
                 idle: model.idle().unwrap_or(Duration::ZERO),
                 pinned: model.pinned(),
+                keep_alive_seconds: model.keep_alive_override,
             })
             .collect();
         summaries.sort_by(|a, b| a.name.cmp(&b.name));
