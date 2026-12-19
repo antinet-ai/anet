@@ -1,5 +1,39 @@
 # Build and install
 
+## Install for yourself
+
+On Linux, one command installs anet for your account, with no administrator rights:
+
+```bash
+curl -fsSL https://github.com/antinet-ai/anet/releases/latest/download/install.sh | bash
+```
+
+On Windows, from the first release that carries a Windows build:
+
+```powershell
+powershell -ExecutionPolicy Bypass -Command "irm https://github.com/antinet-ai/anet/releases/latest/download/install.ps1 | iex"
+```
+
+Both check the release's SHA-256 and its Ed25519 signature by Antinet's release workflow, with the `ssh-keygen` the system already has, before anything is installed. Then:
+
+```bash
+anet run qwen3:4b
+```
+
+The first `anet run` or `anet pull` sets up a personal site in `~/.anet` (no name, password or key to copy: you sign in as your computer account), starts its service, and pulls the model. A pull downloads over HTTPS, checks the file's size and SHA-256 against the digest in the release's signed catalog (or the publisher's own, for `hf.co/<owner>/<repository>[:<quantisation>]`), reads its GGUF header and checks that it fits the machine's memory before the model is signed into the store; the service checks it again on its own copy. Models you already have in another local engine's store come over without a download:
+
+```bash
+anet import --from-ollama
+```
+
+Apps built for a local model service reach the personal site at `http://127.0.0.1:11434` on Linux and Windows, with the same API they already speak, and need no key: the engine asks the kernel which account opened each connection and answers only yours. A request naming another host, or sent from a web page of another site, is refused. A personal site uses three quarters of the installed memory and computes at normal priority, since the machine is yours. `anet audit keys` shows the two logs' initial keys that `anet-audit verify` needs.
+
+To turn a personal site into a site for an enterprise, with an administrator, a password and the auditor keys handed out once:
+
+```bash
+anet setup --enterprise
+```
+
 ## Build
 
 ```bash
@@ -34,12 +68,12 @@ cargo build --release -p anet-cli -p anet-serve --features anet-cli/cuda,anet-se
 
 `CUDAARCHS` names the GPU generations to compile for (75 is Turing); one generation compiles in about 15 minutes, every generation of specs/0085 takes hours. Unlike the Linux build, the Windows build links cuBLAS as a DLL, so `cublas64_13.dll` and `cublasLt64_13.dll` from `%CUDA_PATH%\bin\x64` must be on the path or beside the executable when it runs; the CUDA runtime is linked statically and NVIDIA's driver is found at run time.
 
-## Install at a site
+## Install at an enterprise site
 
-Preview releases are on https://github.com/antinet-ai/anet. Its `install.sh` downloads the release for the machine, checks its SHA-256, its build provenance and its release key, then runs the install below (or an update) on Linux, or installs for the account on macOS:
+Preview releases are on https://github.com/antinet-ai/anet. With `--enterprise`, its `install.sh` downloads the release for the machine, checks its SHA-256, its signature, its Sigstore provenance (with cosign) and its release key, then runs the install below, or an update:
 
 ```bash
-curl -fsSLO https://github.com/antinet-ai/anet/releases/latest/download/install.sh && bash install.sh
+curl -fsSLO https://github.com/antinet-ai/anet/releases/latest/download/install.sh && bash install.sh --enterprise
 ```
 
 From an unpacked signed release, on Linux with systemd:
