@@ -96,7 +96,7 @@ cp "$work/carried/evil.tar.gz" "$archive"
 (cd "$work/carried" && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi >"$name.tar.gz.sha256")
 sign "$archive"
 refused "an archive with a second top-level entry" "$work/install.sh" --archive "$archive"
-grep -q "does not hold only" "$work/out" || fail "the layout refusal does not say why"
+grep -q "does not hold only" "$work/out" || { cat "$work/out" >&2; fail "the layout refusal does not say why"; }
 cp "$source_archive" "$archive"
 cp "$source_archive.sha256" "$archive.sha256"
 sign "$archive"
@@ -107,7 +107,8 @@ mkdir "$work/home"
 run "$work/home" "$work/install.sh" --archive "$archive" >"$work/out" 2>&1 ||
     { cat "$work/out" >&2; fail "the install failed"; }
 grep -q "carries the release workflow's signature" "$work/out" || fail "the install does not say the signature was checked"
-"$work/home/.local/bin/anet" version | grep -qx "release $number (.*)" || fail "the linked anet is not release $number"
+printed="$("$work/home/.local/bin/anet" version)"
+printf '%s\n' "$printed" | grep -qx "release $number (.*)" || fail "the linked anet is not release $number"
 [ "$(readlink "$work/home/.local/share/anet/current")" = "$work/home/.local/share/anet/releases/$number" ] ||
     fail "current does not point at release $number"
 run "$work/home" "$work/install.sh" --archive "$archive" >"$work/out" 2>&1 &&

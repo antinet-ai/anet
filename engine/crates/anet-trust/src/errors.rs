@@ -282,7 +282,7 @@ pub enum StoreError {
         socket_group: u32,
     },
     #[error(
-        "{path} (owner user id {owner}, mode {mode:o}) above the model store could let another account replace the store; every directory above it must belong to root or the engine's account and must not be writable by group or others unless the sticky bit is set"
+        "{path} (owner user id {owner}, mode {mode:o}) above the model store could let another account replace the store; every directory above it must belong to root or the engine's account and must not be writable by group or others unless the sticky bit is set (`chmod go-w {path}` fixes a folder of yours)"
     )]
     UnprotectedAncestor {
         path: PathBuf,

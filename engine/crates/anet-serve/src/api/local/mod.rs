@@ -99,6 +99,19 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/embed", post(embed))
         .route("/api/embeddings", post(embeddings_single))
+        .route("/api/pull", post(pull_by_command))
+}
+
+/// The service never downloads (specs/0147, TWI-15), so an app that asks it
+/// to pull is told, in the API's own error shape, which command does.
+async fn pull_by_command() -> Response {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(json!({
+            "error": "this engine pulls models with its command, which checks each file before the service signs it: anet pull <model>"
+        })),
+    )
+        .into_response()
 }
 
 async fn running() -> &'static str {

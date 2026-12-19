@@ -136,4 +136,13 @@ async fn what_cannot_be_honoured_is_refused_in_the_api_shape() {
         .await;
     assert_eq!(status, 404, "{unknown}");
     assert!(unknown["error"].is_string(), "{unknown}");
+
+    let (status, pull) = connection
+        .request("POST", "/api/pull", Some(json!({ "model": "qwen3:4b" })))
+        .await;
+    assert_eq!(status, 501, "{pull}");
+    assert!(
+        pull["error"].as_str().unwrap().contains("anet pull"),
+        "{pull}"
+    );
 }
