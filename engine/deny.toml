@@ -28,6 +28,11 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.93
+# The platform verifier ships Mozilla's root list only for WebAssembly
+# targets, which no release builds; the native builds use the system store.
+exceptions = [
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+]
 
 [licenses.private]
 ignore = true
@@ -37,8 +42,10 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
-    # Antinet makes no outbound connections (AGENTS.md section 2), so no HTTP
-    # client, socket or model downloader may enter the engine.
+    # Antinet makes no outbound connections by default (AGENTS.md section 2),
+    # so no HTTP client, socket or model downloader may enter the engine. The
+    # one exception is anet-pull (specs/0147), which the `anet` command runs
+    # when a person pulls a model and the service never links.
     { crate = "attohttpc", reason = "HTTP client: the engine makes no network connections" },
     { crate = "curl", reason = "HTTP client: the engine makes no network connections" },
     { crate = "curl-sys", reason = "HTTP client: the engine makes no network connections" },
@@ -59,11 +66,14 @@ deny = [
     { crate = "native-tls", reason = "TLS transport: the engine makes no network connections" },
     { crate = "openssl", reason = "TLS transport: the engine makes no network connections" },
     { crate = "openssl-sys", reason = "TLS transport: the engine makes no network connections" },
-    # rustls enters only through tokio-rustls, and that only through
-    # anet-serve's network listener (specs/0035): TLS 1.3 server, no client.
-    { crate = "rustls", wrappers = ["tokio-rustls"], reason = "TLS only as the service's network listener" },
+    # rustls enters only through tokio-rustls, as anet-serve's network
+    # listener (specs/0035, a TLS 1.3 server) and as anet-pull's HTTPS client
+    # (specs/0147, TWI-15 and TWI-17), which runs in the `anet` command and
+    # never in the service; the platform verifier checks that client's
+    # servers against the operating system's trust store.
+    { crate = "rustls", wrappers = ["tokio-rustls", "rustls-platform-verifier"], reason = "TLS only as the service's network listener and the pull command's client" },
     { crate = "tokio-native-tls", reason = "TLS transport: the engine makes no network connections" },
-    { crate = "tokio-rustls", wrappers = ["anet-serve"], reason = "TLS only as the service's network listener" },
+    { crate = "tokio-rustls", wrappers = ["anet-serve", "anet-pull"], reason = "TLS only as the service's network listener and the pull command's client" },
     # Model output must never be able to run code on the factory machine.
     { crate = "bashkit", reason = "shell execution: model output must never run code" },
     { crate = "boa_engine", reason = "JavaScript interpreter: model output must never run code" },
