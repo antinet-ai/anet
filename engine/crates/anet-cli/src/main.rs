@@ -8,11 +8,9 @@ mod release;
 #[cfg(any(target_os = "linux", windows))]
 mod service;
 mod setup;
-mod vision_listeners;
 
 use anet_access::terminal;
 use anet_client::{AnetError, ChatRequest, Client, ConnectOptions, Message};
-use anet_serve::vision::VisionConfig;
 use anet_serve::{NetworkConfig, ServeConfig, Service, TaskRegistration, WorkerConfig};
 use anet_trust::{BundleKind, RolePatterns, SignerPublicKeys, TrustAnchor};
 use home::SiteHome;
@@ -33,9 +31,6 @@ const USAGE: &str = "usage:
   anet serve [--home <dir> | --store <dir> --access <dir> --log-dir <dir> --site-key-file <file> [--records <dir>]]
              [--vendor-keys <public key file>=<roles>]... [--socket <path>] [--socket-group <group>]
              [--memory-mib <n>] [--threads <n>] [--worker <anet-worker file> [--worker-cgroup <dir>]]
-             [--vision <anet-vision file> --vision-data <dir> --vision-install <dir>
-              --vision-memory <bytes> --vision-cpus <cores> --vision-cgroup <dir>
-              --vision-chip <bm1688|cv186x|rk3576|rv1126b|x86> [--host-helper <socket>]]
              [--listen <ip:port> --tls-certificate <pem chain> --tls-key <pem key> [--tls-client-authority <pem>] [--console <dir>]]
              [--typed-runner <anet-typed file>] [--npu-card-worker <anet-npu-card file> --npu-card-cgroup <dir>]
              [--lm-worker <anet-lm-worker file> --lm-cgroup <dir>]
@@ -50,10 +45,6 @@ const USAGE: &str = "usage:
   anet import <model.tflite|model.micro-trees> --for-board --ports <ports.json> --role <task> --name <name> --version <n>
              [--as <person>] [--socket <path>]
   anet import <signed bundle directory> [--as <person>] [--socket <path>]
-  anet vision import <signed vision bundle directory> [--as <person>] [--socket <path>]
-  anet vision models [activate <bundle digest>...] [--as <person>] [--socket <path>]
-  anet vision egress [set <kind>...|interface <name>|interface none] [--as <person>] [--socket <path>]
-  anet vision listeners [gb28181 <sip ip:port> <media ip:port>|gb28181 off|responder <interface>|responder off] [--as <person>] [--socket <path>]
   anet typed import <model directory> --name <name> --version <n> [--description <text>]
              [--as <person>] [--socket <path>]
   anet typed list|load <name>|unload <name> [--as <person>] [--socket <path>]
@@ -75,10 +66,6 @@ home, decision records included; with them, it takes the four required ones.
 `--worker` runs the language models in a worker process started from that
 executable, and `--worker-cgroup` caps it under a cgroup directory the site
 delegated to the engine's account (Linux).
-`--vision` runs the vision tier's worker (Linux) from the installed engine,
-with its data directory, its install directory, a memory cap in bytes, a CPU
-cap in cores, the delegated cgroup directory it is capped under and the chip
-it is built for; all seven are required together.
 `--typed-runner` runs each loaded typed-decision model in a runner process
 started from that executable. `--npu-card-worker` runs each task model compiled
 for an NPU card (Linux) in a card worker started from that executable, capped
@@ -95,7 +82,7 @@ calibration.json; the service signs it with the site key. `anet import` given
 a directory sends a bundle already signed by a key the site trusts, such as a
 model from the release page, as it is.
 `--vendor-keys` trusts a vendor's public key for the roles after `=`: role
-names, prefixes such as `vision-*`, or `*` for every role, comma-separated.
+names, prefixes such as `detector-*`, or `*` for every role, comma-separated.
 `--records` names the decision records stream when the folders are given one
 by one; without it the service serves chat, tools and embeddings but no
 decision loop. `--think`
@@ -217,7 +204,6 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
         Some((command, rest)) if command == "status" => status(rest).await,
         Some((command, rest)) if command == "board" => board(rest).await,
         Some((command, rest)) if command == "import" => import(rest).await,
-        Some((command, rest)) if command == "vision" => vision(rest).await,
         Some((command, rest)) if command == "typed" => typed(rest).await,
         Some((command, _)) => Err(CliError::Usage(format!("unknown command {command}"))),
         None => Err(CliError::Usage("a command is required".to_string())),
@@ -253,14 +239,6 @@ struct Options {
     threads: Option<u32>,
     worker: Option<PathBuf>,
     worker_cgroup: Option<PathBuf>,
-    vision: Option<PathBuf>,
-    vision_data: Option<PathBuf>,
-    vision_install: Option<PathBuf>,
-    vision_memory: Option<u64>,
-    vision_cpus: Option<f64>,
-    vision_cgroup: Option<PathBuf>,
-    vision_chip: Option<anet_trust::VisionChip>,
-    host_helper: Option<PathBuf>,
     with_host_helper: bool,
     host_network: Option<String>,
     host_interfaces: Vec<String>,
@@ -336,7 +314,6 @@ impl Options {
                 "--worker-cgroup" => {
                     options.worker_cgroup = Some(PathBuf::from(value("--worker-cgroup")?))
                 }
-                "--vision" => options.vision = Some(PathBuf::from(value("--vision")?)),
                 "--listen" => {
                     let text = value("--listen")?;
                     options.listen = Some(text.parse().map_err(|_| {
@@ -375,26 +352,6 @@ impl Options {
                 "--socket-group" => options.socket_group = Some(value("--socket-group")?),
                 "--board-port" => options.board_port = Some(value("--board-port")?),
                 "--service" => options.service = true,
-                "--vision-data" => {
-                    options.vision_data = Some(PathBuf::from(value("--vision-data")?))
-                }
-                "--vision-install" => {
-                    options.vision_install = Some(PathBuf::from(value("--vision-install")?))
-                }
-                "--vision-memory" => {
-                    options.vision_memory =
-                        Some(parse_number("--vision-memory", &value("--vision-memory")?)?)
-                }
-                "--vision-cpus" => {
-                    options.vision_cpus =
-                        Some(parse_number("--vision-cpus", &value("--vision-cpus")?)?)
-                }
-                "--vision-cgroup" => {
-                    options.vision_cgroup = Some(PathBuf::from(value("--vision-cgroup")?))
-                }
-                "--host-helper" => {
-                    options.host_helper = Some(PathBuf::from(value("--host-helper")?))
-                }
                 "--with-host-helper" => options.with_host_helper = true,
                 "--host-network" => options.host_network = Some(value("--host-network")?),
                 "--host-interface" => options.host_interfaces.push(value("--host-interface")?),
@@ -403,15 +360,6 @@ impl Options {
                 "--host-output" => options
                     .host_outputs
                     .push(parse_number("--host-output", &value("--host-output")?)?),
-                "--vision-chip" => {
-                    let name = value("--vision-chip")?;
-                    options.vision_chip =
-                        Some(anet_trust::VisionChip::from_name(&name).ok_or_else(|| {
-                            CliError::Usage(format!(
-                                "--vision-chip {name:?} is not bm1688, cv186x, rk3576, rv1126b or x86"
-                            ))
-                        })?)
-                }
                 other if other.starts_with("--") => {
                     return Err(CliError::Usage(format!("unknown option {other}")));
                 }
@@ -443,7 +391,7 @@ impl Options {
 fn parse_vendor_keys(value: &str) -> Result<(PathBuf, RolePatterns), CliError> {
     let (path, roles) = value.rsplit_once('=').ok_or_else(|| {
         CliError::Usage(format!(
-            "--vendor-keys {value} names no roles; write <public key file>=<roles>, such as keys.json=vision-*"
+            "--vendor-keys {value} names no roles; write <public key file>=<roles>, such as keys.json=detector-*"
         ))
     })?;
     if path.is_empty() {
@@ -632,10 +580,6 @@ async fn serve_until(
         .map_err(io_error("cap", Path::new("this service's job object")))?;
     }
     let running_release = release::running_release()?;
-    let vision = vision_config(&options)?;
-    if let (Some(running), Some(vision)) = (&running_release, &vision) {
-        release::check_vision_paths(running, &vision.executable, &vision.install_directory)?;
-    }
     let release = running_release.map(|release| anet_serve::RunningRelease {
         number: release.number,
         digest: release.digest,
@@ -734,7 +678,6 @@ async fn serve_until(
             TaskRegistration::of::<anet_objects::DetectionTask>(),
         ],
         worker,
-        vision,
         network: network_config(&options)?,
         console: options.console.clone(),
         typed_runner: options.typed_runner.clone(),
@@ -902,40 +845,6 @@ fn version() -> Result<(), CliError> {
     Ok(())
 }
 
-fn vision_config(options: &Options) -> Result<Option<VisionConfig>, CliError> {
-    let Some(executable) = &options.vision else {
-        let named = [
-            ("--vision-data", options.vision_data.is_some()),
-            ("--vision-install", options.vision_install.is_some()),
-            ("--vision-memory", options.vision_memory.is_some()),
-            ("--vision-cpus", options.vision_cpus.is_some()),
-            ("--vision-cgroup", options.vision_cgroup.is_some()),
-            ("--vision-chip", options.vision_chip.is_some()),
-            ("--host-helper", options.host_helper.is_some()),
-        ];
-        if let Some((flag, _)) = named.iter().find(|(_, given)| *given) {
-            return Err(CliError::Usage(format!("{flag} needs --vision")));
-        }
-        return Ok(None);
-    };
-    Ok(Some(VisionConfig {
-        executable: executable.clone(),
-        data_directory: options
-            .required(&options.vision_data, "--vision-data")?
-            .clone(),
-        install_directory: options
-            .required(&options.vision_install, "--vision-install")?
-            .clone(),
-        memory_bytes: *options.required(&options.vision_memory, "--vision-memory")?,
-        cpu_cores: *options.required(&options.vision_cpus, "--vision-cpus")?,
-        cgroup_directory: options
-            .required(&options.vision_cgroup, "--vision-cgroup")?
-            .clone(),
-        chip: *options.required(&options.vision_chip, "--vision-chip")?,
-        host_helper: options.host_helper.clone(),
-    }))
-}
-
 /// One thread fewer than the cores, never fewer than one, as the engine's
 /// own tests choose (specs/0004).
 fn default_threads() -> Result<NonZeroU32, CliError> {
@@ -1036,42 +945,8 @@ async fn board(arguments: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
-async fn vision(arguments: &[String]) -> Result<(), CliError> {
-    let options = Options::parse(arguments)?;
-    let positional: Vec<&str> = options.positional.iter().map(String::as_str).collect();
-    match positional.as_slice() {
-        ["import", directory] => vision_import(&options, Path::new(directory)).await,
-        ["models"] => vision_models(&options, None).await,
-        ["models", "activate", digests @ ..] => vision_models(&options, Some(digests)).await,
-        ["egress"] => vision_egress(&options, EgressChange::None).await,
-        ["egress", "set", kinds @ ..] => vision_egress(&options, EgressChange::Kinds(kinds)).await,
-        ["egress", "interface", "none"] => {
-            vision_egress(&options, EgressChange::Interface(None)).await
-        }
-        ["egress", "interface", name] => {
-            vision_egress(&options, EgressChange::Interface(Some(name))).await
-        }
-        ["listeners", words @ ..] => match vision_listeners::ListenersChange::parse(words) {
-            Some(change) => vision_listeners::vision_listeners(&options, change).await,
-            None => Err(CliError::Usage(
-                "anet vision listeners takes nothing, `gb28181 <sip ip:port> <media ip:port>`, `gb28181 off`, `responder <interface>` or `responder off`"
-                    .to_string(),
-            )),
-        },
-        _ => Err(CliError::Usage(
-            "anet vision takes `import <bundle directory>`, `models`, `models activate <digest>...`, `egress`, `egress set <kind>...`, `egress interface <name>|none` or `listeners ...`"
-                .to_string(),
-        )),
-    }
-}
-
-async fn vision_import(options: &Options, directory: &Path) -> Result<(), CliError> {
-    send_signed_bundle(options, directory, "/v1/vision/bundles").await
-}
-
 /// Sends a signed bundle as the service reads it: the envelope, then each
-/// file in the order its manifest lists them (specs/0032 VMT-5, specs/0086
-/// PSM-7).
+/// file in the order its manifest lists them (specs/0086 PSM-7).
 async fn send_signed_bundle(
     options: &Options,
     directory: &Path,
@@ -1123,96 +998,6 @@ async fn send_signed_bundle(
         answer["role"].as_str().unwrap_or("?"),
         answer["version"],
         answer["signer"].as_str().unwrap_or("?"),
-    );
-    Ok(())
-}
-
-async fn vision_models(options: &Options, activate: Option<&[&str]>) -> Result<(), CliError> {
-    let mut client = connect(options).await?;
-    let mut listed = client
-        .request_json("GET", "/v1/vision/models", None)
-        .await?;
-    if let Some(digests) = activate {
-        let current = listed["active"].clone();
-        let changed = client
-            .request_json(
-                "PUT",
-                "/v1/vision/models",
-                Some(&serde_json::json!({ "current": current, "active": digests })),
-            )
-            .await?;
-        listed = changed;
-    }
-    println!(
-        "vision worker ({}): {}",
-        listed["chip"].as_str().unwrap_or("?"),
-        listed["worker"].as_str().unwrap_or("?")
-    );
-    let empty = Vec::new();
-    for model in listed["models"].as_array().unwrap_or(&empty) {
-        println!(
-            "{} {} v{:<4} {:<12} {}",
-            if model["active"] == true { "*" } else { " " },
-            model["digest"].as_str().unwrap_or("?"),
-            model["version"],
-            model["signer"].as_str().unwrap_or("?"),
-            model["role"].as_str().unwrap_or("?"),
-        );
-        for line in model["change_report"].as_str().unwrap_or_default().lines() {
-            println!("      {line}");
-        }
-    }
-    Ok(())
-}
-
-enum EgressChange<'a> {
-    None,
-    Kinds(&'a [&'a str]),
-    Interface(Option<&'a str>),
-}
-
-/// Reads or changes the outbound connections the vision worker may open
-/// (specs/0033, VEG-2). `set` with no kinds switches every kind off.
-async fn vision_egress(options: &Options, change: EgressChange<'_>) -> Result<(), CliError> {
-    let mut client = connect(options).await?;
-    let mut current = client
-        .request_json("GET", "/v1/vision/egress", None)
-        .await?;
-    let wanted = match change {
-        EgressChange::None => None,
-        EgressChange::Kinds(kinds) => Some(serde_json::json!({
-            "egress": kinds,
-            "discovery_interface": current["discovery_interface"],
-        })),
-        EgressChange::Interface(name) => Some(serde_json::json!({
-            "egress": current["egress"],
-            "discovery_interface": name,
-        })),
-    };
-    if let Some(wanted) = wanted {
-        let changed = client
-            .request_json("PUT", "/v1/vision/egress", Some(&wanted))
-            .await?;
-        current = changed;
-    }
-    let empty = Vec::new();
-    let kinds: Vec<&str> = current["egress"]
-        .as_array()
-        .unwrap_or(&empty)
-        .iter()
-        .filter_map(serde_json::Value::as_str)
-        .collect();
-    println!(
-        "outbound connections switched on: {}",
-        if kinds.is_empty() {
-            "none (cameras only)".to_string()
-        } else {
-            kinds.join(", ")
-        }
-    );
-    println!(
-        "discovery interface: {}",
-        current["discovery_interface"].as_str().unwrap_or("none")
     );
     Ok(())
 }
@@ -1733,69 +1518,19 @@ mod tests {
     }
 
     #[test]
-    fn vision_flags_are_required_together() {
-        assert!(vision_config(&options(&[])).unwrap().is_none());
-        let all = [
-            "--vision",
-            "/opt/anet/vision/bin/anet-vision",
-            "--vision-data",
-            "/var/lib/anet/vision",
-            "--vision-install",
-            "/opt/anet/vision",
-            "--vision-memory",
-            "2147483648",
-            "--vision-cpus",
-            "1.5",
-            "--vision-cgroup",
-            "/sys/fs/cgroup/anet",
-            "--vision-chip",
-            "rv1126b",
-        ];
-        let config = vision_config(&options(&all)).unwrap().unwrap();
-        assert_eq!(config.memory_bytes, 2 << 30);
-        assert_eq!(config.cpu_cores, 1.5);
-        assert_eq!(
-            config.cgroup_directory,
-            PathBuf::from("/sys/fs/cgroup/anet")
-        );
-        for missing in (2..all.len()).step_by(2) {
-            let mut partial: Vec<&str> = all.to_vec();
-            let flag = partial.remove(missing);
-            partial.remove(missing);
-            let error = vision_config(&options(&partial)).unwrap_err().to_string();
-            assert!(error.contains(&format!("{flag} is required")), "{error}");
-        }
-        let error = vision_config(&options(&["--vision-cpus", "2"]))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("--vision-cpus needs --vision"), "{error}");
-        let arguments: Vec<String> = ["--vision-memory", "lots"]
-            .iter()
-            .map(|text| text.to_string())
-            .collect();
-        assert!(Options::parse(&arguments).is_err());
-        let arguments: Vec<String> = ["--vision-chip", "rk3588"]
-            .iter()
-            .map(|text| text.to_string())
-            .collect();
-        assert!(Options::parse(&arguments).is_err());
-        assert_eq!(config.chip, anet_trust::VisionChip::Rv1126b);
-    }
-
-    #[test]
     fn vendor_keys_name_their_roles() {
         let (path, roles) =
-            parse_vendor_keys("/etc/anet/vendor.json=vision-*,explanation").unwrap();
+            parse_vendor_keys("/etc/anet/vendor.json=detector-*,explanation").unwrap();
         assert_eq!(path, PathBuf::from("/etc/anet/vendor.json"));
-        assert_eq!(roles.to_string(), "explanation,vision-*");
+        assert_eq!(roles.to_string(), "explanation,detector-*");
         let (path, roles) = parse_vendor_keys("/a=b/keys.json=*").unwrap();
         assert_eq!(path, PathBuf::from("/a=b/keys.json"));
         assert_eq!(roles.to_string(), "*");
         for refused in [
             "/etc/anet/vendor.json",
             "/etc/anet/vendor.json=",
-            "=vision-*",
-            "k.json=Vision",
+            "=detector-*",
+            "k.json=Detector",
         ] {
             assert!(parse_vendor_keys(refused).is_err(), "{refused}");
         }

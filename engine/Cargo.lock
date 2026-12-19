@@ -402,7 +402,6 @@ dependencies = [
  "anet-explain",
  "anet-gguf",
  "anet-host",
- "anet-host-helper",
  "anet-media",
  "anet-micro-link",
  "anet-npu-card",

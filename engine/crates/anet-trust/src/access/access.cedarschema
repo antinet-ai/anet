@@ -14,8 +14,16 @@ entity Model;
 action LoadModel, ImportBundle, ReadDecisionRecords, ExportTrainingData,
     PromoteModel, RollBackModel, StartTraining, ShredRecords, ChangeSettings,
     ExportSecurityLog, ManagePrincipals, ManageRoles, ChangePolicy, ReadModels,
-    UnloadModel, ManageBindings, ViewVision, ManageCameras, ManageVisionTasks,
-    ManageVisionLibraries, ManageVisionSystem appliesTo {
+    UnloadModel, ManageBindings appliesTo {
+    principal: [Person, Program],
+    resource: [Engine],
+    context: { time: Long },
+};
+
+// Kept only so a site policy written while the vision tier was in the
+// engine still validates and the site opens; no route checks them.
+action ViewVision, ManageCameras, ManageVisionTasks, ManageVisionLibraries,
+    ManageVisionSystem appliesTo {
     principal: [Person, Program],
     resource: [Engine],
     context: { time: Long },

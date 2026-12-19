@@ -1,5 +1,5 @@
 //! The operating system's cap on a worker's memory (specs/0028, WRK-12)
-//! and, for the vision worker, its CPU (specs/0031, VW-2): a job object on
+//! and, for a worker that asks for one, its CPU: a job object on
 //! Windows, and on Linux a cgroup under a directory the site delegated to
 //! the engine's account. Where neither applies the language-model worker
 //! runs uncapped and its start record says so.
@@ -102,7 +102,7 @@ mod platform {
     ) -> Result<(String, CapGuard), ServeError> {
         let Some(directory) = cgroup_directory else {
             if cpu_cores.is_some() {
-                return Err(ServeError::VisionConfig(
+                return Err(ServeError::WorkerConfig(
                     "a CPU cap needs a cgroup directory".to_string(),
                 ));
             }
@@ -207,7 +207,7 @@ mod platform {
         _group_prefix: &'static str,
     ) -> Result<(String, CapGuard), ServeError> {
         if cpu_cores.is_some() {
-            return Err(ServeError::VisionConfig(
+            return Err(ServeError::WorkerConfig(
                 "a CPU cap is a Linux cgroup setting".to_string(),
             ));
         }
@@ -267,7 +267,7 @@ mod platform {
         _group_prefix: &'static str,
     ) -> Result<(String, CapGuard), ServeError> {
         if cpu_cores.is_some() {
-            return Err(ServeError::VisionConfig(format!(
+            return Err(ServeError::WorkerConfig(format!(
                 "a CPU cap is a Linux cgroup setting, and {} has none",
                 std::env::consts::OS
             )));

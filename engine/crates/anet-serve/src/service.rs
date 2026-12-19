@@ -158,10 +158,6 @@ impl Service {
         })?;
         let (sessions, closed_rx) = ConnectionSessions::new(Arc::clone(&access), Arc::clone(&log));
         let import_directory = config.store_root.join(IMPORTS_DIRECTORY);
-        #[cfg(unix)]
-        let vision = open_vision(config.vision, &store, &log, &access, records.clone())?;
-        #[cfg(not(unix))]
-        open_vision(config.vision, &store, &log, &access)?;
         let tasks = Arc::new(Tasks::new(
             config.tasks,
             records,
@@ -220,8 +216,6 @@ impl Service {
             card_workers.clone(),
         ));
         let state = state.with_transcriptions(transcriptions);
-        #[cfg(unix)]
-        let state = state.with_vision(vision);
         let state = state.with_console(config.console);
         Ok(Self {
             state,
@@ -278,7 +272,7 @@ impl Service {
         };
         state.log.record(started)?;
 
-        // Both listeners and the vision worker stop on the same signal.
+        // Both listeners stop on the same signal.
         let (stop, _) = tokio::sync::watch::channel(false);
         let mut running = Running::new(stop);
         let endpoints = Endpoints {
@@ -303,8 +297,6 @@ struct Running {
         tokio::sync::oneshot::Sender<()>,
         tokio::task::JoinHandle<()>,
     )>,
-    /// Stops the vision worker as soon as the stop signal comes.
-    vision_stop: Option<tokio::task::JoinHandle<Result<(), ServeError>>>,
     keep_alive: Option<tokio::task::JoinHandle<()>>,
     /// Turns the caller's shutdown into the stop signal.
     stop_relay: Option<tokio::task::JoinHandle<()>>,
@@ -317,7 +309,6 @@ impl Running {
         Self {
             stop,
             session_closer: None,
-            vision_stop: None,
             keep_alive: None,
             stop_relay: None,
             network_listener: None,
@@ -342,7 +333,6 @@ impl Running {
         let Self {
             stop,
             session_closer,
-            vision_stop,
             keep_alive,
             stop_relay,
             network_listener,
@@ -378,16 +368,6 @@ impl Running {
             }
             None => Ok(()),
         };
-        let vision_result = match vision_stop {
-            Some(vision_stop) => vision_stop
-                .await
-                .map_err(|source| ServeError::BackgroundTask {
-                    task: "vision worker stop",
-                    source,
-                })
-                .and_then(|stopped| stopped),
-            None => Ok(()),
-        };
         // The tasks go first: a pipeline finishes its queued explanations on
         // the engine before the engine's models are unloaded (EXP-2).
         state.tasks.stop();
@@ -411,7 +391,6 @@ impl Running {
         network_result?;
         certificate_watcher_result?;
         keep_alive_result?;
-        vision_result?;
         stop_result?;
         closer_result?;
         stopped?;
@@ -450,21 +429,6 @@ async fn serve_until_stopped(
         tokio::spawn(Arc::clone(&state.sessions).run_closer(closed_connections, closer_stop));
     running.session_closer = Some((stop_closer, closer));
 
-    // The streams only the vision worker ends would hold the listeners'
-    // wait for their connections for ever, so the worker stops as soon as
-    // the signal comes and not after that wait (specs/0120, LCS-25). The
-    // task is noted before the worker starts: a start that fails part-way
-    // is stopped by it too.
-    let stopped = running.stopped();
-    let state_for_vision = state.clone();
-    running.vision_stop = Some(tokio::spawn(async move {
-        stopped.await;
-        stop_vision(&state_for_vision).await
-    }));
-    #[cfg(unix)]
-    if let Some(vision) = &state.vision {
-        vision.start()?;
-    }
     running.keep_alive = Some(tokio::spawn(keep_alive_loop(state.clone())));
     let app = router(state.clone());
     let stop = running.stop.clone();
@@ -520,61 +484,6 @@ async fn serve_until_stopped(
     .with_graceful_shutdown(running.stopped())
     .await
     .map_err(ServeError::Listener)
-}
-
-/// The SHA-256 of the first certificate of a PEM chain, as recorded when the
-/// listener opens (NET-5).
-#[cfg(unix)]
-fn open_vision(
-    config: Option<crate::vision::VisionConfig>,
-    store: &Arc<ModelStore>,
-    log: &Arc<SecurityLog>,
-    access: &Arc<AccessControl>,
-    records: Option<Arc<DecisionRecords>>,
-) -> Result<Option<Arc<crate::vision::VisionWorker>>, ServeError> {
-    config
-        .map(|config| {
-            crate::vision::VisionWorker::new(
-                config,
-                Arc::clone(store),
-                Arc::clone(log),
-                Arc::clone(access),
-                records.clone(),
-            )
-            .map(Arc::new)
-        })
-        .transpose()
-}
-
-#[cfg(not(unix))]
-fn open_vision(
-    config: Option<crate::vision::VisionConfig>,
-    _store: &Arc<ModelStore>,
-    _log: &Arc<SecurityLog>,
-    _access: &Arc<AccessControl>,
-) -> Result<(), ServeError> {
-    match config {
-        Some(config) => config.check(),
-        None => Ok(()),
-    }
-}
-
-#[cfg(unix)]
-async fn stop_vision(state: &AppState) -> Result<(), ServeError> {
-    let Some(vision) = state.vision.clone() else {
-        return Ok(());
-    };
-    tokio::task::spawn_blocking(move || vision.stop())
-        .await
-        .map_err(|source| ServeError::BackgroundTask {
-            task: "vision worker stop",
-            source,
-        })
-}
-
-#[cfg(not(unix))]
-async fn stop_vision(_state: &AppState) -> Result<(), ServeError> {
-    Ok(())
 }
 
 /// Waits until an aborted task has really stopped, since an abort only

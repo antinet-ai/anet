@@ -134,12 +134,6 @@ pub enum ServeError {
         code: String,
         message: String,
     },
-    #[error("The vision worker cannot be used as configured: {0}")]
-    VisionConfig(String),
-    #[error("The vision worker could not be started: {0}")]
-    VisionStart(String),
-    #[error("The service was started without a vision worker")]
-    VisionNotConfigured,
     #[error("The service was started without a typed-decision runner (--typed-runner)")]
     TypedNotConfigured,
     #[error("The typed-decision bundle is not usable: {0}")]
@@ -176,58 +170,12 @@ pub enum ServeError {
         peak_bytes: u64,
         reserved_bytes: u64,
     },
-    #[error("The vision worker is not available: {0}")]
-    VisionUnavailable(String),
-    #[error("The vision worker is serving as many requests as it can; try again")]
-    VisionBusy,
-    #[error("The vision worker did not answer within {seconds} seconds")]
-    VisionTimeout { seconds: u32 },
-    #[error("{0}")]
-    VisionEgressRefused(String),
-    #[error("{0}")]
-    VisionListenersRefused(String),
     #[error("The network listener cannot be opened: {0}")]
     NetworkConfig(String),
     #[error("No such console file")]
     ConsoleUnknown,
     #[error("A request made with the session cookie must carry x-anet-request: 1")]
     CrossSiteRequest,
-    #[error("All {0} vision file streams are in use")]
-    VisionStreamsFull(u32),
-    #[error("The vision worker's answer exceeds {limit} bytes")]
-    VisionAnswerTooLarge { limit: u64 },
-    #[error("No vision route is named {0:?}")]
-    VisionRouteUnknown(String),
-    #[error("Vision route {route:?} takes {allowed}, not {method}")]
-    VisionMethod {
-        route: String,
-        method: String,
-        allowed: &'static str,
-    },
-    #[error("The request body is over {limit} bytes")]
-    VisionBodyTooLarge { limit: u64 },
-    #[error("The request body type is not accepted here: {0}")]
-    VisionContentType(String),
-    #[error("No vision media is named {0:?}")]
-    VisionMediaUnknown(String),
-    #[error(
-        "No live view is named {0:?}: a camera and a task, or - for none, each of letters, digits, '-' or '_'"
-    )]
-    VisionLiveUnknown(String),
-    #[error("The vision worker is kept down: {0}")]
-    VisionStartRefused(String),
-    #[error("The vision bundle is refused: {0}")]
-    VisionBundleRefused(String),
-    #[error("The vision bundle is over {limit} bytes")]
-    VisionBundleTooLarge { limit: u64 },
-    #[error("Another vision bundle is being imported; try again when it is done")]
-    VisionImportBusy,
-    #[error("The model store has {available} bytes free, and the bundle needs {needed}")]
-    VisionImportNoSpace { needed: u64, available: u64 },
-    #[error("The active vision models are refused: {0}")]
-    VisionModelsRefused(String),
-    #[error("The active vision models changed since they were read; read them again")]
-    VisionModelsStale,
 }
 
 impl ServeError {
@@ -264,44 +212,28 @@ impl ServeError {
             | ServeError::Malformed(_)
             | ServeError::Refused(_)
             | ServeError::ModelRole { .. }
-            | ServeError::VisionBundleRefused(_)
             | ServeError::TypedImportRefused(_)
             | ServeError::ModelImportRefused(_)
-            | ServeError::BundleRefused(_)
-            | ServeError::VisionModelsRefused(_)
-            | ServeError::VisionEgressRefused(_)
-            | ServeError::VisionListenersRefused(_) => 400,
+            | ServeError::BundleRefused(_) => 400,
             ServeError::UnknownModel(_)
             | ServeError::UnknownTask(_)
             | ServeError::TaskNotReady { .. }
             | ServeError::NoExplanation(_)
             | ServeError::ExplanationUnknown(_)
-            | ServeError::VisionRouteUnknown(_)
-            | ServeError::VisionMediaUnknown(_)
-            | ServeError::VisionLiveUnknown(_)
             | ServeError::ConsoleUnknown
             | ServeError::Records(RecordsError::DecisionNeverRecorded(_)) => 404,
-            ServeError::VisionMethod { .. } => 405,
             ServeError::TypedBundle(_)
             | ServeError::TypedRefused { .. }
             | ServeError::TypedStateTruncated(_)
             | ServeError::TypedInputTooLong(_) => 422,
-            ServeError::VisionBodyTooLarge { .. }
-            | ServeError::VisionBundleTooLarge { .. }
-            | ServeError::BundleTooLarge { .. } => 413,
-            ServeError::VisionImportNoSpace { .. } => 507,
-            ServeError::VisionContentType(_) => 415,
-            ServeError::VisionAnswerTooLarge { .. } => 502,
-            ServeError::VisionTimeout { .. } => 504,
+            ServeError::BundleTooLarge { .. } => 413,
             ServeError::Store(StoreError::BundleNotFound(_)) => 404,
             ServeError::Store(StoreError::BundleLoaded(_) | StoreError::BundleIsBase { .. }) => 409,
             ServeError::ModelPinned(_)
             | ServeError::TaskNotLoaded(_)
             | ServeError::TaskInUse(_)
             | ServeError::TypedModelNotLoaded(_)
-            | ServeError::VisionImportBusy
             | ServeError::ModelImportBusy
-            | ServeError::VisionModelsStale
             | ServeError::Records(RecordsError::DecisionClosed { .. }) => 409,
             ServeError::QueueFull(_)
             | ServeError::TooManyInFlight(_)
@@ -318,20 +250,13 @@ impl ServeError {
             | ServeError::DecisionModelLoad(LoadDecisionModelError::RefusedElsewhere { .. })
             | ServeError::WorkerExited(_)
             | ServeError::CardRefused { .. }
-            | ServeError::VisionNotConfigured
             | ServeError::TypedNotConfigured
             | ServeError::TypedRunnerFailed { .. }
             | ServeError::TypedRuntimeMissing
-            | ServeError::TypedRunnerOverBudget { .. }
-            | ServeError::VisionUnavailable(_)
-            | ServeError::VisionStartRefused(_)
-            | ServeError::VisionBusy
-            | ServeError::VisionStreamsFull(_) => 503,
+            | ServeError::TypedRunnerOverBudget { .. } => 503,
             ServeError::WorkerConfig(_)
             | ServeError::WorkerStart(_)
-            | ServeError::VisionConfig(_)
             | ServeError::NetworkConfig(_)
-            | ServeError::VisionStart(_)
             | ServeError::WorkerCap { .. }
             | ServeError::WorkerLoad(_)
             | ServeError::Access(_)
@@ -433,12 +358,9 @@ impl ServeError {
             ServeError::WorkerLoad(_) => "load",
             ServeError::WorkerExited(_) => "worker_exited",
             ServeError::CardRefused { .. } => "card_refused",
-            ServeError::VisionConfig(_) => "vision_config",
             ServeError::NetworkConfig(_) => "network_config",
             ServeError::ConsoleUnknown => "unknown_console_file",
             ServeError::CrossSiteRequest => "cross_site_request",
-            ServeError::VisionStart(_) => "vision_worker_start",
-            ServeError::VisionNotConfigured => "vision_not_configured",
             ServeError::TypedNotConfigured => "typed_not_configured",
             ServeError::TypedBundle(_) => "typed_bundle",
             ServeError::TypedImportRefused(_) => "typed_import_refused",
@@ -453,26 +375,6 @@ impl ServeError {
             ServeError::TypedRunnerFailed { .. } => "typed_runner_failed",
             ServeError::TypedRuntimeMissing => "typed_runtime_missing",
             ServeError::TypedRunnerOverBudget { .. } => "typed_runner_over_budget",
-            ServeError::VisionUnavailable(_) => "vision_worker_unavailable",
-            ServeError::VisionBusy => "vision_worker_busy",
-            ServeError::VisionStreamsFull(_) => "vision_streams_full",
-            ServeError::VisionTimeout { .. } => "vision_worker_timeout",
-            ServeError::VisionAnswerTooLarge { .. } => "vision_answer_too_large",
-            ServeError::VisionRouteUnknown(_) => "unknown_route",
-            ServeError::VisionMethod { .. } => "method_not_allowed",
-            ServeError::VisionBodyTooLarge { .. } => "body_too_large",
-            ServeError::VisionContentType(_) => "unsupported_media_type",
-            ServeError::VisionMediaUnknown(_) => "unknown_media",
-            ServeError::VisionLiveUnknown(_) => "unknown_live_view",
-            ServeError::VisionStartRefused(_) => "vision_worker_unavailable",
-            ServeError::VisionBundleRefused(_) => "vision_bundle_refused",
-            ServeError::VisionBundleTooLarge { .. } => "body_too_large",
-            ServeError::VisionImportBusy => "vision_import_in_progress",
-            ServeError::VisionImportNoSpace { .. } => "insufficient_storage",
-            ServeError::VisionModelsRefused(_) => "vision_models_refused",
-            ServeError::VisionModelsStale => "vision_models_stale",
-            ServeError::VisionEgressRefused(_) => "vision_egress_refused",
-            ServeError::VisionListenersRefused(_) => "vision_listeners_refused",
         }
     }
 }

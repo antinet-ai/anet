@@ -531,9 +531,9 @@ fn site_key_cannot_sign_a_base_model() {
     ));
 }
 
-fn vision_spec(version: u64) -> BundleSpec {
+fn detector_spec(version: u64) -> BundleSpec {
     BundleSpec {
-        role: ModelRole::new("vision-7982161-rv1126b").unwrap(),
+        role: ModelRole::new("detector-7982161").unwrap(),
         kind: BundleKind::Base,
         version,
         base_bundle: None,
@@ -563,12 +563,12 @@ fn logged_events(site: &Site, name: &str) -> Vec<serde_json::Value> {
 fn a_signer_may_sign_only_the_roles_its_anchor_names() {
     let site = Site::new();
     let store = site.store();
-    let (source, _) = site.bundle("vision", b"{}", vision_spec(1), &site.second_vendor);
+    let (source, _) = site.bundle("detector", b"{}", detector_spec(1), &site.second_vendor);
 
     let result = store.import(&site.access.engineer, &source);
     assert!(
         matches!(&result, Err(StoreError::SignerRoleNotAllowed { signer, role })
-            if signer == "second-vendor" && role.as_str() == "vision-7982161-rv1126b"),
+            if signer == "second-vendor" && role.as_str() == "detector-7982161"),
         "{result:?}"
     );
     assert!(
@@ -600,7 +600,7 @@ fn a_signer_may_sign_only_the_roles_its_anchor_names() {
 #[test]
 fn a_bundle_whose_signer_lost_the_role_is_refused_on_open() {
     let site = Site::new();
-    let (source, digest) = site.bundle("vision", b"{}", vision_spec(1), &site.vendor);
+    let (source, digest) = site.bundle("detector", b"{}", detector_spec(1), &site.vendor);
     site.store().import(&site.access.engineer, &source).unwrap();
 
     let narrowed = ModelStore::new(

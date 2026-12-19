@@ -31,7 +31,6 @@ fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
         threads: NonZeroU32::new(2).unwrap(),
         tasks: Vec::new(),
         worker: common::engine_under_test(),
-        vision: None,
         network: None,
         console: None,
         typed_runner: None,

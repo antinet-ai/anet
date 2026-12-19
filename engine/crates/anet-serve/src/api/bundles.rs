@@ -1,41 +1,24 @@
-//! `POST /v1/bundles` (specs/0086, PSM-1 to PSM-5): a signed bundle that is
-//! not a vision bundle, such as a decision model or an inference runtime,
-//! arrives over the connection as its envelope and files and goes into the
-//! model store after the store's own signature, role and digest checks.
+//! `POST /v1/bundles` (specs/0086, PSM-1 to PSM-5): a signed bundle, such
+//! as a decision model or an inference runtime, arrives over the connection
+//! as its envelope and files and goes into the model store after the
+//! store's own signature, role and digest checks.
 //! `DELETE /v1/bundles/{digest}` (specs/0144, LCF-4) removes a stored bundle
 //! that nothing has loaded.
 
 use super::body::IMPORT_PIECE_WAIT;
 use super::signed_bundle::{
-    BundleChecks, BundleRead, ImportedBundle, RefusedBundle, import_signed_bundle, record_refusal,
+    BundleRead, ImportedBundle, RefusedBundle, import_signed_bundle, record_refusal,
 };
 use super::{ApiError, AppState};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
-use anet_trust::vision::VisionRole;
-use anet_trust::{Action, CheckedManifest, SecurityEventKind, Session, Sha256Digest};
+use anet_trust::{Action, SecurityEventKind, Session, Sha256Digest};
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::HeaderMap;
 use serde::Serialize;
 use std::collections::BTreeSet;
-
-/// The general route's one check of its own: vision bundles go through the
-/// vision route, which checks the chip and the config (PSM-4).
-struct GeneralBundle;
-
-impl BundleChecks for GeneralBundle {
-    fn check_manifest(&self, checked: &CheckedManifest) -> Result<(), ServeError> {
-        if VisionRole::of(&checked.manifest.role).is_some() {
-            return Err(ServeError::BundleRefused(format!(
-                "{} is a vision role; import vision bundles with `anet vision import`",
-                checked.manifest.role
-            )));
-        }
-        Ok(())
-    }
-}
 
 pub(super) async fn import(
     State(state): State<AppState>,
@@ -65,7 +48,6 @@ pub(super) async fn import(
         too_large: |limit| ServeError::BundleTooLarge { limit },
         max_bytes: settings.model_max_import_bytes,
         wait: IMPORT_PIECE_WAIT,
-        checks: &GeneralBundle,
         refusal_event: SecurityEventKind::BundleImportRefused,
     };
     let imported = import_signed_bundle(
@@ -89,9 +71,9 @@ pub struct RemovedBundle {
 
 /// Every bundle something in the service has in use: the engine's and the
 /// speech models that are loaded, the typed models and the runtime their
-/// runners load, the tasks' models and runtimes, and the vision tier's
-/// active set. A typed model's runtime is not told apart, so every typed
-/// runtime bundle counts as in use while any typed model is loaded.
+/// runners load, and the tasks' models and runtimes. A typed model's
+/// runtime is not told apart, so every typed runtime bundle counts as in
+/// use while any typed model is loaded.
 fn bundles_in_use(
     state: &AppState,
     session: &Session,
@@ -123,7 +105,6 @@ fn bundles_in_use(
         );
     }
     in_use.extend(state.tasks.loaded_bundles());
-    in_use.extend(state.settings().vision_models);
     Ok(in_use)
 }
 

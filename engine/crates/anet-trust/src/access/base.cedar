@@ -87,20 +87,6 @@ when { principal.purpose == "product" };
 @id("security-admin-bindings")
 permit(principal in Role::"SecurityAdmin", action == Action::"ManageBindings", resource is Engine);
 
-@id("observer-vision")
-permit(principal in Role::"Observer", action == Action::"ViewVision", resource is Engine);
-@id("operator-vision")
-permit(principal in Role::"Operator", action == Action::"ViewVision", resource is Engine);
-@id("supervisor-vision")
-permit(principal in Role::"Supervisor", action == Action::"ViewVision", resource is Engine);
-@id("engineer-vision")
-permit(principal in Role::"Engineer", action in [Action::"ViewVision", Action::"ManageCameras", Action::"ManageVisionTasks"], resource is Engine);
-@id("configure-admin-vision")
-permit(principal in Role::"ConfigureAdmin", action in [Action::"ViewVision", Action::"ManageCameras", Action::"ManageVisionTasks", Action::"ManageVisionLibraries", Action::"ManageVisionSystem"], resource is Engine);
-@id("product-program-vision")
-permit(principal is Program, action in [Action::"ViewVision", Action::"ManageCameras", Action::"ManageVisionTasks"], resource is Engine)
-when { principal.purpose == "product" };
-
 // Every principal on itself.
 @id("person-own-session")
 permit(principal is Person, action == Action::"EndSession", resource is Person)

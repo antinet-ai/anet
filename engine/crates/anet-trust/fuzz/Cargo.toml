@@ -43,10 +43,3 @@ path = "fuzz_targets/security_log.rs"
 test = false
 doc = false
 bench = false
-
-[[bin]]
-name = "vision_archive"
-path = "fuzz_targets/vision_archive.rs"
-test = false
-doc = false
-bench = false

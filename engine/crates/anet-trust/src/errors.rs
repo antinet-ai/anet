@@ -558,20 +558,3 @@ pub enum SecurityLogError {
     #[error("A permit for {action} does not allow reading the security log")]
     NotPermitted { action: crate::access::Action },
 }
-
-/// Why a bundle is not a vision model bundle (specs/0032, VMT-2).
-#[derive(Debug, thiserror::Error)]
-pub enum VisionBundleError {
-    #[error("{0} is not a vision role; a vision role is vision-<algorithm code>-<chip>")]
-    Role(String),
-    #[error("{0:?} is not an algorithm code of 1 to 16 digits")]
-    AlgorithmCode(String),
-    #[error(
-        "{0:?} is not a chip a vision bundle may be built for: bm1688, cv186x, rk3576, rv1126b or x86"
-    )]
-    Chip(String),
-    #[error("the vision bundle's files are not of the vision bundle shape: {0}")]
-    Shape(String),
-    #[error("the vision bundle's config.json does not agree with its role: {0}")]
-    Config(String),
-}

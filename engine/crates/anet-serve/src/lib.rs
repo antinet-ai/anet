@@ -22,7 +22,6 @@ pub mod service;
 pub mod sessions;
 pub mod transcription;
 pub mod typed;
-pub mod vision;
 pub mod worker;
 
 pub use certificate_reload::{CERTIFICATE_CHECK_INTERVAL, CertificateFiles};

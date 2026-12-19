@@ -14,8 +14,6 @@ pub mod store;
 pub mod typed;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod verified_chunks;
-pub mod vision;
-pub mod vision_archive;
 #[cfg(any(windows, test))]
 mod windows_acl;
 #[cfg(windows)]
@@ -25,7 +23,7 @@ pub use access::{
     AccessConfig, AccessControl, Action, Binding, Clock, Password, PeerAccount, PeerIdentity,
     Permit, PrincipalKind, ProgramPurpose, Resource, Role, ServeDevice, ServePriority,
     ServeSettings, Session, SessionId, Settings, SystemClock, TaskDevice, TaskSettings,
-    VisionEgress, VisionGb28181Listeners, VisionOpenvinoDevice, client_authority_digest,
+    client_authority_digest,
 };
 pub use bundle::VerifiedBundle;
 pub use digest::Sha256Digest;
@@ -46,7 +44,6 @@ pub use typed::{
 pub use verified_chunks::{
     ChunkReadError, VERIFIED_CHUNK_BYTES, VerifiedChunkReader, VerifiedChunks,
 };
-pub use vision::{VisionBundleFiles, VisionChip, VisionRole};
 
 pub const ENVELOPE_FILE_NAME: &str = "bundle.dsse.json";
 

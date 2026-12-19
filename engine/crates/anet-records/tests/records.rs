@@ -622,17 +622,17 @@ fn reading_and_shredding_need_their_permits() {
 /// round-trips, and the shape written before them still reads.
 #[test]
 fn optional_scores_and_further_models_round_trip() {
-    let mut vision = decision(Utc::now(), 7);
-    vision.further_models = vec![anet_records::ModelReference {
+    let mut several_models = decision(Utc::now(), 7);
+    several_models.further_models = vec![anet_records::ModelReference {
         digest: digest(9),
         version: 2,
     }];
-    vision.confidence = None;
-    vision.threshold = None;
-    let text = serde_json::to_string(&vision).unwrap();
+    several_models.confidence = None;
+    several_models.threshold = None;
+    let text = serde_json::to_string(&several_models).unwrap();
     assert_eq!(
         serde_json::from_str::<DecisionInput>(&text).unwrap(),
-        vision
+        several_models
     );
 
     let older = serde_json::to_value(decision(Utc::now(), 8)).unwrap();

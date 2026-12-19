@@ -23,7 +23,6 @@ async fn list_status_run_and_import_work_over_the_socket() {
         threads: NonZeroU32::new(2).unwrap(),
         tasks: Vec::new(),
         worker: None,
-        vision: None,
         network: None,
         console: None,
         typed_runner: None,

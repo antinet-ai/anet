@@ -2,11 +2,10 @@
 //! field order, sorted lists and a serial number derived from the content,
 //! so the same inputs give the same bytes.
 
-use crate::accelerators_lock::{AcceleratorItems, CardRequirements};
+use crate::accelerators_lock::{AcceleratorItems, CardRequirements, PinnedItem};
 use crate::bundles::BundleComponent;
 use crate::cuda::CudaRelease;
 use crate::graph::{CrateOrigin, ResolvedCrate};
-use crate::vision_lock::{ItemSource, VisionItem};
 use anet_trust::Sha256Digest;
 use serde::Serialize;
 
@@ -229,55 +228,21 @@ fn bundle_component(bundle: &BundleComponent) -> Component {
     }
 }
 
-/// The lock a pinned item comes from: the vision tier's (specs/0036) or the
-/// accelerators' (specs/0104).
-#[derive(Clone, Copy)]
-enum PinnedLock {
-    Vision,
-    Accelerators,
+fn pinned_item_reference(item: &PinnedItem) -> String {
+    format!("anet-accelerators-lock:{}@{}", item.name, item.version)
 }
 
-impl PinnedLock {
-    fn reference_prefix(self) -> &'static str {
-        match self {
-            Self::Vision => "anet-vision-lock",
-            Self::Accelerators => "anet-accelerators-lock",
-        }
-    }
-}
-
-fn pinned_item_reference(item: &VisionItem, lock: PinnedLock) -> String {
-    format!("{}:{}@{}", lock.reference_prefix(), item.name, item.version)
-}
-
-fn vision_item_reference(item: &VisionItem) -> String {
-    pinned_item_reference(item, PinnedLock::Vision)
-}
-
-/// A pinned item of a lock (specs/0036, VRL-10; specs/0104, CFU-3): its type
+/// A pinned item of the accelerators lock (specs/0104, CFU-3): its type
 /// follows its kind, and its hash is that of what the lock fetched.
-fn pinned_item_component(item: &VisionItem, lock: PinnedLock) -> Component {
+fn pinned_item_component(item: &PinnedItem) -> Component {
     let kind = match item.kind.as_str() {
         "model" => "machine-learning-model",
         "font" => "file",
         _ => "library",
     };
-    let (external_references, mut properties) = match &item.source {
-        ItemSource::Url(url) => (
-            vec![ExternalReference {
-                url: url.clone(),
-                kind: "distribution",
-            }],
-            Vec::new(),
-        ),
-        ItemSource::StorePath(path) => {
-            (Vec::new(), vec![property("anet:store-path", path.clone())])
-        }
-    };
-    properties.push(property("anet:vision-lock-kind", item.kind.clone()));
     Component {
         kind,
-        bom_ref: pinned_item_reference(item, lock),
+        bom_ref: pinned_item_reference(item),
         name: item.name.clone(),
         version: Some(item.version.clone()),
         hashes: vec![sha256(&item.sha256)],
@@ -285,9 +250,12 @@ fn pinned_item_component(item: &VisionItem, lock: PinnedLock) -> Component {
             expression: item.licence.clone(),
         }],
         purl: None,
-        external_references,
+        external_references: vec![ExternalReference {
+            url: item.url.clone(),
+            kind: "distribution",
+        }],
         components: Vec::new(),
-        properties,
+        properties: vec![property("anet:lock-kind", item.kind.clone())],
     }
 }
 
@@ -435,27 +403,17 @@ pub fn write_bom(
     release: &Release,
     crates: &[ResolvedCrate],
     bundles: &[BundleComponent],
-    vision_items: &[VisionItem],
     accelerators: Option<&AcceleratorItems>,
     cuda: Option<&CudaRelease>,
 ) -> Result<Vec<u8>, serde_json::Error> {
     let engine = engine_component(release);
     let mut components: Vec<Component> = crates.iter().map(crate_component).collect();
     components.extend(bundles.iter().map(bundle_component));
-    components.extend(
-        vision_items
-            .iter()
-            .map(|item| pinned_item_component(item, PinnedLock::Vision)),
-    );
     let accelerator_externals = accelerators.map_or(&[][..], |items| items.externals.as_slice());
-    components.extend(
-        accelerator_externals
-            .iter()
-            .map(|item| pinned_item_component(item, PinnedLock::Accelerators)),
-    );
+    components.extend(accelerator_externals.iter().map(pinned_item_component));
     let mut accelerator_references: Vec<String> = accelerator_externals
         .iter()
-        .map(|item| pinned_item_reference(item, PinnedLock::Accelerators))
+        .map(pinned_item_reference)
         .collect();
     if let Some(items) = accelerators {
         components.extend(card_requirement_components(&items.requirements));
@@ -478,15 +436,10 @@ pub fn write_bom(
             .iter()
             .filter(|resolved| resolved.is_workspace_member)
             .map(|resolved| cargo_purl(&resolved.name, &resolved.version))
-            .chain(vision_items.iter().map(vision_item_reference))
             .chain(accelerator_references.iter().cloned())
             .collect(),
     });
-    for reference in vision_items
-        .iter()
-        .map(vision_item_reference)
-        .chain(accelerator_references)
-    {
+    for reference in accelerator_references {
         dependencies.push(Dependency {
             reference,
             depends_on: Vec::new(),

@@ -30,15 +30,10 @@ pub enum Action {
     UnloadModel,
     ManageBindings,
     Embed,
-    ViewVision,
-    ManageCameras,
-    ManageVisionTasks,
-    ManageVisionLibraries,
-    ManageVisionSystem,
 }
 
 impl Action {
-    pub const ALL: [Action; 29] = [
+    pub const ALL: [Action; 24] = [
         Action::LoadModel,
         Action::Decide,
         Action::ReadExplanation,
@@ -63,11 +58,6 @@ impl Action {
         Action::UnloadModel,
         Action::ManageBindings,
         Action::Embed,
-        Action::ViewVision,
-        Action::ManageCameras,
-        Action::ManageVisionTasks,
-        Action::ManageVisionLibraries,
-        Action::ManageVisionSystem,
     ];
 
     /// Declared in the schema for the training-loop spec, with no
@@ -106,18 +96,13 @@ impl Action {
             Action::UnloadModel => "UnloadModel",
             Action::ManageBindings => "ManageBindings",
             Action::Embed => "Embed",
-            Action::ViewVision => "ViewVision",
-            Action::ManageCameras => "ManageCameras",
-            Action::ManageVisionTasks => "ManageVisionTasks",
-            Action::ManageVisionLibraries => "ManageVisionLibraries",
-            Action::ManageVisionSystem => "ManageVisionSystem",
         }
     }
 
     /// Permitted checks of these actions are recorded (ACC-19); the four
     /// decision actions are carried by the decision records already, and a
-    /// chat, an embedding, a models listing or a vision read happens per
-    /// request (specs/0015, SRV-24; specs/0023, VEN-21; specs/0031, VW-8).
+    /// chat, an embedding or a models listing happens per request
+    /// (specs/0015, SRV-24; specs/0023, VEN-21).
     pub fn is_recorded_when_permitted(self) -> bool {
         !matches!(
             self,
@@ -128,7 +113,6 @@ impl Action {
                 | Action::Chat
                 | Action::ReadModels
                 | Action::Embed
-                | Action::ViewVision
         )
     }
 }

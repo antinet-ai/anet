@@ -344,29 +344,17 @@ mod tests {
             ReadModels,
             UnloadModel,
             ManageBindings,
-            ViewVision,
-            ManageCameras,
-            ManageVisionTasks,
-            ManageVisionLibraries,
-            ManageVisionSystem,
         ];
         let task_actions = [Decide, ReadExplanation, ActOnDecision, ChangeThreshold];
         let model_actions = [Chat, Embed];
         let table: Vec<(PrincipalRecord, Vec<Action>)> = vec![
             (
                 person("observer", &[Role::Observer]),
-                vec![ReadExplanation, ReadDecisionRecords, ReadModels, ViewVision],
+                vec![ReadExplanation, ReadDecisionRecords, ReadModels],
             ),
             (
                 person("operator", &[Role::Operator]),
-                vec![
-                    ReadExplanation,
-                    ActOnDecision,
-                    Chat,
-                    Embed,
-                    ReadModels,
-                    ViewVision,
-                ],
+                vec![ReadExplanation, ActOnDecision, Chat, Embed, ReadModels],
             ),
             (
                 person("supervisor", &[Role::Supervisor]),
@@ -378,7 +366,6 @@ mod tests {
                     Chat,
                     Embed,
                     ReadModels,
-                    ViewVision,
                 ],
             ),
             (
@@ -397,9 +384,6 @@ mod tests {
                     Embed,
                     ReadModels,
                     UnloadModel,
-                    ViewVision,
-                    ManageCameras,
-                    ManageVisionTasks,
                 ],
             ),
             (
@@ -417,11 +401,6 @@ mod tests {
                     Embed,
                     ReadModels,
                     UnloadModel,
-                    ViewVision,
-                    ManageCameras,
-                    ManageVisionTasks,
-                    ManageVisionLibraries,
-                    ManageVisionSystem,
                 ],
             ),
             (
@@ -446,9 +425,6 @@ mod tests {
                     Embed,
                     ReadModels,
                     UnloadModel,
-                    ViewVision,
-                    ManageCameras,
-                    ManageVisionTasks,
                 ],
             ),
             (
@@ -699,5 +675,17 @@ mod tests {
                 "{action} is missing from the schema"
             );
         }
+    }
+
+    /// TWI-12: a site policy that names the vision tier's actions still
+    /// validates, and the base policies grant none of them.
+    #[test]
+    fn site_policies_naming_the_vision_actions_still_open() {
+        let engine = PolicyEngine::new().unwrap();
+        let legacy = r#"@id("cameras")
+permit(principal in Role::"Engineer", action in [Action::"ViewVision", Action::"ManageCameras", Action::"ManageVisionTasks", Action::"ManageVisionLibraries", Action::"ManageVisionSystem"], resource is Engine);"#;
+        assert!(engine.combine(legacy).is_ok());
+        assert!(!BASE_POLICY_TEXT.contains("Vision"));
+        assert!(!BASE_POLICY_TEXT.contains("ManageCameras"));
     }
 }

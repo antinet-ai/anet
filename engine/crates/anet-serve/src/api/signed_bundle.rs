@@ -1,7 +1,5 @@
 //! A signed bundle read from a request body: the envelope, then each file
-//! its manifest lists, in order (specs/0032 VMT-5, specs/0086 PSM-1). The
-//! vision route and the general bundle route share it and pass what
-//! differs between them as a `BundleChecks`.
+//! its manifest lists, in order (specs/0086 PSM-1).
 
 use super::AppState;
 use super::body::{BodyReader, create_staged_file};
@@ -79,38 +77,14 @@ fn run_blocking<T>(work: impl FnOnce() -> T) -> T {
     }
 }
 
-/// The checks that differ between the routes that take signed bundles.
-pub(super) trait BundleChecks: Sync {
-    /// Checks the verified manifest before any file byte is read.
-    fn check_manifest(&self, checked: &CheckedManifest) -> Result<(), ServeError>;
-    /// Whether a file's bytes are kept in memory for `check_content`.
-    fn keeps(&self, _name: &str) -> bool {
-        false
-    }
-    /// The reason a kept file's content is refused, if it is.
-    fn check_content(
-        &self,
-        _checked: &CheckedManifest,
-        _name: &str,
-        _bytes: &[u8],
-    ) -> Option<String> {
-        None
-    }
-    /// Runs once the bundle is known to be new, before anything is staged.
-    fn before_staging(&self, _total_bytes: u64, _staging: &Path) -> Result<(), ServeError> {
-        Ok(())
-    }
-}
-
 /// How one route reads a signed bundle.
-pub(super) struct BundleRead<'a> {
+pub(super) struct BundleRead {
     /// The error a refused bundle is answered with.
     pub refused: fn(String) -> ServeError,
     /// The error a bundle over `max_bytes` is answered with.
     pub too_large: fn(u64) -> ServeError,
     pub max_bytes: u64,
     pub wait: Duration,
-    pub checks: &'a dyn BundleChecks,
     /// The security event a refusal before the store is recorded as.
     pub refusal_event: SecurityEventKind,
 }
@@ -142,10 +116,9 @@ async fn read_and_import(
     headers: &HeaderMap,
     body: Body,
     staging: &Path,
-    read: &BundleRead<'_>,
+    read: &BundleRead,
     import_hold: Option<super::ModelImportHold>,
 ) -> Result<ImportedBundle, Box<ImportRefusal>> {
-    let checks = read.checks;
     let envelope_bytes = envelope_length(headers, read.refused)?;
     let mut reader = BodyReader {
         refuse: read.refused,
@@ -168,7 +141,6 @@ async fn read_and_import(
             .map_err(|error| ServeError::Engine(format!("the envelope check failed: {error}")))?
             .map_err(|error| (read.refused)(error.to_string()))?;
     let refuse = |error: ServeError| ImportRefusal::before_store(error, known(&checked));
-    checks.check_manifest(&checked).map_err(refuse)?;
     let total = checked
         .manifest
         .files
@@ -201,26 +173,17 @@ async fn read_and_import(
         reader.expect_end().await.map_err(refuse)?;
         return Ok(imported(true));
     }
-    checks.before_staging(total, staging).map_err(refuse)?;
-
     for listed in &checked.manifest.files {
         let path = staging.join(&listed.name);
         let mut file = run_blocking(|| create_staged_file(&path))?;
-        let mut kept = Vec::new();
-        let keep = checks.keeps(&listed.name);
         reader
             .read_exact(listed.size, &listed.name, |piece| {
-                if keep {
-                    kept.extend_from_slice(piece);
-                }
                 run_blocking(|| file.write_all(piece)).map_err(ServeError::io("write", &path))
             })
             .await
             .map_err(refuse)?;
         run_blocking(|| file.sync_all()).map_err(ServeError::io("sync", &path))?;
-        let content_refused = if keep {
-            checks.check_content(&checked, &listed.name, &kept)
-        } else if listed.name.ends_with(".onnx") {
+        let content_refused = if listed.name.ends_with(".onnx") {
             // An ONNX file may name data outside itself, which a runtime
             // would read from wherever it runs; none is stored (specs/0037,
             // OVN-5).
@@ -297,7 +260,7 @@ pub(super) async fn import_signed_bundle(
     session: &Session,
     headers: &HeaderMap,
     body: Body,
-    read: BundleRead<'_>,
+    read: BundleRead,
     import_hold: Option<super::ModelImportHold>,
 ) -> Result<ImportedBundle, ServeError> {
     let principal = state.access.pseudonym(session.principal())?;

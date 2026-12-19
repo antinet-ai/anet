@@ -307,193 +307,19 @@ fn older_and_reused_releases_are_refused() {
     ));
 }
 
-/// A Linux release carrying `archive` as its vision tier (specs/0036).
-#[cfg(unix)]
-fn signed_with_vision(role: &str, version: u64, archive: &[u8]) -> Signed {
-    let names: Vec<String> = release_files(PLATFORM).into_iter().collect();
-    let release = signed_with(&names, role, BundleKind::Base, version);
-    std::fs::write(release.folder.join(VISION_ARCHIVE), archive).unwrap();
-    std::fs::remove_file(release.folder.join(ENVELOPE_FILE_NAME)).unwrap();
-    sign_bundle_directory(
-        &release.folder,
-        &BundleSpec {
-            role: ModelRole::new(role).unwrap(),
-            kind: BundleKind::Base,
-            version,
-            base_bundle: None,
-            entry: "anet".to_string(),
-        },
-        &release.keys,
-    )
-    .unwrap();
-    release
-}
-
-#[cfg(unix)]
-fn vision_archive() -> Vec<u8> {
-    let tree = anet_test_support::private_temp_dir();
-    std::fs::create_dir_all(tree.path().join("bin")).unwrap();
-    std::fs::create_dir_all(tree.path().join("lib")).unwrap();
-    std::fs::write(tree.path().join("bin/anet-vision"), b"worker").unwrap();
-    std::fs::set_permissions(
-        tree.path().join("bin/anet-vision"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
-    std::fs::write(tree.path().join("lib/libz.so.1"), b"library").unwrap();
-    std::os::unix::fs::symlink("libz.so.1", tree.path().join("lib/libz.so")).unwrap();
-    let mut archive = Vec::new();
-    anet_trust::vision_archive::write_archive(tree.path(), &mut archive).unwrap();
-    archive
-}
-
-#[cfg(unix)]
+/// specs/0147, TWI-12: a release built while the vision tier was in the
+/// engine lists its archive, and this engine no longer takes it.
 #[test]
-fn a_linux_release_carries_the_vision_tier_and_installs_it_unpacked() {
-    use std::os::unix::fs::PermissionsExt;
-    let release = signed_with_vision("engine-linux-x86-64", 4, &vision_archive());
-    let checked = check_release(&release.folder, &anchors_of(&release.keys), PLATFORM).unwrap();
-    assert!(checked.has_vision);
-    // The offered folder holds no tree: nothing to compare, and no --vision.
-    verify_vision_in_place(&checked).unwrap();
-    assert!(matches!(
-        check_vision_paths(&checked, Path::new("/x"), Path::new("/y")),
-        Err(ReleaseError::VisionNotUnpacked(_))
-    ));
-    let prefix = anet_test_support::private_temp_dir();
-    assert!(install_release(&checked, prefix.path()).unwrap());
-    let installed = release_folder(prefix.path(), 4);
-    let vision = installed.join(VISION_FOLDER);
-    let mode = |path: &str| {
-        std::fs::metadata(vision.join(path))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777
-    };
-    assert_eq!(mode("bin/anet-vision"), 0o755);
-    assert_eq!(mode("lib/libz.so.1"), 0o644);
-    assert_eq!(
-        std::fs::read_link(vision.join("lib/libz.so")).unwrap(),
-        PathBuf::from("libz.so.1")
-    );
-
-    // VRL-7: the installed folder checks with its tree, and every change
-    // to the tree is found.
-    let reinstalled = check_release_folder(
-        &installed,
-        &anchors_of(&release.keys),
-        PLATFORM,
-        EngineVariant::Cpu,
-        true,
-    )
-    .unwrap();
-    verify_files_in_place(&reinstalled).unwrap();
-    verify_vision_in_place(&reinstalled).unwrap();
-    std::fs::write(vision.join("lib/extra.so"), b"planted").unwrap();
-    assert!(matches!(
-        verify_vision_in_place(&reinstalled),
-        Err(ReleaseError::VisionArchive(
-            anet_trust::vision_archive::VisionArchiveError::Mismatch { .. }
-        ))
-    ));
-    std::fs::remove_file(vision.join("lib/extra.so")).unwrap();
-    std::fs::set_permissions(
-        vision.join("bin/anet-vision"),
-        std::fs::Permissions::from_mode(0o777),
-    )
-    .unwrap();
-    assert!(verify_vision_in_place(&reinstalled).is_err());
-    std::fs::set_permissions(
-        vision.join("bin/anet-vision"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    verify_vision_in_place(&reinstalled).unwrap();
-
-    // An offered folder never brings its own tree.
-    std::fs::create_dir(release.folder.join(VISION_FOLDER)).unwrap();
-    assert!(
-        refusal(check_release(
-            &release.folder,
-            &anchors_of(&release.keys),
-            PLATFORM
-        ))
-        .contains("not a regular file")
-    );
-
-    // VRL-8: the worker and its install must be the release's own.
-    let executable = vision.join("bin/anet-vision");
-    check_vision_paths(&reinstalled, &executable, &vision).unwrap();
-    let elsewhere = anet_test_support::private_temp_dir();
-    std::fs::create_dir_all(elsewhere.path().join("bin")).unwrap();
-    std::fs::write(elsewhere.path().join("bin/anet-vision"), b"unsigned").unwrap();
-    assert!(matches!(
-        check_vision_paths(
-            &reinstalled,
-            &elsewhere.path().join("bin/anet-vision"),
-            &vision
-        ),
-        Err(ReleaseError::VisionOutsideRelease {
-            option: "--vision",
-            ..
-        })
-    ));
-    assert!(matches!(
-        check_vision_paths(&reinstalled, &executable, elsewhere.path()),
-        Err(ReleaseError::VisionOutsideRelease {
-            option: "--vision-install",
-            ..
-        })
-    ));
-    let linked = elsewhere.path().join("linked");
-    std::os::unix::fs::symlink(&vision, &linked).unwrap();
-    check_vision_paths(&reinstalled, &linked.join("bin/anet-vision"), &linked).unwrap();
-}
-
-#[cfg(unix)]
-#[test]
-fn a_release_without_the_vision_tier_serves_no_vision() {
-    let release = signed(5);
-    let checked = check_release(&release.folder, &anchors_of(&release.keys), PLATFORM).unwrap();
-    assert!(!checked.has_vision);
-    assert!(matches!(
-        check_vision_paths(&checked, Path::new("/x"), Path::new("/y")),
-        Err(ReleaseError::NoVisionInRelease(5))
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn only_linux_releases_carry_the_vision_tier() {
-    let release = signed_with_vision("engine-macos-aarch64", 1, &vision_archive());
-    // The macOS file list differs only in its library; the vision archive is
-    // refused before the list is compared.
+fn a_release_carrying_the_vision_archive_is_refused() {
+    let mut names: Vec<String> = release_files(PLATFORM).into_iter().collect();
+    names.push("anet-vision.tar".to_string());
+    let release = signed_with(&names, "engine-linux-x86-64", BundleKind::Base, 4);
     let reason = refusal(check_release(
         &release.folder,
         &anchors_of(&release.keys),
-        Platform::MacosAarch64,
+        PLATFORM,
     ));
-    assert!(reason.contains(VISION_ARCHIVE), "{reason}");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_damaged_vision_archive_installs_nothing() {
-    let mut archive = vision_archive();
-    let length = archive.len();
-    archive.truncate(length - 1024 - 200);
-    archive.extend(std::iter::repeat_n(0u8, 200));
-    let release = signed_with_vision("engine-linux-x86-64", 6, &archive);
-    let checked = check_release(&release.folder, &anchors_of(&release.keys), PLATFORM).unwrap();
-    let prefix = anet_test_support::private_temp_dir();
-    assert!(matches!(
-        install_release(&checked, prefix.path()),
-        Err(ReleaseError::VisionArchive(_))
-    ));
-    assert!(!release_folder(prefix.path(), 6).exists());
-    assert!(!prefix.path().join("releases/6.partial").exists());
-    assert!(ReleaseState::read(prefix.path()).unwrap().is_none());
+    assert!(reason.contains("anet-vision.tar"), "{reason}");
 }
 
 /// specs/0106, CRL-1 and CRL-2: a build without the CUDA features is the
@@ -527,7 +353,6 @@ fn an_engine_takes_only_releases_of_its_own_variant() {
         &anchors_of(&cuda.keys),
         PLATFORM,
         EngineVariant::Cuda,
-        false,
     )
     .unwrap();
     assert_eq!(accepted.number, 2);
@@ -537,7 +362,6 @@ fn an_engine_takes_only_releases_of_its_own_variant() {
         &anchors_of(&cpu.keys),
         PLATFORM,
         EngineVariant::Cuda,
-        false,
     ));
     assert!(reason.contains("engine-linux-x86-64-cuda"), "{reason}");
 }

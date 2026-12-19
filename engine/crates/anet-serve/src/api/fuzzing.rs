@@ -55,7 +55,7 @@ pub fn import_descriptions(body: &[u8]) {
     super::model_import::fuzz_description(body, SETTINGS.model_max_import_bytes);
 }
 
-/// The login, model, settings and password bodies, and the vision tier's.
+/// The login, model, settings and password bodies.
 pub fn administration_bodies(body: &[u8]) {
     let _ = parse_body::<LoginRequest>(body, &SETTINGS);
     let _ = parse_body::<ModelRequest>(body, &SETTINGS);
@@ -63,10 +63,4 @@ pub fn administration_bodies(body: &[u8]) {
         let _ = settings.validate();
     }
     let _ = parse_body::<super::console::PasswordChange>(body, &SETTINGS);
-    #[cfg(unix)]
-    {
-        let _ = parse_body::<super::vision_egress::VisionEgressSet>(body, &SETTINGS);
-        let _ = parse_body::<super::vision_listeners::VisionListenersSet>(body, &SETTINGS);
-        let _ = parse_body::<super::vision_models::ChangeVisionModels>(body, &SETTINGS);
-    }
 }

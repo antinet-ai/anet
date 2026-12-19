@@ -27,7 +27,7 @@ pub use program_login::{CHALLENGE_LIFETIME_SECONDS, Challenge, LOGIN_PAYLOAD_TYP
 pub use roles::{PrincipalKind, ProgramPurpose, Role};
 pub use sessions::{
     ServeDevice, ServePriority, ServeSettings, Session, SessionEndReason, SessionId, Settings,
-    TaskDevice, TaskSettings, VisionEgress, VisionGb28181Listeners, VisionOpenvinoDevice,
+    TaskDevice, TaskSettings,
 };
 
 use crate::digest::Sha256Digest;
@@ -308,10 +308,12 @@ impl AccessControl {
                 }
             })?;
         let policies = engine.combine(&site_policy_text)?;
-        let settings: Settings = serde_json::from_slice(&store.read(store::SETTINGS_FILE)?)
-            .map_err(|error| AccessError::MalformedStore {
-                file: store::SETTINGS_FILE,
-                reason: error.to_string(),
+        let settings =
+            Settings::from_stored(&store.read(store::SETTINGS_FILE)?).map_err(|error| {
+                AccessError::MalformedStore {
+                    file: store::SETTINGS_FILE,
+                    reason: error.to_string(),
+                }
             })?;
         settings.validate()?;
         let bindings = if store.exists(store::BINDINGS_FILE)? {

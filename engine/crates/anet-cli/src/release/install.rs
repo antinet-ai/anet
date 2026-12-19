@@ -2,11 +2,7 @@
 //! (REL-5): `<prefix>/releases/<number>` holds each release, and
 //! `<prefix>/release-state.json` the highest one ever installed.
 
-#[cfg(unix)]
-use super::VISION_FOLDER;
-use super::{
-    EXECUTABLES, LINUX_EXECUTABLES, Release, ReleaseError, VISION_ARCHIVE, check_file, io_error,
-};
+use super::{EXECUTABLES, LINUX_EXECUTABLES, Release, ReleaseError, check_file, io_error};
 use anet_trust::{ENVELOPE_FILE_NAME, Sha256Digest};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -195,31 +191,7 @@ fn copy_release(release: &Release, partial: &Path) -> Result<(), ReleaseError> {
         .write_all(&release.envelope)
         .and_then(|()| envelope.sync_all())
         .map_err(io_error("write", &envelope_path))?;
-    if release.has_vision {
-        unpack_vision(partial)?;
-    }
     sync_folder(partial)
-}
-
-/// VRL-6: the archive just copied and hashed is unpacked beside it, so the
-/// tree comes from the signed bytes and never from the offered folder.
-#[cfg(unix)]
-fn unpack_vision(partial: &Path) -> Result<(), ReleaseError> {
-    let archive_path = partial.join(VISION_ARCHIVE);
-    let archive = fs::File::open(&archive_path).map_err(io_error("open", &archive_path))?;
-    anet_trust::vision_archive::unpack_archive(
-        std::io::BufReader::new(archive),
-        &partial.join(VISION_FOLDER),
-    )?;
-    sync_folder(&partial.join(VISION_FOLDER))
-}
-
-#[cfg(not(unix))]
-fn unpack_vision(partial: &Path) -> Result<(), ReleaseError> {
-    Err(ReleaseError::NotARelease {
-        folder: partial.to_path_buf(),
-        reason: format!("it carries {VISION_ARCHIVE}, which only Linux takes"),
-    })
 }
 
 fn is_executable(name: &str) -> bool {

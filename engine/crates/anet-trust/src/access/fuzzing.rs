@@ -26,7 +26,7 @@ pub fn tagged_file(bytes: &[u8]) {
 pub fn store_contents(bytes: &[u8]) {
     let _ = PrincipalTable::from_bytes(bytes);
     let _ = BindingTable::from_bytes(bytes);
-    if let Ok(settings) = serde_json::from_slice::<Settings>(bytes) {
+    if let Ok(settings) = Settings::from_stored(bytes) {
         let _ = settings.validate();
     }
     let _ = site_signing::unseal(&SITE_KEY, bytes);

@@ -105,7 +105,6 @@ impl Site {
             ],
             records_directory: None,
             worker: None,
-            vision: None,
             network: None,
             console: None,
             typed_runner: None,

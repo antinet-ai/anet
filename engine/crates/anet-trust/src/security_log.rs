@@ -256,20 +256,6 @@ pub enum SecurityEventKind {
     WorkerStarted,
     WorkerStopped,
     WorkerExited,
-    VisionWorkerStarted,
-    VisionWorkerStopped,
-    VisionWorkerExited,
-    VisionWorkerStartRefused,
-    VisionBundleImportRefused,
-    VisionModelsChanged,
-    /// The vision worker's outbound connection kinds changed (specs/0033).
-    VisionEgressChanged,
-    /// The listeners the vision worker opens changed (specs/0044).
-    VisionListenersChanged,
-    /// A host change the vision worker asked for (specs/0039).
-    VisionHostChange,
-    /// Uses of one outbound connection kind to one host (specs/0033).
-    VisionEgress,
     /// The network listener opened (specs/0035, NET-5).
     NetworkListenerStarted,
     /// The running network listener took a replaced certificate and key
@@ -342,16 +328,6 @@ impl SecurityEventKind {
             Self::WorkerStarted => "worker_started",
             Self::WorkerStopped => "worker_stopped",
             Self::WorkerExited => "worker_exited",
-            Self::VisionWorkerStarted => "vision_worker_started",
-            Self::VisionWorkerStopped => "vision_worker_stopped",
-            Self::VisionWorkerExited => "vision_worker_exited",
-            Self::VisionWorkerStartRefused => "vision_worker_start_refused",
-            Self::VisionBundleImportRefused => "vision_bundle_import_refused",
-            Self::VisionModelsChanged => "vision_models_changed",
-            Self::VisionEgressChanged => "vision_egress_changed",
-            Self::VisionListenersChanged => "vision_listeners_changed",
-            Self::VisionHostChange => "vision_host_change",
-            Self::VisionEgress => "vision_egress",
             Self::NetworkListenerStarted => "network_listener_started",
             Self::NetworkCertificateReloaded => "network_certificate_reloaded",
             Self::NetworkCertificateRefused => "network_certificate_refused",
@@ -417,19 +393,9 @@ impl SecurityEventKind {
             | Self::WorkerStarted
             | Self::WorkerStopped
             | Self::WorkerExited
-            | Self::VisionWorkerStarted
-            | Self::VisionWorkerStopped
-            | Self::VisionWorkerExited
-            | Self::VisionWorkerStartRefused
-            | Self::VisionEgressChanged
-            | Self::VisionListenersChanged
-            | Self::VisionHostChange
-            | Self::VisionEgress
             | Self::NetworkListenerStarted
             | Self::NetworkCertificateReloaded
             | Self::NetworkCertificateRefused => EventCategory::Serve,
-            Self::VisionBundleImportRefused => EventCategory::Store,
-            Self::VisionModelsChanged => EventCategory::Model,
         }
     }
 
@@ -472,13 +438,6 @@ impl SecurityEventKind {
             | Self::TaskUnloaded
             | Self::WorkerStarted
             | Self::WorkerStopped
-            | Self::VisionWorkerStarted
-            | Self::VisionWorkerStopped
-            | Self::VisionModelsChanged
-            | Self::VisionEgressChanged
-            | Self::VisionListenersChanged
-            | Self::VisionHostChange
-            | Self::VisionEgress
             | Self::NetworkListenerStarted
             | Self::NetworkCertificateReloaded
             | Self::ProgramRequest => EventOutcome::Success,
@@ -494,15 +453,12 @@ impl SecurityEventKind {
             | Self::AccessRefused
             | Self::PeerRefused
             | Self::RequestRefused
-            | Self::NetworkCertificateRefused
-            | Self::VisionWorkerStartRefused
-            | Self::VisionBundleImportRefused => EventOutcome::Refused,
+            | Self::NetworkCertificateRefused => EventOutcome::Refused,
             Self::BundleVerificationFailed
             | Self::LogRecovered
             | Self::LogStorageWarning
             | Self::PolicyError
-            | Self::WorkerExited
-            | Self::VisionWorkerExited => EventOutcome::Failed,
+            | Self::WorkerExited => EventOutcome::Failed,
         }
     }
 
@@ -565,20 +521,6 @@ impl SecurityEventKind {
             Self::WorkerStarted => "Started the worker process that holds the language models",
             Self::WorkerStopped => "Stopped the worker process in order",
             Self::WorkerExited => "The worker process exited or was ended while in use",
-            Self::VisionWorkerStarted => "Started the vision worker process",
-            Self::VisionWorkerStopped => "Stopped the vision worker process in order",
-            Self::VisionWorkerExited => "The vision worker process exited or was ended",
-            Self::VisionWorkerStartRefused => {
-                "Refused to start the vision worker with the active vision models"
-            }
-            Self::VisionBundleImportRefused => "Refused to import a vision model bundle",
-            Self::VisionModelsChanged => "Changed the active vision models",
-            Self::VisionEgressChanged => {
-                "Changed the outbound connections the vision worker may open"
-            }
-            Self::VisionListenersChanged => "Changed the listeners the vision worker may open",
-            Self::VisionHostChange => "The vision worker asked for a host change",
-            Self::VisionEgress => "The vision worker opened outbound connections",
             Self::NetworkListenerStarted => "Opened the network listener over TLS",
             Self::NetworkCertificateReloaded => {
                 "The network listener took a replaced certificate into use"

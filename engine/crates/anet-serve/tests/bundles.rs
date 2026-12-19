@@ -1,6 +1,6 @@
-//! `POST /v1/bundles` (specs/0086, PSM-1 to PSM-4): signed bundles that are
-//! not vision bundles imported over the service. Needs `TEST_MODEL`, like
-//! every suite on a signed site.
+//! `POST /v1/bundles` (specs/0086, PSM-1 to PSM-3): signed bundles
+//! imported over the service. Needs `TEST_MODEL`, like every suite on a
+//! signed site.
 
 mod common;
 
@@ -197,19 +197,6 @@ async fn signed_bundles_are_imported_over_the_service_and_refusals_recorded() {
     assert_eq!(status, 400, "{value}");
     assert!(message(&value).contains("model.onnx"), "{value}");
     assert!(message(&value).contains("outside the file"), "{value}");
-
-    // PSM-4: a vision bundle goes through the vision route.
-    let vision = signed_bundle(
-        &site,
-        "vision",
-        "vision-7982161-x86",
-        &[("config.json", b"{}")],
-        &site.vendor_keys,
-    );
-    let (body, envelope_bytes) = import_body(&vision);
-    let (status, value) = send(&mut engineer, body, envelope_bytes).await;
-    assert_eq!(status, 400, "{value}");
-    assert!(message(&value).contains("anet vision import"), "{value}");
 
     // PSM-3: the files together over the site's import bound.
     let mut admin = running.connect().await;

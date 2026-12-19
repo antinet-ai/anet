@@ -276,7 +276,7 @@ impl RolePatterns {
         }))
     }
 
-    /// Parses a comma-separated list such as `vision-*,explanation`.
+    /// Parses a comma-separated list such as `detector-*,explanation`.
     pub fn parse(text: &str) -> Result<Self, KeyError> {
         let invalid = |reason: String| Err(KeyError::InvalidRolePatterns(reason));
         if text == "*" {
@@ -626,26 +626,26 @@ mod tests {
     #[test]
     fn role_patterns_allow_only_what_they_name() {
         let role = |name: &str| ModelRole::new(name).unwrap();
-        let vision = RolePatterns::parse("vision-*,explanation").unwrap();
-        assert!(vision.allows(&role("vision-6047042-bm1688")));
-        assert!(vision.allows(&role("explanation")));
-        assert!(!vision.allows(&role("embedding")));
-        assert!(!vision.allows(&role("vision")));
-        assert!(!vision.allows(&role("visionary")));
-        assert_eq!(vision.to_string(), "explanation,vision-*");
+        let detector = RolePatterns::parse("detector-*,explanation").unwrap();
+        assert!(detector.allows(&role("detector-6047042")));
+        assert!(detector.allows(&role("explanation")));
+        assert!(!detector.allows(&role("embedding")));
+        assert!(!detector.allows(&role("detector")));
+        assert!(!detector.allows(&role("detectors")));
+        assert_eq!(detector.to_string(), "explanation,detector-*");
         let every = RolePatterns::parse("*").unwrap();
         assert!(every.allows(&role("inference-runtime")));
         let site =
             RolePatterns::exactly([ModelRole::explanation(), ModelRole::embedding()]).unwrap();
         assert!(site.allows(&role("embedding")));
-        assert!(!site.allows(&role("vision-1-x86")));
+        assert!(!site.allows(&role("detector-1")));
         for malformed in [
             "",
-            "*,vision-*",
-            "vision-",
-            "Vision-*",
+            "*,detector-*",
+            "detector-",
+            "Detector-*",
             "-*",
-            "vision--*",
+            "detector--*",
             "a,,b",
         ] {
             assert!(

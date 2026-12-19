@@ -26,14 +26,6 @@ pub mod thinking_budget;
 pub mod tools;
 pub mod typed;
 pub mod types;
-#[cfg(unix)]
-pub mod vision;
-#[cfg(unix)]
-mod vision_egress;
-#[cfg(unix)]
-mod vision_listeners;
-#[cfg(unix)]
-mod vision_models;
 
 use crate::decisions::Tasks;
 use crate::engine::{CompletionHandle, Engine, UnloadReason};
@@ -75,8 +67,6 @@ pub struct AppState {
     pub tasks: Arc<Tasks>,
     pub import_directory: PathBuf,
     pub started: Instant,
-    #[cfg(unix)]
-    pub vision: Option<Arc<crate::vision::VisionWorker>>,
     /// The built console's directory (specs/0042, CON-1).
     pub console: Option<PathBuf>,
     /// The typed-decision models (specs/0047).
@@ -146,8 +136,6 @@ impl AppState {
             transcriptions,
             import_directory,
             started: Instant::now(),
-            #[cfg(unix)]
-            vision: None,
             console: None,
             typed,
             model_import: Arc::new(tokio::sync::Mutex::new(())),
@@ -181,11 +169,6 @@ impl AppState {
             transcriptions,
             ..self
         }
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn with_vision(self, vision: Option<Arc<crate::vision::VisionWorker>>) -> Self {
-        Self { vision, ..self }
     }
 
     fn settings(&self) -> ServeSettings {
@@ -466,38 +449,6 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/settings",
             get(tasks::read_settings).put(tasks::write_settings),
-        );
-    #[cfg(unix)]
-    let router = router
-        .route(
-            "/v1/vision/api/{*route}",
-            post(vision::api_request).put(vision::api_request),
-        )
-        .route("/v1/vision/media/{*path}", get(vision::media))
-        .route("/event/{*path}", get(vision::media_event))
-        .route("/web/{*path}", get(vision::media_web))
-        .route("/camera/{*path}", get(vision::media_camera))
-        .route("/weblogo/{*path}", get(vision::media_logo))
-        .route("/audioMng/{*path}", get(vision::media_audio))
-        .route("/weblibPic/{*path}", get(vision::media_libraries))
-        .route("/v1/vision/events", get(vision::events))
-        .route("/v1/vision/live/{channel}/{file}", get(vision::live))
-        .route("/v1/vision/decisions/{id}/actions", post(vision::act))
-        .route(
-            "/v1/vision/bundles",
-            post(vision_models::import_bundle).layer(DefaultBodyLimit::disable()),
-        )
-        .route(
-            "/v1/vision/models",
-            get(vision_models::list_models).put(vision_models::change_models),
-        )
-        .route(
-            "/v1/vision/egress",
-            get(vision_egress::read_egress).put(vision_egress::change_egress),
-        )
-        .route(
-            "/v1/vision/listeners",
-            get(vision_listeners::read_listeners).put(vision_listeners::change_listeners),
         );
     router
         .layer(axum::middleware::from_fn_with_state(

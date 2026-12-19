@@ -2,7 +2,7 @@ mod cuda_runtime;
 mod micro_model;
 
 use anet_trust::TypedRuntimeEntry;
-use anet_trust::errors::{DigestError, KeyError, SignError, VisionBundleError};
+use anet_trust::errors::{DigestError, KeyError, SignError};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{BundleKind, ModelRole, Sha256Digest, SignerKeyPair};
 use serde::de::DeserializeOwned;
@@ -20,9 +20,6 @@ const USAGE: &str = "usage:
   anet-sign typed-runtime <unpacked ONNX Runtime archive> --platform <linux-x86_64|linux-aarch64|macos-aarch64|windows-x86_64>
                           --out <new bundle directory> --key <signing-key.json> --version <number>
                           [--cuda-libraries <folder of the NVIDIA libraries, files under their SONAMEs>]
-  anet-sign vision <model directory with config.json and one model file> --key <signing-key.json> --version <number>
-                   --change-report <file> [--provenance <file>] --out <new bundle directory>
-  anet-sign vision-archive <vision install directory> <new archive file>
   anet-sign micro-model <model file> --key <signing-key.json> --out <new signature file> [--public-out <new device key file>]";
 
 const SIGNING_KEY_FILE: &str = "signing-key.json";
@@ -41,13 +38,9 @@ enum CliError {
     #[error(transparent)]
     Package(#[from] anet_decide::package::PackageError),
     #[error(transparent)]
-    Vision(#[from] VisionBundleError),
-    #[error(transparent)]
     Manifest(#[from] anet_trust::errors::ManifestError),
     #[error(transparent)]
     Verify(#[from] anet_trust::errors::VerifyError),
-    #[error(transparent)]
-    VisionArchive(#[from] anet_trust::vision_archive::VisionArchiveError),
     #[error("Could not {action} {path}: {source}")]
     Io {
         action: &'static str,
@@ -80,71 +73,13 @@ fn run(arguments: &[String]) -> Result<(), CliError> {
         [command, archive, options @ ..] if command == "typed-runtime" => {
             package_typed_runtime(Path::new(archive), options)
         }
-        [command, model_directory, options @ ..] if command == "vision" => {
-            sign_vision_model(Path::new(model_directory), options)
-        }
         [command, model, options @ ..] if command == "micro-model" => {
             micro_model::sign(Path::new(model), options)
-        }
-        [command, install_directory, archive] if command == "vision-archive" => {
-            write_vision_archive(Path::new(install_directory), Path::new(archive))
         }
         _ => Err(CliError::Usage(
             "unknown command or wrong arguments".to_string(),
         )),
     }
-}
-
-/// The vision tier's install tree as the archive an engine release carries
-/// (specs/0036, VRL-3). The archive is a new file; one that fails is removed,
-/// so nothing half written is left to be signed.
-#[cfg(not(unix))]
-fn write_vision_archive(_install_directory: &Path, _archive: &Path) -> Result<(), CliError> {
-    Err(CliError::Usage(
-        "vision-archive runs on Linux and macOS only: the vision tier is built and installed there"
-            .to_string(),
-    ))
-}
-
-#[cfg(unix)]
-fn write_vision_archive(install_directory: &Path, archive: &Path) -> Result<(), CliError> {
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(archive)
-        .map_err(|source| CliError::Io {
-            action: "create",
-            path: archive.to_path_buf(),
-            source,
-        })?;
-    let mut writer = std::io::BufWriter::new(file);
-    let written = anet_trust::vision_archive::write_archive(install_directory, &mut writer)
-        .map_err(CliError::from)
-        .and_then(|()| {
-            writer
-                .into_inner()
-                .map_err(|error| CliError::Io {
-                    action: "write",
-                    path: archive.to_path_buf(),
-                    source: error.into_error(),
-                })?
-                .sync_all()
-                .map_err(|source| CliError::Io {
-                    action: "sync",
-                    path: archive.to_path_buf(),
-                    source,
-                })
-        });
-    if let Err(error) = written {
-        fs::remove_file(archive).map_err(|source| CliError::Io {
-            action: "remove the partial archive",
-            path: archive.to_path_buf(),
-            source,
-        })?;
-        return Err(error);
-    }
-    println!("{}", archive.display());
-    Ok(())
 }
 
 /// Writes a new signer into a directory that must not exist yet, so an
@@ -359,163 +294,6 @@ fn package_runtime(archive: &Path, options: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Makes a vision model bundle (specs/0032, VMT-3): the model directory's
-/// `config.json` and its one model file, with the vendor's change report and
-/// provenance, signed for the role its `config.json` names. A bundle that
-/// fails the vision bundle shape is removed again, so nothing half made is
-/// left to ship.
-fn sign_vision_model(model_directory: &Path, options: &[String]) -> Result<(), CliError> {
-    use anet_trust::vision::{
-        VISION_CHANGE_REPORT_FILE, VISION_CONFIG_FILE, VISION_PROVENANCE_FILE, VisionChip,
-        VisionRole, check_vision_config, check_vision_manifest,
-    };
-    let options = VisionOptions::parse(options)?;
-    let secret_json = fs::read(&options.key_path).map_err(io_error("read", &options.key_path))?;
-    let signer = SignerKeyPair::from_secret_json(&secret_json)?;
-
-    let config_path = model_directory.join(VISION_CONFIG_FILE);
-    let config = fs::read(&config_path).map_err(io_error("read", &config_path))?;
-    let document: serde_json::Value = serde_json::from_slice(&config).map_err(|error| {
-        VisionBundleError::Config(format!("{} is not JSON: {error}", config_path.display()))
-    })?;
-    let field = |name: &str| {
-        document
-            .get(name)
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| VisionBundleError::Config(format!("it names no {name}")))
-    };
-    let chip_type = field("chip_type")?;
-    let chip = VisionChip::ALL
-        .into_iter()
-        .find(|chip| chip.config_chip_type() == chip_type)
-        .ok_or_else(|| VisionBundleError::Chip(chip_type.to_string()))?;
-    let role = VisionRole::new(field("algorithm_code")?, chip)?;
-
-    // Every file of the directory is a file of the bundle (specs/0041,
-    // VMF-3); anything that is not a plain file is refused.
-    let mut listed: Vec<(String, u64)> = Vec::new();
-    for entry in fs::read_dir(model_directory).map_err(io_error("list", model_directory))? {
-        let entry = entry.map_err(io_error("list", model_directory))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let kind = entry
-            .file_type()
-            .map_err(io_error("inspect", &entry.path()))?;
-        if !kind.is_file() {
-            return Err(VisionBundleError::Shape(format!(
-                "{} holds {name}, which is not a plain file",
-                model_directory.display()
-            ))
-            .into());
-        }
-        let size = entry
-            .metadata()
-            .map_err(io_error("inspect", &entry.path()))?
-            .len();
-        listed.push((name, size));
-    }
-    listed.sort();
-    let names: Vec<(&str, u64)> = listed
-        .iter()
-        .map(|(name, size)| (name.as_str(), *size))
-        .collect();
-    let files = anet_trust::vision::check_vision_files(role.clone(), &names, false)?;
-    check_vision_config(&files, &config)?;
-
-    fs::create_dir(&options.out).map_err(io_error("create", &options.out))?;
-    let made = (|| -> Result<Sha256Digest, CliError> {
-        let copy = |from: &Path, name: &str| -> Result<(), CliError> {
-            let to = options.out.join(name);
-            fs::copy(from, &to).map_err(io_error("copy", from))?;
-            Ok(())
-        };
-        copy(&config_path, VISION_CONFIG_FILE)?;
-        for (name, _) in &listed {
-            if name != VISION_CONFIG_FILE {
-                copy(&model_directory.join(name), name)?;
-            }
-        }
-        copy(&options.change_report, VISION_CHANGE_REPORT_FILE)?;
-        if let Some(provenance) = &options.provenance {
-            copy(provenance, VISION_PROVENANCE_FILE)?;
-        }
-        let spec = BundleSpec {
-            role: role.to_model_role(),
-            kind: BundleKind::Base,
-            version: options.version,
-            base_bundle: None,
-            entry: VISION_CONFIG_FILE.to_string(),
-        };
-        let digest = sign_bundle_directory(&options.out, &spec, &signer)?;
-        let envelope_path = options.out.join(anet_trust::ENVELOPE_FILE_NAME);
-        let envelope = fs::read(&envelope_path).map_err(io_error("read", &envelope_path))?;
-        let payload = anet_trust::envelope::verify_envelope_with_keys(
-            &envelope,
-            anet_trust::manifest::MANIFEST_PAYLOAD_TYPE,
-            &signer.public_keys()?,
-        )?;
-        check_vision_manifest(&anet_trust::Manifest::from_json(&payload)?)?;
-        Ok(digest)
-    })();
-    match made {
-        Ok(digest) => {
-            println!("{digest} {}", role.to_model_role());
-            Ok(())
-        }
-        Err(error) => {
-            // The directory was made by this run, so nothing of the user's
-            // is lost; the reason it was refused is what gets reported.
-            let _ = fs::remove_dir_all(&options.out);
-            Err(error)
-        }
-    }
-}
-
-struct VisionOptions {
-    key_path: PathBuf,
-    version: u64,
-    change_report: PathBuf,
-    provenance: Option<PathBuf>,
-    out: PathBuf,
-}
-
-impl VisionOptions {
-    fn parse(options: &[String]) -> Result<Self, CliError> {
-        let mut key_path = None;
-        let mut version = None;
-        let mut change_report = None;
-        let mut provenance = None;
-        let mut out = None;
-        let mut remaining = options.iter();
-        while let Some(flag) = remaining.next() {
-            let value = remaining
-                .next()
-                .ok_or_else(|| CliError::Usage(format!("{flag} needs a value")))?;
-            let duplicate = || CliError::Usage(format!("{flag} is given twice"));
-            match flag.as_str() {
-                "--key" => set_once(&mut key_path, PathBuf::from(value), duplicate)?,
-                "--version" => {
-                    let parsed = value.parse::<u64>().map_err(|_| {
-                        CliError::Usage(format!("--version {value:?} is not a whole number"))
-                    })?;
-                    set_once(&mut version, parsed, duplicate)?;
-                }
-                "--change-report" => set_once(&mut change_report, PathBuf::from(value), duplicate)?,
-                "--provenance" => set_once(&mut provenance, PathBuf::from(value), duplicate)?,
-                "--out" => set_once(&mut out, PathBuf::from(value), duplicate)?,
-                unknown => return Err(CliError::Usage(format!("unknown option {unknown}"))),
-            }
-        }
-        let missing = |flag: &str| CliError::Usage(format!("{flag} is required"));
-        Ok(Self {
-            key_path: key_path.ok_or_else(|| missing("--key"))?,
-            version: version.ok_or_else(|| missing("--version"))?,
-            change_report: change_report.ok_or_else(|| missing("--change-report"))?,
-            provenance,
-            out: out.ok_or_else(|| missing("--out"))?,
-        })
-    }
-}
-
 struct RuntimeOptions {
     platform: anet_decide::Platform,
     out: PathBuf,
@@ -721,41 +499,6 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) ->
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
-    #[test]
-    fn a_vision_archive_is_a_new_file_and_never_replaces_one() {
-        let work = anet_test_support::private_temp_dir();
-        let install = work.path().join("install");
-        fs::create_dir_all(install.join("bin")).unwrap();
-        fs::write(install.join("bin/anet-vision"), b"worker").unwrap();
-        let archive = work.path().join("anet-vision.tar");
-        let path = |path: &Path| path.to_str().unwrap().to_string();
-        run(&["vision-archive".to_string(), path(&install), path(&archive)]).unwrap();
-        let written = fs::read(&archive).unwrap();
-        let entries = anet_trust::vision_archive::read_archive(
-            &written[..],
-            |_: &anet_trust::vision_archive::ArchiveEntry, _: &mut dyn std::io::Read| {
-                Ok::<(), anet_trust::vision_archive::VisionArchiveError>(())
-            },
-        )
-        .unwrap();
-        assert_eq!(entries.len(), 2);
-        let again = run(&["vision-archive".to_string(), path(&install), path(&archive)]);
-        assert!(matches!(
-            again,
-            Err(CliError::Io {
-                action: "create",
-                ..
-            })
-        ));
-        assert_eq!(fs::read(&archive).unwrap(), written);
-
-        std::os::unix::fs::symlink("/etc/passwd", install.join("bin/escape")).unwrap();
-        let refused = work.path().join("refused.tar");
-        assert!(run(&["vision-archive".to_string(), path(&install), path(&refused)]).is_err());
-        assert!(!refused.exists(), "a refused archive leaves no file behind");
-    }
-
     fn strings(arguments: &[&str]) -> Vec<String> {
         arguments
             .iter()
@@ -793,133 +536,6 @@ mod tests {
                 .join(anet_trust::ENVELOPE_FILE_NAME)
                 .is_file()
         );
-    }
-
-    fn vision_model_directory(root: &Path, extra: Option<&str>) -> PathBuf {
-        let directory = root.join("prod_RV1126B_7982161_helmet_V1.0.0");
-        fs::create_dir(&directory).unwrap();
-        fs::write(
-            directory.join("config.json"),
-            br#"{"algorithm_code":"7982161","chip_type":"RV1126B","models":[{"name":"helmet","file_name":""}]}"#,
-        )
-        .unwrap();
-        fs::write(directory.join("model.rknn"), b"weights").unwrap();
-        if let Some(extra) = extra {
-            fs::write(directory.join(extra), b"stray").unwrap();
-        }
-        directory
-    }
-
-    fn sign_vision(root: &Path, model: &Path, out: &Path) -> Result<(), CliError> {
-        let key_directory = root.join("keys");
-        if !key_directory.exists() {
-            run(&strings(&["keygen", key_directory.to_str().unwrap()])).unwrap();
-        }
-        let report = root.join("report.md");
-        fs::write(
-            &report,
-            b"Version 1: first release. Tests: 100 of 100 passed.",
-        )
-        .unwrap();
-        run(&strings(&[
-            "vision",
-            model.to_str().unwrap(),
-            "--key",
-            key_directory.join(SIGNING_KEY_FILE).to_str().unwrap(),
-            "--version",
-            "1",
-            "--change-report",
-            report.to_str().unwrap(),
-            "--out",
-            out.to_str().unwrap(),
-        ]))
-    }
-
-    #[test]
-    fn a_vision_model_directory_becomes_a_bundle_for_its_code_and_chip() {
-        let workspace = anet_test_support::private_temp_dir();
-        let model = vision_model_directory(workspace.path(), None);
-        let out = workspace.path().join("bundle");
-        sign_vision(workspace.path(), &model, &out).unwrap();
-
-        let envelope = fs::read(out.join(anet_trust::ENVELOPE_FILE_NAME)).unwrap();
-        let public = anet_trust::SignerPublicKeys::from_json(
-            &fs::read(workspace.path().join("keys").join(PUBLIC_KEY_FILE)).unwrap(),
-        )
-        .unwrap();
-        let payload = anet_trust::envelope::verify_envelope_with_keys(
-            &envelope,
-            anet_trust::manifest::MANIFEST_PAYLOAD_TYPE,
-            &public,
-        )
-        .unwrap();
-        let manifest = anet_trust::Manifest::from_json(&payload).unwrap();
-        assert_eq!(manifest.role.as_str(), "vision-7982161-rv1126b");
-        assert_eq!(manifest.entry, "config.json");
-        let names: Vec<&str> = manifest
-            .files
-            .iter()
-            .map(|file| file.name.as_str())
-            .collect();
-        assert_eq!(names, ["change-report.md", "config.json", "model.rknn"]);
-    }
-
-    #[test]
-    fn a_vision_model_directory_of_several_files_becomes_one_bundle() {
-        let workspace = anet_test_support::private_temp_dir();
-        let model = vision_model_directory(workspace.path(), Some("tokenizer.json"));
-        fs::write(model.join("vision.rknn"), b"encoder").unwrap();
-        fs::write(
-            model.join("config.json"),
-            br#"{"algorithm_code":"7982161","chip_type":"RV1126B","models":[{"file_name":"model.rknn"},{"file_name":"vision.rknn"}]}"#,
-        )
-        .unwrap();
-        let out = workspace.path().join("bundle");
-        sign_vision(workspace.path(), &model, &out).unwrap();
-        let envelope = fs::read(out.join(anet_trust::ENVELOPE_FILE_NAME)).unwrap();
-        let manifest = anet_trust::envelope::unverified_manifest(&envelope).unwrap();
-        let files = anet_trust::vision::check_vision_manifest(&manifest).unwrap();
-        assert_eq!(files.model_file, "model.rknn");
-        let mut others: Vec<&str> = files
-            .other_files
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect();
-        others.sort_unstable();
-        assert_eq!(others, ["tokenizer.json", "vision.rknn"]);
-    }
-
-    #[test]
-    fn a_vision_model_directory_of_another_shape_is_refused_and_leaves_nothing() {
-        let workspace = anet_test_support::private_temp_dir();
-        let model = vision_model_directory(workspace.path(), None);
-        let out = workspace.path().join("bundle");
-        fs::create_dir(model.join("heads")).unwrap();
-        let error = sign_vision(workspace.path(), &model, &out).unwrap_err();
-        assert!(error.to_string().contains("heads"), "{error}");
-        assert!(!out.exists());
-        fs::remove_dir(model.join("heads")).unwrap();
-
-        fs::write(model.join("a name"), b"stray").unwrap();
-        assert!(sign_vision(workspace.path(), &model, &out).is_err());
-        assert!(!out.exists());
-        fs::remove_file(model.join("a name")).unwrap();
-
-        fs::write(
-            model.join("config.json"),
-            br#"{"algorithm_code":"79a","chip_type":"RV1126B","models":[{}]}"#,
-        )
-        .unwrap();
-        assert!(sign_vision(workspace.path(), &model, &out).is_err());
-        assert!(!out.exists());
-
-        fs::write(
-            model.join("config.json"),
-            br#"{"algorithm_code":"7982161","chip_type":"RV1126B","models":[{"file_name":"missing.rknn"}]}"#,
-        )
-        .unwrap();
-        assert!(sign_vision(workspace.path(), &model, &out).is_err());
-        assert!(!out.exists());
     }
 
     #[test]
