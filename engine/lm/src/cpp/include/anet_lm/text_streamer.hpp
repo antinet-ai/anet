@@ -1,0 +1,67 @@
+#pragma once
+
+#include "anet_lm/streamer_base.hpp"
+#include "anet_lm/tokenizer.hpp"
+#include "anet_lm/parsers.hpp"
+
+namespace ov {
+namespace anet_lm {
+
+using CallbackTypeVariant = std::variant<bool, StreamingStatus>;
+
+/**
+ * @brief TextStreamer is used to decode tokens into text and call a user-defined callback function.
+ *
+ * @param tokenizer Tokenizer object to decode tokens into text.
+ * @param callback User-defined callback function to process the decoded text, callback should return
+ * either boolean flag or StreamingStatus.
+ * @param detokenization_params AnyMap with detokenization parameters, e.g. ov::anet_lm::skip_special_tokens(...)
+ */
+class ANET_LM_EXPORTS TextStreamer : public StreamerBase {
+public:
+    StreamingStatus write(int64_t token) override;
+    StreamingStatus write(const std::vector<int64_t>& tokens) override;
+
+    void end() override;
+
+    TextStreamer(const Tokenizer& tokenizer, std::function<CallbackTypeVariant(std::string)> callback, const ov::AnyMap& detokenization_params = {});
+
+protected:
+    Tokenizer m_tokenizer;
+    std::vector<int64_t> m_tokens_cache;
+    std::vector<int64_t> m_decoded_lengths;
+    size_t m_printed_len = 0;
+    ov::AnyMap m_additional_detokenization_params;
+
+    StreamingStatus set_streaming_status(CallbackTypeVariant callback_status);
+
+    std::function<CallbackTypeVariant(std::string)> m_subword_callback = [](std::string words) -> bool {
+        return false;
+    };
+
+    StreamingStatus run_callback_if_needed(const std::string& text);
+
+    void compute_decoded_length_for_position(size_t cache_position);
+};
+
+class ANET_LM_EXPORTS TextParserStreamer : public TextStreamer {
+public:
+    class TextParserStreamerImpl;
+    using TextStreamer::write;
+    
+    TextParserStreamer(const Tokenizer& tokenizer, std::vector<std::shared_ptr<IncrementalParser>> parsers = {});
+    ~TextParserStreamer();
+    
+    virtual StreamingStatus write(JsonContainer& message) = 0;
+
+    CallbackTypeVariant write(std::string message);
+    
+    JsonContainer get_parsed_message() const;
+
+    void reset();
+private:
+    std::unique_ptr<TextParserStreamerImpl> m_pimpl;
+};
+
+}  // namespace anet_lm
+}  // namespace ov

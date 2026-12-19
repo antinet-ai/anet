@@ -1,0 +1,10 @@
+"""
+Custom hook to customize path for libanet_trees.so
+"""
+
+
+def get_custom_libpath():
+    """
+    Get custom path for libanet_trees.so.
+    """
+    return "@ANET_TREES_SYSTEM_LIBANET_TREES_DIR@"

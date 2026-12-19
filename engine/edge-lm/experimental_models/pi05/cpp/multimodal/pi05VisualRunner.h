@@ -1,0 +1,56 @@
+#pragma once
+
+#include "common/pi05Common.h"
+#include "common/tensor.h"
+
+#include <cuda_runtime.h>
+#include <string>
+
+namespace anet_edge_lm
+{
+namespace pi05
+{
+
+//! \brief The pi0.5 SigLIP tower: preprocessed camera views in, prefix-width image
+//! features out. Runs once per request, ahead of prefix assembly.
+//!
+//! Single-stream by construction, like the runtime that owns it: the constructor takes
+//! the only stream this instance enqueues, copies or records on. NOT thread-safe.
+class Pi05VisualRunner
+{
+public:
+    //! \param engineDir Engine root; the tower is loaded from its visual/ subdirectory.
+    //! \param config The parsed contract of the export \p engineDir holds.
+    //! \param stream The instance's only stream, for allocation-time work and every request.
+    Pi05VisualRunner(std::string const& engineDir, Pi05PolicyConfig const& config, cudaStream_t stream);
+    ~Pi05VisualRunner() noexcept;
+
+    int64_t getRequiredContextMemorySize() const
+    {
+        return mEngine.getRequiredContextMemorySize();
+    }
+
+    bool setContextMemory(rt::Tensor& pool)
+    {
+        return mEngine.setContextMemory(pool);
+    }
+
+    //! \brief Run the tower over the preprocessed views.
+    //! \param pixelValues Device FLOAT16 [numViews, 3, imageSize, imageSize] in [-1, 1].
+    //! \return Device FLOAT16 [numViews, numImageTokens, hiddenSize], owned by this runner.
+    rt::Tensor const& encode(rt::Tensor const& pixelValues);
+
+    //! \brief Stream time of the last encode(), in ms; 0 before the stream has drained it.
+    float getElapsedMs() const noexcept;
+
+private:
+    Pi05PolicyConfig mConfig;
+    cudaStream_t mStream{nullptr};
+    Pi05Component mEngine;
+    cudaEvent_t mBegin{nullptr};
+    cudaEvent_t mEnd{nullptr};
+    rt::Tensor mImageFeatures;
+};
+
+} // namespace pi05
+} // namespace anet_edge_lm

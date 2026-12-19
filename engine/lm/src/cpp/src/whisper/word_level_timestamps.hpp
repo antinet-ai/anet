@@ -1,0 +1,34 @@
+#pragma once
+
+#include <openvino/runtime/tensor.hpp>
+#include <vector>
+
+#include "anet_lm/tokenizer.hpp"
+#include "anet_lm/whisper_generation_config.hpp"
+#include "whisper.hpp"
+#include "whisper/config.hpp"
+
+namespace ov::anet_lm {
+
+std::vector<ov::anet_lm::WhisperWordTiming> add_word_level_timestamps(const SotTokensResult& sot_result,
+                                                                    const std::vector<int64_t>& text_tokens,
+                                                                    ov::anet_lm::Tokenizer& tokenizer,
+                                                                    std::shared_ptr<ov::anet_lm::WhisperDecoder> decoder,
+                                                                    const ov::Tensor& hidden_state_tensor,
+                                                                    const ov::anet_lm::WhisperGenerationConfig& config,
+                                                                    const size_t n_frames,
+                                                                    const float chunk_time_offset);
+
+std::vector<ov::anet_lm::WhisperWordTiming> add_word_level_timestamps(const SotTokensResult& sot_result,
+                                                                    const std::vector<int64_t>& input_tokens,
+                                                                    ov::anet_lm::Tokenizer& tokenizer,
+                                                                    ov::InferRequest& decoder,
+                                                                    const ov::Tensor& hidden_state_tensor,
+                                                                    const ov::anet_lm::WhisperGenerationConfig& config,
+                                                                    const size_t n_active_frames,
+                                                                    const float chunk_time_offset);
+
+void decompose_scaled_dot_product_attention_for_whisper(std::shared_ptr<ov::Model> model);
+
+void add_cross_attention_qk_scaled_scores_outputs_for_whisper(std::shared_ptr<ov::Model> model);
+}  // namespace ov::anet_lm

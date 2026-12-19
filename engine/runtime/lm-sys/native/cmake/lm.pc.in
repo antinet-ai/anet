@@ -1,0 +1,10 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+exec_prefix=@CMAKE_INSTALL_PREFIX@
+libdir=@CMAKE_INSTALL_FULL_LIBDIR@
+includedir=@CMAKE_INSTALL_FULL_INCLUDEDIR@
+
+Name: lm
+Description: Port of Facebook's LLaMA model in C/C++
+Version: @LM_INSTALL_VERSION@
+Libs: -L${libdir} -lanet -lanet-base -llm
+Cflags: -I${includedir}

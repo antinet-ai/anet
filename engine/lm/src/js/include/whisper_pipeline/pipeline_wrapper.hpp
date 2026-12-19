@@ -1,0 +1,22 @@
+#pragma once
+
+#include <atomic>
+#include <napi.h>
+
+#include "anet_lm/whisper_pipeline.hpp"
+
+class WhisperPipelineWrapper : public Napi::ObjectWrap<WhisperPipelineWrapper> {
+public:
+    WhisperPipelineWrapper(const Napi::CallbackInfo& info);
+    static Napi::Function get_class(Napi::Env env);
+    Napi::Value init(const Napi::CallbackInfo& info);
+    Napi::Value generate(const Napi::CallbackInfo& info);
+    Napi::Value get_tokenizer(const Napi::CallbackInfo& info);
+    Napi::Value get_generation_config(const Napi::CallbackInfo& info);
+    Napi::Value set_generation_config(const Napi::CallbackInfo& info);
+
+private:
+    std::shared_ptr<ov::anet_lm::WhisperPipeline> pipe = nullptr;
+    std::shared_ptr<std::atomic<bool>> is_initializing = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<std::atomic<bool>> is_generating = std::make_shared<std::atomic<bool>>(false);
+};

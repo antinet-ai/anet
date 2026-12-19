@@ -1,0 +1,31 @@
+#pragma once
+
+#include "openvino/core/version.hpp"
+#include "anet_lm/visibility.hpp"
+
+/**
+ * Anet LM major version
+ */
+#define ANET_LM_VERSION_MAJOR @AnetLm_VERSION_MAJOR@
+
+/**
+ * Anet LM minor version
+ */
+#define ANET_LM_VERSION_MINOR @AnetLm_VERSION_MINOR@
+
+/**
+ * Anet LM patch version
+ */
+#define ANET_LM_VERSION_PATCH @AnetLm_VERSION_PATCH@
+
+namespace ov {
+namespace anet_lm {
+
+/**
+ * Returns Anet LM full version including git commit and hash information in form of:
+ *   <MAJOR>.<MINOR>.<PATCH>.<REVISION>-<COMMIT NUMBER>-<COMMIT HASH>[-<BRANCH SUFFIX>]
+ */
+OPENVINO_EXTERN_C ANET_LM_EXPORTS const ov::Version OPENVINO_CDECL get_version();
+
+} // namespace anet_lm
+} // namespace ov

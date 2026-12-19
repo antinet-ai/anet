@@ -1,0 +1,103 @@
+[package]
+version = "0.1.0"
+license = "LicenseRef-Antinet-Proprietary"
+publish = false
+description = "The anet language-model runtime: its safe Rust interface"
+edition = "2021"
+name = "anet-lm"
+build = "build.rs"
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[package.metadata.docs.rs]
+features = ["sampler"]
+
+[features]
+android-shared-stdcxx = ["anet-lm-sys/shared-stdcxx"]
+android-static-stdcxx = ["anet-lm-sys/static-stdcxx"]
+common = ["anet-lm-sys/common"]
+cuda = ["anet-lm-sys/cuda"]
+cuda-no-vmm = [
+    "cuda",
+    "anet-lm-sys/cuda-no-vmm",
+]
+default = [
+    "openmp",
+    "android-shared-stdcxx",
+    "common",
+]
+dynamic-backends = ["anet-lm-sys/dynamic-backends"]
+dynamic-link = ["anet-lm-sys/dynamic-link"]
+llguidance = [
+    "dep:llguidance",
+    "dep:toktrie",
+]
+metal = ["anet-lm-sys/metal"]
+mkl = ["anet-lm-sys/mkl"]
+mtmd = ["anet-lm-sys/mtmd"]
+opencl = ["anet-lm-sys/opencl"]
+openmp = ["anet-lm-sys/openmp"]
+rocm = ["anet-lm-sys/rocm"]
+sampler = []
+static-openmp = ["anet-lm-sys/static-openmp"]
+static-stdcxx = ["anet-lm-sys/static-stdcxx"]
+system-anet = ["anet-lm-sys/system-anet"]
+system-anet-static = ["anet-lm-sys/system-anet-static"]
+vulkan = ["anet-lm-sys/vulkan"]
+
+[lib]
+name = "anet_lm"
+path = "src/lib.rs"
+
+[[test]]
+name = "grammar_without_common"
+path = "tests/grammar_without_common.rs"
+
+[dependencies.encoding_rs]
+version = "0.8.35"
+
+[dependencies.enumflags2]
+version = "0.7.12"
+
+[dependencies.anet-lm-sys]
+path = "../lm-sys"
+
+[dependencies.llguidance]
+version = "1.7.5"
+optional = true
+
+[dependencies.thiserror]
+version = "2"
+
+[dependencies.toktrie]
+version = "1.7.5"
+optional = true
+
+[dependencies.tracing]
+version = "0.1"
+
+[dependencies.tracing-core]
+version = "0.1"
+
+[dev-dependencies.encoding_rs]
+version = "0.8.35"
+
+[dev-dependencies.tracing-subscriber]
+version = "0.3"
+features = ["json"]
+
+[target.'cfg(all(target_os = "macos", any(target_arch = "aarch64", target_arch = "arm64")))'.dependencies.anet-lm-sys]
+path = "../lm-sys"
+features = ["metal"]
+
+# Cargo shows warnings for a path dependency that it hides for a registry one
+# with --cap-lints allow, so this crate caps them itself; the engine's own
+# crates keep the workspace lints.
+[lints.rust]
+warnings = "allow"
+
+[lints.clippy]
+all = "allow"

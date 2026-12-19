@@ -1,0 +1,63 @@
+[workspace]
+members = [
+    "crates/anet-alarms",
+    "crates/anet-audit",
+    "crates/anet-cli",
+    "crates/anet-client",
+    "crates/anet-client-c",
+    "crates/anet-convert",
+    "crates/anet-coverage",
+    "crates/anet-decide",
+    "crates/anet-engine",
+    "crates/anet-explain",
+    "crates/anet-gguf",
+    "crates/anet-access",
+    "crates/anet-objects",
+    "crates/anet-onnx",
+    "crates/anet-pipeline",
+    "crates/anet-pull",
+    "crates/anet-records",
+    "crates/anet-sbom",
+    "crates/anet-sensors",
+    "crates/anet-serve",
+    "crates/anet-host",
+    "crates/anet-host-helper",
+    "crates/anet-media",
+    "crates/anet-micro-link",
+    "crates/anet-npu-card",
+    "crates/anet-lm-worker",
+    "crates/anet-worker-protocol",
+    "crates/anet-sign",
+    "crates/anet-test-support",
+    "crates/anet-trees",
+    "crates/anet-trust",
+    "crates/anet-worker-channel",
+]
+exclude = ["runtime"]
+
+# edition = "2021" implies resolver = "2".
+resolver = "2"
+
+
+# The Rust rules table in AGENTS.md, enforced for every crate. Lints that are
+# allow-by-default (dbg_macro, unchecked_time_subtraction) are listed too, so
+# the whole table is denied rather than only the default-warn subset.
+[workspace.lints.rust]
+unused_must_use = "deny"
+# The fuzz entry points are compiled only under the cfg cargo-fuzz sets
+# (specs/0067, TMF-14).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+let_underscore_future = "deny"
+unchecked_time_subtraction = "deny"
+collapsible_if = "deny"
+clone_on_copy = "deny"
+redundant_closure = "deny"
+ptr_arg = "deny"
+len_zero = "deny"
+let_unit_value = "deny"
+unnecessary_lazy_evaluations = "deny"
+needless_range_loop = "deny"
+manual_clamp = "deny"

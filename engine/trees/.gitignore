@@ -1,0 +1,74 @@
+# Prerequisites
+*.d
+
+# Compiled Object files
+*.slo
+*.lo
+*.o
+*.obj
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Python compiled
+*.pyc
+
+# Compiled Java classes
+*.class
+/runtime/java/anet_trees4j/target/
+
+# Auxiliary Java files
+/runtime/java/anet_trees4j/.classpath
+/runtime/java/anet_trees4j/.project
+/runtime/java/anet_trees4j/.settings/
+/runtime/java/anet_trees4j/coverage.info
+
+# Compiled Dynamic libraries
+*.so
+*.dylib
+*.dll
+
+# Fortran module files
+*.mod
+*.smod
+
+# Compiled Static libraries
+*.lai
+*.la
+*.a
+*.lib
+
+# build folder
+/build/
+python/dist/
+python/build/
+python/anet_trees.egg-info/
+python/cpp_src/
+
+# Executables
+*.exe
+*.out
+*.app
+/anet_trees
+
+# Mac system file
+.DS_Store
+
+# Python wheel binaries
+/python/dist/
+**/wheelhouse/
+
+# Python cache
+__pycache__
+
+# symbol directories
+*.dSYM/
+
+# Project files
+/runtime/python/.idea/
+/python/.idea/
+/tests/python/.idea/
+/.idea/
+/.hypothesis
+/lint.py

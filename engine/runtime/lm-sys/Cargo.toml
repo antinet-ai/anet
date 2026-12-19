@@ -1,0 +1,110 @@
+[package]
+version = "0.1.0"
+license = "LicenseRef-Antinet-Proprietary"
+publish = false
+description = "The anet language-model runtime: its native source and raw interface"
+edition = "2021"
+name = "anet-lm-sys"
+build = "build.rs"
+links = "lm"
+include = [
+    "wrapper.h",
+    "wrapper_common.h",
+    "wrapper_common.cpp",
+    "wrapper_utils.h",
+    "wrapper_mtmd.h",
+    "build.rs",
+    "/src",
+    "/native/common/**/*.h",
+    "/native/common/**/*.hpp",
+    "/native/common/**/*.cpp",
+    "/native/anet/include/*.h",
+    "/native/anet/src/*.h",
+    "/native/anet/src/*.c",
+    "/native/anet/src/*.cpp",
+    "/native/src/*.h",
+    "/native/src/*.cpp",
+    "/native/src/models/*.h",
+    "/native/src/models/*.cpp",
+    "/native/tools/mtmd/*.h",
+    "/native/tools/mtmd/*.cpp",
+    "/native/tools/mtmd/models/*.h",
+    "/native/tools/mtmd/models/*.cpp",
+    "/native/tools/mtmd/debug/*.h",
+    "/native/tools/mtmd/debug/*.cpp",
+    "/native/convert_hf_to_gguf.py",
+    "/native/common/build-info.cpp.in",
+    "/native/anet/src/anet-cuda.cu",
+    "/native/anet/src/anet-metal.m",
+    "/native/anet/src/anet-metal.metal",
+    "/native/include/lm.h",
+    "/native/include/lm-cpp.h",
+    "/native/anet/src/anet-cpu/**/*",
+    "/native/anet/src/anet-cuda/**/*",
+    "/native/anet/src/anet-metal/**/*",
+    "/native/anet/src/anet-vulkan/**/*",
+    "/native/anet/src/anet-opencl/**/*",
+    "/native/anet/src/anet-hip/**/*",
+    "/native/anet/src/sgemm/sgemm.h",
+    "/native/anet/src/sgemm/sgemm.cpp",
+    "/native/pocs",
+    "/native/deps",
+    "/native/CMakeLists.txt",
+    "/native/common/CMakeLists.txt",
+    "/native/anet/CMakeLists.txt",
+    "/native/anet/src/CMakeLists.txt",
+    "/native/src/CMakeLists.txt",
+    "/native/cmake",
+    "/native/anet/cmake",
+    "/native/common/cmake",
+]
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[features]
+common = []
+cuda = []
+cuda-no-vmm = ["cuda"]
+default = ["common"]
+dynamic-backends = ["dynamic-link"]
+dynamic-link = []
+metal = []
+mkl = []
+mtmd = []
+opencl = []
+openmp = []
+rocm = []
+shared-stdcxx = []
+static-openmp = ["openmp"]
+static-stdcxx = []
+system-anet = []
+system-anet-static = ["system-anet"]
+vulkan = []
+
+[lib]
+name = "anet_lm_sys"
+path = "src/lib.rs"
+
+[dependencies]
+
+[build-dependencies.bindgen]
+version = "0.72.1"
+
+[build-dependencies.cc]
+version = "1.2.61"
+features = ["parallel"]
+
+[build-dependencies.cmake]
+version = "0.1"
+
+[build-dependencies.find_cuda_helper]
+version = "0.2.0"
+
+[build-dependencies.glob]
+version = "0.3.3"
+
+[build-dependencies.walkdir]
+version = "2"

@@ -1,0 +1,467 @@
+#include "wrapper_common.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <string>
+#include <stdint.h>
+#include <vector>
+
+#include "native/common/common.h"
+#include "native/common/fit.h"
+#include "native/common/json-schema-to-grammar.h"
+#include "native/common/speculative.h"
+#include "native/include/lm.h"
+#include "native/src/lm-ext.h"
+#include "wrapper_utils.h"
+
+#include <nlohmann/json.hpp>
+
+extern "C" lm_ext_status lm_ext_json_schema_to_grammar(
+    const char * schema_json,
+    bool force_gbnf,
+    char ** out_grammar) {
+    if (!schema_json || !out_grammar) {
+        return LM_EXT_STATUS_INVALID_ARGUMENT;
+    }
+
+    *out_grammar = nullptr;
+    try {
+        const auto schema = nlohmann::ordered_json::parse(schema_json);
+        const auto grammar = json_schema_to_grammar(schema, force_gbnf);
+        *out_grammar = lm_ext_dup_string(grammar);
+        return *out_grammar ? LM_EXT_STATUS_OK : LM_EXT_STATUS_ALLOCATION_FAILED;
+    } catch (const std::exception &) {
+        return LM_EXT_STATUS_EXCEPTION;
+    }
+}
+
+extern "C" void lm_ext_string_free(char * ptr) {
+    if (ptr) {
+        std::free(ptr);
+    }
+}
+
+extern "C" struct lm_sampler * lm_ext_sampler_init_grammar(
+    const struct lm_vocab * vocab,
+    const char * grammar_str,
+    const char * grammar_root) {
+    try {
+        return lm_sampler_init_grammar(vocab, grammar_str, grammar_root);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" struct lm_sampler * lm_ext_sampler_init_grammar_lazy(
+    const struct lm_vocab * vocab,
+    const char * grammar_str,
+    const char * grammar_root,
+    const char ** trigger_words,
+    size_t num_trigger_words,
+    const lm_token * trigger_tokens,
+    size_t num_trigger_tokens) {
+    try {
+        std::vector<std::string> trigger_patterns;
+        trigger_patterns.reserve(num_trigger_words);
+        for (size_t i = 0; i < num_trigger_words; ++i) {
+            const char * word = trigger_words ? trigger_words[i] : nullptr;
+            if (word && word[0] != '\0') {
+                trigger_patterns.push_back(regex_escape(word));
+            }
+        }
+        std::vector<const char *> trigger_patterns_c;
+        trigger_patterns_c.reserve(trigger_patterns.size());
+        for (const auto & pattern : trigger_patterns) {
+            trigger_patterns_c.push_back(pattern.c_str());
+        }
+        return lm_sampler_init_grammar_lazy_patterns(
+            vocab,
+            grammar_str,
+            grammar_root,
+            trigger_patterns_c.data(),
+            trigger_patterns_c.size(),
+            trigger_tokens,
+            num_trigger_tokens);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" struct lm_sampler * lm_ext_sampler_init_grammar_lazy_patterns(
+    const struct lm_vocab * vocab,
+    const char * grammar_str,
+    const char * grammar_root,
+    const char ** trigger_patterns,
+    size_t num_trigger_patterns,
+    const lm_token * trigger_tokens,
+    size_t num_trigger_tokens) {
+    try {
+        return lm_sampler_init_grammar_lazy_patterns(
+            vocab,
+            grammar_str,
+            grammar_root,
+            trigger_patterns,
+            num_trigger_patterns,
+            trigger_tokens,
+            num_trigger_tokens);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" lm_ext_status lm_ext_sampler_accept(struct lm_sampler * sampler, lm_token token) {
+    if (!sampler) {
+        return LM_EXT_STATUS_INVALID_ARGUMENT;
+    }
+    try {
+        lm_sampler_accept(sampler, token);
+        return LM_EXT_STATUS_OK;
+    } catch (const std::exception &) {
+        return LM_EXT_STATUS_EXCEPTION;
+    } catch (...) {
+        return LM_EXT_STATUS_EXCEPTION;
+    }
+}
+
+// Thin pass-through to the runtime's common_fit_params (a C++ symbol in libcommon).
+// Returns common_params_fit_status as an int: 0 = success, 1 = failure, 2 = error.
+extern "C" int lm_ext_fit_params(
+    const char * path_model,
+    struct lm_model_params * mparams,
+    struct lm_context_params * cparams,
+    float * tensor_split,
+    struct lm_model_tensor_buft_override * tensor_buft_overrides,
+    size_t * margins,
+    uint32_t n_ctx_min,
+    enum anet_log_level log_level) {
+    return static_cast<int>(common_fit_params(
+        path_model,
+        mparams,
+        cparams,
+        tensor_split,
+        tensor_buft_overrides,
+        margins,
+        n_ctx_min,
+        log_level));
+}
+
+extern "C" void lm_ext_memory_breakdown_print(const struct lm_context * ctx) {
+    common_memory_breakdown_print(ctx);
+}
+
+struct lm_ext_mtp_speculative {
+    common_params_speculative params;
+    common_speculative * spec = nullptr;
+    std::vector<lm_token> prompt;
+    std::vector<lm_token> draft;
+    size_t last_draft_len = 0;
+    bool draft_pending = false;
+};
+
+static constexpr lm_seq_id LM_EXT_MTP_SEQ_ID = 0;
+
+static bool lm_ext_mtp_batch_compatible(const struct lm_batch & batch) {
+    if (batch.n_tokens <= 0 || !batch.token || batch.embd || !batch.pos || !batch.n_seq_id ||
+        !batch.seq_id) {
+        return false;
+    }
+    for (int32_t k = 0; k < batch.n_tokens; ++k) {
+        if (batch.n_seq_id[k] != 1 || !batch.seq_id[k] ||
+            batch.seq_id[k][0] != LM_EXT_MTP_SEQ_ID) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void lm_ext_assign_tokens(
+    std::vector<lm_token> & dst,
+    const lm_token * tokens,
+    size_t count) {
+    if (count == 0) {
+        dst.clear();
+        return;
+    }
+    dst.assign(tokens, tokens + count);
+}
+
+extern "C" struct lm_ext_mtp_speculative * lm_ext_mtp_speculative_init(
+    struct lm_context * ctx_tgt,
+    struct lm_context * ctx_dft,
+    int32_t n_max,
+    int32_t n_min,
+    float p_min) {
+    if (!ctx_tgt || !ctx_dft || n_max <= 0 || n_min < 0 || n_min > n_max) {
+        return nullptr;
+    }
+
+    try {
+        auto wrapper = std::make_unique<lm_ext_mtp_speculative>();
+        wrapper->params.types = { COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
+        wrapper->params.draft.ctx_tgt = ctx_tgt;
+        wrapper->params.draft.ctx_dft = ctx_dft;
+        wrapper->params.draft.n_max = n_max;
+        wrapper->params.draft.n_min = n_min;
+        wrapper->params.draft.p_min = p_min;
+
+        wrapper->spec = common_speculative_init(wrapper->params, 1);
+        if (!wrapper->spec) {
+            return nullptr;
+        }
+
+        return wrapper.release();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" void lm_ext_mtp_speculative_free(struct lm_ext_mtp_speculative * spec) {
+    if (!spec) {
+        return;
+    }
+    if (spec->spec) {
+        common_speculative_free(spec->spec);
+        spec->spec = nullptr;
+    }
+    delete spec;
+}
+
+extern "C" lm_ext_status lm_ext_mtp_speculative_begin(
+    struct lm_ext_mtp_speculative * spec,
+    const lm_token * prompt_tokens,
+    size_t prompt_tokens_count) {
+    if (!spec || !spec->spec || (!prompt_tokens && prompt_tokens_count > 0)) {
+        return LM_EXT_STATUS_INVALID_ARGUMENT;
+    }
+
+    try {
+        lm_ext_assign_tokens(spec->prompt, prompt_tokens, prompt_tokens_count);
+        spec->last_draft_len = 0;
+        spec->draft_pending = false;
+        common_speculative_begin(spec->spec, LM_EXT_MTP_SEQ_ID, spec->prompt);
+        return LM_EXT_STATUS_OK;
+    } catch (...) {
+        return LM_EXT_STATUS_EXCEPTION;
+    }
+}
+
+extern "C" lm_ext_status lm_ext_mtp_speculative_process(
+    struct lm_ext_mtp_speculative * spec,
+    const struct lm_batch * batch) {
+    if (!spec || !spec->spec || !batch) {
+        return LM_EXT_STATUS_INVALID_ARGUMENT;
+    }
+    if (!lm_ext_mtp_batch_compatible(*batch)) {
+        return LM_EXT_STATUS_INVALID_ARGUMENT;
+    }
+
+    try {
+        return common_speculative_process(spec->spec, *batch)
+            ? LM_EXT_STATUS_OK
+            : LM_EXT_STATUS_EXCEPTION;
+    } catch (...) {
+        return LM_EXT_STATUS_EXCEPTION;
+    }
+}
+
+extern "C" lm_ext_status lm_ext_mtp_speculative_draft(
+    struct lm_ext_mtp_speculative * spec,
+    lm_pos n_past,
+    lm_token id_last,
+    const lm_token * prompt_tokens,
+    size_t prompt_tokens_count,
+    lm_token * out_tokens,
+    size_t out_tokens_capacity,
+    size_t * out_tokens_count) {
+    if (!spec || !spec->spec || (!prompt_tokens && prompt_tokens_count > 0) ||
+        !out_tokens_count || n_past < 0) {
+        return LM_EXT_STATUS_INVALID_ARGUMENT;
+    }
+
+    try {
+        if (spec->draft_pending) {
+            return LM_EXT_STATUS_INVALID_ARGUMENT;
+        }
+        lm_ext_assign_tokens(spec->prompt, prompt_tokens, prompt_tokens_count);
+        spec->draft.clear();
+        spec->last_draft_len = 0;
+
+        auto & params = common_speculative_get_draft_params(spec->spec, LM_EXT_MTP_SEQ_ID);
+        params = {
+            true,
+            spec->params.draft.n_max,
+            n_past,
+            id_last,
+            &spec->prompt,
+            &spec->draft,
+        };
+
+        common_speculative_draft(spec->spec);
+
+        *out_tokens_count = spec->draft.size();
+        if (spec->draft.size() > out_tokens_capacity) {
+            return LM_EXT_STATUS_ALLOCATION_FAILED;
+        }
+        if (!spec->draft.empty() && !out_tokens) {
+            return LM_EXT_STATUS_INVALID_ARGUMENT;
+        }
+        if (!spec->draft.empty()) {
+            std::memcpy(out_tokens, spec->draft.data(), spec->draft.size() * sizeof(lm_token));
+        }
+        spec->last_draft_len = spec->draft.size();
+        spec->draft_pending = !spec->draft.empty();
+        return LM_EXT_STATUS_OK;
+    } catch (...) {
+        return LM_EXT_STATUS_EXCEPTION;
+    }
+}
+
+extern "C" lm_ext_status lm_ext_mtp_speculative_accept(
+    struct lm_ext_mtp_speculative * spec,
+    uint16_t n_accepted) {
+    if (!spec || !spec->spec) {
+        return LM_EXT_STATUS_INVALID_ARGUMENT;
+    }
+    if (!spec->draft_pending || n_accepted > spec->last_draft_len) {
+        return LM_EXT_STATUS_INVALID_ARGUMENT;
+    }
+
+    try {
+        common_speculative_accept(spec->spec, LM_EXT_MTP_SEQ_ID, n_accepted);
+        spec->last_draft_len = 0;
+        spec->draft_pending = false;
+        return LM_EXT_STATUS_OK;
+    } catch (...) {
+        return LM_EXT_STATUS_EXCEPTION;
+    }
+}
+
+struct lm_ext_block_drafter {
+    common_params_speculative params;
+    common_speculative * spec = nullptr;
+    uint32_t n_seq = 0;
+    std::vector<lm_tokens> results;
+};
+
+extern "C" struct lm_ext_block_drafter * lm_ext_block_drafter_init(
+    struct lm_context * ctx_tgt,
+    struct lm_context * ctx_dft,
+    uint32_t n_seq,
+    int32_t n_max,
+    bool anchor_first) {
+    if (!ctx_tgt || !ctx_dft || n_seq == 0 || n_max <= 0) {
+        return nullptr;
+    }
+
+    try {
+        auto drafter = std::make_unique<lm_ext_block_drafter>();
+        drafter->params.types = { anchor_first ? COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK : COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH };
+        drafter->params.draft.ctx_tgt = ctx_tgt;
+        drafter->params.draft.ctx_dft = ctx_dft;
+        drafter->params.draft.n_max = n_max;
+        drafter->params.draft.n_min = 0;
+        drafter->params.draft.p_min = 0.0f;
+        drafter->n_seq = n_seq;
+        drafter->results.resize(n_seq);
+
+        drafter->spec = common_speculative_init(drafter->params, n_seq);
+        if (!drafter->spec) {
+            return nullptr;
+        }
+
+        return drafter.release();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" void lm_ext_block_drafter_free(struct lm_ext_block_drafter * drafter) {
+    if (!drafter) {
+        return;
+    }
+    if (drafter->spec) {
+        common_speculative_free(drafter->spec);
+        drafter->spec = nullptr;
+    }
+    delete drafter;
+}
+
+extern "C" lm_ext_status lm_ext_block_drafter_process(
+    struct lm_ext_block_drafter * drafter,
+    const struct lm_batch * batch) {
+    if (!drafter || !drafter->spec || !batch || !batch->token || batch->embd) {
+        return LM_EXT_STATUS_INVALID_ARGUMENT;
+    }
+
+    try {
+        return common_speculative_process(drafter->spec, *batch)
+            ? LM_EXT_STATUS_OK
+            : LM_EXT_STATUS_EXCEPTION;
+    } catch (...) {
+        return LM_EXT_STATUS_EXCEPTION;
+    }
+}
+
+extern "C" lm_ext_status lm_ext_block_drafter_draft(
+    struct lm_ext_block_drafter * drafter,
+    const lm_seq_id * seq_ids,
+    const lm_pos * n_pasts,
+    const lm_token * id_lasts,
+    size_t count,
+    lm_token * out_tokens,
+    size_t * out_counts) {
+    if (!drafter || !drafter->spec || !seq_ids || !n_pasts || !id_lasts || !out_tokens || !out_counts) {
+        return LM_EXT_STATUS_INVALID_ARGUMENT;
+    }
+
+    try {
+        const lm_tokens no_prompt;
+        for (size_t i = 0; i < count; ++i) {
+            const lm_seq_id seq_id = seq_ids[i];
+            if (seq_id < 0 || (uint32_t) seq_id >= drafter->n_seq || n_pasts[i] < 0) {
+                return LM_EXT_STATUS_INVALID_ARGUMENT;
+            }
+            drafter->results[seq_id].clear();
+            auto & params = common_speculative_get_draft_params(drafter->spec, seq_id);
+            params = {
+                true,
+                drafter->params.draft.n_max,
+                n_pasts[i],
+                id_lasts[i],
+                &no_prompt,
+                &drafter->results[seq_id],
+            };
+        }
+
+        common_speculative_draft(drafter->spec);
+
+        const size_t n_max = (size_t) drafter->params.draft.n_max;
+        for (size_t i = 0; i < count; ++i) {
+            const auto & result = drafter->results[seq_ids[i]];
+            const size_t n = std::min(result.size(), n_max);
+            std::memcpy(out_tokens + i * n_max, result.data(), n * sizeof(lm_token));
+            out_counts[i] = n;
+        }
+        return LM_EXT_STATUS_OK;
+    } catch (...) {
+        return LM_EXT_STATUS_EXCEPTION;
+    }
+}
+
+extern "C" size_t lm_ext_model_target_layer_ids(
+    const struct lm_model * model,
+    int32_t * out_layers,
+    size_t capacity) {
+    if (!model) {
+        return 0;
+    }
+    const uint32_t n = lm_model_target_layer_ids_n(model);
+    const int32_t * layers = lm_model_target_layer_ids(model);
+    if (out_layers && layers) {
+        std::memcpy(out_layers, layers, std::min<size_t>(n, capacity) * sizeof(int32_t));
+    }
+    return n;
+}

@@ -1,0 +1,44 @@
+/**
+ * @file dma_able_buffer.hpp
+ * @brief A Buffer that can be mapped to some device for dma operations. Either:
+ *        1. No allocation - The user gives its own buffer pointer and address. The buffer must be page aligned.
+ *        2. Normal allocation - page aligned allocation.
+ **/
+
+#ifndef _ANET_ACCEL_DMA_ABLE_BUFFER_HPP_
+#define _ANET_ACCEL_DMA_ABLE_BUFFER_HPP_
+
+#include "anet_accel/expected.hpp"
+
+#include <memory>
+
+namespace anet_accel_rt {
+namespace vdma {
+
+class DmaAbleBuffer;
+using DmaAbleBufferPtr = std::shared_ptr<DmaAbleBuffer>;
+
+class DmaAbleBuffer
+{
+public:
+    // Create a DmaAbleBuffer from the user's provided address.
+    static Expected<DmaAbleBufferPtr> create_from_user_address(void *user_address, size_t size);
+
+    // Create a DmaAbleBuffer by allocating memory.
+    static Expected<DmaAbleBufferPtr> create_by_allocation(size_t size);
+
+    DmaAbleBuffer() = default;
+    DmaAbleBuffer(DmaAbleBuffer &&other) = delete;
+    DmaAbleBuffer(const DmaAbleBuffer &other) = delete;
+    DmaAbleBuffer &operator=(const DmaAbleBuffer &other) = delete;
+    DmaAbleBuffer &operator=(DmaAbleBuffer &&other) = delete;
+    virtual ~DmaAbleBuffer() = default;
+
+    virtual void* user_address() = 0;
+    virtual size_t size() const = 0;
+};
+
+} /* namespace vdma */
+} /* namespace anet_accel_rt */
+
+#endif /* _ANET_ACCEL_DMA_ABLE_BUFFER_HPP_ */

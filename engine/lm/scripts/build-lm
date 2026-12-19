@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Builds the language-model runtime, its C library and its tokenizer library offline
+# (specs/0083 LMI-3).
+#
+# Usage: engine/lm/scripts/build-lm <linux-aarch64|linux-x86_64> <output folder>
+#
+# The externals come from vendor/lm (engine/lm/scripts/fetch-externals) and OpenVINO from the
+# platform's 2026.4.1 archive unpacked in vendor/openvino-runtime; the build runs in the accelerator
+# tier's pinned build image with no network.
+set -euo pipefail
+
+platform="${1:?linux-aarch64 or linux-x86_64}"
+output="${2:?an output folder}"
+repository="$(cd "$(dirname "$0")/../../.." && pwd)"
+case "$platform" in
+  linux-aarch64)
+    docker_platform="linux/arm64"
+    base="ubuntu@sha256:c92376659a7f14cc1f51615d73c9f4b7d8e18d59f370e02b4ed683ab4485c66c"
+    openvino="$repository/vendor/openvino-runtime/2026.4.1-linux-arm64" ;;
+  linux-x86_64)
+    docker_platform="linux/amd64"
+    base="ubuntu@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec"
+    openvino="$repository/vendor/openvino-runtime/2026.4.1-linux-x86_64" ;;
+  *) echo "build-lm: unknown platform $platform; expected linux-aarch64 or linux-x86_64" >&2; exit 2 ;;
+esac
+
+missing=$(python3 -I - "$repository/engine/lm/externals.lock" "$repository/vendor/lm" <<'PY'
+import json, sys
+from pathlib import Path
+lock, root = json.load(open(sys.argv[1])), Path(sys.argv[2])
+for item in lock["items"]:
+    if not (root / item["destination"]).is_dir():
+        print(item["name"])
+PY
+)
+if [ -n "$missing" ]; then
+  echo "build-lm: not fetched: $(echo $missing | tr ' ' ',') (run engine/lm/scripts/fetch-externals)" >&2
+  exit 1
+fi
+if [ ! -f "$openvino/runtime/cmake/OpenVINOConfig.cmake" ]; then
+  echo "build-lm: the OpenVINO 2026.4.1 archive for $platform is not unpacked at $openvino" >&2
+  exit 1
+fi
+
+image="anet-accelerators-build:0082-${platform}"
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+  docker pull --platform "$docker_platform" "$base" >/dev/null
+  docker build --platform "$docker_platform" --build-arg "BASE_IMAGE=$base" -t "$image" \
+    -f "$repository/accelerators/docker/build.Dockerfile" "$repository/accelerators/docker" >/dev/null
+fi
+mkdir -p "$output"
+docker run --rm --network none --platform "$docker_platform" --user "$(id -u):$(id -g)" \
+  -v "$repository/engine/lm:/source:ro" \
+  -v "$repository/vendor/lm:/externals-source:ro" \
+  -v "$openvino:/openvino:ro" \
+  -v "$(cd "$output" && pwd):/out" \
+  "$image" bash -c '
+    set -euo pipefail
+    # The build edits xgrammar'"'"'s configuration in place and xgrammar expects dlpack as its
+    # submodule, so the externals are copied to a writable folder first.
+    cp -r /externals-source /tmp/externals
+    mkdir -p /tmp/externals/xgrammar/3rdparty
+    rm -rf /tmp/externals/xgrammar/3rdparty/dlpack
+    cp -r /tmp/externals/dlpack /tmp/externals/xgrammar/3rdparty/dlpack
+    cmake -S /source -B /tmp/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DOpenVINO_DIR=/openvino/runtime/cmake \
+      -DENABLE_PYTHON=OFF -DENABLE_JS=OFF -DENABLE_SAMPLES=OFF -DENABLE_TESTS=OFF -DENABLE_TOOLS=OFF \
+      -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+      -DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=/tmp/externals/nlohmann-json \
+      -DFETCHCONTENT_SOURCE_DIR_MINJA=/tmp/externals/minja \
+      -DFETCHCONTENT_SOURCE_DIR_SAFETENSORS.H=/tmp/externals/safetensors-h \
+      -DFETCHCONTENT_SOURCE_DIR_GGUFLIB=/tmp/externals/gguflib \
+      -DFETCHCONTENT_SOURCE_DIR_XGRAMMAR=/tmp/externals/xgrammar \
+      -DFETCHCONTENT_SOURCE_DIR_SENTENCEPIECE=/tmp/externals/sentencepiece \
+      -DFETCHCONTENT_SOURCE_DIR_PCRE2=/tmp/externals/pcre2 \
+      >/tmp/configure.log 2>&1 || { tail -40 /tmp/configure.log; exit 1; }
+    # Four jobs: some files need over 1.5 GB to compile, and the build machine has 8 GB.
+    cmake --build /tmp/build -j4 >/tmp/build.log 2>&1 || { tail -40 /tmp/build.log; exit 1; }
+    for name in libanet_lm.so libanet_lm_c.so libanet_lm_tokenizers.so; do
+      if [ -z "$(find /tmp/build -path /tmp/build/_deps -prune -o -name "$name" -print)" ]; then
+        echo "build-lm: $name was not built" >&2; exit 1
+      fi
+      # The library with its version-named links, so a program finds it by its recorded name.
+      find /tmp/build -path /tmp/build/_deps -prune -o -name "$name*" -print | xargs -I{} cp -P {} /out/
+    done
+    cd /out && find . -maxdepth 1 -type f -name "libanet_lm*" | sort | xargs sha256sum | tee SHA256SUMS
+  '

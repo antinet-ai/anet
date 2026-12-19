@@ -1,0 +1,37 @@
+[package]
+name = "anet-typed-server"
+publish = false
+description = "The anet-typed daemon: HTTP API, model resolution and the runner scheduler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axum.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+indexmap.workspace = true
+anet-typed-api.workspace = true
+anet-typed-decision.workspace = true
+anet-typed-lang.workspace = true
+anet-typed-registry.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Names the runner copy inside a Windows GPU pack after the executable's hash (launch.rs).
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# The HTTP tests run the test binary itself as a fake runner (`<test exe> runner ...`), so they
+# need their own `main`.
+[[test]]
+name = "http"
+harness = false

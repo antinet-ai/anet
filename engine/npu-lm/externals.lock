@@ -1,0 +1,237 @@
+{
+  "schema": 1,
+  "items": [
+    {
+      "name": "tokenizers-cpp",
+      "version": "acbdc5a2",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/mlc-ai/tokenizers-cpp/archive/acbdc5a27ae01ba74cda756f94da698d40f11dfe.tar.gz",
+      "sha256": "82f5618692f94b9e2119ec498a80106c82b84327cd4a7ba3aa45e1d175466287",
+      "unpack": "tar",
+      "destination": "tokenizers-cpp"
+    },
+    {
+      "name": "sentencepiece",
+      "version": "11051e3b",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/google/sentencepiece/archive/11051e3b73b3a6222a52acd720e39805dc7545ab.tar.gz",
+      "sha256": "831bfb4a2b28136e246470c878e66e35202a5eea3fa4b782453e773f1a8d39d2",
+      "unpack": "tar",
+      "destination": "sentencepiece"
+    },
+    {
+      "name": "msgpack-c",
+      "version": "092bc69b",
+      "licence": "BSL-1.0",
+      "url": "https://github.com/msgpack/msgpack-c/archive/092bc69b6e815980bce7808595c914dd3a29f905.tar.gz",
+      "sha256": "ef02fd4bf993d28511110d8139e5202834bf4d3d93cfc1ef8338a8bbb7a4cd66",
+      "unpack": "tar",
+      "destination": "msgpack-c"
+    },
+    {
+      "name": "xgrammar",
+      "version": "97787376",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/mlc-ai/xgrammar/archive/97787376faee5ed8466cfad57c99855e4ce2f6aa.tar.gz",
+      "sha256": "87bc16759aadc535e3585551cfc086d0db704a1c12d0a97a3261650a62731719",
+      "unpack": "tar",
+      "destination": "xgrammar"
+    },
+    {
+      "name": "dlpack",
+      "version": "bbd2f4d3",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/dmlc/dlpack/archive/bbd2f4d32427e548797929af08cfe2a9cbb3cf12.tar.gz",
+      "sha256": "f5dcb30f8a3d1a41d48b5d5b3fe1631dfce11de76f9e7e5bd22c6dc75a758885",
+      "unpack": "tar",
+      "destination": "dlpack"
+    },
+    {
+      "name": "libjpeg-turbo",
+      "version": "3.2.0",
+      "licence": "BSD-3-Clause AND IJG AND Zlib",
+      "url": "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.0/libjpeg-turbo-3.2.0.tar.gz",
+      "sha256": "6f30092cef9fb839779646608f4ee14ae3cbac989c47fa05e841b0841f09878e",
+      "unpack": "tar",
+      "destination": "libjpeg-turbo"
+    },
+    {
+      "name": "libwebp",
+      "version": "1.6.0",
+      "licence": "BSD-3-Clause",
+      "url": "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz",
+      "sha256": "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564",
+      "unpack": "tar",
+      "destination": "libwebp"
+    },
+    {
+      "name": "opus",
+      "version": "1.6.1",
+      "licence": "BSD-3-Clause",
+      "url": "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz",
+      "sha256": "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1",
+      "unpack": "tar",
+      "destination": "opus"
+    },
+    {
+      "name": "libogg",
+      "version": "1.3.6",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/xiph/ogg/releases/download/v1.3.6/libogg-1.3.6.tar.gz",
+      "sha256": "83e6704730683d004d20e21b8f7f55dcb3383cdf84c0daedf30bde175f774638",
+      "unpack": "tar",
+      "destination": "libogg"
+    },
+    {
+      "name": "libvorbis",
+      "version": "1.3.7",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/xiph/vorbis/releases/download/v1.3.7/libvorbis-1.3.7.tar.gz",
+      "sha256": "0e982409a9c3fc82ee06e08205b1355e5c6aa4c36bca58146ef399621b0ce5ab",
+      "unpack": "tar",
+      "destination": "libvorbis"
+    },
+    {
+      "name": "json",
+      "version": "3.12.0 828c8914",
+      "licence": "MIT",
+      "url": "https://github.com/nlohmann/json/archive/828c891427714e87aed8a240ba4340768aba6bfe.tar.gz",
+      "sha256": "93af0ccba0de3cb07af8ac63fb548a994a46a2555ddc585d42bc7389855ec0b1",
+      "unpack": "tar",
+      "destination": "json",
+      "include": [
+        "include/nlohmann",
+        "LICENSE.MIT"
+      ],
+      "place": [
+        {
+          "from": "include/nlohmann",
+          "to": "src/include/nlohmann"
+        },
+        {
+          "from": "include/nlohmann",
+          "to": "dev-kit/engines/include/nlohmann"
+        }
+      ]
+    },
+    {
+      "name": "bfloat16",
+      "version": "1.0.2 5cdca6a3",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/biovault/biovault_bfloat16/archive/5cdca6a3f14a575aef55278241deb47697edca76.tar.gz",
+      "sha256": "d1d3e3459d01e3dd2093532f625338827cec2c3bb75837ea9f58cf897145c4b4",
+      "unpack": "tar",
+      "destination": "bfloat16",
+      "include": [
+        "biovault_bfloat16.h",
+        "LICENSE"
+      ],
+      "place": [
+        {
+          "from": "biovault_bfloat16.h",
+          "to": "src/include/biovault_bfloat16.h"
+        },
+        {
+          "from": "biovault_bfloat16.h",
+          "to": "dev-kit/engines/include/biovault_bfloat16.h"
+        },
+        {
+          "from": "biovault_bfloat16.h",
+          "to": "dev-kit/kernels/host_common/biovault_bfloat16.h"
+        },
+        {
+          "from": "biovault_bfloat16.h",
+          "to": "dev-kit/kernels/LiquidAI/lfm_npu_bin_mixed/host/biovault_bfloat16.h"
+        }
+      ]
+    },
+    {
+      "name": "audio-decoders",
+      "version": "dr_flac 0.13.4, dr_mp3 0.7.4, dr_wav 0.14.6 (dfe83776)",
+      "licence": "Unlicense OR MIT-0",
+      "url": "https://github.com/mackron/dr_libs/archive/dfe8377631000664666519fdb83da193fd8037f4.tar.gz",
+      "sha256": "4654acb029f4f2a43ac2edb60c4cb09f40615b4b5bee9709954f910cb979e5fd",
+      "unpack": "tar",
+      "destination": "audio-decoders",
+      "include": [
+        "dr_flac.h",
+        "dr_mp3.h",
+        "dr_wav.h",
+        "LICENSE"
+      ],
+      "place": [
+        {
+          "from": "dr_flac.h",
+          "to": "src/include/dr_libs/dr_flac.h"
+        },
+        {
+          "from": "dr_mp3.h",
+          "to": "src/include/dr_libs/dr_mp3.h"
+        },
+        {
+          "from": "dr_wav.h",
+          "to": "src/include/dr_libs/dr_wav.h"
+        }
+      ]
+    },
+    {
+      "name": "png-codec",
+      "version": "20261006 e584a849",
+      "licence": "Zlib",
+      "url": "https://github.com/lvandeve/lodepng/archive/e584a8490db1b76b81bf298c11c09d3b55d9c270.tar.gz",
+      "sha256": "c9cc1dcd143bd1365f0ce50cfc14bacab43d7bee5a2be212d6f4b73eefa8626f",
+      "unpack": "tar",
+      "destination": "png-codec",
+      "include": [
+        "lodepng.h",
+        "lodepng.cpp",
+        "LICENSE"
+      ],
+      "place": [
+        {
+          "from": "lodepng.h",
+          "to": "src/include/lodepng/lodepng.h"
+        },
+        {
+          "from": "lodepng.cpp",
+          "to": "src/include/lodepng/lodepng.cpp"
+        }
+      ]
+    },
+    {
+      "name": "fft",
+      "version": "cpp 84384cdf",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/mreineck/pocketfft/archive/84384cdfaeb1dd18ec77ff560f6b4db44f8db59d.tar.gz",
+      "sha256": "3cd803223cd0fb9c77c1f4e432464607c54af17d831827f297a4a15bf39e500b",
+      "unpack": "tar",
+      "destination": "fft",
+      "include": [
+        "pocketfft_hdronly.h",
+        "LICENSE.md"
+      ],
+      "place": [
+        {
+          "from": "pocketfft_hdronly.h",
+          "to": "src/include/pocketfft/pocketfft_hdronly.hpp"
+        }
+      ]
+    },
+    {
+      "name": "oga-c-api",
+      "version": "0.17.0 1d67be30",
+      "licence": "MIT",
+      "url": "https://raw.githubusercontent.com/microsoft/onnxruntime-genai/1d67be30e5b1ed0c264f6f41c598f85157e8288b/src/ort_genai_c.h",
+      "sha256": "9c69cc16a779aec3191b8d1f19a629e59667f34597e74fcbf0cdc24f39e0aef3",
+      "unpack": "file",
+      "filename": "ort_genai_c.h",
+      "destination": "oga-c-api",
+      "place": [
+        {
+          "from": "ort_genai_c.h",
+          "to": "src/include/onnxruntime-genai/ort_genai_c.h"
+        }
+      ]
+    }
+  ]
+}

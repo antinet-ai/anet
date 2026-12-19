@@ -1,0 +1,7 @@
+#ifndef ANET_RUNTIME_MICRO_KERNELS_CIRCULAR_BUFFER_FLEXBUFFERS_GENERATED_DATA_H_
+#define ANET_RUNTIME_MICRO_KERNELS_CIRCULAR_BUFFER_FLEXBUFFERS_GENERATED_DATA_H_
+
+extern const int g_gen_data_size_circular_buffer_config;
+extern const unsigned char g_gen_data_circular_buffer_config[];
+
+#endif  // ANET_RUNTIME_MICRO_KERNELS_CIRCULAR_BUFFER_FLEXBUFFERS_GENERATED_DATA_H_

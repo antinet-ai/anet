@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+# Portions of this file consist of AI-generated content.
+#
+# step3_timing.py VARIANT ROUNDS AUDIO... -- step 3: one `anet_npu_lm serve -a 1` of a
+# variant (as tools/step3_asr.sh: stock, tree, switch), then each AUDIO file
+# transcribed ROUNDS times in turn. Prints seconds per request and writes
+# build/step3/timing-VARIANT.json (per file: the seconds and the text of each
+# round). Run from whisper_encoder; needs ANET_NPU_LM_TEST_DIR and ANET_NPU_LM_MODEL_PATH (the
+# server and client of AnetNpuLm's npu_test are used as they are).
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, os.environ["ANET_NPU_LM_TEST_DIR"])
+from npu_test.server import AnetNpuLmServer  # noqa: E402
+
+variant, rounds, audio = sys.argv[1], int(sys.argv[2]), [Path(a) for a in sys.argv[3:]]
+rt = HERE / "build/rt" / ("stock" if variant == "stock" else "tree")
+env = {"ANET_NPU_LM_WHISPER_SWITCH_DIR": str(HERE / "build/switch")} if variant == "switch" else {}
+out_dir = HERE / "build/step3"
+server = AnetNpuLmServer(str(rt / "anet_npu_lm"), name=f"timing-{variant}", log_dir=out_dir, args=["-a", "1"], env=env)
+results = {str(a): {"seconds": [], "text": []} for a in audio}
+server.start()
+try:
+    for r in range(rounds):
+        for a in audio:
+            started = time.monotonic()
+            _, raw = server.client.post_multipart("/v1/audio/transcriptions", {"model": "whisper-v3:turbo"},
+                                                  {"file": (a.name, a.read_bytes(), "audio/mpeg")})
+            seconds = time.monotonic() - started
+            body = json.loads(raw.decode("utf-8", "replace"))
+            if "error" in body:
+                raise RuntimeError(f"{a.name}: {body}")
+            results[str(a)]["seconds"].append(round(seconds, 3))
+            results[str(a)]["text"].append(body.get("text", ""))
+            print(f"{variant} round {r + 1} {a.name}: {seconds:.2f} s, {len(body.get('text', ''))} chars", flush=True)
+finally:
+    server.stop()
+(out_dir / f"timing-{variant}.json").write_text(json.dumps(results, indent=1, ensure_ascii=False))

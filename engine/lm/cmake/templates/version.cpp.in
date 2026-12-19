@@ -1,0 +1,16 @@
+#include "anet_lm/version.hpp"
+
+namespace ov {
+namespace anet_lm {
+
+const Version get_version() {
+    const static Version version = {
+        "@AnetLm_FULL_VERSION@",
+        "Anet LM version",
+    };
+
+    return version;
+}
+
+} // namespace anet_lm
+} // namespace ov

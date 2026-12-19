@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""Fetches every item of engine/lm/externals.lock into vendor/lm/ (specs/0083 LMI-2), with the
+micro tier's fetcher, which checks each archive's SHA-256 and installs nothing that differs.
+
+Usage: engine/lm/scripts/fetch-externals
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+LM_ROOT = Path(__file__).resolve().parent.parent
+REPOSITORY_ROOT = LM_ROOT.parent.parent
+FETCHER = REPOSITORY_ROOT / "micro" / "scripts" / "fetch-externals"
+
+if __name__ == "__main__":
+    command = [sys.executable, "-I", str(FETCHER), "--lock", str(LM_ROOT / "externals.lock"),
+               "--output", str(REPOSITORY_ROOT / "vendor" / "lm"), *sys.argv[1:]]
+    raise SystemExit(subprocess.run(command, check=False).returncode)

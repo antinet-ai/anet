@@ -1,0 +1,50 @@
+/**
+ * @file utils.hpp
+ * @brief Simplified utility macros for libanet_accelpp
+ **/ 
+
+#ifndef _ANET_ACCELTRACKER_SRC_UTILS_HPP_
+#define _ANET_ACCELTRACKER_SRC_UTILS_HPP_
+
+#include "anet_acceltracker.h"
+
+/**
+ * @brief Check condition and return error status if false
+ * 
+ * @param cond Condition to check
+ * @param status Error status to return if condition is false
+ **/
+#define CHECK(cond, status) \
+    do { \
+        if (!(cond)) { \
+            return (status); \
+        } \
+    } while(0)
+
+/**
+ * @brief Check if argument is not null, return ANET_ACCELPP_INVALID_ARGUMENT if null
+ * 
+ * @param arg Argument to check
+ **/
+#define CHECK_NOT_NULL(arg) \
+    CHECK((nullptr != (arg)), ANET_ACCELPP_INVALID_ARGUMENT)
+
+/**
+ * @brief Check anet_accelpp_status, return it if not ANET_ACCELPP_SUCCESS
+ **/
+#define CHECK_SUCCESS(status) \
+    CHECK((ANET_ACCELPP_SUCCESS == (status)), (status))
+
+/**
+ * @brief Check Expected, return the error as anet_accelpp_status if unexpected
+ **/
+#define CHECK_EXPECTED_AS_STATUS(expr) \
+    do { \
+        const auto &_check_expected_result = (expr); \
+        if (!_check_expected_result.has_value()) { \
+            return _check_expected_result.error(); \
+        } \
+    } while(0)
+
+#endif // _ANET_ACCELTRACKER_SRC_UTILS_HPP_
+

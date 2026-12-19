@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Builds the NPU card runtime library offline (specs/0082 HLO-3, HLO-7).
+#
+# Usage: accelerators/scripts/build-npu-card <line-5|line-4> <linux-aarch64|linux-x86_64> <output folder>
+#
+# The externals come from vendor/accelerators/<npu-card-5|npu-card-4>, fetched by
+# accelerators/scripts/fetch-externals; the build runs in the pinned image with no network.
+set -euo pipefail
+
+line="${1:?line-5 or line-4}"
+platform="${2:?linux-aarch64 or linux-x86_64}"
+output="${3:?an output folder}"
+
+repository="$(cd "$(dirname "$0")/../.." && pwd)"
+case "$line" in
+  line-5) externals="npu-card-5" ;;
+  line-4) externals="npu-card-4" ;;
+  *) echo "build-npu-card: unknown line $line; expected line-5 or line-4" >&2; exit 2 ;;
+esac
+case "$platform" in
+  # Ubuntu 24.04, index sha256:73b99939…: the manifest of each platform.
+  linux-aarch64) docker_platform="linux/arm64"; base="ubuntu@sha256:c92376659a7f14cc1f51615d73c9f4b7d8e18d59f370e02b4ed683ab4485c66c" ;;
+  linux-x86_64) docker_platform="linux/amd64"; base="ubuntu@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec" ;;
+  *) echo "build-npu-card: unknown platform $platform; expected linux-aarch64 or linux-x86_64" >&2; exit 2 ;;
+esac
+
+missing=$(python3 -I - "$repository/accelerators/externals.lock" "$repository/vendor/accelerators" "$externals" <<'PY'
+import json, sys
+from pathlib import Path
+lock, root, prefix = json.load(open(sys.argv[1])), Path(sys.argv[2]), sys.argv[3]
+for item in lock["items"]:
+    if item["line"] == prefix and not (root / prefix / item["destination"]).is_dir():
+        print(item["name"])
+PY
+)
+if [ -n "$missing" ]; then
+  echo "build-npu-card: not fetched: $(echo $missing | tr ' ' ',') (run accelerators/scripts/fetch-externals)" >&2
+  exit 1
+fi
+
+image="anet-accelerators-build:0082-${platform}"
+if ! docker image inspect "$base" >/dev/null 2>&1; then
+  docker pull --platform "$docker_platform" "$base" >/dev/null
+fi
+if ! image_log=$(docker build --platform "$docker_platform" --build-arg "BASE_IMAGE=$base" -t "$image" -f "$repository/accelerators/docker/build.Dockerfile" "$repository/accelerators/docker" 2>&1); then
+  echo "$image_log" >&2
+  echo "build-npu-card: the build image for $platform did not build" >&2
+  exit 1
+fi
+mkdir -p "$output"
+docker run --rm --network none --platform "$docker_platform" \
+  --user "$(id -u):$(id -g)" \
+  -v "$repository/accelerators/npu-card/$line:/source:ro" \
+  -v "$repository/vendor/accelerators/$externals:/externals-source:ro" \
+  -v "$(cd "$output" && pwd):/out" \
+  "$image" bash -c '
+    set -euo pipefail
+    # The runtime build compiles protobuf inside the externals folder, so it works on a copy.
+    cp -r /externals-source /tmp/externals
+    cmake -S /source -B /tmp/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DANET_ACCEL_BUILD_TOOLS=OFF -DANET_ACCEL_EXTERNAL_DIR=/tmp/externals -DFETCHCONTENT_FULLY_DISCONNECTED=ON >/tmp/configure.log 2>&1 \
+      || { cat /tmp/configure.log; exit 1; }
+    cmake --build /tmp/build --target libanet_accel_rt >/tmp/build.log 2>&1 || { tail -40 /tmp/build.log; exit 1; }
+    library=$(find /tmp/build -name "libanet_accel_rt.so.*" -type f | head -1)
+    cp "$library" /out/
+    cd /out && sha256sum "$(basename "$library")" > "$(basename "$library").sha256"
+    cat "$(basename "$library").sha256"
+  '

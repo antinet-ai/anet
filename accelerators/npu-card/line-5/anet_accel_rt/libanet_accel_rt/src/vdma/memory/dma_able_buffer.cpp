@@ -1,0 +1,117 @@
+/**
+ * @file dma_able_buffer.cpp
+ * @brief A Buffer that can be mapped to some device for dma operations.
+ *        See hpp for more information.
+ **/
+
+#include "anet_accel/anet_accel_rt_common.hpp"
+#include "dma_able_buffer.hpp"
+#include "common/os_utils.hpp"
+#include "common/mmap_buffer.hpp"
+
+#if defined(_WIN32)
+#include "common/os/windows/virtual_alloc_guard.hpp"
+#else
+#include <sys/mman.h>
+#endif /* defined(_WIN32) */
+
+namespace anet_accel_rt {
+namespace vdma {
+
+// User buffer. This class does not own the buffer.
+class UserAllocatedDmaAbleBuffer : public DmaAbleBuffer {
+public:
+    static Expected<DmaAbleBufferPtr> create(void *user_address, size_t size)
+    {
+        CHECK_ARG_NOT_NULL_AS_EXPECTED(user_address);
+        CHECK_AS_EXPECTED(0 != size, ANET_ACCEL_INVALID_ARGUMENT);
+
+        const auto dma_able_alignment = OsUtils::get_dma_able_alignment();
+
+        CHECK_AS_EXPECTED(0 == (reinterpret_cast<size_t>(user_address) % dma_able_alignment),
+            ANET_ACCEL_INVALID_ARGUMENT, "User address mapped as dma must be aligned (alignment value {})", dma_able_alignment);
+
+        auto buffer = make_shared_nothrow<UserAllocatedDmaAbleBuffer>(user_address, size);
+        CHECK_NOT_NULL_AS_EXPECTED(buffer, ANET_ACCEL_OUT_OF_HOST_MEMORY);
+
+        return std::static_pointer_cast<DmaAbleBuffer>(buffer);
+    }
+
+    UserAllocatedDmaAbleBuffer(void *user_address, size_t size) :
+        m_size(size),
+        m_user_address(user_address)
+    {}
+
+    virtual size_t size() const override { return m_size; }
+    virtual void *user_address() override { return m_user_address; }
+
+private:
+    const size_t m_size;
+    void *m_user_address;
+};
+
+#if defined(__linux__)
+class PageAlignedDmaAbleBuffer : public DmaAbleBuffer {
+public:
+    static Expected<DmaAbleBufferPtr> create(size_t size)
+    {
+        // Shared memory to allow python fork.
+        auto mmapped_buffer = MmapBuffer<void>::create_shared_memory(size);
+        CHECK_EXPECTED(mmapped_buffer);
+
+        auto buffer =  make_shared_nothrow<PageAlignedDmaAbleBuffer>(mmapped_buffer.release());
+        CHECK_NOT_NULL_AS_EXPECTED(buffer, ANET_ACCEL_OUT_OF_HOST_MEMORY);
+        return std::static_pointer_cast<DmaAbleBuffer>(buffer);
+    }
+
+    PageAlignedDmaAbleBuffer(MmapBuffer<void> &&mmapped_buffer) :
+        m_mmapped_buffer(std::move(mmapped_buffer))
+    {}
+
+    virtual void* user_address() override { return m_mmapped_buffer.address(); }
+    virtual size_t size() const override { return m_mmapped_buffer.size(); }
+
+private:
+    // Using mmap instead of aligned_alloc to enable MEM_SHARE flag - used for multi-process fork.
+    MmapBuffer<void> m_mmapped_buffer;
+};
+
+#elif defined(_WIN32)
+class PageAlignedDmaAbleBuffer : public DmaAbleBuffer {
+public:
+    static Expected<DmaAbleBufferPtr> create(size_t size)
+    {
+        auto memory_guard = VirtualAllocGuard::create(size);
+        CHECK_EXPECTED(memory_guard);
+
+        auto buffer =  make_shared_nothrow<PageAlignedDmaAbleBuffer>(memory_guard.release());
+        CHECK_NOT_NULL_AS_EXPECTED(buffer, ANET_ACCEL_OUT_OF_HOST_MEMORY);
+        return std::static_pointer_cast<DmaAbleBuffer>(buffer);
+    }
+
+    PageAlignedDmaAbleBuffer(VirtualAllocGuard &&memory_guard) :
+        m_memory_guard(std::move(memory_guard))
+    {}
+
+    virtual size_t size() const override { return m_memory_guard.size(); }
+    virtual void *user_address() override { return m_memory_guard.address(); }
+
+private:
+    VirtualAllocGuard m_memory_guard;
+};
+#else
+#error "unsupported platform!"
+#endif
+
+Expected<DmaAbleBufferPtr> DmaAbleBuffer::create_from_user_address(void *user_address, size_t size)
+{
+    return UserAllocatedDmaAbleBuffer::create(user_address, size);
+}
+
+Expected<DmaAbleBufferPtr> DmaAbleBuffer::create_by_allocation(size_t size)
+{
+    return PageAlignedDmaAbleBuffer::create(size);
+}
+
+} /* namespace vdma */
+} /* namespace anet_accel_rt */

@@ -1,0 +1,202 @@
+// Batched MTP State Scatter Kernels
+//
+#include "mtpStateScatterKernels.h"
+
+#include "kernels/common/vectorizedTypes.cuh"
+
+#include "common/checkMacros.h"
+#include <stdexcept>
+
+namespace anet_edge_lm
+{
+namespace kernel
+{
+
+namespace
+{
+
+// Each thread copies one DVec (8 elements) for one (layer, batch, vecIdx).
+template <typename T>
+__global__ void mtpStateScatterKernel(MtpLayerInfo const* __restrict__ layerInfos, // [numLayers]
+    int32_t const* __restrict__ acceptLengths,                                     // [batchSize]
+    int32_t const* __restrict__ stateIndices,                                      // [batchSize]
+    int32_t residentPoolRows, int32_t verifyTreeSize,
+    int32_t vecCount) // stateElements / DVec<T>::vec_size
+{
+    int32_t const b = blockIdx.x;     // batch index
+    int32_t const layer = blockIdx.y; // layer index
+
+    // Convert 1-based accept length to 0-based step index.
+    int32_t const step = acceptLengths[b] - 1;
+
+    // The verify transaction never mutates the resident pool, including when
+    // every candidate is accepted, so every valid endpoint must be committed.
+    int32_t const residentRow = stateIndices[b];
+    if (step < 0 || step >= verifyTreeSize || residentRow < 0 || residentRow >= residentPoolRows)
+    {
+        return;
+    }
+
+    constexpr int32_t kVecSize = DVec<T>::vec_size;
+
+    int32_t const vecIdx = blockIdx.z * blockDim.x + threadIdx.x;
+    if (vecIdx >= vecCount)
+    {
+        return;
+    }
+
+    auto const& info = layerInfos[layer];
+    auto* const dst = static_cast<T*>(info.convDst);
+    auto const* const src = static_cast<T const*>(info.convSrc);
+
+    // dst layout: [residentPoolRows, stateElements]
+    int64_t const stateElems = static_cast<int64_t>(vecCount) * kVecSize;
+    int64_t const dstScalar = static_cast<int64_t>(residentRow) * stateElems + static_cast<int64_t>(vecIdx) * kVecSize;
+
+    // src layout: [batchSize, verifyTreeSize, stateElements]
+    int64_t const srcScalar
+        = (static_cast<int64_t>(b) * verifyTreeSize + step) * stateElems + static_cast<int64_t>(vecIdx) * kVecSize;
+
+    DVec<T> v;
+    v.load(src + srcScalar);
+    v.store(dst + dstScalar);
+}
+
+// Each thread copies one DVec (8 elements) for one (layer, batch, vecIdx).
+// Unlike linear MTP, DDTree cannot derive the source step from acceptLength.
+// It must use the last verified tree node id in the accepted path.
+template <typename T>
+__global__ void mtpAcceptedTreeStateScatterKernel(MtpLayerInfo const* __restrict__ layerInfos, // [numLayers]
+    int32_t const* __restrict__ acceptedStateNodeIds, // [batchSize, maxAcceptLen]
+    int32_t const* __restrict__ acceptLengths,        // [batchSize]
+    int32_t const* __restrict__ stateIndices,         // [batchSize]
+    int32_t residentPoolRows, int32_t maxAcceptLen, int32_t verifyTreeSize,
+    int32_t vecCount) // stateElements / DVec<T>::vec_size
+{
+    int32_t const b = blockIdx.x;     // batch index
+    int32_t const layer = blockIdx.y; // layer index
+
+    int32_t acceptedCount = acceptLengths[b];
+    if (acceptedCount > maxAcceptLen)
+    {
+        acceptedCount = maxAcceptLen;
+    }
+
+    int32_t nodeId = -1;
+    for (int32_t i = acceptedCount - 1; i >= 0; --i)
+    {
+        int32_t const candidate = acceptedStateNodeIds[b * maxAcceptLen + i];
+        if (candidate >= 0)
+        {
+            nodeId = candidate;
+            break;
+        }
+    }
+
+    int32_t const residentRow = stateIndices[b];
+    if (nodeId < 0 || nodeId >= verifyTreeSize || residentRow < 0 || residentRow >= residentPoolRows)
+    {
+        return;
+    }
+
+    constexpr int32_t kVecSize = DVec<T>::vec_size;
+
+    int32_t const vecIdx = blockIdx.z * blockDim.x + threadIdx.x;
+    if (vecIdx >= vecCount)
+    {
+        return;
+    }
+
+    auto const& info = layerInfos[layer];
+    auto* const dst = static_cast<T*>(info.convDst);
+    auto const* const src = static_cast<T const*>(info.convSrc);
+
+    // dst layout: [residentPoolRows, stateElements]
+    int64_t const stateElems = static_cast<int64_t>(vecCount) * kVecSize;
+    int64_t const dstScalar = static_cast<int64_t>(residentRow) * stateElems + static_cast<int64_t>(vecIdx) * kVecSize;
+
+    // src layout: [batchSize, verifyTreeSize, stateElements]
+    int64_t const srcScalar
+        = (static_cast<int64_t>(b) * verifyTreeSize + nodeId) * stateElems + static_cast<int64_t>(vecIdx) * kVecSize;
+
+    DVec<T> v;
+    v.load(src + srcScalar);
+    v.store(dst + dstScalar);
+}
+
+template <typename T>
+void launchScatter(MtpLayerInfo const* deviceLayerInfos, int32_t numLayers, int32_t activeBatchSize,
+    int32_t residentPoolRows, int32_t verifyTreeSize, int32_t stateElements, int32_t const* acceptLengths,
+    int32_t const* stateIndices, cudaStream_t stream)
+{
+    if (numLayers == 0 || activeBatchSize == 0 || stateElements == 0)
+    {
+        return;
+    }
+
+    constexpr int32_t kVecSize = DVec<T>::vec_size;
+    EDGE_LM_CHECK(stateElements % kVecSize == 0, "stateElements must be divisible by DVec vec_size (8)");
+
+    int32_t const vecCount = stateElements / kVecSize;
+
+    // 256 threads per block — good default for memory-bound vectorized copy.
+    constexpr int32_t kThreads = 256;
+
+    // Grid: (batch, layer, ceil(vecCount / kThreads))
+    int32_t const zBlocks = (vecCount + kThreads - 1) / kThreads;
+    dim3 const grid(activeBatchSize, numLayers, zBlocks);
+    dim3 const block(kThreads);
+
+    mtpStateScatterKernel<T><<<grid, block, 0, stream>>>(
+        deviceLayerInfos, acceptLengths, stateIndices, residentPoolRows, verifyTreeSize, vecCount);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+template <typename T>
+void launchAcceptedTreeScatter(MtpLayerInfo const* deviceLayerInfos, int32_t numLayers, int32_t activeBatchSize,
+    int32_t residentPoolRows, int32_t verifyTreeSize, int32_t stateElements, int32_t const* acceptedStateNodeIds,
+    int32_t maxAcceptLen, int32_t const* acceptLengths, int32_t const* stateIndices, cudaStream_t stream)
+{
+    if (numLayers == 0 || activeBatchSize == 0 || stateElements == 0 || maxAcceptLen == 0)
+    {
+        return;
+    }
+
+    constexpr int32_t kVecSize = DVec<T>::vec_size;
+    EDGE_LM_CHECK(stateElements % kVecSize == 0, "stateElements must be divisible by DVec vec_size (8)");
+
+    int32_t const vecCount = stateElements / kVecSize;
+
+    // 256 threads per block — good default for memory-bound vectorized copy.
+    constexpr int32_t kThreads = 256;
+
+    // Grid: (batch, layer, ceil(vecCount / kThreads))
+    int32_t const zBlocks = (vecCount + kThreads - 1) / kThreads;
+    dim3 const grid(activeBatchSize, numLayers, zBlocks);
+    dim3 const block(kThreads);
+
+    mtpAcceptedTreeStateScatterKernel<T><<<grid, block, 0, stream>>>(deviceLayerInfos, acceptedStateNodeIds,
+        acceptLengths, stateIndices, residentPoolRows, maxAcceptLen, verifyTreeSize, vecCount);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+} // anonymous namespace
+
+void mtpScatterConvStates(MtpLayerInfo const* deviceLayerInfos, int32_t numLayers, int32_t activeBatchSize,
+    int32_t residentPoolRows, int32_t verifyTreeSize, int32_t stateElements, int32_t const* acceptLengths,
+    int32_t const* stateIndices, cudaStream_t stream)
+{
+    launchScatter<half>(deviceLayerInfos, numLayers, activeBatchSize, residentPoolRows, verifyTreeSize, stateElements,
+        acceptLengths, stateIndices, stream);
+}
+
+void mtpScatterAcceptedTreeConvStates(MtpLayerInfo const* deviceLayerInfos, int32_t numLayers, int32_t activeBatchSize,
+    int32_t residentPoolRows, int32_t verifyTreeSize, int32_t stateElements, int32_t const* acceptedStateNodeIds,
+    int32_t maxAcceptLen, int32_t const* acceptLengths, int32_t const* stateIndices, cudaStream_t stream)
+{
+    launchAcceptedTreeScatter<half>(deviceLayerInfos, numLayers, activeBatchSize, residentPoolRows, verifyTreeSize,
+        stateElements, acceptedStateNodeIds, maxAcceptLen, acceptLengths, stateIndices, stream);
+}
+
+} // namespace kernel
+} // namespace anet_edge_lm

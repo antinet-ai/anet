@@ -1,0 +1,165 @@
+/**
+ * @file vdevice_api.hpp
+ * @brief Defines binding to a VDevice class usage over Python.
+ **/
+
+#ifndef VDEVICE_API_HPP_
+#define VDEVICE_API_HPP_
+
+#include "hef_api.hpp"
+#include "utils.hpp"
+#include "network_group_api.hpp"
+
+#include "anet_accel/hef.hpp"
+#include "anet_accel/vdevice.hpp"
+#include "anet_accel/anet_accel_rt_common.hpp"
+
+#include <iostream>
+#include <memory>
+#include <pybind11/pybind11.h>
+#include <pybind11/numpy.h>
+#include <pybind11/detail/common.h>
+#include <pybind11/stl.h>
+#include <pybind11/complex.h>
+#include <pybind11/functional.h>
+
+#include <string>
+
+
+namespace anet_accel_rt
+{
+
+class InferModelWrapper;
+
+struct VDeviceParamsWrapper {
+    anet_accel_vdevice_params_t orig_params;
+    std::string group_id_str;
+    std::vector<anet_accel_device_id_t> ids;
+};
+
+class VDeviceWrapper;
+using VDeviceWrapperPtr = std::shared_ptr<VDeviceWrapper>;
+
+class VDeviceWrapper {
+public:
+    static VDeviceWrapperPtr create(const anet_accel_vdevice_params_t &params)
+    {
+        return std::make_shared<VDeviceWrapper>(params);
+    };
+
+    static VDeviceWrapperPtr create(const VDeviceParamsWrapper &params)
+    {
+        return std::make_shared<VDeviceWrapper>(params.orig_params);
+    }
+
+    static VDeviceWrapperPtr create(const VDeviceParamsWrapper &params, const std::vector<std::string> &device_ids)
+    {
+        if (params.orig_params.device_ids != nullptr && (!device_ids.empty())) {
+            std::cerr << "VDevice device_ids can be set in params or device_ids argument. Both parameters were passed to the c'tor";
+            throw AnetAccelRTStatusException(std::to_string(ANET_ACCEL_INVALID_OPERATION));
+        }
+        if (!device_ids.empty()) {
+            return create_from_ids(device_ids);
+        }
+        return create(params);
+    }
+
+    static VDeviceWrapperPtr create_from_ids(const std::vector<std::string> &device_ids)
+    {
+        auto device_ids_vector = AnetAccelRTCommon::to_device_ids_vector(device_ids);
+        VALIDATE_EXPECTED(device_ids_vector);
+
+        anet_accel_vdevice_params_t params = {};
+        auto status = anet_accel_init_vdevice_params(&params);
+        VALIDATE_STATUS(status);
+
+        params.device_ids = device_ids_vector->data();
+        params.device_count = static_cast<uint32_t>(device_ids_vector->size());
+        params.scheduling_algorithm = ANET_ACCEL_SCHEDULING_ALGORITHM_NONE;
+
+        return std::make_shared<VDeviceWrapper>(params);
+    }
+
+    VDeviceWrapper(const anet_accel_vdevice_params_t &params)
+#ifdef ANET_ACCEL_IS_FORK_SUPPORTED
+        :
+        m_atfork_guard(this, {
+            .before_fork = [this]() { if (m_vdevice) m_vdevice->before_fork(); },
+            .after_fork_in_parent = [this]() { if (m_vdevice) m_vdevice->after_fork_in_parent(); },
+            .after_fork_in_child = [this]() { if (m_vdevice) m_vdevice->after_fork_in_child(); },
+        })
+#endif
+    {
+        auto vdevice_expected = VDevice::create(params);
+        VALIDATE_EXPECTED(vdevice_expected);
+
+        m_vdevice = vdevice_expected.release();
+        m_is_using_service = params.multi_process_service;
+    };
+
+    py::list get_physical_devices_ids() const
+    {
+        const auto phys_devs_ids = m_vdevice->get_physical_devices_ids();
+        VALIDATE_EXPECTED(phys_devs_ids);
+
+        return py::cast(phys_devs_ids.value());
+    }
+
+    py::list configure(const HefWrapper &hef,
+        const NetworkGroupsParamsMap &configure_params={})
+    {
+        auto network_groups = m_vdevice->configure(*hef.hef_ptr(), configure_params);
+        VALIDATE_EXPECTED(network_groups);
+
+        py::list results;
+        for (const auto &network_group : network_groups.value()) {
+            m_net_groups.emplace_back(network_group);
+            results.append(ConfiguredNetworkGroupWrapper::create(network_group));
+        }
+
+        return results;
+    }
+
+    void release()
+    {
+        m_net_groups.clear();
+        m_vdevice.reset();
+    }
+
+    InferModelWrapper create_infer_model_from_file(const std::string &hef_path, const std::string &network_name);
+    InferModelWrapper create_infer_model_from_buffer(const py::bytes &buffer, const std::string &network_name);
+
+    static void bind(py::module &m)
+    {
+        py::class_<VDeviceWrapper, VDeviceWrapperPtr>(m, "VDevice")
+            .def("create", py::overload_cast<const anet_accel_vdevice_params_t&>(&VDeviceWrapper::create))
+            .def("create", py::overload_cast<const VDeviceParamsWrapper&>(&VDeviceWrapper::create))
+            .def("create", py::overload_cast<const VDeviceParamsWrapper&, const std::vector<std::string>&>(&VDeviceWrapper::create))
+            .def("create_from_ids", &VDeviceWrapper::create_from_ids)
+            .def("get_physical_devices_ids", &VDeviceWrapper::get_physical_devices_ids)
+            .def("configure", &VDeviceWrapper::configure)
+            .def("release", &VDeviceWrapper::release)
+            .def("create_infer_model_from_file", &VDeviceWrapper::create_infer_model_from_file)
+            .def("create_infer_model_from_buffer", &VDeviceWrapper::create_infer_model_from_buffer)
+            ;
+    }
+
+private:
+    std::unique_ptr<VDevice> m_vdevice;
+
+    // Keeping the network groups object alive.
+    // The ConfiguredNetworkGroupWrapper holds a weak_ptr to the ConfiguredNetworkGroup since it is released by the
+    // garbage collector (can be after the VDevice is released).
+    // (When working with pickle on multi-process, The ConfiguredNetworkGroupWrapper may also hold a shared_ptr to the
+    // ConfiguredNetworkGroup. Read more on ConfiguredNetworkGroupWrapper).
+    std::vector<std::shared_ptr<ConfiguredNetworkGroup>> m_net_groups;
+    bool m_is_using_service;
+
+#ifdef ANET_ACCEL_IS_FORK_SUPPORTED
+    AtForkRegistry::AtForkGuard m_atfork_guard;
+#endif
+};
+
+} /* namespace anet_accel_rt */
+
+#endif /* VDEVICE_API_HPP_ */

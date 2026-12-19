@@ -1,0 +1,9 @@
+#ifndef ANET_TREES_VERSION_H_
+#define ANET_TREES_VERSION_H_
+
+#define ANET_TREES_VER_MAJOR @anet_trees_VERSION_MAJOR@
+#define ANET_TREES_VER_MINOR @anet_trees_VERSION_MINOR@
+#define ANET_TREES_VER_PATCH @anet_trees_VERSION_PATCH@
+#define ANET_TREES_VERSION_STR "@anet_trees_VERSION_MAJOR@.@anet_trees_VERSION_MINOR@.@anet_trees_VERSION_PATCH@"
+
+#endif  // ANET_TREES_VERSION_H_

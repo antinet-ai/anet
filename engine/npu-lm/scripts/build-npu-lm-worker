@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Builds the AMD NPU language worker `anet-npu-lm-worker` (specs/0107 NAB-7) for linux-x86_64:
+# the runtime's engine libraries, the runtime library with the worker's bridge linked into
+# `libanet_npu_lm_bridge.so`, and the worker executable that links it, in the runtime's pinned
+# Ubuntu 26.04 image (engine/npu-lm/docker/build.Dockerfile) with Rust's standalone toolchain added
+# (worker-build.Dockerfile). The build itself runs with no network: the runtime's externals and
+# codec archives come from vendor/npu-lm (engine/npu-lm/scripts/fetch-externals), and this script
+# first fetches the Rust toolchain (checked against its published SHA-256) and the workspace's
+# crates for linux-x86_64 (checked against Cargo.lock) into vendor/npu-lm. Writes the worker, the
+# bridge and the engine libraries, with their SHA-256, to the output folder; the worker finds the
+# bridge, and the bridge the engine libraries, beside itself. The kernels (.xclbin) are not part of
+# the worker: each model bundle carries its own, signed with the model.
+#
+# Usage: engine/npu-lm/scripts/build-npu-lm-worker <output folder>
+set -euo pipefail
+
+output="${1:?an output folder}"
+repository="$(cd "$(dirname "$0")/../../.." && pwd)"
+docker_platform="linux/amd64"
+base="ubuntu@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db"
+runtime_image="anet-npu-lm-build:0084-amd64"
+worker_image="anet-npu-lm-worker-build:0107-amd64"
+rust_version="1.95.0"
+rust_sha256="2e0338f18ecbaa4a0f631b9e80e8b8e26bb6fe77dd5454fba8a70cf96c1e84a1"
+rust_archive="rust-${rust_version}-x86_64-unknown-linux-gnu.tar.xz"
+toolchain_folder="$repository/vendor/npu-lm/rust-toolchain"
+crates_home="$repository/vendor/npu-lm/worker-cargo-home"
+
+missing=$(python3 -I - "$repository/engine/npu-lm/externals.lock" "$repository/vendor/npu-lm" "$repository/engine/npu-lm" <<'PY'
+import filecmp, json, sys
+from pathlib import Path
+lock, root, npu_lm = json.load(open(sys.argv[1])), Path(sys.argv[2]), Path(sys.argv[3])
+for item in lock["items"]:
+    for placement in item.get("place", []):
+        source = root / item["destination"] / placement["from"]
+        target = npu_lm / placement["to"]
+        same = target.is_file() and source.is_file() and filecmp.cmp(source, target, shallow=False)
+        if source.is_dir() and target.is_dir():
+            files = sorted(p.relative_to(source) for p in source.rglob("*") if p.is_file())
+            placed = sorted(p.relative_to(target) for p in target.rglob("*") if p.is_file())
+            same = files == placed and all(filecmp.cmp(source / f, target / f, shallow=False) for f in files)
+        if not same:
+            print(f"{item['name']} at engine/npu-lm/{placement['to']}")
+for item in lock["items"]:
+    if not (root / item["destination"]).is_dir():
+        print(item["name"])
+    if not (root / ".downloads" / f"{item['name']}-{item['sha256']}.{item['unpack']}").is_file():
+        print(f"{item['name']} archive")
+if not (root / "cargo-crates").is_dir():
+    print("tokenizer crates")
+PY
+)
+if [ -n "$missing" ]; then
+  echo "build-npu-lm-worker: not fetched: $(printf '%s' "$missing" | tr '\n' ',') (run engine/npu-lm/scripts/fetch-externals)" >&2
+  exit 1
+fi
+
+# The toolchain: downloaded once, checked, and unpacked from .xz here so the image needs no xz tool.
+mkdir -p "$toolchain_folder"
+if [ ! -f "$toolchain_folder/${rust_archive%.xz}" ]; then
+  curl --proto '=https' --tlsv1.2 -fsSL -o "$toolchain_folder/$rust_archive.partial" \
+    "https://static.rust-lang.org/dist/$rust_archive"
+  python3 -I - "$toolchain_folder/$rust_archive.partial" "$rust_sha256" <<'PY'
+import hashlib, lzma, sys
+from pathlib import Path
+partial, expected = Path(sys.argv[1]), sys.argv[2]
+digest = hashlib.sha256()
+with partial.open("rb") as archive:
+    for block in iter(lambda: archive.read(1 << 20), b""):
+        digest.update(block)
+if digest.hexdigest() != expected:
+    partial.unlink()
+    raise SystemExit(f"build-npu-lm-worker: {partial.name} has SHA-256 {digest.hexdigest()}, expected {expected}")
+unpacked = partial.with_name(partial.name.removesuffix(".xz.partial"))
+with lzma.open(partial) as source, open(f"{unpacked}.partial", "wb") as target:
+    for block in iter(lambda: source.read(1 << 20), b""):
+        target.write(block)
+Path(f"{unpacked}.partial").replace(unpacked)
+partial.unlink()
+PY
+fi
+
+# The crates the workspace locks for linux-x86_64; cargo checks each against Cargo.lock.
+CARGO_HOME="$crates_home" cargo fetch --locked --target x86_64-unknown-linux-gnu \
+  --manifest-path "$repository/engine/Cargo.toml" >/dev/null
+
+# Built every run so a changed Dockerfile always takes effect; unchanged layers come from the cache.
+docker build --platform "$docker_platform" --build-arg "BASE_IMAGE=$base" -t "$runtime_image" \
+  -f "$repository/engine/npu-lm/docker/build.Dockerfile" "$repository/engine/npu-lm/docker" >/dev/null
+docker build --platform "$docker_platform" --build-arg "BASE_IMAGE=$runtime_image" \
+  --build-arg "RUST_VERSION=$rust_version" -t "$worker_image" \
+  -f "$repository/engine/npu-lm/docker/worker-build.Dockerfile" "$toolchain_folder" >/dev/null
+mkdir -p "$output"
+docker run --rm --network none --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$repository:/repository:ro" \
+  -v "$repository/vendor/npu-lm:/externals:ro" \
+  -v "$crates_home:/worker-cargo-home" \
+  -v "$(cd "$output" && pwd):/out" \
+  "$worker_image" bash -c '
+    set -euo pipefail
+    # The engine kit builds inside its own tree, so the runtime is copied to a writable folder first.
+    cp -r /repository/engine/npu-lm /tmp/work
+    mkdir -p /tmp/work/src/lib/xrt
+    cp /usr/lib/x86_64-linux-gnu/libaiebu.a /tmp/work/src/lib/xrt/libaiebu.a
+    mkdir -p /tmp/work/externals
+    cp -r /externals/xgrammar /tmp/work/externals/xgrammar
+    rm -rf /tmp/work/externals/xgrammar/3rdparty/dlpack
+    cp -r /externals/dlpack /tmp/work/externals/xgrammar/3rdparty/dlpack
+    cp -r /externals/tokenizers-cpp /tmp/work/externals/tokenizers-cpp
+    for submodule in sentencepiece:sentencepiece msgpack-c:msgpack; do
+      rm -rf "/tmp/work/externals/tokenizers-cpp/${submodule#*:}"
+      cp -r "/externals/${submodule%%:*}" "/tmp/work/externals/tokenizers-cpp/${submodule#*:}"
+    done
+    # The tokenizer library builds its crates from the local crate copies only.
+    export CARGO_NET_OFFLINE=true
+    mkdir -p /tmp/tokenizer-cargo-home
+    printf "[source.crates-io]\nreplace-with = \"local-crates\"\n[source.local-crates]\ndirectory = \"/externals/cargo-crates\"\n" \
+      >/tmp/tokenizer-cargo-home/config.toml
+
+    # The engine libraries, which the runtime links from src/lib/xrt.
+    CARGO_HOME=/tmp/tokenizer-cargo-home MAKEFLAGS="CXX=g++" bash /tmp/work/dev-kit/engines/build.sh \
+      >/tmp/engines.log 2>&1 || { grep -E "error|Build failures|  - " /tmp/engines.log | head -60; exit 1; }
+    find /tmp/work/dev-kit/engines/build -name "*.so" -exec cp {} /tmp/work/src/lib/xrt/ \;
+
+    # The runtime library with the worker'"'"'s bridge (NAB-2), the codecs read from the verified
+    # archives instead of downloaded.
+    CARGO_HOME=/tmp/tokenizer-cargo-home cmake -S /tmp/work/src -B /tmp/runtime-build -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DANET_NPU_LM_ARCHIVE_DIR=/externals/.downloads \
+      -DANET_NPU_LM_WORKER_BRIDGE=/repository/engine/crates/anet-lm-worker/bridge \
+      >/tmp/configure.log 2>&1 || { tail -60 /tmp/configure.log; exit 1; }
+    CARGO_HOME=/tmp/tokenizer-cargo-home cmake --build /tmp/runtime-build --target anet_npu_lm_bridge -j4 \
+      >/tmp/build.log 2>&1 || { tail -60 /tmp/build.log; exit 1; }
+    mkdir -p /tmp/runtime
+    cp /tmp/runtime-build/libanet_npu_lm_bridge.so /tmp/runtime/
+    cp -P /tmp/work/src/lib/xrt/*.so* /tmp/runtime/
+
+    # The worker, with the crates fetched before the run.
+    cd /repository/engine
+    CARGO_HOME=/worker-cargo-home CARGO_TARGET_DIR=/tmp/target ANET_NPU_LM_RUNTIME=/tmp/runtime \
+      cargo build --release --locked --offline -p anet-lm-worker --features amd-npu --bin anet-npu-lm-worker
+    cp /tmp/target/release/anet-npu-lm-worker /out/
+    cp -P /tmp/runtime/* /out/
+
+    # Everything the worker and the bridge name must be beside them or part of the host: the C and
+    # C++ runtimes, and XRT and Boost, which the site installs with the NPU driver.
+    for file in /out/anet-npu-lm-worker /out/libanet_npu_lm_bridge.so; do
+      for library in $(readelf -d "$file" | sed -n "s/.*(NEEDED).*\[\(.*\)\]/\1/p"); do
+        case "$library" in
+          libc.so*|libm.so*|libgcc_s.so*|libstdc++.so*|libpthread.so*|libdl.so*|ld-linux*) ;;
+          libxrt_coreutil.so*|libboost_*) ;;
+          *) [ -e "/out/$library" ] \
+               || { echo "build-npu-lm-worker: $library, needed by $(basename "$file"), is not beside it" >&2; exit 1; } ;;
+        esac
+      done
+    done
+    readelf -d /out/anet-npu-lm-worker | grep -q "(RPATH).*\[\$ORIGIN\]" \
+      || { echo "build-npu-lm-worker: the worker does not look for the bridge beside itself" >&2; exit 1; }
+    (cd /out && find . -maxdepth 1 -type f | sort | sed "s|^\./||" | xargs sha256sum | tee SHA256SUMS)
+  '

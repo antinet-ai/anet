@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Builds the card's chat library and its tests against runtime line 5, offline (specs/0093 CCI-4),
+# in the release build image of specs/0079, with the network cut off. The runtime and the
+# externals come from the repository and vendor/accelerators/npu-card-5, fetched by
+# accelerators/scripts/fetch-externals. Given a compiled language model, it runs the tests.
+#
+# Usage: accelerators/scripts/build-npu-card-chat <linux-aarch64|linux-x86_64> <output folder> [<compiled language model>]
+set -euo pipefail
+
+platform="${1:?linux-aarch64 or linux-x86_64}"
+output="${2:?an output folder}"
+test_model="${3:-}"
+
+repository="$(cd "$(dirname "$0")/../.." && pwd)"
+case "$platform" in
+  linux-x86_64)
+    docker_platform="linux/amd64"
+    base="quay.io/pypa/manylinux_2_34_x86_64@sha256:eaf34dc7cfdff5db7109a92c87b4f797b8bbd1f9ed8da48c02c4025b6ea76650" ;;
+  linux-aarch64)
+    docker_platform="linux/arm64"
+    base="quay.io/pypa/manylinux_2_34_aarch64@sha256:f87b0720c0cd324fb712d229700c6ca6a5f3248de5828cd3d0e87b32c29f9abb" ;;
+  *) echo "build-npu-card-chat: unknown platform $platform; expected linux-aarch64 or linux-x86_64" >&2; exit 2 ;;
+esac
+externals="$repository/vendor/accelerators/npu-card-5"
+for needed in json-src minja-src; do
+  if [ ! -d "$externals/$needed" ]; then
+    echo "build-npu-card-chat: $externals/$needed is not fetched (run accelerators/scripts/fetch-externals)" >&2
+    exit 1
+  fi
+done
+model_mount=()
+if [ -n "$test_model" ]; then
+  if [ ! -f "$test_model" ]; then
+    echo "build-npu-card-chat: the test model $test_model does not exist" >&2
+    exit 1
+  fi
+  model_mount=(-v "$(cd "$(dirname "$test_model")" && pwd)/$(basename "$test_model"):/test-model.hef:ro")
+fi
+
+release_image="anet-release-build:${platform}"
+docker build --platform "$docker_platform" --build-arg "BASE=$base" -t "$release_image" \
+  "$repository/release/linux-build" >/dev/null
+mkdir -p "$output"
+docker run --rm --network none --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -e "RUN_TESTS=${test_model:+yes}" \
+  -v "$repository:/source:ro" \
+  -v "$externals:/externals-source:ro" \
+  -v "$(cd "$output" && pwd):/out" \
+  ${model_mount[@]+"${model_mount[@]}"} \
+  "$release_image" bash -c '
+    set -euo pipefail
+    # The runtime build compiles protobuf inside the externals folder, so it works on a copy.
+    cp -r /externals-source /tmp/externals
+    cmake -S /source/accelerators/npu-card/line-5 -B /tmp/runtime-build -G "Unix Makefiles" \
+      -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+      -DANET_ACCEL_BUILD_TOOLS=OFF -DANET_ACCEL_EXTERNAL_DIR=/tmp/externals \
+      -DFETCHCONTENT_FULLY_DISCONNECTED=ON >/tmp/configure.log 2>&1 \
+      || { tail -60 /tmp/configure.log; exit 1; }
+    cmake --build /tmp/runtime-build --target libanet_accel_rt -j "$(nproc)" >/tmp/build.log 2>&1 \
+      || { tail -60 /tmp/build.log; exit 1; }
+    library="$(find /tmp/runtime-build -name "libanet_accel_rt.so.*" -type f | head -1)"
+    mkdir -p /tmp/runtime/lib
+    cp -r /source/accelerators/npu-card/line-5/anet_accel_rt/libanet_accel_rt/include /tmp/runtime/include
+    cp "$library" /tmp/runtime/lib/
+    ln -s "$(basename "$library")" /tmp/runtime/lib/libanet_accel_rt.so
+    soname="$(readelf -d "$library" | sed -n "s/.*(SONAME).*\[\(.*\)\]/\1/p")"
+    if [ "$soname" != "$(basename "$library")" ]; then
+      ln -s "$(basename "$library")" "/tmp/runtime/lib/$soname"
+    fi
+    cmake -S /source/accelerators/npu-card/chat -B /tmp/chat-build -G "Unix Makefiles" \
+      -DCMAKE_BUILD_TYPE=Release -DANET_CARD_CHAT_RUNTIME=/tmp/runtime \
+      -DANET_CARD_CHAT_JSON_DIR=/tmp/externals/json-src -DANET_CARD_CHAT_MINJA_DIR=/tmp/externals/minja-src \
+      >/tmp/chat-configure.log 2>&1 || { tail -40 /tmp/chat-configure.log; exit 1; }
+    cmake --build /tmp/chat-build -j "$(nproc)" 2>&1 | tee /tmp/chat-build.log | grep -E "warning|error" || true
+    test -f /tmp/chat-build/anet-card-chat-tests || { tail -40 /tmp/chat-build.log; exit 1; }
+    cp /tmp/chat-build/libanet-card-chat.a /tmp/chat-build/anet-card-chat-tests /out/
+    (cd /out && sha256sum libanet-card-chat.a anet-card-chat-tests | tee SHA256SUMS)
+    if [ -n "$RUN_TESTS" ]; then
+      ANET_ACCEL_RT_LOGGER_PATH=NONE LD_LIBRARY_PATH=/tmp/runtime/lib /tmp/chat-build/anet-card-chat-tests /test-model.hef
+    fi
+  '

@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Builds the Thor language-model runtime for linux-aarch64 SBSA (Jetson Thor, compute capability
+# 11.0) in the pinned build image with no network (specs/0109 TEL-4): first its CuTe DSL kernels
+# from kernelSrcs/, then the runtime, its engine builder and its unit tests. It fails if a built
+# executable or shared library needs a CUDA or TensorRT library outside the set JetPack 7.2 ships,
+# and writes the installed tree with the SHA-256 of every file under bin/ and lib/.
+#
+# Usage: engine/edge-lm/scripts/build-edge-lm <output folder>
+#
+# The externals come from vendor/edge-lm (engine/edge-lm/scripts/fetch-externals). The unit
+# tests need an NVIDIA GPU: with ANET_EDGE_LM_RUN_TESTS=1, on a Thor with NVIDIA's container
+# runtime, the container gets the GPU and runs them after the build. ANET_EDGE_LM_BUILD_JOBS
+# limits the parallel compile jobs.
+set -euo pipefail
+
+output="${1:?an output folder}"
+source_root="$(cd "$(dirname "$0")/.." && pwd)"
+repository="$(cd "$source_root/../.." && pwd)"
+docker_platform="linux/arm64"
+base="ubuntu@sha256:cd04f18ea6639206fcecf4c148bde909cd08098e1d0569117c2af59242059558"
+image="anet-edge-lm-build:0109-linux-aarch64"
+jobs="${ANET_EDGE_LM_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
+run_tests="${ANET_EDGE_LM_RUN_TESTS:-0}"
+gpu_setting=()
+if [ "$run_tests" = 1 ]; then
+  gpu_setting=(--gpus all)
+fi
+
+missing=$(python3 -I - "$source_root/externals.lock" "$repository/vendor/edge-lm" <<'PY'
+import json, sys
+from pathlib import Path
+lock, root = json.load(open(sys.argv[1])), Path(sys.argv[2])
+for item in lock["items"]:
+    if not (root / item["destination"]).is_dir():
+        print(item["name"])
+PY
+)
+if [ -n "$missing" ]; then
+  echo "build-edge-lm: not fetched: $(printf '%s' "$missing" | tr '\n' ',') (run engine/edge-lm/scripts/fetch-externals)" >&2
+  exit 1
+fi
+
+# Built every run so a changed Dockerfile always takes effect; unchanged layers come from the cache.
+docker build --platform "$docker_platform" --build-arg "BASE_IMAGE=$base" -t "$image" \
+  -f "$source_root/docker/build.Dockerfile" "$source_root/docker" >/dev/null
+mkdir -p "$output"
+docker run --rm --network none --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  ${gpu_setting[@]+"${gpu_setting[@]}"} -e "JOBS=$jobs" -e "RUN_TESTS=$run_tests" \
+  -v "$source_root:/source:ro" \
+  -v "$repository/vendor/edge-lm:/externals:ro" \
+  -v "$(cd "$output" && pwd):/out" \
+  "$image" bash -c '
+    set -euo pipefail
+    # The kernel builder writes its artifacts into the source tree, so the tree is copied first,
+    # and the fetched externals go where the CMake files look for them.
+    cp -r /source /tmp/work
+    mkdir -p /tmp/work/3rdParty/stb /tmp/work/3rdParty/miniaudio
+    cp /externals/stb-image/stb_image.h /externals/stb-image-resize2/stb_image_resize2.h /tmp/work/3rdParty/stb/
+    cp /externals/miniaudio/miniaudio.h /tmp/work/3rdParty/miniaudio/
+    cp -r /externals/nlohmann-json /tmp/work/3rdParty/nlohmannJson
+    cp -r /externals/googletest /tmp/work/3rdParty/googletest
+    cp -r /externals/xgrammar /tmp/work/3rdParty/xgrammar
+    rm -rf /tmp/work/3rdParty/xgrammar/3rdparty/dlpack
+    cp -r /externals/dlpack /tmp/work/3rdParty/xgrammar/3rdparty/dlpack
+
+    /opt/kernel-builder/bin/python /tmp/work/kernelSrcs/build_cutedsl.py \
+      --kernels ALL --gpu_arch sm_110 --arch aarch64 --jobs "$JOBS" --clean
+
+    cmake -S /tmp/work -B /tmp/build -DCMAKE_BUILD_TYPE=Release -DEMBEDDED_TARGET=jetson-thor \
+      -DCUDAToolkit_ROOT="$CUDA_PATH" -DTRT_PACKAGE_DIR=/usr -DBUILD_UNIT_TESTS=ON \
+      -DCMAKE_INSTALL_PREFIX=/tmp/install >/tmp/configure.log 2>&1 \
+      || { tail -40 /tmp/configure.log; exit 1; }
+    cmake --build /tmp/build --parallel "$JOBS" >/tmp/build.log 2>&1 \
+      || { grep -E "error|Error" /tmp/build.log | head -60; exit 1; }
+    cmake --install /tmp/build >/dev/null
+
+    # JetPack 7.2 ships the CUDA runtime, NVRTC, TensorRT with its ONNX parser and the driver; a
+    # build needing any other NVIDIA library would not load on a Thor.
+    allowed="libcudart.so.13 libnvrtc.so.13 libcuda.so.1 libnvinfer.so.11 libnvonnxparser.so.11"
+    for built in $(find /tmp/install/bin /tmp/install/lib -type f \( -perm -u+x -o -name "*.so*" \)); do
+      readelf -h "$built" >/dev/null 2>&1 || continue
+      for needed in $(readelf -d "$built" | sed -n "s/.*(NEEDED).*\[\(.*\)\]/\1/p" | grep -E "^lib(cu|nv)" || true); do
+        case " $allowed " in
+          *" $needed "*) ;;
+          *) echo "build-edge-lm: $built needs $needed, which JetPack 7.2 does not ship" >&2; exit 1 ;;
+        esac
+      done
+    done
+
+    if [ "$RUN_TESTS" = 1 ]; then
+      ctest --test-dir /tmp/build --output-on-failure
+    fi
+
+    mkdir -p /out/install
+    cp -r /tmp/install/. /out/install/
+    cd /out && find install/bin install/lib -type f | sort | xargs sha256sum >SHA256SUMS
+    echo "build-edge-lm: $(wc -l <SHA256SUMS) files in $(pwd), digests in SHA256SUMS"
+  '

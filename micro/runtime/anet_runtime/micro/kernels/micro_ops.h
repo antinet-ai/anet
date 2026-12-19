@@ -1,0 +1,280 @@
+#ifndef ANET_RUNTIME_MICRO_KERNELS_MICRO_OPS_H_
+#define ANET_RUNTIME_MICRO_KERNELS_MICRO_OPS_H_
+
+#include "signal/micro/kernels/irfft.h"
+#include "signal/micro/kernels/rfft.h"
+#include "anet_runtime/micro/micro_common.h"
+
+// Forward declaration of all micro op kernel registration methods. These
+// registrations are included with the standard `BuiltinOpResolver`.
+//
+// This header is particularly useful in cases where only a subset of ops are
+// needed. In such cases, the client can selectively add only the registrations
+// their model requires, using a custom `(Micro)MutableOpResolver`. Selective
+// registration in turn allows the linker to strip unused kernels.
+
+namespace anet_runtime {
+namespace micro {
+
+ANET_MICRO_RUNTIMERegistration Register_ABS();
+ANET_MICRO_RUNTIMERegistration Register_ADD();
+ANET_MICRO_RUNTIMERegistration Register_ADD_N();
+ANET_MICRO_RUNTIMERegistration Register_ARG_MAX();
+ANET_MICRO_RUNTIMERegistration Register_ARG_MIN();
+ANET_MICRO_RUNTIMERegistration Register_ASSIGN_VARIABLE();
+ANET_MICRO_RUNTIMERegistration Register_AVERAGE_POOL_2D();
+ANET_MICRO_RUNTIMERegistration Register_BASIC_CLASSIFIER();
+ANET_MICRO_RUNTIMERegistration Register_BATCH_MATMUL();
+ANET_MICRO_RUNTIMERegistration Register_BATCH_TO_SPACE_ND();
+ANET_MICRO_RUNTIMERegistration Register_BROADCAST_ARGS();
+ANET_MICRO_RUNTIMERegistration Register_BROADCAST_TO();
+ANET_MICRO_RUNTIMERegistration Register_CALL_ONCE();
+ANET_MICRO_RUNTIMERegistration Register_CAST();
+ANET_MICRO_RUNTIMERegistration Register_CEIL();
+// TODO(b/160234179): Change custom OPs to also return by value.
+ANET_MICRO_RUNTIMERegistration* Register_CIRCULAR_BUFFER();
+ANET_MICRO_RUNTIMERegistration Register_CONCATENATION();
+ANET_MICRO_RUNTIMERegistration Register_CONV_2D();
+ANET_MICRO_RUNTIMERegistration Register_COS();
+ANET_MICRO_RUNTIMERegistration Register_CUMSUM();
+ANET_MICRO_RUNTIMERegistration Register_DECODE();
+ANET_MICRO_RUNTIMERegistration Register_DEPTH_TO_SPACE();
+ANET_MICRO_RUNTIMERegistration Register_DEPTHWISE_CONV_2D();
+ANET_MICRO_RUNTIMERegistration Register_DEQUANTIZE();
+ANET_MICRO_RUNTIMERegistration Register_DIV();
+ANET_MICRO_RUNTIMERegistration Register_DYNAMIC_UPDATE_SLICE();
+ANET_MICRO_RUNTIMERegistration Register_ELU();
+ANET_MICRO_RUNTIMERegistration Register_EMBEDDING_LOOKUP();
+ANET_MICRO_RUNTIMERegistration Register_EQUAL();
+ANET_MICRO_RUNTIMERegistration* Register_ETHOSU();
+ANET_MICRO_RUNTIMERegistration Register_EXP();
+ANET_MICRO_RUNTIMERegistration Register_EXPAND_DIMS();
+ANET_MICRO_RUNTIMERegistration Register_FILL();
+ANET_MICRO_RUNTIMERegistration Register_FLOOR();
+ANET_MICRO_RUNTIMERegistration Register_FLOOR_DIV();
+ANET_MICRO_RUNTIMERegistration Register_FLOOR_MOD();
+ANET_MICRO_RUNTIMERegistration Register_FULLY_CONNECTED();
+ANET_MICRO_RUNTIMERegistration Register_GATHER();
+ANET_MICRO_RUNTIMERegistration Register_GATHER_ND();
+ANET_MICRO_RUNTIMERegistration Register_GREATER();
+ANET_MICRO_RUNTIMERegistration Register_GREATER_EQUAL();
+ANET_MICRO_RUNTIMERegistration Register_HARD_SWISH();
+ANET_MICRO_RUNTIMERegistration Register_IF();
+ANET_MICRO_RUNTIMERegistration Register_L2_NORMALIZATION();
+ANET_MICRO_RUNTIMERegistration Register_L2_POOL_2D();
+ANET_MICRO_RUNTIMERegistration Register_LEAKY_RELU();
+ANET_MICRO_RUNTIMERegistration Register_LESS();
+ANET_MICRO_RUNTIMERegistration Register_LESS_EQUAL();
+ANET_MICRO_RUNTIMERegistration Register_LOG();
+ANET_MICRO_RUNTIMERegistration Register_LOG_SOFTMAX();
+ANET_MICRO_RUNTIMERegistration Register_LOGICAL_AND();
+ANET_MICRO_RUNTIMERegistration Register_LOGICAL_NOT();
+ANET_MICRO_RUNTIMERegistration Register_LOGICAL_OR();
+ANET_MICRO_RUNTIMERegistration Register_LOGISTIC();
+ANET_MICRO_RUNTIMERegistration Register_MAX_POOL_2D();
+ANET_MICRO_RUNTIMERegistration Register_MAXIMUM();
+ANET_MICRO_RUNTIMERegistration Register_MEAN();
+ANET_MICRO_RUNTIMERegistration Register_MINIMUM();
+ANET_MICRO_RUNTIMERegistration Register_MIRROR_PAD();
+ANET_MICRO_RUNTIMERegistration Register_MUL();
+ANET_MICRO_RUNTIMERegistration Register_NEG();
+ANET_MICRO_RUNTIMERegistration Register_NOT_EQUAL();
+ANET_MICRO_RUNTIMERegistration Register_PACK();
+ANET_MICRO_RUNTIMERegistration Register_PAD();
+ANET_MICRO_RUNTIMERegistration Register_PADV2();
+ANET_MICRO_RUNTIMERegistration Register_PRELU();
+ANET_MICRO_RUNTIMERegistration Register_QUANTIZE();
+ANET_MICRO_RUNTIMERegistration Register_READ_VARIABLE();
+ANET_MICRO_RUNTIMERegistration Register_REDUCE_ALL();
+ANET_MICRO_RUNTIMERegistration Register_REDUCE_MAX();
+ANET_MICRO_RUNTIMERegistration Register_REDUCE_MIN();
+ANET_MICRO_RUNTIMERegistration Register_RELU();
+ANET_MICRO_RUNTIMERegistration Register_RELU6();
+ANET_MICRO_RUNTIMERegistration Register_RESHAPE();
+ANET_MICRO_RUNTIMERegistration Register_RESIZE_BILINEAR();
+ANET_MICRO_RUNTIMERegistration Register_RESIZE_NEAREST_NEIGHBOR();
+ANET_MICRO_RUNTIMERegistration Register_REVERSE_V2();
+ANET_MICRO_RUNTIMERegistration Register_ROUND();
+ANET_MICRO_RUNTIMERegistration Register_RSQRT();
+ANET_MICRO_RUNTIMERegistration Register_SELECT_V2();
+ANET_MICRO_RUNTIMERegistration Register_SHAPE();
+ANET_MICRO_RUNTIMERegistration Register_SIN();
+ANET_MICRO_RUNTIMERegistration Register_SLICE();
+ANET_MICRO_RUNTIMERegistration Register_SOFTMAX();
+ANET_MICRO_RUNTIMERegistration Register_SPACE_TO_BATCH_ND();
+ANET_MICRO_RUNTIMERegistration Register_SPACE_TO_DEPTH();
+ANET_MICRO_RUNTIMERegistration Register_SPLIT();
+ANET_MICRO_RUNTIMERegistration Register_SPLIT_V();
+ANET_MICRO_RUNTIMERegistration Register_SQRT();
+ANET_MICRO_RUNTIMERegistration Register_SQUARE();
+ANET_MICRO_RUNTIMERegistration Register_SQUARED_DIFFERENCE();
+ANET_MICRO_RUNTIMERegistration Register_SQUEEZE();
+ANET_MICRO_RUNTIMERegistration Register_STRIDED_SLICE();
+ANET_MICRO_RUNTIMERegistration Register_SUB();
+ANET_MICRO_RUNTIMERegistration Register_SUM();
+ANET_MICRO_RUNTIMERegistration Register_SVDF();
+ANET_MICRO_RUNTIMERegistration Register_TANH();
+ANET_MICRO_RUNTIMERegistration Register_TRANSPOSE();
+ANET_MICRO_RUNTIMERegistration Register_TRANSPOSE_CONV();
+// TODO(b/230666079): resolve conflict with xtensa implementation
+ANET_MICRO_RUNTIMERegistration Register_UNIDIRECTIONAL_SEQUENCE_LSTM();
+ANET_MICRO_RUNTIMERegistration Register_UNPACK();
+ANET_MICRO_RUNTIMERegistration Register_VAR_HANDLE();
+ANET_MICRO_RUNTIMERegistration Register_WHILE();
+ANET_MICRO_RUNTIMERegistration Register_ZEROS_LIKE();
+
+// TODO(b/160234179): Change custom OPs to also return by value.
+namespace anet_micro_runtime_signal {
+ANET_MICRO_RUNTIMERegistration* Register_DELAY();
+ANET_MICRO_RUNTIMERegistration* Register_ENERGY();
+ANET_MICRO_RUNTIMERegistration* Register_FFT_AUTO_SCALE();
+ANET_MICRO_RUNTIMERegistration* Register_FILTER_BANK();
+ANET_MICRO_RUNTIMERegistration* Register_FILTER_BANK_LOG();
+ANET_MICRO_RUNTIMERegistration* Register_FILTER_BANK_SPECTRAL_SUBTRACTION();
+ANET_MICRO_RUNTIMERegistration* Register_FILTER_BANK_SQUARE_ROOT();
+ANET_MICRO_RUNTIMERegistration* Register_FRAMER();
+ANET_MICRO_RUNTIMERegistration* Register_IRFFT();
+ANET_MICRO_RUNTIMERegistration* Register_IRFFT_FLOAT();
+ANET_MICRO_RUNTIMERegistration* Register_IRFFT_INT16();
+ANET_MICRO_RUNTIMERegistration* Register_IRFFT_INT32();
+ANET_MICRO_RUNTIMERegistration* Register_OVERLAP_ADD();
+ANET_MICRO_RUNTIMERegistration* Register_PCAN();
+ANET_MICRO_RUNTIMERegistration* Register_RFFT();
+ANET_MICRO_RUNTIMERegistration* Register_RFFT_FLOAT();
+ANET_MICRO_RUNTIMERegistration* Register_RFFT_INT16();
+ANET_MICRO_RUNTIMERegistration* Register_RFFT_INT32();
+ANET_MICRO_RUNTIMERegistration* Register_STACKER();
+ANET_MICRO_RUNTIMERegistration* Register_WINDOW();
+}  // namespace anet_micro_runtime_signal
+
+}  // namespace micro
+
+namespace anet_micro_runtime_signal {
+using micro::anet_micro_runtime_signal::Register_DELAY;
+using micro::anet_micro_runtime_signal::Register_ENERGY;
+using micro::anet_micro_runtime_signal::Register_FFT_AUTO_SCALE;
+using micro::anet_micro_runtime_signal::Register_FILTER_BANK;
+using micro::anet_micro_runtime_signal::Register_FILTER_BANK_LOG;
+using micro::anet_micro_runtime_signal::Register_FILTER_BANK_SPECTRAL_SUBTRACTION;
+using micro::anet_micro_runtime_signal::Register_FILTER_BANK_SQUARE_ROOT;
+using micro::anet_micro_runtime_signal::Register_FRAMER;
+using micro::anet_micro_runtime_signal::Register_IRFFT;
+using micro::anet_micro_runtime_signal::Register_IRFFT_FLOAT;
+using micro::anet_micro_runtime_signal::Register_IRFFT_INT16;
+using micro::anet_micro_runtime_signal::Register_IRFFT_INT32;
+using micro::anet_micro_runtime_signal::Register_OVERLAP_ADD;
+using micro::anet_micro_runtime_signal::Register_PCAN;
+using micro::anet_micro_runtime_signal::Register_RFFT;
+using micro::anet_micro_runtime_signal::Register_RFFT_FLOAT;
+using micro::anet_micro_runtime_signal::Register_RFFT_INT16;
+using micro::anet_micro_runtime_signal::Register_RFFT_INT32;
+using micro::anet_micro_runtime_signal::Register_STACKER;
+using micro::anet_micro_runtime_signal::Register_WINDOW;
+}  // namespace anet_micro_runtime_signal
+using micro::Register_ABS;
+using micro::Register_ADD;
+using micro::Register_ADD_N;
+using micro::Register_ARG_MAX;
+using micro::Register_ARG_MIN;
+using micro::Register_ASSIGN_VARIABLE;
+using micro::Register_AVERAGE_POOL_2D;
+using micro::Register_BASIC_CLASSIFIER;
+using micro::Register_BATCH_MATMUL;
+using micro::Register_BATCH_TO_SPACE_ND;
+using micro::Register_BROADCAST_ARGS;
+using micro::Register_BROADCAST_TO;
+using micro::Register_CALL_ONCE;
+using micro::Register_CAST;
+using micro::Register_CEIL;
+using micro::Register_CIRCULAR_BUFFER;
+using micro::Register_CONCATENATION;
+using micro::Register_CONV_2D;
+using micro::Register_COS;
+using micro::Register_CUMSUM;
+using micro::Register_DECODE;
+using micro::Register_DEPTH_TO_SPACE;
+using micro::Register_DEPTHWISE_CONV_2D;
+using micro::Register_DEQUANTIZE;
+using micro::Register_DIV;
+using micro::Register_DYNAMIC_UPDATE_SLICE;
+using micro::Register_ELU;
+using micro::Register_EMBEDDING_LOOKUP;
+using micro::Register_EQUAL;
+using micro::Register_ETHOSU;
+using micro::Register_EXP;
+using micro::Register_EXPAND_DIMS;
+using micro::Register_FILL;
+using micro::Register_FLOOR;
+using micro::Register_FLOOR_DIV;
+using micro::Register_FLOOR_MOD;
+using micro::Register_FULLY_CONNECTED;
+using micro::Register_GATHER;
+using micro::Register_GATHER_ND;
+using micro::Register_GREATER;
+using micro::Register_GREATER_EQUAL;
+using micro::Register_HARD_SWISH;
+using micro::Register_IF;
+using micro::Register_L2_NORMALIZATION;
+using micro::Register_L2_POOL_2D;
+using micro::Register_LEAKY_RELU;
+using micro::Register_LESS;
+using micro::Register_LESS_EQUAL;
+using micro::Register_LOG;
+using micro::Register_LOG_SOFTMAX;
+using micro::Register_LOGICAL_AND;
+using micro::Register_LOGICAL_NOT;
+using micro::Register_LOGICAL_OR;
+using micro::Register_LOGISTIC;
+using micro::Register_MAX_POOL_2D;
+using micro::Register_MAXIMUM;
+using micro::Register_MEAN;
+using micro::Register_MINIMUM;
+using micro::Register_MIRROR_PAD;
+using micro::Register_MUL;
+using micro::Register_NEG;
+using micro::Register_NOT_EQUAL;
+using micro::Register_PACK;
+using micro::Register_PAD;
+using micro::Register_PADV2;
+using micro::Register_PRELU;
+using micro::Register_QUANTIZE;
+using micro::Register_READ_VARIABLE;
+using micro::Register_REDUCE_ALL;
+using micro::Register_REDUCE_MAX;
+using micro::Register_REDUCE_MIN;
+using micro::Register_RELU;
+using micro::Register_RELU6;
+using micro::Register_RESHAPE;
+using micro::Register_RESIZE_BILINEAR;
+using micro::Register_RESIZE_NEAREST_NEIGHBOR;
+using micro::Register_REVERSE_V2;
+using micro::Register_ROUND;
+using micro::Register_RSQRT;
+using micro::Register_SELECT_V2;
+using micro::Register_SHAPE;
+using micro::Register_SIN;
+using micro::Register_SLICE;
+using micro::Register_SOFTMAX;
+using micro::Register_SPACE_TO_BATCH_ND;
+using micro::Register_SPACE_TO_DEPTH;
+using micro::Register_SPLIT;
+using micro::Register_SPLIT_V;
+using micro::Register_SQRT;
+using micro::Register_SQUARE;
+using micro::Register_SQUARED_DIFFERENCE;
+using micro::Register_SQUEEZE;
+using micro::Register_STRIDED_SLICE;
+using micro::Register_SUB;
+using micro::Register_SUM;
+using micro::Register_SVDF;
+using micro::Register_TANH;
+using micro::Register_TRANSPOSE;
+using micro::Register_TRANSPOSE_CONV;
+using micro::Register_UNIDIRECTIONAL_SEQUENCE_LSTM;
+using micro::Register_UNPACK;
+using micro::Register_VAR_HANDLE;
+using micro::Register_WHILE;
+using micro::Register_ZEROS_LIKE;
+}  // namespace anet_runtime
+
+#endif  // ANET_RUNTIME_MICRO_KERNELS_MICRO_OPS_H_

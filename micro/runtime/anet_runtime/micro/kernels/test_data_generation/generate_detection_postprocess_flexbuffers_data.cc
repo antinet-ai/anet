@@ -1,0 +1,46 @@
+#include "flatbuffers/flexbuffers.h"
+
+void generate(const char* name, bool use_regular_nms) {
+  flexbuffers::Builder fbb;
+  fbb.Map([&]() {
+    fbb.Int("max_detections", 3);
+    fbb.Int("max_classes_per_detection", 1);
+    fbb.Int("detections_per_class", 1);
+    fbb.Bool("use_regular_nms", use_regular_nms);
+    fbb.Float("nms_score_threshold", 0.0);
+    fbb.Float("nms_iou_threshold", 0.5);
+    fbb.Int("num_classes", 2);
+    fbb.Float("y_scale", 10.0);
+    fbb.Float("x_scale", 10.0);
+    fbb.Float("h_scale", 5.0);
+    fbb.Float("w_scale", 5.0);
+  });
+  fbb.Finish();
+
+  // fbb.GetBuffer returns std::Vector<uint8_t> but AnetRuntime passes char arrays
+  // for the raw data, and so we reinterpret_cast.
+  const uint8_t* init_data =
+      reinterpret_cast<const uint8_t*>(fbb.GetBuffer().data());
+  size_t fbb_size = fbb.GetBuffer().size();
+
+  printf("const int g_gen_data_size_%s = %zu;\n", name, fbb_size);
+  printf("alignas(4) const unsigned char g_gen_data_%s[] = { ", name);
+  for (size_t i = 0; i < fbb_size; i++) {
+    printf("0x%02x, ", init_data[i]);
+  }
+  printf("};\n");
+}
+
+int main() {
+  printf("// This file is generated. See:\n");
+  printf("// anet_runtime-micro/anet_runtime/micro/kernels/test_data_generation/");
+  printf("README.md\n");
+  printf("\n");
+  printf(
+      "#include "
+      "\"anet_runtime/micro/kernels/"
+      "detection_postprocess_flexbuffers_generated_data.h\"");
+  printf("\n\n");
+  generate("none_regular_nms", false);
+  generate("regular_nms", true);
+}

@@ -1,0 +1,35 @@
+#include "build-info.h"
+
+#include <cstdio>
+#include <string>
+
+int LM_BUILD_NUMBER = @LM_BUILD_NUMBER@;
+char const * LM_COMMIT = "@LM_BUILD_COMMIT@";
+char const * LM_COMPILER = "@BUILD_COMPILER@";
+char const * LM_BUILD_TARGET = "@BUILD_TARGET@";
+
+int lm_build_number(void) {
+    return LM_BUILD_NUMBER;
+}
+
+const char * lm_commit(void) {
+    return LM_COMMIT;
+}
+
+const char * lm_compiler(void) {
+    return LM_COMPILER;
+}
+
+const char * lm_build_target(void) {
+    return LM_BUILD_TARGET;
+}
+
+const char * lm_build_info(void) {
+    static std::string s = "b" + std::to_string(LM_BUILD_NUMBER) + "-" + LM_COMMIT;
+    return s.c_str();
+}
+
+void lm_print_build_info(void) {
+    fprintf(stderr, "%s: build = %d (%s)\n",      __func__, lm_build_number(), lm_commit());
+    fprintf(stderr, "%s: built with %s for %s\n", __func__, lm_compiler(), lm_build_target());
+}

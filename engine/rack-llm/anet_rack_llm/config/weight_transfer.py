@@ -1,0 +1,15 @@
+from typing import Literal
+
+from anet_rack_llm.config.utils import config
+
+
+@config
+class WeightTransferConfig:
+    """Configuration for weight transfer during RL training."""
+
+    backend: Literal["nccl", "ipc", "sparse_nccl", "sharded_rdt", "nccl_m2n"] | str = (
+        "nccl"
+    )
+    """The backend to use for weight transfer. Validated against the
+    `WeightTransferEngineFactory` registry at engine creation time.
+    """

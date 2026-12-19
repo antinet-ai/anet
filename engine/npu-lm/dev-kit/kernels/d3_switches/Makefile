@@ -1,0 +1,11 @@
+# Portions of this file consist of AI-generated content.
+#
+# make bitstream   the d3 control-packet switches -> build/xclbins/ (see build.sh)
+
+.PHONY: bitstream clean
+bitstream:
+	mkdir -p build/xclbins
+	bash build.sh build/xclbins
+
+clean:
+	rm -rf build

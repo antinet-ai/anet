@@ -1,0 +1,35 @@
+#ifndef __COMMON_EXTERNAL_HPP__
+#define __COMMON_EXTERNAL_HPP__
+
+
+
+
+
+
+
+
+
+
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <aie_api/aie.hpp>
+
+
+
+
+
+
+extern "C"{
+
+    void zero_int32_1(int32 *pt)
+    {
+        *pt = 0;
+    }
+
+    
+}
+
+
+#endif

@@ -1,0 +1,21 @@
+cmake_minimum_required(VERSION 3.5.0)
+
+project(anet_accel_rt-examples-c-vstreams)
+
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+
+find_package(AnetAccelRT 5 REQUIRED)
+
+SET_SOURCE_FILES_PROPERTIES(vstreams_example.c PROPERTIES LANGUAGE C)
+
+add_executable(c_vstreams_example vstreams_example.c)
+target_link_libraries(c_vstreams_example PRIVATE AnetAccelRT::libanet_accel_rt Threads::Threads)
+target_include_directories(c_vstreams_example PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../common")
+
+if(WIN32)
+    target_compile_options(c_vstreams_example PRIVATE
+        /DWIN32_LEAN_AND_MEAN
+        /wd4201 /wd4251
+    )
+endif()

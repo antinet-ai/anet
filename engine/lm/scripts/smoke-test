@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Builds the runtime offline, then builds and runs smoke/answer.c with no network: the engine's
+# GGUF test model must answer one question on the CPU (specs/0083 LMI-4).
+#
+# Usage: engine/lm/scripts/smoke-test <linux-aarch64|linux-x86_64> <model.gguf>
+set -euo pipefail
+
+platform="${1:?linux-aarch64 or linux-x86_64}"
+model="${2:?a GGUF language model}"
+repository="$(cd "$(dirname "$0")/../../.." && pwd)"
+case "$platform" in
+  linux-aarch64) docker_platform="linux/arm64"; openvino="$repository/vendor/openvino-runtime/2026.4.1-linux-arm64"; libraries="aarch64" ;;
+  linux-x86_64) docker_platform="linux/amd64"; openvino="$repository/vendor/openvino-runtime/2026.4.1-linux-x86_64"; libraries="intel64" ;;
+  *) echo "smoke-test: unknown platform $platform" >&2; exit 2 ;;
+esac
+model="$(cd "$(dirname "$model")" && pwd)/$(basename "$model")"
+built="$(mktemp -d)"
+trap 'rm -rf "$built"' EXIT
+"$repository/engine/lm/scripts/build-lm" "$platform" "$built"
+docker run --rm --network none --platform "$docker_platform" --user "$(id -u):$(id -g)" \
+  -v "$repository/engine/lm:/source:ro" -v "$openvino:/openvino:ro" -v "$built:/built:ro" \
+  -v "$model:/model.gguf:ro" \
+  "anet-accelerators-build:0082-${platform}" bash -c "
+    set -euo pipefail
+    mkdir -p /tmp/lib && cp -P /built/libanet_lm* /tmp/lib/
+    gcc -O2 -o /tmp/answer /source/smoke/answer.c -I/source/src/c/include -I/openvino/runtime/include \
+      -L/tmp/lib -L/openvino/runtime/lib/$libraries -lanet_lm_c -lopenvino_c -Wl,-rpath,/tmp/lib
+    export LD_LIBRARY_PATH=/tmp/lib:/openvino/runtime/lib/$libraries:/openvino/runtime/3rdparty/tbb/lib
+    # The runtime's GGUF reader opens the file for writing too, so it reads a copy (TODO.md).
+    cp /model.gguf /tmp/model.gguf
+    /tmp/answer /tmp/model.gguf
+  "

@@ -1,0 +1,37 @@
+load("//python:py_rules.bzl", "anet_micro_runtime_py_library", "anet_micro_runtime_py_test")
+load("//anet_runtime/micro:build_def.bzl", "INCOMPATIBLE_WITH_WINDOWS")
+
+package(
+    default_applicable_licenses = ["//:license"],
+    licenses = ["notice"],
+)
+
+anet_micro_runtime_py_library(
+    name = "add_four_numbers",
+    srcs = ["add_four_numbers.py"],
+    data = ["add_four_numbers.tflite"],
+    visibility = ["//:__subpackages__"],
+)
+
+anet_micro_runtime_py_library(
+    name = "resource_variables_lib",
+    srcs = ["resource_variables_lib.py"],
+    data = ["resource_variables.tflite"],
+    visibility = ["//:__subpackages__"],
+)
+
+anet_micro_runtime_py_test(
+    name = "resource_variables_test",
+    srcs = ["resource_variables_test.py"],
+    tags = [
+        "noasan",
+        "nomsan",  # Python doesn't like these symbols
+        "noubsan",
+    ],
+    target_compatible_with = INCOMPATIBLE_WITH_WINDOWS,
+    deps = [
+        ":resource_variables_lib",
+        "//python/anet_runtime_micro:runtime",
+        "//externals/py/numpy",
+    ],
+)

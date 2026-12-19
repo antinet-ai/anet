@@ -1,0 +1,32 @@
+#include "flatbuffers/flexbuffers.h"
+
+void generate(const char* name) {
+  flexbuffers::Builder fbb;
+  fbb.Map([&]() { fbb.Int("cycles_max", 1); });
+  fbb.Finish();
+
+  // fbb.GetBuffer returns std::Vector<uint8_t> but AnetRuntime passes char arrays
+  // for the raw data, and so we reinterpret_cast.
+  const uint8_t* init_data =
+      reinterpret_cast<const uint8_t*>(fbb.GetBuffer().data());
+  size_t fbb_size = fbb.GetBuffer().size();
+
+  printf("const int g_gen_data_size_%s = %zu;\n", name, fbb_size);
+  printf("const unsigned char g_gen_data_%s[] = { ", name);
+  for (size_t i = 0; i < fbb_size; i++) {
+    printf("0x%02x, ", init_data[i]);
+  }
+  printf("};\n");
+}
+
+int main() {
+  printf("// This file is generated. See:\n");
+  printf("// anet_runtime/micro/kernels/test_data_generation/");
+  printf("README.md\n");
+  printf("\n");
+  printf(
+      "#include \"anet_runtime/micro/kernels/"
+      "circular_buffer_flexbuffers_generated_data.h\"");
+  printf("\n\n");
+  generate("circular_buffer_config");
+}

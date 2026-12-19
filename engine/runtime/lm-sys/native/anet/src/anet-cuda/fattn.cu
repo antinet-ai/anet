@@ -1,0 +1,589 @@
+#include "common.cuh"
+#include "fattn-common.cuh"
+#include "fattn-mma-f16.cuh"
+#include "fattn-tile.cuh"
+#include "fattn-vec.cuh"
+#include "fattn.cuh"
+
+template <int DKQ, int DV, int ncols2>
+static void anet_cuda_flash_attn_ext_mma_f16_switch_ncols1(anet_backend_cuda_context & ctx, anet_tensor * dst) {
+    const int cc = anet_cuda_info().devices[anet_cuda_get_device()].cc;
+    const anet_tensor * Q = dst->src[0];
+
+    if constexpr (ncols2 <= 8) {
+        if (turing_mma_available(cc) && Q->ne[1] <= 8/ncols2) {
+            anet_cuda_flash_attn_ext_mma_f16_case<DKQ, DV, 8/ncols2, ncols2>(ctx, dst);
+            return;
+        }
+    }
+
+    if constexpr (ncols2 <= 16) {
+        if (Q->ne[1] <= 16/ncols2) {
+            anet_cuda_flash_attn_ext_mma_f16_case<DKQ, DV, 16/ncols2, ncols2>(ctx, dst);
+            return;
+        }
+    }
+
+    if (Q->ne[1] <= 32/ncols2 || (ANET_CUDA_CC_IS_NVIDIA(cc) && anet_cuda_highest_compiled_arch(cc) == ANET_CUDA_CC_TURING) ||
+            (ANET_CUDA_CC_IS_AMD(cc) && DKQ > 256)) {
+        anet_cuda_flash_attn_ext_mma_f16_case<DKQ, DV, 32/ncols2, ncols2>(ctx, dst);
+        return;
+    }
+
+    anet_cuda_flash_attn_ext_mma_f16_case<DKQ, DV, 64/ncols2, ncols2>(ctx, dst);
+}
+
+template <int DKQ, int DV>
+static void anet_cuda_flash_attn_ext_mma_f16_switch_ncols2(anet_backend_cuda_context & ctx, anet_tensor * dst) {
+    const int cc = anet_cuda_info().devices[anet_cuda_get_device()].cc;
+    const anet_tensor * KQV  = dst;
+    const anet_tensor * Q    = dst->src[0];
+    const anet_tensor * K    = dst->src[1];
+    const anet_tensor * V    = dst->src[2];
+    const anet_tensor * mask = dst->src[3];
+
+    float max_bias = 0.0f;
+    memcpy(&max_bias, (const float *) KQV->op_params + 1, sizeof(float));
+
+    // Edge cases like no mask, ALiBi, unpadded K/V, or misaligned addresses for large data transfers
+    //     are put into the template specialization without GQA optimizations.
+    bool use_gqa_opt = mask && max_bias == 0.0f && K->ne[1] % FATTN_KQ_STRIDE == 0;
+    for (const anet_tensor * t : {Q, K, V, mask}) {
+        if (t == nullptr || anet_is_quantized(t->type)) {
+            continue;
+        }
+        for (size_t i = 1; i < ANET_MAX_DIMS; ++i) {
+            if (t->nb[i] % 16 != 0) {
+                use_gqa_opt = false;
+                break;
+            }
+        }
+    }
+
+    ANET_ASSERT(Q->ne[2] % K->ne[2] == 0);
+    const int gqa_ratio = Q->ne[2] / K->ne[2];
+
+    // On Volta the GQA optimizations aren't as impactful vs. minimizing wasted compute:
+    if (cc == ANET_CUDA_CC_VOLTA) {
+        if (use_gqa_opt && gqa_ratio % 8 == 0) {
+            anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 8>(ctx, dst);
+            return;
+        }
+
+        if (use_gqa_opt && gqa_ratio % 4 == 0) {
+            anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 4>(ctx, dst);
+            return;
+        }
+
+        if constexpr (DKQ <= 256) {
+            if (use_gqa_opt && gqa_ratio % 2 == 0) {
+                anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 2>(ctx, dst);
+                return;
+            }
+
+            anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 1>(ctx, dst);
+            return;
+        } else {
+            ANET_ABORT("fatal error");
+        }
+    }
+
+    if (use_gqa_opt && gqa_ratio > 4) {
+        anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 8>(ctx, dst);
+        return;
+    }
+
+    if (use_gqa_opt && gqa_ratio > 2) {
+        anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 4>(ctx, dst);
+        return;
+    }
+
+    if (use_gqa_opt && gqa_ratio > 1) {
+        anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 2>(ctx, dst);
+        return;
+    }
+
+    if constexpr (DKQ <= 256) {
+        anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 1>(ctx, dst);
+    } else {
+        ANET_ABORT("fatal error");
+    }
+}
+
+static void anet_cuda_flash_attn_ext_mma_f16(anet_backend_cuda_context & ctx, anet_tensor * dst) {
+    const int cc = anet_cuda_info().devices[anet_cuda_get_device()].cc;
+    const anet_tensor * KQV  = dst;
+    const anet_tensor * Q    = dst->src[0];
+    const anet_tensor * K    = dst->src[1];
+    const anet_tensor * V    = dst->src[2];
+    const anet_tensor * mask = dst->src[3];
+
+    switch (Q->ne[0]) {
+        case 64:
+            ANET_ASSERT(V->ne[0] == 64);
+            anet_cuda_flash_attn_ext_mma_f16_switch_ncols2< 64,  64>(ctx, dst);
+            break;
+        case 80:
+            ANET_ASSERT(V->ne[0] == 80);
+            anet_cuda_flash_attn_ext_mma_f16_switch_ncols2< 80,  80>(ctx, dst);
+            break;
+        case 96:
+            ANET_ASSERT(V->ne[0] == 96);
+            anet_cuda_flash_attn_ext_mma_f16_switch_ncols2< 96,  96>(ctx, dst);
+            break;
+        case 112:
+            ANET_ASSERT(V->ne[0] == 112);
+            anet_cuda_flash_attn_ext_mma_f16_switch_ncols2<112, 112>(ctx, dst);
+            break;
+        case 128:
+            ANET_ASSERT(V->ne[0] == 128);
+            anet_cuda_flash_attn_ext_mma_f16_switch_ncols2<128, 128>(ctx, dst);
+            break;
+        case 192: {
+            // MiMo-V2.5 / V2.5-Pro / V2-Flash: gqa_ratio is 8 (SWA) or 16 (full attn)
+            ANET_ASSERT(V->ne[0] == 128);
+            float max_bias = 0.0f;
+            memcpy(&max_bias, (const float *) KQV->op_params + 1, sizeof(float));
+            const bool use_gqa_opt = mask && max_bias == 0.0f;
+            ANET_ASSERT(use_gqa_opt);
+            ANET_ASSERT(Q->ne[2] % K->ne[2] == 0);
+            const int gqa_ratio = Q->ne[2] / K->ne[2];
+            if (gqa_ratio % 16 == 0) {
+                anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<192, 128, 16>(ctx, dst);
+            } else {
+                ANET_ASSERT(gqa_ratio % 8 == 0);
+                anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<192, 128,  8>(ctx, dst);
+            }
+        } break;
+        case 256:
+            ANET_ASSERT(V->ne[0] == 256);
+            anet_cuda_flash_attn_ext_mma_f16_switch_ncols2<256, 256>(ctx, dst);
+            break;
+        case 320:
+            // For Mistral Small 4, go straight to the ncols1 switch (ncols2=32-only build).
+            ANET_ASSERT(V->ne[0] == 256);
+            {
+                float max_bias = 0.0f;
+                memcpy(&max_bias, (const float *) KQV->op_params + 1, sizeof(float));
+
+                const bool use_gqa_opt = mask && max_bias == 0.0f;
+                ANET_ASSERT(use_gqa_opt);
+                ANET_ASSERT(Q->ne[2] % K->ne[2] == 0);
+                const int gqa_ratio = Q->ne[2] / K->ne[2];
+                ANET_ASSERT(gqa_ratio % 32 == 0);
+
+                anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<320, 256, 32>(ctx, dst);
+            }
+            break;
+        case 512:
+            ANET_ASSERT(V->ne[0] == 512);
+            anet_cuda_flash_attn_ext_mma_f16_switch_ncols2<512, 512>(ctx, dst);
+            break;
+        case 576: {
+            // For Deepseek, go straight to the ncols1 switch to avoid compiling unnecessary kernels.
+            ANET_ASSERT(V->ne[0] == 512);
+            float max_bias = 0.0f;
+            memcpy(&max_bias, (const float *) KQV->op_params + 1, sizeof(float));
+
+            const bool use_gqa_opt = mask && max_bias == 0.0f;
+            ANET_ASSERT(use_gqa_opt);
+
+            ANET_ASSERT(Q->ne[2] % K->ne[2] == 0);
+            const int gqa_ratio = Q->ne[2] / K->ne[2];
+            if (gqa_ratio == 20) { // GLM 4.7 Flash
+                if (cc >= ANET_CUDA_CC_DGX_SPARK) {
+                    if (Q->ne[1] <= 8) {
+                        anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512, 16>(ctx, dst);
+                        break;
+                    }
+                    anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512, 4>(ctx, dst);
+                    break;
+                }
+                if (cc >= ANET_CUDA_CC_BLACKWELL) {
+                    if (Q->ne[1] <= 4 && K->ne[1] >= 65536) {
+                        anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512, 16>(ctx, dst);
+                        break;
+                    }
+                    anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512, 4>(ctx, dst);
+                    break;
+                }
+                if (cc >= ANET_CUDA_CC_ADA_LOVELACE) {
+                    if (Q->ne[1] <= 4) {
+                        anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512, 16>(ctx, dst);
+                        break;
+                    }
+                    anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512, 4>(ctx, dst);
+                    break;
+                }
+                if (cc >= ANET_CUDA_CC_TURING) {
+                    if (Q->ne[1] <= 4) {
+                        if (K->ne[1] <= 16384) {
+                            anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512, 16>(ctx, dst);
+                            break;
+                        }
+                        anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512, 32>(ctx, dst);
+                        break;
+                    }
+                    anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512, 4>(ctx, dst);
+                    break;
+                }
+                // Volta:
+                anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512, 4>(ctx, dst);
+            } else if (gqa_ratio % 16 == 0) {
+                anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512, 16>(ctx, dst);
+            } else {
+                anet_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512,  4>(ctx, dst);
+            }
+        } break;
+        default:
+            ANET_ABORT("fatal error");
+            break;
+    }
+}
+
+#define FATTN_VEC_CASE(D, type_K, type_V)                                                                        \
+    {                                                                                                            \
+        const bool type_K_okay = K->type == (type_K) || (K->type == ANET_TYPE_F32 && (type_K) == ANET_TYPE_F16); \
+        const bool type_V_okay = V->type == (type_V) || (V->type == ANET_TYPE_F32 && (type_V) == ANET_TYPE_F16); \
+        if (Q->ne[0] == (D) && type_K_okay && type_V_okay) {                                                     \
+            anet_cuda_flash_attn_ext_vec_case<D, type_K, type_V>(ctx, dst);                                      \
+            return;                                                                                              \
+        }                                                                                                        \
+    }                                                                                                            \
+
+#define FATTN_VEC_CASES_ALL_D(type_K, type_V) \
+    FATTN_VEC_CASE( 64, type_K, type_V)       \
+    FATTN_VEC_CASE(128, type_K, type_V)       \
+    FATTN_VEC_CASE(256, type_K, type_V)       \
+
+static void anet_cuda_flash_attn_ext_vec(anet_backend_cuda_context & ctx, anet_tensor * dst) {
+    anet_tensor * Q = dst->src[0];
+    anet_tensor * K = dst->src[1];
+    anet_tensor * V = dst->src[2];
+
+#ifdef ANET_CUDA_FA_ALL_QUANTS
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_F16,  ANET_TYPE_F16)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q4_0, ANET_TYPE_F16)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q4_1, ANET_TYPE_F16)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q5_0, ANET_TYPE_F16)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q5_1, ANET_TYPE_F16)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q8_0, ANET_TYPE_F16)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_BF16, ANET_TYPE_F16)
+
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_F16,  ANET_TYPE_Q4_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q4_0, ANET_TYPE_Q4_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q4_1, ANET_TYPE_Q4_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q5_0, ANET_TYPE_Q4_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q5_1, ANET_TYPE_Q4_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q8_0, ANET_TYPE_Q4_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_BF16, ANET_TYPE_Q4_0)
+
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_F16,  ANET_TYPE_Q4_1)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q4_0, ANET_TYPE_Q4_1)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q4_1, ANET_TYPE_Q4_1)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q5_0, ANET_TYPE_Q4_1)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q5_1, ANET_TYPE_Q4_1)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q8_0, ANET_TYPE_Q4_1)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_BF16, ANET_TYPE_Q4_1)
+
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_F16,  ANET_TYPE_Q5_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q4_0, ANET_TYPE_Q5_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q4_1, ANET_TYPE_Q5_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q5_0, ANET_TYPE_Q5_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q5_1, ANET_TYPE_Q5_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q8_0, ANET_TYPE_Q5_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_BF16, ANET_TYPE_Q5_0)
+
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_F16,  ANET_TYPE_Q5_1)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q4_0, ANET_TYPE_Q5_1)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q4_1, ANET_TYPE_Q5_1)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q5_0, ANET_TYPE_Q5_1)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q5_1, ANET_TYPE_Q5_1)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q8_0, ANET_TYPE_Q5_1)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_BF16, ANET_TYPE_Q5_1)
+
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_F16,  ANET_TYPE_Q8_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q4_0, ANET_TYPE_Q8_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q4_1, ANET_TYPE_Q8_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q5_0, ANET_TYPE_Q8_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q5_1, ANET_TYPE_Q8_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q8_0, ANET_TYPE_Q8_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_BF16, ANET_TYPE_Q8_0)
+
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_F16,  ANET_TYPE_BF16)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q4_0, ANET_TYPE_BF16)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q4_1, ANET_TYPE_BF16)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q5_0, ANET_TYPE_BF16)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q5_1, ANET_TYPE_BF16)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q8_0, ANET_TYPE_BF16)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_BF16, ANET_TYPE_BF16)
+#else
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_F16,  ANET_TYPE_F16)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q4_0, ANET_TYPE_Q4_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_Q8_0, ANET_TYPE_Q8_0)
+    FATTN_VEC_CASES_ALL_D(ANET_TYPE_BF16, ANET_TYPE_BF16)
+#endif // ANET_CUDA_FA_ALL_QUANTS
+
+    ANET_ABORT("fatal error");
+}
+
+// Best FlashAttention kernel for a specific GPU:
+enum best_fattn_kernel {
+    BEST_FATTN_KERNEL_NONE    =   0,
+    BEST_FATTN_KERNEL_TILE    = 200,
+    BEST_FATTN_KERNEL_VEC     = 100,
+    BEST_FATTN_KERNEL_MMA_F16 = 400,
+};
+
+static bool anet_cuda_fattn_kv_type_supported(anet_type type) {
+    switch (type) {
+        case ANET_TYPE_F32:
+        case ANET_TYPE_F16:
+            return true;
+        case ANET_TYPE_Q4_1:
+        case ANET_TYPE_Q5_0:
+        case ANET_TYPE_Q5_1:
+#ifndef ANET_CUDA_FA_ALL_QUANTS
+            return false;
+#endif // ANET_CUDA_FA_ALL_QUANTS
+        case ANET_TYPE_Q4_0:
+        case ANET_TYPE_Q8_0:
+        case ANET_TYPE_BF16:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static best_fattn_kernel anet_cuda_get_best_fattn_kernel(const int device, const anet_tensor * dst) {
+#ifndef FLASH_ATTN_AVAILABLE
+    ANET_UNUSED(device); ANET_UNUSED(dst);
+    return BEST_FATTN_KERNEL_NONE;
+#endif// FLASH_ATTN_AVAILABLE
+
+    const anet_tensor * KQV   = dst;
+    const anet_tensor * Q     = dst->src[0];
+    const anet_tensor * K     = dst->src[1];
+    const anet_tensor * V     = dst->src[2];
+    const anet_tensor * mask  = dst->src[3];
+
+    const int gqa_ratio = Q->ne[2] / K->ne[2];
+    ANET_ASSERT(Q->ne[2] % K->ne[2] == 0);
+
+    float max_bias = 0.0f;
+    memcpy(&max_bias, (const float *) KQV->op_params + 1, sizeof(float));
+
+    // The effective batch size for the kernel can be increased by gqa_ratio.
+    // The kernel versions without this optimization are also used for ALiBi, if there is no mask, or if the KV cache is not padded,
+    bool gqa_opt_applies = gqa_ratio >= 2 && mask && max_bias == 0.0f && K->ne[1] % FATTN_KQ_STRIDE == 0;
+    for (const anet_tensor * t : {Q, K, V, mask}) {
+        if (t == nullptr || anet_is_quantized(t->type)) {
+            continue;
+        }
+        for (size_t i = 1; i < ANET_MAX_DIMS; ++i) {
+            if (t->nb[i] % 16 != 0) {
+                gqa_opt_applies = false;
+                break;
+            }
+        }
+    }
+
+    const int cc = anet_cuda_info().devices[device].cc;
+
+    switch (K->ne[0]) {
+        case  40:
+        case  64:
+        case  72:
+        case  80:
+        case  96:
+        case 128:
+        case 112:
+        case 256:
+            if (V->ne[0] != K->ne[0]) {
+                return BEST_FATTN_KERNEL_NONE;
+            }
+            break;
+        case 192:
+            if (V->ne[0] != 128 || !gqa_opt_applies) {
+                return BEST_FATTN_KERNEL_NONE;
+            }
+            if (gqa_ratio % 8 != 0) {
+                return BEST_FATTN_KERNEL_NONE;
+            }
+            break;
+        case 320:
+            if (V->ne[0] != 256 || !gqa_opt_applies) {
+                return BEST_FATTN_KERNEL_NONE;
+            }
+            if (gqa_ratio % 32 != 0) {
+                return BEST_FATTN_KERNEL_NONE;
+            }
+            break;
+        case 512:
+            if (V->ne[0] != K->ne[0]) {
+                return BEST_FATTN_KERNEL_NONE;
+            }
+            if (!gqa_opt_applies) {
+                return BEST_FATTN_KERNEL_NONE;
+            }
+            break;
+        case 576:
+            if (V->ne[0] != 512) {
+                return BEST_FATTN_KERNEL_NONE;
+            }
+            if (!gqa_opt_applies) {
+                return BEST_FATTN_KERNEL_NONE;
+            }
+            break;
+        default:
+            return BEST_FATTN_KERNEL_NONE;
+    }
+
+#ifndef ANET_CUDA_FA_ALL_QUANTS
+    if (K->type != V->type) {
+        return BEST_FATTN_KERNEL_NONE;
+    }
+#endif // ANET_CUDA_FA_ALL_QUANTS
+
+    if (!anet_cuda_fattn_kv_type_supported(K->type) || !anet_cuda_fattn_kv_type_supported(V->type)) {
+        return BEST_FATTN_KERNEL_NONE;
+    }
+
+    if (mask && mask->ne[2] != 1) {
+        return BEST_FATTN_KERNEL_NONE;
+    }
+
+    // For small batch sizes the vector kernel may be preferable over the kernels optimized for large batch sizes:
+    // 192 satisfies % 64 == 0 but has no vec instance (DKQ != DV); force it onto the MMA path.
+    const bool can_use_vector_kernel = Q->ne[0] <= 256 && Q->ne[0] % 64 == 0 && Q->ne[0] != 192 && K->ne[1] % FATTN_KQ_STRIDE == 0;
+
+    // If Turing tensor cores are available, use them:
+    if (turing_mma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72) {
+        if (can_use_vector_kernel) {
+            if (!anet_is_quantized(K->type) && !anet_is_quantized(V->type)) {
+                if (cc >= ANET_CUDA_CC_ADA_LOVELACE && Q->ne[1] == 1 && Q->ne[3] == 1 && !(gqa_ratio > 4 && K->ne[1] >= 8192)) {
+                    return BEST_FATTN_KERNEL_VEC;
+                }
+            } else {
+                if (cc >= ANET_CUDA_CC_ADA_LOVELACE) {
+                    if (Q->ne[1] <= 2) {
+                        return BEST_FATTN_KERNEL_VEC;
+                    }
+                } else {
+                    if (Q->ne[1] == 1) {
+                        return BEST_FATTN_KERNEL_VEC;
+                    }
+                }
+            }
+            if (!gqa_opt_applies && Q->ne[1] == 1) {
+                return BEST_FATTN_KERNEL_VEC;
+            }
+        }
+        return BEST_FATTN_KERNEL_MMA_F16;
+    }
+
+    const int ncols2_max = Q->ne[0] == 320 ? 32 : ((Q->ne[0] == 576 || Q->ne[0] == 192) ? 16 : 8);
+    int gqa_ratio_eff = 1;
+    while (gqa_ratio % (2*gqa_ratio_eff) == 0 && gqa_ratio_eff < ncols2_max) {
+        gqa_ratio_eff *= 2;
+    }
+
+    if (volta_mma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72) {
+        if (can_use_vector_kernel && Q->ne[1] * gqa_ratio_eff <= 2) {
+            return BEST_FATTN_KERNEL_VEC;
+        }
+        if (Q->ne[1] * gqa_ratio_eff <= 16) {
+            return BEST_FATTN_KERNEL_TILE; // On Volta tensor cores are only faster for sufficiently large matrices.
+        }
+        return BEST_FATTN_KERNEL_MMA_F16;
+    }
+
+    // AMD MFMA needs a certain minimum batch size to outscale the tile kernel for large head sizes.
+    if ((amd_mfma_available(cc) && Q->ne[0] <= 256) && Q->ne[0] != 40 && Q->ne[0] != 72) {
+        if ((Q->ne[0] <= 64 && Q->ne[1] * gqa_ratio_eff > 8)) {
+            return BEST_FATTN_KERNEL_MMA_F16;
+        }
+        if ((Q->ne[0] <= 128 && Q->ne[1] * gqa_ratio_eff > 16)) {
+            return BEST_FATTN_KERNEL_MMA_F16;
+        }
+        if ((Q->ne[0] <= 256 && Q->ne[1] * gqa_ratio_eff > 64)) {
+            return BEST_FATTN_KERNEL_MMA_F16;
+        }
+    }
+
+    // AMD WMMA is always faster than the tile kernel if the full tile width of 16 can be utilized.
+    if ((amd_wmma_available(cc) && gqa_opt_applies && Q->ne[0] <= 128) && Q->ne[0] != 40 && Q->ne[0] != 72 && Q->ne[1] * gqa_ratio_eff > 8) {
+        return BEST_FATTN_KERNEL_MMA_F16;
+    }
+
+    // If there are no tensor cores available, use the generic tile kernel:
+    if (can_use_vector_kernel) {
+        if (!anet_is_quantized(K->type) && !anet_is_quantized(V->type)) {
+            if (Q->ne[1] == 1) {
+                if (!gqa_opt_applies) {
+                    return BEST_FATTN_KERNEL_VEC;
+                }
+            }
+        } else {
+            if (Q->ne[1] <= 2) {
+                return BEST_FATTN_KERNEL_VEC;
+            }
+        }
+    }
+    return BEST_FATTN_KERNEL_TILE;
+}
+
+size_t anet_cuda_flash_attn_ext_get_alloc_size(int device, const anet_tensor * dst) {
+    ANET_ASSERT(dst->op == ANET_OP_FLASH_ATTN_EXT);
+
+    const anet_tensor * K = dst->src[1];
+    const anet_tensor * V = dst->src[2];
+
+    ANET_ASSERT(K != nullptr);
+    ANET_ASSERT(V != nullptr);
+
+    const best_fattn_kernel kernel = anet_cuda_get_best_fattn_kernel(device, dst);
+
+    bool need_f16_K = false;
+    bool need_f16_V = false;
+
+    switch (kernel) {
+        case BEST_FATTN_KERNEL_TILE:
+        case BEST_FATTN_KERNEL_MMA_F16:
+            need_f16_K = true;
+            need_f16_V = true;
+            break;
+        case BEST_FATTN_KERNEL_VEC:
+            need_f16_K = K->type == ANET_TYPE_F32;
+            need_f16_V = V->type == ANET_TYPE_F32;
+            break;
+        case BEST_FATTN_KERNEL_NONE:
+            break;
+    }
+
+    const anet_cuda_flash_attn_ext_f16_extra_data f16_extra =
+        anet_cuda_flash_attn_ext_get_f16_extra_data(dst, need_f16_K, need_f16_V);
+
+    return f16_extra.end - (uintptr_t) dst->data;
+}
+
+void anet_cuda_flash_attn_ext(anet_backend_cuda_context & ctx, anet_tensor * dst) {
+    anet_cuda_set_device(ctx.device);
+    switch (anet_cuda_get_best_fattn_kernel(anet_cuda_get_device(), dst)) {
+        case BEST_FATTN_KERNEL_NONE:
+            ANET_ABORT("fatal error");
+        case BEST_FATTN_KERNEL_TILE:
+            anet_cuda_flash_attn_ext_tile(ctx, dst);
+            break;
+        case BEST_FATTN_KERNEL_VEC:
+            anet_cuda_flash_attn_ext_vec(ctx, dst);
+            break;
+        case BEST_FATTN_KERNEL_MMA_F16:
+            anet_cuda_flash_attn_ext_mma_f16(ctx, dst);
+            break;
+    }
+}
+
+bool anet_cuda_flash_attn_ext_supported(int device, const anet_tensor * dst) {
+    return anet_cuda_get_best_fattn_kernel(device, dst) != BEST_FATTN_KERNEL_NONE;
+}

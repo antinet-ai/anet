@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "items": [
+    {
+      "name": "nlohmann-json",
+      "version": "55f93686",
+      "licence": "MIT",
+      "url": "https://github.com/nlohmann/json/archive/55f93686c01528224f448c19128836e7df245f72.tar.gz",
+      "sha256": "67f4cdd9ca930c9c1e130af4a437c7fc98fab77a2846fc2d2a14b4943831f8ef",
+      "unpack": "tar",
+      "destination": "nlohmann-json"
+    },
+    {
+      "name": "xgrammar",
+      "version": "5b4e9ce9",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/mlc-ai/xgrammar/archive/5b4e9ce9e72524037ae24ecd831b9b6604d2eb48.tar.gz",
+      "sha256": "189df745b58c74051b5d44bcb2eacb124103017b2cf4c36b08ca937f8e984387",
+      "unpack": "tar",
+      "destination": "xgrammar"
+    },
+    {
+      "name": "dlpack",
+      "version": "bbd2f4d3",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/dmlc/dlpack/archive/bbd2f4d32427e548797929af08cfe2a9cbb3cf12.tar.gz",
+      "sha256": "f5dcb30f8a3d1a41d48b5d5b3fe1631dfce11de76f9e7e5bd22c6dc75a758885",
+      "unpack": "tar",
+      "destination": "dlpack"
+    },
+    {
+      "name": "googletest",
+      "version": "f132c893",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/google/googletest/archive/f132c893119698e10daef8525d0ad7a3f05176f2.tar.gz",
+      "sha256": "7421c87b1afb73b4ecf9ed179dbff949b8beaf77e09aa2344358314a3286fa0a",
+      "unpack": "tar",
+      "destination": "googletest"
+    },
+    {
+      "name": "stb-image",
+      "version": "2.30",
+      "licence": "MIT",
+      "url": "https://raw.githubusercontent.com/nothings/stb/2e2bef463a5b53ddf8bb788e25da6b8506314c08/stb_image.h",
+      "sha256": "594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3",
+      "unpack": "file",
+      "filename": "stb_image.h",
+      "destination": "stb-image"
+    },
+    {
+      "name": "stb-image-resize2",
+      "version": "2.12",
+      "licence": "MIT",
+      "url": "https://raw.githubusercontent.com/nothings/stb/2e2bef463a5b53ddf8bb788e25da6b8506314c08/stb_image_resize2.h",
+      "sha256": "75eaf304de3b578f66023bd9182cfd33fb57bf2f74c86263219de0b0e02fe6b4",
+      "unpack": "file",
+      "filename": "stb_image_resize2.h",
+      "destination": "stb-image-resize2"
+    },
+    {
+      "name": "miniaudio",
+      "version": "0.11.22",
+      "licence": "MIT-0",
+      "url": "https://raw.githubusercontent.com/mackron/miniaudio/350784a9467a79d0fa65802132668e5afbcf3777/miniaudio.h",
+      "sha256": "9019743287e443c55e5737a7297f38e5e358561701d6db2d905afb114390c410",
+      "unpack": "file",
+      "filename": "miniaudio.h",
+      "destination": "miniaudio"
+    }
+  ]
+}

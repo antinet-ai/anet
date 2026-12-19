@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""Fetches every item of engine/edge-lm/externals.lock into vendor/edge-lm/ (specs/0109 TEL-3),
+with the micro tier's fetcher, which checks each archive's SHA-256 and installs nothing that differs.
+
+Usage: engine/edge-lm/scripts/fetch-externals [--item <name>]...
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+ANET_EDGE_LM_ROOT = Path(__file__).resolve().parent.parent
+REPOSITORY_ROOT = ANET_EDGE_LM_ROOT.parent.parent
+FETCHER = REPOSITORY_ROOT / "micro" / "scripts" / "fetch-externals"
+
+if __name__ == "__main__":
+    command = [sys.executable, "-I", str(FETCHER), "--lock", str(ANET_EDGE_LM_ROOT / "externals.lock"),
+               "--output", str(REPOSITORY_ROOT / "vendor/edge-lm"), *sys.argv[1:]]
+    raise SystemExit(subprocess.run(command, check=False).returncode)

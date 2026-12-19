@@ -1,0 +1,59 @@
+[package]
+name = "anet-typed-runner"
+publish = false
+description = "Inference engines behind anet-typed's runner processes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["downloaded-runtime"]
+# ONNX Runtime downloaded at build time and linked in: the development daemon's runner.
+downloaded-runtime = ["ort/download-binaries", "ort/copy-dylibs", "ort/tls-rustls"]
+# No ONNX Runtime in the binary and no download at build time: the runner the anet service starts
+# loads the signed runtime bundle it is handed (specs/0048, TRF-3).
+runtime-from-bundle = ["ort/load-dynamic"]
+# pyke publishes one CUDA build per platform: CUDA 13 + TensorRT + NV TensorRT RTX providers on
+# Linux, the same plus DirectML on Windows. Asking for these features selects it. Only the CUDA
+# provider is registered at runtime.
+cuda = ["ort/cuda", "ort/tensorrt", "ort/nvrtx"]
+# The GPU pack's runner: loads Microsoft's ONNX Runtime GPU build (libonnxruntime and its CUDA
+# provider, which ship in the pack) at run time instead of linking pyke's build, whose CUDA
+# kernels stop at sm_90. See docs/decisions/0004-cuda-onnxruntime-builds.md.
+cuda-dynamic = ["cuda", "ort/load-dynamic"]
+# Links pyke's macOS build (which includes the Core ML provider). Models run on the CPU provider
+# until the Core ML path is measured against CPU and verified for parity.
+coreml = ["ort/coreml"]
+# The MLX engine on the Apple GPU (aarch64-apple-darwin only): builds MLX from source with CMake
+# and needs mlx.metallib at run time. See docs/decisions/0001-mlx-engine.md.
+mlx = ["dep:anet-typed-mlx", "anet-typed-mlx/build"]
+
+[dependencies]
+anet-typed-protocol.workspace = true
+anet-worker-channel = { path = "../../../engine/crates/anet-worker-channel" }
+axum.workspace = true
+base64.workspace = true
+anet-typed-decision.workspace = true
+anet-typed-mlx = { workspace = true, optional = true }
+tokio.workspace = true
+tracing.workspace = true
+libloading.workspace = true
+ndarray.workspace = true
+png.workspace = true
+ort.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokenizers.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+
+# The runner's peak resident memory, reported to the service (specs/0048, TRF-6).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }

@@ -1,0 +1,24 @@
+#pragma once
+
+#include <openvino/openvino.hpp>
+
+#include "whisper.hpp"
+
+namespace ov {
+namespace anet_lm {
+
+struct ExtractedSegments {
+    std::vector<ov::anet_lm::Segment> segments;
+    size_t last_offset = 0;
+    std::vector<int64_t> non_timestamp_tokens;
+    std::vector<std::pair<size_t, size_t>> segment_ranges;
+};
+
+ExtractedSegments extract_segments(const std::vector<int64_t>& tokens,
+                                   const ov::anet_lm::WhisperGenerationConfig& config,
+                                   const size_t nb_max_frames,
+                                   const float time_precision,
+                                   const float time_offset = 0.f);
+
+}  // namespace anet_lm
+}  // namespace ov

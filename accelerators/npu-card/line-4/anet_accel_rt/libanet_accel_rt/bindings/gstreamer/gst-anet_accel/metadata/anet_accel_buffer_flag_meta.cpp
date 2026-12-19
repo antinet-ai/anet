@@ -1,0 +1,48 @@
+#include "anet_accel_buffer_flag_meta.hpp"
+
+GType gst_anet_accel_buffer_flag_meta_api_get_type(void)
+{
+    static GType type;
+    static const gchar *tags[] = {ANET_ACCEL_BUFFER_FLAG_META_TAG, NULL};
+
+    if (g_once_init_enter(&type)) {
+        GType _type = gst_meta_api_type_register(ANET_ACCEL_BUFFER_FLAG_META_API_NAME, tags);
+        g_once_init_leave(&type, _type);
+    }
+    return type;
+}
+
+gboolean gst_anet_accel_buffer_flag_meta_init(GstMeta *meta, gpointer /*params*/, GstBuffer */*buffer*/)
+{
+    GstAnetAccelBufferFlagMeta *anet_accel_buffer_flag_meta = (GstAnetAccelBufferFlagMeta *)meta;
+    anet_accel_buffer_flag_meta->flag = BUFFER_FLAG_NONE;
+    return TRUE;
+}
+
+void gst_anet_accel_buffer_flag_meta_free(GstMeta */*meta*/, GstBuffer */*buffer*/)
+{}
+
+gboolean gst_anet_accel_buffer_flag_meta_transform(GstBuffer *dest_buf, GstMeta *src_meta, GstBuffer */*src_buf*/, GQuark /*type*/, gpointer /*data*/)
+{
+    g_return_val_if_fail(gst_buffer_is_writable(dest_buf), FALSE);
+
+    GstAnetAccelBufferFlagMeta *dst = GST_ANET_ACCEL_BUFFER_FLAG_META_ADD(dest_buf);
+    GstAnetAccelBufferFlagMeta *src = (GstAnetAccelBufferFlagMeta *)src_meta;
+
+    dst->flag = src->flag;
+    return TRUE;
+}
+
+const GstMetaInfo *gst_anet_accel_buffer_flag_meta_get_info(void)
+{
+    static const GstMetaInfo *meta_info = NULL;
+
+    if (g_once_init_enter(&meta_info)) {
+        const GstMetaInfo *meta = gst_meta_register(
+            gst_anet_accel_buffer_flag_meta_api_get_type(), ANET_ACCEL_BUFFER_FLAG_META_IMPL_NAME, sizeof(GstAnetAccelBufferFlagMeta),
+            (GstMetaInitFunction)gst_anet_accel_buffer_flag_meta_init, (GstMetaFreeFunction)gst_anet_accel_buffer_flag_meta_free,
+            (GstMetaTransformFunction)gst_anet_accel_buffer_flag_meta_transform);
+        g_once_init_leave(&meta_info, meta);
+    }
+    return meta_info;
+}

@@ -1,0 +1,55 @@
+/**
+ * @file quantization_api.hpp
+ * @brief Quantization python bindings functions
+ **/
+
+#ifndef _ANET_ACCEL_QUANTIZATION_API_HPP_
+#define _ANET_ACCEL_QUANTIZATION_API_HPP_
+
+#include "anet_accel/anet_accel_rt.h"
+
+#include "utils.hpp"
+
+#include <pybind11/pybind11.h>
+#include <pybind11/numpy.h>
+
+
+namespace anet_accel_rt
+{
+
+class QuantizationBindings
+{
+public:
+    static void quantize_input_buffer(py::array src_buffer, py::array dst_buffer, const anet_accel_format_type_t &src_dtype,
+        const anet_accel_format_type_t &dst_dtype, uint32_t shape_size, const anet_accel_quant_info_t &quant_info);
+    static void dequantize_output_buffer_in_place(py::array dst_buffer, const anet_accel_format_type_t &src_dtype,
+        const anet_accel_format_type_t &dst_dtype, uint32_t shape_size, const anet_accel_quant_info_t &quant_info);
+    static void dequantize_output_buffer(py::array src_buffer, py::array dst_buffer, const anet_accel_format_type_t &src_dtype,
+        const anet_accel_format_type_t &dst_dtype, uint32_t shape_size, const anet_accel_quant_info_t &quant_info);
+    static bool is_qp_valid(const anet_accel_quant_info_t &quant_info);
+private:
+    static void dequantize_output_buffer_from_uint8(py::array src_buffer, py::array dst_buffer,
+        const anet_accel_format_type_t &dst_dtype, uint32_t shape_size, const anet_accel_quant_info_t &quant_info);
+    static void dequantize_output_buffer_from_uint16(py::array src_buffer, py::array dst_buffer,
+        const anet_accel_format_type_t &dst_dtype, uint32_t shape_size, const anet_accel_quant_info_t &quant_info);
+    static void dequantize_output_buffer_from_float32(py::array src_buffer, py::array dst_buffer,
+        const anet_accel_format_type_t &dst_dtype, uint32_t shape_size, const anet_accel_quant_info_t &quant_info);
+
+    static void dequantize_output_buffer_from_uint8_in_place(py::array dst_buffer, const anet_accel_format_type_t &dst_dtype,
+        uint32_t shape_size, const anet_accel_quant_info_t &quant_info);
+    static void dequantize_output_buffer_from_uint16_in_place(py::array dst_buffer, const anet_accel_format_type_t &dst_dtype,
+        uint32_t shape_size, const anet_accel_quant_info_t &quant_info);
+    static void dequantize_output_buffer_from_float32_in_place(py::array dst_buffer, const anet_accel_format_type_t &dst_dtype,
+        uint32_t shape_size, const anet_accel_quant_info_t &quant_info);
+
+    static void quantize_input_buffer_from_uint8(py::array src_buffer, py::array dst_buffer, const anet_accel_format_type_t &dst_dtype,
+        uint32_t shape_size, const anet_accel_quant_info_t &quant_info);
+    static void quantize_input_buffer_from_uint16(py::array src_buffer, py::array dst_buffer, const anet_accel_format_type_t &dst_dtype,
+        uint32_t shape_size, const anet_accel_quant_info_t &quant_info);
+    static void quantize_input_buffer_from_float32(py::array src_buffer, py::array dst_buffer, const anet_accel_format_type_t &dst_dtype,
+        uint32_t shape_size, const anet_accel_quant_info_t &quant_info);
+};
+
+} /* namespace anet_accel_rt */
+
+#endif /* _ANET_ACCEL_QUANTIZATION_API_HPP_ */

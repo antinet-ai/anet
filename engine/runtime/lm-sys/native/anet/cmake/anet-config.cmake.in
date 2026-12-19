@@ -1,0 +1,201 @@
+@PACKAGE_INIT@
+
+@ANET_VARIABLES_EXPANDED@
+
+# Find all dependencies before creating any target.
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+if (NOT ANET_SHARED_LIB)
+    set(ANET_BASE_INTERFACE_LINK_LIBRARIES "")
+    set(ANET_CPU_INTERFACE_LINK_LIBRARIES "")
+    set(ANET_CPU_INTERFACE_LINK_OPTIONS   "")
+
+    if (APPLE AND ANET_ACCELERATE)
+        find_library(ACCELERATE_FRAMEWORK Accelerate)
+        if(NOT ACCELERATE_FRAMEWORK)
+            set(${CMAKE_FIND_PACKAGE_NAME}_FOUND 0)
+            return()
+        endif()
+        list(APPEND ANET_CPU_INTERFACE_LINK_LIBRARIES ${ACCELERATE_FRAMEWORK})
+    endif()
+
+    if (ANET_OPENMP_ENABLED)
+        find_dependency(OpenMP)
+        set(ANET_OPENMP_INTERFACE_LINK_LIBRARIES "")
+        if (TARGET OpenMP::OpenMP_C)
+            list(APPEND ANET_OPENMP_INTERFACE_LINK_LIBRARIES OpenMP::OpenMP_C)
+        endif()
+        if (TARGET OpenMP::OpenMP_CXX)
+            list(APPEND ANET_OPENMP_INTERFACE_LINK_LIBRARIES OpenMP::OpenMP_CXX)
+        endif()
+        list(APPEND ANET_BASE_INTERFACE_LINK_LIBRARIES ${ANET_OPENMP_INTERFACE_LINK_LIBRARIES})
+        list(APPEND ANET_CPU_INTERFACE_LINK_LIBRARIES ${ANET_OPENMP_INTERFACE_LINK_LIBRARIES})
+    endif()
+
+    if (ANET_CPU_HBM)
+        find_library(memkind memkind)
+        if(NOT memkind)
+            set(${CMAKE_FIND_PACKAGE_NAME}_FOUND 0)
+            return()
+        endif()
+        list(APPEND ANET_CPU_INTERFACE_LINK_LIBRARIES memkind)
+    endif()
+
+    if (ANET_BLAS)
+        find_dependency(BLAS)
+        list(APPEND ANET_BLAS_INTERFACE_LINK_LIBRARIES ${BLAS_LIBRARIES})
+        list(APPEND ANET_BLAS_INTERFACE_LINK_OPTIONS   ${BLAS_LINKER_FLAGS})
+    endif()
+
+    if (ANET_CUDA)
+        set(ANET_CUDA_INTERFACE_LINK_LIBRARIES "")
+        find_dependency(CUDAToolkit)
+        if (ANET_STATIC)
+            list(APPEND ANET_CUDA_INTERFACE_LINK_LIBRARIES $<LINK_ONLY:CUDA::cudart_static>)
+            if (WIN32)
+                list(APPEND ANET_CUDA_INTERFACE_LINK_LIBRARIES $<LINK_ONLY:CUDA::cublas> $<LINK_ONLY:CUDA::cublasLt>)
+            else()
+                list(APPEND ANET_CUDA_INTERFACE_LINK_LIBRARIES $<LINK_ONLY:CUDA::cublas_static> $<LINK_ONLY:CUDA::cublasLt_static>)
+            endif()
+        endif()
+        if (NOT ANET_CUDA_NO_VMM)
+            list(APPEND ANET_CUDA_INTERFACE_LINK_LIBRARIES $<LINK_ONLY:CUDA::cuda_driver>)
+        endif()
+    endif()
+
+    if (ANET_METAL)
+        find_library(FOUNDATION_LIBRARY Foundation)
+        find_library(METAL_FRAMEWORK    Metal)
+        find_library(METALKIT_FRAMEWORK MetalKit)
+        if(NOT FOUNDATION_LIBRARY OR NOT METAL_FRAMEWORK OR NOT METALKIT_FRAMEWORK)
+            set(${CMAKE_FIND_PACKAGE_NAME}_FOUND 0)
+            return()
+        endif()
+        set(ANET_METAL_INTERFACE_LINK_LIBRARIES
+            ${FOUNDATION_LIBRARY} ${METAL_FRAMEWORK} ${METALKIT_FRAMEWORK})
+    endif()
+
+    if (ANET_OPENCL)
+        find_dependency(OpenCL)
+        set(ANET_OPENCL_INTERFACE_LINK_LIBRARIES $<LINK_ONLY:OpenCL::OpenCL>)
+    endif()
+
+    if (ANET_VULKAN)
+        find_dependency(Vulkan)
+        set(ANET_VULKAN_INTERFACE_LINK_LIBRARIES $<LINK_ONLY:Vulkan::Vulkan>)
+    endif()
+
+    if (ANET_HIP)
+        find_dependency(hip)
+        find_dependency(hipblas)
+        find_dependency(rocblas)
+        set(ANET_HIP_INTERFACE_LINK_LIBRARIES hip::host roc::rocblas roc::hipblas)
+    endif()
+
+    if (ANET_SYCL)
+        set(ANET_SYCL_INTERFACE_LINK_LIBRARIES "")
+        find_package(DNNL)
+        if (${DNNL_FOUND} AND ANET_SYCL_TARGET STREQUAL "INTEL")
+            list(APPEND ANET_SYCL_INTERFACE_LINK_LIBRARIES DNNL::dnnl)
+        endif()
+        if (WIN32)
+            find_dependency(IntelSYCL)
+            find_dependency(MKL)
+            list(APPEND ANET_SYCL_INTERFACE_LINK_LIBRARIES IntelSYCL::SYCL_CXX MKL::MKL MKL::MKL_SYCL)
+        endif()
+    endif()
+endif()
+
+set_and_check(ANET_INCLUDE_DIR "@PACKAGE_ANET_INCLUDE_INSTALL_DIR@")
+set_and_check(ANET_LIB_DIR "@PACKAGE_ANET_LIB_INSTALL_DIR@")
+#set_and_check(ANET_BIN_DIR "@PACKAGE_ANET_BIN_INSTALL_DIR@")
+
+if(NOT TARGET anet::anet)
+    find_package(Threads REQUIRED)
+
+    find_library(ANET_LIBRARY anet
+        REQUIRED
+        HINTS ${ANET_LIB_DIR}
+        NO_CMAKE_FIND_ROOT_PATH)
+
+    add_library(anet::anet UNKNOWN IMPORTED)
+    set_target_properties(anet::anet
+        PROPERTIES
+            IMPORTED_LOCATION "${ANET_LIBRARY}")
+
+    find_library(ANET_BASE_LIBRARY anet-base
+        REQUIRED
+        HINTS ${ANET_LIB_DIR}
+        NO_CMAKE_FIND_ROOT_PATH)
+
+    add_library(anet::anet-base UNKNOWN IMPORTED)
+    set_target_properties(anet::anet-base
+        PROPERTIES
+            IMPORTED_LOCATION "${ANET_BASE_LIBRARY}"
+            INTERFACE_LINK_LIBRARIES "${ANET_BASE_INTERFACE_LINK_LIBRARIES}")
+
+    set(_anet_all_targets "")
+    if (NOT ANET_BACKEND_DL)
+        foreach(_anet_backend ${ANET_AVAILABLE_BACKENDS})
+            string(REPLACE "-" "_" _anet_backend_pfx "${_anet_backend}")
+            string(TOUPPER "${_anet_backend_pfx}" _anet_backend_pfx)
+
+            find_library(${_anet_backend_pfx}_LIBRARY ${_anet_backend}
+                REQUIRED
+                HINTS ${ANET_LIB_DIR}
+                NO_CMAKE_FIND_ROOT_PATH)
+
+            message(STATUS "Found ${${_anet_backend_pfx}_LIBRARY}")
+
+            add_library(anet::${_anet_backend} UNKNOWN IMPORTED)
+            set_target_properties(anet::${_anet_backend}
+                PROPERTIES
+                    INTERFACE_INCLUDE_DIRECTORIES "${ANET_INCLUDE_DIR}"
+                    IMPORTED_LINK_INTERFACE_LANGUAGES "CXX"
+                    IMPORTED_LOCATION "${${_anet_backend_pfx}_LIBRARY}"
+                    INTERFACE_COMPILE_FEATURES c_std_90
+                    POSITION_INDEPENDENT_CODE ON)
+
+            string(REGEX MATCH "^anet-cpu" is_cpu_variant "${_anet_backend}")
+            if(is_cpu_variant)
+                list(APPEND ANET_CPU_INTERFACE_LINK_LIBRARIES "anet::anet-base")
+                set_target_properties(anet::${_anet_backend}
+                PROPERTIES
+                    INTERFACE_LINK_LIBRARIES "${ANET_CPU_INTERFACE_LINK_LIBRARIES}")
+
+                if(ANET_CPU_INTERFACE_LINK_OPTIONS)
+                    set_target_properties(anet::${_anet_backend}
+                        PROPERTIES
+                            INTERFACE_LINK_OPTIONS "${ANET_CPU_INTERFACE_LINK_OPTIONS}")
+                endif()
+
+            else()
+                list(APPEND ${_anet_backend_pfx}_INTERFACE_LINK_LIBRARIES "anet::anet-base")
+                set_target_properties(anet::${_anet_backend}
+                    PROPERTIES
+                        INTERFACE_LINK_LIBRARIES "${${_anet_backend_pfx}_INTERFACE_LINK_LIBRARIES}")
+
+                if(${_anet_backend_pfx}_INTERFACE_LINK_OPTIONS)
+                    set_target_properties(anet::${_anet_backend}
+                        PROPERTIES
+                            INTERFACE_LINK_OPTIONS "${${_anet_backend_pfx}_INTERFACE_LINK_OPTIONS}")
+                endif()
+            endif()
+
+            list(APPEND _anet_all_targets anet::${_anet_backend})
+        endforeach()
+    endif()
+
+    list(APPEND ANET_INTERFACE_LINK_LIBRARIES anet::anet-base "${_anet_all_targets}")
+    set_target_properties(anet::anet
+        PROPERTIES
+            INTERFACE_LINK_LIBRARIES "${ANET_INTERFACE_LINK_LIBRARIES}")
+
+    add_library(anet::all INTERFACE IMPORTED)
+    set_target_properties(anet::all
+        PROPERTIES
+            INTERFACE_LINK_LIBRARIES "${_anet_all_targets}")
+
+endif()
+
+check_required_components(anet)

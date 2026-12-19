@@ -1,0 +1,28 @@
+name: dev
+channels:
+- conda-forge
+dependencies:
+- python=3.13
+- numpy
+- scipy
+- pandas
+- pytest
+- pytest-cov
+- hypothesis
+- scikit-learn
+- coverage
+- codecov
+- ninja
+- lcov<2.0
+- cmake
+- llvm-openmp
+- cython
+- lightgbm
+- cpplint=1.6.0
+- pylint
+- awscli
+- python-build
+- pip
+- pip:
+  - cibuildwheel
+  - xgboost>=3.3.0

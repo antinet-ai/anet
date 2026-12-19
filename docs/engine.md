@@ -1,0 +1,113 @@
+# The anet engine
+
+anet is a Rust workspace in [`engine/`](../engine/), and its crates are in `engine/crates/`.
+
+## Host and trust
+
+| Crate | What it does |
+|---|---|
+| `anet-host` | Memory and thread budget, idle scheduling, CPU floor check, exact process identity and exit watch |
+| `anet-trust` | Signed model store, security log, access control |
+| `anet-records` | Encrypted, pseudonymised decision records |
+
+## Model runtimes
+
+| Crate | What it does |
+|---|---|
+| `anet-explain` | Local GGUF chat runtime: text, images and audio, grammars, JSON-schema answers and tool calls |
+| `anet-engine` | Scheduling of requests onto a model's steps, the prefix cache and drafted tokens |
+| `anet-media` | Image and WAV decoding for the chat runtime |
+| `anet-gguf` | GGUF header reader behind the memory estimate |
+| `anet-decide` | Decision models: IR and ONNX on OpenVINO, on the CPU, GPU or NPU a task names, and tree ensembles on the engine's tree library, on the CPU |
+| `anet-onnx` | Guard that refuses ONNX files with external data before the reader sees them |
+| `anet-trees` | Tree-ensemble models on the CPU: builds the engine's tree library (`engine/trees`), reads a `.trees` file from memory through a bounded reader, checks it and predicts |
+
+`engine/runtime/lm` (crate `anet-lm`) is the engine's Rust interface to the language-model runtime, and `engine/runtime/lm-sys` (crate `anet-lm-sys`) holds the source of that runtime, which the engine builds.
+
+## Runtimes and hardware
+
+| Runtime | Hardware | How anet runs it |
+|---|---|---|
+| Language-model runtime (`engine/runtime/lm-sys`) | x86-64 and arm64 CPUs, NVIDIA GPUs through CUDA (Jetson Orin and Thor included) and other GPUs through Vulkan | In the service, or in `anet-worker` when a site asks for a separate process |
+| Intel language-model runtime (`engine/lm`) | Intel CPUs, integrated and Arc GPUs, and the Core Ultra NPU | `anet serve --lm-worker` runs `anet-lm-worker` |
+| AMD NPU language-model runtime (`engine/npu-lm`) | AMD Ryzen AI NPU (XDNA 2) | `anet serve --npu-lm-worker` runs `anet-npu-lm-worker` |
+| Tree library (`engine/trees`) | x86-64 and arm64 CPUs | In the service, through `anet-decide` |
+| Decision models on OpenVINO | CPU, Intel GPU and Intel NPU | In the service, on the device a task names; OpenVINO comes as a signed runtime bundle |
+| Typed-decision runner on ONNX Runtime (`typed/`) | CPU and NVIDIA GPU | `anet serve` starts `anet-typed`, on the GPU when the site's device setting asks for it |
+| NPU card runtime (`accelerators/npu-card`) | Hailo-8, Hailo-8L and Hailo-10H | `anet serve --npu-card-worker` runs `anet-npu-card` for decision models, chat, tools, vision and speech |
+| TensorRT language-model runtime (`engine/edge-lm`) | Jetson Thor | Built on its own; `anet` does not start it yet |
+| Multi-user language-model runtime (`engine/rack-llm`) | NVIDIA workstation and data-center GPUs | Built on its own; `anet` does not start it yet |
+
+Signed releases ship `anet`, `anet-worker` and `anet-typed` (`engine/scripts/release.sh`), while `anet-lm-worker`, `anet-npu-lm-worker` and `anet-npu-card` are built by their own scripts. The microcontroller runtime has its own pages for the [ESP32-S3](micro-esp32s3.md) and the [STM32F401](micro-stm32f401.md).
+
+## Decision loop and workloads
+
+| Crate | What it does |
+|---|---|
+| `anet-pipeline` | The decision loop, from task to recorded advice and its explanation |
+| `anet-alarms` | ISA-18.2 alarm records from OPC UA snapshots |
+| `anet-sensors` | Sensor-pattern task on TSPulse |
+
+## Service, command and client
+
+| Crate | What it does |
+|---|---|
+| `anet-serve` | Local service: OpenAI and Anthropic chat APIs, tools, embeddings, tasks, decisions and records; its `anet-worker` binary holds the language models in a separate process when a site asks for it |
+| `anet-cli` | The `anet` command: site setup, the service, its install as a capped operating-system service and its signed updates |
+| `anet-worker-channel` | The private channel between the service and its workers: the language-model worker and the typed-decision runner |
+| `anet-client`, `anet-client-c` | The Rust SDK and its C interface; see [sdks.md](sdks.md) |
+
+A model stays loaded for two hours after its last request (`serve.keep_alive_seconds`, 7200 on a new site), so a pause in work does not cost a reload, although a request for another model still unloads an idle one when the loaded limit is reached. A ConfigureAdmin changes the value with `PUT /v1/settings`, and a request may set its own `keep_alive`. When a chat model unloads, the conversations it had stored wait in memory for up to a day (`serve.prefix_park_seconds`, 86400, where 0 keeps none), so its next load with the same settings continues them without reading them again; another model's load frees them first.
+
+`anet setup` chooses where a new site's language models run (`serve.device`): a CUDA build that finds a discrete NVIDIA card with a new enough driver starts the site on the GPU, and every other build starts it on the CPU. Setup says which it chose and why, and a ConfigureAdmin changes it with `PUT /v1/settings`.
+
+## Personal and enterprise sites
+
+A site is personal or enterprise. `anet setup`, or the first `anet run` or `anet pull` on a machine with no site, creates a personal site: its one person, the owner, holds every role and signs in only as the computer account that created it, through a binding with no password behind it, and its service listens on a socket in the site's home, uses three quarters of the installed memory, computes at normal priority and may pull models (`serve.allow_pull`). `anet setup --enterprise` creates a site with a first SecurityAdmin and a password, the auditor keys handed out once, a fixed memory share, the idle compute class and pulling turned off. Run on a personal site, it turns that site into an enterprise one and keeps its models, logs and records, and it is the only step that changes a site's profile.
+
+`anet pull <name>[:<tag>]` takes a model from the signed catalog compiled into the release, and `anet pull hf.co/<owner>/<repository>[:<quantisation>]` takes any public GGUF file, pinned to the repository's current commit. The command downloads over HTTPS (trusting the operating system's certificate store) and hashes as it writes, refuses a file whose size, SHA-256 or GGUF header is wrong, and sends it to the service, which checks it again, refuses a model larger than its memory budget, signs it and logs the pull with its source and digest. The service itself never opens a network connection. A model is stored as `name-tag`, and an app's `name:tag` and `name:latest` reach it under that name.
+
+On Linux and Windows a personal site also answers apps built for a local model service on `127.0.0.1:11434`: `/api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/api/tags`, `/api/show`, `/api/ps` and `/api/version`, translated into the engine's own routes and bounds. The kernel's table of connections names each caller's account, so no key is sent, and a request naming another host, or coming from a web page of another site, is refused with 403. A request option the engine does not apply is refused by name, while `num_ctx`, `num_batch`, `num_gpu`, `main_gpu`, `num_thread`, `use_mmap`, `use_mlock`, `low_vram` and `numa` are accepted without effect, since the site's budget sets them for every caller.
+
+## Thinking budget
+
+A request can cap how many tokens a reasoning model spends thinking before it answers. When the budget is spent, the engine writes the model's own close marker and the answer continues; a request without a budget is answered as before.
+
+| API | Field | Budget |
+|---|---|---|
+| Anthropic Messages | `thinking: {"type": "enabled", "budget_tokens": N}` | N tokens |
+| Anthropic Messages | `thinking: {"type": "disabled"}` | 0 |
+| OpenAI Chat Completions | `thinking_budget_tokens: N` | N tokens |
+| OpenAI Chat Completions | `reasoning_effort` | `none` and `minimal` 0, `low` 64, `medium` 256, `high`, `xhigh` and `max` no limit |
+
+A budget is at most the request's `max_tokens`, and any other value is refused with 400 naming the field. A worker without the engine's own token choice, such as an NPU card, refuses a budget by name. With a budget, an answer has at most one thinking block: once the block is closed, or the answer started without one, the model cannot open another.
+
+## Reasoning apart from the answer
+
+A model's reasoning comes back apart from its answer, both for models that think in `<think>` blocks and for models that write channel messages, whose `analysis` channel is reasoning and whose `final` channel is the answer. No marker reaches either part.
+
+| API | Reasoning | Answer |
+|---|---|---|
+| OpenAI Chat Completions | `message.reasoning_content`, streamed as `delta.reasoning_content` | `message.content`, streamed as `delta.content` |
+| Anthropic Messages | a `thinking` block before the text, streamed as `thinking_delta`, without a `signature` | the `text` block |
+
+An earlier answer's reasoning sent back in a request's history (`reasoning_content`, or a `thinking` block) reaches the model's chat template, and an earlier answer whose content still holds the markup is split the same way, while markup the engine cannot read is refused with 400. `usage.completion_tokens_details.reasoning_tokens` counts every reasoning token, its markers included. For a model whose chat template reads `reasoning_effort`, the request's `reasoning_effort` sets it: `low` for `none`, `minimal` and `low`, `medium` for `medium`, and `high` for `high`, `xhigh` and `max`.
+
+## Operator tools
+
+| Crate | What it does |
+|---|---|
+| `anet-sign` | Signs model bundles on the release build machine |
+| `anet-sbom` | Writes and verifies the signed CycloneDX bill of materials of a release |
+| `anet-audit` | Creates, exports and verifies the security log |
+| `anet-access` | Administers the access store: the first SecurityAdmin, principals, roles, passwords, program keys and site policies |
+
+## Development crates
+
+| Crate | What it does |
+|---|---|
+| `anet-test-support` | Shared test fixtures |
+| `anet-coverage` | Runs model files through the runtimes and records whether their guarantees hold |
+| `anet-convert` | Quantizes, tokenizes and evaluates GGUF files on the engine's language-model runtime for the [conversion tools](conversion-tools.md) |
+
+Every answer that carries text a model wrote, on `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, `/v1/audio/translations` and a decision's explanation, has the header `anet-content-origin: ai-generated`, as Article 50(2) of the EU AI Act asks. Whoever shows such text to people should tell them it was written by a model where that is not obvious, and disclose it where the text is published to inform the public.

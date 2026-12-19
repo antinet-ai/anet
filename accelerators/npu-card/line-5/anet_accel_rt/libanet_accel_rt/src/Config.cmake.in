@@ -1,0 +1,15 @@
+@PACKAGE_INIT@
+
+if(TARGET libanet_accel_rt)
+    if(AnetAccelRT_FIND_VERSION)
+        # Extract major version from requested version
+        string(REGEX REPLACE "^([0-9]+).*" "\\1" FIND_MAJOR_VER "${AnetAccelRT_FIND_VERSION}")
+        # Only create alias if major versions match
+        if(NOT TARGET AnetAccelRT::libanet_accel_rt AND "${FIND_MAJOR_VER}" STREQUAL "${ANET_ACCEL_RT_MAJOR_VERSION}")
+            add_library(AnetAccelRT::libanet_accel_rt ALIAS libanet_accel_rt)
+        endif()
+    endif()
+else()
+    include("${CMAKE_CURRENT_LIST_DIR}/AnetAccelRTTargets.cmake")
+    check_required_components(AnetAccelRT)
+endif()

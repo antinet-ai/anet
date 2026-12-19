@@ -1,0 +1,15 @@
+[Unit]
+Description=AnetAccelRT service
+
+[Service]
+Type=forking
+EnvironmentFile=/etc/default/anet_accel_rt_service
+ExecStart=/usr/bin/anet_accel_rt_service
+Restart=on-failure
+RemainAfterExit=yes
+PIDFile=/run/anet_accel/anet_accel_rt_service.pid
+ExecReload=/bin/kill -HUP $MAINPID
+ExecStartPost=/bin/sleep 0.1
+
+[Install]
+WantedBy=multi-user.target

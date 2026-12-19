@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "items": [
+    {
+      "name": "nlohmann-json",
+      "version": "3.12.0",
+      "licence": "MIT",
+      "url": "https://github.com/nlohmann/json/releases/tag/v3.12.0",
+      "files": [
+        {
+          "path": "nlohmann/json.hpp",
+          "sha256": "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63"
+        },
+        {
+          "path": "nlohmann/json_fwd.hpp",
+          "sha256": "fb6aa70cbece087f37ab4685c182b287c53be54f785f981b9db9d30d2d028b37"
+        }
+      ]
+    },
+    {
+      "name": "miniaudio",
+      "version": "0.11.25",
+      "licence": "Unlicense OR MIT-0",
+      "url": "https://github.com/mackron/miniaudio/releases/tag/0.11.25",
+      "files": [
+        {
+          "path": "miniaudio/miniaudio.h",
+          "sha256": "ac7af4de748b7e26b777f37e01cee313a308a7296a3eb080e2906b320cc55c89"
+        }
+      ]
+    },
+    {
+      "name": "cpp-httplib",
+      "version": "0.51.0",
+      "licence": "MIT",
+      "url": "https://github.com/yhirose/cpp-httplib/releases/tag/v0.51.0",
+      "files": [
+        {
+          "path": "cpp-httplib/httplib.h",
+          "sha256": "31f50f75ba86c85f47ad0b72169c01b2880cdd26810ab12eb95d527bbbcbfd95"
+        },
+        {
+          "path": "cpp-httplib/httplib.cpp",
+          "sha256": "25ecec30df9dd32d44d556c3ec2491aa79168d8679ca0283a3dd480ace695b0a"
+        }
+      ]
+    },
+    {
+      "name": "stb_image",
+      "version": "2.30 013ac3be",
+      "licence": "MIT OR Unlicense",
+      "url": "https://github.com/nothings/stb/blob/013ac3beddff3dbffafd5177e7972067cd2b5083/stb_image.h",
+      "files": [
+        {
+          "path": "stb/stb_image.h",
+          "sha256": "594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3"
+        }
+      ]
+    },
+    {
+      "name": "subprocess.h",
+      "version": "8671cee1",
+      "licence": "Unlicense",
+      "url": "https://github.com/sheredom/subprocess.h/blob/8671cee1fc09f11a70ce3782a0ee13177c3aa387/subprocess.h",
+      "files": [
+        {
+          "path": "sheredom/subprocess.h",
+          "sha256": "6d641410da488ec8428c4e24e982351b59987777a1de64f9d4e889fbf35ce55d"
+        }
+      ]
+    }
+  ]
+}

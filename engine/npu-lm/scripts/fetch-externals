@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Fetches every item of engine/npu-lm/externals.lock into vendor/npu-lm/ with the micro tier's
+fetcher, which checks each archive's SHA-256 and installs nothing that differs, copies the header
+libraries an item's `place` list names into the folders of this tree that include them, then
+copies the tokenizer library's Rust crates from engine/npu-lm/tokenizers-Cargo.lock into
+vendor/npu-lm/cargo-crates with `cargo vendor --locked`, which refuses a crate whose checksum
+differs from the lock (specs/0084 NLI-2).
+
+The placed copies are ignored by git (engine/npu-lm/.gitignore); build-npu-lm and
+build-npu-lm-worker refuse to start when one is missing or differs from its fetched source.
+
+Usage: engine/npu-lm/scripts/fetch-externals
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path, PurePosixPath
+
+NPU_LM_ROOT = Path(__file__).resolve().parent.parent
+REPOSITORY_ROOT = NPU_LM_ROOT.parent.parent
+FETCHER = REPOSITORY_ROOT / "micro" / "scripts" / "fetch-externals"
+LOCK_PATH = NPU_LM_ROOT / "externals.lock"
+VENDOR_ROOT = REPOSITORY_ROOT / "vendor" / "npu-lm"
+TOKENIZER_CRATE_LOCK = NPU_LM_ROOT / "tokenizers-Cargo.lock"
+TOKENIZER_RUST_FOLDER = VENDOR_ROOT / "tokenizers-cpp" / "rust"
+CRATES_FOLDER = VENDOR_ROOT / "cargo-crates"
+
+
+def fetch_archives() -> None:
+    command = [sys.executable, "-I", str(FETCHER), "--lock", str(LOCK_PATH), "--output", str(VENDOR_ROOT)]
+    subprocess.run(command, check=True)
+
+
+def relative_inside(path_text: str, item_name: str) -> PurePosixPath:
+    path = PurePosixPath(path_text)
+    if path.is_absolute() or ".." in path.parts or not path.parts:
+        raise SystemExit(f"fetch-externals: {item_name}: place path {path_text!r} must stay inside its folder")
+    return path
+
+
+def place_header_libraries() -> None:
+    lock = json.loads(LOCK_PATH.read_text(encoding="utf-8"))
+    for item in lock["items"]:
+        for placement in item.get("place", []):
+            source = VENDOR_ROOT / item["destination"] / relative_inside(placement["from"], item["name"])
+            target = NPU_LM_ROOT / relative_inside(placement["to"], item["name"])
+            if not source.exists():
+                raise SystemExit(f"fetch-externals: {item['name']}: {source} is not in the fetched item")
+            if target.is_dir():
+                shutil.rmtree(target)
+            elif target.exists():
+                target.unlink()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir():
+                shutil.copytree(source, target)
+            else:
+                shutil.copyfile(source, target)
+            print(f"fetch-externals: placed {item['name']} {placement['from']} at engine/npu-lm/{placement['to']}")
+
+
+def vendor_tokenizer_crates() -> None:
+    if shutil.which("cargo") is None:
+        raise SystemExit("fetch-externals: cargo is not on PATH; it copies the tokenizer crates")
+    shutil.copyfile(TOKENIZER_CRATE_LOCK, TOKENIZER_RUST_FOLDER / "Cargo.lock")
+    if CRATES_FOLDER.exists():
+        shutil.rmtree(CRATES_FOLDER)
+    command = ["cargo", "vendor", "--quiet", "--locked", "--versioned-dirs",
+               "--manifest-path", str(TOKENIZER_RUST_FOLDER / "Cargo.toml"), str(CRATES_FOLDER)]
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+    print(f"fetch-externals: copied the tokenizer crates into {CRATES_FOLDER}")
+
+
+if __name__ == "__main__":
+    fetch_archives()
+    place_header_libraries()
+    vendor_tokenizer_crates()

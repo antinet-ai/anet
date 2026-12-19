@@ -1,0 +1,15 @@
+@PACKAGE_INIT@
+
+if(TARGET anet_accelpp)
+    if(AnetAccelPP_FIND_VERSION)
+        # Extract major version from requested version
+        string(REGEX REPLACE "^([0-9]+).*" "\\1" FIND_MAJOR_VER "${AnetAccelPP_FIND_VERSION}")
+        # Only create alias if major versions match
+        if("${FIND_MAJOR_VER}" STREQUAL "${ANET_ACCEL_PP_MAJOR_VERSION}")
+            add_library(AnetAccelPP::anet_accelpp ALIAS anet_accelpp)
+        endif()
+    endif()
+else()
+    include("${CMAKE_CURRENT_LIST_DIR}/AnetAccelPPTargets.cmake")
+    check_required_components(AnetAccelPP)
+endif()

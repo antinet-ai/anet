@@ -1,0 +1,6 @@
+from .gemma4 import gemma4_e2b_config, gemma4_e4b_config
+
+__all__ = [
+    "gemma4_e2b_config",
+    "gemma4_e4b_config"
+]

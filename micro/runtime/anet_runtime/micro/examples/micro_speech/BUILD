@@ -1,0 +1,269 @@
+# Description:
+#   Antinet micro runtimecontroller example.
+
+load("//python:py_rules.bzl", "anet_micro_runtime_py_binary", "anet_micro_runtime_py_test")
+load(
+    "//anet_runtime/micro:build_def.bzl",
+    "INCOMPATIBLE_WITH_WINDOWS",
+    "generate_cc_arrays",
+    "anet_micro_runtime_cc_library",
+    "anet_micro_runtime_cc_test",
+)
+
+package(
+    default_applicable_licenses = ["//:license"],
+    default_visibility = ["//visibility:public"],
+    licenses = ["notice"],
+)
+
+generate_cc_arrays(
+    name = "generated_yes_1000ms_wav_cc",
+    src = "testdata/yes_1000ms.wav",
+    out = "testdata/yes_1000ms_audio_data.cc",
+)
+
+generate_cc_arrays(
+    name = "generated_yes_1000ms_wav_hdr",
+    src = "testdata/yes_1000ms.wav",
+    out = "testdata/yes_1000ms_audio_data.h",
+)
+
+generate_cc_arrays(
+    name = "generated_no_1000ms_wav_cc",
+    src = "testdata/no_1000ms.wav",
+    out = "testdata/no_1000ms_audio_data.cc",
+)
+
+generate_cc_arrays(
+    name = "generated_no_1000ms_wav_hdr",
+    src = "testdata/no_1000ms.wav",
+    out = "testdata/no_1000ms_audio_data.h",
+)
+
+generate_cc_arrays(
+    name = "generated_noise_1000ms_wav_cc",
+    src = "testdata/noise_1000ms.wav",
+    out = "testdata/noise_1000ms_audio_data.cc",
+)
+
+generate_cc_arrays(
+    name = "generated_noise_1000ms_wav_hdr",
+    src = "testdata/noise_1000ms.wav",
+    out = "testdata/noise_1000ms_audio_data.h",
+)
+
+generate_cc_arrays(
+    name = "generated_silence_1000ms_wav_cc",
+    src = "testdata/silence_1000ms.wav",
+    out = "testdata/silence_1000ms_audio_data.cc",
+)
+
+generate_cc_arrays(
+    name = "generated_silence_1000ms_wav_hdr",
+    src = "testdata/silence_1000ms.wav",
+    out = "testdata/silence_1000ms_audio_data.h",
+)
+
+generate_cc_arrays(
+    name = "generated_yes_30ms_wav_cc",
+    src = "testdata/yes_30ms.wav",
+    out = "testdata/yes_30ms_audio_data.cc",
+)
+
+generate_cc_arrays(
+    name = "generated_yes_30ms_wav_hdr",
+    src = "testdata/yes_30ms.wav",
+    out = "testdata/yes_30ms_audio_data.h",
+)
+
+generate_cc_arrays(
+    name = "generated_no_30ms_wav_cc",
+    src = "testdata/no_30ms.wav",
+    out = "testdata/no_30ms_audio_data.cc",
+)
+
+generate_cc_arrays(
+    name = "generated_no_30ms_wav_hdr",
+    src = "testdata/no_30ms.wav",
+    out = "testdata/no_30ms_audio_data.h",
+)
+
+generate_cc_arrays(
+    name = "generated_micro_speech_model_cc",
+    src = "models/micro_speech_quantized.tflite",
+    out = "models/micro_speech_quantized_model_data.cc",
+)
+
+generate_cc_arrays(
+    name = "generated_micro_speech_model_hdr",
+    src = "models/micro_speech_quantized.tflite",
+    out = "models/micro_speech_quantized_model_data.h",
+)
+
+generate_cc_arrays(
+    name = "generated_audio_preprocessor_model_cc",
+    src = "models/audio_preprocessor_int8.tflite",
+    out = "models/audio_preprocessor_int8_model_data.cc",
+)
+
+generate_cc_arrays(
+    name = "generated_audio_preprocessor_model_hdr",
+    src = "models/audio_preprocessor_int8.tflite",
+    out = "models/audio_preprocessor_int8_model_data.h",
+)
+
+anet_micro_runtime_cc_library(
+    name = "micro_speech_model_data",
+    srcs = [
+        ":generated_micro_speech_model_cc",
+    ],
+    hdrs = [
+        ":generated_micro_speech_model_hdr",
+    ],
+)
+
+anet_micro_runtime_cc_library(
+    name = "audio_preprocessor_model_data",
+    srcs = [
+        ":generated_audio_preprocessor_model_cc",
+    ],
+    hdrs = [
+        ":generated_audio_preprocessor_model_hdr",
+    ],
+)
+
+anet_micro_runtime_cc_library(
+    name = "audio_sample_test_data_30ms",
+    srcs = [
+        ":generated_no_30ms_wav_cc",
+        ":generated_yes_30ms_wav_cc",
+    ],
+    hdrs = [
+        ":generated_no_30ms_wav_hdr",
+        ":generated_yes_30ms_wav_hdr",
+    ],
+)
+
+anet_micro_runtime_cc_library(
+    name = "audio_sample_test_data_1000ms",
+    srcs = [
+        ":generated_no_1000ms_wav_cc",
+        ":generated_noise_1000ms_wav_cc",
+        ":generated_silence_1000ms_wav_cc",
+        ":generated_yes_1000ms_wav_cc",
+    ],
+    hdrs = [
+        ":generated_no_1000ms_wav_hdr",
+        ":generated_noise_1000ms_wav_hdr",
+        ":generated_silence_1000ms_wav_hdr",
+        ":generated_yes_1000ms_wav_hdr",
+    ],
+)
+
+anet_micro_runtime_cc_library(
+    name = "micro_model_settings",
+    hdrs = [
+        "micro_model_settings.h",
+    ],
+)
+
+anet_micro_runtime_cc_test(
+    name = "micro_speech_test",
+    srcs = [
+        "micro_speech_test.cc",
+    ],
+    deps = [
+        ":audio_preprocessor_model_data",
+        ":audio_sample_test_data_1000ms",
+        ":audio_sample_test_data_30ms",
+        ":micro_model_settings",
+        ":micro_speech_model_data",
+        "//anet_runtime/micro:micro_common",
+        "//anet_runtime/micro:micro_framework",
+        "//anet_runtime/micro:micro_log",
+        "//anet_runtime/micro:op_resolvers",
+        "//anet_runtime/micro/testing:micro_test",
+    ],
+)
+
+filegroup(
+    name = "samples_30ms",
+    srcs = glob(["testdata/*_30ms.wav"]),
+)
+
+filegroup(
+    name = "samples_1000ms",
+    srcs = glob(["testdata/*_1000ms.wav"]),
+)
+
+filegroup(
+    name = "models_anet_runtime",
+    srcs = glob(["models/*.tflite"]),
+)
+
+anet_micro_runtime_py_binary(
+    name = "audio_preprocessor",
+    srcs = ["audio_preprocessor.py"],
+    data = [
+        ":models_anet_runtime",
+        ":samples_30ms",
+    ],
+    target_compatible_with = INCOMPATIBLE_WITH_WINDOWS,
+    deps = [
+        "//python/anet_runtime_micro:runtime",
+        "//externals/py/numpy",
+    ],
+)
+
+anet_micro_runtime_py_test(
+    name = "audio_preprocessor_test",
+    size = "small",
+    srcs = ["audio_preprocessor_test.py"],
+    data = [
+        ":models_anet_runtime",
+        ":samples_30ms",
+    ],
+    main = "audio_preprocessor_test.py",
+    tags = [
+        "noasan",
+        "nomsan",
+        "noubsan",
+    ],
+    target_compatible_with = INCOMPATIBLE_WITH_WINDOWS,
+    deps = [
+        ":audio_preprocessor",
+        "//externals/py/numpy",
+    ],
+)
+
+anet_micro_runtime_py_binary(
+    name = "evaluate",
+    srcs = ["evaluate.py"],
+    data = [
+        ":models_anet_runtime",
+    ],
+    target_compatible_with = INCOMPATIBLE_WITH_WINDOWS,
+    deps = [
+        ":audio_preprocessor",
+    ],
+)
+
+anet_micro_runtime_py_test(
+    name = "evaluate_test",
+    size = "small",
+    srcs = ["evaluate_test.py"],
+    data = [
+        ":models_anet_runtime",
+        ":samples_1000ms",
+    ],
+    main = "evaluate_test.py",
+    tags = [
+        "noasan",
+        "nomsan",  # Python doesn't like these symbols
+        "noubsan",
+    ],
+    target_compatible_with = INCOMPATIBLE_WITH_WINDOWS,
+    deps = [
+        ":evaluate",
+    ],
+)

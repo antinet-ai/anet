@@ -1,0 +1,63 @@
+#include "models.h"
+
+anet_cgraph * clip_graph_kimivl::build() {
+    // 2D input positions
+    anet_tensor * pos_h = anet_new_tensor_1d(ctx0, ANET_TYPE_I32, n_patches);
+    anet_set_name(pos_h, "pos_h");
+    anet_set_input(pos_h);
+
+    anet_tensor * pos_w = anet_new_tensor_1d(ctx0, ANET_TYPE_I32, n_patches);
+    anet_set_name(pos_w, "pos_w");
+    anet_set_input(pos_w);
+
+    anet_tensor * learned_pos_embd = resize_position_embeddings();
+
+    // build ViT with 2D position embeddings
+    auto add_pos = [&](anet_tensor * cur, const clip_layer &) {
+        // first half is X axis and second half is Y axis
+        return build_rope_2d(ctx0, cur, pos_w, pos_h, hparams.rope_theta, false);
+    };
+
+    anet_tensor * inp = build_inp();
+    anet_tensor * cur = build_vit(
+                            inp, n_patches,
+                            NORM_TYPE_NORMAL,
+                            hparams.ffn_op,
+                            learned_pos_embd,
+                            add_pos);
+
+    cb(cur, "vit_out", -1);
+
+    {
+        // patch_merger
+        const int scale_factor = model.hparams.n_merge;
+        cur = build_patch_merge_permute(cur, scale_factor);
+
+        // projection norm
+        int proj_inp_dim = cur->ne[0];
+        cur = anet_view_2d(ctx0, cur,
+            n_embd, cur->ne[1] * scale_factor * scale_factor,
+            anet_row_size(cur->type, n_embd), 0);
+        cur = anet_norm(ctx0, cur, 1e-5); // default nn.LayerNorm
+        cur = anet_mul(ctx0, cur, model.mm_input_norm_w);
+        cur = anet_add(ctx0, cur, model.mm_input_norm_b);
+        cur = anet_view_2d(ctx0, cur,
+            proj_inp_dim, cur->ne[1] / scale_factor / scale_factor,
+            anet_row_size(cur->type, proj_inp_dim), 0);
+        cb(cur, "proj_inp_normed", -1);
+
+        // projection mlp
+        cur = build_ffn(cur,
+            model.mm_1_w, model.mm_1_b,
+            nullptr, nullptr,
+            model.mm_2_w, model.mm_2_b,
+            FFN_GELU,
+            -1);
+        cb(cur, "proj_out", -1);
+    }
+
+    // build the graph
+    anet_build_forward_expand(gf, cur);
+
+    return gf;
+}

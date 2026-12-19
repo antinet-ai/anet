@@ -1,0 +1,19 @@
+#pragma once
+
+#include "anet_lm/rag/text_embedding_pipeline.hpp"
+#include "openvino/runtime/infer_request.hpp"
+
+namespace ov {
+namespace anet_lm {
+
+InferRequest create_text_embedding_npu_request(std::shared_ptr<ov::Model>& model,
+                                               const TextEmbeddingPipeline::Config& config,
+                                               const ov::AnyMap& properties,
+                                               std::optional<size_t> max_position_embeddings,
+                                               const bool is_seq_len_fixed);
+
+InferRequest create_text_embedding_npu_post_request(std::shared_ptr<ov::Model>& model,
+                                                    const TextEmbeddingPipeline::Config& config);
+
+}  // namespace anet_lm
+}  // namespace ov

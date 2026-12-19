@@ -1,0 +1,23 @@
+/**
+ * @file dma_buffer_utils.cpp
+ * @brief A module for managing DMA buffers on Windows (not supported)
+ **/
+
+#include "utils/dma_buffer_utils.hpp"
+
+
+namespace anet_accel_rt
+{
+
+Expected<MemoryView> DmaBufferUtils::mmap_dma_buffer(anet_accel_dma_buffer_t /*dma_buffer*/, BufferProtection /*dma_buffer_protection*/)
+{
+    return make_unexpected(ANET_ACCEL_NOT_IMPLEMENTED);
+}
+
+anet_accel_status DmaBufferUtils::munmap_dma_buffer(anet_accel_dma_buffer_t /*dma_buffer*/, MemoryView /*dma_buffer_memview*/,
+    BufferProtection /*dma_buffer_protection*/)
+{
+    return ANET_ACCEL_NOT_IMPLEMENTED;
+}
+
+} /* namespace anet_accel_rt */

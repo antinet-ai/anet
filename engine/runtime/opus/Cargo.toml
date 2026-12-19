@@ -1,0 +1,46 @@
+[package]
+version = "0.1.0"
+license = "LicenseRef-Antinet-Proprietary"
+publish = false
+description = "Opus audio decoding for the anet engine, in safe Rust"
+edition = "2024"
+rust-version = "1.85"
+name = "anet-opus"
+build = false
+exclude = [
+    "testdata/",
+    "benches/",
+    ".github/",
+]
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[lib]
+name = "anet_opus"
+path = "src/lib.rs"
+
+[[test]]
+name = "celt_output_rates"
+path = "tests/celt_output_rates.rs"
+
+[[test]]
+name = "common"
+path = "tests/common.rs"
+
+[[test]]
+name = "conformance_rfc"
+path = "tests/conformance_rfc.rs"
+
+[[test]]
+name = "multistream"
+path = "tests/multistream.rs"
+
+[dependencies.thiserror]
+version = "2.0.18"
+
+[dev-dependencies.criterion]
+version = "0.5"
+features = ["html_reports"]

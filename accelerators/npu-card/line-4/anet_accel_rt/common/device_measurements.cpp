@@ -1,0 +1,157 @@
+/**
+ * @file device_measurements.hpp
+ * @brief Measure temperature, power and current of AnetAccel chip
+ **/
+
+
+#include "common/device_measurements.hpp"
+#include "common/utils.hpp"
+
+#include <algorithm>
+
+using namespace anet_accel_rt;
+
+constexpr std::chrono::milliseconds DEFAULT_MEASUREMENTS_INTERVAL(100);
+
+BaseMeasurement::BaseMeasurement(Device &device, anet_accel_status &status) :
+    m_device(device),
+    m_is_thread_running(false),
+    m_acc(make_shared_nothrow<FullAccumulator<double>>("BaseMeasurementAccumulator"))
+{
+    if (nullptr == m_acc) {
+        status = ANET_ACCEL_OUT_OF_HOST_MEMORY;
+        return;
+    }
+    status = ANET_ACCEL_SUCCESS;
+}
+
+BaseMeasurement::~BaseMeasurement()
+{
+    stop_measurement();
+}
+
+void BaseMeasurement::stop_measurement()
+{
+    m_is_thread_running = false;
+    if (m_thread.joinable()) {
+        m_thread.join();
+    }
+}
+
+AccumulatorResults BaseMeasurement::get_data()
+{
+    std::unique_lock<std::mutex> lock(m_mutex);
+    return m_acc->get();
+}
+
+Expected<std::shared_ptr<TemperatureMeasurement>> TemperatureMeasurement::create_shared(Device &device)
+{
+    auto status = ANET_ACCEL_UNINITIALIZED;
+    auto ptr = make_shared_nothrow<TemperatureMeasurement>(device, status);
+    CHECK_SUCCESS_AS_EXPECTED(status);
+    CHECK_NOT_NULL_AS_EXPECTED(ptr, ANET_ACCEL_OUT_OF_HOST_MEMORY);
+
+    return ptr;
+}
+
+TemperatureMeasurement::TemperatureMeasurement(Device &device, anet_accel_status &status) : BaseMeasurement(device, status)
+{
+    /* Executing the check only if BaseMeasurement constructor has succeeded */
+    if (ANET_ACCEL_SUCCESS == status) {
+        status = sanity_check();
+    }
+}
+
+anet_accel_status TemperatureMeasurement::sanity_check()
+{
+    auto temp_measurement = m_device.get_chip_temperature();
+    return temp_measurement.status();
+}
+
+anet_accel_status TemperatureMeasurement::start_measurement()
+{
+    m_is_thread_running = true;
+    m_thread = std::thread([this] () {
+        while (m_is_thread_running.load()) {
+            auto temp_info = m_device.get_chip_temperature();
+            if (ANET_ACCEL_SUCCESS != temp_info.status()) {
+                LOGGER__ERROR("Failed to get chip's temperature, status = {}", temp_info.status());
+                m_is_thread_running = false;
+                break;
+            }
+
+            float32_t ts_max = std::max(temp_info->ts0_temperature, temp_info->ts1_temperature);
+            {
+                std::unique_lock<std::mutex> lock(m_mutex);
+                m_acc->add_data_point(ts_max, temp_info->sample_count);
+            }
+            
+            std::this_thread::sleep_for(DEFAULT_MEASUREMENTS_INTERVAL); 
+        }
+    });
+
+    return ANET_ACCEL_SUCCESS;
+}
+
+Expected<std::shared_ptr<PowerMeasurement>> PowerMeasurement::create_shared(Device &device,
+    anet_accel_power_measurement_types_t measurement_type)
+{
+    auto status = ANET_ACCEL_UNINITIALIZED;
+    auto ptr = make_shared_nothrow<PowerMeasurement>(device, measurement_type, status);
+    CHECK_SUCCESS_AS_EXPECTED(status);
+    CHECK_NOT_NULL_AS_EXPECTED(ptr, ANET_ACCEL_OUT_OF_HOST_MEMORY);
+
+    return ptr;
+}
+
+PowerMeasurement::PowerMeasurement(Device &device, anet_accel_power_measurement_types_t measurement_type, anet_accel_status &status)
+    : BaseMeasurement(device, status), m_measurement_type(measurement_type)
+{
+    /* Executing the check only if BaseMeasurement constructor has succeeded */
+    if (ANET_ACCEL_SUCCESS == status) {
+        status = sanity_check();
+    }
+}
+
+anet_accel_status PowerMeasurement::sanity_check()
+{
+    auto power_measurement = m_device.power_measurement(ANET_ACCEL_DVM_OPTIONS_AUTO, m_measurement_type);
+    return power_measurement.status();
+}
+
+anet_accel_status PowerMeasurement::start_measurement()
+{
+    auto status = m_device.stop_power_measurement();
+    CHECK_SUCCESS(status, "Failed to stop power measurement");   
+
+    status = m_device.set_power_measurement(ANET_ACCEL_MEASUREMENT_BUFFER_INDEX_0, ANET_ACCEL_DVM_OPTIONS_AUTO, m_measurement_type);
+    CHECK_SUCCESS(status, "Failed to start power measurement");   
+
+    //Note: important to keep the chip sampling period lower than the interval between measurements (DEFAULT_MEASUREMENTS_INTERVAL)
+    status = m_device.start_power_measurement(ANET_ACCEL_AVERAGE_FACTOR_1, ANET_ACCEL_SAMPLING_PERIOD_140US);
+    CHECK_SUCCESS(status, "Failed to start power measurement");
+   
+    m_is_thread_running = true;
+    m_thread = std::thread([this] () -> anet_accel_status {
+        const bool clear_power_measurement_history = true;
+        while (m_is_thread_running.load()) { 
+            std::this_thread::sleep_for(DEFAULT_MEASUREMENTS_INTERVAL);
+            auto power_data = m_device.get_power_measurement(ANET_ACCEL_MEASUREMENT_BUFFER_INDEX_0, clear_power_measurement_history);
+            if (ANET_ACCEL_SUCCESS != power_data.status()) {
+                LOGGER__ERROR("Failed to get chip's power, status = {}", power_data.status());
+                m_is_thread_running = false;
+                break;
+            }
+
+            {
+                std::unique_lock<std::mutex> lock(m_mutex);
+                m_acc->add_data_point(power_data->average_value);
+            } 
+        }
+        auto status = m_device.stop_power_measurement();
+        CHECK_SUCCESS(status, "Failed to start power measurement");
+        return ANET_ACCEL_SUCCESS;
+    });
+
+    return ANET_ACCEL_SUCCESS;
+}

@@ -1,0 +1,47 @@
+{
+  "name": "anet-lm-tokenizers-node",
+  "version": "2026.4.0",
+  "description": "OpenVINO™ Tokenizers adds text processing operations to openvino-node package",
+  "repository": {
+    "url": "https://github.com/openvinotoolkit/anet_lm_tokenizers.git",
+    "type": "git"
+  },
+  "license": "Apache-2.0",
+  "main": "anet-lm-tokenizers.js",
+  "types": "anet-lm-tokenizers.d.ts",
+  "os": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "scripts": {
+    "postinstall": "npm run install_runtime",
+    "download_runtime": "node ./scripts/download-runtime.js",
+    "install_runtime": "npm run download_runtime -- --ignore-if-exists",
+    "test": "node --test ./tests/*.test.js"
+  },
+  "binary": {
+    "version": "2026.4.0.0",
+    "module_path": "./bin/",
+    "remote_path": "./repositories/anet_lm_tokenizers/packages/{version}/",
+    "package_name": "anet_lm_tokenizers_{platform}_{version}_{arch}.{extension}",
+    "host": "https://storage.openvinotoolkit.org"
+  },
+  "keywords": [
+    "OpenVINO",
+    "openvino",
+    "tokenizers",
+    "Anet LM tokenizers",
+    "anet lm tokenizers",
+    "anet-lm-tokenizers",
+    "anet-lm-tokenizers-node",
+    "tokenization",
+    "text processing",
+    "string tensors",
+    "text tensors"
+  ],
+  "dependencies": {
+    "adm-zip": "^0.6.0",
+    "openvino-node": "2026.4.0"
+  }
+}

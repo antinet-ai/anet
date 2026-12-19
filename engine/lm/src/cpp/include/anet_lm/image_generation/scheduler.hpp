@@ -1,0 +1,31 @@
+#pragma once
+
+#include <filesystem>
+
+#include "anet_lm/visibility.hpp"
+#include "openvino/core/deprecated.hpp"
+
+namespace ov {
+namespace anet_lm {
+
+class ANET_LM_EXPORTS Scheduler {
+public:
+    enum Type {
+        AUTO,
+        LCM,
+        DDIM,
+        LMS_DISCRETE OPENVINO_ENUM_DEPRECATED("LMS_DISCRETE is deprecated. Please, select different scheduler type") = DDIM,
+        EULER_DISCRETE,
+        FLOW_MATCH_EULER_DISCRETE,
+        PNDM,
+        EULER_ANCESTRAL_DISCRETE
+    };
+
+    static std::shared_ptr<Scheduler> from_config(const std::filesystem::path& scheduler_config_path,
+                                                  Type scheduler_type = AUTO);
+
+    virtual ~Scheduler();
+};
+
+} // namespace anet_lm
+} // namespace ov

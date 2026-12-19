@@ -1,0 +1,514 @@
+# Builds, signs and publishes one preview release of the engine and its SDKs
+# (specs/0079). A tag release-<n> starts it. Only repository administrators
+# may push such a tag (the ruleset "release tags"), and the jobs that touch
+# the release key or publish run in the environment `release`, which accepts
+# release-* tags only.
+name: release
+
+on:
+  push:
+    tags:
+      - "release-*"
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  PUBLIC_REPOSITORY: antinet-ai/anet
+  SOURCE_REPOSITORY: antinet-ai/antinet
+  RUST_TOOLCHAIN: "1.98.0"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      number: ${{ steps.tag.outputs.number }}
+      sdk_version: ${{ steps.tag.outputs.sdk_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: tag
+        name: Read the release number from the tag
+        run: |
+          number="${GITHUB_REF_NAME#release-}"
+          case "$number" in
+            '' | *[!0-9]* | 0*) echo "::error::$GITHUB_REF_NAME is not release-<positive whole number>"; exit 1 ;;
+          esac
+          echo "number=$number" >>"$GITHUB_OUTPUT"
+          echo "sdk_version=0.$number.0" >>"$GITHUB_OUTPUT"
+      - name: Every action is pinned by commit
+        run: |
+          unpinned="$(grep -nE '^\s*-?\s*uses:' .github/workflows/release.yml | grep -vE 'uses: [^@ ]+@[0-9a-f]{40}( |$)' || true)"
+          if [ -n "$unpinned" ]; then
+            echo "::error::actions not pinned by commit:"; echo "$unpinned"; exit 1
+          fi
+      - name: The release public key is committed
+        run: |
+          [ -f release/public-key.json ] || { echo "::error::release/public-key.json is missing; make the release key first (specs/0079)"; exit 1; }
+      - name: The models public key is committed
+        run: |
+          [ -f release/models-public-key.json ] || { echo "::error::release/models-public-key.json is missing; make the models key first (specs/0086)"; exit 1; }
+
+  build:
+    needs: prepare
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            build_image_base: quay.io/pypa/manylinux_2_34_x86_64@sha256:eaf34dc7cfdff5db7109a92c87b4f797b8bbd1f9ed8da48c02c4025b6ea76650
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
+            build_image_base: quay.io/pypa/manylinux_2_34_aarch64@sha256:f87b0720c0cd324fb712d229700c6ca6a5f3248de5828cd3d0e87b32c29f9abb
+          - platform: macos-aarch64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    env:
+      NUMBER: ${{ needs.prepare.outputs.number }}
+      NAME: anet-${{ needs.prepare.outputs.number }}-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        if: runner.os == 'macOS'
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Build the Linux build image (glibc 2.34)
+        if: runner.os == 'Linux'
+        run: |
+          docker build --build-arg BASE="${{ matrix.build_image_base }}" --build-arg RUST_TOOLCHAIN="$RUST_TOOLCHAIN" \
+            -t anet-release-build release/linux-build
+      - name: Write the release key for this job only
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          [ -n "$RELEASE_SIGNING_KEY" ] || { echo "::error::the environment has no RELEASE_SIGNING_KEY"; exit 1; }
+          key_directory="$RUNNER_TEMP/release-key"
+          (umask 077 && mkdir "$key_directory" && printf '%s' "$RELEASE_SIGNING_KEY" >"$key_directory/signing-key.json")
+          cp release/public-key.json "$key_directory/public-key.json"
+      - name: Build and sign the release on macOS
+        if: runner.os == 'macOS'
+        run: |
+          engine/scripts/release.sh --version "$NUMBER" --key "$RUNNER_TEMP/release-key" \
+            --repository "$GITHUB_SERVER_URL/$PUBLIC_REPOSITORY" --out "$RUNNER_TEMP/out/$NAME"
+      - name: Build and sign the release in the Linux build image
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$GITHUB_WORKSPACE:/source" -v "$RUNNER_TEMP/release-key:/release-key:ro" -v "$RUNNER_TEMP/out:/out" \
+            -w /source anet-release-build \
+            engine/scripts/release.sh --version "$NUMBER" --key /release-key \
+              --repository "$GITHUB_SERVER_URL/$PUBLIC_REPOSITORY" --out "/out/$NAME"
+      - name: The Linux release needs glibc 2.34 at most and starts there
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/out:/out:ro" -v "$GITHUB_WORKSPACE/release/linux-build:/check:ro" \
+            anet-release-build /check/check-glibc.sh "/out/$NAME" 2.34
+      - name: Remove the release key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/release-key"
+      - id: check
+        name: The release verifies against the key compiled into it
+        run: |
+          # On Linux the release runs in the build image, which has the
+          # libraries it needs (libgomp, libvulkan); the runner may not.
+          if [ "$RUNNER_OS" = Linux ]; then
+            printed="$(docker run --rm -v "$RUNNER_TEMP/out:/out:ro" anet-release-build "/out/$NAME/anet" version)"
+          else
+            printed="$("$RUNNER_TEMP/out/$NAME/anet" version)"
+          fi
+          echo "$printed"
+          echo "$printed" | grep -qx "release $NUMBER (.*)" || { echo "::error::the release does not verify as release $NUMBER"; exit 1; }
+          release_key="$(echo "$printed" | sed -n 's/^release key //p')"
+          case "$release_key" in
+            ed25519:*' 'ml-dsa-65:*) ;;
+            *) echo "::error::the release carries no release key: $release_key"; exit 1 ;;
+          esac
+          printf '%s\n' "$release_key" >"$RUNNER_TEMP/out/$NAME.release-key"
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: v3.1.4
+      - name: Sign the archives with Sigstore (keyless, this workflow's identity)
+        run: |
+          for archive in "$NAME" "anet-sign-$NUMBER-${{ matrix.platform }}"; do
+            cosign sign-blob --yes --bundle "$RUNNER_TEMP/out/$archive.tar.gz.sigstore.json" "$RUNNER_TEMP/out/$archive.tar.gz"
+          done
+      - name: Check the signatures as install.sh will
+        run: |
+          for archive in "$NAME" "anet-sign-$NUMBER-${{ matrix.platform }}"; do
+            cosign verify-blob "$RUNNER_TEMP/out/$archive.tar.gz" \
+              --bundle "$RUNNER_TEMP/out/$archive.tar.gz.sigstore.json" \
+              --certificate-identity "$GITHUB_SERVER_URL/$SOURCE_REPOSITORY/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/out/${{ env.NAME }}.tar.gz
+            ${{ runner.temp }}/out/${{ env.NAME }}.tar.gz.sha256
+            ${{ runner.temp }}/out/${{ env.NAME }}.tar.gz.sigstore.json
+            ${{ runner.temp }}/out/${{ env.NAME }}.release-key
+            ${{ runner.temp }}/out/anet-sign-${{ env.NUMBER }}-${{ matrix.platform }}.tar.gz
+            ${{ runner.temp }}/out/anet-sign-${{ env.NUMBER }}-${{ matrix.platform }}.tar.gz.sha256
+            ${{ runner.temp }}/out/anet-sign-${{ env.NUMBER }}-${{ matrix.platform }}.tar.gz.sigstore.json
+
+  # The CUDA variants of the Linux releases (specs/0106 CRL-7), built in the
+  # CUDA build images of specs/0085 and specs/0102 and signed with their own
+  # roles, so a CUDA site updates only to CUDA releases. The CUDA image and
+  # target folder take about 18 GB, more than a standard runner has free.
+  build-cuda:
+    needs: prepare
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            variant: cuda
+            runner: ubuntu-24.04
+            build_image_base: quay.io/pypa/manylinux_2_34_x86_64@sha256:eaf34dc7cfdff5db7109a92c87b4f797b8bbd1f9ed8da48c02c4025b6ea76650
+          - platform: linux-aarch64
+            variant: cuda
+            runner: ubuntu-24.04-arm
+            build_image_base: quay.io/pypa/manylinux_2_34_aarch64@sha256:f87b0720c0cd324fb712d229700c6ca6a5f3248de5828cd3d0e87b32c29f9abb
+          - platform: linux-aarch64
+            variant: cuda-jetpack6
+            runner: ubuntu-24.04-arm
+            build_image_base: quay.io/pypa/manylinux_2_34_aarch64@sha256:f87b0720c0cd324fb712d229700c6ca6a5f3248de5828cd3d0e87b32c29f9abb
+    runs-on: ${{ matrix.runner }}
+    env:
+      NUMBER: ${{ needs.prepare.outputs.number }}
+      NAME: anet-${{ needs.prepare.outputs.number }}-${{ matrix.platform }}-${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the CUDA build image
+        run: |
+          docker build --build-arg BASE="${{ matrix.build_image_base }}" --build-arg RUST_TOOLCHAIN="$RUST_TOOLCHAIN" \
+            -t anet-release-build release/linux-build
+          if [ "${{ matrix.variant }}" = cuda-jetpack6 ]; then
+            docker build --build-arg RELEASE_IMAGE=anet-release-build -t anet-cuda-build \
+              -f release/linux-build/cuda-jetpack6.Dockerfile release/linux-build
+          else
+            case "${{ matrix.platform }}" in
+              linux-x86_64) repository_arch=x86_64 ;;
+              linux-aarch64) repository_arch=sbsa ;;
+            esac
+            docker build --build-arg RELEASE_IMAGE=anet-release-build --build-arg CUDA_REPOSITORY_ARCH="$repository_arch" \
+              -t anet-cuda-build -f release/linux-build/cuda.Dockerfile release/linux-build
+          fi
+      - name: Write the release key for this job only
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          [ -n "$RELEASE_SIGNING_KEY" ] || { echo "::error::the environment has no RELEASE_SIGNING_KEY"; exit 1; }
+          key_directory="$RUNNER_TEMP/release-key"
+          (umask 077 && mkdir "$key_directory" && printf '%s' "$RELEASE_SIGNING_KEY" >"$key_directory/signing-key.json")
+          cp release/public-key.json "$key_directory/public-key.json"
+      - name: Build and sign the CUDA release
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$GITHUB_WORKSPACE:/source" -v "$RUNNER_TEMP/release-key:/release-key:ro" -v "$RUNNER_TEMP/out:/out" \
+            -w /source anet-cuda-build \
+            engine/scripts/release.sh --version "$NUMBER" --key /release-key \
+              --repository "$GITHUB_SERVER_URL/$PUBLIC_REPOSITORY" --out "/out/$NAME" --cuda "${{ matrix.variant }}"
+      - name: The CUDA release needs glibc 2.34 at most
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/out:/out:ro" -v "$GITHUB_WORKSPACE/release/linux-build:/check:ro" \
+            anet-release-build /check/check-glibc.sh "/out/$NAME" 2.34
+      - name: Remove the release key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/release-key"
+      - name: The release verifies against the key compiled into it
+        run: |
+          # The runner has no NVIDIA driver; the toolkit's driver stub lets the
+          # executable load, as in the build's own tests (specs/0085 CUD-5).
+          printed="$(docker run --rm -v "$RUNNER_TEMP/out:/out:ro" anet-cuda-build bash -c \
+            'mkdir -p /tmp/stub && ln -s "$CUDA_PATH/lib64/stubs/libcuda.so" /tmp/stub/libcuda.so.1 && LD_LIBRARY_PATH=/tmp/stub "/out/$0/anet" version' "$NAME")"
+          echo "$printed"
+          echo "$printed" | grep -qx "release $NUMBER (.*)" || { echo "::error::the release does not verify as release $NUMBER"; exit 1; }
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: v3.1.4
+      - name: Sign the archive with Sigstore (keyless, this workflow's identity)
+        run: |
+          cosign sign-blob --yes --bundle "$RUNNER_TEMP/out/$NAME.tar.gz.sigstore.json" "$RUNNER_TEMP/out/$NAME.tar.gz"
+          cosign verify-blob "$RUNNER_TEMP/out/$NAME.tar.gz" \
+            --bundle "$RUNNER_TEMP/out/$NAME.tar.gz.sigstore.json" \
+            --certificate-identity "$GITHUB_SERVER_URL/$SOURCE_REPOSITORY/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/out/${{ env.NAME }}.tar.gz
+            ${{ runner.temp }}/out/${{ env.NAME }}.tar.gz.sha256
+            ${{ runner.temp }}/out/${{ env.NAME }}.tar.gz.sigstore.json
+
+  # The decision models of the release page, built from pinned inputs and
+  # signed with the models key (specs/0086 PSM-9 to PSM-11).
+  models:
+    needs: [prepare, build]
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NUMBER: ${{ needs.prepare.outputs.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: anet-${{ needs.prepare.outputs.number }}-linux-x86_64
+          path: ${{ runner.temp }}/engine
+      - name: Unpack the anet-sign this run built
+        run: |
+          cd "$RUNNER_TEMP/engine"
+          sha256sum -c "anet-sign-$NUMBER-linux-x86_64.tar.gz.sha256"
+          tar -xzf "anet-sign-$NUMBER-linux-x86_64.tar.gz"
+          echo "ANET_SIGN=$RUNNER_TEMP/engine/anet-sign-$NUMBER-linux-x86_64/anet-sign" >>"$GITHUB_ENV"
+      - name: Write the models key for this job only
+        env:
+          MODELS_SIGNING_KEY: ${{ secrets.MODELS_SIGNING_KEY }}
+        run: |
+          [ -n "$MODELS_SIGNING_KEY" ] || { echo "::error::the environment has no MODELS_SIGNING_KEY"; exit 1; }
+          key_directory="$RUNNER_TEMP/models-key"
+          (umask 077 && mkdir "$key_directory" && printf '%s' "$MODELS_SIGNING_KEY" >"$key_directory/signing-key.json")
+          release/models/check-key.sh "$key_directory/signing-key.json" release/models-public-key.json
+      - name: Build and sign the models
+        run: |
+          release/models/build-models.sh --anet-sign "$ANET_SIGN" --key "$RUNNER_TEMP/models-key/signing-key.json" \
+            --version "$NUMBER" --out "$RUNNER_TEMP/models"
+      - name: Remove the models key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/models-key"
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: v3.1.4
+      - name: Sign and check each model archive and the models key with Sigstore
+        run: |
+          cp release/models-public-key.json "$RUNNER_TEMP/models/antinet-models-key.json"
+          for archive in "$RUNNER_TEMP"/models/anet-models-*.tar.gz "$RUNNER_TEMP/models/antinet-models-key.json"; do
+            cosign sign-blob --yes --bundle "$archive.sigstore.json" "$archive"
+            cosign verify-blob "$archive" --bundle "$archive.sigstore.json" \
+              --certificate-identity "$GITHUB_SERVER_URL/$SOURCE_REPOSITORY/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: anet-models-${{ needs.prepare.outputs.number }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/models/anet-models-*
+            ${{ runner.temp }}/models/antinet-models-key.json
+            ${{ runner.temp }}/models/antinet-models-key.json.sigstore.json
+
+  publish:
+    needs: [prepare, build, build-cuda, models]
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      NUMBER: ${{ needs.prepare.outputs.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: anet-${{ needs.prepare.outputs.number }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: anet-models-${{ needs.prepare.outputs.number }}
+          path: ${{ runner.temp }}/assets
+      - name: Assemble the release page
+        env:
+          INSTALLER_SIGNING_KEY: ${{ secrets.RELEASE_INSTALLER_SIGNING_KEY }}
+        run: |
+          assets="$RUNNER_TEMP/assets"
+          release_key="$(cat "$assets/anet-$NUMBER-linux-x86_64.release-key")"
+          # install.sh checks each engine archive's Ed25519 signature with
+          # ssh-keygen, which every supported system has (specs/0147 TWI-9).
+          [ -n "$INSTALLER_SIGNING_KEY" ] || { echo "::error::the environment has no RELEASE_INSTALLER_SIGNING_KEY"; exit 1; }
+          installer_key_file="$RUNNER_TEMP/installer-signing-key"
+          (umask 077 && printf '%s\n' "$INSTALLER_SIGNING_KEY" >"$installer_key_file")
+          installer_key="$(ssh-keygen -y -f "$installer_key_file" | cut -d' ' -f1,2)"
+          for archive in "$assets"/anet-"$NUMBER"-*.tar.gz; do
+            ssh-keygen -q -Y sign -f "$installer_key_file" -n anet-release "$archive"
+            printf 'anet-release %s\n' "$installer_key" >"$RUNNER_TEMP/allowed_signers"
+            ssh-keygen -Y verify -f "$RUNNER_TEMP/allowed_signers" -I anet-release -n anet-release \
+              -s "$archive.sig" <"$archive" >/dev/null
+          done
+          rm "$installer_key_file"
+          for platform in linux-x86_64 linux-aarch64 macos-aarch64; do
+            name="anet-$NUMBER-$platform.tar.gz"
+            for archive in "$name" "anet-sign-$NUMBER-$platform.tar.gz"; do
+              for file in "$archive" "$archive.sha256" "$archive.sigstore.json"; do
+                [ -f "$assets/$file" ] || { echo "::error::$file is missing"; exit 1; }
+              done
+              (cd "$assets" && sha256sum -c "$archive.sha256")
+              cat "$assets/$archive.sha256" >>"$assets/SHA256SUMS"
+            done
+            [ "$(cat "$assets/anet-$NUMBER-$platform.release-key")" = "$release_key" ] ||
+              { echo "::error::the $platform release carries another release key"; exit 1; }
+            rm "$assets/anet-$NUMBER-$platform.release-key"
+          done
+          models=(inference-runtime-linux-x86_64 inference-runtime-linux-aarch64 inference-runtime-macos-aarch64 sensor-pattern object-detection)
+          for model in "${models[@]}"; do
+            archive="anet-models-$NUMBER-$model.tar.gz"
+            for file in "$archive" "$archive.sha256" "$archive.sigstore.json"; do
+              [ -f "$assets/$file" ] || { echo "::error::$file is missing"; exit 1; }
+            done
+            (cd "$assets" && sha256sum -c "$archive.sha256")
+            cat "$assets/$archive.sha256" >>"$assets/SHA256SUMS"
+          done
+          for file in antinet-models-key.json antinet-models-key.json.sigstore.json; do
+            [ -f "$assets/$file" ] || { echo "::error::$file is missing"; exit 1; }
+          done
+          cmp -s release/models-public-key.json "$assets/antinet-models-key.json" ||
+            { echo "::error::the signed models key is not the committed one"; exit 1; }
+          release/public/stamp-install.sh release/public/install.sh "$release_key" "$installer_key" "$assets/install.sh"
+          release/public/release-notes.sh "$NUMBER" "$GITHUB_SHA" "$release_key" >"$RUNNER_TEMP/notes.md"
+      - name: Publish to the public repository
+        env:
+          GH_TOKEN: ${{ secrets.PUBLIC_REPOSITORY_TOKEN }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::the environment has no PUBLIC_REPOSITORY_TOKEN"; exit 1; }
+          public="$RUNNER_TEMP/public"
+          gh auth setup-git
+          gh repo clone "$PUBLIC_REPOSITORY" "$public" -- --depth 1
+          cp release/public/README.md "$public/README.md"
+          cp "$RUNNER_TEMP/assets/install.sh" "$public/install.sh"
+          git -C "$public" add README.md install.sh
+          if ! git -C "$public" diff --cached --quiet; then
+            git -C "$public" -c user.name="antinet release" -c user.email="release@users.noreply.github.com" \
+              commit -m "release $NUMBER"
+            git -C "$public" push origin HEAD
+          fi
+          cd "$RUNNER_TEMP/assets"
+          gh release create "release-$NUMBER" --repo "$PUBLIC_REPOSITORY" --target "$(git -C "$public" rev-parse HEAD)" \
+            --prerelease --title "anet $NUMBER (preview)" --notes-file "$RUNNER_TEMP/notes.md" \
+            anet-"$NUMBER"-* anet-sign-"$NUMBER"-* anet-models-"$NUMBER"-* antinet-models-key.json antinet-models-key.json.sigstore.json SHA256SUMS install.sh
+
+  python:
+    needs: [prepare, publish]
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Build the wheel and source archive
+        working-directory: sdk/python
+        run: |
+          uv version "${{ needs.prepare.outputs.sdk_version }}" --frozen
+          uv build
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: sdk/python/dist
+
+  node:
+    needs: [prepare, publish]
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      # npm takes provenance only from public source repositories, and this
+      # one is private (specs/0079 PUB-18).
+      - name: Publish by trusted publishing
+        working-directory: sdk/node
+        run: |
+          npm version "${{ needs.prepare.outputs.sdk_version }}" --no-git-tag-version --allow-same-version
+          npm ci
+          npm publish --provenance=false --access public
+
+  dotnet:
+    needs: [prepare, publish]
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: sdk/dotnet/global.json
+      - id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Pack and push
+        working-directory: sdk/dotnet
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          dotnet pack Anet/Anet.csproj -c Release -p:Version="${{ needs.prepare.outputs.sdk_version }}" -o "$RUNNER_TEMP/nupkg"
+          dotnet nuget push "$RUNNER_TEMP/nupkg/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
+
+  rust:
+    needs: [prepare, publish]
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish anet-client
+        working-directory: engine/crates/anet-client
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          sed -i 's/^version = ".*"$/version = "${{ needs.prepare.outputs.sdk_version }}"/' Cargo.toml
+          cargo publish --allow-dirty

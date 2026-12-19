@@ -1,0 +1,180 @@
+{
+  "schema": 1,
+  "items": [
+    {
+      "name": "cutlass",
+      "version": "v4.7.1 (cb424739)",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/NVIDIA/cutlass/archive/cb4247394dd82148787aed73e5dc7cef33cbf862.tar.gz",
+      "sha256": "7a37329b43a47aaf9ef142be99baff3e71dbeea007b975891350cc0e50bc598b",
+      "unpack": "tar",
+      "destination": "cutlass"
+    },
+    {
+      "name": "flash-attention",
+      "version": "d8dca8f0",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/vllm-project/flash-attention/archive/d8dca8f06c7458a0c0e79dd9400c0446a4e77b9c.tar.gz",
+      "sha256": "1c796ad39d103434c25723a53831d0e0531620016fa93856cf979e474ce40943",
+      "unpack": "tar",
+      "destination": "flash-attention"
+    },
+    {
+      "name": "flash-attention-cutlass",
+      "version": "62750a2b",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/NVIDIA/cutlass/archive/62750a2b75c802660e4894434dc55e839f322277.tar.gz",
+      "sha256": "78816d6c6d97793b5b59ef2a702174cb85b78dfcefc8fe2489964de2e42f17d2",
+      "unpack": "tar",
+      "destination": "flash-attention-cutlass",
+      "inside": {
+        "item": "flash-attention",
+        "path": "csrc/cutlass"
+      }
+    },
+    {
+      "name": "flashmla",
+      "version": "847ef308",
+      "licence": "MIT",
+      "url": "https://github.com/vllm-project/FlashMLA/archive/847ef308bb7a6828c8117301f5a5a84a095a90e8.tar.gz",
+      "sha256": "847cf0d543f9ae5b6c69a147e9b9897d4a509548d740602cc752503e2e625d5d",
+      "unpack": "tar",
+      "destination": "flashmla"
+    },
+    {
+      "name": "flashmla-cutlass",
+      "version": "4faf1a15",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/NVIDIA/cutlass/archive/4faf1a1568cf1e4ad8ff71846a13e16f2a6a6f6b.tar.gz",
+      "sha256": "50a017597cb76ab5dfe15a2419dd445010aef731b5ff9354e8da6543de204b23",
+      "unpack": "tar",
+      "destination": "flashmla-cutlass",
+      "inside": {
+        "item": "flashmla",
+        "path": "csrc/3rdparty/cutlass"
+      }
+    },
+    {
+      "name": "deepgemm",
+      "version": "82ca617e",
+      "licence": "MIT",
+      "url": "https://github.com/vllm-project/DeepGEMM/archive/82ca617e5879d0efb0aba5b91b1c81852588af6f.tar.gz",
+      "sha256": "c36771c07518868a553ced6c85dcce2b3d7c4182ca740422484d8767449139f4",
+      "unpack": "tar",
+      "destination": "deepgemm"
+    },
+    {
+      "name": "deepgemm-cutlass",
+      "version": "f3fde583",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/NVIDIA/cutlass/archive/f3fde58372d33e9a5650ba7b80fc48b3b49d40c8.tar.gz",
+      "sha256": "2e5890306557bd87136e1d6914e4ee42536050b9116433848175520fd15991f2",
+      "unpack": "tar",
+      "destination": "deepgemm-cutlass",
+      "inside": {
+        "item": "deepgemm",
+        "path": "third-party/cutlass"
+      }
+    },
+    {
+      "name": "deepgemm-deep-jit",
+      "version": "3732a3b9",
+      "licence": "MIT",
+      "url": "https://github.com/deepseek-ai/DeepJIT/archive/3732a3b9a0a2e5126396908a362ba5abdf043b2f.tar.gz",
+      "sha256": "436ebe903967adbebd6f60697b3ac36b991727d667c845cd83376f62138fe41e",
+      "unpack": "tar",
+      "destination": "deepgemm-deep-jit",
+      "inside": {
+        "item": "deepgemm",
+        "path": "third-party/deep_jit"
+      }
+    },
+    {
+      "name": "flashkda",
+      "version": "9d9e928e",
+      "licence": "MIT",
+      "url": "https://github.com/vllm-project/FlashKDA/archive/9d9e928edc42475a67a523dd37814540d105f51c.tar.gz",
+      "sha256": "5c0cd72eb8f1ce1565459c08775c4734d803fe0d5d0d11a9fce2689fab090bf0",
+      "unpack": "tar",
+      "destination": "flashkda"
+    },
+    {
+      "name": "flashkda-cutlass",
+      "version": "5c149f52",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/NVIDIA/cutlass/archive/5c149f52a436782210263fb2f19b354443a61c6a.tar.gz",
+      "sha256": "fbf35b9d16a3c2c7384a4a044a5407d1dea334d74b3152357c1fa246bc07c6dc",
+      "unpack": "tar",
+      "destination": "flashkda-cutlass",
+      "inside": {
+        "item": "flashkda",
+        "path": "cutlass"
+      }
+    },
+    {
+      "name": "tml-fa4",
+      "version": "75765e76",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/vllm-project/tml-fa4/archive/75765e76a9c2c012c1f6ecd64577eb646eb4d303.tar.gz",
+      "sha256": "efa621ccf26407e686e5bac07476350aa1f2f3aaa175a4975b97455aeba6ffca",
+      "unpack": "tar",
+      "destination": "tml-fa4"
+    },
+    {
+      "name": "fmha-sm100",
+      "version": "51f4f5ce",
+      "licence": "MIT",
+      "url": "https://github.com/vllm-project/MSA/archive/51f4f5ce2d42783450579ed389d48b6028039192.tar.gz",
+      "sha256": "4bc0e780c8cdb09b441caac8243a9f7c3111cc761020698cdfe88965ca4c2464",
+      "unpack": "tar",
+      "destination": "fmha-sm100"
+    },
+    {
+      "name": "fmha-sm100-cutlass",
+      "version": "098de2a6",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/NVIDIA/cutlass/archive/098de2a652cf8f00fd70b2df54051c7eccbb855a.tar.gz",
+      "sha256": "a8a1b952c7f6179bc8076f20d45859f18bd81f21f3d22b6766d7f3f0cceb5d54",
+      "unpack": "tar",
+      "destination": "fmha-sm100-cutlass",
+      "inside": {
+        "item": "fmha-sm100",
+        "path": "python/fmha_sm100/cutlass"
+      }
+    },
+    {
+      "name": "deepselect",
+      "version": "d96d33af",
+      "licence": "MIT",
+      "url": "https://github.com/vllm-project/DeepSelect/archive/d96d33afe1fab0d6066da49cdc91e64c2bee65ea.tar.gz",
+      "sha256": "88b9c40522bc361417c77e22447b406dffef27e1230f495279a30734c05ef6a4",
+      "unpack": "tar",
+      "destination": "deepselect"
+    },
+    {
+      "name": "deepselect-cutlass",
+      "version": "ae6bccf3",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/NVIDIA/cutlass/archive/ae6bccf341fb4410241f696ba06873023d5ce4ed.tar.gz",
+      "sha256": "02249181f05f09f174545a9a722df23a5d0d59e458a99c06257e4172adbe01ad",
+      "unpack": "tar",
+      "destination": "deepselect-cutlass",
+      "inside": {
+        "item": "deepselect",
+        "path": "csrc/3rdparty/cutlass"
+      }
+    },
+    {
+      "name": "triton-kernels",
+      "version": "v3.5.1 (0add6826)",
+      "licence": "MIT",
+      "url": "https://github.com/triton-lang/triton/archive/0add68262ab0a2e33b84524346cb27cbb2787356.tar.gz",
+      "sha256": "0b70c35c0133382c2f0b6d70173e37f4faf7dda2d1cf752e0c96bac46bfecedb",
+      "unpack": "tar",
+      "destination": "triton",
+      "include": [
+        "python/triton_kernels"
+      ]
+    }
+  ]
+}

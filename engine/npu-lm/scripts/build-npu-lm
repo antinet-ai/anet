@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Builds every NPU engine library of the AMD NPU language-model runtime and its NPU-free unit tests
+# offline for linux-x86_64, runs the tests, and writes the libraries with their SHA-256
+# (specs/0084 NLI-3).
+#
+# Usage: engine/npu-lm/scripts/build-npu-lm <output folder>
+#
+# The externals come from vendor/npu-lm (engine/npu-lm/scripts/fetch-externals); XRT, Boost and
+# the compilers come from the pinned Ubuntu 26.04 image; the build runs with no network.
+set -euo pipefail
+
+output="${1:?an output folder}"
+repository="$(cd "$(dirname "$0")/../../.." && pwd)"
+docker_platform="linux/amd64"
+base="ubuntu@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db"
+image="anet-npu-lm-build:0084-amd64"
+# The runtime's unit tests that need neither an NPU nor a model file.
+unit_tests="top_k sampler prefix_slot_cache prompt_reuse raw_rgb8 chat_tools chat_continue ignore_eos model_backend model_list_platform"
+
+missing=$(python3 -I - "$repository/engine/npu-lm/externals.lock" "$repository/vendor/npu-lm" "$repository/engine/npu-lm" <<'PY'
+import filecmp, json, sys
+from pathlib import Path
+lock, root, npu_lm = json.load(open(sys.argv[1])), Path(sys.argv[2]), Path(sys.argv[3])
+for item in lock["items"]:
+    for placement in item.get("place", []):
+        source = root / item["destination"] / placement["from"]
+        target = npu_lm / placement["to"]
+        same = target.is_file() and source.is_file() and filecmp.cmp(source, target, shallow=False)
+        if source.is_dir() and target.is_dir():
+            files = sorted(p.relative_to(source) for p in source.rglob("*") if p.is_file())
+            placed = sorted(p.relative_to(target) for p in target.rglob("*") if p.is_file())
+            same = files == placed and all(filecmp.cmp(source / f, target / f, shallow=False) for f in files)
+        if not same:
+            print(f"{item['name']} at engine/npu-lm/{placement['to']}")
+for item in lock["items"]:
+    if not (root / item["destination"]).is_dir():
+        print(item["name"])
+if not (root / "cargo-crates").is_dir():
+    print("tokenizer crates")
+PY
+)
+if [ -n "$missing" ]; then
+  echo "build-npu-lm: not fetched: $(echo $missing | tr ' ' ',') (run engine/npu-lm/scripts/fetch-externals)" >&2
+  exit 1
+fi
+
+# Built every run so a changed Dockerfile always takes effect; unchanged layers come from the cache.
+docker build --platform "$docker_platform" --build-arg "BASE_IMAGE=$base" -t "$image" \
+  -f "$repository/engine/npu-lm/docker/build.Dockerfile" "$repository/engine/npu-lm/docker" >/dev/null
+mkdir -p "$output"
+docker run --rm --network none --platform "$docker_platform" --user "$(id -u):$(id -g)" \
+  -e "UNIT_TESTS=$unit_tests" \
+  -v "$repository/engine/npu-lm:/source:ro" \
+  -v "$repository/vendor/npu-lm:/externals:ro" \
+  -v "$(cd "$output" && pwd):/out" \
+  "$image" bash -c '
+    set -euo pipefail
+    # The engine kit builds inside its own tree, so it is copied to a writable folder first.
+    cp -r /source /tmp/work
+    # The engines link the AIE binary utilities from src/lib/xrt; the pinned XRT package supplies
+    # them.
+    mkdir -p /tmp/work/src/lib/xrt
+    cp /usr/lib/x86_64-linux-gnu/libaiebu.a /tmp/work/src/lib/xrt/libaiebu.a
+    # The runtime reads the grammar and tokenizer libraries from externals/, each with its own
+    # submodules inside it, and builds the tokenizer crates from the local crate copies only.
+    mkdir -p /tmp/work/externals
+    cp -r /externals/xgrammar /tmp/work/externals/xgrammar
+    rm -rf /tmp/work/externals/xgrammar/3rdparty/dlpack
+    cp -r /externals/dlpack /tmp/work/externals/xgrammar/3rdparty/dlpack
+    cp -r /externals/tokenizers-cpp /tmp/work/externals/tokenizers-cpp
+    for submodule in sentencepiece:sentencepiece msgpack-c:msgpack; do
+      rm -rf "/tmp/work/externals/tokenizers-cpp/${submodule#*:}"
+      cp -r "/externals/${submodule%%:*}" "/tmp/work/externals/tokenizers-cpp/${submodule#*:}"
+    done
+    export CARGO_HOME=/tmp/cargo-home CARGO_NET_OFFLINE=true
+    mkdir -p "$CARGO_HOME"
+    printf "[source.crates-io]\nreplace-with = \"local-crates\"\n[source.local-crates]\ndirectory = \"/externals/cargo-crates\"\n" \
+      >"$CARGO_HOME/config.toml"
+    # The Makefiles name g++-13; a variable in MAKEFLAGS overrides them like a command-line one.
+    MAKEFLAGS="CXX=g++" bash /tmp/work/dev-kit/engines/build.sh >/tmp/engines.log 2>&1 \
+      || { grep -E "error|Build failures|  - " /tmp/engines.log | head -60; exit 1; }
+    for test_name in $UNIT_TESTS; do
+      cmake -S "/tmp/work/src/test/$test_name" -B "/tmp/tests/$test_name" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release >"/tmp/$test_name.log" 2>&1 \
+        && cmake --build "/tmp/tests/$test_name" >>"/tmp/$test_name.log" 2>&1 \
+        || { echo "build-npu-lm: unit test $test_name did not build" >&2; tail -30 "/tmp/$test_name.log"; exit 1; }
+      ctest --test-dir "/tmp/tests/$test_name" --output-on-failure \
+        || { echo "build-npu-lm: unit test $test_name failed" >&2; exit 1; }
+    done
+    find /tmp/work/dev-kit/engines/build -name "*.so" -exec cp {} /out/ \;
+    cd /out && find . -maxdepth 1 -type f -name "*.so" | sort | xargs sha256sum | tee SHA256SUMS
+  '
