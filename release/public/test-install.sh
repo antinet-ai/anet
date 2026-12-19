@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Checks install.sh (specs/0079 PUB-7, PUB-12, PUB-17) against a real signed
-# release archive for this machine, in a throwaway home folder:
+# Checks install.sh (specs/0079 PUB-7, PUB-12, PUB-17; specs/0147 TWI-9)
+# against a real signed release archive for this machine, in a throwaway
+# home folder, with a throwaway installer signing key:
 #
 #   release/public/test-install.sh <anet-<n>-<platform>.tar.gz>
 #
@@ -21,13 +22,17 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 mkdir "$work/carried"
 cp "$source_archive" "$source_archive.sha256" "$work/carried/"
 archive="$work/carried/$name.tar.gz"
+ssh-keygen -q -t ed25519 -N "" -C "" -f "$work/installer-key"
+installer_key="$(cut -d' ' -f1,2 "$work/installer-key.pub")"
+sign() { rm -f "$1.sig" && ssh-keygen -q -Y sign -f "$work/installer-key" -n anet-release "$1"; }
+sign "$archive"
 
 release_key="$(mkdir "$work/peek" && tar -C "$work/peek" -xzf "$archive" && "$work/peek/$name/anet" version | sed -n 's/^release key //p')"
 [ -n "$release_key" ] || fail "the archive's engine prints no release key"
 
-"$here/stamp-install.sh" "$here/install.sh" "$release_key" "$work/install.sh"
+"$here/stamp-install.sh" "$here/install.sh" "$release_key" "$installer_key" "$work/install.sh"
 other_key="ed25519:$(printf '0%.0s' $(seq 64)) ml-dsa-65:$(printf '0%.0s' $(seq 64))"
-"$here/stamp-install.sh" "$here/install.sh" "$other_key" "$work/install-other-key.sh"
+"$here/stamp-install.sh" "$here/install.sh" "$other_key" "$installer_key" "$work/install-other-key.sh"
 
 run() {
     local home="$1"
@@ -47,11 +52,21 @@ mkdir "$work/home-refused"
 
 # An unstamped copy refuses before anything else.
 refused "an install from an unstamped script" "$here/install.sh" --archive "$archive" --no-provenance
-grep -q "carries no release key" "$work/out" || fail "the unstamped refusal does not say why"
+grep -q "carries no release keys" "$work/out" || fail "the unstamped refusal does not say why"
 
-# An offline install that checks provenance needs the bundle and the root.
-refused "an offline install without its bundle" "$work/install.sh" --archive "$archive"
-grep -q -- "--bundle" "$work/out" || fail "the missing bundle is not named"
+# An enterprise install offline needs the Sigstore bundle and the root.
+refused "an offline enterprise install without its bundle" "$work/install.sh" --archive "$archive" --enterprise
+grep -q -- "--bundle\|cosign" "$work/out" || fail "the missing bundle is not named"
+
+# An archive that is not the one the release workflow signed is refused,
+# whatever its checksum says.
+cp "$archive" "$work/carried/signed.tar.gz"
+printf 'x' >>"$archive"
+(cd "$work/carried" && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi >"$name.tar.gz.sha256")
+refused "an archive the workflow did not sign" "$work/install.sh" --archive "$archive"
+grep -q "was not signed by Antinet's release workflow" "$work/out" || fail "the signature refusal does not say why"
+cp "$work/carried/signed.tar.gz" "$archive"
+cp "$source_archive.sha256" "$archive.sha256"
 
 # A Sigstore bundle that does not belong to the archive is refused.
 if command -v cosign >/dev/null; then
@@ -79,24 +94,23 @@ printf 'x' >"$work/evil/escape"
 (cd "$work/evil" && tar -czf "$work/carried/evil.tar.gz" "$name" escape)
 cp "$work/carried/evil.tar.gz" "$archive"
 (cd "$work/carried" && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi >"$name.tar.gz.sha256")
-refused "an archive with a second top-level entry" "$work/install.sh" --archive "$archive" --no-provenance
+sign "$archive"
+refused "an archive with a second top-level entry" "$work/install.sh" --archive "$archive"
 grep -q "does not hold only" "$work/out" || fail "the layout refusal does not say why"
 cp "$source_archive" "$archive"
 cp "$source_archive.sha256" "$archive.sha256"
+sign "$archive"
 
-# The unchecked install says so and installs for the account on macOS.
-case "$(uname -s)" in
-    Darwin)
-        mkdir "$work/home"
-        run "$work/home" "$work/install.sh" --archive "$archive" --no-provenance >"$work/out" 2>&1 ||
-            { cat "$work/out" >&2; fail "the install failed"; }
-        grep -q "UNCHECKED INSTALL" "$work/out" || fail "an unchecked install does not say so"
-        "$work/home/.local/bin/anet" version | grep -qx "release $number (.*)" || fail "the linked anet is not release $number"
-        [ "$(readlink "$work/home/.local/share/anet/current")" = "$work/home/.local/share/anet/releases/$number" ] ||
-            fail "current does not point at release $number"
-        run "$work/home" "$work/install.sh" --archive "$archive" --no-provenance >"$work/out" 2>&1 &&
-            fail "a second install of the same release was not refused"
-        grep -q "already exists" "$work/out" || fail "the second install's refusal does not say why"
-        ;;
-esac
+# The default install checks the signature and installs for the account,
+# with no administrator rights, on Linux and macOS alike.
+mkdir "$work/home"
+run "$work/home" "$work/install.sh" --archive "$archive" >"$work/out" 2>&1 ||
+    { cat "$work/out" >&2; fail "the install failed"; }
+grep -q "carries the release workflow's signature" "$work/out" || fail "the install does not say the signature was checked"
+"$work/home/.local/bin/anet" version | grep -qx "release $number (.*)" || fail "the linked anet is not release $number"
+[ "$(readlink "$work/home/.local/share/anet/current")" = "$work/home/.local/share/anet/releases/$number" ] ||
+    fail "current does not point at release $number"
+run "$work/home" "$work/install.sh" --archive "$archive" >"$work/out" 2>&1 &&
+    fail "a second install of the same release was not refused"
+grep -q "already exists" "$work/out" || fail "the second install's refusal does not say why"
 echo "install.sh: ALL CHECKS PASSED"
