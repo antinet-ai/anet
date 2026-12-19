@@ -1,4 +1,6 @@
 {
+  "repository": "ggml-org/llama.cpp",
+  "url": "https://raw.githubusercontent.com/{repository}/{commit}/{path}",
   "commit": "5f55650a78f92aff4d48d671423e888fac0469ff",
   "files": {
     "LICENSE": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",

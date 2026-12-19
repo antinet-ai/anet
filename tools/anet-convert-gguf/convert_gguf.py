@@ -1,11 +1,11 @@
 """Converts a Hugging Face language model to GGUF for the anet engine (specs/0027).
 
-`fetch` downloads the runtime's converter at the engine's pinned commit, file by
-file against `converter.lock`. `convert` runs that converter on a checkpoint at
+`fetch` downloads the language-model runtime's converter at the commit and
+from the location `converter.lock` pins, file by file against its digests. `convert` runs that converter on a checkpoint at
 f32 and checks that the GGUF tokenizes like the checkpoint and that its
 next-token distributions match the checkpoint's in PyTorch at f32 (the
 correctness step). It then makes the delivered form, a converter output type
-or an `anet-convert` quantization (the engine's own the runtime) of the f32
+or an `anet-convert` quantization (the engine's own runtime) of the f32
 file, holds it to that form's loss bound, writes `provenance.json`, and signs
 the directory with `anet-sign` when asked.
 """
@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import string
 import subprocess
 import sys
 import tempfile
@@ -42,10 +43,9 @@ from transformers.models.auto.modeling_auto import (
 
 TOOL_DIRECTORY = Path(__file__).resolve().parent
 LOCK_PATH = TOOL_DIRECTORY / "converter.lock"
-CONVERTER_DIRECTORY = TOOL_DIRECTORY / "the runtime-5f55650a"
-CONVERTER_REPOSITORY = "anet-org/the runtime"
+CONVERTER_DIRECTORY = TOOL_DIRECTORY / "lm-converter-5f55650a"
 CONVERTER_SCRIPT = "convert_hf_to_gguf.py"
-RAW_FILE_URL = "https://raw.githubusercontent.com/{repository}/{commit}/{path}"
+RAW_FILE_URL_FIELDS = {"repository", "commit", "path"}
 FETCH_TIMEOUT_SECONDS = 60
 CONVERTER_MESSAGE_CHARACTERS = 4000
 
@@ -150,6 +150,8 @@ class ConversionError(Exception):
 
 @dataclass(frozen=True)
 class ConverterLock:
+    repository: str
+    url: str
     commit: str
     files: dict[str, str]
 
@@ -176,8 +178,17 @@ class ParityFigures:
 def load_lock(path: Path) -> ConverterLock:
     with path.open(encoding="utf-8") as handle:
         content = json.load(handle)
+    repository = content.get("repository")
+    url = content.get("url")
     commit = content.get("commit")
     files = content.get("files")
+    if not isinstance(repository, str) or not repository:
+        raise ConversionError(f"{path} names no repository: {repository!r}")
+    if not isinstance(url, str) or not url.startswith("https://"):
+        raise ConversionError(f"{path} gives no https download location: {url!r}")
+    url_fields = {field for _, field, _, _ in string.Formatter().parse(url) if field is not None}
+    if url_fields != RAW_FILE_URL_FIELDS:
+        raise ConversionError(f"{path} gives the location {url!r}, which must use exactly {sorted(RAW_FILE_URL_FIELDS)}")
     if not isinstance(commit, str) or COMMIT_PATTERN.fullmatch(commit) is None:
         raise ConversionError(f"{path} names no full commit hash: {commit!r}")
     if not isinstance(files, dict) or not files:
@@ -188,7 +199,7 @@ def load_lock(path: Path) -> ConverterLock:
             raise ConversionError(f"{path} lists {relative!r}, which is not a plain relative path")
         if not isinstance(digest, str) or SHA256_PATTERN.fullmatch(digest) is None:
             raise ConversionError(f"{path} gives {relative} the digest {digest!r}, not a SHA-256")
-    return ConverterLock(commit=commit, files=dict(files))
+    return ConverterLock(repository=repository, url=url, commit=commit, files=dict(files))
 
 
 def sha256_of(path: Path) -> str:
@@ -200,7 +211,7 @@ def sha256_of(path: Path) -> str:
 
 
 def download(lock: ConverterLock, relative: str) -> bytes:
-    url = RAW_FILE_URL.format(repository=CONVERTER_REPOSITORY, commit=lock.commit, path=relative)
+    url = lock.url.format(repository=lock.repository, commit=lock.commit, path=relative)
     try:
         with urllib.request.urlopen(url, timeout=FETCH_TIMEOUT_SECONDS) as response:
             return response.read()
@@ -430,9 +441,9 @@ def run_converter(converter_directory: Path, checkpoint: Path, outfile: Path, ou
     )
     if completed.returncode != 0:
         message = completed.stderr.strip()[-CONVERTER_MESSAGE_CHARACTERS:]
-        raise ConversionError(f"the runtime's converter failed on {checkpoint} (exit {completed.returncode}):\n{message}")
+        raise ConversionError(f"The GGUF converter failed on {checkpoint} (exit {completed.returncode}):\n{message}")
     if not outfile.is_file():
-        raise ConversionError(f"the runtime's converter exited cleanly but wrote no {outfile}")
+        raise ConversionError(f"The GGUF converter exited cleanly but wrote no {outfile}")
     return options
 
 
@@ -744,7 +755,7 @@ def build(
     return {
         "checkpoint": source,
         "converter": {
-            "repository": CONVERTER_REPOSITORY,
+            "repository": lock.repository,
             "commit": lock.commit,
             "files": lock.files,
             "options": {"model": converter_options, "projector": projector_options},
@@ -838,7 +849,7 @@ def convert(
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("fetch", help=f"download the runtime's converter into {CONVERTER_DIRECTORY.name}")
+    commands.add_parser("fetch", help=f"download the GGUF converter into {CONVERTER_DIRECTORY.name}")
     converting = commands.add_parser("convert", help="convert, check, record and optionally sign one checkpoint")
     converting.add_argument("checkpoint", type=Path, help="the Hugging Face checkpoint directory")
     converting.add_argument("output", type=Path, help="a new directory for model.gguf and provenance.json")
@@ -867,7 +878,7 @@ def main(argv: list[str]) -> int:
     if arguments.command == "fetch":
         lock = load_lock(LOCK_PATH)
         fetch(lock, CONVERTER_DIRECTORY)
-        print(f"Fetched {CONVERTER_REPOSITORY} at {lock.commit} into {CONVERTER_DIRECTORY}")
+        print(f"Fetched the GGUF converter at {lock.commit} into {CONVERTER_DIRECTORY}")
         return 0
 
     if arguments.quantize is not None and len(arguments.quantize) > 1:

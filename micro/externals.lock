@@ -1,0 +1,119 @@
+{
+  "schema": 1,
+  "items": [
+    {
+      "name": "flatbuffers",
+      "version": "25.9.23",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/google/flatbuffers/archive/refs/tags/v25.9.23.tar.gz",
+      "sha256": "9102253214dea6ae10c2ac966ea1ed2155d22202390b532d1dea64935c518ada",
+      "unpack": "tar",
+      "destination": "flatbuffers"
+    },
+    {
+      "name": "kissfft",
+      "version": "131.2.0",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/mborgerding/kissfft/archive/refs/tags/131.2.0.tar.gz",
+      "sha256": "205a8f6a448ef12b091f8ac6a514b5091bb5f6b0b543431ed75f673116cf5cbf",
+      "unpack": "tar",
+      "destination": "kissfft"
+    },
+    {
+      "name": "cmsis-nn",
+      "version": "ece8aa0df4bee4fc928c294e18059071649c88bb",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/ARM-software/CMSIS-NN/archive/ece8aa0df4bee4fc928c294e18059071649c88bb.zip",
+      "sha256": "4da26d0cc42c6bc25f16b5185fa4ae327ce2dd662b6317c2ddde37dfdea38ad6",
+      "unpack": "zip",
+      "destination": "cmsis-nn"
+    },
+    {
+      "name": "cmsis-core",
+      "version": "5782d6f8057906d360f4b95ec08a2354afe5c9b9",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/ARM-software/CMSIS_6/archive/5782d6f8057906d360f4b95ec08a2354afe5c9b9.zip",
+      "sha256": "7d1de644243e370e8d1d798a0dfa8c8d67ab1121082816fbfe75bdb2183aac54",
+      "unpack": "zip",
+      "destination": "cmsis-core"
+    },
+    {
+      "name": "ethos-u-core-driver",
+      "version": "26.08",
+      "licence": "Apache-2.0",
+      "url": "https://gitlab.arm.com/artificial-intelligence/ethos-u/ethos-u-core-driver/-/archive/26.08/ethos-u-core-driver-26.08.tar.gz",
+      "sha256": "e300ca07fca91044b7d303e17f440484787f800f65bf5e5807ca89b851f6bf66",
+      "unpack": "tar",
+      "destination": "ethos-u-core-driver"
+    },
+    {
+      "name": "stm32n6-npu-runtime",
+      "version": "STM32N6-GettingStarted-ReID v1.2.0 (c56432e0), NPU runtime atonn-v1.1.5-11-g0746bc9c",
+      "licence": "LicenseRef-ST-SLA0044 AND Apache-2.0 AND BSD-3-Clause",
+      "url": "https://github.com/STMicroelectronics/STM32N6-GettingStarted-ReID/archive/c56432e0a9a3b87a49a235ecf5683a337a429d12.tar.gz",
+      "sha256": "4b0efff54ebda88df71f018b08641b969dc40f6deca2d7275c43ebfa4e5167dc",
+      "unpack": "tar",
+      "destination": "stm32n6",
+      "include": [
+        "Middlewares/stedgeai-lib/Inc",
+        "Middlewares/stedgeai-lib/Npu/ll_aton",
+        "Middlewares/stedgeai-lib/Npu/Devices/STM32N6xx",
+        "STM32Cube_FW_N6/Drivers/CMSIS/Device/ST/STM32N6xx",
+        "STM32Cube_FW_N6/Drivers/STM32N6xx_HAL_Driver"
+      ]
+    },
+    {
+      "name": "cmsis-device-f4",
+      "version": "v2.6.12 (8c79dcf2f1d866d139a5d66240083ae6194b6dd1)",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/STMicroelectronics/cmsis-device-f4/archive/8c79dcf2f1d866d139a5d66240083ae6194b6dd1.tar.gz",
+      "sha256": "8ce38285fbfb7ec9c4936c0b23a0c8f9e4e67ae7729e0b7d10f2aef9f4f9ae25",
+      "unpack": "tar",
+      "destination": "cmsis-device-f4",
+      "include": [
+        "Include",
+        "Source/Templates"
+      ]
+    },
+    {
+      "name": "esp-nn",
+      "version": "1.5.0 (ace42ac7721119cd543fc40ffe719e601fa8f20f)",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/espressif/esp-nn/archive/ace42ac7721119cd543fc40ffe719e601fa8f20f.tar.gz",
+      "sha256": "fab9506e6f3bfb05da4b24005103eda1d01bf2041ad83e395f31644b22dd13aa",
+      "unpack": "tar",
+      "destination": "esp-nn",
+      "include": [
+        "include",
+        "src",
+        "CMakeLists.txt",
+        "Kconfig.projbuild",
+        "idf_component.yml",
+        "LICENSE"
+      ]
+    },
+    {
+      "name": "antinet-codon",
+      "version": "1.0.0-beta.1 (Antinet Codon Beta)",
+      "licence": "LicenseRef-not-stated",
+      "url": "https://huggingface.co/Antinet/codon-beta/resolve/54fa3d1dfaef6b1cf2e647aed4b60f29c89f168d/antinet-codon-1.0.0-beta.1-54m-2bit.bin",
+      "sha256": "fbbbad2d501a141888368de6262d61dade60ea9e3104d7db43727937c3f10c6c",
+      "unpack": "file",
+      "filename": "antinet-codon-1.0.0-beta.1-54m-2bit.bin",
+      "destination": "antinet-codon"
+    },
+    {
+      "name": "monocypher",
+      "version": "4.0.2",
+      "licence": "CC0-1.0 OR BSD-2-Clause",
+      "url": "https://monocypher.org/download/monocypher-4.0.2.tar.gz",
+      "sha256": "38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c",
+      "unpack": "tar",
+      "destination": "monocypher",
+      "include": [
+        "src",
+        "LICENCE.md"
+      ]
+    }
+  ]
+}

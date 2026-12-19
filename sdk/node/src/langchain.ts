@@ -37,14 +37,14 @@ interface ServiceFields {
 function overTheService<Fields extends ServiceFields>(fields: Fields & AnetFields): Fields {
   const { client: given, socket, ...rest } = fields;
   const client = given ?? new Client(socket === undefined ? {} : { socket });
-  for (const taken of ["apiKey", "openAIApiKey"] as const) {
-    if (rest[taken] !== undefined) {
-      throw new TypeError(`${taken} is set by the anet client; give client or socket instead`);
+  for (const clientSetField of ["apiKey", "openAIApiKey"] as const) {
+    if (rest[clientSetField] !== undefined) {
+      throw new TypeError(`${clientSetField} is set by the anet client; give client or socket instead`);
     }
   }
-  for (const taken of ["baseURL", "apiKey", "fetch"] as const) {
-    if (rest.configuration?.[taken] !== undefined) {
-      throw new TypeError(`configuration.${taken} is set by the anet client; give client or socket instead`);
+  for (const clientSetField of ["baseURL", "apiKey", "fetch"] as const) {
+    if (rest.configuration?.[clientSetField] !== undefined) {
+      throw new TypeError(`configuration.${clientSetField} is set by the anet client; give client or socket instead`);
     }
   }
   return {

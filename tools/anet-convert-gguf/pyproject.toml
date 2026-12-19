@@ -1,7 +1,7 @@
 [project]
 name = "anet-convert-gguf"
 version = "0.1.0"
-description = "Converts a Hugging Face language model to GGUF with the runtime's converter at the engine's pinned commit, checks parity and signs the result (specs/0027)"
+description = "Converts a Hugging Face language model to GGUF with the language-model runtime's converter at a pinned commit, checks parity and signs the result (specs/0027)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "torch==2.11.0",

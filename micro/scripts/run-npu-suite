@@ -33,7 +33,7 @@ docker run --rm --network none --platform "$platform" -e "FVP_TIMEOUT_SEC=${FVP_
     export LD_LIBRARY_PATH=/opt/${target%%-u*}/python/lib
     echo \"simulator: \$FVP_BIN\"
     cmake -S /antinet/micro -B /tmp/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DANET_MICRO_THIRD_PARTY=/antinet/vendor/micro \
+      -DANET_MICRO_EXTERNALS=/antinet/vendor/micro \
       -DCMAKE_TOOLCHAIN_FILE=/antinet/micro/targets/$target/toolchain.cmake >/tmp/configure.log 2>&1 || { cat /tmp/configure.log; exit 1; }
     cmake --build /tmp/build --target anet_micro_tests >/tmp/build.log 2>&1 || { tail -60 /tmp/build.log; exit 1; }
     cd /tmp/build && ctest --output-on-failure -V -R anet_micro_tests

@@ -210,7 +210,7 @@ docker run --rm --network none --platform "$platform" \
   -v "$repository:/antinet:ro" -v "$output:/out" "$build_image" bash -c "
     set -euo pipefail
     cmake -S /antinet/micro -B /out/$name -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-      -DANET_MICRO_THIRD_PARTY=/antinet/vendor/micro -DANET_MICRO_KERNELS=$kernels $options \
+      -DANET_MICRO_EXTERNALS=/antinet/vendor/micro -DANET_MICRO_KERNELS=$kernels $options \
       -C /antinet/micro/targets/$chip/settings.cmake \
       -DCMAKE_TOOLCHAIN_FILE=\$IDF_PATH/tools/cmake/toolchain-$chip.cmake \
       >/out/$name.configure.log 2>&1 || { tail -60 /out/$name.configure.log; exit 1; }
