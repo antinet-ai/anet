@@ -1,6 +1,6 @@
 /**
- * What the decision loop and typed decisions answer (specs/0056, NODE-6),
- * read strictly from the service's JSON: a field the service always sends is
+ * What the decision loop, typed decisions and reranking answer (specs/0056,
+ * NODE-6; specs/0149, RRK-15), read strictly from the service's JSON: a field the service always sends is
  * required, and one it may leave out is `null` when it does.
  */
 import { isObject } from "./errors.ts";
@@ -176,6 +176,92 @@ export function readTypedDecision(value: unknown): TypedDecision {
     stateTruncated: flag(body, "state_truncated"),
     inputTokens: number(object(body["usage"], "the usage"), "input_tokens"),
   };
+}
+
+/** One document's score against the query. */
+export interface RerankResult {
+  /** The document's place in the request. */
+  readonly index: number;
+  /** How well the document answers the query, from 0 to 1. */
+  readonly relevanceScore: number;
+  /** The document was cut from its end to fit the model. */
+  readonly truncated: boolean;
+  /** The document's text, when the request asked for it. */
+  readonly document: string | null;
+}
+
+export interface RerankUsage {
+  readonly promptTokens: number;
+  readonly totalTokens: number;
+  readonly truncatedDocuments: number;
+}
+
+/** A reranker's scores for the documents of one request, best first. */
+export interface Reranked {
+  readonly model: string;
+  readonly results: readonly RerankResult[];
+  readonly usage: RerankUsage;
+}
+
+export interface RerankOptions {
+  /** The reranker; without it the site's one reranker answers. */
+  model?: string;
+  /** Keep only the best `topN` results. */
+  topN?: number;
+  /** Put each document's text in its result. */
+  returnDocuments?: boolean;
+  /** Cut each document to at most this many tokens. */
+  maxTokensPerDoc?: number;
+  /** False refuses a document too long for the model instead of cutting it from its end; true by default. */
+  truncate?: boolean;
+}
+
+function readRerankResult(value: unknown): RerankResult {
+  const body = object(value, "a rerank result");
+  return {
+    index: number(body, "index"),
+    relevanceScore: number(body, "relevance_score"),
+    truncated: flag(body, "truncated"),
+    document: optional(body, "document", (from, field) => text(object(from[field], field), "text")),
+  };
+}
+
+export function readReranked(value: unknown): Reranked {
+  const body = object(value, "a rerank answer");
+  const results = body["results"];
+  if (!Array.isArray(results)) {
+    throw new TypeError("the service answered a rerank without its results");
+  }
+  const usage = object(body["usage"], "the usage");
+  return {
+    model: text(body, "model"),
+    results: results.map(readRerankResult),
+    usage: {
+      promptTokens: number(usage, "prompt_tokens"),
+      totalTokens: number(usage, "total_tokens"),
+      truncatedDocuments: number(usage, "truncated_documents"),
+    },
+  };
+}
+
+/** A rerank request with only the optional fields the caller set. */
+export function rerankBody(query: string, documents: string[], options: RerankOptions = {}): JsonObject {
+  const body: JsonObject = {
+    query,
+    documents,
+    return_documents: options.returnDocuments ?? false,
+    truncate: options.truncate ?? true,
+  };
+  if (options.model !== undefined) {
+    body["model"] = options.model;
+  }
+  if (options.topN !== undefined) {
+    body["top_n"] = options.topN;
+  }
+  if (options.maxTokensPerDoc !== undefined) {
+    body["max_tokens_per_doc"] = options.maxTokensPerDoc;
+  }
+  return body;
 }
 
 export interface ActionOptions {

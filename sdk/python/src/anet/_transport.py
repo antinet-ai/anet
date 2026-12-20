@@ -33,14 +33,73 @@ _ONE_PINNED_CONNECTION = httpx.Limits(
 )
 
 
+PERSONAL_SOCKET = "anet.sock"
+# Where personal sites lived before specs/0151.
+OLDER_SITE_FOLDER = ".anet"
+
+
 def resolve_socket(socket: str | None) -> str:
-    """``socket``, else ``$ANET_SOCKET``, else the platform's default."""
+    """``socket``, else ``$ANET_SOCKET``, else the personal site's socket
+    where one exists in its default home, else the platform's default
+    (specs/0151, QIN-4). Windows names a personal pipe for the account's SID,
+    so there ``$ANET_SOCKET`` names it."""
     if socket:
         return socket
     from_environment = os.environ.get("ANET_SOCKET")
     if from_environment:
         return from_environment
-    return WINDOWS_PIPE if sys.platform == "win32" else UNIX_SOCKET
+    if sys.platform == "win32":
+        return WINDOWS_PIPE
+    personal = _personal_socket()
+    return personal if personal is not None else UNIX_SOCKET
+
+
+def _personal_socket() -> str | None:
+    account_home = _account_home()
+    if account_home is None:
+        return None
+    socket = os.path.join(default_site_home(account_home), PERSONAL_SOCKET)
+    return socket if os.path.exists(socket) else None
+
+
+def _account_home() -> str | None:
+    """``$HOME``, else the account's entry in the password database; ``None``
+    when the account has neither."""
+    from_environment = os.environ.get("HOME")
+    if from_environment:
+        return from_environment
+    import pwd
+
+    try:
+        entry = pwd.getpwuid(os.getuid())
+    except KeyError:
+        return None
+    return entry.pw_dir or None
+
+
+def default_site_home(account_home: str) -> str:
+    """Where a personal site lives when nothing names it (specs/0151, QIN-1,
+    QIN-2): ``anet/site`` in the platform's folder for program data, unless
+    only an older ``~/.anet`` holds a site."""
+    current = os.path.join(_platform_data_folder(account_home), "anet", "site")
+    older = os.path.join(account_home, OLDER_SITE_FOLDER)
+    if not os.path.isdir(current) and os.path.isdir(older):
+        return older
+    return current
+
+
+def _platform_data_folder(account_home: str) -> str:
+    if sys.platform == "darwin":
+        return os.path.join(account_home, "Library", "Application Support")
+    return _xdg_data_folder(os.environ.get("XDG_DATA_HOME"), account_home)
+
+
+def _xdg_data_folder(variable: str | None, account_home: str) -> str:
+    """``$XDG_DATA_HOME`` when it is absolute, else ``~/.local/share``, as the
+    XDG Base Directory Specification says."""
+    if variable and os.path.isabs(variable):
+        return variable
+    return os.path.join(account_home, ".local", "share")
 
 
 SESSION_ENDED = "session_ended"

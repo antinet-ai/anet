@@ -3,7 +3,7 @@ namespace Anet;
 /// <summary>How a client reaches the service (specs/0057, CS-1, CS-11).</summary>
 public sealed record AnetClientOptions
 {
-    /// <summary>The service's pipe or socket; else <c>ANET_SOCKET</c>, else the platform's default.</summary>
+    /// <summary>The service's pipe or socket; else <c>ANET_SOCKET</c>, else this account's personal site where one is running, else the platform's default.</summary>
     public string? Socket { get; init; }
 
     /// <summary>

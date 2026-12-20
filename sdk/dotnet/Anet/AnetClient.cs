@@ -37,7 +37,7 @@ public sealed class AnetClient : IDisposable, IAsyncDisposable
     /// <summary>The options this client was made with.</summary>
     public AnetClientOptions Options { get; }
 
-    /// <summary>A client of the service at <paramref name="socket"/>, else <c>ANET_SOCKET</c>, else the platform's default pipe or socket.</summary>
+    /// <summary>A client of the service at <paramref name="socket"/>, else <c>ANET_SOCKET</c>, else this account's personal site where one is running, else the platform's default pipe or socket.</summary>
     public static AnetClient Connect(string? socket = null) => new(new AnetClientOptions { Socket = socket });
 
     /// <summary>A client made with the given options.</summary>
@@ -75,6 +75,10 @@ public sealed class AnetClient : IDisposable, IAsyncDisposable
     /// <summary>An embedding model of the service, as Microsoft.Extensions.AI's embedding generator.</summary>
     public IEmbeddingGenerator<string, Embedding<float>> EmbeddingGenerator(string model) =>
         OpenAI().GetEmbeddingClient(model).AsIEmbeddingGenerator();
+
+    /// <summary>Each document's score against the query from a reranker of the site, best first (specs/0149).</summary>
+    public Task<Reranked> RerankAsync(RerankRequest request, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.Rerank(request), cancellationToken);
 
     /// <summary>The models of the site.</summary>
     public Task<IReadOnlyList<JsonElement>> ModelsAsync(CancellationToken cancellationToken = default) =>

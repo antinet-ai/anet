@@ -1,19 +1,20 @@
 /**
  * The parts of the SDK that need no service (specs/0056, NODE-1, NODE-2,
- * NODE-5 to NODE-8): the error shapes, as the service's own tests record
- * them, the strict readers, the action checks, the question builders and
+ * NODE-5 to NODE-8; specs/0149, RRK-15; specs/0151, QIN-4): the error
+ * shapes, as the service's own tests record them, the strict readers, the
+ * action checks, the question builders, the rerank request and answer, and
  * where the socket is found.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Headers } from "undici";
-import { AnetError, choice, connect, score, yesOrNo } from "../src/index.ts";
+import { AnetError, type Reranked, choice, connect, score, yesOrNo } from "../src/index.ts";
 import { errorFromBody } from "../src/errors.ts";
 import * as routes from "../src/routes.ts";
-import { authorise, resolveSocket } from "../src/transport.ts";
+import { authorise, resolveSocket, xdgDataFolder } from "../src/transport.ts";
 import { readDecision, readExplanation, readTypedDecision } from "../src/types.ts";
 
 test("every error shape gives the service code and message", () => {
@@ -93,21 +94,130 @@ test("answers missing a field or naming an unknown value are refused", () => {
   assert.throws(() => readTypedDecision({ ...typed, decisions: {} }), /text field urgent/);
 });
 
-test("the socket is the argument, then the variable, then the default", () => {
-  const saved = process.env["ANET_SOCKET"];
+test("a rerank request sends what was set and reads the answer", async () => {
+  const plain = routes.rerank("seal", ["a"]);
+  assert.deepEqual([plain.method, plain.path], ["POST", "/v1/rerank"]);
+  assert.deepEqual(plain.body, { query: "seal", documents: ["a"], return_documents: false, truncate: true });
+  const full = routes.rerank("seal", ["a"], { model: "bge", topN: 3, returnDocuments: true, maxTokensPerDoc: 128, truncate: false });
+  assert.deepEqual(full.body, {
+    query: "seal",
+    documents: ["a"],
+    return_documents: true,
+    truncate: false,
+    model: "bge",
+    top_n: 3,
+    max_tokens_per_doc: 128,
+  });
+
+  const answered = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+  const answer = await routes.answer(
+    plain,
+    answered(200, {
+      object: "list",
+      model: "bge",
+      results: [
+        { index: 1, relevance_score: 0.9, truncated: false, document: { text: "b" } },
+        { index: 0, relevance_score: 0.1, truncated: true },
+      ],
+      usage: { prompt_tokens: 20, total_tokens: 20, truncated_documents: 1 },
+    }),
+  );
+  const expected: Reranked = {
+    model: "bge",
+    results: [
+      { index: 1, relevanceScore: 0.9, truncated: false, document: "b" },
+      { index: 0, relevanceScore: 0.1, truncated: true, document: null },
+    ],
+    usage: { promptTokens: 20, totalTokens: 20, truncatedDocuments: 1 },
+  };
+  assert.deepEqual(answer, expected);
+
+  const refused = await routes
+    .answer(plain, answered(400, { error: { message: "document 0 is too long", type: "invalid_request_error", code: 400 } }))
+    .then(
+      () => assert.fail("a refused rerank answered"),
+      (error: unknown) => error,
+    );
+  assert.ok(refused instanceof AnetError);
+  assert.deepEqual([refused.status, refused.code, refused.message], [400, "invalid_request_error", "document 0 is too long"]);
+  await assert.rejects(
+    routes.answer(
+      plain,
+      answered(200, {
+        model: "bge",
+        results: [{ index: 0, relevance_score: 0.1 }],
+        usage: { prompt_tokens: 1, total_tokens: 1, truncated_documents: 0 },
+      }),
+    ),
+    /true-or-false field truncated/,
+  );
+});
+
+/**
+ * Runs `check` with `HOME` set to a new empty folder, `ANET_SOCKET` unset and,
+ * where the platform reads it, `XDG_DATA_HOME` inside that folder; hands it
+ * the folder and the default site home there, and restores the variables.
+ */
+function inEmptyAccountHome(check: (accountHome: string, siteHome: string) => void): void {
+  const names = ["HOME", "XDG_DATA_HOME", "ANET_SOCKET"] as const;
+  const saved = names.map((name) => process.env[name]);
+  const accountHome = mkdtempSync(join(tmpdir(), "anet-home-"));
   try {
+    process.env["HOME"] = accountHome;
+    delete process.env["ANET_SOCKET"];
+    let siteHome: string;
+    if (process.platform === "darwin") {
+      siteHome = join(accountHome, "Library", "Application Support", "anet", "site");
+    } else {
+      process.env["XDG_DATA_HOME"] = join(accountHome, "data");
+      siteHome = join(accountHome, "data", "anet", "site");
+    }
+    check(accountHome, siteHome);
+  } finally {
+    names.forEach((name, index) => {
+      const value = saved[index];
+      if (value === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = value;
+      }
+    });
+    rmSync(accountHome, { recursive: true, force: true });
+  }
+}
+
+test("the socket is the argument, then the variable, then the default", () => {
+  inEmptyAccountHome(() => {
     process.env["ANET_SOCKET"] = "/run/from-variable.sock";
     assert.equal(resolveSocket("/run/given.sock"), "/run/given.sock");
     assert.equal(resolveSocket(), "/run/from-variable.sock");
     delete process.env["ANET_SOCKET"];
     assert.equal(resolveSocket(), process.platform === "win32" ? "\\\\.\\pipe\\anet" : "/var/run/anet/anet.sock");
-  } finally {
-    if (saved === undefined) {
-      delete process.env["ANET_SOCKET"];
-    } else {
-      process.env["ANET_SOCKET"] = saved;
-    }
-  }
+  });
+});
+
+test("a personal site's socket comes after the argument and the variable", { skip: process.platform === "win32" }, () => {
+  inEmptyAccountHome((accountHome, siteHome) => {
+    const olderSite = join(accountHome, ".anet");
+    mkdirSync(olderSite);
+    writeFileSync(join(olderSite, "anet.sock"), "");
+    assert.equal(resolveSocket(), join(olderSite, "anet.sock"));
+
+    mkdirSync(siteHome, { recursive: true });
+    assert.equal(resolveSocket(), "/var/run/anet/anet.sock");
+    writeFileSync(join(siteHome, "anet.sock"), "");
+    assert.equal(resolveSocket(), join(siteHome, "anet.sock"));
+
+    assert.equal(resolveSocket("/run/given.sock"), "/run/given.sock");
+    process.env["ANET_SOCKET"] = "/run/from-variable.sock";
+    assert.equal(resolveSocket(), "/run/from-variable.sock");
+  });
+});
+
+test("the XDG variable counts only when absolute", { skip: process.platform === "win32" }, () => {
+  assert.equal(xdgDataFolder("/data", "/home/person"), "/data");
+  assert.equal(xdgDataFolder("relative", "/home/person"), "/home/person/.local/share");
+  assert.equal(xdgDataFolder(undefined, "/home/person"), "/home/person/.local/share");
 });
 
 test("the fetch sends only the logged-in person's token", () => {

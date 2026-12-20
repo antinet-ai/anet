@@ -1,5 +1,5 @@
-"""What the decision loop and typed decisions answer (specs/0055, PY-6),
-read strictly from the service's JSON: a field the service always sends is
+"""What the decision loop, typed decisions and reranking answer (specs/0055,
+PY-6; specs/0149, RRK-15), read strictly from the service's JSON: a field the service always sends is
 required, and one it may leave out is ``None`` when it does."""
 
 from __future__ import annotations
@@ -123,6 +123,87 @@ class TypedDecision:
             state_truncated=body["state_truncated"],
             input_tokens=body["usage"]["input_tokens"],
         )
+
+
+@dataclass(frozen=True)
+class RerankResult:
+    """One document's score against the query."""
+
+    index: int
+    """The document's place in the request."""
+    relevance_score: float
+    """How well the document answers the query, from 0 to 1."""
+    truncated: bool
+    """The document was cut from its end to fit the model."""
+    document: str | None
+    """The document's text, when the request asked for it."""
+
+    @classmethod
+    def from_json(cls, body: dict[str, Any]) -> RerankResult:
+        document = body.get("document")
+        return cls(
+            index=body["index"],
+            relevance_score=body["relevance_score"],
+            truncated=body["truncated"],
+            document=None if document is None else document["text"],
+        )
+
+
+@dataclass(frozen=True)
+class RerankUsage:
+    prompt_tokens: int
+    total_tokens: int
+    truncated_documents: int
+
+    @classmethod
+    def from_json(cls, body: dict[str, Any]) -> RerankUsage:
+        return cls(
+            prompt_tokens=body["prompt_tokens"],
+            total_tokens=body["total_tokens"],
+            truncated_documents=body["truncated_documents"],
+        )
+
+
+@dataclass(frozen=True)
+class Reranked:
+    """A reranker's scores for the documents of one request, best first."""
+
+    model: str
+    results: list[RerankResult]
+    usage: RerankUsage
+
+    @classmethod
+    def from_json(cls, body: dict[str, Any]) -> Reranked:
+        return cls(
+            model=body["model"],
+            results=[RerankResult.from_json(result) for result in body["results"]],
+            usage=RerankUsage.from_json(body["usage"]),
+        )
+
+
+def rerank_body(
+    query: str,
+    documents: list[str],
+    model: str | None,
+    top_n: int | None,
+    return_documents: bool,
+    max_tokens_per_doc: int | None,
+    truncate: bool,
+) -> dict[str, Any]:
+    """A rerank request with only the optional fields the caller set."""
+    body: dict[str, Any] = {
+        "query": query,
+        "documents": documents,
+        "return_documents": return_documents,
+        "truncate": truncate,
+    }
+    if model is not None:
+        body["model"] = model
+    if top_n is not None:
+        body["top_n"] = top_n
+    if max_tokens_per_doc is not None:
+        body["max_tokens_per_doc"] = max_tokens_per_doc
+    return body
 
 
 def action_body(action: str, assignee: str | None, comment: str | None) -> dict[str, Any]:

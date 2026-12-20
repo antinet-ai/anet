@@ -1,8 +1,11 @@
 """The parts of the SDK that need no service (specs/0055, PY-1, PY-5, PY-7,
-PY-8): the error shapes, as the service's own tests record them, the action
-checks, the question builders and where the socket is found."""
+PY-8; specs/0149, RRK-15; specs/0151, QIN-4): the error shapes, as the
+service's own tests record them, the action checks, the question builders,
+the rerank request and answer, and where the socket is found."""
 
+import os
 import sys
+from pathlib import Path
 
 import httpx
 import pytest
@@ -10,7 +13,7 @@ import pytest
 import anet
 from anet import _routes as routes
 from anet._errors import error_from_response
-from anet._transport import Credentials, _authorise, resolve_socket
+from anet._transport import Credentials, _authorise, _xdg_data_folder, resolve_socket
 
 
 def response(status: int, body) -> httpx.Response:
@@ -84,13 +87,111 @@ def test_questions_are_built_as_the_service_reads_them():
         anet.yes_or_no(true="it is")
 
 
-def test_the_socket_is_the_argument_then_the_variable_then_the_default(monkeypatch):
+def test_a_rerank_request_sends_what_was_set_and_reads_the_answer():
+    plain = routes.rerank("seal", ["a"], None, None, False, None, True)
+    assert (plain.method, plain.path) == ("POST", "/v1/rerank")
+    assert plain.body == {"query": "seal", "documents": ["a"], "return_documents": False, "truncate": True}
+    full = routes.rerank("seal", ["a"], "bge", 3, True, 128, False)
+    assert full.body == {
+        "model": "bge",
+        "query": "seal",
+        "documents": ["a"],
+        "top_n": 3,
+        "return_documents": True,
+        "max_tokens_per_doc": 128,
+        "truncate": False,
+    }
+
+    answer = plain.answer(
+        response(
+            200,
+            {
+                "object": "list",
+                "model": "bge",
+                "results": [
+                    {"index": 1, "relevance_score": 0.9, "truncated": False, "document": {"text": "b"}},
+                    {"index": 0, "relevance_score": 0.1, "truncated": True},
+                ],
+                "usage": {"prompt_tokens": 20, "total_tokens": 20, "truncated_documents": 1},
+            },
+        )
+    )
+    assert answer == anet.Reranked(
+        model="bge",
+        results=[
+            anet.RerankResult(index=1, relevance_score=0.9, truncated=False, document="b"),
+            anet.RerankResult(index=0, relevance_score=0.1, truncated=True, document=None),
+        ],
+        usage=anet.RerankUsage(prompt_tokens=20, total_tokens=20, truncated_documents=1),
+    )
+
+    with pytest.raises(anet.AnetError) as refused:
+        plain.answer(
+            response(
+                400,
+                {"error": {"message": "document 0 is too long", "type": "invalid_request_error", "code": 400}},
+            )
+        )
+    assert (refused.value.status, refused.value.code) == (400, "invalid_request_error")
+    with pytest.raises(KeyError, match="truncated"):
+        plain.answer(
+            response(
+                200,
+                {
+                    "model": "bge",
+                    "results": [{"index": 0, "relevance_score": 0.1}],
+                    "usage": {"prompt_tokens": 1, "total_tokens": 1, "truncated_documents": 0},
+                },
+            )
+        )
+
+
+def personal_site_home(account_home: Path, monkeypatch) -> Path:
+    """The default site home under ``account_home`` on this platform, with
+    ``$XDG_DATA_HOME`` set inside it where the platform reads it."""
+    if sys.platform == "darwin":
+        return account_home / "Library" / "Application Support" / "anet" / "site"
+    monkeypatch.setenv("XDG_DATA_HOME", str(account_home / "data"))
+    return account_home / "data" / "anet" / "site"
+
+
+def test_the_socket_is_the_argument_then_the_variable_then_the_default(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    personal_site_home(tmp_path, monkeypatch)
     monkeypatch.setenv("ANET_SOCKET", "/run/from-variable.sock")
     assert resolve_socket("/run/given.sock") == "/run/given.sock"
     assert resolve_socket(None) == "/run/from-variable.sock"
     monkeypatch.delenv("ANET_SOCKET")
     default = r"\\.\pipe\anet" if sys.platform == "win32" else "/var/run/anet/anet.sock"
     assert resolve_socket(None) == default
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a personal pipe is named for the account's SID")
+def test_a_personal_sites_socket_comes_after_the_argument_and_the_variable(monkeypatch, tmp_path):
+    monkeypatch.delenv("ANET_SOCKET", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    site_home = personal_site_home(tmp_path, monkeypatch)
+
+    older_site = tmp_path / ".anet"
+    older_site.mkdir()
+    (older_site / "anet.sock").touch()
+    assert resolve_socket(None) == str(older_site / "anet.sock")
+
+    site_home.mkdir(parents=True)
+    assert resolve_socket(None) == "/var/run/anet/anet.sock"
+    (site_home / "anet.sock").touch()
+    assert resolve_socket(None) == str(site_home / "anet.sock")
+
+    assert resolve_socket("/run/given.sock") == "/run/given.sock"
+    monkeypatch.setenv("ANET_SOCKET", "/run/from-variable.sock")
+    assert resolve_socket(None) == "/run/from-variable.sock"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the XDG folders are read only on Linux and other Unix")
+def test_the_xdg_variable_counts_only_when_absolute():
+    assert _xdg_data_folder("/data", "/home/person") == "/data"
+    assert _xdg_data_folder("relative", "/home/person") == os.path.join("/home/person", ".local", "share")
+    assert _xdg_data_folder(None, "/home/person") == os.path.join("/home/person", ".local", "share")
 
 
 def test_the_transport_sends_only_the_logged_in_persons_token():

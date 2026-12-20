@@ -6,6 +6,7 @@
  * const client = connect();
  * const reply = await client.openai().chat.completions.create({ model: "qwen3", messages });
  * const decision = await client.decide("inspection", item);
+ * const ranked = await client.rerank("how is the seal replaced?", documents);
  * ```
  */
 export { Client, type ConnectOptions, connect } from "./client.ts";
@@ -19,6 +20,10 @@ export {
   type Explanation,
   type JsonObject,
   type QuestionType,
+  type RerankOptions,
+  type RerankResult,
+  type RerankUsage,
+  type Reranked,
   type TypedAnswer,
   type TypedDecision,
   choice,

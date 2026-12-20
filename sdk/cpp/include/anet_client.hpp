@@ -158,6 +158,13 @@ public:
         return detail::take(anet_client_embeddings(handle(), model.c_str(), texts_json.c_str(), &error), error);
     }
 
+    // A rerank request as JSON, with `query` and `documents` and the optional
+    // fields of anet_client.h; the answer is the results, best first.
+    std::string rerank(const std::string &request_json) {
+        AnetError *error = nullptr;
+        return detail::take(anet_client_rerank(handle(), request_json.c_str(), &error), error);
+    }
+
     std::string models() { return request("GET", "/v1/models"); }
     std::string status() { return request("GET", "/v1/status"); }
     std::string tasks() { return request("GET", "/v1/tasks"); }

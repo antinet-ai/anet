@@ -13,10 +13,19 @@ import {
   openConnection,
   resolveSocket,
 } from "./transport.ts";
-import type { Action, ActionOptions, Decision, Explanation, JsonObject, TypedDecision } from "./types.ts";
+import type {
+  Action,
+  ActionOptions,
+  Decision,
+  Explanation,
+  JsonObject,
+  RerankOptions,
+  Reranked,
+  TypedDecision,
+} from "./types.ts";
 
 export interface ConnectOptions {
-  /** The service's socket or pipe; else `$ANET_SOCKET`, else the platform's default. */
+  /** The service's socket or pipe; else `$ANET_SOCKET`, else this account's personal site where one is running, else the platform's default. */
   socket?: string;
   timeouts?: Partial<Timeouts>;
 }
@@ -126,6 +135,11 @@ export class Client {
     return this.#send(routes.status());
   }
 
+  /** Each document's score against the query, best first (specs/0149). */
+  rerank(query: string, documents: string[], options?: RerankOptions): Promise<Reranked> {
+    return this.#send(routes.rerank(query, documents, options));
+  }
+
   tasks(): Promise<JsonObject[]> {
     return this.#send(routes.tasks());
   }
@@ -186,7 +200,11 @@ export class Client {
   }
 }
 
-/** A client of the local service at `socket`, else `$ANET_SOCKET`, else the platform's default socket or pipe. */
+/**
+ * A client of the local service at `socket`, else `$ANET_SOCKET`, else this
+ * account's personal site where one is running, else the platform's default
+ * socket or pipe.
+ */
 export function connect(options: ConnectOptions = {}): Client {
   return new Client(options);
 }

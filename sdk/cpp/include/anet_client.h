@@ -54,6 +54,16 @@ bool anet_client_chat_stream(AnetClient *client, const char *request_json, AnetC
  * the same order. */
 char *anet_client_embeddings(AnetClient *client, const char *model, const char *texts_json, AnetError **error);
 
+/* A rerank request as JSON: `query` and `documents` (an array of strings),
+ * and optionally `model` (needed only when the site holds several
+ * rerankers), `top_n`, `return_documents` (default false),
+ * `max_tokens_per_doc` and `truncate` (default true, which cuts a long
+ * document from its end and marks its result `truncated`; false refuses it).
+ * A field the service does not read is refused. The answer is the model, the
+ * results best first, each with `index`, `relevance_score` from 0 to 1,
+ * `truncated` and, when returned, `document.text`, and the usage. */
+char *anet_client_rerank(AnetClient *client, const char *request_json, AnetError **error);
+
 /* The decision loop. `action` is "confirm", "dismiss" or "reassign";
  * `assignee` is required for "reassign" and must be NULL otherwise;
  * `comment` is nullable. */

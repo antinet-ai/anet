@@ -10,7 +10,7 @@ from urllib.parse import quote
 import httpx
 
 from ._errors import raise_for_error
-from ._types import Decision, Explanation, TypedDecision, action_body
+from ._types import Decision, Explanation, Reranked, TypedDecision, action_body, rerank_body
 
 T = TypeVar("T")
 
@@ -129,3 +129,16 @@ def act_typed(
 ) -> Call[None]:
     body = {"model": model, **action_body(action, assignee, comment)}
     return Call("POST", f"/v1/typed/decisions/{_segment(decision_id)}/actions", body, _nothing)
+
+
+def rerank(
+    query: str,
+    documents: list[str],
+    model: str | None,
+    top_n: int | None,
+    return_documents: bool,
+    max_tokens_per_doc: int | None,
+    truncate: bool,
+) -> Call[Reranked]:
+    body = rerank_body(query, documents, model, top_n, return_documents, max_tokens_per_doc, truncate)
+    return Call("POST", "/v1/rerank", body, Reranked.from_json)

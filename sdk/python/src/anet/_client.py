@@ -16,7 +16,7 @@ from ._transport import (
     resolve_socket,
     sync_transport,
 )
-from ._types import Decision, Explanation, TypedDecision
+from ._types import Decision, Explanation, Reranked, TypedDecision
 
 if TYPE_CHECKING:
     import openai
@@ -99,6 +99,27 @@ class Client:
 
     def status(self) -> dict[str, Any]:
         return self._send(routes.status())
+
+    def rerank(
+        self,
+        query: str,
+        documents: list[str],
+        *,
+        model: str | None = None,
+        top_n: int | None = None,
+        return_documents: bool = False,
+        max_tokens_per_doc: int | None = None,
+        truncate: bool = True,
+    ) -> Reranked:
+        """Each document's score against the query, best first (specs/0149).
+
+        Without ``model`` the site's one reranker answers. A document too
+        long for the model is cut from its end and its result says so;
+        ``truncate=False`` refuses it instead.
+        """
+        return self._send(
+            routes.rerank(query, documents, model, top_n, return_documents, max_tokens_per_doc, truncate)
+        )
 
     def tasks(self) -> list[dict[str, Any]]:
         return self._send(routes.tasks())
@@ -216,6 +237,21 @@ class AsyncClient:
     async def status(self) -> dict[str, Any]:
         return await self._send(routes.status())
 
+    async def rerank(
+        self,
+        query: str,
+        documents: list[str],
+        *,
+        model: str | None = None,
+        top_n: int | None = None,
+        return_documents: bool = False,
+        max_tokens_per_doc: int | None = None,
+        truncate: bool = True,
+    ) -> Reranked:
+        return await self._send(
+            routes.rerank(query, documents, model, top_n, return_documents, max_tokens_per_doc, truncate)
+        )
+
     async def tasks(self) -> list[dict[str, Any]]:
         return await self._send(routes.tasks())
 
@@ -280,7 +316,8 @@ class AsyncClient:
 
 def connect(socket: str | None = None, *, timeout: httpx.Timeout = DEFAULT_TIMEOUT) -> Client:
     """A client of the local service at ``socket``, else ``$ANET_SOCKET``,
-    else the platform's default socket or pipe."""
+    else this account's personal site where one is running, else the
+    platform's default socket or pipe."""
     return Client(socket, timeout=timeout)
 
 

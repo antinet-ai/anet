@@ -127,6 +127,26 @@ internal static class Read
             Integer(Object(body, "usage"), "input_tokens"));
     }
 
+    internal static Reranked Reranked(JsonElement body)
+    {
+        var results = Required(body, "results");
+        if (results.ValueKind != JsonValueKind.Array)
+        {
+            throw new FormatException("the service answered results that are not a list");
+        }
+        var usage = Object(body, "usage");
+        return new Reranked(
+            Text(body, "model"),
+            [.. results.EnumerateArray().Select(RerankResult)],
+            new RerankUsage(Integer(usage, "prompt_tokens"), Integer(usage, "total_tokens"), Integer(usage, "truncated_documents")));
+    }
+
+    private static RerankResult RerankResult(JsonElement body) => new(
+        Position(body, "index"),
+        Number(body, "relevance_score"),
+        Flag(body, "truncated"),
+        OptionalObject(body, "document", document => Text(document, "text")));
+
     private static TypedAnswer TypedAnswer(string question, JsonElement body, string decisionId)
     {
         var type = Text(body, "type") switch
@@ -182,6 +202,14 @@ internal static class Read
         return value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var integer)
             ? integer
             : throw new FormatException($"the service answered without the whole-number field {name}");
+    }
+
+    private static int Position(JsonElement body, string name)
+    {
+        var value = Required(body, name);
+        return value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var position) && position >= 0
+            ? position
+            : throw new FormatException($"the service answered without the list-position field {name}");
     }
 
     private static bool Flag(JsonElement body, string name) => Required(body, name).ValueKind switch

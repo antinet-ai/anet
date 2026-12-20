@@ -6,11 +6,15 @@ import {
   type Decision,
   type Explanation,
   type JsonObject,
+  type RerankOptions,
+  type Reranked,
   type TypedDecision,
   actionBody,
   readDecision,
   readExplanation,
+  readReranked,
   readTypedDecision,
+  rerankBody,
 } from "./types.ts";
 
 export interface Call<T> {
@@ -75,6 +79,9 @@ export const models = () => call("GET", "/v1/models", null, listed);
 export const loadModel = (name: string) => call("POST", "/v1/models/load", { model: name }, json);
 export const unloadModel = (name: string) => call("POST", "/v1/models/unload", { model: name }, json);
 export const status = () => call("GET", "/v1/status", null, json);
+
+export const rerank = (query: string, documents: string[], options?: RerankOptions): Call<Reranked> =>
+  call("POST", "/v1/rerank", rerankBody(query, documents, options), readReranked);
 
 export const tasks = () => call("GET", "/v1/tasks", null, listed);
 export const loadTask = (task: string) => call("POST", `/v1/tasks/${segment(task)}/load`, null, json);

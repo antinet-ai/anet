@@ -73,7 +73,17 @@ internal static class Transport
     // leaves the process, because CredentialHandler removes it (CS-15).
     internal const string PlaceholderKey = "anet";
 
-    /// <summary><paramref name="socket"/>, else <c>ANET_SOCKET</c>, else the platform's default.</summary>
+    internal const string PersonalSocket = "anet.sock";
+
+    // Where personal sites lived before specs/0151.
+    private const string OlderSiteFolder = ".anet";
+
+    /// <summary>
+    /// <paramref name="socket"/>, else <c>ANET_SOCKET</c>, else the personal
+    /// site's socket where one exists in its default home, else the
+    /// platform's default (specs/0151, QIN-4). Windows names a personal pipe
+    /// for the account's SID, so there <c>ANET_SOCKET</c> names it.
+    /// </summary>
     internal static string ResolveSocket(string? socket)
     {
         if (!string.IsNullOrEmpty(socket))
@@ -85,8 +95,52 @@ internal static class Transport
         {
             return fromEnvironment;
         }
-        return OperatingSystem.IsWindows() ? WindowsPipe : UnixSocket;
+        if (OperatingSystem.IsWindows())
+        {
+            return WindowsPipe;
+        }
+        return FindPersonalSocket() ?? UnixSocket;
     }
+
+    private static string? FindPersonalSocket()
+    {
+        // On Unix this is $HOME, else the account's entry in the password
+        // database, else empty.
+        var accountHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrEmpty(accountHome))
+        {
+            return null;
+        }
+        var socket = Path.Combine(DefaultSiteHome(accountHome), PersonalSocket);
+        return Path.Exists(socket) ? socket : null;
+    }
+
+    /// <summary>
+    /// Where a personal site lives when nothing names it (specs/0151, QIN-1,
+    /// QIN-2): <c>anet/site</c> in the platform's folder for program data,
+    /// unless only an older <c>~/.anet</c> holds a site.
+    /// </summary>
+    private static string DefaultSiteHome(string accountHome)
+    {
+        var current = Path.Combine(PlatformDataFolder(accountHome), "anet", "site");
+        var older = Path.Combine(accountHome, OlderSiteFolder);
+        if (!Directory.Exists(current) && Directory.Exists(older))
+        {
+            return older;
+        }
+        return current;
+    }
+
+    private static string PlatformDataFolder(string accountHome) =>
+        OperatingSystem.IsMacOS()
+            ? Path.Combine(accountHome, "Library", "Application Support")
+            : XdgDataFolder(Environment.GetEnvironmentVariable("XDG_DATA_HOME"), accountHome);
+
+    /// <summary><c>XDG_DATA_HOME</c> when it is absolute, else <c>~/.local/share</c>, as the XDG Base Directory Specification says.</summary>
+    internal static string XdgDataFolder(string? variable, string accountHome) =>
+        !string.IsNullOrEmpty(variable) && Path.IsPathFullyQualified(variable)
+            ? variable
+            : Path.Combine(accountHome, ".local", "share");
 
     /// <summary>
     /// One connection that the client never closes for being idle, because

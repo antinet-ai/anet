@@ -8,7 +8,8 @@ namespace Anet.Tests;
 /// The parts of the SDK that need no service (specs/0057, CS-1, CS-2, CS-6
 /// to CS-9, CS-11, CS-15): the error shapes, as the service's own tests
 /// record them, the strict readers, the action checks, the question builders,
-/// the credentials and where the socket is found.
+/// the credentials and where the socket is found (and specs/0151, QIN-4);
+/// and the rerank request and answer (specs/0149, RRK-15).
 /// </summary>
 [Trait("Category", "unit")]
 public sealed class UnitTests
@@ -81,21 +82,119 @@ public sealed class UnitTests
     }
 
     [Fact]
+    public void ARerankRequestSendsOnlyWhatWasSet()
+    {
+        var plain = Routes.Rerank(new RerankRequest("seal", ["a", "b"]));
+        Assert.Equal((HttpMethod.Post, "v1/rerank"), (plain.Method, plain.Path));
+        Assert.Equal("""{"query":"seal","documents":["a","b"],"return_documents":false,"truncate":true}""", plain.Body!.ToJsonString());
+        var full = Routes.Rerank(new RerankRequest("seal", ["a"])
+        {
+            Model = "bge",
+            TopN = 3,
+            ReturnDocuments = true,
+            MaxTokensPerDoc = 128,
+            RefuseLongDocuments = true,
+        });
+        Assert.Equal("""{"model":"bge","query":"seal","documents":["a"],"top_n":3,"return_documents":true,"max_tokens_per_doc":128,"truncate":false}""", full.Body!.ToJsonString());
+        Assert.Contains("TopN", Assert.Throws<ArgumentOutOfRangeException>(() => Routes.Rerank(new RerankRequest("seal", ["a"]) { TopN = 0 })).Message);
+        Assert.Contains("MaxTokensPerDoc", Assert.Throws<ArgumentOutOfRangeException>(() => Routes.Rerank(new RerankRequest("seal", ["a"]) { MaxTokensPerDoc = -1 })).Message);
+        Assert.Throws<ArgumentNullException>(() => Routes.Rerank(new RerankRequest("seal", null!)));
+    }
+
+    [Fact]
+    public void ARerankAnswerIsReadWithTextOnlyWhereItWasReturned()
+    {
+        JsonElement Parse(string text) => JsonDocument.Parse(text).RootElement;
+        const string answer = """{"object": "list", "model": "bge", "results": [{"index": 1, "relevance_score": 0.9, "truncated": false, "document": {"text": "b"}}, {"index": 0, "relevance_score": 0.1, "truncated": true}], "usage": {"prompt_tokens": 20, "total_tokens": 20, "truncated_documents": 1}}""";
+        var reranked = Read.Reranked(Parse(answer));
+        Assert.Equal("bge", reranked.Model);
+        Assert.Equal(new RerankResult(1, 0.9, false, "b"), reranked.Results[0]);
+        Assert.Equal(new RerankResult(0, 0.1, true, null), reranked.Results[1]);
+        Assert.Equal(new RerankUsage(20, 20, 1), reranked.Usage);
+        Assert.Contains("number field relevance_score", Assert.Throws<FormatException>(() => Read.Reranked(Parse(answer.Replace("0.9", "\"high\"", StringComparison.Ordinal)))).Message);
+        Assert.Contains("list-position field index", Assert.Throws<FormatException>(() => Read.Reranked(Parse(answer.Replace("\"index\": 1", "\"index\": -1", StringComparison.Ordinal)))).Message);
+        Assert.Contains("field text", Assert.Throws<FormatException>(() => Read.Reranked(Parse(answer.Replace("\"text\": \"b\"", "\"content\": \"b\"", StringComparison.Ordinal)))).Message);
+        Assert.Contains("not a list", Assert.Throws<FormatException>(() => Read.Reranked(Parse("""{"model": "bge", "results": {}, "usage": {"prompt_tokens": 0, "total_tokens": 0, "truncated_documents": 0}}"""))).Message);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="check"/> with <c>HOME</c> set to a new empty
+    /// folder, <c>ANET_SOCKET</c> unset and, where the platform reads it,
+    /// <c>XDG_DATA_HOME</c> inside that folder; hands it the folder and the
+    /// default site home there, and restores the variables.
+    /// </summary>
+    private static void InEmptyAccountHome(Action<string, string> check)
+    {
+        string[] names = ["HOME", "XDG_DATA_HOME", "ANET_SOCKET"];
+        var saved = names.Select(Environment.GetEnvironmentVariable).ToArray();
+        var accountHome = Directory.CreateTempSubdirectory("anet-home-").FullName;
+        try
+        {
+            Environment.SetEnvironmentVariable("HOME", accountHome);
+            Environment.SetEnvironmentVariable("ANET_SOCKET", null);
+            string siteHome;
+            if (OperatingSystem.IsMacOS())
+            {
+                siteHome = Path.Combine(accountHome, "Library", "Application Support", "anet", "site");
+            }
+            else
+            {
+                Environment.SetEnvironmentVariable("XDG_DATA_HOME", Path.Combine(accountHome, "data"));
+                siteHome = Path.Combine(accountHome, "data", "anet", "site");
+            }
+            check(accountHome, siteHome);
+        }
+        finally
+        {
+            for (var index = 0; index < names.Length; index++)
+            {
+                Environment.SetEnvironmentVariable(names[index], saved[index]);
+            }
+            Directory.Delete(accountHome, recursive: true);
+        }
+    }
+
+    [Fact]
     public void TheSocketIsTheArgumentThenTheVariableThenTheDefault()
     {
-        var saved = Environment.GetEnvironmentVariable("ANET_SOCKET");
-        try
+        InEmptyAccountHome((_, _) =>
         {
             Environment.SetEnvironmentVariable("ANET_SOCKET", "/run/from-variable.sock");
             Assert.Equal("/run/given.sock", Transport.ResolveSocket("/run/given.sock"));
             Assert.Equal("/run/from-variable.sock", Transport.ResolveSocket(null));
             Environment.SetEnvironmentVariable("ANET_SOCKET", null);
             Assert.Equal(OperatingSystem.IsWindows() ? @"\\.\pipe\anet" : "/var/run/anet/anet.sock", Transport.ResolveSocket(null));
-        }
-        finally
+        });
+    }
+
+    [Fact]
+    public void APersonalSitesSocketComesAfterTheArgumentAndTheVariable()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "a personal pipe is named for the account's SID");
+        InEmptyAccountHome((accountHome, siteHome) =>
         {
-            Environment.SetEnvironmentVariable("ANET_SOCKET", saved);
-        }
+            var olderSite = Directory.CreateDirectory(Path.Combine(accountHome, ".anet")).FullName;
+            File.WriteAllBytes(Path.Combine(olderSite, "anet.sock"), []);
+            Assert.Equal(Path.Combine(olderSite, "anet.sock"), Transport.ResolveSocket(null));
+
+            Directory.CreateDirectory(siteHome);
+            Assert.Equal("/var/run/anet/anet.sock", Transport.ResolveSocket(null));
+            File.WriteAllBytes(Path.Combine(siteHome, "anet.sock"), []);
+            Assert.Equal(Path.Combine(siteHome, "anet.sock"), Transport.ResolveSocket(null));
+
+            Assert.Equal("/run/given.sock", Transport.ResolveSocket("/run/given.sock"));
+            Environment.SetEnvironmentVariable("ANET_SOCKET", "/run/from-variable.sock");
+            Assert.Equal("/run/from-variable.sock", Transport.ResolveSocket(null));
+        });
+    }
+
+    [Fact]
+    public void TheXdgVariableCountsOnlyWhenAbsolute()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "the XDG folders are read only on Linux and other Unix");
+        Assert.Equal("/data", Transport.XdgDataFolder("/data", "/home/person"));
+        Assert.Equal("/home/person/.local/share", Transport.XdgDataFolder("relative", "/home/person"));
+        Assert.Equal("/home/person/.local/share", Transport.XdgDataFolder(null, "/home/person"));
     }
 
     [Fact]

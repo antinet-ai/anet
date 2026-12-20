@@ -81,6 +81,39 @@ internal static class Routes
         return new(HttpMethod.Post, $"v1/typed/decisions/{Segment(decisionId)}/actions", body, Nothing);
     }
 
+    internal static Call<Reranked> Rerank(RerankRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(request.Query, nameof(request.Query));
+        ArgumentNullException.ThrowIfNull(request.Documents, nameof(request.Documents));
+        if (request.TopN is < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(request), request.TopN, "TopN must be at least 1");
+        }
+        if (request.MaxTokensPerDoc is < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(request), request.MaxTokensPerDoc, "MaxTokensPerDoc must be at least 1");
+        }
+        var body = new JsonObject();
+        if (request.Model is not null)
+        {
+            body["model"] = request.Model;
+        }
+        body["query"] = request.Query;
+        body["documents"] = new JsonArray([.. request.Documents.Select(document => JsonValue.Create(document))]);
+        if (request.TopN is not null)
+        {
+            body["top_n"] = request.TopN;
+        }
+        body["return_documents"] = request.ReturnDocuments;
+        if (request.MaxTokensPerDoc is not null)
+        {
+            body["max_tokens_per_doc"] = request.MaxTokensPerDoc;
+        }
+        body["truncate"] = !request.RefuseLongDocuments;
+        return new(HttpMethod.Post, "v1/rerank", body, answer => Anet.Read.Reranked(Answer(answer)));
+    }
+
     /// <summary>An operator's action, checked before anything is sent (CS-9).</summary>
     internal static JsonObject ActionBody(DecisionAction action, string? assignee, string? comment)
     {

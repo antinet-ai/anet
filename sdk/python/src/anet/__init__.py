@@ -4,6 +4,7 @@
     client = anet.connect()
     reply = client.openai().chat.completions.create(model="qwen3", messages=[...])
     decision = client.decide("sensor-pattern", case)
+    ranked = client.rerank("how is the seal replaced?", documents)
 """
 
 from ._client import AsyncClient, Client, connect, connect_async
@@ -11,6 +12,9 @@ from ._errors import AnetError
 from ._types import (
     Decision,
     Explanation,
+    RerankResult,
+    RerankUsage,
+    Reranked,
     TypedAnswer,
     TypedDecision,
     choice,
@@ -24,6 +28,9 @@ __all__ = [
     "Client",
     "Decision",
     "Explanation",
+    "RerankResult",
+    "RerankUsage",
+    "Reranked",
     "TypedAnswer",
     "TypedDecision",
     "choice",
