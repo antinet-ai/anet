@@ -1,13 +1,13 @@
 # SDKs
 
-Every SDK talks to the local service over its Unix socket, or its named pipe on Windows, and covers chat, the decision loop and typed decisions. Each is published with every engine release at version `0.<n>.0`.
+Every SDK talks to the local service over its Unix socket, or its named pipe on Windows, and covers chat, the decision loop, typed decisions and reranking. Each is published with every engine release at version `0.<n>.0`.
 
 | Path | SDK |
 |---|---|
 | `sdk/python` | `anet` (`pip install antinet`): the OpenAI SDK and LangChain |
 | `sdk/node` | `antinet` (`npm install antinet`): the `openai` client and LangChain.js |
 | `sdk/dotnet` | `Anet` (`dotnet add package Antinet`): Microsoft.Extensions.AI's chat and embedding interfaces and the OpenAI client |
-| `engine/crates/anet-client` | The Rust SDK (`cargo add anet-client`): chat, streaming and embeddings; the `anet` command uses it |
+| `engine/crates/anet-client` | The Rust SDK (`cargo add anet-client`): chat, streaming, embeddings and reranking; the `anet` command uses it |
 | `engine/crates/anet-client-c`, `sdk/cpp` | The C interface of the Rust SDK (`libanet_client`, `anet_client.h`) and its C++17 wrapper `anet_client.hpp` |
 
 ## First call
@@ -47,4 +47,28 @@ C++ (build with `g++ app.cpp -lanet_client`, see [install.md](install.md)):
 ```cpp
 auto client = anet::Client::connect();
 std::string reply = client.chat(R"({"model":"qwen3","messages":[{"role":"user","content":"Hello"}]})");
+```
+
+## Reranking
+
+Each SDK scores documents against a query with the site's reranker (see [engine.md](engine.md#reranking)); only the query and the documents are needed.
+
+```python
+ranked = client.rerank("How often is the oil filter replaced?", ["Every 1,000 hours.", "The frame is welded steel."])
+```
+
+```ts
+const ranked = await client.rerank("How often is the oil filter replaced?", ["Every 1,000 hours.", "The frame is welded steel."]);
+```
+
+```rust
+let ranked = client.rerank(&anet_client::RerankRequest::new("How often is the oil filter replaced?", vec!["Every 1,000 hours.".into(), "The frame is welded steel.".into()])).await?;
+```
+
+```csharp
+var ranked = await client.RerankAsync(new Anet.RerankRequest("How often is the oil filter replaced?", ["Every 1,000 hours.", "The frame is welded steel."]));
+```
+
+```cpp
+std::string ranked = client.rerank(R"({"query":"How often is the oil filter replaced?","documents":["Every 1,000 hours.","The frame is welded steel."]})");
 ```

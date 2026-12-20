@@ -20,7 +20,7 @@ Both check the release's SHA-256 and its Ed25519 signature by Antinet's release 
 anet run qwen3:4b
 ```
 
-The first `anet run` or `anet pull` sets up a personal site in `~/.anet` (no name, password or key to copy: you sign in as your computer account), starts its service, and pulls the model. A pull downloads over HTTPS, checks the file's size and SHA-256 against the digest in the release's signed catalog (or the publisher's own, for `hf.co/<owner>/<repository>[:<quantisation>]`), reads its GGUF header and checks that it fits the machine's memory before the model is signed into the store; the service checks it again on its own copy. Models you already have in another local engine's store come over without a download:
+The first `anet run` or `anet pull` sets up a personal site in the platform's data folder (no name, password or key to copy: you sign in as your computer account), starts its service, and pulls the model. A pull downloads over HTTPS, checks the file's size and SHA-256 against the digest in the release's signed catalog (or the publisher's own, for `hf.co/<owner>/<repository>[:<quantisation>]`), reads its GGUF header and checks that it fits the machine's memory before the model is signed into the store; the service checks it again on its own copy. Models you already have in another local engine's store come over without a download:
 
 ```bash
 anet import --from-ollama

@@ -14,7 +14,7 @@ anet is a Rust workspace in [`engine/`](../engine/), and its crates are in `engi
 
 | Crate | What it does |
 |---|---|
-| `anet-explain` | Local GGUF chat runtime: text, images and audio, grammars, JSON-schema answers and tool calls |
+| `anet-explain` | Local GGUF chat runtime: text, images and audio, grammars, JSON-schema answers and tool calls; embeddings and reranking |
 | `anet-engine` | Scheduling of requests onto a model's steps, the prefix cache and drafted tokens |
 | `anet-media` | Image and WAV decoding for the chat runtime |
 | `anet-gguf` | GGUF header reader behind the memory estimate |
@@ -52,7 +52,7 @@ Signed releases ship `anet`, `anet-worker` and `anet-typed` (`engine/scripts/rel
 
 | Crate | What it does |
 |---|---|
-| `anet-serve` | Local service: OpenAI and Anthropic chat APIs, tools, embeddings, tasks, decisions and records; its `anet-worker` binary holds the language models in a separate process when a site asks for it |
+| `anet-serve` | Local service: OpenAI and Anthropic chat APIs, tools, embeddings, reranking, tasks, decisions and records; its `anet-worker` binary holds the language models in a separate process when a site asks for it |
 | `anet-cli` | The `anet` command: site setup, the service, its install as a capped operating-system service and its signed updates |
 | `anet-worker-channel` | The private channel between the service and its workers: the language-model worker and the typed-decision runner |
 | `anet-client`, `anet-client-c` | The Rust SDK and its C interface; see [sdks.md](sdks.md) |
@@ -60,6 +60,48 @@ Signed releases ship `anet`, `anet-worker` and `anet-typed` (`engine/scripts/rel
 A model stays loaded for two hours after its last request (`serve.keep_alive_seconds`, 7200 on a new site), so a pause in work does not cost a reload, although a request for another model still unloads an idle one when the loaded limit is reached. A ConfigureAdmin changes the value with `PUT /v1/settings`, and a request may set its own `keep_alive`. When a chat model unloads, the conversations it had stored wait in memory for up to a day (`serve.prefix_park_seconds`, 86400, where 0 keeps none), so its next load with the same settings continues them without reading them again; another model's load frees them first.
 
 `anet setup` chooses where a new site's language models run (`serve.device`): a CUDA build that finds a discrete NVIDIA card with a new enough driver starts the site on the GPU, and every other build starts it on the CPU. Setup says which it chose and why, and a ConfigureAdmin changes it with `PUT /v1/settings`.
+
+## Reranking
+
+`POST /v1/rerank` (also `POST /rerank`) scores each document against a query with a reranker and answers best first, in the request and answer shape retrieval tools already use for reranking:
+
+```json
+{"query": "How often is the oil filter replaced?", "documents": ["Every 1,000 hours.", "The frame is welded steel."]}
+```
+
+```json
+{"object": "list", "model": "reranker", "results": [{"index": 0, "relevance_score": 0.98, "truncated": false}, {"index": 1, "relevance_score": 0.01, "truncated": false}], "usage": {"prompt_tokens": 41, "total_tokens": 41, "truncated_documents": 0}}
+```
+
+`relevance_score` is the probability, between 0 and 1, that the document answers the query: the logistic function of a cross-encoder's logit, or a Qwen3 reranker's probability of "yes", so thresholds mean the same on every reranker. `model` may be left out when the site holds one reranker. `top_n` keeps the best results, `return_documents` puts each document's text in its result, and a request holds at most 1,000 documents. A document too long for the model is cut from its end to fit and its result says `truncated: true`; `max_tokens_per_doc` cuts shorter, and `truncate: false` refuses such a document instead, naming it. Reranking needs the same permission as embeddings (`Embed`). From the command line, `anet rerank <query> <document>...` prints the scores.
+
+A reranker is a GGUF model with role `reranking`. `anet import` and `anet pull` give that role on their own to a file that declares rank pooling or carries a scoring head, and `anet pull reranker` fetches the release's measured default. A reranker file is usable when its scoring head (`cls.output`, or `cls` for a one-layer head) has one output, or is the yes and no rows of a Qwen3 reranker; some published conversions leave the head out and are refused at import with that reason. A pair is written in the model's own format, its `rerank` template when the file has one, and a document or query that spells one of the template's control tokens is refused, so text cannot steer the pair.
+
+## Metrics
+
+`GET /metrics` answers in the Prometheus text format, so any Prometheus-compatible scraper reads it with no exporter. It needs the same permission as `GET /v1/status` (`ReadModels`), so a scraper on another machine connects through the network listener with a program certificate, and one on the same machine of a personal site reads the loopback port as the owner:
+
+```yaml
+scrape_configs:
+  - job_name: anet
+    scheme: https
+    tls_config: { ca_file: site-ca.pem, cert_file: scraper.pem, key_file: scraper-key.pem }
+    static_configs: [{ targets: ["anet-host:8443"] }]
+```
+
+| Metric | Type | Labels |
+|---|---|---|
+| `anet_requests_total` | counter | `route` (the route's template, or `unmatched`), `status` |
+| `anet_request_duration_seconds` | histogram | `route`; a streamed answer counts the time to its head |
+| `anet_prompt_tokens_total`, `anet_cached_prompt_tokens_total`, `anet_completion_tokens_total` | counter | `model` |
+| `anet_time_to_first_token_seconds` | histogram | `model`; from the service taking up a chat request to its first answer token |
+| `anet_model_loads_total` | counter | `model`, `outcome` (`loaded`, `refused`) |
+| `anet_model_unloads_total` | counter | `model`, `reason` (`idle`, `requested`, `making_room`, `stopped`) |
+| `anet_requests_waiting`, `anet_requests_in_flight`, `anet_model_loaded` | gauge | `model` where named |
+| `anet_memory_budget_bytes`, `anet_memory_reserved_bytes`, `anet_threads`, `anet_uptime_seconds` | gauge | |
+| `anet_build_info` | gauge | `version`, `profile` |
+
+Labels hold only route templates, statuses and the names of models in the store: never a prompt, an answer, a person or a program.
 
 ## Personal and enterprise sites
 
