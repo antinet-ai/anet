@@ -24,7 +24,7 @@ A specific release: `bash install.sh --release <n>`.
 ```bash
 sha256sum -c anet-<n>-<platform>.tar.gz.sha256
 cosign verify-blob anet-<n>-<platform>.tar.gz --bundle anet-<n>-<platform>.tar.gz.sigstore.json \
-  --certificate-identity https://github.com/antinet-ai/antinet/.github/workflows/release.yml@refs/tags/release-<n> \
+  --certificate-identity https://github.com/antinet-ai/anet/.github/workflows/release.yml@refs/tags/release-<n> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 

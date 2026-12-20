@@ -535,7 +535,7 @@ async fn a_site_import_is_signed_listed_and_served() {
         .import_model(&anet_client::ModelImport {
             model: site.model_path.clone(),
             name: "site-model".to_string(),
-            version: 1,
+            version: Some(1),
             role: None,
             projector: None,
             drafter: None,
@@ -566,6 +566,88 @@ async fn a_site_import_is_signed_listed_and_served() {
             .iter()
             .any(|event| event["fields"]["signer"] == "site"),
         "{imports:?}"
+    );
+    running.stop().await;
+}
+
+fn sha256_hex(path: &Path) -> String {
+    let bytes = std::fs::read(path).unwrap();
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn local_copy_of(path: &Path) -> anet_client::ModelSource {
+    anet_client::ModelSource {
+        url: format!("local:{}", path.display()),
+        sha256: sha256_hex(path),
+        digest_source: "local-copy".to_string(),
+        licence: None,
+    }
+}
+
+/// specs/0147, TWI-11 and TWI-13: models copied from another engine's store
+/// without a version take the store's next free ones, which every model of a
+/// role shares, and an embedding model is stored as an embedding model.
+/// Needs `ANET_TEST_EMBEDDING_MODEL` beside `TEST_MODEL`.
+#[tokio::test]
+async fn copied_models_take_the_next_free_version_and_their_own_role() {
+    let embedding_model = std::path::PathBuf::from(
+        std::env::var("ANET_TEST_EMBEDDING_MODEL")
+            .expect("ANET_TEST_EMBEDDING_MODEL names a GGUF embedding model"),
+    );
+    let site = Site::prepare(|_| {});
+    let running = Running::start(&site, 16 << 30).await;
+    let options = anet_client::ConnectOptions {
+        socket: Some(site.socket_path.clone()),
+        ..anet_client::ConnectOptions::default()
+    };
+    let mut engineer = anet_client::Client::connect(&options).await.unwrap();
+    engineer
+        .login("engineer", anet_test_support::PERSON_PASSWORD)
+        .await
+        .unwrap();
+    let copy = |model: &Path, name: &str| anet_client::ModelImport {
+        model: model.to_path_buf(),
+        name: name.to_string(),
+        version: None,
+        role: None,
+        projector: None,
+        drafter: None,
+        for_board: false,
+        ports: None,
+        source: Some(local_copy_of(model)),
+    };
+
+    let first = engineer
+        .import_model(&copy(&site.model_path, "first-chat"))
+        .await
+        .unwrap();
+    let second = engineer
+        .import_model(&copy(&site.model_path, "second-chat"))
+        .await
+        .unwrap();
+    let embedding = engineer
+        .import_model(&copy(&embedding_model, "copied-embedding"))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (&first["role"], &first["version"]),
+        (&serde_json::json!("explanation"), &serde_json::json!(1)),
+        "{first}"
+    );
+    assert_eq!(
+        (&second["role"], &second["version"]),
+        (&serde_json::json!("explanation"), &serde_json::json!(2)),
+        "{second}"
+    );
+    assert_eq!(
+        (&embedding["role"], &embedding["version"]),
+        (&serde_json::json!("embedding"), &serde_json::json!(1)),
+        "{embedding}"
     );
     running.stop().await;
 }

@@ -3,13 +3,14 @@
 # against a real signed release archive for this machine, in a throwaway
 # home folder, with a throwaway installer signing key:
 #
-#   release/public/test-install.sh <anet-<n>-<platform>.tar.gz>
+#   release/public/test-install.sh <anet-<n>-<platform>.tar.gz> [<anet-<m>-<platform>.tar.gz>]
 #
 # The archive's .sha256 must lie beside it. The provenance itself needs a
-# release signed by the workflow, so this checks its refusals only.
+# release signed by the workflow, so this checks its refusals only. A second,
+# newer archive is installed over the first, as an update for the account.
 set -euo pipefail
 
-[ $# -eq 1 ] || { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ $# -eq 1 ] || [ $# -eq 2 ] || { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 here="$(cd "$(dirname "$0")" && pwd)"
 source_archive="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 name="$(basename "$source_archive" .tar.gz)"
@@ -114,4 +115,22 @@ printf '%s\n' "$printed" | grep -qx "release $number (.*)" || fail "the linked a
 run "$work/home" "$work/install.sh" --archive "$archive" >"$work/out" 2>&1 &&
     fail "a second install of the same release was not refused"
 grep -q "already exists" "$work/out" || fail "the second install's refusal does not say why"
+
+# A newer release installed over the first becomes current, and the first
+# stays a release that verifies, to go back to.
+if [ $# -eq 2 ]; then
+    newer_source="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+    newer_name="$(basename "$newer_source" .tar.gz)"
+    newer_number="$(printf '%s' "$newer_name" | cut -d- -f2)"
+    cp "$newer_source" "$newer_source.sha256" "$work/carried/"
+    sign "$work/carried/$newer_name.tar.gz"
+    run "$work/home" "$work/install.sh" --archive "$work/carried/$newer_name.tar.gz" >"$work/out" 2>&1 ||
+        { cat "$work/out" >&2; fail "the update to release $newer_number failed"; }
+    "$work/home/.local/bin/anet" version | grep -qx "release $newer_number (.*)" ||
+        fail "the linked anet is not release $newer_number after the update"
+    [ "$(readlink "$work/home/.local/share/anet/current")" = "$work/home/.local/share/anet/releases/$newer_number" ] ||
+        fail "current does not point at release $newer_number after the update"
+    "$work/home/.local/share/anet/releases/$number/anet" version >"$work/out" 2>&1 ||
+        { cat "$work/out" >&2; fail "release $number no longer verifies after the update"; }
+fi
 echo "install.sh: ALL CHECKS PASSED"

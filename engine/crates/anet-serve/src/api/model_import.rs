@@ -254,6 +254,9 @@ pub(super) async fn import(
         entry_name(&description.name, &role)
     };
     let staging = crate::service::StagingDirectory::create(&state.import_directory)?;
+    // A pulled or copied model whose request names no role takes the one its header shows.
+    let role_from_header = source.is_some() && description.role.is_none() && !for_board;
+    let requested_version = description.version;
     let outcome = async {
         stage_files(&mut reader, staging.path(), &files).await?;
         let staged_directory = staging.path().to_path_buf();
@@ -262,21 +265,19 @@ pub(super) async fn import(
         let check_settings = settings.clone();
         let budget_bytes = state.budget.memory_bytes();
         let store = Arc::clone(&state.store);
-        let spec = BundleSpec {
-            role: role.clone(),
-            kind: BundleKind::Base,
-            version: description.version,
-            base_bundle: None,
-            entry,
-        };
+        let role = role.clone();
         super::import_blocking(Some(import_hold), move || {
+            let mut role = role;
             if let Some(pulled) = &pulled {
-                super::pull_check::check_staged(
-                    &staged_directory.join(&spec.entry),
+                let header_role = super::pull_check::check_staged(
+                    &staged_directory.join(&entry),
                     pulled,
                     &check_settings,
                     budget_bytes,
                 )?;
+                if role_from_header {
+                    role = header_role;
+                }
             }
             if for_board {
                 let ports_path = staged_directory.join(PORTS_FILE);
@@ -284,11 +285,30 @@ pub(super) async fn import(
                     std::fs::read(&ports_path).map_err(ServeError::io("read", &ports_path))?;
                 parse_ports(&ports)?;
             }
+            // Without a version the store's next free one for this role and the site key is
+            // taken; the import hold keeps every other import out until this one is in.
+            let version = match requested_version {
+                Some(version) => version,
+                None => store.next_version(
+                    &session_for_import,
+                    &role,
+                    BundleKind::Base,
+                    &signer.public_keys()?.key_ids(),
+                )?,
+            };
+            let spec = BundleSpec {
+                role,
+                kind: BundleKind::Base,
+                version,
+                base_bundle: None,
+                entry,
+            };
             if spec.role.is_micro_chat() || for_board {
                 write_device_signature(&staged_directory, &spec.entry, &signer)?;
             }
             sign_bundle_directory(&staged_directory, &spec, &signer)?;
-            Ok::<_, ServeError>(store.import(&session_for_import, &staged_directory)?)
+            let digest = store.import(&session_for_import, &staged_directory)?;
+            Ok::<_, ServeError>((digest, spec.role, version))
         })
         .await?
     }
@@ -300,14 +320,14 @@ pub(super) async fn import(
             &session,
             source,
             &description.name,
-            outcome.as_ref().map(|digest| digest.to_string()),
+            outcome.as_ref().map(|(digest, _, _)| digest.to_string()),
         )?;
     }
-    let digest = outcome.map_err(|error| state.settle(&connection, error))?;
+    let (digest, role, version) = outcome.map_err(|error| state.settle(&connection, error))?;
     removed?;
     Ok(Json(ImportResponse {
         name: description.name,
-        version: description.version,
+        version,
         role: role.to_string(),
         digest: digest.to_string(),
     }))
@@ -348,7 +368,7 @@ mod tests {
     fn description(files: &[(&str, u64)]) -> ModelImportDescription {
         ModelImportDescription {
             name: "site-model".to_string(),
-            version: 1,
+            version: Some(1),
             role: None,
             for_board: false,
             source: None,

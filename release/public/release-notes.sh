@@ -23,7 +23,7 @@ Check an archive by hand:
 \`\`\`bash
 sha256sum -c anet-$number-<platform>.tar.gz.sha256
 cosign verify-blob anet-$number-<platform>.tar.gz --bundle anet-$number-<platform>.tar.gz.sigstore.json \\
-  --certificate-identity https://github.com/antinet-ai/antinet/.github/workflows/release.yml@refs/tags/release-$number \\
+  --certificate-identity https://github.com/antinet-ai/anet/.github/workflows/release.yml@refs/tags/release-$number \\
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 \`\`\`
 

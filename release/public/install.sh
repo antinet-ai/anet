@@ -29,8 +29,8 @@ pinned_installer_key=""
 
 public_repository="antinet-ai/anet"
 public_repository_page="https://github.com/antinet-ai/anet"
-source_repository="antinet-ai/antinet"
-source_repository_page="https://github.com/antinet-ai/antinet"
+source_repository="antinet-ai/anet"
+source_repository_page="https://github.com/antinet-ai/anet"
 
 usage() {
     sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' >&2
@@ -190,8 +190,10 @@ if [ "$platform" = macos-aarch64 ] || [ "$enterprise" = no ]; then
     mkdir -p "$releases" "$HOME/.local/bin"
     [ -e "$releases/$release" ] && fail "$releases/$release already exists"
     mv "$folder" "$releases/$release"
-    ln -sfn "$releases/$release" "$HOME/.local/share/anet/current.new"
-    mv -f "$HOME/.local/share/anet/current.new" "$HOME/.local/share/anet/current"
+    # `ln -n` replaces the link itself; `mv` onto a link to a folder would put
+    # the new link inside the release it points at, and that release would
+    # then fail its own check (found updating release 9 to 10, 2026-12-20).
+    ln -sfn "$releases/$release" "$HOME/.local/share/anet/current"
     ln -sfn "$HOME/.local/share/anet/current/anet" "$HOME/.local/bin/anet"
     "$HOME/.local/bin/anet" version
     case ":$PATH:" in

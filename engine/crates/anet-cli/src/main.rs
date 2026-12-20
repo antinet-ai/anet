@@ -1084,14 +1084,11 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
     }
     let mut client = connect(&options).await?;
     // Without --name the file's own name is used, and without --version
-    // the next free one (specs/0147, TWI-13); both are said below.
+    // the service takes the store's next free one (specs/0147, TWI-13);
+    // both are said below.
     let name = match &options.name {
         Some(name) => name.clone(),
         None => name_from_file(Path::new(file))?,
-    };
-    let version = match options.version {
-        Some(version) => version,
-        None => pull::next_version(&mut client, &name).await?,
     };
     if options.for_board != options.ports.is_some() {
         return Err(CliError::Usage(
@@ -1102,7 +1099,7 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
     let import = anet_client::ModelImport {
         model: PathBuf::from(file),
         name: name.clone(),
-        version,
+        version: options.version,
         role: options.role.clone(),
         projector: options.projector.clone(),
         drafter,
@@ -1111,14 +1108,17 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
         source: None,
     };
     eprintln!(
-        "anet: sending {} to be signed and imported as {name} v{version}",
+        "anet: sending {} to be signed and imported as {name}",
         import.model.display()
     );
     let imported = client.import_model(&import).await?;
-    let (Some(role), Some(digest)) = (imported["role"].as_str(), imported["digest"].as_str())
-    else {
+    let (Some(version), Some(role), Some(digest)) = (
+        imported["version"].as_u64(),
+        imported["role"].as_str(),
+        imported["digest"].as_str(),
+    ) else {
         return Err(AnetError::Answer(format!(
-            "the import answer names no role or digest: {imported}"
+            "the import answer names no version, role or digest: {imported}"
         ))
         .into());
     };

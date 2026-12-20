@@ -55,19 +55,6 @@ impl Progress for Bar {
     }
 }
 
-/// The version the next import of `name` takes: one past the highest
-/// stored, or 1 (TWI-13).
-pub async fn next_version(client: &mut Client, name: &str) -> Result<u64, CliError> {
-    let highest = client
-        .models()
-        .await?
-        .iter()
-        .filter(|model| model["id"] == name)
-        .filter_map(|model| model["version"].as_u64())
-        .max();
-    Ok(highest.map_or(1, |version| version + 1))
-}
-
 /// A private folder for downloads in progress: the site's own home for a
 /// personal site, else one under the account's temporary folder.
 fn staging_folder(options: &Options) -> Result<PathBuf, CliError> {
@@ -95,7 +82,6 @@ pub async fn pull_model(options: &Options, text: &str) -> Result<String, CliErro
     let https = HttpsClient::new()?;
     let pinned = anet_pull::resolve(&reference, &https).await?;
     let name = store_name(&reference, &pinned)?;
-    let version = next_version(&mut client, &name).await?;
     let staging = staging_folder(options)?;
     let mut bar = Bar {
         label: name.clone(),
@@ -113,27 +99,35 @@ pub async fn pull_model(options: &Options, text: &str) -> Result<String, CliErro
         .to_string(),
         licence: pinned.licence.clone(),
     };
-    let imported = import_checked(&mut client, &path, &name, version, None, source).await;
+    let imported = import_checked(&mut client, &path, &name, None, source).await;
     std::fs::remove_file(&path).map_err(io_error("remove", &path))?;
-    imported?;
-    eprintln!("anet: pulled {name} v{version} from {}", pinned.repository);
+    let imported = imported?;
+    eprintln!(
+        "anet: pulled {name} v{} ({}) from {}",
+        imported.version, imported.role, pinned.repository
+    );
     Ok(name)
+}
+
+/// What the service stored a checked model as: the version and role it chose.
+struct Imported {
+    version: u64,
+    role: String,
 }
 
 async fn import_checked(
     client: &mut Client,
     model: &Path,
     name: &str,
-    version: u64,
     projector: Option<PathBuf>,
     source: ModelSource,
-) -> Result<(), CliError> {
+) -> Result<Imported, CliError> {
     eprintln!("anet: checking and signing {name}");
-    client
+    let answer = client
         .import_model(&ModelImport {
             model: model.to_path_buf(),
             name: name.to_string(),
-            version,
+            version: None,
             role: None,
             projector,
             drafter: None,
@@ -142,7 +136,16 @@ async fn import_checked(
             source: Some(source),
         })
         .await?;
-    Ok(())
+    match (answer["version"].as_u64(), answer["role"].as_str()) {
+        (Some(version), Some(role)) => Ok(Imported {
+            version,
+            role: role.to_string(),
+        }),
+        _ => Err(AnetError::Answer(format!(
+            "the service's import answer names no version and role: {answer}"
+        ))
+        .into()),
+    }
 }
 
 /// `anet pull <model>`: on a machine with no site, a personal site is
@@ -209,7 +212,6 @@ pub async fn import_local_store(options: &Options) -> Result<(), CliError> {
     }
     let mut client = connect(options).await?;
     for model in models {
-        let version = next_version(&mut client, &model.name).await?;
         eprintln!("anet: copying {} ({} MiB)", model.name, model.size >> 20);
         let source = ModelSource {
             url: format!("local:{}", model.manifest.display()),
@@ -217,16 +219,18 @@ pub async fn import_local_store(options: &Options) -> Result<(), CliError> {
             digest_source: "local-copy".to_string(),
             licence: None,
         };
-        import_checked(
+        let imported = import_checked(
             &mut client,
             &model.blob,
             &model.name,
-            version,
             model.projector.clone(),
             source,
         )
         .await?;
-        println!("imported {} v{version}", model.name);
+        println!(
+            "imported {} v{} ({})",
+            model.name, imported.version, imported.role
+        );
     }
     Ok(())
 }

@@ -205,9 +205,13 @@ pub fn become_enterprise(home: &SiteHome, admin: Option<&str>) -> Result<(), Cli
     std::fs::remove_file(&keys_path).map_err(io_error("remove", &keys_path))?;
     let marker = home.root().join(PERSONAL_MARKER);
     std::fs::remove_file(&marker).map_err(io_error("remove", &marker))?;
+    // Without --socket an enterprise service opens the system socket, which
+    // only the service account can create, so the site's own one is named.
     eprintln!(
-        "anet: {} is now an enterprise site with SecurityAdmin {admin:?}; start it with `anet serve` or install it with `anet service install`",
-        home.root().display()
+        "anet: {} is now an enterprise site with SecurityAdmin {admin:?}; start it with `anet serve --home {} --socket {}`",
+        home.root().display(),
+        home.root().display(),
+        socket_path(home)?.display()
     );
     Ok(())
 }
@@ -244,6 +248,39 @@ fn service_answers(socket: &Path) -> bool {
 
 trait ReadWrite: std::io::Read + Write {}
 impl<T: std::io::Read + Write> ReadWrite for T {}
+
+/// Windows gives a new process every inheritable handle its parent holds,
+/// so the detached service would keep this command's standard output open,
+/// and a program reading `anet run` through a pipe would wait until the
+/// service ends (found on Windows 11, 2026-12-20). The command still uses
+/// the handles itself; only their inheritance is switched off.
+#[cfg(windows)]
+fn keep_standard_handles_from_children() -> Result<(), CliError> {
+    use windows_sys::Win32::Foundation::{
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for (which, name) in [
+        (STD_INPUT_HANDLE, "standard input"),
+        (STD_OUTPUT_HANDLE, "standard output"),
+        (STD_ERROR_HANDLE, "standard error"),
+    ] {
+        // SAFETY: GetStdHandle only reads the process's own handle table.
+        let handle = unsafe { GetStdHandle(which) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        // SAFETY: the handle is this process's own standard handle, open for its lifetime.
+        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            return Err(io_error("keep from the service", Path::new(name))(
+                std::io::Error::last_os_error(),
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// Starts the personal site's service in the background when nothing
 /// answers on its socket, and waits until it does (TWI-1). Its output goes
@@ -282,6 +319,7 @@ pub fn ensure_service(home: &SiteHome) -> Result<(), CliError> {
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        keep_standard_handles_from_children()?;
     }
     let mut child = command
         .spawn()

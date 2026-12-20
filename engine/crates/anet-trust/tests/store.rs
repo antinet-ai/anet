@@ -1076,3 +1076,46 @@ fn removal_needs_the_store_changing_permit() {
         "{result:?}"
     );
 }
+
+/// specs/0147, TWI-13: an import with no version takes one past the highest
+/// its signer ever imported for the role, also once that bundle is removed,
+/// so a removed version is never handed out again.
+#[test]
+fn the_next_free_version_is_past_every_version_ever_imported() {
+    let site = Site::new();
+    let store = site.store();
+    let vendor = site.vendor.public_keys().unwrap().key_ids();
+    let next = |store: &ModelStore| {
+        store
+            .next_version(
+                &site.access.engineer,
+                &ModelRole::explanation(),
+                BundleKind::Base,
+                &vendor,
+            )
+            .unwrap()
+    };
+    assert_eq!(next(&store), 1);
+
+    let (first, _) = site.base("base-one", 1);
+    store.import(&site.access.engineer, &first).unwrap();
+    let (second, second_digest) = site.base("base-two", next(&store));
+    store.import(&site.access.engineer, &second).unwrap();
+    assert_eq!(next(&store), 3);
+
+    store
+        .remove(&site.access.engineer, second_digest, &BTreeSet::new())
+        .unwrap();
+    assert_eq!(next(&store), 3);
+    assert_eq!(
+        store
+            .next_version(
+                &site.access.engineer,
+                &ModelRole::embedding(),
+                BundleKind::Base,
+                &vendor,
+            )
+            .unwrap(),
+        1
+    );
+}

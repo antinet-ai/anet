@@ -34,7 +34,8 @@ const PIECES_AHEAD: usize = 4;
 pub struct ModelImport {
     pub model: PathBuf,
     pub name: String,
-    pub version: u64,
+    /// `None` takes the store's next free version, which the answer names.
+    pub version: Option<u64>,
     /// `explanation` (the service's default) or `embedding`.
     pub role: Option<String>,
     pub projector: Option<PathBuf>,
@@ -203,13 +204,15 @@ impl Client {
         }
         let mut description = serde_json::json!({
             "name": import.name,
-            "version": import.version,
             "role": import.role,
             "files": files
                 .iter()
                 .map(|file| serde_json::json!({ "name": file.wire_name, "size": file.size }))
                 .collect::<Vec<_>>(),
         });
+        if let Some(version) = import.version {
+            description["version"] = serde_json::Value::from(version);
+        }
         // Sent only for a board model, so a service from before specs/0133 still takes the rest.
         if import.for_board {
             description["for_board"] = serde_json::Value::Bool(true);

@@ -6,7 +6,7 @@
 
 use crate::errors::ServeError;
 use anet_explain::memory::LoadEstimate;
-use anet_trust::ServeSettings;
+use anet_trust::{ModelRole, ServeSettings};
 use serde::Deserialize;
 use std::io::Read;
 use std::num::NonZeroU32;
@@ -49,13 +49,16 @@ pub fn check_allowed(source: &PullSource, settings: &ServeSettings) -> Result<()
 }
 
 /// The staged model's SHA-256, header and memory need, against the source
-/// and the engine's budget.
+/// and the engine's budget. Answers with the role the model is stored under
+/// when the request names none: an embedding model's header gives a pooling
+/// type, which no chat model's does, so a copied or pulled embedding model
+/// is not stored as a chat model (TWI-11).
 pub fn check_staged(
     model: &Path,
     source: &PullSource,
     settings: &ServeSettings,
     budget_bytes: u64,
-) -> Result<(), ServeError> {
+) -> Result<ModelRole, ServeError> {
     let actual = sha256_of(model)?;
     if actual != source.sha256 {
         return Err(refused(format!(
@@ -63,11 +66,20 @@ pub fn check_staged(
             source.sha256
         )));
     }
-    anet_gguf::read(model).map_err(|error| {
+    let header = anet_gguf::read(model).map_err(|error| {
         refused(format!(
             "the pulled model is not a GGUF model anet can read: {error}"
         ))
     })?;
+    let architecture = header
+        .string("general.architecture")
+        .map_err(|error| refused(format!("the pulled model's header: {error}")))?
+        .ok_or_else(|| refused("the pulled model's header names no general.architecture"))?;
+    let role = if header.get(&format!("{architecture}.pooling_type")).is_some() {
+        ModelRole::embedding()
+    } else {
+        ModelRole::explanation()
+    };
     let repack = matches!(settings.device, anet_trust::ServeDevice::Cpu) && settings.repack;
     let sequences = NonZeroU32::new(settings.sequences_per_model).unwrap_or(NonZeroU32::MIN);
     let estimate = LoadEstimate::for_file(model, repack, settings.context_tokens, sequences)
@@ -85,7 +97,7 @@ pub fn check_staged(
             budget_bytes >> 20
         )));
     }
-    Ok(())
+    Ok(role)
 }
 
 fn sha256_of(path: &Path) -> Result<String, ServeError> {

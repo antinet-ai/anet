@@ -205,6 +205,26 @@ impl ModelStore {
         }
     }
 
+    /// The version an import signed by `signer` takes when the importer names none: one past the
+    /// highest that signer ever imported for `role` and `kind`, which the store keeps after the
+    /// bundle itself is removed, or 1 (specs/0147, TWI-13). The caller must be permitted
+    /// `ImportBundle`, and must keep other imports out until its own is done.
+    pub fn next_version(
+        &self,
+        session: &Session,
+        role: &ModelRole,
+        kind: BundleKind,
+        signer: &SignerKeyIds,
+    ) -> Result<u64, StoreError> {
+        self.access
+            .authorize(session, Action::ImportBundle, Resource::Engine)?;
+        let _store_lock = self.lock()?;
+        let state = self.read_state()?;
+        Ok(state
+            .highest(role, kind, signer)
+            .map_or(1, |highest| highest.version.saturating_add(1)))
+    }
+
     /// Every bundle in the store whose envelope verifies under the anchors,
     /// for a caller permitted `ReadModels` (specs/0015, SRV-14). Signatures
     /// are checked here; the files are re-hashed by `verified_bundle` at

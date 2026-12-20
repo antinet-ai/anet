@@ -255,7 +255,9 @@ pub struct UnloadResponse {
 #[serde(deny_unknown_fields)]
 pub struct ModelImportDescription {
     pub name: String,
-    pub version: u64,
+    /// Left out, the store's next free version for the role (specs/0147, TWI-13).
+    #[serde(default)]
+    pub version: Option<u64>,
     /// `explanation` (the default) or `embedding` (VEN-20), `micro-chat`, or a task's role for a
     /// board model.
     pub role: Option<String>,

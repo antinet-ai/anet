@@ -18,7 +18,7 @@ concurrency:
 
 env:
   PUBLIC_REPOSITORY: antinet-ai/anet
-  SOURCE_REPOSITORY: antinet-ai/antinet
+  SOURCE_REPOSITORY: antinet-ai/anet
   RUST_TOOLCHAIN: "1.98.0"
 
 jobs:
