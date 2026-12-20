@@ -17,6 +17,7 @@ pub mod llm;
 pub mod memory;
 pub mod prefix_park;
 mod prefix_store;
+pub mod rank;
 mod reasoning_split;
 pub mod sampler_config;
 pub mod shared_steps;
@@ -423,6 +424,15 @@ pub mod test_utils {
 
     pub fn load_test_embedding_model() -> Arc<Model> {
         Arc::clone(&TEST_EMBEDDING_MODEL)
+    }
+
+    /// The reranker named by `ANET_TEST_RERANK_MODEL` (specs/0149,
+    /// RRK-11), loaded once per test binary.
+    static TEST_RERANK_MODEL: LazyLock<Arc<Model>> =
+        LazyLock::new(|| load_model_named_by("ANET_TEST_RERANK_MODEL", "a reranker"));
+
+    pub fn load_test_rerank_model() -> Arc<Model> {
+        Arc::clone(&TEST_RERANK_MODEL)
     }
 
     /// Load the test model on the CPU, using every core

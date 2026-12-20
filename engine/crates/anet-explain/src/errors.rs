@@ -173,6 +173,13 @@ pub enum InitWorkerError {
         "The model's pooling is {0:?}, which gives no sequence embedding, so it is not an embedding model"
     )]
     NotAnEmbeddingModel(String),
+    /// RRK-2: the file has no scoring head with one output.
+    #[error("The model is not a reranker anet can run: {0}")]
+    NotAReranker(#[from] crate::rank::RankHeadError),
+    #[error("The reranker's context pools as {0}, not rank")]
+    NotRankPooled(String),
+    #[error("The reranker's pair format is unusable: {0}")]
+    RerankFormat(String),
 }
 
 /// A conversation the chat runtime will not read. It carries no content,
@@ -571,6 +578,8 @@ pub enum EmbedError {
     ZeroVector,
     #[error("The embedding worker is gone")]
     WorkerGone,
+    #[error("This model is loaded as a reranker, not an embedding model")]
+    NotAnEmbeddingModel,
 }
 
 /// Why a bundle's `mmproj.gguf` could not be used beside its model

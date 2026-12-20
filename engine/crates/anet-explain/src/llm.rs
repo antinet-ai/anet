@@ -5,19 +5,19 @@ use crate::errors::{
 use crate::grammar_engine::GrammarEngine;
 use crate::memory;
 use crate::tokenizer::ProjectorCapabilities;
+use anet_lm::backend::LmBackend;
+use anet_lm::batch::LmBatch;
+use anet_lm::context::params::{LmContextParams, LmPoolingType};
+use anet_lm::context::LmContext;
+use anet_lm::model::params::LmModelParams;
+use anet_lm::model::LmModel;
+use anet_lm::token::LmToken;
 use anet_trust::errors::SecurityLogError;
 use anet_trust::{
     Action, BundleKind, ModelRole, Resource, SecurityEvent, SecurityEventKind, SecurityLog,
     Session, Sha256Digest, VerifiedBundle,
 };
 use lazy_static::lazy_static;
-use anet_lm::context::params::{LmContextParams, LmPoolingType};
-use anet_lm::context::LmContext;
-use anet_lm::backend::LmBackend;
-use anet_lm::batch::LmBatch;
-use anet_lm::model::params::LmModelParams;
-use anet_lm::model::LmModel;
-use anet_lm::token::LmToken;
 use std::num::NonZeroU32;
 use std::pin::pin;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -122,6 +122,9 @@ pub struct Model {
     pub(crate) budget: Arc<EngineBudget>,
     shape: memory::ModelShape,
     model_memory: memory::ModelMemory,
+    /// The scoring head the file carries, read from its header at load, so
+    /// a reranker is checked in every runtime that loads it (RRK-2).
+    rank_head: crate::rank::RankHead,
     /// The model's vocabulary as the grammar engine reads it and the
     /// grammars compiled against it, made at the first request with a
     /// grammar (specs/0063, GRD-8).
@@ -280,6 +283,10 @@ impl Model {
     /// What the header says about the model's caches (specs/0022).
     pub fn shape(&self) -> &memory::ModelShape {
         &self.shape
+    }
+
+    pub fn rank_head(&self) -> &crate::rank::RankHead {
+        &self.rank_head
     }
 
     /// The weights and repack copies the load was estimated at (MEM-2,
@@ -744,6 +751,7 @@ fn entry_bytes_of(files: &dyn ModelFiles) -> Result<u64, MemoryError> {
 /// The header facts a load rests on, read before anything is reserved.
 struct ModelPlan {
     shape: memory::ModelShape,
+    rank_head: crate::rank::RankHead,
     model_memory: memory::ModelMemory,
     projector_header: Option<ProjectorHeader>,
     device: PlannedDevice,
@@ -764,6 +772,7 @@ fn plan_model(files: &dyn ModelFiles, device: ComputeDevice) -> Result<ModelPlan
     // the process on an expert layout it cannot hold (specs/0126, MOE-4).
     let experts = anet_gguf::experts::expert_layout(&header).map_err(MemoryError::from)?;
     let shape = memory::ModelShape::from_header(&header)?;
+    let rank_head = crate::rank::RankHead::of(&header).map_err(MemoryError::Header)?;
     let weights = plan_weights(&header, experts.is_some(), &shape, files, device)?;
     drop(header);
     let projector_header = read_projector_header(files)?;
@@ -775,6 +784,7 @@ fn plan_model(files: &dyn ModelFiles, device: ComputeDevice) -> Result<ModelPlan
     });
     Ok(ModelPlan {
         shape,
+        rank_head,
         model_memory: weights.model_memory,
         projector_header,
         device: weights.device,
@@ -984,6 +994,7 @@ fn load_planned(
     // nothing (specs/0004, CAP-3; specs/0022, MEM-6).
     let ModelPlan {
         shape,
+        rank_head,
         model_memory,
         projector_header,
         device: planned_device,
@@ -1058,9 +1069,7 @@ fn load_planned(
     #[cfg(windows)]
     let loaded = {
         let verified_stream = VerifiedCFile::open(files.entry_file())?;
-        unsafe {
-            LmModel::load_from_file_ptr(&LM_BACKEND, verified_stream.0.cast(), &model_params)
-        }
+        unsafe { LmModel::load_from_file_ptr(&LM_BACKEND, verified_stream.0.cast(), &model_params) }
     };
     let language_model = loaded.map_err(|e| {
         let error_msg = format!(
@@ -1133,6 +1142,7 @@ fn load_planned(
         budget: Arc::clone(budget),
         shape,
         model_memory,
+        rank_head,
         grammar_engine: std::sync::OnceLock::new(),
         reserved_bytes: memory.bytes(),
         _memory: memory,
@@ -1156,9 +1166,8 @@ fn load_through_verified_chunks(
         crate::chunk_stream::ChunkStream::open(chunks).map_err(LoadModelError::VerifiedStream)?;
     // SAFETY: the stream stays open until after the call returns, and the
     // runtime reads it only during the call.
-    let loaded = unsafe {
-        LmModel::load_from_file_ptr(&LM_BACKEND, stream.as_ptr().cast(), model_params)
-    };
+    let loaded =
+        unsafe { LmModel::load_from_file_ptr(&LM_BACKEND, stream.as_ptr().cast(), model_params) };
     if let Some(failure) = stream.take_failure() {
         return Err(LoadModelError::ChangedAfterVerification(failure));
     }
@@ -1340,9 +1349,13 @@ pub enum WriteOutput {
 }
 
 impl<'a> Worker<'a> {
+    /// A context that reads each input whole into one pooled output:
+    /// `Unspecified` takes the model's own pooling (an embedding model,
+    /// VEN-24), `Rank` its classification head (a reranker, RRK-10).
     pub(crate) fn new_embedding(
         model: &'a Model,
         n_ctx: u32,
+        pooling: LmPoolingType,
     ) -> Result<Worker<'a>, InitWorkerError> {
         info!("Initializing the embedding context");
 
@@ -1389,11 +1402,8 @@ impl<'a> Worker<'a> {
             .with_kv_unified(sequences.get() > 1)
             .with_flash_attention_policy(FlashAttention::for_placement(model.placement).policy())
             .with_embeddings(true)
-            // The model's own pooling, from its metadata (VEN-24).
-            .with_pooling_type(LmPoolingType::Unspecified);
-        let ctx = model
-            .language_model
-            .new_context(&LM_BACKEND, ctx_params)?;
+            .with_pooling_type(pooling);
+        let ctx = model.language_model.new_context(&LM_BACKEND, ctx_params)?;
         let big_batch = LmBatch::new(ctx.n_ctx() as usize, 1);
 
         Ok(Worker {
@@ -1442,8 +1452,7 @@ mod tests {
 
             let file = unsafe { libc::fopen(c_path.as_ptr(), c"rb".as_ptr()) };
             assert!(!file.is_null(), "Failed to open the test model {path}");
-            let by_file =
-                unsafe { LmModel::load_from_file_ptr(&LM_BACKEND, file.cast(), &params) };
+            let by_file = unsafe { LmModel::load_from_file_ptr(&LM_BACKEND, file.cast(), &params) };
             assert_eq!(
                 unsafe { libc::fclose(file) },
                 0,

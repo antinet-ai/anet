@@ -36,6 +36,8 @@ impl ModelRole {
     pub const INFERENCE_RUNTIME: &'static str = "inference-runtime";
     /// A model that turns text into vectors (specs/0023, VEN-20).
     pub const EMBEDDING: &'static str = "embedding";
+    /// A model that scores how well a document answers a query (specs/0149, RRK-1).
+    pub const RERANKING: &'static str = "reranking";
     /// A model that turns speech into text (specs/0097).
     pub const TRANSCRIPTION: &'static str = "transcription";
     /// A chat model that runs on a microcontroller board plugged in over USB (specs/0073, DGW-1).
@@ -69,6 +71,10 @@ impl ModelRole {
         Self(Self::EMBEDDING.to_string())
     }
 
+    pub fn reranking() -> Self {
+        Self(Self::RERANKING.to_string())
+    }
+
     pub fn transcription() -> Self {
         Self(Self::TRANSCRIPTION.to_string())
     }
@@ -93,6 +99,17 @@ impl ModelRole {
         self.0 == Self::EMBEDDING
     }
 
+    pub fn is_reranking(&self) -> bool {
+        self.0 == Self::RERANKING
+    }
+
+    /// A model read whole per input into one pooled output, a vector or a
+    /// score, with no generation and no prefix store: embedding and
+    /// reranking models.
+    pub fn is_pooled(&self) -> bool {
+        self.is_embedding() || self.is_reranking()
+    }
+
     pub fn is_transcription(&self) -> bool {
         self.0 == Self::TRANSCRIPTION
     }
@@ -101,10 +118,11 @@ impl ModelRole {
         self.0 == Self::MICRO_CHAT
     }
 
-    /// Whether the chat runtime loads bundles of this role: explanation
-    /// and embedding models are both GGUF files it reads (VEN-20).
+    /// Whether the chat runtime loads bundles of this role: explanation,
+    /// embedding and reranking models are all GGUF files it reads (VEN-20,
+    /// RRK-1).
     pub fn is_language_model(&self) -> bool {
-        self.is_explanation() || self.is_embedding()
+        self.is_explanation() || self.is_pooled()
     }
 }
 
@@ -452,6 +470,9 @@ mod tests {
         }
         assert!(ModelRole::explanation().is_explanation());
         assert!(ModelRole::inference_runtime().is_inference_runtime());
+        let reranking = ModelRole::new("reranking").unwrap();
+        assert!(reranking.is_reranking() && reranking.is_pooled() && reranking.is_language_model());
+        assert!(!reranking.is_embedding() && !ModelRole::explanation().is_pooled());
         assert!(!ModelRole::new("alarm-decision").unwrap().is_explanation());
         let parsed: ModelRole = serde_json::from_str("\"sensor-pattern\"").unwrap();
         assert_eq!(parsed.to_string(), "sensor-pattern");
