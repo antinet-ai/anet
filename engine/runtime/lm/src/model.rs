@@ -204,6 +204,27 @@ impl LmModel {
         LmToken(token)
     }
 
+    /// Whether the vocabulary puts its start token before a text it
+    /// tokenizes with special tokens added.
+    #[must_use]
+    pub fn adds_bos(&self) -> bool {
+        unsafe { anet_lm_sys::lm_vocab_get_add_bos(self.vocab_ptr()) }
+    }
+
+    /// Whether the vocabulary puts its end token after a text it tokenizes
+    /// with special tokens added.
+    #[must_use]
+    pub fn adds_eos(&self) -> bool {
+        unsafe { anet_lm_sys::lm_vocab_get_add_eos(self.vocab_ptr()) }
+    }
+
+    /// Whether the vocabulary puts its separator token between the two
+    /// texts of a pair.
+    #[must_use]
+    pub fn adds_sep(&self) -> bool {
+        unsafe { anet_lm_sys::lm_vocab_get_add_sep(self.vocab_ptr()) }
+    }
+
     /// Convert single token to a string.
     ///
     /// # Errors
@@ -754,11 +775,13 @@ impl LmModel {
         &self,
         name: Option<&str>,
     ) -> Result<LmChatTemplate, ChatTemplateError> {
-        let name_cstr = name.map(CString::new);
-        let name_ptr = match name_cstr {
-            Some(Ok(name)) => name.as_ptr(),
-            _ => std::ptr::null(),
-        };
+        // The name must outlive the call: a CString moved into a match arm
+        // is freed at the arm's end, which left the runtime reading freed
+        // memory and missing named templates such as `rerank` (specs/0149).
+        let name_cstr = name.map(CString::new).transpose()?;
+        let name_ptr = name_cstr
+            .as_ref()
+            .map_or(std::ptr::null(), |name| name.as_ptr());
         let result =
             unsafe { anet_lm_sys::lm_model_chat_template(self.model.as_ptr(), name_ptr) };
 
