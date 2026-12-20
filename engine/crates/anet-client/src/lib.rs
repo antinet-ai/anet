@@ -21,8 +21,10 @@ mod errors;
 mod import;
 #[cfg(all(test, unix))]
 mod lifecycle_tests;
+mod rerank;
 #[cfg(all(test, unix))]
 mod scripted_service;
+mod site_home;
 mod typed;
 
 pub use chat::{
@@ -34,6 +36,8 @@ pub use connection::{ConnectOptions, DEFAULT_SOCKET};
 pub use decisions::{Action, Decision, Explanation};
 pub use errors::AnetError;
 pub use import::{ModelImport, ModelSource};
+pub use rerank::{RerankDocument, RerankRequest, RerankResult, RerankUsage, Reranked};
+pub use site_home::default_site_home;
 pub use typed::{Question, TypedAnswer, TypedDecision, TypedValue};
 
 use bytes::Bytes;
@@ -248,6 +252,16 @@ impl Client {
             "embeddings",
         )?;
         chat::vectors_in_order(answer, texts.len())
+    }
+
+    /// Each document's score against the query, best first (specs/0149).
+    pub async fn rerank(&mut self, request: &RerankRequest) -> Result<Reranked, AnetError> {
+        let body = serde_json::to_value(request)
+            .map_err(|error| AnetError::Request(format!("the rerank request: {error}")))?;
+        read(
+            &self.call("POST", "/v1/rerank", Some(&body)).await?,
+            "rerank",
+        )
     }
 
     async fn listed(&mut self, path: &str) -> Result<Vec<serde_json::Value>, AnetError> {

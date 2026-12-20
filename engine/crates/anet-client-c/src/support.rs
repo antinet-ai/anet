@@ -7,6 +7,7 @@ use std::ffi::{CStr, CString, c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Why a call failed, before it is handed to C.
+#[derive(Debug)]
 pub(crate) struct Failure {
     pub(crate) status: c_int,
     pub(crate) code: Option<String>,

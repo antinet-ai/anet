@@ -43,7 +43,9 @@ impl Default for ConnectOptions {
 }
 
 impl ConnectOptions {
-    /// The options' socket, else `ANET_SOCKET`, else the platform's default.
+    /// The options' socket, else `ANET_SOCKET`, else this account's
+    /// personal site's socket where it exists (specs/0151, QIN-4), else the
+    /// platform's default.
     pub fn resolved_socket(&self) -> PathBuf {
         if let Some(socket) = &self.socket {
             return socket.clone();
@@ -52,10 +54,29 @@ impl ConnectOptions {
             Some(from_environment) if !from_environment.is_empty() => {
                 PathBuf::from(from_environment)
             }
-            _ => PathBuf::from(DEFAULT_SOCKET),
+            _ => personal_socket().unwrap_or_else(|| PathBuf::from(DEFAULT_SOCKET)),
         }
     }
 }
+
+/// The socket of this account's personal site, where one is listening in
+/// its default home. Windows names a personal pipe for the account's SID,
+/// so there `ANET_SOCKET` names it (specs/0151).
+#[cfg(unix)]
+fn personal_socket() -> Option<PathBuf> {
+    let account_home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty())?;
+    let socket = crate::default_site_home(&account_home)?.join(PERSONAL_SOCKET);
+    socket.exists().then_some(socket)
+}
+
+#[cfg(windows)]
+fn personal_socket() -> Option<PathBuf> {
+    None
+}
+
+/// A personal site's socket in its home (specs/0147).
+#[cfg(unix)]
+pub const PERSONAL_SOCKET: &str = "anet.sock";
 
 /// A request body: whole bytes for most calls, a stream read from disk for
 /// a model import (specs/0067, TMF-9).

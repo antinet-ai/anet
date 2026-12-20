@@ -11,7 +11,7 @@
 
 mod support;
 
-use anet_client::{Action, ChatRequest, Client, ConnectOptions, Question};
+use anet_client::{Action, ChatRequest, Client, ConnectOptions, Question, RerankRequest};
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -261,6 +261,36 @@ pub unsafe extern "C" fn anet_client_embeddings(
     }
 }
 
+fn rerank_request(request_json: &str) -> Result<RerankRequest, Failure> {
+    serde_json::from_str(request_json)
+        .map_err(|error| argument(format!("request_json is not a rerank request: {error}")))
+}
+
+/// `request_json` holds `query` and `documents`, and optionally `model`,
+/// `top_n`, `return_documents`, `max_tokens_per_doc` and `truncate`; the
+/// answer is the results, best first.
+///
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_client_rerank(
+    client: *mut AnetClient,
+    request_json: *const c_char,
+    error: *mut *mut AnetError,
+) -> *mut c_char {
+    // SAFETY: the arguments follow the header's contract.
+    unsafe {
+        guarded(error, std::ptr::null_mut(), || {
+            let request = rerank_request(text(request_json, "request_json")?)?;
+            let reranked = with_client(client, async |connection| {
+                Ok(connection.rerank(&request).await?)
+            })?;
+            answer(&reranked)
+        })
+    }
+}
+
 /// # Safety
 ///
 /// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
@@ -473,5 +503,112 @@ pub unsafe extern "C" fn anet_string_free(text: *mut c_char) {
     if !text.is_null() {
         // SAFETY: the string came from this library and is freed once.
         drop(unsafe { CString::from_raw(text) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anet_client::{RerankDocument, RerankResult, RerankUsage, Reranked};
+    use std::ffi::CStr;
+
+    fn refusal_of(request_json: &str) -> String {
+        match rerank_request(request_json) {
+            Err(failure) => failure.message,
+            Ok(request) => panic!("{request_json} was read as {request:?}"),
+        }
+    }
+
+    /// specs/0149 RRK-15: a request needs only the query and the documents,
+    /// takes the same defaults as the Rust SDK, and refuses a field it does
+    /// not name instead of dropping it.
+    #[test]
+    fn a_rerank_request_takes_the_defaults_and_refuses_unknown_fields() {
+        let plain = rerank_request(r#"{"query": "seal", "documents": ["a", "b"]}"#).unwrap();
+        assert_eq!(
+            plain,
+            RerankRequest::new("seal", vec!["a".to_string(), "b".to_string()])
+        );
+        let full = rerank_request(
+            r#"{"model": "bge", "query": "seal", "documents": ["a"], "top_n": 1,
+                "return_documents": true, "max_tokens_per_doc": 64, "truncate": false}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            full,
+            RerankRequest::new("seal", vec!["a".to_string()])
+                .model("bge")
+                .top_n(1)
+                .return_documents()
+                .max_tokens_per_doc(64)
+                .refuse_long_documents()
+        );
+        assert!(
+            refusal_of(r#"{"query": "seal", "documents": ["a"], "top_k": 1}"#).contains("top_k")
+        );
+        assert!(refusal_of(r#"{"documents": ["a"]}"#).contains("query"));
+        assert!(
+            refusal_of(r#"{"query": "seal", "documents": ["a"], "top_n": -1}"#)
+                .contains("rerank request")
+        );
+    }
+
+    /// The answer handed to C is the results as the service wrote them, a
+    /// document's text only where it was returned.
+    #[test]
+    fn the_rerank_answer_leaves_out_text_that_was_not_returned() {
+        let reranked = Reranked {
+            model: "bge".to_string(),
+            results: vec![
+                RerankResult {
+                    index: 1,
+                    relevance_score: 0.5,
+                    truncated: false,
+                    document: Some(RerankDocument {
+                        text: "b".to_string(),
+                    }),
+                },
+                RerankResult {
+                    index: 0,
+                    relevance_score: 0.25,
+                    truncated: true,
+                    document: None,
+                },
+            ],
+            usage: RerankUsage {
+                prompt_tokens: 9,
+                total_tokens: 9,
+                truncated_documents: 1,
+            },
+        };
+        let written = answer(&reranked).unwrap();
+        // SAFETY: `answer` returned an owned C string, read and freed once here.
+        let text = unsafe { CString::from_raw(written) }.into_string().unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            serde_json::json!({
+                "model": "bge",
+                "results": [
+                    {"index": 1, "relevance_score": 0.5, "truncated": false, "document": {"text": "b"}},
+                    {"index": 0, "relevance_score": 0.25, "truncated": true}
+                ],
+                "usage": {"prompt_tokens": 9, "total_tokens": 9, "truncated_documents": 1}
+            })
+        );
+    }
+
+    #[test]
+    fn a_rerank_on_a_null_client_fails_with_an_error() {
+        let request = CString::new(r#"{"query": "seal", "documents": ["a"]}"#).unwrap();
+        let mut error: *mut AnetError = std::ptr::null_mut();
+        // SAFETY: a null client is refused before it is read; `error` is ours.
+        let reranked =
+            unsafe { anet_client_rerank(std::ptr::null_mut(), request.as_ptr(), &mut error) };
+        assert!(reranked.is_null());
+        // SAFETY: the call wrote an error this library made.
+        let message = unsafe { CStr::from_ptr(anet_error_message(error)) };
+        assert_eq!(message.to_str().unwrap(), "client is null");
+        // SAFETY: the error is freed once.
+        unsafe { anet_error_free(error) };
     }
 }

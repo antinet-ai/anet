@@ -13,7 +13,7 @@ mod service;
 mod setup;
 
 use anet_access::terminal;
-use anet_client::{AnetError, ChatRequest, Client, ConnectOptions, Message};
+use anet_client::{AnetError, ChatRequest, Client, ConnectOptions, Message, RerankRequest};
 use anet_serve::{NetworkConfig, ServeConfig, Service, TaskRegistration, WorkerConfig};
 use anet_trust::{BundleKind, RolePatterns, SignerPublicKeys, TrustAnchor};
 use home::SiteHome;
@@ -42,8 +42,9 @@ const USAGE: &str = "usage:
   anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
   anet board key <file> [--as <person>] [--socket <path>]
   anet list [--as <person>] [--socket <path>]
+  anet rerank <query> <document>... [--model <reranker>] [--as <person>] [--socket <path>]
   anet status [--as <person>] [--socket <path>]
-  anet import <model file> --name <name> --version <n> [--role explanation|embedding|micro-chat] [--projector <mmproj gguf>]
+  anet import <model file> --name <name> --version <n> [--role explanation|embedding|reranking|micro-chat] [--projector <mmproj gguf>]
              [--drafter <draft gguf>] [--as <person>] [--socket <path>]
   anet import <model.tflite|model.micro-trees> --for-board --ports <ports.json> --role <task> --name <name> --version <n>
              [--as <person>] [--socket <path>]
@@ -63,8 +64,9 @@ members of one group open the socket (Unix).
 the access store with its first SecurityAdmin (the password is typed twice),
 the site signing key, the model store and the decision records. It prints the
 initial keys of the security log and of the decision records once, for the
-site's auditor. The home is --home, else $ANET_HOME, else .anet in this
-account's home folder. `serve` without folder options serves the site in the
+site's auditor. The home is --home, else $ANET_HOME, else anet/site in the
+platform's data folder (~/.local/share, ~/Library/Application Support or
+%LOCALAPPDATA%), or ~/.anet where an older site already is. `serve` without folder options serves the site in the
 home, decision records included; with them, it takes the four required ones.
 `--worker` runs the language models in a worker process started from that
 executable, and `--worker-cgroup` caps it under a cgroup directory the site
@@ -206,6 +208,7 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
         Some((command, rest)) if command == "serve" => serve(rest).await,
         Some((command, rest)) if command == "run" => chat(rest).await,
         Some((command, rest)) if command == "list" => list(rest).await,
+        Some((command, rest)) if command == "rerank" => rerank(rest).await,
         Some((command, rest)) if command == "status" => status(rest).await,
         Some((command, rest)) if command == "board" => board(rest).await,
         Some((command, rest)) if command == "import" => import(rest).await,
@@ -228,6 +231,8 @@ struct Options {
     max_tokens: Option<u32>,
     think: bool,
     name: Option<String>,
+    /// `anet rerank --model`: the reranker, when the site holds several.
+    model: Option<String>,
     version: Option<u64>,
     role: Option<String>,
     projector: Option<PathBuf>,
@@ -297,6 +302,7 @@ impl Options {
                 }
                 "--think" => options.think = true,
                 "--name" => options.name = Some(value("--name")?),
+                "--model" => options.model = Some(value("--model")?),
                 "--version" => {
                     options.version = Some(parse_number("--version", &value("--version")?)?)
                 }
@@ -928,6 +934,49 @@ async fn list(arguments: &[String]) -> Result<(), CliError> {
             } else {
                 ""
             }
+        );
+    }
+    Ok(())
+}
+
+/// `anet rerank` (specs/0149, RRK-14): each document's score against the
+/// query, best first, with the site's one reranker unless `--model` names
+/// another.
+async fn rerank(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    let Some((query, documents)) = options.positional.split_first() else {
+        return Err(CliError::Usage(
+            "anet rerank needs a query and at least one document".to_string(),
+        ));
+    };
+    if documents.is_empty() {
+        return Err(CliError::Usage(
+            "anet rerank needs at least one document after the query".to_string(),
+        ));
+    }
+    let mut request = RerankRequest::new(query.clone(), documents.to_vec());
+    if let Some(model) = &options.model {
+        request = request.model(model.clone());
+    }
+    let mut client = connect(&options).await?;
+    let reranked = client.rerank(&request).await?;
+    for result in &reranked.results {
+        let document = documents.get(result.index as usize).ok_or_else(|| {
+            AnetError::Answer(format!(
+                "the service answered for document {}, which was not sent",
+                result.index
+            ))
+        })?;
+        println!(
+            "{:.4}  [{}]{}  {}",
+            result.relevance_score,
+            result.index,
+            if result.truncated {
+                " (cut to fit)"
+            } else {
+                ""
+            },
+            document
         );
     }
     Ok(())
