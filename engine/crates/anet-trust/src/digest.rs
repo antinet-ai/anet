@@ -27,6 +27,42 @@ impl Sha256Digest {
     }
 }
 
+/// A SHA-256 taken piece by piece, for bytes that arrive over a connection
+/// and are written as they come, so the file need not be read again to
+/// hash it.
+pub struct Sha256Stream {
+    context: Context,
+    byte_count: u64,
+}
+
+impl Sha256Stream {
+    pub fn new() -> Self {
+        Self {
+            context: Context::new(&SHA256),
+            byte_count: 0,
+        }
+    }
+
+    pub fn update(&mut self, piece: &[u8]) {
+        self.context.update(piece);
+        self.byte_count += piece.len() as u64;
+    }
+
+    /// The digest and the number of bytes hashed.
+    pub fn finish(self) -> (Sha256Digest, u64) {
+        (
+            Sha256Digest::from_aws_lc(self.context.finish()),
+            self.byte_count,
+        )
+    }
+}
+
+impl Default for Sha256Stream {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// At most `byte_limit` bytes are read, so a file that grows beyond its
 /// declared size is caught without reading all of it.
 pub(crate) fn copy_and_hash(

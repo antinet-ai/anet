@@ -11,7 +11,7 @@ use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use anet_trust::BundleKind;
 use anet_trust::micro_model::MICRO_DEVICE_SIGNATURE_FILE;
-use anet_trust::sign::{BundleSpec, sign_bundle_directory};
+use anet_trust::sign::{BundleSpec, sign_bundle_directory_with_digests};
 use anet_trust::{DRAFTER_FILE_NAME, PROJECTOR_FILE_NAME};
 use anet_trust::{ModelRole, SignerKeyPair};
 use axum::Json;
@@ -258,7 +258,7 @@ pub(super) async fn import(
     let role_from_header = description.role.is_none() && !for_board;
     let requested_version = description.version;
     let outcome = async {
-        stage_files(&mut reader, staging.path(), &files).await?;
+        let staged_entries = stage_files(&mut reader, staging.path(), &files).await?;
         let staged_directory = staging.path().to_path_buf();
         let session_for_import = session.clone();
         let pulled = source.clone();
@@ -270,8 +270,14 @@ pub(super) async fn import(
             let mut role = role;
             let staged_entry = staged_directory.join(&entry);
             if let Some(pulled) = &pulled {
+                let staged_sha256 = staged_entries
+                    .iter()
+                    .find(|staged| staged.name == entry)
+                    .map(|staged| staged.sha256)
+                    .ok_or_else(|| refused(format!("{entry} was not staged")))?;
                 let header_role = super::pull_check::check_staged(
                     &staged_entry,
+                    &staged_sha256,
                     pulled,
                     &check_settings,
                     budget_bytes,
@@ -318,7 +324,7 @@ pub(super) async fn import(
             if spec.role.is_micro_chat() || for_board {
                 write_device_signature(&staged_directory, &spec.entry, &signer)?;
             }
-            sign_bundle_directory(&staged_directory, &spec, &signer)?;
+            sign_bundle_directory_with_digests(&staged_directory, &spec, &signer, &staged_entries)?;
             let digest = store.import(&session_for_import, &staged_directory)?;
             Ok::<_, ServeError>((digest, spec.role, version))
         })

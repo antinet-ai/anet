@@ -2,13 +2,13 @@
 //! (specs/0147, TWI-4, TWI-6, TWI-15): the command checked it before it
 //! sent it, and the service checks it again on the bytes it staged, so a
 //! command that was changed or skipped its check cannot put a wrong file
-//! in the store. The service itself never downloads anything.
+//! in the store. The service's digest is taken as the bytes arrive, so the
+//! check reads nothing again (TWI-5). The service itself never downloads anything.
 
 use crate::errors::ServeError;
 use anet_explain::memory::LoadEstimate;
-use anet_trust::{ModelRole, ServeSettings};
+use anet_trust::{ModelRole, ServeSettings, Sha256Digest};
 use serde::Deserialize;
-use std::io::Read;
 use std::num::NonZeroU32;
 use std::path::Path;
 
@@ -54,11 +54,12 @@ pub fn check_allowed(source: &PullSource, settings: &ServeSettings) -> Result<()
 /// none.
 pub fn check_staged(
     model: &Path,
+    staged_sha256: &Sha256Digest,
     source: &PullSource,
     settings: &ServeSettings,
     budget_bytes: u64,
 ) -> Result<ModelRole, ServeError> {
-    let actual = sha256_of(model)?;
+    let actual = staged_sha256.to_string();
     if actual != source.sha256 {
         return Err(refused(format!(
             "the pulled model's SHA-256 is {actual}, but its source gives {}",
@@ -86,27 +87,6 @@ pub fn check_staged(
         )));
     }
     Ok(role)
-}
-
-fn sha256_of(path: &Path) -> Result<String, ServeError> {
-    let mut file = std::fs::File::open(path).map_err(ServeError::io("open", path))?;
-    let mut context = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
-    let mut buffer = vec![0u8; 1 << 20];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(ServeError::io("read", path))?;
-        if read == 0 {
-            break;
-        }
-        context.update(&buffer[..read]);
-    }
-    Ok(context
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
 }
 
 #[cfg(test)]
@@ -140,8 +120,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("m.gguf");
         std::fs::write(&path, b"not a model").unwrap();
+        let staged = Sha256Digest::of_bytes(b"not a model");
         let error = check_staged(
             &path,
+            &staged,
             &source(&"0".repeat(64)),
             &ServeSettings::default(),
             u64::MAX,
@@ -149,10 +131,16 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("SHA-256"), "{error}");
-        let right = sha256_of(&path).unwrap();
-        let error = check_staged(&path, &source(&right), &ServeSettings::default(), u64::MAX)
-            .unwrap_err()
-            .to_string();
+        let right = staged.to_string();
+        let error = check_staged(
+            &path,
+            &staged,
+            &source(&right),
+            &ServeSettings::default(),
+            u64::MAX,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("GGUF"), "{error}");
     }
 }

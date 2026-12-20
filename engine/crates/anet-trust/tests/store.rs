@@ -4,7 +4,7 @@
 
 use anet_test_support::AccessFixture;
 use anet_trust::errors::{AccessError, StoreError, VerifyError};
-use anet_trust::sign::{BundleSpec, sign_bundle_directory};
+use anet_trust::sign::{BundleSpec, sign_bundle_directory, sign_bundle_directory_with_digests};
 use anet_trust::{
     BundleKind, DRAFTER_FILE_NAME, ENVELOPE_FILE_NAME, ModelRole, ModelStore, PROJECTOR_FILE_NAME,
     RolePatterns, SecurityLog, SecurityLogConfig, Sha256Digest, SignerKeyPair, SiteKey,
@@ -200,6 +200,29 @@ fn source_changed_after_signing_is_refused_on_import() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert!(left_in_staging.is_empty(), "{left_in_staging:?}");
+}
+
+#[test]
+fn a_wrong_digest_given_at_signing_is_refused_on_import() {
+    let site = Site::new();
+    let store = site.store();
+    let source = site.sources.join("given-digest");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("model.gguf"), b"weights").unwrap();
+    sign_bundle_directory_with_digests(
+        &source,
+        &base_spec(1),
+        &site.vendor,
+        &[anet_trust::FileEntry {
+            name: "model.gguf".to_string(),
+            size: 7,
+            sha256: Sha256Digest::of_bytes(b"WEIGHTS"),
+        }],
+    )
+    .unwrap();
+
+    let result = store.import(&site.access.engineer, &source);
+    assert!(matches!(result, Err(StoreError::FileDigestMismatch { .. })));
 }
 
 #[test]

@@ -2,6 +2,8 @@
 //! (specs/0032, specs/0047 and specs/0067).
 
 use crate::errors::ServeError;
+use anet_trust::FileEntry;
+use anet_trust::digest::Sha256Stream;
 use axum::body::Body;
 use axum::http::HeaderMap;
 use bytes::Bytes;
@@ -60,24 +62,36 @@ pub(super) async fn read_import_description<Description: DeserializeOwned>(
 /// Writes each file's bytes, in order, to a new private file in `staging`
 /// under the name given beside its size, and refuses a body that goes on
 /// past the last one.
+/// Each file is hashed as its bytes are written, so signing it needs no
+/// second read (specs/0147, TWI-5); the entries come back in `files` order.
 pub(super) async fn stage_files(
     reader: &mut BodyReader,
     staging: &Path,
     files: &[(String, u64)],
-) -> Result<(), ServeError> {
+) -> Result<Vec<FileEntry>, ServeError> {
+    let mut staged_entries = Vec::with_capacity(files.len());
     for (name, size) in files {
         let path = staging.join(name);
         let mut staged = create_staged_file(&path)?;
+        let mut hash = Sha256Stream::new();
         reader
             .read_exact(*size, name, |piece| {
+                hash.update(piece);
                 staged
                     .write_all(piece)
                     .map_err(ServeError::io("write", &path))
             })
             .await?;
         staged.sync_all().map_err(ServeError::io("sync", &path))?;
+        let (sha256, size) = hash.finish();
+        staged_entries.push(FileEntry {
+            name: name.clone(),
+            size,
+            sha256,
+        });
     }
-    reader.expect_end().await
+    reader.expect_end().await?;
+    Ok(staged_entries)
 }
 
 /// The request body read in exact amounts, with a bounded wait for each

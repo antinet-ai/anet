@@ -9,7 +9,7 @@ use super::{AppState, ServeError};
 use crate::peer::ConnectionInfo;
 use crate::typed::{TypedDecision, TypedRequest, typed_task};
 use anet_records::ActionInput;
-use anet_trust::sign::{BundleSpec, sign_bundle_directory};
+use anet_trust::sign::{BundleSpec, sign_bundle_directory_with_digests};
 use anet_trust::typed::{
     TYPED_ENGINE_ONNX, TYPED_ENTRY_FILE, TYPED_FORMAT_VERSION, check_typed_model_name,
 };
@@ -628,7 +628,7 @@ pub(super) async fn import(
             .iter()
             .map(|file| (file.name.clone(), file.size))
             .collect();
-        stage_files(&mut reader, staging.path(), &files).await?;
+        let staged_entries = stage_files(&mut reader, staging.path(), &files).await?;
         let entry_path = staging.path().join(TYPED_ENTRY_FILE);
         let entry_bytes = serde_json::to_vec_pretty(&entry)
             .map_err(|error| refused(format!("the entry could not be written: {error}")))?;
@@ -641,7 +641,7 @@ pub(super) async fn import(
         let store = Arc::clone(&state.store);
         let version = header.version;
         super::import_blocking(Some(import_hold), move || {
-            sign_bundle_directory(
+            sign_bundle_directory_with_digests(
                 &staged_directory,
                 &BundleSpec {
                     role: ModelRole::typed_decision(),
@@ -651,6 +651,7 @@ pub(super) async fn import(
                     entry: TYPED_ENTRY_FILE.to_string(),
                 },
                 &signer,
+                &staged_entries,
             )?;
             Ok::<_, ServeError>(store.import(&session_for_import, &staged_directory)?)
         })

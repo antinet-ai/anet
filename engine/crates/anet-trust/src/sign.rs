@@ -41,6 +41,20 @@ pub fn sign_bundle_directory(
     spec: &BundleSpec,
     signer: &SignerKeyPair,
 ) -> Result<Sha256Digest, SignError> {
+    sign_bundle_directory_with_digests(bundle_directory, spec, signer, &[])
+}
+
+/// `sign_bundle_directory` for a caller that already hashed some of the
+/// files while writing them (specs/0147, TWI-5): those files are listed
+/// with the digests given instead of being read again. A digest that does
+/// not match its file is not trusted past this point: the store hashes
+/// every file again as it copies it in and refuses the bundle.
+pub fn sign_bundle_directory_with_digests(
+    bundle_directory: &Path,
+    spec: &BundleSpec,
+    signer: &SignerKeyPair,
+    hashed_files: &[FileEntry],
+) -> Result<Sha256Digest, SignError> {
     // Everything that can be checked without file contents is checked before
     // hashing starts, because hashing a model can take minutes.
     spec.validate()?;
@@ -65,7 +79,12 @@ pub fn sign_bundle_directory(
     )?;
     let files = bundle_files
         .into_iter()
-        .map(|file| hash_file_entry(&file.path, file.name))
+        .map(
+            |file| match hashed_files.iter().find(|hashed| hashed.name == file.name) {
+                Some(hashed) => hashed_file_entry(&file.path, hashed),
+                None => hash_file_entry(&file.path, file.name),
+            },
+        )
         .collect::<Result<Vec<_>, _>>()?;
 
     let manifest = Manifest {
@@ -130,6 +149,24 @@ fn list_bundle_files(bundle_directory: &Path) -> Result<Vec<BundleFile>, SignErr
         bundle_files.push(BundleFile { name, path });
     }
     Ok(bundle_files)
+}
+
+fn hashed_file_entry(path: &Path, hashed: &FileEntry) -> Result<FileEntry, SignError> {
+    let size = fs::symlink_metadata(path)
+        .map_err(|source| SignError::Io {
+            action: "inspect",
+            path: path.to_path_buf(),
+            source,
+        })?
+        .len();
+    if size != hashed.size {
+        return Err(SignError::HashedSizeMismatch {
+            path: path.to_path_buf(),
+            hashed: hashed.size,
+            found: size,
+        });
+    }
+    Ok(hashed.clone())
 }
 
 fn hash_file_entry(path: &Path, name: String) -> Result<FileEntry, SignError> {
@@ -210,6 +247,60 @@ mod tests {
             result,
             Err(SignError::Manifest(ManifestError::InvalidFileName { name, .. }))
                 if name == "aux.json"
+        ));
+        assert!(!workspace.path().join(ENVELOPE_FILE_NAME).exists());
+    }
+
+    #[test]
+    fn digests_taken_while_writing_sign_the_same_manifest_as_reading_the_files() {
+        let read_workspace = anet_test_support::private_temp_dir();
+        let given_workspace = anet_test_support::private_temp_dir();
+        for workspace in [&read_workspace, &given_workspace] {
+            fs::write(workspace.path().join("model.gguf"), b"weights").unwrap();
+            fs::write(workspace.path().join("mmproj.gguf"), b"projector").unwrap();
+        }
+        let signer = SignerKeyPair::generate().unwrap();
+        let read = sign_bundle_directory(read_workspace.path(), &base_spec(), &signer).unwrap();
+        let mut stream = crate::digest::Sha256Stream::new();
+        stream.update(b"weig");
+        stream.update(b"hts");
+        let (sha256, size) = stream.finish();
+        let given = sign_bundle_directory_with_digests(
+            given_workspace.path(),
+            &base_spec(),
+            &signer,
+            &[FileEntry {
+                name: "model.gguf".to_string(),
+                size,
+                sha256,
+            }],
+        )
+        .unwrap();
+        assert_eq!(read, given);
+    }
+
+    #[test]
+    fn a_given_digest_whose_size_is_not_the_file_size_is_refused() {
+        let workspace = anet_test_support::private_temp_dir();
+        fs::write(workspace.path().join("model.gguf"), b"weights").unwrap();
+        let signer = SignerKeyPair::generate().unwrap();
+        let result = sign_bundle_directory_with_digests(
+            workspace.path(),
+            &base_spec(),
+            &signer,
+            &[FileEntry {
+                name: "model.gguf".to_string(),
+                size: 3,
+                sha256: Sha256Digest::of_bytes(b"wei"),
+            }],
+        );
+        assert!(matches!(
+            result,
+            Err(SignError::HashedSizeMismatch {
+                hashed: 3,
+                found: 7,
+                ..
+            })
         ));
         assert!(!workspace.path().join(ENVELOPE_FILE_NAME).exists());
     }

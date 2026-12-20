@@ -243,6 +243,12 @@ pub enum SignError {
     NotARegularFile(PathBuf),
     #[error("{0} already holds a signed envelope; refusing to overwrite it")]
     EnvelopeExists(PathBuf),
+    #[error("{path} holds {found} bytes, but {hashed} were hashed while it was written")]
+    HashedSizeMismatch {
+        path: PathBuf,
+        hashed: u64,
+        found: u64,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
