@@ -6,8 +6,8 @@
 use super::lifetime::{WorkGuard, WorkerLifetime};
 use super::protocol::{
     PROTOCOL_VERSION, Packet, PacketLimits, ProtocolError, ServiceMessage, WireDevice,
-    WireEngineSettings, WireFile, WireIdentity, WireProjector, WireProjectorFacts, WorkerMessage,
-    decode_completion, samples_to_bytes,
+    WireEngineSettings, WireFile, WireIdentity, WireModelKind, WireProjector, WireProjectorFacts,
+    WireRankFault, WireRankedDocument, WorkerMessage, decode_completion, samples_to_bytes,
 };
 use super::transport::{ChannelWriter, ReceivedDescriptor, inherited_channel};
 use anet_explain::EngineBudget;
@@ -20,6 +20,7 @@ use anet_explain::errors::{
 use anet_explain::llm::{
     ComputeDevice, ContextUse, ModelFiles, ProjectorFile, ServingContext, load_files,
 };
+use anet_explain::rank::RankRequest;
 use anet_host::{ProcessIdentity, ProcessWatch, ProcessWatchError};
 use anet_trust::Sha256Digest;
 use std::collections::HashMap;
@@ -65,6 +66,7 @@ enum WorkerError {
 enum LoadedModel {
     Chat(ModelEngine),
     Embedding(Arc<EmbeddingHandle>),
+    Ranking(Arc<EmbeddingHandle>),
 }
 
 struct Worker {
@@ -278,7 +280,7 @@ impl Worker {
                 }
                 ServiceMessage::Load {
                     name,
-                    embedding,
+                    kind,
                     device,
                     context_tokens,
                     engine,
@@ -297,7 +299,7 @@ impl Worker {
                     spawn("anet-worker load", move || {
                         let reply = match worker.load(LoadRequest {
                             name,
-                            embedding,
+                            kind,
                             device,
                             context_tokens,
                             engine,
@@ -369,6 +371,28 @@ impl Worker {
                         drop(admitted);
                     })?;
                 }
+                ServiceMessage::Rerank {
+                    name,
+                    query,
+                    documents,
+                    max_tokens_per_doc,
+                    truncate,
+                } => {
+                    let Some(admitted) = self.lifetime.admit() else {
+                        return Ok(());
+                    };
+                    let rank_request = RankRequest {
+                        query,
+                        documents,
+                        max_tokens_per_doc,
+                        truncate,
+                    };
+                    spawn("anet-worker rerank", move || {
+                        let reply = worker.rerank(&name, rank_request);
+                        worker.reply(request, &reply, Vec::new());
+                        drop(admitted);
+                    })?;
+                }
             }
         }
     }
@@ -414,7 +438,7 @@ impl Worker {
             WireDevice::Gpu => ComputeDevice::Gpu {
                 serving: ServingContext {
                     tokens: request.context_tokens,
-                    context_use: if request.embedding {
+                    context_use: if request.kind.is_pooled() {
                         ContextUse::Embedding
                     } else {
                         ContextUse::Chat {
@@ -435,18 +459,20 @@ impl Worker {
             let budget = matches!(error, InitWorkerError::Budget(_));
             refused(error.to_string(), budget)
         };
-        let loaded = if request.embedding {
-            // An input is at most the model's context, within the site's
-            // context size (VEN-24).
-            let context_tokens = model.max_ctx().min(request.context_tokens);
-            LoadedModel::Embedding(Arc::new(
-                EmbeddingHandle::start(model, context_tokens).map_err(context_refused)?,
-            ))
-        } else {
-            LoadedModel::Chat(
+        // An input or a pair is at most the model's context, within the
+        // site's context size (VEN-24, RRK-7).
+        let pooled_context = model.max_ctx().min(request.context_tokens);
+        let loaded = match request.kind {
+            WireModelKind::Embedding => LoadedModel::Embedding(Arc::new(
+                EmbeddingHandle::start(model, pooled_context).map_err(context_refused)?,
+            )),
+            WireModelKind::Reranking => LoadedModel::Ranking(Arc::new(
+                EmbeddingHandle::start_reranker(model, pooled_context).map_err(context_refused)?,
+            )),
+            WireModelKind::Chat => LoadedModel::Chat(
                 ModelEngine::start(model, request.engine.for_context(request.context_tokens))
                     .map_err(context_refused)?,
-            )
+            ),
         };
         let reserved_bytes = self.budget.reserved_bytes().saturating_sub(reserved_before);
         lock(&self.models).insert(request.name, loaded);
@@ -664,11 +690,49 @@ impl Worker {
             }
         }
     }
+
+    fn rerank(&self, name: &str, request: RankRequest) -> WorkerMessage {
+        let handle = match lock(&self.models).get(name) {
+            Some(LoadedModel::Ranking(handle)) => Arc::clone(handle),
+            _ => {
+                return WorkerMessage::RerankFailed {
+                    fault: WireRankFault::Engine {},
+                    error: format!("model {name:?} is not loaded as a reranker in the worker"),
+                };
+            }
+        };
+        match handle.rank(request) {
+            Ok(documents) => WorkerMessage::Reranked {
+                documents: documents
+                    .into_iter()
+                    .map(|document| WireRankedDocument {
+                        score_bits: document.score.to_bits(),
+                        tokens: document.tokens,
+                        truncated: document.truncated,
+                    })
+                    .collect(),
+            },
+            Err(failure) => {
+                let fault = match (failure.error.is_input_fault(), failure.document) {
+                    (false, _) => WireRankFault::Engine {},
+                    (true, None) => WireRankFault::Query {},
+                    (true, Some(index)) => match u32::try_from(index) {
+                        Ok(index) => WireRankFault::Document { index },
+                        Err(_) => WireRankFault::Engine {},
+                    },
+                };
+                WorkerMessage::RerankFailed {
+                    fault,
+                    error: failure.error.to_string(),
+                }
+            }
+        }
+    }
 }
 
 struct LoadRequest {
     name: String,
-    embedding: bool,
+    kind: WireModelKind,
     device: WireDevice,
     context_tokens: u32,
     engine: WireEngineSettings,

@@ -7,16 +7,17 @@ use super::cap::{self, AppliedCap};
 use super::priority;
 use super::protocol::{
     PROTOCOL_VERSION, Packet, PacketLimits, ProtocolError, ServiceMessage, WireIdentity,
-    WireRefusal, WorkerMessage, encode_completion, samples_from_bytes,
+    WireRankFault, WireRefusal, WorkerMessage, encode_completion, samples_from_bytes,
 };
 use super::transport::{ChannelReader, ChannelWriter, SentDescriptor};
-use crate::engine::{EmbedFailure, RunningCompletion};
+use crate::engine::{EmbedFailure, RankFailure, RunningCompletion};
 use crate::errors::ServeError;
 use anet_explain::EngineBudget;
 use anet_explain::chat::{Completion, CompletionRequest, CompletionStart, TokenStreamAsync};
 use anet_explain::embed::Embedding;
 use anet_explain::errors::RequestError;
 use anet_explain::llm::WriteOutput;
+use anet_explain::rank::{RankRequest, RankedDocument};
 use anet_host::{ProcessIdentity, ProcessWatch};
 use anet_trust::{SecurityEvent, SecurityEventKind, SecurityLog, Sha256Digest};
 use std::collections::HashMap;
@@ -119,6 +120,7 @@ enum Pending {
     Load(mpsc::SyncSender<Result<LoadedReply, LoadRefusal>>),
     Unload(mpsc::SyncSender<()>),
     Embed(mpsc::SyncSender<Result<Vec<Embedding>, EmbedReply>>),
+    Rerank(mpsc::SyncSender<Result<Vec<RankedDocument>, RankReply>>),
     Count(mpsc::SyncSender<Result<u32, CountReply>>),
     Completion(Box<CompletionRoute>),
 }
@@ -130,6 +132,11 @@ struct CountReply {
 
 struct EmbedReply {
     faulty_input: Option<u32>,
+    error: String,
+}
+
+struct RankReply {
+    fault: WireRankFault,
     error: String,
 }
 
@@ -344,6 +351,40 @@ impl Connection {
                 error,
             })) => Err(ServeError::Engine(error)),
             Err(_) => Err(self.gone()),
+        }
+    }
+
+    pub(crate) fn rank(
+        self: &Arc<Self>,
+        name: &str,
+        request: RankRequest,
+    ) -> Result<Vec<RankedDocument>, RankFailure> {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.send(
+            self.next_request(),
+            &ServiceMessage::Rerank {
+                name: name.to_string(),
+                query: request.query,
+                documents: request.documents,
+                max_tokens_per_doc: request.max_tokens_per_doc,
+                truncate: request.truncate,
+            },
+            Vec::new(),
+            &[],
+            Some(Pending::Rerank(reply_tx)),
+        )
+        .map_err(RankFailure::Engine)?;
+        match reply_rx.recv() {
+            Ok(Ok(documents)) => Ok(documents),
+            Ok(Err(RankReply { fault, error })) => Err(match fault {
+                WireRankFault::Document { index } => RankFailure::Document {
+                    index: index as usize,
+                    reason: error,
+                },
+                WireRankFault::Query {} => RankFailure::Query(error),
+                WireRankFault::Engine {} => RankFailure::Engine(ServeError::Engine(error)),
+            }),
+            Err(_) => Err(RankFailure::Engine(self.gone())),
         }
     }
 
@@ -670,6 +711,27 @@ impl Connection {
                         }));
                     }
                     _ => return Err(unexpected("an embedding failure")),
+                },
+                WorkerMessage::Reranked { documents } => match pending.remove(&request) {
+                    Some(Pending::Rerank(reply)) => {
+                        let documents = documents
+                            .into_iter()
+                            .map(|document| RankedDocument {
+                                score: f32::from_bits(document.score_bits),
+                                tokens: document.tokens,
+                                truncated: document.truncated,
+                            })
+                            .collect();
+                        // The reranker waits without a deadline.
+                        let _ = reply.send(Ok(documents));
+                    }
+                    _ => return Err(unexpected("a rerank")),
+                },
+                WorkerMessage::RerankFailed { fault, error } => match pending.remove(&request) {
+                    Some(Pending::Rerank(reply)) => {
+                        let _ = reply.send(Err(RankReply { fault, error }));
+                    }
+                    _ => return Err(unexpected("a rerank failure")),
                 },
             }
         }

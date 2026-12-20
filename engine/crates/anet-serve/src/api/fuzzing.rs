@@ -40,6 +40,11 @@ pub fn embeddings_body(body: &[u8]) {
     super::embeddings::fuzz_body(body, &SETTINGS);
 }
 
+/// RRK-17: the rerank route's parse and bound.
+pub fn rerank_body(body: &[u8]) {
+    super::rerank::fuzz_body(body, &SETTINGS);
+}
+
 pub fn task_bodies(body: &[u8]) {
     let _ = parse_body::<super::tasks::DecideRequest>(body, &SETTINGS);
     if let Ok(request) = parse_body::<super::tasks::ActionRequest>(body, &SETTINGS) {

@@ -16,6 +16,7 @@ mod first_request;
 pub mod listener;
 pub mod lm_worker;
 pub mod loopback;
+pub mod metrics;
 pub mod npu_card;
 pub mod peer;
 pub mod scheduler;

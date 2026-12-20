@@ -4,7 +4,7 @@ mod fuzzer_entry;
 
 use anet_serve::api::fuzzing::{
     administration_bodies, chat_body, embeddings_body, import_descriptions, messages_body,
-    responses_body, task_bodies, typed_bodies,
+    rerank_body, responses_body, task_bodies, typed_bodies,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -16,7 +16,7 @@ fuzz_target!(|data: &[u8]| {
     let Some((route, body)) = data.split_first() else {
         return;
     };
-    match route % 8 {
+    match route % 9 {
         0 => chat_body(body),
         1 => messages_body(body),
         2 => responses_body(body),
@@ -24,6 +24,7 @@ fuzz_target!(|data: &[u8]| {
         4 => task_bodies(body),
         5 => typed_bodies(body),
         6 => import_descriptions(body),
+        7 => rerank_body(body),
         _ => administration_bodies(body),
     }
 });

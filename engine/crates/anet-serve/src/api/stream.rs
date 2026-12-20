@@ -48,6 +48,29 @@ pub struct Generation {
     /// written after its handler has returned, so the place is given up
     /// with the generation and not with the handler (specs/0120, LCS-34).
     in_flight: Option<super::InFlightSlot>,
+    /// Where the answer's tokens and first-token time are counted
+    /// (specs/0150, MET-4).
+    counted: Option<CountedAnswer>,
+}
+
+struct CountedAnswer {
+    metrics: std::sync::Arc<crate::metrics::Metrics>,
+    model: String,
+    taken_up: std::time::Instant,
+    first_token_seen: bool,
+}
+
+impl Drop for Generation {
+    fn drop(&mut self) {
+        if let Some(counted) = &self.counted {
+            counted.metrics.add_answer_tokens(
+                &counted.model,
+                self.prompt_tokens,
+                self.cached_tokens.min(self.prompt_tokens),
+                self.completion_tokens,
+            );
+        }
+    }
 }
 
 impl Generation {
@@ -81,7 +104,37 @@ impl Generation {
             finished: None,
             stopped_by: None,
             in_flight: None,
+            counted: None,
         })
+    }
+
+    /// Counts the answer for the metrics page: its tokens when it ends and
+    /// the time from `taken_up` to its first answer token (MET-4).
+    pub(super) fn counted(
+        mut self,
+        metrics: std::sync::Arc<crate::metrics::Metrics>,
+        model: &str,
+        taken_up: std::time::Instant,
+    ) -> Self {
+        self.counted = Some(CountedAnswer {
+            metrics,
+            model: model.to_string(),
+            taken_up,
+            first_token_seen: false,
+        });
+        self
+    }
+
+    fn note_token(&mut self) {
+        self.completion_tokens += 1;
+        if let Some(counted) = &mut self.counted
+            && !counted.first_token_seen
+        {
+            counted.first_token_seen = true;
+            counted
+                .metrics
+                .observe_first_token(&counted.model, counted.taken_up.elapsed());
+        }
     }
 
     pub(super) fn holding(mut self, in_flight: super::InFlightSlot) -> Self {
@@ -96,13 +149,13 @@ impl Generation {
         while self.finished.is_none() {
             match self.handle.completion.stream.next_token().await {
                 Some(AnswerPiece::Reasoning(text)) => {
-                    self.completion_tokens += 1;
+                    self.note_token();
                     if !text.is_empty() {
                         return Some(AnswerPiece::Reasoning(text));
                     }
                 }
                 Some(AnswerPiece::Answer(token)) => {
-                    self.completion_tokens += 1;
+                    self.note_token();
                     match self.stops.push(&token) {
                         StopOutcome::Emit(text) => {
                             if !text.is_empty() {

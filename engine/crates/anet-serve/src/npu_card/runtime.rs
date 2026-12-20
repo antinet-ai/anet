@@ -122,6 +122,7 @@ impl<C: ChatModel> ChatModel for MixedChat<C> {
 impl<R: ModelRuntime> ModelRuntime for WithCard<R> {
     type Chat = MixedChat<R::Chat>;
     type Embedding = R::Embedding;
+    type Ranking = R::Ranking;
 
     fn load(
         &self,
@@ -144,6 +145,7 @@ impl<R: ModelRuntime> ModelRuntime for WithCard<R> {
         Ok(match self.inner.load(session, info, settings)? {
             RuntimeModel::Chat(chat) => RuntimeModel::Chat(Arc::new(MixedChat::Base(chat))),
             RuntimeModel::Embedding(embedding) => RuntimeModel::Embedding(embedding),
+            RuntimeModel::Ranking(ranking) => RuntimeModel::Ranking(ranking),
         })
     }
 
@@ -179,9 +181,9 @@ impl<R: ModelRuntime> WithCard<R> {
     }
 
     fn card_workers(&self, info: &ModelInfo) -> Result<&CardWorkers, ServeError> {
-        if info.role.is_embedding() {
+        if info.role.is_pooled() {
             return Err(ServeError::Engine(format!(
-                "model {:?} is an embedding model compiled for an NPU card; the card runs chat models only",
+                "model {:?} is an embedding model or a reranker compiled for an NPU card; the card runs chat models only",
                 info.name
             )));
         }
@@ -198,9 +200,9 @@ impl<R: ModelRuntime> WithCard<R> {
         info: &ModelInfo,
         runtime: LanguageRuntime,
     ) -> Result<&LanguageWorkers, ServeError> {
-        if info.role.is_embedding() {
+        if info.role.is_pooled() {
             return Err(ServeError::Engine(format!(
-                "model {:?} is an embedding model in {}; {} runs chat models only",
+                "model {:?} is an embedding model or a reranker in {}; {} runs chat models only",
                 info.name,
                 runtime.format(),
                 runtime.label()

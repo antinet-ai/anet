@@ -254,8 +254,8 @@ pub(super) async fn import(
         entry_name(&description.name, &role)
     };
     let staging = crate::service::StagingDirectory::create(&state.import_directory)?;
-    // A pulled or copied model whose request names no role takes the one its header shows.
-    let role_from_header = source.is_some() && description.role.is_none() && !for_board;
+    // A model whose request names no role takes the one its header shows (TWI-11, RRK-1).
+    let role_from_header = description.role.is_none() && !for_board;
     let requested_version = description.version;
     let outcome = async {
         stage_files(&mut reader, staging.path(), &files).await?;
@@ -268,9 +268,10 @@ pub(super) async fn import(
         let role = role.clone();
         super::import_blocking(Some(import_hold), move || {
             let mut role = role;
+            let staged_entry = staged_directory.join(&entry);
             if let Some(pulled) = &pulled {
                 let header_role = super::pull_check::check_staged(
-                    &staged_directory.join(&entry),
+                    &staged_entry,
                     pulled,
                     &check_settings,
                     budget_bytes,
@@ -278,6 +279,17 @@ pub(super) async fn import(
                 if role_from_header {
                     role = header_role;
                 }
+            } else if role_from_header {
+                role = super::model_kind::role_of_header(&super::model_kind::read_header(
+                    &staged_entry,
+                )?)?;
+            }
+            // A role named by the request gets the same head check the
+            // header's own role gets (RRK-2).
+            if role.is_reranking() && !role_from_header {
+                super::model_kind::check_reranker_header(&super::model_kind::read_header(
+                    &staged_entry,
+                )?)?;
             }
             if for_board {
                 let ports_path = staged_directory.join(PORTS_FILE);

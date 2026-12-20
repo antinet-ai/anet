@@ -18,9 +18,11 @@ mod local;
 pub use local::store_model_name;
 pub mod messages;
 mod model_import;
+pub mod model_kind;
 pub mod program_requests;
 mod pull_check;
 pub mod records;
+pub mod rerank;
 pub mod responses;
 mod signed_bundle;
 pub mod stream;
@@ -392,6 +394,7 @@ pub fn router(state: AppState) -> Router {
             post(model_import::import).layer(DefaultBodyLimit::disable()),
         )
         .route("/v1/status", get(status))
+        .route("/metrics", get(metrics_page))
         .route("/v1/board/key", get(board::device_key))
         .route(
             "/v1/chat/completions",
@@ -414,6 +417,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/responses/input_tokens", post(responses::input_tokens))
         .route("/v1/embeddings", post(embeddings::embeddings))
+        .route("/v1/rerank", post(rerank::rerank))
+        .route("/rerank", post(rerank::rerank))
         .route("/v1/audio/transcriptions", post(audio::transcriptions))
         .route(
             "/v1/audio/translations",
@@ -457,6 +462,10 @@ pub fn router(state: AppState) -> Router {
     router
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
+            count_request,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
             program_requests::certificate_requests,
         ))
         .layer(axum::middleware::from_fn_with_state(
@@ -468,6 +477,66 @@ pub fn router(state: AppState) -> Router {
             ServeSettings::MAX_REQUEST_BYTES as usize,
         ))
         .with_state(state)
+}
+
+/// MET-3: each request counted under its route's template and status, with
+/// the time to its answer, or to a streamed answer's head.
+async fn count_request(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or_else(
+            || crate::metrics::UNMATCHED_ROUTE.to_string(),
+            |path| path.as_str().to_string(),
+        );
+    let taken_up = Instant::now();
+    let response = next.run(request).await;
+    state
+        .engine
+        .metrics()
+        .observe_request(&route, response.status().as_u16(), taken_up.elapsed());
+    response
+}
+
+/// `GET /metrics` (specs/0150, MET-1, MET-2, MET-5, MET-7).
+async fn metrics_page(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let session = state.authenticate(&connection, &headers)?;
+    state
+        .access
+        .authorize(&session, Action::ReadModels, Resource::Engine)
+        .map_err(|error| state.settle(&connection, error.into()))?;
+    let loaded = state.engine.loaded();
+    let gauges = crate::metrics::Gauges {
+        waiting: u64::from(state.queues.waiting()),
+        in_flight: loaded
+            .iter()
+            .map(|model| (model.name.clone(), model.in_flight))
+            .collect(),
+        loaded: loaded.into_iter().map(|model| model.name).collect(),
+        budget_bytes: state.budget.memory_bytes(),
+        reserved_bytes: state.budget.reserved_bytes(),
+        threads: state.budget.threads().get(),
+        uptime_seconds: state.started.elapsed().as_secs(),
+        version: env!("CARGO_PKG_VERSION"),
+        profile: state.access.settings().profile.name(),
+    };
+    let page = state.engine.metrics().render(&gauges);
+    Ok((
+        [(
+            axum::http::header::CONTENT_TYPE,
+            crate::metrics::CONTENT_TYPE,
+        )],
+        page,
+    )
+        .into_response())
 }
 
 async fn health() -> Json<serde_json::Value> {
@@ -692,11 +761,12 @@ pub(super) fn import_role(role: Option<&str>) -> Result<ModelRole, ServeError> {
     match role {
         None | Some(ModelRole::EXPLANATION) => Ok(ModelRole::explanation()),
         Some(ModelRole::EMBEDDING) => Ok(ModelRole::embedding()),
+        Some(ModelRole::RERANKING) => Ok(ModelRole::reranking()),
         Some(ModelRole::MICRO_CHAT) => Ok(ModelRole::micro_chat()),
         Some(other) => Err(ServeError::Bound {
             field: "role",
             reason: format!(
-                "{other:?} is not a role a site may import; explanation, embedding and micro-chat are"
+                "{other:?} is not a role a site may import; explanation, embedding, reranking and micro-chat are"
             ),
         }),
     }
@@ -775,6 +845,7 @@ async fn start_chat(
     session: &Session,
     request: ChatCompletionRequest,
 ) -> Result<StartedChat, ServeError> {
+    let taken_up = std::time::Instant::now();
     let PreparedChat { bounded, slot } = prepare_chat(state, connection, session, request).await?;
     let model = bounded.model.clone();
     let max_tokens = bounded.options.max_tokens;
@@ -784,7 +855,8 @@ async fn start_chat(
         .map_err(|error| state.settle(connection, error))?;
     let generation = stream::Generation::start(handle, &model, bounded.stop, max_tokens)
         .await?
-        .holding(slot);
+        .holding(slot)
+        .counted(state.engine.metrics(), &model, taken_up);
     Ok(StartedChat {
         generation,
         model,

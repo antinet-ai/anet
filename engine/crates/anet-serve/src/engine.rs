@@ -2,8 +2,9 @@
 //! bookkeeping every engine shares (the catalogue, making room, pins, the
 //! keep-alive and the unload record) is `ManagedEngine`; what holds a loaded
 //! model is its `ModelRuntime`: `anet-explain` in this process, each model
-//! with its chat worker or, for an embedding model, its embedding worker
-//! (specs/0023, VEN-20, VEN-24), or a worker process (specs/0028).
+//! with its chat worker or, for an embedding model or a reranker, its
+//! embedding worker (specs/0023, VEN-20, VEN-24; specs/0149, RRK-10), or a
+//! worker process (specs/0028).
 
 use crate::cache_owners::CacheOwners;
 use crate::errors::ServeError;
@@ -18,6 +19,7 @@ use anet_explain::errors::{EmbedError, LoadModelError, RequestError};
 use anet_explain::llm::{ComputeDevice, get_model};
 use anet_explain::memory::LoadEstimate;
 use anet_explain::prefix_park::{ParkTag, PrefixPark};
+use anet_explain::rank::{RankRequest, RankedDocument};
 use anet_explain::sampler_config::SamplerConfig;
 use anet_npu_card::compiled::CompiledKind;
 use anet_trust::{
@@ -265,11 +267,21 @@ pub trait Engine: Send + Sync {
         name: &str,
         inputs: &[String],
     ) -> Result<EmbeddingBatch, ServeError>;
+    /// Each document's score against the query on a loaded reranker, in
+    /// the request's order (specs/0149, RRK-4). Blocking.
+    fn rerank(
+        &self,
+        session: &Session,
+        name: &str,
+        request: RankRequest,
+    ) -> Result<Vec<RankedDocument>, ServeError>;
     /// Holds a loaded model against idleness and making room (VEN-29);
     /// each pin needs its unpin.
     fn pin(&self, name: &str) -> Result<(), ServeError>;
     fn unpin(&self, name: &str) -> Result<(), ServeError>;
     fn loaded(&self) -> Vec<LoadedSummary>;
+    /// The counters behind the metrics page (specs/0150).
+    fn metrics(&self) -> Arc<crate::metrics::Metrics>;
 }
 
 /// A completion a runtime has started.
@@ -316,6 +328,25 @@ pub trait ChatModel: Send + Sync + 'static {
     }
 }
 
+/// Why a rerank failed: one document itself, named by its place, the
+/// query, or the engine (RRK-7).
+pub enum RankFailure {
+    Document { index: usize, reason: String },
+    Query(String),
+    Engine(ServeError),
+}
+
+pub trait RankingModel: Send + Sync + 'static {
+    /// Each document's score against the query, several pairs per step
+    /// (RRK-10).
+    fn rank(&self, request: RankRequest) -> Result<Vec<RankedDocument>, RankFailure>;
+
+    /// As `ChatModel::ensure_ready`.
+    fn ensure_ready(&self) -> Result<(), ServeError> {
+        Ok(())
+    }
+}
+
 pub trait EmbeddingModel: Send + Sync + 'static {
     /// The embeddings of `inputs` in their order, computed several per
     /// step (specs/0063, KVM-1).
@@ -332,6 +363,7 @@ pub trait EmbeddingModel: Send + Sync + 'static {
 pub enum RuntimeModel<R: ModelRuntime + ?Sized> {
     Chat(Arc<R::Chat>),
     Embedding(Arc<R::Embedding>),
+    Ranking(Arc<R::Ranking>),
 }
 
 impl<R: ModelRuntime + ?Sized> RuntimeModel<R> {
@@ -339,6 +371,7 @@ impl<R: ModelRuntime + ?Sized> RuntimeModel<R> {
         match self {
             Self::Chat(chat) => Self::Chat(Arc::clone(chat)),
             Self::Embedding(embedding) => Self::Embedding(Arc::clone(embedding)),
+            Self::Ranking(ranking) => Self::Ranking(Arc::clone(ranking)),
         }
     }
 
@@ -346,6 +379,7 @@ impl<R: ModelRuntime + ?Sized> RuntimeModel<R> {
         match self {
             Self::Chat(chat) => chat.ensure_ready(),
             Self::Embedding(embedding) => embedding.ensure_ready(),
+            Self::Ranking(ranking) => ranking.ensure_ready(),
         }
     }
 }
@@ -354,6 +388,7 @@ impl<R: ModelRuntime + ?Sized> RuntimeModel<R> {
 pub trait ModelRuntime: Send + Sync + 'static {
     type Chat: ChatModel;
     type Embedding: EmbeddingModel;
+    type Ranking: RankingModel;
 
     /// Loads the bundle `info` names for `session` under the budget. A
     /// refusal of the budget is `ServeError::Load(LoadModelError::Budget)`,
@@ -507,9 +542,27 @@ impl EmbeddingModel for EmbeddingHandle {
     }
 }
 
+impl RankingModel for EmbeddingHandle {
+    fn rank(&self, request: RankRequest) -> Result<Vec<RankedDocument>, RankFailure> {
+        EmbeddingHandle::rank(self, request).map_err(|failure| {
+            if !failure.error.is_input_fault() {
+                return RankFailure::Engine(ServeError::Engine(failure.error.to_string()));
+            }
+            match failure.document {
+                Some(index) => RankFailure::Document {
+                    index,
+                    reason: failure.error.to_string(),
+                },
+                None => RankFailure::Query(failure.error.to_string()),
+            }
+        })
+    }
+}
+
 impl ModelRuntime for InProcessRuntime {
     type Chat = ModelEngine;
     type Embedding = EmbeddingHandle;
+    type Ranking = EmbeddingHandle;
 
     fn load(
         &self,
@@ -519,7 +572,7 @@ impl ModelRuntime for InProcessRuntime {
     ) -> Result<RuntimeModel<Self>, ServeError> {
         self.budget
             .set_compute_priority(WirePriority::of(settings.compute_priority).compute_priority());
-        let device = compute_device(settings, info.role.is_embedding())?;
+        let device = compute_device(settings, info.role.is_pooled())?;
         let engine_settings = WireEngineSettings::of(settings, info.prefix_store_megabytes)
             .for_context(settings.context_tokens);
         let park_tag = ParkTag {
@@ -529,7 +582,7 @@ impl ModelRuntime for InProcessRuntime {
         // Parked prefixes of another model or configuration can never be
         // used by this load, so their memory is freed before it reserves its
         // own (specs/0143, PRK-3).
-        if !info.role.is_embedding() {
+        if !info.role.is_pooled() {
             if settings.prefix_park_seconds == 0 {
                 self.prefix_park.release();
             } else {
@@ -540,7 +593,7 @@ impl ModelRuntime for InProcessRuntime {
         // CPU or a GPU, so it is verified in chunks and read in place instead
         // of through a sealed copy held beside them (specs/0137, CVL-2;
         // specs/0140, TBR-4).
-        let reads_chunks = !info.role.is_embedding();
+        let reads_chunks = !info.role.is_pooled();
         let bundle = if reads_chunks {
             self.store.verified_bundle_chunked(info.digest)?
         } else {
@@ -553,14 +606,20 @@ impl ModelRuntime for InProcessRuntime {
             self.budget.threads(),
             &self.budget,
         )?);
-        if info.role.is_embedding() {
-            // An input is at most the model's context, within the site's
-            // context size (VEN-24).
+        if info.role.is_pooled() {
+            // An input or a pair is at most the model's context, within the
+            // site's context size (VEN-24, RRK-7).
             let context_tokens = model.max_ctx().min(settings.context_tokens);
-            Ok(RuntimeModel::Embedding(Arc::new(EmbeddingHandle::start(
-                model,
-                context_tokens,
-            )?)))
+            if info.role.is_reranking() {
+                Ok(RuntimeModel::Ranking(Arc::new(
+                    EmbeddingHandle::start_reranker(model, context_tokens)?,
+                )))
+            } else {
+                Ok(RuntimeModel::Embedding(Arc::new(EmbeddingHandle::start(
+                    model,
+                    context_tokens,
+                )?)))
+            }
         } else {
             let park = (settings.prefix_park_seconds > 0)
                 .then(|| (Arc::clone(&self.prefix_park), park_tag));
@@ -648,6 +707,8 @@ pub struct ManagedEngine<R: ModelRuntime> {
     /// model load it once and `loaded` is never locked across a load.
     loading: Mutex<()>,
     cache_owners: Arc<CacheOwners>,
+    /// What the service's metrics page counts (specs/0150).
+    metrics: Arc<crate::metrics::Metrics>,
 }
 
 /// The engine whose language models live in this process, with the NPU
@@ -695,7 +756,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             .ok_or_else(|| ServeError::Engine(format!("model {name:?} is not loaded")))?;
         let chat = match &model.runtime_model {
             RuntimeModel::Chat(chat) => Arc::clone(chat),
-            RuntimeModel::Embedding(_) => {
+            RuntimeModel::Embedding(_) | RuntimeModel::Ranking(_) => {
                 return Err(ServeError::ModelRole {
                     model: name.to_string(),
                     role: model.info.role.to_string(),
@@ -721,6 +782,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             loaded: Mutex::new(HashMap::new()),
             loading: Mutex::new(()),
             cache_owners: Arc::new(CacheOwners::default()),
+            metrics: Arc::new(crate::metrics::Metrics::default()),
         }
     }
 
@@ -779,9 +841,10 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         // A chat model's context has a sequence for every request it
         // computes at once (specs/0063), and its load reserves the store
         // of its finished prompts beside it (specs/0065, HPS-8); an
-        // embedding model's context has its own count and no store.
-        let embedding = summary.role.is_embedding();
-        let sequences = if embedding {
+        // embedding model's or a reranker's context has its own count and
+        // no store.
+        let pooled = summary.role.is_pooled();
+        let sequences = if pooled {
             anet_explain::embed::EMBEDDING_SEQUENCES
         } else {
             NonZeroU32::new(settings.sequences_per_model).unwrap_or(NonZeroU32::MIN)
@@ -812,7 +875,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
                     },
                 })
         };
-        let load_peak_extra = if embedding || !matches!(settings.device, ServeDevice::Cpu) {
+        let load_peak_extra = if pooled || !matches!(settings.device, ServeDevice::Cpu) {
             0
         } else if self.runtime.reads_verified_chunks() {
             anet_explain::llm::verified_chunk_stream_bytes_for(entry_bytes()?)
@@ -821,7 +884,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         } else {
             0
         };
-        let (prefix_store_megabytes, prefix_store_bytes) = if embedding {
+        let (prefix_store_megabytes, prefix_store_bytes) = if pooled {
             (0, 0)
         } else {
             let megabytes = prefix_store_megabytes_for(
@@ -893,6 +956,48 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         had_parked
     }
 
+    /// The runtime's load of `info`, making room once when the budget
+    /// refuses it (SRV-16, specs/0143 PRK-3).
+    fn load_making_room(
+        &self,
+        session: &Session,
+        info: &ModelInfo,
+        settings: &ServeSettings,
+    ) -> Result<RuntimeModel<R>, ServeError> {
+        let load = || self.runtime.load(session, info, settings);
+        let runtime_model = match load() {
+            Ok(runtime_model) => runtime_model,
+            Err(ServeError::Load(LoadModelError::Budget(first_refusal))) => {
+                // Room is made first from prefixes parked for a model that is
+                // not loaded, which nothing uses (specs/0143, PRK-3), then by
+                // unloading the longest idle model once (SRV-16); a refusal
+                // after that is the answer.
+                let parked_released = self.release_parked_prefixes();
+                let after_park = if parked_released {
+                    load()
+                } else {
+                    Err(ServeError::Load(LoadModelError::Budget(first_refusal)))
+                };
+                match after_park {
+                    Ok(runtime_model) => runtime_model,
+                    Err(ServeError::Load(LoadModelError::Budget(refusal))) => {
+                        self.unload_one_idle(session)
+                            .map_err(|_| ServeError::Budget(refusal.to_string()))?;
+                        load().map_err(|error| match error {
+                            ServeError::Load(LoadModelError::Budget(refusal)) => {
+                                ServeError::Budget(refusal.to_string())
+                            }
+                            other => other,
+                        })?
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(runtime_model)
+    }
+
     fn lock_loading(&self) -> MutexGuard<'_, ()> {
         self.loading.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -911,6 +1016,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             event = event.field("principal", self.access.pseudonym(session.principal())?);
         }
         self.log.record(event)?;
+        self.metrics.count_unload(&model.info.name, reason.name());
         Ok(())
     }
 
@@ -1161,37 +1267,12 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         while self.lock_loaded().len() >= settings.max_loaded_models as usize {
             self.unload_one_idle(session)?;
         }
-        let load = || self.runtime.load(session, &info, &settings);
-        let runtime_model = match load() {
-            Ok(runtime_model) => runtime_model,
-            Err(ServeError::Load(LoadModelError::Budget(first_refusal))) => {
-                // Room is made first from prefixes parked for a model that is
-                // not loaded, which nothing uses (specs/0143, PRK-3), then by
-                // unloading the longest idle model once (SRV-16); a refusal
-                // after that is the answer.
-                let parked_released = self.release_parked_prefixes();
-                let after_park = if parked_released {
-                    load()
-                } else {
-                    Err(ServeError::Load(LoadModelError::Budget(first_refusal)))
-                };
-                match after_park {
-                    Ok(runtime_model) => runtime_model,
-                    Err(ServeError::Load(LoadModelError::Budget(refusal))) => {
-                        self.unload_one_idle(session)
-                            .map_err(|_| ServeError::Budget(refusal.to_string()))?;
-                        load().map_err(|error| match error {
-                            ServeError::Load(LoadModelError::Budget(refusal)) => {
-                                ServeError::Budget(refusal.to_string())
-                            }
-                            other => other,
-                        })?
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            Err(error) => return Err(error),
-        };
+        let loaded = self.load_making_room(session, &info, &settings);
+        // Counted only once the store has resolved the name, so a caller
+        // cannot make a series by naming a model (specs/0150, MET-8).
+        self.metrics
+            .count_load(name, if loaded.is_ok() { "loaded" } else { "refused" });
+        let runtime_model = loaded?;
         info.loaded = true;
         self.lock_loaded().insert(
             name.to_string(),
@@ -1205,6 +1286,10 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             },
         );
         Ok(info)
+    }
+
+    fn metrics(&self) -> Arc<crate::metrics::Metrics> {
+        Arc::clone(&self.metrics)
     }
 
     fn unload(
@@ -1240,7 +1325,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             .values()
             .filter_map(|model| match &model.runtime_model {
                 RuntimeModel::Chat(chat) => Some(Arc::clone(chat)),
-                RuntimeModel::Embedding(_) => None,
+                RuntimeModel::Embedding(_) | RuntimeModel::Ranking(_) => None,
             })
             .collect();
         for owner in &gone {
@@ -1342,7 +1427,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             .ok_or_else(|| ServeError::Engine(format!("model {name:?} is not loaded")))?;
         let embedding_model = match &model.runtime_model {
             RuntimeModel::Embedding(embedding_model) => Arc::clone(embedding_model),
-            RuntimeModel::Chat(_) => {
+            RuntimeModel::Chat(_) | RuntimeModel::Ranking(_) => {
                 return Err(ServeError::ModelRole {
                     model: name.to_string(),
                     role: model.info.role.to_string(),
@@ -1371,6 +1456,43 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             vectors,
             prompt_tokens,
         })
+    }
+
+    fn rerank(
+        &self,
+        _session: &Session,
+        name: &str,
+        request: RankRequest,
+    ) -> Result<Vec<RankedDocument>, ServeError> {
+        let mut loaded = self.lock_loaded();
+        let model = loaded
+            .get_mut(name)
+            .ok_or_else(|| ServeError::Engine(format!("model {name:?} is not loaded")))?;
+        let ranking_model = match &model.runtime_model {
+            RuntimeModel::Ranking(ranking_model) => Arc::clone(ranking_model),
+            RuntimeModel::Chat(_) | RuntimeModel::Embedding(_) => {
+                return Err(ServeError::ModelRole {
+                    model: name.to_string(),
+                    role: model.info.role.to_string(),
+                    wanted: ModelRole::RERANKING,
+                });
+            }
+        };
+        let _in_flight = model.take_in_flight(None);
+        drop(loaded);
+        ranking_model
+            .rank(request)
+            .map_err(|failure| match failure {
+                RankFailure::Document { index, reason } => ServeError::Bound {
+                    field: "documents",
+                    reason: format!("document {index}: {reason}"),
+                },
+                RankFailure::Query(reason) => ServeError::Bound {
+                    field: "query",
+                    reason,
+                },
+                RankFailure::Engine(error) => error,
+            })
     }
 
     fn pin(&self, name: &str) -> Result<(), ServeError> {
@@ -1426,9 +1548,16 @@ mod tests {
         }
     }
 
+    impl RankingModel for StubEmbedding {
+        fn rank(&self, _request: RankRequest) -> Result<Vec<RankedDocument>, RankFailure> {
+            Ok(Vec::new())
+        }
+    }
+
     impl ModelRuntime for StubRuntime {
         type Chat = StubChat;
         type Embedding = StubEmbedding;
+        type Ranking = StubEmbedding;
 
         fn load(
             &self,

@@ -49,10 +49,9 @@ pub fn check_allowed(source: &PullSource, settings: &ServeSettings) -> Result<()
 }
 
 /// The staged model's SHA-256, header and memory need, against the source
-/// and the engine's budget. Answers with the role the model is stored under
-/// when the request names none: an embedding model's header gives a pooling
-/// type, which no chat model's does, so a copied or pulled embedding model
-/// is not stored as a chat model (TWI-11).
+/// and the engine's budget. Answers with the role its header shows
+/// (TWI-11, RRK-1), which the model is stored under when the request names
+/// none.
 pub fn check_staged(
     model: &Path,
     source: &PullSource,
@@ -66,20 +65,9 @@ pub fn check_staged(
             source.sha256
         )));
     }
-    let header = anet_gguf::read(model).map_err(|error| {
-        refused(format!(
-            "the pulled model is not a GGUF model anet can read: {error}"
-        ))
-    })?;
-    let architecture = header
-        .string("general.architecture")
-        .map_err(|error| refused(format!("the pulled model's header: {error}")))?
-        .ok_or_else(|| refused("the pulled model's header names no general.architecture"))?;
-    let role = if header.get(&format!("{architecture}.pooling_type")).is_some() {
-        ModelRole::embedding()
-    } else {
-        ModelRole::explanation()
-    };
+    let header = super::model_kind::read_header(model)?;
+    let role = super::model_kind::role_of_header(&header)?;
+    drop(header);
     let repack = matches!(settings.device, anet_trust::ServeDevice::Cpu) && settings.repack;
     let sequences = NonZeroU32::new(settings.sequences_per_model).unwrap_or(NonZeroU32::MIN);
     let estimate = LoadEstimate::for_file(model, repack, settings.context_tokens, sequences)

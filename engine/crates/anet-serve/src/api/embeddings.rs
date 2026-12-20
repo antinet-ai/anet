@@ -157,6 +157,10 @@ pub async fn embeddings(
             .await
             .map_err(|error| ServeError::Engine(format!("the embedding task failed: {error}")))?;
     let batch = state.refuse_recorded(&session, batch)?;
+    state
+        .engine
+        .metrics()
+        .add_prompt_tokens(&bounded.model, batch.prompt_tokens);
     let data = batch
         .vectors
         .iter()

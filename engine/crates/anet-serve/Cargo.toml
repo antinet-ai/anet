@@ -36,7 +36,7 @@ anet-typed-decision = { path = "../../../typed/crates/anet-typed-decision" }
 anet-typed-protocol = { path = "../../../typed/crates/anet-typed-protocol" }
 indexmap = { version = "2.14.2", features = ["serde"] }
 aws-lc-rs = "1.19.0"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "tokio"] }
 chrono = "0.4.39"
 serde = { version = "1.0.215", features = ["derive"] }
 serde_json = "1.0.140"

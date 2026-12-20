@@ -24,8 +24,9 @@ pub use anet_worker_channel::framing::{
 /// version 3 the refusal of a conversation too long for the context
 /// (specs/0052, SFT-4); version 9 an answer's reasoning apart from its
 /// text, a history message's reasoning and the reasoning effort
-/// (specs/0139, RSN-12).
-pub const PROTOCOL_VERSION: u32 = 9;
+/// (specs/0139, RSN-12); version 10 the kind of a loaded model and the
+/// rerank of a query against documents (specs/0149, RRK-10).
+pub const PROTOCOL_VERSION: u32 = 10;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -276,6 +277,53 @@ pub struct WireProjectorFacts {
     pub audio_sample_rate: Option<u32>,
 }
 
+/// What a loaded language model is for: chat, vectors or a reranker's
+/// scores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireModelKind {
+    Chat,
+    Embedding,
+    Reranking,
+}
+
+impl WireModelKind {
+    pub fn of_role(role: &anet_trust::ModelRole) -> Self {
+        if role.is_reranking() {
+            Self::Reranking
+        } else if role.is_embedding() {
+            Self::Embedding
+        } else {
+            Self::Chat
+        }
+    }
+
+    /// A context that pools each input whole, with no prefix store.
+    pub fn is_pooled(self) -> bool {
+        matches!(self, Self::Embedding | Self::Reranking)
+    }
+}
+
+/// One document's score, the tokens its pair took and whether it was cut.
+/// The score travels as the bits of its `f32`, so the service reads the
+/// exact value the worker computed and the message keeps its `Eq`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireRankedDocument {
+    pub score_bits: u32,
+    pub tokens: u32,
+    pub truncated: bool,
+}
+
+/// What a rerank failure is the fault of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WireRankFault {
+    Document { index: u32 },
+    Query {},
+    Engine {},
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ServiceMessage {
@@ -287,7 +335,7 @@ pub enum ServiceMessage {
     },
     Load {
         name: String,
-        embedding: bool,
+        kind: WireModelKind,
         device: WireDevice,
         context_tokens: u32,
         engine: WireEngineSettings,
@@ -316,6 +364,13 @@ pub enum ServiceMessage {
     Embed {
         name: String,
         inputs: Vec<String>,
+    },
+    Rerank {
+        name: String,
+        query: String,
+        documents: Vec<String>,
+        max_tokens_per_doc: Option<u32>,
+        truncate: bool,
     },
     /// Drop the cached prefixes of a principal from a loaded language
     /// model (specs/0063, PCH-8). It has no answer.
@@ -404,6 +459,14 @@ pub enum WorkerMessage {
         /// The place of the input that is itself at fault (VEN-23); none
         /// when the engine is.
         faulty_input: Option<u32>,
+        error: String,
+    },
+    /// Each document's score in the request's order.
+    Reranked {
+        documents: Vec<WireRankedDocument>,
+    },
+    RerankFailed {
+        fault: WireRankFault,
         error: String,
     },
 }
@@ -769,6 +832,62 @@ mod tests {
         let back: WireCompletion = serde_json::from_slice(&json).unwrap();
         let decoded = decode_completion(back, blobs).unwrap();
         assert_eq!(decoded.sampler_config.thinking_budget(), Some(64));
+    }
+
+    /// RRK-10: a rerank and its answer cross the wire unchanged, the score
+    /// bit for bit, and a fault keeps who is at fault.
+    #[test]
+    fn a_rerank_crosses_the_wire_exactly() {
+        let score = 0.123_456_79_f32;
+        for message in [
+            WorkerMessage::Reranked {
+                documents: vec![WireRankedDocument {
+                    score_bits: score.to_bits(),
+                    tokens: 41,
+                    truncated: true,
+                }],
+            },
+            WorkerMessage::RerankFailed {
+                fault: WireRankFault::Document { index: 3 },
+                error: "too long".to_string(),
+            },
+            WorkerMessage::RerankFailed {
+                fault: WireRankFault::Query {},
+                error: "no room".to_string(),
+            },
+        ] {
+            let json = serde_json::to_vec(&message).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<WorkerMessage>(&json).unwrap(),
+                message
+            );
+        }
+        let request = ServiceMessage::Rerank {
+            name: "reranker".to_string(),
+            query: "seal".to_string(),
+            documents: vec!["a".to_string(), "b".to_string()],
+            max_tokens_per_doc: Some(64),
+            truncate: false,
+        };
+        let json = serde_json::to_vec(&request).unwrap();
+        let ServiceMessage::Rerank {
+            documents,
+            max_tokens_per_doc,
+            truncate,
+            ..
+        } = serde_json::from_slice::<ServiceMessage>(&json).unwrap()
+        else {
+            panic!("not a rerank");
+        };
+        assert_eq!(documents, vec!["a", "b"]);
+        assert_eq!(max_tokens_per_doc, Some(64));
+        assert!(!truncate);
+        assert!(
+            serde_json::from_str::<WorkerMessage>(
+                r#"{"type":"rerank_failed","fault":{"type":"document"},"error":"x"}"#
+            )
+            .is_err()
+        );
     }
 
     /// specs/0139 RSN-12: reasoning crosses the channel as its own message,

@@ -4,13 +4,13 @@
 //! writes the load record. The worker gets the verified files and loads
 //! them (WRK-4, WRK-5).
 
-use super::protocol::WireEngineSettings;
 use super::protocol::{ServiceMessage, WireDevice, WireFile, WireProjector};
+use super::protocol::{WireEngineSettings, WireModelKind};
 use super::supervisor::{Connection, ReleasedWithWorker, Supervisor, WorkerConfig};
 use super::transport::SentDescriptor;
 use crate::engine::{
-    ChatModel, EmbedFailure, EmbeddingModel, ManagedEngine, ModelInfo, ModelRuntime,
-    RunningCompletion, RuntimeModel, compute_device,
+    ChatModel, EmbedFailure, EmbeddingModel, ManagedEngine, ModelInfo, ModelRuntime, RankFailure,
+    RankingModel, RunningCompletion, RuntimeModel, compute_device,
 };
 use crate::errors::ServeError;
 use crate::npu_card::runtime::WithCard;
@@ -21,6 +21,7 @@ use anet_explain::llm::{
     ComputeDevice, ContextUse, LoadRecord, LoadedFacts, ModelFiles, ProjectorInfo, authorize_load,
     load_reservation,
 };
+use anet_explain::rank::{RankRequest, RankedDocument};
 use anet_explain::tokenizer::ProjectorCapabilities;
 use anet_explain::{EngineBudget, MemoryReservation};
 use anet_trust::{ModelStore, ServeSettings, Session, Sha256Digest, VerifiedBundle};
@@ -77,7 +78,7 @@ pub struct WorkerRuntime {
 struct LoadParameters {
     name: String,
     bundle: Sha256Digest,
-    embedding: bool,
+    kind: WireModelKind,
     device: ComputeDevice,
     context_tokens: u32,
     engine: WireEngineSettings,
@@ -105,6 +106,7 @@ pub struct WorkerModel {
 impl ModelRuntime for WorkerRuntime {
     type Chat = WorkerModel;
     type Embedding = WorkerModel;
+    type Ranking = WorkerModel;
 
     fn load(
         &self,
@@ -112,13 +114,13 @@ impl ModelRuntime for WorkerRuntime {
         info: &ModelInfo,
         settings: &ServeSettings,
     ) -> Result<RuntimeModel<Self>, ServeError> {
-        let embedding = info.role.is_embedding();
-        let device = compute_device(settings, embedding)?;
+        let kind = WireModelKind::of_role(&info.role);
+        let device = compute_device(settings, kind.is_pooled())?;
         let model = Arc::new_cyclic(|this| WorkerModel {
             parameters: LoadParameters {
                 name: info.name.clone(),
                 bundle: info.digest,
-                embedding,
+                kind,
                 device,
                 context_tokens: settings.context_tokens,
                 engine: WireEngineSettings::of(settings, info.prefix_store_megabytes),
@@ -134,10 +136,10 @@ impl ModelRuntime for WorkerRuntime {
         let mut held = model.lock_held();
         *held = Some(model.establish(Some(session))?);
         drop(held);
-        Ok(if embedding {
-            RuntimeModel::Embedding(model)
-        } else {
-            RuntimeModel::Chat(model)
+        Ok(match kind {
+            WireModelKind::Chat => RuntimeModel::Chat(model),
+            WireModelKind::Embedding => RuntimeModel::Embedding(model),
+            WireModelKind::Reranking => RuntimeModel::Ranking(model),
         })
     }
     fn budget_bytes(&self) -> u64 {
@@ -195,7 +197,7 @@ impl WorkerModel {
         self.budget
             .check_threads(self.budget.threads())
             .map_err(LoadModelError::from)?;
-        let (context_use, prefix_store_bytes) = if parameters.embedding {
+        let (context_use, prefix_store_bytes) = if parameters.kind.is_pooled() {
             (ContextUse::Embedding, 0)
         } else {
             (
@@ -282,7 +284,7 @@ impl WorkerModel {
         };
         let message = ServiceMessage::Load {
             name: parameters.name.clone(),
-            embedding: parameters.embedding,
+            kind: parameters.kind,
             device: match parameters.device {
                 ComputeDevice::Cpu { repack } => WireDevice::Cpu { repack },
                 ComputeDevice::Gpu { .. } => WireDevice::Gpu,
@@ -375,6 +377,18 @@ impl ChatModel for WorkerModel {
     fn forget_owner(&self, owner: &str) -> Result<(), ServeError> {
         self.connection()?
             .forget_owner(&self.parameters.name, owner)
+    }
+
+    fn ensure_ready(&self) -> Result<(), ServeError> {
+        self.connection().map(|_| ())
+    }
+}
+
+impl RankingModel for WorkerModel {
+    fn rank(&self, request: RankRequest) -> Result<Vec<RankedDocument>, RankFailure> {
+        self.connection()
+            .map_err(RankFailure::Engine)?
+            .rank(&self.parameters.name, request)
     }
 
     fn ensure_ready(&self) -> Result<(), ServeError> {

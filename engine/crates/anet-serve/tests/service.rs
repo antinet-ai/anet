@@ -331,6 +331,7 @@ struct StubEngine {
     /// as may wait already do (specs/0063, SCH-8).
     queue_is_full: bool,
     ending: StubEnding,
+    metrics: Arc<anet_serve::metrics::Metrics>,
 }
 
 /// How the stub's answers end after their tokens.
@@ -357,6 +358,7 @@ impl StubEngine {
             loaded: Mutex::new(false),
             queue_is_full: false,
             ending: StubEnding::Done,
+            metrics: Arc::default(),
         })
     }
 
@@ -367,6 +369,7 @@ impl StubEngine {
             loaded: Mutex::new(false),
             queue_is_full: false,
             ending,
+            metrics: Arc::default(),
         })
     }
 
@@ -377,6 +380,7 @@ impl StubEngine {
             loaded: Mutex::new(false),
             queue_is_full: true,
             ending: StubEnding::Done,
+            metrics: Arc::default(),
         })
     }
 
@@ -403,6 +407,10 @@ const STUB_PROMPT_TOKENS: u32 = 7;
 const STUB_CACHED_TOKENS: u32 = 3;
 
 impl Engine for StubEngine {
+    fn metrics(&self) -> Arc<anet_serve::metrics::Metrics> {
+        Arc::clone(&self.metrics)
+    }
+
     fn models(&self, _session: &Session) -> Result<Vec<ModelInfo>, ServeError> {
         Ok(vec![self.info()])
     }
@@ -526,6 +534,19 @@ impl Engine for StubEngine {
             model: name.to_string(),
             role: ModelRole::EXPLANATION.to_string(),
             wanted: ModelRole::EMBEDDING,
+        })
+    }
+
+    fn rerank(
+        &self,
+        _session: &Session,
+        name: &str,
+        _request: anet_explain::rank::RankRequest,
+    ) -> Result<Vec<anet_explain::rank::RankedDocument>, ServeError> {
+        Err(ServeError::ModelRole {
+            model: name.to_string(),
+            role: ModelRole::EXPLANATION.to_string(),
+            wanted: ModelRole::RERANKING,
         })
     }
 
@@ -3091,5 +3112,86 @@ async fn the_console_and_its_browser_session() {
     again
         .login("operator", "a new passphrase 5 for the console")
         .await;
+    running.stop().await;
+}
+
+/// specs/0150, MET-1 to MET-4 and MET-8: the page answers an allowed caller
+/// in the text format, counts each request under its route's template and
+/// status, counts a chat answer's tokens and its first token by model, and
+/// never makes a label of a model the store does not hold; a caller the
+/// site does not know is refused.
+#[tokio::test]
+async fn the_metrics_page_counts_requests_and_tokens() {
+    let unknown_site = Site::prepare(false, |_| {});
+    let unknown = Running::start(&unknown_site, StubEngine::new(vec!["x"])).await;
+    let mut stranger = unknown.connect().await;
+    let (status, _, _) = stranger.send("GET", "/metrics", None, None).await;
+    assert_eq!(status, 401);
+    unknown.stop().await;
+
+    let site = Site::prepare(true, |_| {});
+    let running = Running::start(&site, StubEngine::new(vec!["a", "b"])).await;
+    let mut client = running.connect().await;
+    let (status, body) = client
+        .json("POST", "/v1/chat/completions", None, Some(chat_body("hi")))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let mut not_held = chat_body("hi");
+    not_held["model"] = serde_json::json!("not-in-the-store");
+    let (status, _) = client
+        .json("POST", "/v1/chat/completions", None, Some(not_held))
+        .await;
+    assert_ne!(status, 200);
+    let (status, _) = client
+        .json(
+            "GET",
+            "/v1/tasks/anything/decisions/7/explanation",
+            None,
+            None,
+        )
+        .await;
+    assert_ne!(status, 200);
+    let (status, _) = client.json("GET", "/v1/nothing", None, None).await;
+    assert_eq!(status, 404);
+
+    let (status, content_type, page) = client.send("GET", "/metrics", None, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(content_type, anet_serve::metrics::CONTENT_TYPE);
+    let page = String::from_utf8(page.to_vec()).unwrap();
+    assert!(
+        page.contains("anet_requests_total{route=\"/v1/chat/completions\",status=\"200\"} 1\n"),
+        "{page}"
+    );
+    assert!(
+        page.contains("route=\"/v1/tasks/{task}/decisions/{id}/explanation\""),
+        "{page}"
+    );
+    assert!(
+        !page.contains("anything"),
+        "a path's values never become labels"
+    );
+    assert!(
+        page.contains("anet_requests_total{route=\"unmatched\",status=\"404\"} 1\n"),
+        "{page}"
+    );
+    assert!(
+        page.contains(&format!(
+            "anet_completion_tokens_total{{model=\"{MODEL}\"}} 2\n"
+        )),
+        "{page}"
+    );
+    assert!(
+        page.contains(&format!(
+            "anet_prompt_tokens_total{{model=\"{MODEL}\"}} {STUB_PROMPT_TOKENS}\n"
+        )),
+        "{page}"
+    );
+    assert!(
+        page.contains(&format!(
+            "anet_time_to_first_token_seconds_count{{model=\"{MODEL}\"}} 1\n"
+        )),
+        "{page}"
+    );
+    assert!(!page.contains("not-in-the-store"), "{page}");
     running.stop().await;
 }
