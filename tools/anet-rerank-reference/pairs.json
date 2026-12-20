@@ -1,0 +1,114 @@
+{
+  "groups": [
+    {
+      "query": "How often should the hydraulic oil filter on the press be replaced?",
+      "documents": [
+        "Replace the hydraulic oil filter element every 1,000 operating hours or when the clogging indicator turns red, whichever comes first.",
+        "The press frame is a welded steel construction rated for 400 tonnes of continuous force.",
+        "Hydraulic oil should be sampled every 500 hours and sent for particle count analysis.",
+        "Operators must wear hearing protection when the press is running above 80 strokes per minute.",
+        "Filter elements are stored in the spare parts cabinet on shelf C, sealed in their original bags.",
+        "The coffee machine in the break room is descaled every Friday afternoon."
+      ]
+    },
+    {
+      "query": "What torque is specified for the M12 flange bolts?",
+      "documents": [
+        "Tighten the M12 flange bolts in a star pattern to 85 Nm, then check each again at the same torque.",
+        "M8 bolts on the guard covers are tightened by hand and secured with a quarter turn.",
+        "Torque wrenches must be calibrated once a year by the metrology lab.",
+        "The flange gasket is a spiral-wound type with a graphite filler.",
+        "The annual company picnic takes place in the park next to the river.",
+        "Use anti-seize compound on stainless steel bolts to prevent galling."
+      ]
+    },
+    {
+      "query": "Which welding wire is used for the stainless steel frames?",
+      "documents": [
+        "Stainless frames are welded with ER316L wire, 1.0 mm diameter, under argon with two percent CO2.",
+        "Carbon steel brackets use ER70S-6 wire with a mixed gas of 82 percent argon.",
+        "Welders must complete a visual inspection of every seam before the part leaves the cell.",
+        "The frames are passivated after welding to restore the chromium oxide layer.",
+        "Our football team won the regional cup last season.",
+        "The welding cell exhaust fan runs for ten minutes after the last arc."
+      ]
+    },
+    {
+      "query": "Why does the conveyor belt drift to the left?",
+      "documents": [
+        "A belt that drifts toward one side usually has a misaligned tail pulley or uneven tension; adjust the take-up on the side the belt runs toward.",
+        "The conveyor motor is a 5.5 kW three-phase unit with a helical gearbox.",
+        "Clean the belt scraper weekly so material does not build up under the return side.",
+        "Spare belts are ordered from the supplier with a lead time of six weeks.",
+        "The cafeteria menu changes every Monday.",
+        "Misaligned idlers push the belt sideways; square each idler to the frame."
+      ]
+    },
+    {
+      "query": "Wie lange dauert die Aushärtung des Epoxidharzes?",
+      "documents": [
+        "Das Epoxidharz härtet bei 23 Grad Celsius in 24 Stunden aus und erreicht nach sieben Tagen die volle Festigkeit.",
+        "Die Mischung erfolgt im Verhältnis 100 zu 30 nach Gewicht.",
+        "Schutzhandschuhe aus Nitril sind beim Umgang mit Harz Pflicht.",
+        "Die Lagerhalle wird jeden Abend um 18 Uhr abgeschlossen.",
+        "Curing time of the epoxy resin is 24 hours at room temperature.",
+        "Der Parkplatz ist für Besucher in Reihe B reserviert."
+      ]
+    },
+    {
+      "query": "Kompresörün yağ değişimi ne zaman yapılmalı?",
+      "documents": [
+        "Kompresör yağı her 2.000 çalışma saatinde veya yılda bir kez, hangisi önce gelirse, değiştirilmelidir.",
+        "Kompresör odasının sıcaklığı 40 dereceyi geçmemelidir.",
+        "Hava filtresi her 500 saatte bir temizlenmelidir.",
+        "Yemekhane öğle arasında saat 12:00 ile 13:00 arasında açıktır.",
+        "The compressor oil is changed every 2,000 operating hours.",
+        "Kayış gerginliği ayda bir kontrol edilmelidir."
+      ]
+    },
+    {
+      "query": "What does error code E-214 on the CNC controller mean?",
+      "documents": [
+        "E-214 indicates that the spindle encoder signal was lost; check the encoder cable and its connector at the drive.",
+        "E-101 is a door interlock open message and clears when the door is closed.",
+        "The CNC controller stores the last 500 error codes in its history log.",
+        "Spindle warm-up runs for ten minutes at 2,000 rpm before the first job of the day.",
+        "Encoders on the axis motors are absolute and need no homing after power loss.",
+        "The holiday schedule is posted on the notice board near the entrance."
+      ]
+    },
+    {
+      "query": "How is the cutting fluid concentration measured?",
+      "documents": [
+        "Measure the coolant concentration with a refractometer, multiply the Brix reading by the fluid's factor of 1.2, and keep it between 6 and 8 percent.",
+        "Top up the coolant sump with premixed fluid, never with plain water.",
+        "Bacteria in the coolant cause a sour smell; add biocide as the data sheet directs.",
+        "The chip conveyor runs continuously while the machine is in automatic mode.",
+        "Measuring tape and calipers are in the top drawer of the inspection bench.",
+        "Parking permits are renewed in January."
+      ]
+    },
+    {
+      "query": "Which tolerance applies to the bearing seat diameter?",
+      "documents": [
+        "The bearing seat diameter is machined to 52 mm with tolerance k6, plus 21 to plus 2 micrometres.",
+        "Housing bores for the bearings use tolerance H7.",
+        "Surface roughness of the seat must not exceed Ra 0.8 micrometres.",
+        "Bearings are heated to 110 degrees Celsius on the induction heater before mounting.",
+        "The quarterly town hall meeting starts at nine.",
+        "General tolerances follow ISO 2768-m unless the drawing says otherwise."
+      ]
+    },
+    {
+      "query": "How do I reset the safety relay after an emergency stop?",
+      "documents": [
+        "After an emergency stop, release the mushroom button by turning it clockwise, then press the blue reset button on the cabinet door to reset the safety relay.",
+        "The safety relay monitors both channels of the light curtain and the door switches.",
+        "Emergency stop buttons are tested monthly and the result is written in the logbook.",
+        "Do not bridge safety circuits; a bridged circuit is a dismissal offence.",
+        "The cabinet's cooling unit keeps the inside below 35 degrees Celsius.",
+        "The canteen offers a vegetarian dish every day."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+[project]
+name = "anet-rerank-reference"
+version = "0.1.0"
+description = "Scores query and document pairs with a reranker's own PyTorch code, the reference the engine's reranking is checked against (specs/0149)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch==2.11.0",
+    "transformers==4.57.6",
+    "numpy==1.26.4",
+    "sentencepiece==0.2.2",
+    "protobuf==4.25.9",
+]
