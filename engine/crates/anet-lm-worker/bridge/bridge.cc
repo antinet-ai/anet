@@ -328,10 +328,7 @@ extern "C" int anet_lm_count(anet_lm_model *model, const char *messages_json,
 }
 
 extern "C" void anet_lm_close(anet_lm_model *model) {
-    try {
-        delete model;
-    } catch (...) {
-    }
+    delete model;
 }
 
 extern "C" void anet_lm_free(char *text) { std::free(text); }

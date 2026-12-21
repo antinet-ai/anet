@@ -290,10 +290,7 @@ extern "C" int anet_npu_lm_generate(anet_npu_lm_model *model, const char *messag
 }
 
 extern "C" void anet_npu_lm_close(anet_npu_lm_model *model) {
-    try {
-        delete model;
-    } catch (...) {
-    }
+    delete model;
 }
 
 extern "C" void anet_npu_lm_free(char *text) { std::free(text); }
