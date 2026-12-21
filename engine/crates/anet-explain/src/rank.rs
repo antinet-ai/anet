@@ -135,7 +135,9 @@ pub struct RankedDocument {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RankError {
-    #[error("The query leaves no room for a document: with an empty document the pair holds {tokens} tokens, and the model's context holds at most {limit}")]
+    #[error(
+        "The query leaves no room for a document: with an empty document the pair holds {tokens} tokens, and the model's context holds at most {limit}"
+    )]
     QueryTooLong { tokens: usize, limit: u32 },
     #[error("The document has {tokens} tokens and room for {room}; send truncate: true to cut it")]
     DocumentTooLong { tokens: usize, room: usize },
@@ -347,10 +349,20 @@ impl PairFormat {
                     return Err(RankError::ControlToken);
                 }
             }
-            // A template tokenized whole can merge a token across the
-            // join, so a cut that fits on its own may still be one or two
-            // tokens over; the cut shrinks by the excess until it fits.
-            let excess = tokens.len().saturating_sub(limit as usize);
+            // The cut text, tokenized again, can come out a token or two
+            // longer than the tokens it was cut to, and a template
+            // tokenized whole can merge a token across the join; the cut
+            // shrinks by the excess until both the document's room and the
+            // context hold it.
+            let kept_document_tokens = if truncated {
+                tokenize(model, &text, false)?.len()
+            } else {
+                document_tokens.len()
+            };
+            let excess = tokens
+                .len()
+                .saturating_sub(limit as usize)
+                .max(kept_document_tokens.saturating_sub(room));
             if excess == 0 {
                 return Ok(Pair { tokens, truncated });
             }
