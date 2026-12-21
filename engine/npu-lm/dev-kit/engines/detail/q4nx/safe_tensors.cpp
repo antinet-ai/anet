@@ -12,7 +12,7 @@
 #include <stdexcept>
 
 namespace {
-// Matches Hugging Face safetensors' official MAX_HEADER_SIZE (100 MB).
+// The safetensors format's own header limit (100 MB); a larger header is refused before it is read.
 constexpr uint64_t MAX_HEADER_SIZE = 100'000'000ULL;
 }
 
