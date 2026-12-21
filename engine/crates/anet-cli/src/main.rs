@@ -19,7 +19,7 @@ use anet_client::{AnetError, Client, ConnectOptions, RerankRequest};
 use anet_serve::{NetworkConfig, ServeConfig, Service, TaskRegistration, WorkerConfig};
 use anet_trust::{BundleKind, RolePatterns, SignerPublicKeys, TrustAnchor};
 use home::SiteHome;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -229,11 +229,14 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
         Some((command, rest)) if command == "audit" => audit(rest),
         Some((command, rest)) if command == "typed" => typed(rest).await,
         Some((command, _)) => Err(CliError::Usage(format!("unknown command {command}"))),
+        None if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() => {
+            chat::prompt().await
+        }
         None => start_screen(),
     }
 }
 
-/// A bare `anet` and `anet help` (specs/0153, TCH-1).
+/// `anet help`, and a bare `anet` through a pipe (specs/0153, TCH-1, TCH-18).
 fn start_screen() -> Result<(), CliError> {
     let output = screen::Output::of_stdout();
     let facts = screen::ScreenFacts {

@@ -5,9 +5,11 @@
 mod layout;
 mod live_line;
 mod machine;
+mod progress;
 mod terminal;
 
-pub use layout::{ScreenFacts, write_chat_header, write_start_screen};
+pub use layout::{ScreenFacts, write_chat_header, write_prompt_screen, write_start_screen};
 pub use live_line::LiveLine;
 pub use machine::machine_line;
+pub use progress::DownloadProgress;
 pub use terminal::{Output, printable, stdout_columns};

@@ -102,6 +102,37 @@ pub fn write_start_screen(
     write_beside_mark(out, &lines, columns, styled)
 }
 
+const PROMPT_COMMANDS: [(&str, &str); 4] = [
+    ("/pull <model>", "download a model"),
+    ("/model <model>", "chat with a model"),
+    ("/models", "the models on this machine"),
+    ("/help", "every command"),
+];
+
+/// The screen of a bare `anet` on a terminal, which stays open with a
+/// prompt under it (TCH-18, TCH-19).
+pub fn write_prompt_screen(
+    out: &mut impl Write,
+    facts: &ScreenFacts,
+    columns: Option<usize>,
+    styled: bool,
+) -> io::Result<()> {
+    let mut lines = vec![
+        Line::Blank,
+        Line::Text(NAME.to_string(), Tone::Bold),
+        Line::Text(facts.about(), Tone::Dim),
+        Line::Blank,
+        Line::Text(RULE.to_string(), Tone::Dim),
+        Line::Text("Get started".to_string(), Tone::Bold),
+        Line::Blank,
+    ];
+    lines.extend(PROMPT_COMMANDS.map(|(command, note)| Line::Command(command, note)));
+    lines.push(Line::Blank);
+    lines.push(Line::Command("Ctrl-C", "stop a reply"));
+    lines.push(Line::Command("/bye", END_OF_INPUT));
+    write_beside_mark(out, &lines, columns, styled)
+}
+
 /// The top of a conversation (TCH-6): the start screen's layout with the
 /// model's name and the chat's commands.
 pub fn write_chat_header(
@@ -320,6 +351,28 @@ mod tests {
             screen.contains("Ctrl-C              stop a reply"),
             "{screen}"
         );
+    }
+
+    #[test]
+    fn the_prompt_screen_lists_the_prompt_commands_beside_the_mark() {
+        let mut out = Vec::new();
+        write_prompt_screen(&mut out, &facts(), Some(100), false).unwrap();
+        let screen = String::from_utf8(out).unwrap();
+        assert!(
+            screen.contains(&format!("{}    antinet\n", MARK[0])),
+            "{screen}"
+        );
+        for (command, note) in PROMPT_COMMANDS {
+            assert!(
+                screen.contains(&format!("  {command:<20}{note}")),
+                "{screen}"
+            );
+        }
+        assert!(
+            screen.contains(&format!("/bye                {END_OF_INPUT}")),
+            "{screen}"
+        );
+        assert!(!screen.contains("anet pull"), "{screen}");
     }
 
     #[test]

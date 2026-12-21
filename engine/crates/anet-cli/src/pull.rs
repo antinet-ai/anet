@@ -7,7 +7,6 @@
 use crate::{CliError, Options, connect, io_error, personal};
 use anet_client::{AnetError, Client, ModelImport, ModelSource};
 use anet_pull::{DigestSource, HttpsClient, ModelReference, PinnedFile, Progress};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// The store's name for a reference: `name-tag` from the catalog, the
@@ -34,24 +33,16 @@ pub fn store_name(reference: &ModelReference, pinned: &PinnedFile) -> Result<Str
     }
 }
 
+/// The progress of one download on stderr (specs/0153, TCH-25).
 struct Bar {
-    label: String,
-    shown_percent: u64,
+    progress: crate::screen::DownloadProgress<std::io::Stderr>,
 }
 
 impl Progress for Bar {
     fn advanced(&mut self, received: u64, total: u64) {
-        let percent = received.saturating_mul(100) / total.max(1);
-        if percent != self.shown_percent || received == total {
-            self.shown_percent = percent;
-            eprint!(
-                "\ranet: pulling {}  {} / {} MiB  {percent}%",
-                self.label,
-                received >> 20,
-                total >> 20
-            );
-            let _ = std::io::stderr().flush();
-        }
+        // The download cannot be failed from here; a progress line that
+        // cannot be written leaves the download itself unharmed.
+        let _ = self.progress.advanced(received, total);
     }
 }
 
@@ -94,11 +85,18 @@ async fn pull_model_with(
     let name = store_name(&reference, &pinned)?;
     let staging = staging_folder(options)?;
     let mut bar = Bar {
-        label: name.clone(),
-        shown_percent: u64::MAX,
+        progress: crate::screen::DownloadProgress::new(
+            std::io::stderr(),
+            crate::screen::Output::of_stderr(),
+            &name,
+            crate::screen::stdout_columns(),
+        ),
     };
-    let path = anet_pull::download(&https, &pinned, &staging, &mut bar).await?;
-    eprintln!();
+    let downloaded = anet_pull::download(&https, &pinned, &staging, &mut bar).await;
+    bar.progress
+        .finish()
+        .map_err(io_error("write to", Path::new("stderr")))?;
+    let path = downloaded?;
     let source = ModelSource {
         url: pinned.download_url(),
         sha256: pinned.sha256.clone(),

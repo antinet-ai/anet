@@ -1,11 +1,11 @@
-//! What the terminal behind stdout can show: escapes or plain text (TCH-4,
-//! TCH-5), and how many columns it has (TCH-3).
+//! What the terminal behind stdout or stderr can show: escapes or plain
+//! text (TCH-4, TCH-5), and how many columns stdout has (TCH-3).
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::io::IsTerminal;
 
-/// How text reaches stdout.
+/// How text reaches stdout or stderr.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Output {
     /// stdout is a terminal, so control characters in a reply are dropped
@@ -19,7 +19,15 @@ impl Output {
     /// The output of this process, with the Windows console switched to
     /// escape sequences when styling is allowed.
     pub fn of_stdout() -> Self {
-        let terminal = std::io::stdout().is_terminal();
+        Self::of(std::io::stdout().is_terminal(), platform::Stream::Output)
+    }
+
+    /// stderr, where download progress is drawn (TCH-25).
+    pub fn of_stderr() -> Self {
+        Self::of(std::io::stderr().is_terminal(), platform::Stream::Error)
+    }
+
+    fn of(terminal: bool, stream: platform::Stream) -> Self {
         let allowed = styling_allowed(
             terminal,
             std::env::var_os("NO_COLOR").as_deref(),
@@ -27,7 +35,7 @@ impl Output {
         );
         Self {
             terminal,
-            styled: allowed && platform::enable_escape_sequences(),
+            styled: allowed && platform::enable_escape_sequences(stream),
         }
     }
 }
@@ -74,7 +82,12 @@ pub fn stdout_columns() -> Option<usize> {
 
 #[cfg(unix)]
 mod platform {
-    pub fn enable_escape_sequences() -> bool {
+    pub enum Stream {
+        Output,
+        Error,
+    }
+
+    pub fn enable_escape_sequences(_stream: Stream) -> bool {
         true
     }
 
@@ -89,14 +102,23 @@ mod platform {
     use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Console::{
         CONSOLE_SCREEN_BUFFER_INFO, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
-        GetConsoleScreenBufferInfo, GetStdHandle, STD_OUTPUT_HANDLE, SetConsoleMode,
+        GetConsoleScreenBufferInfo, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        SetConsoleMode,
     };
 
+    pub enum Stream {
+        Output,
+        Error,
+    }
+
     /// The console host draws escapes only with virtual terminal processing
-    /// on; Windows Terminal has it on already. Every escape anet writes goes
-    /// to stdout (TCH-5).
-    pub fn enable_escape_sequences() -> bool {
-        let handle: HANDLE = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    /// on; Windows Terminal has it on already (TCH-5).
+    pub fn enable_escape_sequences(stream: Stream) -> bool {
+        let which = match stream {
+            Stream::Output => STD_OUTPUT_HANDLE,
+            Stream::Error => STD_ERROR_HANDLE,
+        };
+        let handle: HANDLE = unsafe { GetStdHandle(which) };
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             return false;
         }
