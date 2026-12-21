@@ -172,21 +172,27 @@ impl TreeModel {
         let mut raw = ffi::EngineShape::default();
         // SAFETY: `handle` was just returned by a successful load and `raw` is writable.
         unsafe { ffi::anet_trees_engine_shape(handle.as_ptr(), &mut raw) };
-        let model = Self {
-            handle,
-            shape: TreeShape {
-                num_feature: positive(raw.num_feature),
-                num_target: positive(raw.num_target),
-                max_num_class: positive(raw.max_num_class),
+        let shape = (|| -> Result<TreeShape, TreesError> {
+            Ok(TreeShape {
+                num_feature: positive("num_feature", raw.num_feature)?,
+                num_target: positive("num_target", raw.num_target)?,
+                max_num_class: positive("max_num_class", raw.max_num_class)?,
                 precision: if raw.uses_f64 == 1 {
                     Precision::F64
                 } else {
                     Precision::F32
                 },
                 num_tree: raw.num_tree,
-            },
-        };
-        Ok(model)
+            })
+        })();
+        match shape {
+            Ok(shape) => Ok(Self { handle, shape }),
+            Err(err) => {
+                // SAFETY: `handle` came from a successful load and is not owned by a TreeModel.
+                unsafe { ffi::anet_trees_engine_free(handle.as_ptr()) };
+                Err(err)
+            }
+        }
     }
 
     pub fn shape(&self) -> TreeShape {
@@ -364,9 +370,13 @@ impl std::fmt::Debug for TreeModel {
     }
 }
 
-/// The model check guarantees every dimension is between 1 and 2^20 before the shape is read.
-fn positive(value: i32) -> u32 {
-    u32::try_from(value).unwrap_or(0)
+fn positive(name: &str, value: i32) -> Result<u32, TreesError> {
+    match u32::try_from(value) {
+        Ok(n) if n > 0 => Ok(n),
+        _ => Err(TreesError::Refused(format!(
+            "the tree library reported non-positive {name}: {value}"
+        ))),
+    }
 }
 
 fn message(buffer: &[c_char]) -> String {

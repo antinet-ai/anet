@@ -26,7 +26,7 @@ PyBufferFrame Model::GetHeaderField(std::string const& name) {
     return GetPyBufferFromScalar(&this->threshold_type_);
   } else if (name == "leaf_output_type") {
     this->leaf_output_type_ = this->GetLeafOutputType();
-    return GetPyBufferFromScalar(&this->threshold_type_);
+    return GetPyBufferFromScalar(&this->leaf_output_type_);
   } else if (name == "num_tree") {
     this->num_tree_ = static_cast<std::uint64_t>(this->GetNumTree());
     return GetPyBufferFromScalar(&this->num_tree_);

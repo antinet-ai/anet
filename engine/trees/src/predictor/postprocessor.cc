@@ -54,21 +54,20 @@ void identity_multiclass(anet_trees::Model const&, std::int32_t, InputT*) {}
 
 template <typename InputT>
 void softmax(anet_trees::Model const&, std::int32_t num_class, InputT* row) {
-  float max_margin = row[0];
+  InputT max_margin = row[0];
   double norm_const = 0.0;
-  float t;
   for (std::int32_t i = 1; i < num_class; ++i) {
     if (row[i] > max_margin) {
       max_margin = row[i];
     }
   }
   for (std::int32_t i = 0; i < num_class; ++i) {
-    t = std::exp(row[i] - max_margin);
+    InputT const t = std::exp(row[i] - max_margin);
     norm_const += t;
     row[i] = t;
   }
   for (std::int32_t i = 0; i < num_class; ++i) {
-    row[i] /= static_cast<float>(norm_const);
+    row[i] /= static_cast<InputT>(norm_const);
   }
 }
 

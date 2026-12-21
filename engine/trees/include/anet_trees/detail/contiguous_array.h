@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <limits>
+#include <new>
 #include <vector>
 
 #include <anet_trees/logging.h>
@@ -145,6 +147,9 @@ inline bool ContiguousArray<T>::Empty() const {
 template <typename T>
 inline void ContiguousArray<T>::Reserve(std::size_t newsize) {
   ANET_TREES_CHECK(owned_buffer_) << "Cannot resize when using a foreign buffer; clone first";
+  if (newsize > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
+    throw std::bad_alloc();
+  }
   T* newbuf = static_cast<T*>(std::realloc(static_cast<void*>(buffer_), sizeof(T) * newsize));
   ANET_TREES_CHECK(newbuf) << "Could not expand buffer";
   buffer_ = newbuf;
@@ -161,11 +166,16 @@ inline void ContiguousArray<T>::Resize(std::size_t newsize, T t) {
   ANET_TREES_CHECK(owned_buffer_) << "Cannot resize when using a foreign buffer; clone first";
   std::size_t oldsize = Size();
   if (newsize > capacity_) {
+    constexpr std::size_t kMaxHalf = std::numeric_limits<std::size_t>::max() / 2;
     std::size_t newcapacity = capacity_;
     if (newcapacity == 0) {
       newcapacity = 1;
     }
     while (newcapacity < newsize) {
+      if (newcapacity > kMaxHalf) {
+        newcapacity = newsize;
+        break;
+      }
       newcapacity *= 2;
     }
     Reserve(newcapacity);

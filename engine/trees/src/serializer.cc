@@ -16,6 +16,7 @@
 #include <anet_trees/detail/serializer_mixins.h>
 #include <anet_trees/enum/operator.h>
 #include <anet_trees/enum/tree_node_type.h>
+#include <anet_trees/error.h>
 #include <anet_trees/logging.h>
 #include <anet_trees/tree.h>
 #include <anet_trees/version.h>
@@ -236,6 +237,10 @@ class Deserializer {
 
     /* Extension Slot 1: Per-model optional fields -- to be added later */
     mixin_->DeserializeScalar(&model->num_opt_field_per_model_);
+    if (model->num_opt_field_per_model_ < 0) {
+      throw Error("num_opt_field_per_model is negative: "
+                  + std::to_string(model->num_opt_field_per_model_));
+    }
     // Ignore extra fields; the input is likely from a later version of AnetTrees
     for (std::int32_t i = 0; i < model->num_opt_field_per_model_; ++i) {
       mixin_->SkipOptionalField();
@@ -298,6 +303,10 @@ class Deserializer {
 
     /* Extension slot 2: Per-tree optional fields -- to be added later */
     mixin_->DeserializeScalar(&tree.num_opt_field_per_tree_);
+    if (tree.num_opt_field_per_tree_ < 0) {
+      throw Error(
+          "num_opt_field_per_tree is negative: " + std::to_string(tree.num_opt_field_per_tree_));
+    }
     // Ignore extra fields; the input is likely from a later version of AnetTrees
     for (std::int32_t i = 0; i < tree.num_opt_field_per_tree_; ++i) {
       mixin_->SkipOptionalField();
@@ -305,6 +314,10 @@ class Deserializer {
 
     /* Extension slot 3: Per-node optional fields -- to be added later */
     mixin_->DeserializeScalar(&tree.num_opt_field_per_node_);
+    if (tree.num_opt_field_per_node_ < 0) {
+      throw Error(
+          "num_opt_field_per_node is negative: " + std::to_string(tree.num_opt_field_per_node_));
+    }
     // Ignore extra fields; the input is likely from a later version of AnetTrees
     for (std::int32_t i = 0; i < tree.num_opt_field_per_node_; ++i) {
       mixin_->SkipOptionalField();

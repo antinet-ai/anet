@@ -253,6 +253,234 @@ fn a_split_on_a_missing_feature_is_refused() {
     );
 }
 
+#[test]
+fn a_model_with_zero_trees_is_refused() {
+    let bytes = build_f64_model(&TestModelSpec {
+        num_tree: 0,
+        average_tree_output: false,
+        num_class: &[1],
+        leaf_vector_shape: &[1, 1],
+        target_id: &[],
+        class_id: &[],
+        postprocessor: "identity",
+        base_scores: &[0.0],
+        num_opt_field_per_model: 0,
+        trees: &[],
+    });
+    assert!(refusal(&bytes).contains("num_tree is 0"));
+}
+
+#[test]
+fn averaging_with_a_zero_tree_class_is_refused() {
+    let tree = build_f64_leaf_tree(&[], 0, 0);
+    let bytes = build_f64_model(&TestModelSpec {
+        num_tree: 1,
+        average_tree_output: true,
+        num_class: &[2],
+        leaf_vector_shape: &[1, 1],
+        target_id: &[0],
+        class_id: &[0],
+        postprocessor: "identity_multiclass",
+        base_scores: &[0.0, 0.0],
+        num_opt_field_per_model: 0,
+        trees: &[tree],
+    });
+    assert!(refusal(&bytes).contains("target 0, class 1 has no trees to average"));
+}
+
+#[test]
+fn negative_optional_field_counts_are_refused() {
+    let tree = build_f64_leaf_tree(&[], 0, 0);
+    let per_model = build_f64_model(&TestModelSpec {
+        num_tree: 1,
+        average_tree_output: false,
+        num_class: &[1],
+        leaf_vector_shape: &[1, 1],
+        target_id: &[0],
+        class_id: &[0],
+        postprocessor: "identity",
+        base_scores: &[0.0],
+        num_opt_field_per_model: -1,
+        trees: &[tree],
+    });
+    assert!(refusal(&per_model).contains("num_opt_field_per_model is negative"));
+
+    let per_tree = build_f64_model(&TestModelSpec {
+        num_tree: 1,
+        average_tree_output: false,
+        num_class: &[1],
+        leaf_vector_shape: &[1, 1],
+        target_id: &[0],
+        class_id: &[0],
+        postprocessor: "identity",
+        base_scores: &[0.0],
+        num_opt_field_per_model: 0,
+        trees: &[build_f64_leaf_tree(&[], -1, 0)],
+    });
+    assert!(refusal(&per_tree).contains("num_opt_field_per_tree is negative"));
+
+    let per_node = build_f64_model(&TestModelSpec {
+        num_tree: 1,
+        average_tree_output: false,
+        num_class: &[1],
+        leaf_vector_shape: &[1, 1],
+        target_id: &[0],
+        class_id: &[0],
+        postprocessor: "identity",
+        base_scores: &[0.0],
+        num_opt_field_per_model: 0,
+        trees: &[build_f64_leaf_tree(&[], 0, -1)],
+    });
+    assert!(refusal(&per_node).contains("num_opt_field_per_node is negative"));
+}
+
+#[test]
+fn f64_softmax_preserves_full_f64_precision() {
+    let margins = [0.1234567890123456_f64, 0.9876543210987654_f64];
+    let tree = build_f64_leaf_tree(&margins, 0, 0);
+    let bytes = build_f64_model(&TestModelSpec {
+        num_tree: 1,
+        average_tree_output: false,
+        num_class: &[2],
+        leaf_vector_shape: &[1, 2],
+        target_id: &[0],
+        class_id: &[-1],
+        postprocessor: "softmax",
+        base_scores: &[0.0, 0.0],
+        num_opt_field_per_model: 0,
+        trees: &[tree],
+    });
+    let model = TreeModel::load(&bytes).expect("valid f64 softmax model loads");
+    let probs = model.predict_f64(&[0.0], 1).expect("prediction succeeds");
+    assert_eq!(probs.len(), 2);
+
+    let max_m = margins[0].max(margins[1]);
+    let e0 = (margins[0] - max_m).exp();
+    let e1 = (margins[1] - max_m).exp();
+    let expected = [e0 / (e0 + e1), e1 / (e0 + e1)];
+
+    for (actual, want) in probs.iter().zip(expected) {
+        assert!(
+            (actual - want).abs() < 1e-15,
+            "expected f64 precision: got {actual:.17}, want {want:.17}"
+        );
+    }
+}
+
+struct TestModelSpec<'a> {
+    num_tree: u64,
+    average_tree_output: bool,
+    num_class: &'a [i32],
+    leaf_vector_shape: &'a [i32],
+    target_id: &'a [i32],
+    class_id: &'a [i32],
+    postprocessor: &'a str,
+    base_scores: &'a [f64],
+    num_opt_field_per_model: i32,
+    trees: &'a [Vec<u8>],
+}
+
+fn push_u64(buf: &mut Vec<u8>, value: u64) {
+    buf.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_i32(buf: &mut Vec<u8>, value: i32) {
+    buf.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_f64(buf: &mut Vec<u8>, value: f64) {
+    buf.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_i32_array(buf: &mut Vec<u8>, values: &[i32]) {
+    push_u64(buf, values.len() as u64);
+    for &v in values {
+        push_i32(buf, v);
+    }
+}
+
+fn push_u64_array(buf: &mut Vec<u8>, values: &[u64]) {
+    push_u64(buf, values.len() as u64);
+    for &v in values {
+        push_u64(buf, v);
+    }
+}
+
+fn push_f64_array(buf: &mut Vec<u8>, values: &[f64]) {
+    push_u64(buf, values.len() as u64);
+    for &v in values {
+        push_f64(buf, v);
+    }
+}
+
+fn push_u8_array(buf: &mut Vec<u8>, values: &[u8]) {
+    push_u64(buf, values.len() as u64);
+    buf.extend_from_slice(values);
+}
+
+fn push_string(buf: &mut Vec<u8>, text: &str) {
+    push_u64(buf, text.len() as u64);
+    buf.extend_from_slice(text.as_bytes());
+}
+
+fn build_f64_leaf_tree(leaf_vector: &[f64], opt_per_tree: i32, opt_per_node: i32) -> Vec<u8> {
+    let mut buf = Vec::new();
+    push_i32(&mut buf, 1);
+    buf.push(0);
+    push_u8_array(&mut buf, &[0]);
+    push_i32_array(&mut buf, &[-1]);
+    push_i32_array(&mut buf, &[-1]);
+    push_i32_array(&mut buf, &[0]);
+    push_u8_array(&mut buf, &[0]);
+    push_f64_array(&mut buf, &[0.0]);
+    push_f64_array(&mut buf, &[0.0]);
+    push_u8_array(&mut buf, &[0]);
+    push_u8_array(&mut buf, &[0]);
+    push_f64_array(&mut buf, leaf_vector);
+    push_u64_array(&mut buf, &[0]);
+    push_u64_array(&mut buf, &[leaf_vector.len() as u64]);
+    push_i32_array(&mut buf, &[]);
+    push_u64_array(&mut buf, &[0]);
+    push_u64_array(&mut buf, &[0]);
+    push_u64_array(&mut buf, &[]);
+    push_u8_array(&mut buf, &[]);
+    push_f64_array(&mut buf, &[]);
+    push_u8_array(&mut buf, &[]);
+    push_f64_array(&mut buf, &[]);
+    push_u8_array(&mut buf, &[]);
+    push_i32(&mut buf, opt_per_tree);
+    push_i32(&mut buf, opt_per_node);
+    buf
+}
+
+fn build_f64_model(spec: &TestModelSpec<'_>) -> Vec<u8> {
+    let mut buf = Vec::new();
+    push_i32(&mut buf, 4);
+    push_i32(&mut buf, 8);
+    push_i32(&mut buf, 1);
+    buf.push(3);
+    buf.push(3);
+    push_u64(&mut buf, spec.num_tree);
+    push_i32(&mut buf, 1);
+    buf.push(1);
+    buf.push(u8::from(spec.average_tree_output));
+    push_i32(&mut buf, spec.num_class.len() as i32);
+    push_i32_array(&mut buf, spec.num_class);
+    push_i32_array(&mut buf, spec.leaf_vector_shape);
+    push_i32_array(&mut buf, spec.target_id);
+    push_i32_array(&mut buf, spec.class_id);
+    push_string(&mut buf, spec.postprocessor);
+    buf.extend_from_slice(&1.0f32.to_le_bytes());
+    buf.extend_from_slice(&1.0f32.to_le_bytes());
+    push_f64_array(&mut buf, spec.base_scores);
+    push_string(&mut buf, "{}");
+    push_i32(&mut buf, spec.num_opt_field_per_model);
+    for tree in spec.trees {
+        buf.extend_from_slice(tree);
+    }
+    buf
+}
+
 /// Byte offsets of the fields the tests change, found by walking the file in the order the
 /// library writes it (src/serializer.cc).
 struct Layout {

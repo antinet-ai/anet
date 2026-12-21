@@ -10,6 +10,7 @@
 #include <anet_trees/model_check.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -206,17 +207,39 @@ void CheckModelForPrediction(Model const& model) {
     Refuse("base_scores has " + std::to_string(model.base_scores.Size()) + " entries for "
            + std::to_string(outputs_per_row) + " outputs");
   }
+  for (std::size_t i = 0; i < model.base_scores.Size(); ++i) {
+    if (!std::isfinite(model.base_scores[i])) {
+      Refuse("base_scores[" + std::to_string(i) + "] is not finite");
+    }
+  }
   bool const postprocessor_known
       = std::any_of(std::begin(kKnownPostprocessors), std::end(kKnownPostprocessors),
           [&](char const* name) { return model.postprocessor == name; });
   if (!postprocessor_known) {
     Refuse("the post-processor \"" + model.postprocessor + "\" is unknown");
   }
+  if ((model.postprocessor == "sigmoid" || model.postprocessor == "multiclass_ova")
+      && (!std::isfinite(model.sigmoid_alpha) || model.sigmoid_alpha <= 0.0f)) {
+    Refuse("sigmoid_alpha must be finite and positive");
+  }
+  if (model.postprocessor == "exponential_standard_ratio"
+      && (!std::isfinite(model.ratio_c) || model.ratio_c <= 0.0f)) {
+    Refuse("ratio_c must be finite and positive");
+  }
   std::size_t const num_tree = model.GetNumTree();
+  if (num_tree == 0 || num_tree > kMaxTreeCount) {
+    Refuse("num_tree is " + std::to_string(num_tree) + ", outside 1 to "
+           + std::to_string(kMaxTreeCount));
+  }
   if (model.target_id.Size() != num_tree || model.class_id.Size() != num_tree) {
     Refuse("target_id and class_id have " + std::to_string(model.target_id.Size()) + " and "
            + std::to_string(model.class_id.Size()) + " entries for " + std::to_string(num_tree)
            + " trees");
+  }
+  std::vector<bool> covered;
+  bool all_covered = false;
+  if (model.average_tree_output) {
+    covered.assign(static_cast<std::size_t>(outputs_per_row), false);
   }
   std::int32_t const shape_rows = model.leaf_vector_shape[0];
   std::int32_t const shape_columns = model.leaf_vector_shape[1];
@@ -235,6 +258,21 @@ void CheckModelForPrediction(Model const& model) {
             Refuse("tree " + std::to_string(tree_id) + " writes class " + std::to_string(class_id)
                    + ", but its target has " + std::to_string(class_bound) + " classes");
           }
+          if (model.average_tree_output && !all_covered) {
+            if (target_id == -1 && class_id == -1) {
+              all_covered = true;
+            } else if (target_id == -1) {
+              for (std::int32_t t = 0; t < model.num_target; ++t) {
+                covered[static_cast<std::size_t>(t) * max_num_class + class_id] = true;
+              }
+            } else if (class_id == -1) {
+              for (std::int32_t c = 0; c < model.num_class[target_id]; ++c) {
+                covered[static_cast<std::size_t>(target_id) * max_num_class + c] = true;
+              }
+            } else {
+              covered[static_cast<std::size_t>(target_id) * max_num_class + class_id] = true;
+            }
+          }
           std::int32_t const expected_rows = target_id == -1 ? model.num_target : 1;
           std::int32_t const expected_columns = class_id == -1 ? max_num_class : 1;
           if (shape_rows != expected_rows || shape_columns != expected_columns) {
@@ -250,6 +288,16 @@ void CheckModelForPrediction(Model const& model) {
         }
       },
       model.variant_);
+  if (model.average_tree_output && !all_covered) {
+    for (std::int32_t t = 0; t < model.num_target; ++t) {
+      for (std::int32_t c = 0; c < model.num_class[t]; ++c) {
+        if (!covered[static_cast<std::size_t>(t) * max_num_class + c]) {
+          Refuse("target " + std::to_string(t) + ", class " + std::to_string(c)
+                 + " has no trees to average");
+        }
+      }
+    }
+  }
 }
 
 }  // namespace anet_trees

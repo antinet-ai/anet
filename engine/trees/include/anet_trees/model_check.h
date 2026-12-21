@@ -5,6 +5,7 @@
 #ifndef ANET_TREES_MODEL_CHECK_H_
 #define ANET_TREES_MODEL_CHECK_H_
 
+#include <cstddef>
 #include <cstdint>
 
 namespace anet_trees {
@@ -13,6 +14,8 @@ class Model;
 
 /*! \brief The most features, targets or classes per target a model may declare. */
 constexpr std::int32_t kMaxModelDimension = 1 << 20;
+/*! \brief The most trees a model may hold. */
+constexpr std::size_t kMaxTreeCount = std::size_t{1} << 20;
 /*! \brief The deepest a tree may be, so traversal ends and stays cheap. */
 constexpr std::int32_t kMaxTreeDepth = 512;
 

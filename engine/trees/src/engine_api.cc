@@ -32,6 +32,10 @@ void WriteError(char* error, size_t error_capacity, char const* message) {
   if (error == nullptr || error_capacity == 0) {
     return;
   }
+  if (message == nullptr) {
+    error[0] = '\0';
+    return;
+  }
   size_t const length = std::min(std::strlen(message), error_capacity - 1);
   std::memcpy(error, message, length);
   error[length] = '\0';
@@ -56,6 +60,18 @@ template <typename ElementT>
 int Predict(AnetTreesEngineModel const* model, ElementT const* input, uint64_t rows,
     ElementT* output, char* error, size_t error_capacity,
     anet_trees::predictor::PredictKind kind = anet_trees::predictor::PredictKind::kPredictDefault) {
+  if (model == nullptr) {
+    WriteError(error, error_capacity, "model pointer is null");
+    return 1;
+  }
+  if (input == nullptr) {
+    WriteError(error, error_capacity, "input pointer is null");
+    return 1;
+  }
+  if (output == nullptr) {
+    WriteError(error, error_capacity, "output pointer is null");
+    return 1;
+  }
   bool const wants_f64 = sizeof(ElementT) == sizeof(double);
   if (static_cast<bool>(model->shape.uses_f64) != wants_f64) {
     WriteError(error, error_capacity, "the input's element type differs from the model's");
@@ -73,7 +89,15 @@ int Predict(AnetTreesEngineModel const* model, ElementT const* input, uint64_t r
 
 extern "C" int anet_trees_engine_load(uint8_t const* bytes, size_t size,
     AnetTreesEngineModel** model, char* error, size_t error_capacity) {
+  if (model == nullptr) {
+    WriteError(error, error_capacity, "model output pointer is null");
+    return 1;
+  }
   *model = nullptr;
+  if (size > 0 && bytes == nullptr) {
+    WriteError(error, error_capacity, "model bytes pointer is null");
+    return 1;
+  }
   return Guarded(error, error_capacity, [&] {
     auto loaded = std::make_unique<AnetTreesEngineModel>();
     loaded->model = anet_trees::Model::DeserializeFromBoundedBuffer(
@@ -93,6 +117,9 @@ extern "C" int anet_trees_engine_load(uint8_t const* bytes, size_t size,
 
 extern "C" void anet_trees_engine_shape(
     AnetTreesEngineModel const* model, AnetTreesEngineShape* shape) {
+  if (model == nullptr || shape == nullptr) {
+    return;
+  }
   *shape = model->shape;
 }
 
@@ -120,6 +147,14 @@ extern "C" int anet_trees_engine_predict_raw_f64(AnetTreesEngineModel const* mod
 
 extern "C" int anet_trees_engine_micro_file(AnetTreesEngineModel const* model, uint8_t* buffer,
     size_t capacity, size_t* size, char* error, size_t error_capacity) {
+  if (model == nullptr) {
+    WriteError(error, error_capacity, "model pointer is null");
+    return 1;
+  }
+  if (size == nullptr) {
+    WriteError(error, error_capacity, "size output pointer is null");
+    return 1;
+  }
   return Guarded(error, error_capacity, [&] {
     std::vector<std::uint8_t> const file = anet_trees::WriteMicroTreeFile(*model->model);
     if (buffer != nullptr) {
