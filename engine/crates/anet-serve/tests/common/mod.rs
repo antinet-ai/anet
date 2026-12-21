@@ -7,6 +7,7 @@
 #[cfg(target_os = "linux")]
 pub mod card;
 pub mod embedding_site;
+pub mod rerank_site;
 pub mod sdk;
 
 use anet_serve::{ServeConfig, Service, TaskRegistry, WorkerConfig};
