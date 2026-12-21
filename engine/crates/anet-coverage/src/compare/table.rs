@@ -80,6 +80,25 @@ const ROWS: [(&str, &str); 19] = [
     ),
 ];
 
+/// The rows of a rerank run (specs/0149, RRK-12).
+const RERANK_ROWS: [(&str, &str); 4] = [
+    ("rerank_20.seconds", "One query, 20 documents: all scored"),
+    ("rerank_200.seconds", "One query, 200 documents: all scored"),
+    ("start.first_answer", "Start command to first answer"),
+    (
+        "memory.peak",
+        "Peak private memory while reranking (the mapped model file is not counted)",
+    ),
+];
+
+/// A model's rows: the rerank rows where its records are of a rerank run.
+fn rows_of(records: &[EngineRecord]) -> &'static [(&'static str, &'static str)] {
+    let reranked = records
+        .iter()
+        .any(|record| record.cells.contains_key(RERANK_ROWS[0].0));
+    if reranked { &RERANK_ROWS } else { &ROWS }
+}
+
 pub struct Finding {
     pub model: String,
     pub row: String,
@@ -194,7 +213,7 @@ fn model_table(
         .collect();
     writeln!(text, "| Workload | {} | anet's place |", names.join(" | "))?;
     writeln!(text, "|---|{}---|", "---|".repeat(names.len()))?;
-    for (row, label) in ROWS {
+    for &(row, label) in rows_of(records) {
         let cells: Vec<String> = records
             .iter()
             .map(|record| shown(record.cells.get(row)))
@@ -298,7 +317,7 @@ pub fn write(directory: &Path) -> Result<Vec<Finding>, CompareError> {
         let chart = super::chart::model_chart(
             &model,
             &settings_line(&records),
-            &ROWS,
+            rows_of(&records),
             &records,
             &logos_folder(directory),
         )?;

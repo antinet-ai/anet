@@ -35,6 +35,7 @@ fn plan(folder: &Path, rounds: usize, engines: Vec<PlannedEngine>) -> Plan {
         out: folder.join("out"),
         logs: folder.join("logs"),
         engines,
+        workload: PlanWorkload::Chat,
     }
 }
 
@@ -135,4 +136,47 @@ async fn engines_are_started_and_stopped_in_turn_every_round_and_get_the_same_re
             );
         }
     }
+}
+
+/// specs/0149 RRK-12: a rerank run times both document counts on every
+/// engine, notes whether the seal document came first, and records the
+/// start and memory rows beside them.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rerank_run_records_both_document_counts() {
+    let folder = anet_test_support::private_temp_dir();
+    let stub = start_stub_engine(true).await;
+    let mut rerank = plan(
+        folder.path(),
+        2,
+        vec![planned("stub", "exec sleep 60".to_string(), &stub.target)],
+    );
+    rerank.workload = PlanWorkload::Rerank;
+    rerank.check().unwrap();
+
+    let records = run_plan(&rerank).await.unwrap();
+
+    assert!(
+        stub.seen.user_texts.lock().unwrap().is_empty(),
+        "no chat was sent"
+    );
+    let record = &records[0];
+    for row in [
+        "rerank_20.seconds",
+        "rerank_200.seconds",
+        "start.first_answer",
+        "memory.peak",
+    ] {
+        assert!(
+            matches!(record.cells[row], Cell::Measured { .. }),
+            "{row}: {:?}",
+            record.cells[row]
+        );
+    }
+    assert!(!record.cells.contains_key("short_prompt.output_rate"));
+    assert_eq!(
+        record.notes["rerank_200.relevant_document_first"],
+        "in 2 of 2 passes"
+    );
+    assert_eq!(record.notes["rerank_20.prompt_tokens"], "7");
 }

@@ -1,6 +1,6 @@
 //! A stand-in engine for the comparison's tests: it answers every chat
 //! request with three tokens after a known wait and says the answer ended
-//! at its limit.
+//! at its limit, and every rerank with the seal document best.
 
 use super::target::Target;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -67,8 +67,38 @@ async fn read_request_body(stream: &mut TcpStream) -> serde_json::Value {
     }
 }
 
+/// A rerank answer in which the document about the leaking seal scores
+/// best, as a reranker would score the comparison's documents.
+async fn answer_rerank(mut stream: TcpStream, request: &serde_json::Value) {
+    let results: Vec<serde_json::Value> = request["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(index, document)| {
+            let relevant = document.as_str().unwrap().contains("leaking mechanical seal");
+            serde_json::json!({ "index": index, "relevance_score": if relevant { 0.9 } else { 0.1 } })
+        })
+        .collect();
+    let body = serde_json::to_vec(&serde_json::json!({
+        "results": results,
+        "usage": { "prompt_tokens": 7 },
+    }))
+    .unwrap();
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(&body).await.unwrap();
+}
+
 async fn answer(mut stream: TcpStream, seen: Arc<Seen>, reports_usage: bool) {
     let request = read_request_body(&mut stream).await;
+    if request.get("query").is_some() {
+        answer_rerank(stream, &request).await;
+        return;
+    }
     let user_text = request["messages"][0]["content"]
         .as_str()
         .unwrap()

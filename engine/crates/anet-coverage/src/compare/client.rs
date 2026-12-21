@@ -1,5 +1,5 @@
-//! One streamed chat request to an engine, timed on this process's clock
-//! (specs/0064, CMP-1 and CMP-3).
+//! One streamed chat request to an engine, or one JSON request answered
+//! whole, timed on this process's clock (specs/0064, CMP-1 and CMP-3).
 
 use super::CompareError;
 use super::target::Target;
@@ -199,6 +199,53 @@ pub async fn call(target: &Target, chat_call: &ChatCall) -> Result<CallResult, C
         finish_reason: reading.finish_reason,
         refusal: (status != 200).then(|| String::from_utf8_lossy(&refusal).into_owned()),
         stream_end,
+    })
+}
+
+/// A JSON request answered whole, as a rerank is.
+pub struct PostedJson {
+    pub status: u16,
+    pub body: Bytes,
+    /// From sending the request to the answer's last byte.
+    pub seconds: f64,
+}
+
+pub async fn post_json(
+    target: &Target,
+    path: &str,
+    body: &serde_json::Value,
+) -> Result<PostedJson, CompareError> {
+    let stream = target.connect().await.map_err(CompareError::Connect)?;
+    let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(CompareError::Http)?;
+    let connection_task = tokio::spawn(connection);
+    let request = hyper::Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(serde_json::to_vec(body)?)))
+        .map_err(|error| CompareError::Request(error.to_string()))?;
+    sender.ready().await.map_err(CompareError::Http)?;
+    let sent_at = Instant::now();
+    let response = sender
+        .send_request(request)
+        .await
+        .map_err(CompareError::Http)?;
+    let status = response.status().as_u16();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .map_err(CompareError::Http)?
+        .to_bytes();
+    let seconds = sent_at.elapsed().as_secs_f64();
+    connection_task.abort();
+    Ok(PostedJson {
+        status,
+        body,
+        seconds,
     })
 }
 

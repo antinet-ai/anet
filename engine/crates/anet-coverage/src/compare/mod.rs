@@ -1,5 +1,6 @@
 //! `anet-coverage compare`: anet beside other engines, measured by one
-//! load generator over the chat route they share (specs/0064).
+//! load generator over the chat route they share (specs/0064), or over
+//! the rerank route (specs/0149, RRK-12).
 
 mod anet_site;
 mod chart;
@@ -7,6 +8,7 @@ mod client;
 mod deep_at_once;
 mod process;
 mod record;
+mod rerank;
 #[cfg(test)]
 mod stub_engine;
 mod table;
@@ -23,7 +25,7 @@ use std::time::Duration;
 const USAGE: &str = "\
 anet-coverage compare run <plan.json>
 anet-coverage compare serve-anet --socket-file <file> --ready-marker <file> --threads <n> --at-once <n> --context <tokens> \\
-    --priority <idle|normal> [--prefix-store-megabytes <n>]
+    --priority <idle|normal> [--prefix-store-megabytes <n>] [--reranker <gguf>]
 anet-coverage compare table <folder>";
 
 const OUTPUT_TOKEN_LIMIT: u32 = 128;
@@ -107,6 +109,10 @@ impl Flags {
             .map_err(|_| CompareError::Usage(format!("--{name} must be a number, not {text:?}")))
     }
 
+    fn optional_text(&self, name: &str) -> Option<String> {
+        self.0.get(name).cloned()
+    }
+
     fn optional_number<T: std::str::FromStr>(&self, name: &str) -> Result<Option<T>, CompareError> {
         if !self.0.contains_key(name) {
             return Ok(None);
@@ -141,6 +147,7 @@ pub fn run(arguments: &[String]) -> Result<(), CompareError> {
                     }
                 },
                 prefix_store_megabytes: flags.optional_number("prefix-store-megabytes")?,
+                reranker: flags.optional_text("reranker").map(PathBuf::from),
             })
         }
         Some("table") => {

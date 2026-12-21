@@ -6,6 +6,7 @@ use super::client::{ChatCall, call};
 use super::deep_at_once::DeepSamples;
 use super::process::{EngineProcess, MemorySampler};
 use super::record::{Better, Cell, EngineFacts, EngineRecord, ModelFacts, RECORD_FORMAT, measured};
+use super::rerank::RerankSamples;
 use super::target::Target;
 use super::workloads::{Samples, WorkloadSettings};
 use super::{CONCURRENCY_LEVELS, CompareError, OUTPUT_TOKEN_LIMIT};
@@ -33,6 +34,19 @@ pub struct Plan {
     pub out: PathBuf,
     pub logs: PathBuf,
     pub engines: Vec<PlannedEngine>,
+    /// What the engines are asked; chat when the plan does not say.
+    #[serde(default)]
+    pub workload: PlanWorkload,
+}
+
+/// The requests of a run: the chat workloads of specs/0064, or the
+/// rerank workload of specs/0149 (RRK-12) on a reranker.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanWorkload {
+    #[default]
+    Chat,
+    Rerank,
 }
 
 #[derive(Debug, Deserialize)]
@@ -155,6 +169,7 @@ pub fn turn_order(engine_count: usize, rounds: usize) -> Vec<(usize, usize)> {
 struct EngineSamples {
     workloads: Samples,
     deep_at_once: DeepSamples,
+    rerank: RerankSamples,
     seconds_to_first_answer: Vec<f64>,
     peak_memory_bytes: Vec<Option<u64>>,
 }
@@ -166,6 +181,7 @@ async fn wait_for_first_answer(
     process: &mut EngineProcess,
     source: &TargetSource,
     ready_marker: Option<&Path>,
+    workload: PlanWorkload,
     request_model: &str,
     no_thinking_fields: &serde_json::Map<String, serde_json::Value>,
     log: &Path,
@@ -191,9 +207,11 @@ async fn wait_for_first_answer(
             // the engine is still starting. The answer's text is not
             // looked at: an engine that hides an empty thinking block
             // shows no text for so short an answer.
-            if let Ok(answer) = call(&target, &probe).await
-                && answer.status == 200
-            {
+            let status = match workload {
+                PlanWorkload::Chat => call(&target, &probe).await.map(|answer| answer.status),
+                PlanWorkload::Rerank => super::rerank::probe(&target, request_model).await,
+            };
+            if let Ok(200) = status {
                 return Ok((target, started_at.elapsed().as_secs_f64()));
             }
         }
@@ -208,6 +226,7 @@ async fn wait_for_first_answer(
 /// One engine's turn: started, warmed, measured, stopped.
 async fn take_turn(
     engine: &PlannedEngine,
+    workload: PlanWorkload,
     round: usize,
     logs: &Path,
     samples: &mut EngineSamples,
@@ -224,6 +243,7 @@ async fn take_turn(
             &mut process,
             &source,
             engine.ready_marker.as_deref(),
+            workload,
             &engine.request_model,
             &engine.no_thinking_fields,
             &log,
@@ -236,6 +256,18 @@ async fn take_turn(
             no_thinking_fields: engine.no_thinking_fields.clone(),
         };
         let root_process = process.process_id();
+        if workload == PlanWorkload::Rerank {
+            let memory_sampler = MemorySampler::start(root_process);
+            samples
+                .rerank
+                .take_round(&target, &engine.request_model)
+                .await?;
+            samples
+                .seconds_to_first_answer
+                .push(seconds_to_first_answer);
+            samples.peak_memory_bytes.push(memory_sampler.finish());
+            return Ok(());
+        }
         let mut memory_sampler = None;
         samples
             .workloads
@@ -268,8 +300,14 @@ fn record_of(
     engine: &PlannedEngine,
     samples: EngineSamples,
 ) -> Result<EngineRecord, CompareError> {
-    let mut results = samples.workloads.summarise()?;
-    samples.deep_at_once.summarise_into(&mut results);
+    let mut results = match plan.workload {
+        PlanWorkload::Chat => {
+            let mut results = samples.workloads.summarise()?;
+            samples.deep_at_once.summarise_into(&mut results);
+            results
+        }
+        PlanWorkload::Rerank => samples.rerank.summarise(),
+    };
     results.cells.insert(
         "start.first_answer".to_string(),
         measured(&samples.seconds_to_first_answer, "s", Better::Lower),
@@ -329,7 +367,14 @@ pub async fn run_plan(plan: &Plan) -> Result<Vec<EngineRecord>, CompareError> {
             plan.rounds,
             engine.name
         );
-        take_turn(engine, round, &plan.logs, &mut samples[index]).await?;
+        take_turn(
+            engine,
+            plan.workload,
+            round,
+            &plan.logs,
+            &mut samples[index],
+        )
+        .await?;
     }
     plan.engines
         .iter()

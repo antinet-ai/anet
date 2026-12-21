@@ -1,13 +1,14 @@
 //! anet as the comparison measures it: the service itself, on a signed
 //! model, with access control and the security log on (specs/0064,
-//! Design). The model is the file `TEST_MODEL` names.
+//! Design). The model is the file `TEST_MODEL` names, and for a rerank
+//! run a reranker is signed and imported beside it (specs/0149, RRK-12).
 
 use super::CompareError;
 use anet_serve::{ServeConfig, Service, TaskRegistry};
 use anet_test_support::SignedModelSite;
 use anet_trust::ServePriority;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Room for the largest model of the comparison and its contexts.
 const MEMORY_BYTES: u64 = 12 << 30;
@@ -24,6 +25,47 @@ pub struct AnetSiteOptions {
     /// The prefix store's limit; `None` keeps the site default of
     /// specs/0077 EFM-10, and 0 keeps no store (specs/0128, PSA-9).
     pub prefix_store_megabytes: Option<u32>,
+    /// A reranker's GGUF file, imported as `RERANKER_NAME`.
+    pub reranker: Option<PathBuf>,
+}
+
+/// The name a rerank run's requests give the reranker.
+pub const RERANKER_NAME: &str = "reranker";
+
+/// Signs the reranker with the site's vendor keys and imports it as an
+/// engineer, before the service opens the store.
+fn import_reranker(site: &SignedModelSite, reranker: &Path) -> Result<(), CompareError> {
+    use anet_trust::sign::{BundleSpec, sign_bundle_directory};
+    let failed = |error: String| CompareError::AnetSite(format!("the reranker's import: {error}"));
+    let source = site.workspace.path().join("reranker-source");
+    anet_test_support::private_directory(&source);
+    let entry = format!("{RERANKER_NAME}.gguf");
+    std::fs::hard_link(reranker, source.join(&entry)).map_err(|error| failed(error.to_string()))?;
+    sign_bundle_directory(
+        &source,
+        &BundleSpec {
+            role: anet_trust::ModelRole::reranking(),
+            kind: anet_trust::BundleKind::Base,
+            version: 1,
+            base_bundle: None,
+            entry,
+        },
+        &site.vendor_keys,
+    )
+    .map_err(|error| failed(error.to_string()))?;
+    let opened = site.open();
+    let engineer = opened
+        .access
+        .login_person(
+            "engineer",
+            &anet_trust::Password::new(anet_test_support::PERSON_PASSWORD),
+        )
+        .map_err(|error| failed(error.to_string()))?;
+    opened
+        .store
+        .import(&engineer, &source)
+        .map_err(|error| failed(error.to_string()))?;
+    Ok(())
 }
 
 pub fn serve(options: &AnetSiteOptions) -> Result<(), CompareError> {
@@ -50,6 +92,9 @@ pub fn serve(options: &AnetSiteOptions) -> Result<(), CompareError> {
     });
     if let Some(error) = settings_error {
         return Err(CompareError::AnetSite(error));
+    }
+    if let Some(reranker) = &options.reranker {
+        import_reranker(&site, reranker)?;
     }
     let config = ServeConfig {
         listener_path: site.socket_path.clone(),
