@@ -511,6 +511,18 @@ pub(crate) fn warm_up(model: &dyn Engine) -> Result<(), Error> {
 #[cfg(feature = "http")]
 type Job = Box<dyn FnOnce() + Send>;
 
+/// The one thread that calls into the model: it loads it, warms it up and runs every request, for
+/// as long as the runner lives.
+///
+/// ONNX Runtime 1.26 and newer pools the device streams of a run per calling thread, and frees a
+/// thread's pool once that thread has exited. The decoder graphs run in parallel execution mode on
+/// CUDA ([`crate::decider::configure`]), so their `Scan` nodes run on an inter-op thread, where the
+/// stream collection of the `Scan` body is pooled too. That collection keeps a pointer to the CUDA
+/// stream of the last run that used it. Once the thread that started that run has exited, the next
+/// run frees the stream and the `Scan` reads freed memory: "Subgraph has nodes running on device
+/// ... this is not supported yet" on every later run, or a crash. Tokio retires a blocking thread
+/// after 10 s idle, so with `spawn_blocking` the first request after a pause started on a new
+/// thread. Here the thread never changes.
 #[cfg(feature = "http")]
 struct ModelThread {
     jobs: std::sync::mpsc::Sender<Job>,
@@ -937,6 +949,7 @@ mod tests {
         assert_eq!(*guard.asked.lock().unwrap(), [["unsafe"]]);
     }
 
+    /// Records the OS thread of every run.
     #[cfg(feature = "http")]
     #[derive(Default)]
     struct Threads(std::sync::Arc<Mutex<Vec<std::thread::ThreadId>>>);
@@ -954,6 +967,8 @@ mod tests {
         }
     }
 
+    /// A runtime that retires an idle blocking thread after 1 ms instead of tokio's 10 s, so a
+    /// request after a pause would land on a new thread if requests ran on the blocking pool.
     #[cfg(feature = "http")]
     fn runtime_with_short_lived_blocking_threads() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_multi_thread()
