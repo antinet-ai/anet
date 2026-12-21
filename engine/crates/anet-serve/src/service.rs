@@ -850,8 +850,28 @@ fn create_directory(path: &Path, may_exist: bool) -> Result<(), ServeError> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{StagingDirectory, socket_bind_error};
+    use super::{StagingDirectory, site_signed_roles, socket_bind_error};
     use std::path::Path;
+
+    /// A role the import route accepts but the site key may not sign was
+    /// refused at signing, after the whole download (specs/0149, RRK-1).
+    #[test]
+    fn the_site_key_signs_every_role_a_site_may_import() {
+        let signed = site_signed_roles(&Vec::new()).unwrap();
+        for requested in [
+            None,
+            Some("explanation"),
+            Some("embedding"),
+            Some("reranking"),
+            Some("micro-chat"),
+        ] {
+            let role = crate::api::import_role(requested).unwrap();
+            assert!(
+                signed.contains(&role),
+                "the site key does not sign {role:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_staging_directory_is_removed_however_its_import_ends() {
@@ -907,6 +927,7 @@ fn site_signed_roles(tasks: &crate::decisions::TaskRegistry) -> Result<Vec<Model
     let mut roles = vec![
         ModelRole::explanation(),
         ModelRole::embedding(),
+        ModelRole::reranking(),
         ModelRole::typed_decision(),
         ModelRole::transcription(),
         ModelRole::micro_chat(),
