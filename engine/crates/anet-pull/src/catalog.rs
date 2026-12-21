@@ -163,6 +163,23 @@ mod tests {
         assert_eq!(pinned.file, "Qwen3-4B-Q4_K_M.gguf");
     }
 
+    /// A renaming pass once rewrote a publisher's owner name into ours, and
+    /// the hub has no such repository, so every pull of it failed. No
+    /// catalog model is published under an anet owner.
+    #[test]
+    fn no_entry_names_an_anet_owner() {
+        let catalog = Catalog::embedded().unwrap();
+        for entry in catalog.entries() {
+            assert!(
+                !entry.repository.to_ascii_lowercase().starts_with("anet"),
+                "{}:{} names {}",
+                entry.name,
+                entry.tag,
+                entry.repository
+            );
+        }
+    }
+
     #[test]
     fn a_name_with_several_sizes_needs_a_tag() {
         let catalog = Catalog::embedded().unwrap();
