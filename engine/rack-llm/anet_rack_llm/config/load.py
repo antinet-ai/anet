@@ -26,8 +26,7 @@ class LoadConfig:
     """
     The format of the model weights to load. "safetensors" reads the
     safetensors files of the verified model view that anet passes as file
-    descriptors (specs/0110 RLR-4); "dummy" reads no file and fills the weights
-    with random values, for profiling.
+    descriptors (specs/0110 RLR-4), and is the only value a setting can take.
     """
     download_dir: str | None = None
     """Never set: the runtime downloads nothing. Any value is refused."""
