@@ -12,43 +12,12 @@
 namespace anet_edge_lm::safety::builder
 {
 
-inline bool validateRemoteAutoTuningConfig(std::string_view config) noexcept
+inline bool validateRemoteAutoTuningConfig([[maybe_unused]] std::string_view config) noexcept
 {
-    if (config.empty())
-    {
-        LOG_ERROR("Remote auto-tuning configuration is empty.");
-        return false;
-    }
-
-    size_t const protocolEnd = config.find("://");
-    if (protocolEnd == std::string_view::npos || protocolEnd == 0)
-    {
-        LOG_ERROR(
-            "Invalid remote auto-tuning URI: expected protocol://username[:password]@hostname[:port]?[parameters].");
-        return false;
-    }
-    if (!std::all_of(config.begin(), config.begin() + static_cast<std::ptrdiff_t>(protocolEnd), [](char ch) {
-            auto const value = static_cast<unsigned char>(ch);
-            return std::isalnum(value) != 0 || ch == '+' || ch == '-' || ch == '.';
-        }))
-    {
-        LOG_ERROR("Remote auto-tuning protocol contains unsupported characters.");
-        return false;
-    }
-
-    size_t const authorityBegin = protocolEnd + 3;
-    size_t const authorityEnd = config.find_first_of("/?#", authorityBegin);
-    std::string_view const authority = config.substr(authorityBegin, authorityEnd - authorityBegin);
-    size_t const at = authority.rfind('@');
-    if (at == std::string_view::npos || at == 0 || at + 1 == authority.size())
-    {
-        LOG_ERROR("Remote auto-tuning authority must contain a username and hostname.");
-        return false;
-    }
-    return true;
+    LOG_ERROR("Outbound remote auto-tuning is disabled in air-gapped builds.");
+    return false;
 }
 
-//! An omitted URI selects local tuning for Safety proxy builds; the production Safety flow uses remote tuning.
 inline bool validateSafetyAutoTuningConfig(std::string_view config) noexcept
 {
     if (config.empty())

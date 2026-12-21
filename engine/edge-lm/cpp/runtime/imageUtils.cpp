@@ -6,6 +6,7 @@
 #include <cstring>
 #include <cuda_runtime.h>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
 
@@ -389,54 +390,68 @@ ImageData ImageData::resizedMeta(int64_t newHeight, int64_t newWidth) const
     return meta;
 }
 
-ImageData loadRgbImageFromFile(std::string const& path)
+namespace
 {
-    int width{0}, height{0}, channels{0};
-    int desiredChannels = 3;
-    unsigned char* imageData = stbi_load(path.c_str(), &width, &height, &channels, desiredChannels);
-    EDGE_LM_CHECK(imageData != nullptr, "Failed to load image: " + path + " - " + std::string(stbi_failure_reason()));
+
+constexpr int kMaxImageDimension = 16384;
+
+ImageData copyDecodedRgbImage(
+    unsigned char* imageData, int width, int height, int desiredChannels, char const* tensorName)
+{
+    std::unique_ptr<unsigned char, decltype(&stbi_image_free)> const ownedPixels(imageData, &stbi_image_free);
+    EDGE_LM_CHECK(width > 0 && height > 0 && desiredChannels > 0,
+        "Decoded image has non-positive dimensions (" + std::to_string(width) + "x" + std::to_string(height) + "x"
+            + std::to_string(desiredChannels) + ")");
+    EDGE_LM_CHECK(width <= kMaxImageDimension && height <= kMaxImageDimension,
+        "Decoded image dimensions (" + std::to_string(width) + "x" + std::to_string(height) + ") exceed limit of "
+            + std::to_string(kMaxImageDimension));
+
+    size_t const w = static_cast<size_t>(width);
+    size_t const h = static_cast<size_t>(height);
+    size_t const c = static_cast<size_t>(desiredChannels);
+    EDGE_LM_CHECK(w <= std::numeric_limits<size_t>::max() / h, "Image dimensions overflow pixel count");
+    size_t const pixelCount = w * h;
+    EDGE_LM_CHECK(pixelCount <= std::numeric_limits<size_t>::max() / c, "Image byte size overflows size_t");
+    size_t const byteCount = pixelCount * c;
 
     rt::Tensor imgTensor{};
-    // Need to handle the logic where space allocation for image tensor failed. We need to free the image data and
-    // throw an exception.
     try
     {
-        imgTensor = rt::Tensor({1, height, width, desiredChannels}, rt::DeviceType::kCPU, anet_edge_lm::DataType::kUINT8,
-            "imageUtils::loadRgbImageFromFile::imgTensor");
+        imgTensor = rt::Tensor({1, height, width, desiredChannels}, rt::DeviceType::kCPU,
+            anet_edge_lm::DataType::kUINT8, tensorName);
     }
     catch (std::exception const& e)
     {
-        stbi_image_free(imageData);
         throw std::runtime_error("Failed to allocate space for image tensor: " + std::string(e.what()));
     }
-    memcpy(imgTensor.dataPointer<unsigned char>(), imageData, width * height * desiredChannels);
-    stbi_image_free(imageData);
+    std::memcpy(imgTensor.dataPointer<unsigned char>(), ownedPixels.get(), byteCount);
     return ImageData(std::move(imgTensor));
+}
+
+} // namespace
+
+ImageData loadRgbImageFromFile(std::string const& path)
+{
+    int width{0}, height{0}, channels{0};
+    int const desiredChannels = 3;
+    unsigned char* imageData = stbi_load(path.c_str(), &width, &height, &channels, desiredChannels);
+    EDGE_LM_CHECK(imageData != nullptr, "Failed to load image: " + path + " - " + std::string(stbi_failure_reason()));
+    return copyDecodedRgbImage(imageData, width, height, desiredChannels, "imageUtils::loadRgbImageFromFile::imgTensor");
 }
 
 ImageData loadRgbImageFromEncodedBytes(unsigned char const* data, size_t size)
 {
-    int width{0}, height{0}, channels{0};
-    int desiredChannels = 3;
-    unsigned char* imageData = stbi_load_from_memory(data, size, &width, &height, &channels, desiredChannels);
-    EDGE_LM_CHECK(imageData != nullptr, "Failed to load image from memory: " + std::string(stbi_failure_reason()));
+    EDGE_LM_CHECK(data != nullptr && size > 0, "Failed to load image from memory: empty input buffer");
+    EDGE_LM_CHECK(size <= static_cast<size_t>(std::numeric_limits<int>::max()),
+        "Failed to load image from memory: encoded length exceeds INT_MAX");
 
-    rt::Tensor imgTensor{};
-    // Need to handle the logic where space allocation for image tensor failed. We need to free the image data and
-    // throw an exception.
-    try
-    {
-        imgTensor = rt::Tensor({1, height, width, desiredChannels}, rt::DeviceType::kCPU, anet_edge_lm::DataType::kUINT8,
-            "imageUtils::loadRgbImageFromEncodedBytes::imgTensor");
-    }
-    catch (std::exception const& e)
-    {
-        stbi_image_free(imageData);
-        throw std::runtime_error("Failed to allocate space for image tensor: " + std::string(e.what()));
-    }
-    memcpy(imgTensor.dataPointer<unsigned char>(), imageData, width * height * desiredChannels);
-    stbi_image_free(imageData);
-    return ImageData(std::move(imgTensor));
+    int width{0}, height{0}, channels{0};
+    int const desiredChannels = 3;
+    unsigned char* imageData
+        = stbi_load_from_memory(data, static_cast<int>(size), &width, &height, &channels, desiredChannels);
+    EDGE_LM_CHECK(imageData != nullptr, "Failed to load image from memory: " + std::string(stbi_failure_reason()));
+    return copyDecodedRgbImage(
+        imageData, width, height, desiredChannels, "imageUtils::loadRgbImageFromEncodedBytes::imgTensor");
 }
 
 ImageData loadRgbVideoFromFrames(std::vector<std::string> const& framePaths, double const fps)

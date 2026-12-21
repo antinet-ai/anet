@@ -115,10 +115,9 @@ bool SafetyLLMBuilder::build() noexcept
             // Complete profiling before TRT destroys its workspace and borrowing plugins.
             ScopedSafetyBuildCompletion completion{*pluginRegistration};
             trtConfig->setEngineCapability(nvinfer1::EngineCapability::kSAFETY);
-            if (remoteAutoTuning
-                && !trtConfig->setRemoteAutoTuningConfig(mBuilderConfig.remoteAutoTuningConfig.c_str()))
+            if (remoteAutoTuning)
             {
-                LOG_ERROR("TensorRT rejected the Safety LLM remote auto-tuning configuration.");
+                LOG_ERROR("Outbound remote auto-tuning is disabled in air-gapped builds.");
                 return false;
             }
             if (mBuilderConfig.profilingDetailed)

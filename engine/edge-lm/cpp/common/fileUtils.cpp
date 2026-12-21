@@ -9,14 +9,14 @@ namespace anet_edge_lm
 namespace file_io
 {
 
-bool copyFile(std::string const& srcPath, std::string const& dstPath) noexcept
+bool copyFile(std::string const& srcPath, std::string const& dstPath)
 {
     try
     {
         std::filesystem::path const src{srcPath};
         if (!std::filesystem::exists(src))
         {
-            LOG_INFO("Failed to open file for reading: %s", srcPath.c_str());
+            LOG_ERROR("Failed to open file for reading: %s", srcPath.c_str());
             return false;
         }
         std::filesystem::path const dst{dstPath};
@@ -32,14 +32,9 @@ bool copyFile(std::string const& srcPath, std::string const& dstPath) noexcept
         }
         return true;
     }
-    catch (std::filesystem::filesystem_error& e)
+    catch (std::filesystem::filesystem_error const& e)
     {
         LOG_ERROR("Error copying %s to %s - %s", srcPath.c_str(), dstPath.c_str(), e.what());
-        return false;
-    }
-    catch (...)
-    {
-        LOG_ERROR("Unknown error copying %s to %s", srcPath.c_str(), dstPath.c_str());
         return false;
     }
 }

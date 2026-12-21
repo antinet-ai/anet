@@ -517,6 +517,10 @@ def validate_parsed_serve_args(args: argparse.Namespace):
     if hasattr(args, "subparser") and args.subparser not in ("serve", "launch"):
         return
 
+    from anet_rack_llm.verified_model import validate_airgap_serve_args
+
+    validate_airgap_serve_args(args)
+
     # Ensure that the chat template is valid; raises if it likely isn't
     validate_chat_template(args.chat_template)
     if args.chat_template is not None and "hf" in (
@@ -585,13 +589,9 @@ def propagate_flash_late_interaction(args, engine_args) -> None:
 
 
 def init_parser_plugin(args: argparse.Namespace):
-    from anet_rack_llm.reasoning import ReasoningParserManager
+    from anet_rack_llm.verified_model import validate_airgap_serve_args
 
-    if args.tool_parser_plugin and len(args.tool_parser_plugin) > 3:
-        ToolParserManager.import_tool_parser(args.tool_parser_plugin)
-
-    if args.reasoning_parser_plugin and len(args.reasoning_parser_plugin) > 3:
-        ReasoningParserManager.import_reasoning_parser(args.reasoning_parser_plugin)
+    validate_airgap_serve_args(args)
 
 
 def validate_api_server_args(args: argparse.Namespace):

@@ -4,6 +4,7 @@ from pydantic import Field, field_validator
 
 from anet_rack_llm.config.utils import CompileFactors, config
 from anet_rack_llm.logger import init_logger
+from anet_rack_llm.verified_model import validate_load_format
 
 DEFAULT_SAFETENSORS_PREFETCH_NUM_THREADS = 8
 DEFAULT_SAFETENSORS_PREFETCH_BLOCK_SIZE = 16 * 1024 * 1024
@@ -104,12 +105,7 @@ class LoadConfig:
 
     @field_validator("load_format", mode="after")
     def _require_safetensors_load_format(cls, load_format: str) -> str:
-        if load_format.lower() not in ("safetensors", "dummy"):
-            raise ValueError(
-                f"load format {load_format!r} refused: the runtime loads only "
-                "safetensors from the verified model view"
-            )
-        return load_format.lower()
+        return validate_load_format(load_format)
 
     @field_validator("download_dir", mode="after")
     def _refuse_download_dir(cls, download_dir: str | None) -> None:

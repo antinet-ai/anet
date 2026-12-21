@@ -89,9 +89,9 @@ bool SafetyVisualBuilder::build() noexcept
             return false;
         }
         trtConfig->setEngineCapability(nvinfer1::EngineCapability::kSAFETY);
-        if (remoteAutoTuning && !trtConfig->setRemoteAutoTuningConfig(mBuilderConfig.remoteAutoTuningConfig.c_str()))
+        if (remoteAutoTuning)
         {
-            LOG_ERROR("TensorRT rejected the Safety visual remote auto-tuning configuration.");
+            LOG_ERROR("Outbound remote auto-tuning is disabled in air-gapped builds.");
             return false;
         }
         if (mBuilderConfig.profilingDetailed)

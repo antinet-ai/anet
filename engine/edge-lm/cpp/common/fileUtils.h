@@ -15,7 +15,7 @@ namespace file_io
  * @return True on success, false on failure
  * @note This function catches std::filesystem::filesystem_error internally and returns false
  */
-bool copyFile(std::string const& srcPath, std::string const& dstPath) noexcept;
+bool copyFile(std::string const& srcPath, std::string const& dstPath);
 
 } // namespace file_io
 } // namespace anet_edge_lm

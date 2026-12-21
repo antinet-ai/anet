@@ -82,12 +82,12 @@ bool Tokenizer::loadFromHF(std::filesystem::path const& modelDir)
         return false;
     }
 
-    // Parse special token configuration (optional)
     if (std::filesystem::exists(configFile))
     {
         if (!parseSpecialTokenConfig(configFile, specialTokens))
         {
-            LOG_WARNING("Failed to parse special token configuration, using defaults");
+            LOG_ERROR("Failed to parse tokenizer_config.json: %s", configFile.c_str());
+            return false;
         }
     }
     else

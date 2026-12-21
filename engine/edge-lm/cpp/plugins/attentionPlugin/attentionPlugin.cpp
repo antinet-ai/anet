@@ -1188,8 +1188,14 @@ IPluginV3* AttentionPlugin::clone() noexcept
         p->setPluginNamespace(mNamespace.c_str());
         return p.release();
     }
+    catch (std::exception const& e)
+    {
+        LOG_ERROR("AttentionPlugin::clone failed: %s", e.what());
+        return nullptr;
+    }
     catch (...)
     {
+        LOG_ERROR("AttentionPlugin::clone failed with an unknown exception");
         return nullptr;
     }
 }

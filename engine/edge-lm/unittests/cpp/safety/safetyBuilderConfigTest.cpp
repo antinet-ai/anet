@@ -8,19 +8,17 @@
 
 using namespace anet_edge_lm;
 
-TEST(RemoteAutoTuningConfigTest, AcceptsTensorRTSshForm)
+TEST(RemoteAutoTuningConfigTest, RefusesRemoteAutoTuningInAirGappedBuilds)
 {
-    // Given a complete TensorRT SSH URI, when validated, then it is accepted without an error.
-    EXPECT_TRUE(safety::builder::validateRemoteAutoTuningConfig(
+    EXPECT_FALSE(safety::builder::validateRemoteAutoTuningConfig(
         "ssh://user@10.0.0.1:22?remote_exec_path=/opt/trt/bin&remote_lib_path=/opt/trt/lib"));
 }
 
-TEST(RemoteAutoTuningConfigTest, OmittedUriSelectsLocalTuningForSafetyProxy)
+TEST(RemoteAutoTuningConfigTest, OmittedUriSelectsLocalTuningAndAnyNonEmptyUriIsRefused)
 {
-    // Given omitted, invalid and valid URIs, when validated, then only the invalid nonempty URI fails.
     EXPECT_TRUE(safety::builder::validateSafetyAutoTuningConfig(""));
     EXPECT_FALSE(safety::builder::validateSafetyAutoTuningConfig("not-a-remote-uri"));
-    EXPECT_TRUE(safety::builder::validateSafetyAutoTuningConfig("ssh://user@host"));
+    EXPECT_FALSE(safety::builder::validateSafetyAutoTuningConfig("ssh://user@host"));
 }
 
 TEST(SafetyBuilderConfigTest, MetadataRecordsTuningMethodWithoutClassifyingTarget)

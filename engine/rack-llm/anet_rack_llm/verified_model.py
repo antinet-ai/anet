@@ -247,3 +247,32 @@ def verified_model_file(directory: str | os.PathLike[str], name: str) -> str:
     if not is_allowed_model_file_name(name) or not os.path.lexists(os.path.join(view, name)):
         raise ModelSourceRefused(f"model file {name!r} was not passed by anet")
     return os.path.join(view, name)
+
+
+def validate_load_format(load_format: str) -> str:
+    normalized = load_format.lower()
+    if normalized != "safetensors":
+        raise ValueError(
+            f"load format {load_format!r} refused: the runtime loads only "
+            "safetensors from the verified model view"
+        )
+    return normalized
+
+
+def validate_airgap_serve_args(args: object) -> None:
+    refused: list[str] = []
+    if getattr(args, "tool_server", None):
+        refused.append("--tool-server")
+    if getattr(args, "middleware", None):
+        refused.append("--middleware")
+    if getattr(args, "tool_parser_plugin", None):
+        refused.append("--tool-parser-plugin")
+    if getattr(args, "reasoning_parser_plugin", None):
+        refused.append("--reasoning-parser-plugin")
+    if refused:
+        raise ValueError(
+            f"{', '.join(refused)} refused: disabled in air-gapped rack runtime"
+        )
+    load_format = getattr(args, "load_format", None)
+    if load_format is not None:
+        validate_load_format(load_format)

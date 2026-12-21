@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from argparse import Namespace
 from pathlib import Path
 
 MODULE_PATH = Path(__file__).resolve().parent.parent / "anet_rack_llm" / "verified_model.py"
@@ -289,6 +290,56 @@ class VerifiedViewTests(EnvironmentIsolation):
             close_fds=True, capture_output=True, check=True,
         )
         self.assertEqual(reader.stdout, minimal_model_files()["config.json"])
+
+
+class AirGapPolicyTests(unittest.TestCase):
+    def test_safetensors_load_format_is_accepted(self) -> None:
+        self.assertEqual(verified_model.validate_load_format("safetensors"), "safetensors")
+        self.assertEqual(verified_model.validate_load_format("SAFETENSORS"), "safetensors")
+
+    def test_dummy_and_other_load_formats_are_refused(self) -> None:
+        for load_format in ("dummy", "DUMMY", "pt", "auto", "gguf"):
+            with self.subTest(load_format=load_format):
+                with self.assertRaisesRegex(ValueError, "refused"):
+                    verified_model.validate_load_format(load_format)
+
+    def test_clean_airgap_serve_args_are_accepted(self) -> None:
+        args = Namespace(
+            tool_server=None,
+            middleware=[],
+            tool_parser_plugin="",
+            reasoning_parser_plugin="",
+            load_format="safetensors",
+        )
+        verified_model.validate_airgap_serve_args(args)
+
+    def test_tool_server_is_refused(self) -> None:
+        for value in ("demo", "127.0.0.1:8000"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "--tool-server"):
+                    verified_model.validate_airgap_serve_args(Namespace(tool_server=value))
+
+    def test_middleware_is_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "--middleware"):
+            verified_model.validate_airgap_serve_args(
+                Namespace(middleware=["pkg.mod.CustomMiddleware"])
+            )
+
+    def test_tool_parser_plugin_is_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "--tool-parser-plugin"):
+            verified_model.validate_airgap_serve_args(
+                Namespace(tool_parser_plugin="/tmp/custom_tool_parser.py")
+            )
+
+    def test_reasoning_parser_plugin_is_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "--reasoning-parser-plugin"):
+            verified_model.validate_airgap_serve_args(
+                Namespace(reasoning_parser_plugin="/tmp/custom_reasoning_parser.py")
+            )
+
+    def test_dummy_load_format_in_serve_args_is_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "refused"):
+            verified_model.validate_airgap_serve_args(Namespace(load_format="dummy"))
 
 
 if __name__ == "__main__":

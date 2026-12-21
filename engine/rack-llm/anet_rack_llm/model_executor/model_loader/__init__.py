@@ -7,7 +7,6 @@ from anet_rack_llm.config.load import LoadConfig
 from anet_rack_llm.logger import init_logger
 from anet_rack_llm.model_executor.model_loader.base_loader import BaseModelLoader
 from anet_rack_llm.model_executor.model_loader.default_loader import DefaultModelLoader
-from anet_rack_llm.model_executor.model_loader.dummy_loader import DummyModelLoader
 from anet_rack_llm.model_executor.model_loader.utils import (
     get_architecture_class_name,
     get_model_architecture,
@@ -16,13 +15,9 @@ from anet_rack_llm.model_executor.model_loader.utils import (
 
 logger = init_logger(__name__)
 
-# The verified model view holds safetensors only (specs/0110 RLR-4); "dummy"
-# reads no file and fills weights with random values for the runtime's own
-# profiling and sleep paths.
-LoadFormats = Literal["safetensors", "dummy"]
+LoadFormats = Literal["safetensors"]
 _LOAD_FORMAT_TO_MODEL_LOADER: dict[str, type[BaseModelLoader]] = {
     "safetensors": DefaultModelLoader,
-    "dummy": DummyModelLoader,
 }
 
 
@@ -57,5 +52,4 @@ __all__ = [
     "get_model_cls",
     "BaseModelLoader",
     "DefaultModelLoader",
-    "DummyModelLoader",
 ]

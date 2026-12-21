@@ -2867,6 +2867,8 @@ class AnetRackLlmConfig:
             "nnodes above 1": self.parallel_config.nnodes > 1,
             "a non-loopback master_addr": self.parallel_config.master_addr
             not in ("127.0.0.1", "::1", "localhost"),
+            "non-safetensors load_format": self.load_config.load_format.lower()
+            != "safetensors",
         }
         names = [name for name, is_set in refused.items() if is_set]
         if names:

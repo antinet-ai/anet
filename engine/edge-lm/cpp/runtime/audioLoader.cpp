@@ -50,6 +50,17 @@ private:
 //! expand far beyond their byte size (a small FLAC can decode to GBs), so
 //! cap the decoded duration rather than the input bytes.
 constexpr ma_uint64 kMaxDecodedSeconds = 600;
+constexpr int32_t kMaxSampleRateHz = 384000;
+
+bool validateSampleRate(int32_t targetSampleRate) noexcept
+{
+    if (targetSampleRate <= 0 || targetSampleRate > kMaxSampleRateHz)
+    {
+        LOG_ERROR("invalid targetSampleRate %d Hz (must be in [1, %d])", targetSampleRate, kMaxSampleRateHz);
+        return false;
+    }
+    return true;
+}
 
 //! Decoded samples and the tensor that views them. The vector stays pageable: an owning host Tensor
 //! would page-lock, and whether the samples are worth page-locking is the caller's decision, made by
@@ -74,6 +85,10 @@ struct DecodedPcm
 //! dr_wav pattern.
 bool drainDecoder(ma_decoder& decoder, int32_t sampleRate, AudioPCM& out)
 {
+    if (!validateSampleRate(sampleRate))
+    {
+        return false;
+    }
     ma_uint64 totalFrames = 0;
     if (ma_decoder_get_length_in_pcm_frames(&decoder, &totalFrames) != MA_SUCCESS || totalFrames == 0)
     {
@@ -127,6 +142,10 @@ bool loadAudioBytes(uint8_t const* bytes, size_t size, int32_t targetSampleRate,
         LOG_ERROR("loadAudioBytes: empty input");
         return false;
     }
+    if (!validateSampleRate(targetSampleRate))
+    {
+        return false;
+    }
 
     ma_decoder_config const config = makeConfig(targetSampleRate);
     ma_decoder decoder;
@@ -152,6 +171,10 @@ bool loadAudioFile(std::filesystem::path const& path, int32_t targetSampleRate, 
     if (path.empty())
     {
         LOG_ERROR("loadAudioFile: empty path");
+        return false;
+    }
+    if (!validateSampleRate(targetSampleRate))
+    {
         return false;
     }
 

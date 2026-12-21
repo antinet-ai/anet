@@ -208,6 +208,7 @@ def main():
     )
     from anet_rack_llm.entrypoints.common.startup import cli_env_setup
     from anet_rack_llm.utils.argparse_utils import FlexibleArgumentParser
+    from anet_rack_llm.verified_model import create_verified_model_view_from_environment
 
     # NOTE(simon):
     # This section should be in sync with anet_rack_llm/entrypoints/cli/main.py for CLI
@@ -220,6 +221,7 @@ def main():
     args = parser.parse_args()
     configure_logging_from_args(args)
     validate_parsed_serve_args(args)
+    args.model = str(create_verified_model_view_from_environment())
 
     uvloop.run(run_server(args))
 

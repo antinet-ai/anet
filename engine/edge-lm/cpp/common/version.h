@@ -14,7 +14,7 @@ inline constexpr char const* kRUNTIME_VERSION = "0.12.0";
 //! @param modelVersion Version string from model's config.json
 //! @return True if versions match, false otherwise
 //! @note Logs warning if versions don't match or have invalid format
-bool checkVersion(std::string const& modelVersion) noexcept;
+bool checkVersion(std::string const& modelVersion);
 
 } // namespace version
 } // namespace anet_edge_lm
