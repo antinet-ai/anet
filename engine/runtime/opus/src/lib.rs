@@ -11,10 +11,6 @@
     clippy::int_plus_one
 )]
 
-macro_rules! debug_trace {
-    ($($arg:tt)*) => {};
-}
-
 mod celt;
 pub(crate) mod compare;
 mod entropy;
@@ -23,12 +19,9 @@ mod multistream;
 mod packet;
 mod silk;
 use crate::entropy::EcDec;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub(crate) use error::Error;
 pub use multistream::OpusMultistreamDecoder;
-
-static TRACE_DECODE_PACKET_IDX: AtomicUsize = AtomicUsize::new(0);
 
 /// High-level single-stream Opus decoder.
 ///
@@ -197,36 +190,6 @@ impl OpusDecoder {
     pub fn final_range(&self) -> u32 {
         self.decoder.final_range()
     }
-
-    /// Return the last CELT recursive split count.
-    #[doc(hidden)]
-    pub fn last_split_count(&self) -> usize {
-        self.decoder.last_split_count()
-    }
-
-    /// Return the current deemphasis memory for channel 0.
-    #[doc(hidden)]
-    pub fn deemph_mem(&self) -> f32 {
-        self.decoder.deemph_mem()
-    }
-
-    /// Return whether the last CELT frame used the transient path.
-    #[doc(hidden)]
-    pub fn last_is_transient(&self) -> bool {
-        self.decoder.last_is_transient()
-    }
-
-    /// Return whether the last decoded packet carried SILK redundancy.
-    #[doc(hidden)]
-    pub fn last_had_redundancy(&self) -> bool {
-        self.decoder.last_had_redundancy()
-    }
-
-    /// Return whether the last decoded SILK redundancy was CELT-to-SILK.
-    #[doc(hidden)]
-    pub fn last_celt_to_silk(&self) -> bool {
-        self.decoder.last_celt_to_silk()
-    }
 }
 
 /// Errors returned by the public Opus decoding API.
@@ -264,10 +227,7 @@ pub(crate) struct Decoder {
     channels: u8,
     celt: celt::CeltDecoder,
     silk: silk::SilkDecoder,
-    last_packet_split_count: usize,
     last_final_range: u32,
-    last_had_redundancy: bool,
-    last_celt_to_silk: bool,
     prev_mode: Option<OpusMode>,
     prev_redundancy: bool,
     loss_count: u32,
@@ -297,10 +257,7 @@ impl Decoder {
             channels,
             celt: celt::CeltDecoder::new(fs_hz, channels),
             silk: silk::SilkDecoder::new(fs_hz, channels),
-            last_packet_split_count: 0,
             last_final_range: 0,
-            last_had_redundancy: false,
-            last_celt_to_silk: false,
             prev_mode: None,
             prev_redundancy: false,
             loss_count: 0,
@@ -401,10 +358,7 @@ impl Decoder {
         }
 
         self.loss_count = self.loss_count.saturating_add(1);
-        self.last_packet_split_count = 0;
         self.last_final_range = 0;
-        self.last_had_redundancy = false;
-        self.last_celt_to_silk = false;
         self.prev_redundancy = false;
         self.store_last_output(out, samples_per_channel);
         Ok(samples_per_channel)
@@ -414,10 +368,7 @@ impl Decoder {
         // Placeholder. The real implementation will reset SILK/CELT state.
         self.celt.reset();
         self.silk.reset();
-        self.last_packet_split_count = 0;
         self.last_final_range = 0;
-        self.last_had_redundancy = false;
-        self.last_celt_to_silk = false;
         self.prev_mode = None;
         self.prev_redundancy = false;
         self.loss_count = 0;
@@ -430,41 +381,6 @@ impl Decoder {
         self.last_final_range
     }
 
-    /// Return recursive split count from last decoded frame.
-    ///
-    /// This is a debug metric used for CELT split-path diagnostics.
-    pub(crate) fn last_split_count(&self) -> usize {
-        self.last_packet_split_count
-    }
-
-    /// Return deemphasis memory for channel 0 (debug metric).
-    ///
-    /// This is used for CELT synthesis diagnostics in mono vectors.
-    pub(crate) fn deemph_mem(&self) -> f32 {
-        self.celt.deemph_mem(0)
-    }
-
-    /// Return whether the last CELT frame was transient.
-    ///
-    /// This is a compatibility helper for the local conformance harness.
-    pub(crate) fn last_is_transient(&self) -> bool {
-        false
-    }
-
-    /// Return whether the last decoded packet carried SILK redundancy.
-    ///
-    /// This follows the top-level transition bookkeeping used by the decoder.
-    pub(crate) fn last_had_redundancy(&self) -> bool {
-        self.last_had_redundancy
-    }
-
-    /// Return whether the last decoded SILK redundancy was CELT-to-SILK.
-    ///
-    /// This is a debug helper for transition tracing in the conformance harness.
-    pub(crate) fn last_celt_to_silk(&self) -> bool {
-        self.last_celt_to_silk
-    }
-
     /// Decode one Opus packet to interleaved i16 PCM.
     ///
     /// - `packet=None` triggers PLC (packet loss concealment).
@@ -475,7 +391,6 @@ impl Decoder {
         packet: Option<&[u8]>,
         out: &mut [i16],
     ) -> Result<usize, Error> {
-        let packet_idx = TRACE_DECODE_PACKET_IDX.fetch_add(1, Ordering::SeqCst);
         let (toc, samples_per_channel_needed) = match packet {
             Some(packet) => {
                 let pp = packet::parse_packet(packet)?;
@@ -506,7 +421,6 @@ impl Decoder {
         };
         // Parse again to get per-frame slices.
         let pp = packet::parse_packet(packet.unwrap())?;
-        self.last_packet_split_count = 0;
         self.last_final_range = 0;
 
         let transition = self.prev_mode.is_some()
@@ -525,7 +439,6 @@ impl Decoder {
         let mut apply_celt_transition = transition && mode == OpusMode::CeltOnly;
         let mut reset_silk = transition && self.prev_mode == Some(OpusMode::CeltOnly);
         let mut had_redundancy = false;
-        let mut last_celt_to_silk = false;
         let mut written_per_channel = 0usize;
         for &frame in pp.frames().iter() {
             let frame_samples_48k = pp.samples_per_frame_48k;
@@ -539,12 +452,10 @@ impl Decoder {
                     // to drive the CELT-side LM selection.
                     let mut ec = EcDec::new(frame);
                     let celt_frame = self.celt.decode_frame_with_ec(
-                        frame,
                         &mut ec,
                         frame_samples_48k,
                         config,
                         pp.packet_channels,
-                        packet_idx,
                         out_frame,
                         false,
                     )?;
@@ -559,7 +470,6 @@ impl Decoder {
                         );
                         apply_celt_transition = false;
                     }
-                    self.last_packet_split_count += self.celt.last_split_count();
                     self.last_final_range = self.celt.final_range();
                     written_per_channel += celt_frame.samples_per_channel;
                 }
@@ -574,10 +484,8 @@ impl Decoder {
                         frame_samples_48k,
                         config,
                         pp.packet_channels,
-                        packet_idx,
                         out_frame,
                     )?;
-                    last_celt_to_silk = silk_frame.celt_to_silk;
                     let mut redundancy_rng = 0u32;
                     if silk_frame.consumed_redundancy {
                         let redundancy_data =
@@ -597,7 +505,6 @@ impl Decoder {
                             redundancy_frame_size_48k,
                             config,
                             pp.packet_channels,
-                            packet_idx,
                             &mut redundancy_out,
                         )?;
                         self.celt.clear_end_band();
@@ -647,7 +554,6 @@ impl Decoder {
                         config,
                         pp.packet_channels,
                         true,
-                        packet_idx,
                         out_frame,
                     )?;
                     let redundancy = if ec.tell() + 17 + 20 <= (frame.len() as i32) * 8 {
@@ -681,10 +587,8 @@ impl Decoder {
                             240,
                             config,
                             pp.packet_channels,
-                            packet_idx,
                             &mut celt_to_silk_audio,
                         )?;
-                        self.last_packet_split_count += self.celt.last_split_count();
                         celt_to_silk_samples = redundancy_frame.samples_per_channel;
                         redundant_rng = self.celt.final_range();
                     }
@@ -693,12 +597,10 @@ impl Decoder {
                     }
                     self.celt.set_start_band(17);
                     let celt_frame = match self.celt.decode_frame_with_ec(
-                        frame,
                         &mut ec,
                         frame_samples_48k,
                         config,
                         pp.packet_channels,
-                        packet_idx,
                         out_frame,
                         true,
                     ) {
@@ -713,7 +615,6 @@ impl Decoder {
                         silk_frame.samples_per_channel,
                         celt_frame.samples_per_channel
                     );
-                    self.last_packet_split_count += self.celt.last_split_count();
                     let main_celt_rng = self.celt.final_range();
                     self.last_final_range = main_celt_rng;
                     if redundancy && !celt_to_silk {
@@ -730,10 +631,8 @@ impl Decoder {
                             240,
                             config,
                             pp.packet_channels,
-                            packet_idx,
                             &mut redundancy_out,
                         )?;
-                        self.last_packet_split_count += self.celt.last_split_count();
                         let redundant_rng = self.celt.final_range();
                         let fade_len = overlap * channels;
                         let tail_start = frame_len.saturating_sub(fade_len);
@@ -772,7 +671,6 @@ impl Decoder {
                         }
                         self.last_final_range ^= redundant_rng;
                     }
-                    last_celt_to_silk = celt_to_silk;
                     had_redundancy = redundancy && !celt_to_silk;
                     written_per_channel += silk_frame.samples_per_channel;
                 }
@@ -780,8 +678,6 @@ impl Decoder {
         }
 
         self.prev_mode = Some(mode);
-        self.last_had_redundancy = had_redundancy;
-        self.last_celt_to_silk = last_celt_to_silk;
         self.prev_redundancy = had_redundancy;
         self.loss_count = 0;
         self.last_packet_duration = written_per_channel;

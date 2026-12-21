@@ -136,29 +136,12 @@ impl<'a> EcDec<'a> {
         self.storage
     }
 
-    /// Return the whole-bit counter tracked by the entropy decoder.
-    ///
-    /// Params: none.
-    /// Returns: `nbits_total`, excluding partial range-coder bits.
-    #[inline]
-    pub fn nbits_total(&self) -> i32 {
-        self.nbits_total
-    }
-
     /// Return current entropy decoder range state.
     ///
     /// Params: none.
     /// Returns: internal `rng` value used for CELT noise/folding seed chaining.
     pub fn rng(&self) -> u32 {
         self.rng
-    }
-
-    /// Return current entropy decoder `val` state.
-    ///
-    /// Params: none.
-    /// Returns: internal `val` register for debug comparisons.
-    pub fn debug_val(&self) -> u32 {
-        self.val
     }
 
     #[inline]

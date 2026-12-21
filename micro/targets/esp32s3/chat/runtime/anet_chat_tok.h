@@ -64,7 +64,7 @@ extern "C" {
 #define ANET_CHAT_TOK_HDR_BYTES 68
 #define ANET_CHAT_TOK_STACK 256   /* pre-token bytes handled in the on-stack BPE buffer */
 /* A tokenizer is a byte-level BPE over an etok blob (chat models, ChatML) or scored pieces over a
- * stok blob (story models in completion mode, runtime/anet_chat_stok.h); the blob's magic says
+ * stok blob (completion models, runtime/anet_chat_stok.h); the blob's magic says
  * which. */
 #define ANET_CHAT_TOK_KIND_BPE 0
 #define ANET_CHAT_TOK_KIND_SCORED 1

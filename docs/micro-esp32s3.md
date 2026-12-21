@@ -42,7 +42,7 @@ The chat firmware replaces the decision firmware on the board: one 13.8 MB chat 
 | Import the model, once | An Engineer | `anet import antinet-codon-1.0.0-beta.1-54m-2bit.bin --name codon --version 1 --role micro-chat` |
 | Chat | An Engineer the first time, as it loads the model; then an Operator too | `anet run codon` |
 
-The first `anet run codon` uploads the model to the board (about two minutes) when the board holds another one; later runs start at once. Running an earlier version from the store uploads it, which is how a board rolls back. The board's system prompt is built into its firmware, so a request with its own system prompt is refused, as is a conversation the board did not hold: `anet run` always continues the board's conversation one message at a time. Every reply is in `anet`'s records, without the message or the reply text.
+The first `anet run codon` uploads the model to the board (about two minutes) when the board holds another one; later runs start at once. Running an earlier version from the store uploads it, which is how a board rolls back. `anet run` continues the board's conversation one user message at a time. Current firmware starts ChatML conversations with the user's turn. The service refuses custom system messages and histories the board does not hold. Every reply is in `anet`'s records, without the message or the reply text.
 
 **Without `anet`.** `anet-micro-link` talks to the board directly, for development and for flashing boards in production:
 
@@ -66,19 +66,18 @@ The first `anet run codon` uploads the model to the board (about two minutes) wh
 
 **Records.** Each reply ends with a record naming the target, the kernels, the model's SHA-256, the prompt and reply token counts, the time each took, the tokens per second, the context used, the earlier turns dropped and why the reply ended. The record's history FNV-1a equals the host build's when every token matched: `anet-chat-host` (built with the micro host build) answers the same prompts on a computer for that comparison.
 
-## Original ESP32: Antinet Codon Story
+## Original ESP32
 
-An original ESP32 with 4 MB of flash and no PSRAM runs Antinet Codon Story, a 260K-parameter story model. Type the opening of a story; the board continues it, entirely on the chip, at about 12 tokens a second. Each message starts a new story. The board reaches the host through its USB serial bridge, so its port is always named.
+The original ESP32 has 4 MB of flash and no PSRAM. Its firmware reads compatible F32 or int8 weights from flash and sizes the int8 KV cache to available internal RAM. Use the USB serial bridge's explicit port.
 
-| Step | Where | Command |
-|---|---|---|
-| Convert the model | Build machine | `uv run --locked python convert_codon.py --weights <checkpoint> --vocabulary <vocabulary> --out antinet-codon-story-1.0.0-beta.1-260k-f32.bin` in `tools/anet-convert-codon` |
-| Sign it | Build machine | `anet-sign micro-model <model> --key <signing-key.json> --out <signature>` |
-| Build and flash the firmware | Build machine with the board on USB | `micro/scripts/run-esp32s3-suite --chip esp32 --chat <device key> --board <port>` |
-| Build and flash it with the board's 2.8-inch screen showing the stories | Build machine with the board on USB | `micro/scripts/run-esp32s3-suite --chip esp32 --chat <device key> --display tft320x240 --board <port>` |
-| Upload it (about 2 minutes) | The host the board is plugged into | `anet-micro-link --port <port> put <model> --signature <signature> --kind chat` |
-| Write stories | The same host | `anet-micro-link --port <port> chat` |
+| Step | Command |
+|---|---|
+| Build and flash | `micro/scripts/run-esp32s3-suite --chip esp32 --chat <device key> --board <port>` |
+| Enable the board's built-in 320 × 240 TFT | Add `--display tft320x240` when building |
+| Sign a compatible model pack on the build machine | `anet-sign micro-model <model> --key <signing-key.json> --out <signature>` |
+| Upload the signed pack | `anet-micro-link --port <port> put <model> --signature <signature> --kind chat` |
+| Send prompts | `anet-micro-link --port <port> chat` |
 
-With the screen built in, the board writes stories on its own: 8 s after the host or the last story, it continues the next of the openings in `micro/targets/esp32s3/chat/tests/story-openings.txt`. Any request from the host stops the story at once and is answered.
+The display shows generation status and the reply. In completion mode, each request continues its own text. The board confirms the loaded mode in `anet-micro-link --port <port> info`.
 
-`anet-micro-link info` says `"text_mode": "completion"` for a story model. The board sizes its context to its free RAM (352 tokens on the board measured), and a reply stops at 256 tokens or the story's end.
+The Codon Story application, its converter and speaker playback are retired. Reflash a board with the current image to stop idle story generation. An existing compatible signed pack can still answer an explicit prompt.

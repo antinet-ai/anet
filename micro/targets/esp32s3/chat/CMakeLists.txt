@@ -61,23 +61,17 @@ if(NOT ANET_MICRO_DEVICE)
   target_link_libraries(anet_chat_host PRIVATE anet_chat_memory_board)
   target_compile_options(anet_chat_host PRIVATE ${ANET_MICRO_WARNINGS})
 
-  add_executable(anet_chat_probe host/chat_probe_main.cc)
-  target_link_libraries(anet_chat_probe PRIVATE anet_chat_runtime)
-  target_compile_options(anet_chat_probe PRIVATE ${ANET_MICRO_WARNINGS})
-
   add_executable(anet_chat_tests tests/chat_link_tests.cc tests/chat_session.cc)
   target_link_libraries(anet_chat_tests PRIVATE anet_chat_memory_board)
   target_compile_options(anet_chat_tests PRIVATE ${ANET_MICRO_WARNINGS})
   add_test(NAME anet_chat_tests COMMAND anet_chat_tests "${ANET_CHAT_TEST_MODEL}")
-  # Antinet Codon Story, converted by tools/anet-convert-codon (specs/0122); the stories written
-  # with no host are checked only when it is given (specs/0124).
-  set(ANET_CHAT_TEST_STORY_MODEL "" CACHE FILEPATH "The story model the host checks run, or empty")
-  if(ANET_CHAT_TEST_STORY_MODEL)
-    if(NOT EXISTS "${ANET_CHAT_TEST_STORY_MODEL}")
-      message(FATAL_ERROR "${ANET_CHAT_TEST_STORY_MODEL} is missing")
+  set(ANET_CHAT_TEST_COMPLETION_MODEL "" CACHE FILEPATH "Optional model pack for completion tests")
+  if(ANET_CHAT_TEST_COMPLETION_MODEL)
+    if(NOT EXISTS "${ANET_CHAT_TEST_COMPLETION_MODEL}")
+      message(FATAL_ERROR "${ANET_CHAT_TEST_COMPLETION_MODEL} is missing")
     endif()
-    add_test(NAME anet_chat_story_tests COMMAND anet_chat_tests "${ANET_CHAT_TEST_MODEL}"
-      "${ANET_CHAT_TEST_STORY_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/story-openings.txt")
+    add_test(NAME anet_chat_completion_tests COMMAND anet_chat_tests --completion
+      "${ANET_CHAT_TEST_COMPLETION_MODEL}")
   endif()
 
   add_executable(anet_chat_kernel_tests tests/chat_kernel_tests.c)

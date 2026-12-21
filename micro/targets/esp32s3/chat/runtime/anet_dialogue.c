@@ -144,22 +144,12 @@ int anet_dialogue_init(anet_dialogue *c, const anet_chat_model *m, anet_chat_sta
     c->nl_n = encode_piece(t, "\n", c->nl);
     c->asst_n = encode_piece(t, "assistant\n", c->asst);
     if (c->nl_n < 1 || c->asst_n < 1) return ANET_CHAT_ERR_SHAPE;
-    int n = encode_turn(c, "system", ANET_DIALOGUE_SYSTEM, strlen(ANET_DIALOGUE_SYSTEM), c->uids,
-                        (int)(sizeof c->uids / sizeof c->uids[0]));
-    if (n < 0) return ANET_CHAT_ERR_SHAPE;
-    int sys_len = 1 + n + 1 + c->nl_n;
-    if (sys_len + ANET_DIALOGUE_RESERVE > s->seq_len) return ANET_CHAT_ERR_SHAPE;
-    hist[0] = ANET_CHAT_TOK_IM_START;
-    memcpy(hist + 1, c->uids, sizeof(uint16_t) * (size_t)n);
-    hist[1 + n] = ANET_CHAT_TOK_IM_END;
-    memcpy(hist + 2 + n, c->nl, sizeof(uint16_t) * (size_t)c->nl_n);
-    c->n_hist = c->sys_len = c->reply_start = sys_len;
-    return prefill(c, 0, NULL, NULL, NULL); /* the next turn appends ids: no logits needed */
+    if (ANET_DIALOGUE_RESERVE >= s->seq_len) return ANET_CHAT_ERR_SHAPE;
+    return 0;
 }
 
 void anet_dialogue_reset(anet_dialogue *c) {
-    c->n_hist = c->reply_start = c->sys_len;
-    if (c->n_kv > c->sys_len) c->n_kv = c->sys_len;
+    c->n_hist = c->reply_start = c->n_kv = 0;
     c->n_pairs = 0;
     c->held = 0;
 }
@@ -174,17 +164,17 @@ uint32_t anet_dialogue_hist_fnv1a(const anet_dialogue *c) {
 }
 
 /* Index in hist of the start of pair k (0 = oldest), or n_hist for k == n_pairs. Pairs start at
- * every other <|im_start|> after the system turn: user content never holds special ids (plain
+ * every other <|im_start|> in the conversation: user content never holds special ids (plain
  * encode) and replies never keep one (a special stops the reply). */
 static int pair_start(const anet_dialogue *c, int k) {
     int seen = 0;
-    for (int i = c->sys_len; i < c->n_hist; i++)
+    for (int i = 0; i < c->n_hist; i++)
         if (c->hist[i] == ANET_CHAT_TOK_IM_START && seen++ == 2 * k) return i;
     return c->n_hist;
 }
 
 /* Prefills the turn's ids and decodes the reply into hist (logits of hist[n_hist - 1] before each
- * pick), keeping room for close_n closing ids; hist[sys_len..blk) are the earlier pairs the
+ * pick), keeping room for close_n closing ids; hist[0..blk) are the earlier pairs the
  * prior-reply ban scans. 0 with st->stop set, or a negative ANET_CHAT_ERR_*. */
 static int prefill_and_decode(anet_dialogue *c, int close_n, int blk, anet_chat_emit_fn emit,
                               anet_chat_tick_fn tick, void *ctx, anet_chat_turn_stats *st) {
@@ -198,8 +188,8 @@ static int prefill_and_decode(anet_dialogue *c, int close_n, int blk, anet_chat_
         if (st->new_tokens >= c->max_new) { st->stop = ANET_CHAT_STOP_MAXNEW; break; }
         if (c->n_hist + 1 + close_n > seq) { st->stop = ANET_CHAT_STOP_CTX; break; }
         int t = anet_dialogue_pick_prior(c->s->logits, vocab, c->hist + c->reply_start,
-                                     c->n_hist - c->reply_start, c->ngram, c->hist + c->sys_len,
-                                     blk - c->sys_len, c->asst_n, c->prior_ngram);
+                                     c->n_hist - c->reply_start, c->ngram, c->hist,
+                                     blk, c->asst_n, c->prior_ngram);
         if (t < 0) return t;
         if (is_special(c, t)) { st->stop = ANET_CHAT_STOP_EOT; break; }
         c->hist[c->n_hist++] = (uint16_t)t;
@@ -259,7 +249,7 @@ int anet_dialogue_turn(anet_dialogue *c, const char *user, size_t len, anet_chat
     u[nb++] = ANET_CHAT_TOK_IM_START;
     memcpy(u + nb, c->asst, sizeof(uint16_t) * (size_t)c->asst_n);
     nb += c->asst_n;
-    if (c->sys_len + nb + ANET_DIALOGUE_RESERVE > seq) {
+    if (nb + ANET_DIALOGUE_RESERVE > seq) {
         st->stop = ANET_CHAT_STOP_TOOLONG;
         return 0;
     }
@@ -268,18 +258,18 @@ int anet_dialogue_turn(anet_dialogue *c, const char *user, size_t len, anet_chat
      * ANET_DIALOGUE_KEEP(seq) ids and the block plus the reserve fit; re-prefill only those (their
      * stored ids, moved down: replies are never re-encoded) */
     if (c->n_hist + nb + ANET_DIALOGUE_RESERVE > seq) {
-        int k = 0, cut = c->sys_len;
+        int k = 0, cut = 0;
         while (c->n_hist - cut > ANET_DIALOGUE_KEEP(seq) ||
-               c->sys_len + (c->n_hist - cut) + nb + ANET_DIALOGUE_RESERVE > seq)
+               (c->n_hist - cut) + nb + ANET_DIALOGUE_RESERVE > seq)
             cut = pair_start(c, ++k);
         int kept = c->n_hist - cut;
-        memmove(c->hist + c->sys_len, c->hist + cut, sizeof(uint16_t) * (size_t)kept);
-        c->n_hist = c->sys_len + kept;
-        c->n_kv = c->sys_len;
+        memmove(c->hist, c->hist + cut, sizeof(uint16_t) * (size_t)kept);
+        c->n_hist = kept;
+        c->n_kv = 0;
         c->n_pairs -= k;
         st->dropped_turns = k;
     }
-    const int blk = c->n_hist; /* hist[sys_len..blk): the earlier pairs (the prior-reply ban scans them) */
+    const int blk = c->n_hist; /* hist[0..blk): the earlier pairs (the prior-reply ban scans them) */
     memcpy(c->hist + c->n_hist, u, sizeof(uint16_t) * (size_t)nb);
     c->n_hist += nb;
     c->n_pairs++;

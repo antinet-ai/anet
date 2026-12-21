@@ -1,6 +1,6 @@
 #ifndef ANET_CHAT_STOK_H
 #define ANET_CHAT_STOK_H
-/* Scored-piece tokenizer (specs/0122): BPE over scored pieces with byte fallback, for story models
+/* Scored-piece tokenizer (specs/0122): BPE over scored pieces with byte fallback, for completion models
  * run in completion mode. Plain C99 like anet_chat_tok: no allocation, no RAM tables; the blob may
  * live in memory-mapped flash. Encode uses about 3 KB of stack.
  *
@@ -11,7 +11,7 @@
  * joined bytes are a piece with the highest score is merged, ties to the leftmost pair, until no
  * pair merges. Byte tokens never merge.
  *
- * Blob format "stok" v1 (little-endian; written by tools/anet-convert-codon):
+ * Blob format "stok" v1 (little-endian; its converter was retired by specs/0152, its packs are still read):
  *   header (60 bytes), u32 fields after the 4-byte magic "STOK":
  *     [ 4] version = 1           [ 8] total_len (== blob length)
  *     [12] vocab (<= 65535)      [16] begin id     [20] end id     [24] unknown id

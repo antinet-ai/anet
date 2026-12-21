@@ -21,13 +21,7 @@ struct Turn {
   uint64_t prompt_started;
   uint64_t prompt_ended;
   bool prompt_sent;
-  // Set for a story written with no host (specs/0124): nothing is sent, and the reply stops when
-  // this says the host has started talking.
-  int (*interrupted)(void* context);
-  void* interrupted_context;
 };
-
-bool Alone(const Turn* turn) { return turn->interrupted != nullptr; }
 
 // Once a reply's prompt is read, the host learns its size before any text (specs/0073, DGW-13).
 void SendPromptOnce(Turn* turn) {
@@ -48,17 +42,13 @@ void SendPromptOnce(Turn* turn) {
 void SendText(void* context, const uint8_t* bytes, int count) {
   Turn* turn = static_cast<Turn*>(context);
   ::anet_chat_link* link = turn->link;
-  if (count <= 0 || (!Alone(turn) && link->send_failed)) {
+  if (count <= 0 || link->send_failed) {
     return;
   }
   anet_chat_link_event event{};
   event.kind = ANET_CHAT_LINK_EVENT_TEXT;
   event.text = bytes;
   event.text_size = static_cast<size_t>(count);
-  if (Alone(turn)) {
-    Observe(link, event);
-    return;
-  }
   SendPromptOnce(turn);
   if (link->send_failed) {
     return;
@@ -76,17 +66,13 @@ void SendText(void* context, const uint8_t* bytes, int count) {
 }
 
 // Called after every forward step of a turn: each step restarts the watchdog's bound (ES3C-7),
-// and a byte from the host or a host that is gone stops the reply; a story written alone stops
-// when the host starts talking, its bytes left for the serve loop (specs/0124, ALN-3).
+// and a byte from the host or a host that is gone stops the reply.
 int AfterStep(void* context) {
   Turn* turn = static_cast<Turn*>(context);
   const anet_chat_link_platform& platform = turn->link->platform;
   platform.watch_step(platform.context);
   if (turn->stats->new_tokens == 0) {
     turn->prompt_ended = platform.now_microseconds(platform.context);
-  }
-  if (Alone(turn)) {
-    return turn->interrupted(turn->interrupted_context) != 0 ? 1 : 0;
   }
   return turn->link->send_failed || platform.stop_requested(platform.context) != 0 ? 1 : 0;
 }
@@ -138,7 +124,7 @@ int RunTurn(::anet_chat_link* link, const uint8_t* text, size_t size, Turn* turn
   turn->prompt_ended = turn->prompt_started;
   anet_chat_link_event reading{};
   reading.kind = ANET_CHAT_LINK_EVENT_READING;
-  // A story's opening is part of the text a screen shows (specs/0123); a chat message is not.
+  // In completion mode the display shows the prompt before the generated continuation.
   if (link->dialogue.completion) {
     reading.text = text;
     reading.text_size = size;
@@ -176,7 +162,7 @@ bool HandleChat(::anet_chat_link* link, uint32_t sequence, ByteReader* reader, F
     return false;
   }
   anet_chat_turn_stats stats{};
-  Turn turn{link, sequence, &stats, 0, 0, false, nullptr, nullptr};
+  Turn turn{link, sequence, &stats, 0, 0, false};
   TurnFigures figures{};
   if (RunTurn(link, text, size, &turn, &stats, &figures) < 0) {
     *failure = {ANET_MICRO_LINK_ERROR_INFERENCE,
@@ -230,32 +216,3 @@ bool HandleChatReset(::anet_chat_link* link, uint32_t sequence, ByteReader* read
 }
 
 }  // namespace anet_chat_service
-
-extern "C" anet_chat_link_alone_result anet_chat_link_write_alone(
-    anet_chat_link* link, const char* text, size_t size, int (*interrupted)(void* context),
-    void* interrupted_context, anet_chat_link_alone_story* story) {
-  using namespace anet_chat_service;
-  *story = anet_chat_link_alone_story{};
-  if (!link->serving) {
-    return ANET_CHAT_LINK_ALONE_NOT_SERVED;
-  }
-  if (!link->dialogue.completion) {
-    return ANET_CHAT_LINK_ALONE_NOT_COMPLETION;
-  }
-  if (size == 0 || size > ANET_CHAT_LINK_MAX_TEXT || interrupted == nullptr) {
-    return ANET_CHAT_LINK_ALONE_BAD_REQUEST;
-  }
-  anet_chat_turn_stats stats{};
-  Turn turn{link, 0, &stats, 0, 0, false, interrupted, interrupted_context};
-  TurnFigures figures{};
-  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(text);
-  if (RunTurn(link, bytes, size, &turn, &stats, &figures) < 0 ||
-      stats.stop == ANET_CHAT_STOP_TOOLONG) {
-    return ANET_CHAT_LINK_ALONE_FAILED;
-  }
-  story->new_tokens = static_cast<uint32_t>(stats.new_tokens);
-  story->tokens_per_second_times_1000 = figures.tokens_per_second_times_1000;
-  story->history_fnv1a = anet_dialogue_hist_fnv1a(&link->dialogue);
-  story->end = ReplyEnd(stats.stop);
-  return ANET_CHAT_LINK_ALONE_WRITTEN;
-}

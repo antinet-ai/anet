@@ -7,8 +7,8 @@
 extern "C" {
 #endif
 
-/* Pack format v4 (little-endian). Written by anet_chat_py/pack.py (v1 to v3) and
- * tools/anet-convert-codon (v4).
+/* Pack format v4 (little-endian). Written by anet_chat_py/pack.py (v1 to v3); v4 packs
+ * came from a converter retired by specs/0152 and are still read.
  *
  * Versions: v2 = v1 + the Q2 weight type (type 3); v3 = v2 + the BLOB type (type 4), used only by
  * the "tokenizer" tensor; v4 = v3 + a tokenizer blob of scored pieces ("STOK",

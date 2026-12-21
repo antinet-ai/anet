@@ -23,11 +23,6 @@ void anet_chat_screen_draw_if_due(void);
 /* How long the service may wait for the host before a pending change is due to be drawn. */
 TickType_t anet_chat_screen_wait_ticks(void);
 
-/* Shows `state` in the header in the abnormal colour, for a fault the link does not report
- * (specs/0124, ALN-5). */
-void anet_chat_screen_note_abnormal(const char* state);
-
-/* An anet_chat_link_screen_state, for the information record (SCR-5). */
 uint8_t anet_chat_screen_state(void* context);
 
 #endif  // ANET_CHAT_SCREEN_H_

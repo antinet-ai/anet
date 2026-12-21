@@ -2,13 +2,10 @@
  * service over UART0, which the board's USB bridge carries, with the chat model read in place from
  * the chat_model flash partition, the KV cache and activations in internal RAM sized at load, the
  * device key built in, and the task watchdog bounding every generation step. The chip has no PSRAM,
- * so nothing is staged. The image links no radio. With the board's screen built in, the board
- * writes stories on its own whenever the host is quiet (specs/0124), and with speech built in it
- * reads them aloud (specs/0125). */
+ * so nothing is staged. The image links no radio. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 #include "anet_esp_require.h"
 #include "anet_dialogue.h"
@@ -17,15 +14,11 @@
 #if ANET_CHAT_DISPLAY
 #include "chat_screen.h"
 #endif
-#if ANET_CHAT_SPEECH
-#include "speech_board.h"
-#endif
 #include "driver/uart.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
@@ -40,7 +33,7 @@
 /* Internal RAM left free once the context is sized: the link's sends, the UART driver's queue,
  * the watchdog and ESP-IDF's own allocations. */
 #define RAM_RESERVE_BYTES (24u * 1024u)
-/* The shortest context the firmware serves (E32-8): a story opening and a full reply. */
+/* The shortest context the firmware serves (E32-8): a prompt and its reply. */
 #define MIN_CONTEXT_TOKENS 256
 #define CONTEXT_STEP_TOKENS 16
 
@@ -120,131 +113,22 @@ static void Unstage(void* context, anet_chat_model* model, anet_chat_state* stat
 }
 
 #if ANET_CHAT_DISPLAY
-/* How long the host and the last story leave the board quiet before it writes the next story. */
-#define STORY_PAUSE_US (8 * 1000000LL)
-
-/* The openings whose stories match the host build's (specs/0122 E32-9), one per line. */
-extern const uint8_t anet_story_openings[];
-extern const size_t anet_story_openings_size;
-
-static int64_t quiet_since_us;
-static size_t next_opening_offset;
-/* A story that failed in the model ends the stories written alone until a restart (ALN-5). */
-static bool stories_stopped;
-
 static void WatchStepAndDraw(void* context) {
   (void)context;
   ANET_ESP_REQUIRE(esp_task_wdt_reset());
   anet_chat_screen_draw_if_due();
-#if ANET_CHAT_SPEECH
-  // The story waits for the voice between steps, so the screen and the speaker keep together
-  // (specs/0125, SPK-5).
-  while (anet_speech_board_behind()) {
-    vTaskDelay(pdMS_TO_TICKS(20));
-    ANET_ESP_REQUIRE(esp_task_wdt_reset());
-    anet_chat_screen_draw_if_due();
-  }
-#endif
 }
 
-/* The screen hears every event and, with speech built in, so does the voice. */
-static void ObserveStory(void* context, const anet_chat_link_event* event) {
-  anet_chat_screen_observe(context, event);
-#if ANET_CHAT_SPEECH
-  anet_speech_board_observe(event);
-#endif
-}
-
-/* Text is still being read aloud, so the next story waits. */
-static bool StillSpeaking(void) {
-#if ANET_CHAT_SPEECH
-  return anet_speech_board_busy();
-#else
-  return false;
-#endif
-}
-
-/* The host has sent bytes the serve loop has not read yet; they are left where they are. */
-static int HostTalking(void* context) {
-  (void)context;
-  size_t buffered = 0;
-  ANET_ESP_REQUIRE(uart_get_buffered_data_len(LINK_UART, &buffered));
-  return buffered > 0 ? 1 : 0;
-}
-
-/* The next non-empty line of the openings, in turn, starting over after the last. */
-static void NextOpening(const char** text, size_t* size) {
-  for (size_t looked = 0; looked <= anet_story_openings_size; ++looked) {
-    if (next_opening_offset >= anet_story_openings_size) {
-      next_opening_offset = 0;
-    }
-    const char* start = (const char*)anet_story_openings + next_opening_offset;
-    const size_t left = anet_story_openings_size - next_opening_offset;
-    const char* end = memchr(start, '\n', left);
-    const size_t length = end != NULL ? (size_t)(end - start) : left;
-    next_opening_offset += length + 1;
-    if (length > 0) {
-      *text = start;
-      *size = length;
-      return;
-    }
-  }
-  ANET_ESP_REQUIRE(ESP_ERR_INVALID_STATE);
-}
-
-static void WriteStoryAlone(void) {
-  const char* opening = NULL;
-  size_t opening_size = 0;
-  NextOpening(&opening, &opening_size);
-  anet_chat_link_alone_story story;
-  const anet_chat_link_alone_result result =
-      anet_chat_link_write_alone(service, opening, opening_size, HostTalking, NULL, &story);
-  // No model served, or one that chats: nothing is written, and the service's information record
-  // already says why (ALN-4).
-  if (result == ANET_CHAT_LINK_ALONE_BAD_REQUEST || result == ANET_CHAT_LINK_ALONE_FAILED) {
-    stories_stopped = true;
-    anet_chat_screen_note_abnormal("stories stopped");
-  }
+static void DrawIfDue(int received) {
+  (void)received;
   anet_chat_screen_draw_if_due();
-}
-
-/* The host's bytes keep the board quiet; once neither the host nor a story has run for
- * STORY_PAUSE_US, the next story is written (ALN-1). */
-static void AfterRead(int received) {
-  anet_chat_screen_draw_if_due();
-  if (received > 0 || StillSpeaking()) {
-    quiet_since_us = esp_timer_get_time();
-    return;
-  }
-  if (stories_stopped || esp_timer_get_time() - quiet_since_us < STORY_PAUSE_US) {
-    return;
-  }
-  WriteStoryAlone();
-  quiet_since_us = esp_timer_get_time();
-}
-
-/* The wait for the host ends when the screen has a change due or the next story is. */
-static TickType_t WaitTicks(void) {
-  const TickType_t screen_wait = anet_chat_screen_wait_ticks();
-  if (stories_stopped) {
-    return screen_wait;
-  }
-  if (StillSpeaking()) {
-    const TickType_t speech_wait = pdMS_TO_TICKS(100);
-    return speech_wait < screen_wait ? speech_wait : screen_wait;
-  }
-  const int64_t remaining_us = STORY_PAUSE_US - (esp_timer_get_time() - quiet_since_us);
-  const TickType_t story_wait = remaining_us <= 0 ? 0 : pdMS_TO_TICKS(remaining_us / 1000) + 1;
-  return story_wait < screen_wait ? story_wait : screen_wait;
 }
 #endif
 
 static void ServeLink(void* unused) {
   (void)unused;
 #if ANET_CHAT_DISPLAY
-  // A change waiting to be drawn or the next story bounds the wait for the host (specs/0121,
-  // SCR-3; specs/0124).
-  anet_chat_board_serve(&board, service, WaitTicks, AfterRead);
+  anet_chat_board_serve(&board, service, anet_chat_screen_wait_ticks, DrawIfDue);
 #else
   anet_chat_board_serve(&board, service, NULL, NULL);
 #endif
@@ -282,11 +166,8 @@ void app_main(void) {
   // The screen's buffers are taken before the model is loaded, which sizes its context from the
   // RAM left (specs/0123).
   anet_chat_screen_start();
-#if ANET_CHAT_SPEECH
-  anet_speech_board_start();
-#endif
   platform.watch_step = WatchStepAndDraw;
-  platform.observe = ObserveStory;
+  platform.observe = anet_chat_screen_observe;
   platform.screen_state = anet_chat_screen_state;
 #endif
   platform.max_reply_tokens = ANET_DIALOGUE_MAX_NEW;

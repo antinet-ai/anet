@@ -238,12 +238,6 @@ TickType_t anet_chat_screen_wait_ticks(void) {
   return pdMS_TO_TICKS(remaining_us / 1000) + 1;
 }
 
-void anet_chat_screen_note_abnormal(const char* state) {
-  if (Working()) {
-    SetAbnormalHeader(state);
-  }
-}
-
 uint8_t anet_chat_screen_state(void* context) {
   (void)context;
   return screen.state;

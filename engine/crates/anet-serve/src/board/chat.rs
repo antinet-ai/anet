@@ -139,7 +139,7 @@ impl ChatModel for BoardChatModel {
         if request.system_prompt.is_some() {
             return Err(self
                 .model
-                .refused("its system prompt is built into its firmware; send none"));
+                .refused("board chat does not support system messages"));
         }
         if !request.media.is_empty() {
             return Err(self.model.refused("it reads text only"));

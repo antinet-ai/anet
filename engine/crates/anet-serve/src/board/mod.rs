@@ -11,7 +11,9 @@ pub use decide::BoardStarter;
 
 use crate::engine::ModelInfo;
 use crate::errors::ServeError;
-use anet_micro_link::{ChatModelState, DeviceInfo, Link, LinkError, find_board, open_serial};
+use anet_micro_link::{
+    ChatInfo, ChatModelState, DeviceInfo, Link, LinkError, find_board, open_serial,
+};
 use anet_records::DecisionRecords;
 use anet_trust::micro_model::{MICRO_DEVICE_SIGNATURE_FILE, MICRO_MODEL_SIGNATURE_BYTES};
 use anet_trust::{
@@ -216,10 +218,13 @@ impl Boards {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.open_link(&mut state)
             .map_err(|error| ServeError::Engine(format!("the board: {error}")))?;
-        let device = format!("esp32s3 board on {}", state.port);
         let model_sha256 = Sha256Digest::of_bytes(model).to_string();
-        let holds_it = self.board_serves(&mut state, info, &model_sha256)?;
-        if !holds_it {
+        let board = self.chat_board_info(&mut state, info)?;
+        let holds_it =
+            board.model_state == ChatModelState::Served && board.model_sha256 == model_sha256;
+        let target = if holds_it {
+            board.target
+        } else {
             // The board erases the model it had before the upload, so it serves nothing this
             // service can name until the new one loads.
             self.lock_talk().forget_model();
@@ -235,12 +240,13 @@ impl Boards {
                     loaded.model_sha256
                 )));
             }
-        }
+            loaded.target
+        };
         let mut talk = self.lock_talk();
         talk.forget_conversation();
         talk.holder = Some(info.digest);
         Ok(Served {
-            device,
+            device: format!("{target} board on {}", state.port),
             uploaded: !holds_it,
             model_sha256,
         })
@@ -257,31 +263,25 @@ impl Boards {
         self.lock_talk().holder == Some(digest)
     }
 
-    /// Whether the board serves the model of `model_sha256` now. A board that serves another
-    /// model, or none, is recorded as holding none this service can name.
-    fn board_serves(
+    fn chat_board_info(
         &self,
         state: &mut BoardState,
         info: &ModelInfo,
-        model_sha256: &str,
-    ) -> Result<bool, ServeError> {
+    ) -> Result<ChatInfo, ServeError> {
         let Some(link) = state.link.as_mut() else {
             return Err(ServeError::Engine("the board link is not open".to_string()));
         };
-        let board = match link.device_info() {
-            Ok(DeviceInfo::Chat(board)) => board,
+        match link.device_info() {
+            Ok(DeviceInfo::Chat(board)) => Ok(board),
             Ok(DeviceInfo::Decision(_)) => {
                 self.lock_talk().forget_model();
-                return Err(ServeError::Engine(format!(
+                Err(ServeError::Engine(format!(
                     "the board on {} runs the decision firmware; flash the chat firmware to run {:?}",
                     state.port, info.name
-                )));
+                )))
             }
-            Err(error) => return Err(self.load_failed(state, &error)),
-        };
-        let serves_it =
-            board.model_state == ChatModelState::Served && board.model_sha256 == model_sha256;
-        Ok(serves_it)
+            Err(error) => Err(self.load_failed(state, &error)),
+        }
     }
 
     /// A link found dead while loading is closed, so the next load opens the port again; what
@@ -322,7 +322,9 @@ pub(crate) fn device_signature(
 mod tests {
     use super::*;
     use crate::engine::ModelHost;
-    use anet_trust::ModelRole;
+    use anet_micro_link::frame::{ANSWER_BIT, Parsed, Parser, RequestType, encode};
+    use anet_trust::{ModelRole, SecurityLogConfig, security_log::export_records};
+    use std::time::Duration;
 
     const PORT: &str = "the test port";
 
@@ -342,6 +344,104 @@ mod tests {
         }
     }
 
+    fn write_name(payload: &mut Vec<u8>, name: &str) {
+        payload.push(u8::try_from(name.len()).unwrap());
+        payload.extend_from_slice(name.as_bytes());
+    }
+
+    fn chat_info_payload(target: &str, model_hash: Option<Sha256Digest>) -> Vec<u8> {
+        let mut payload = anet_micro_link::chat::CHAT_INFO_VERSION
+            .to_le_bytes()
+            .to_vec();
+        for name in [target, "reference", "chat firmware"] {
+            write_name(&mut payload, name);
+        }
+        payload.extend(0u32.to_le_bytes());
+        payload.extend([0, u8::from(model_hash.is_some())]);
+        payload.extend(0u32.to_le_bytes());
+        payload.extend(model_hash.map_or([0; 32], |digest| *digest.as_bytes()));
+        payload.extend([0; 8 + 32]);
+        write_name(&mut payload, "");
+        payload.extend([0, u8::from(model_hash.is_some())]);
+        payload
+    }
+
+    fn chat_load_payload(target: &str, model_hash: Sha256Digest) -> Vec<u8> {
+        let mut payload = Vec::new();
+        write_name(&mut payload, target);
+        write_name(&mut payload, "reference");
+        payload.extend_from_slice(model_hash.as_bytes());
+        payload.extend([0; 6 * 4]);
+        payload
+    }
+
+    fn answer(port: &mut dyn anet_micro_link::SerialPort, request: RequestType, payload: &[u8]) {
+        let mut parser = Parser::default();
+        let frame = loop {
+            let mut byte = [0];
+            port.read_exact(&mut byte).unwrap();
+            parser.push(byte[0]);
+            match parser.next_found() {
+                Some(Parsed::Frame(frame)) => break frame,
+                Some(other) => panic!("the service sent an invalid frame: {other:?}"),
+                None => {}
+            }
+        };
+        assert_eq!(frame.frame_type, request as u8);
+        port.write_all(&encode(request as u8 | ANSWER_BIT, frame.sequence, payload).unwrap())
+            .unwrap();
+    }
+
+    #[test]
+    fn chat_load_events_log_the_reported_target_on_upload_and_reuse() {
+        let model = b"chat model";
+        let digest = Sha256Digest::of_bytes(model);
+        let directory = anet_test_support::private_temp_dir();
+        let (log, _) = SecurityLog::create(SecurityLogConfig::new(directory.path())).unwrap();
+        let upload = BoardUpload {
+            model: model.to_vec(),
+            device_signature: [0; MICRO_MODEL_SIGNATURE_BYTES],
+            log,
+        };
+        for (target, upload_needed) in [("esp32", true), ("esp32-reference", false)] {
+            let (mut board_end, service_end) = anet_micro_link::testing::port_pair().unwrap();
+            board_end.set_timeout(Duration::from_secs(5)).unwrap();
+            let boards = Boards::new(Some(PORT.to_string()), None);
+            *boards.state.lock().unwrap() = BoardState {
+                link: Some(Link::new(service_end)),
+                port: PORT.to_string(),
+            };
+            let board = std::thread::spawn(move || {
+                let info = chat_info_payload(target, (!upload_needed).then_some(digest));
+                answer(board_end.as_mut(), RequestType::Info, &info);
+                if upload_needed {
+                    answer(board_end.as_mut(), RequestType::PutBegin, &[]);
+                    answer(board_end.as_mut(), RequestType::PutChunk, &[]);
+                    answer(
+                        board_end.as_mut(),
+                        RequestType::PutEnd,
+                        &chat_load_payload(target, digest),
+                    );
+                }
+                board_end
+            });
+            let result = boards.serve_recorded(&chat_model_info(digest), &upload, "operator");
+            drop(board.join().unwrap());
+            let served = result.unwrap();
+            assert_eq!(served.uploaded, upload_needed);
+            let seq = upload.log.head().unwrap().seq;
+            let mut record = Vec::new();
+            export_records(upload.log.directory(), seq, seq, &mut record).unwrap();
+            let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+            assert_eq!(record["event"], "model_loaded");
+            assert_eq!(
+                record["fields"]["device"],
+                format!("{target} board on {PORT}")
+            );
+            assert_eq!(record["fields"]["uploaded"], upload_needed);
+        }
+    }
+
     /// specs/0144 LCF-7: a link that fails at the port while a load asks the board what it serves
     /// is dropped, so the next load opens the port again, and the model the board was serving is
     /// no longer counted as served.
@@ -358,7 +458,7 @@ mod tests {
         };
 
         let error = boards
-            .board_serves(&mut state, &chat_model_info(digest), "model")
+            .chat_board_info(&mut state, &chat_model_info(digest))
             .unwrap_err();
 
         assert!(state.link.is_none(), "the dead link was kept: {error}");

@@ -9,7 +9,6 @@
  *
  * History invariant: hist[0..n_hist) holds the ACTUAL ids the model consumed (or will consume
  * at the next turn's prefill), in order:
- *   system turn  <|im_start|> E("system\n" ANET_DIALOGUE_SYSTEM) <|im_end|> E("\n")
  *   per pair     <|im_start|> E("user\n" text) <|im_end|> E("\n") <|im_start|> E("assistant\n")
  *                <the generated reply ids> <|im_end|> E("\n")
  * where E is the plain-text encoder (anet_chat_tok_encode; special strings in user text are plain
@@ -25,10 +24,8 @@
  * KV cache: positions [0, n_kv) hold the KV of hist[0..n_kv); n_kv <= n_hist. Forward work is kept to what is needed:
  * the closing <|im_end|> "\n" (and the last reply token) are
  * forwarded lazily at the start of the next turn. Prefill forwards whose logits are not used
- * (every prompt id but the last of a turn, and the whole system turn) run without the LM head
- * (anet_chat_forward_nologits: the same KV, so the same replies). The system turn is prefilled once by
- * anet_dialogue_init; positions below sys_len are never rewritten, so anet_dialogue_reset needs no
- * forward. */
+ * (every prompt id but the last of a turn) run without the LM head. Reset clears the
+ * cached prefix by setting its length to zero. */
 #include <stddef.h>
 #include <stdint.h>
 #include "anet_chat.h"
@@ -52,7 +49,6 @@ extern "C" {
 #define ANET_DIALOGUE_MAX_USER 1024    /* longest user message in bytes (longer: ANET_CHAT_STOP_TOOLONG) */
 #define ANET_DIALOGUE_TOK_BYTES 64     /* token byte strings the engine can stream (>= max_tok_bytes) */
 #define ANET_DIALOGUE_PIECE 16         /* longest template piece (E("\n"), E("assistant\n")) in ids */
-#define ANET_DIALOGUE_SYSTEM "You are Antinet Codon, a helpful AI assistant made by Antinet"
 
 #define ANET_CHAT_ERR_LOGITS -11        /* the forward produced a NaN or infinite logit */
 
@@ -83,7 +79,6 @@ typedef struct {
     int hist_cap;
     int n_hist;                /* ids in hist */
     int n_kv;                  /* ids of hist whose KV is in the cache (prefix) */
-    int sys_len;               /* ids of the system turn */
     int n_pairs;               /* user+assistant pairs in hist */
     int reply_start;           /* hist index of the current/last reply's first id */
     int ngram;                 /* loop breaker n, ANET_DIALOGUE_NGRAM at init (tests may change it) */
@@ -100,17 +95,14 @@ typedef struct {
 } anet_dialogue;
 
 /* Completion mode (specs/0122), for a model whose tokenizer is scored pieces: there is no template
- * and no system turn (sys_len = 0). Each turn is a new text: the history and the cache start over
+ * or system turn. Each turn is a new text: the history and the cache start over
  * with the begin id and the message's ids, and the reply continues that text until a special id,
  * max_new ids or the context's end; nothing is appended after the reply. The context policy never
  * drops anything: a message whose ids and ANET_DIALOGUE_RESERVE do not fit gives
  * ANET_CHAT_STOP_TOOLONG.
  *
- * Sets up the engine over a model, its state (s->seq_len = context) and its tokenizer, and
- * prefills the default system turn (sys_len forwards without logits, no tick; none in completion
- * mode). 0, ANET_CHAT_ERR_SHAPE (hist_cap <
- * seq_len, vocab mismatch, a template piece or token too long, context too small for the system
- * turn + ANET_DIALOGUE_RESERVE) or a forward error. */
+ * Initializes the model, state and tokenizer with an empty history. Returns 0 on success
+ * or ANET_CHAT_ERR_SHAPE for incompatible buffers, tokenizer or context. */
 int anet_dialogue_init(anet_dialogue *c, const anet_chat_model *m, anet_chat_state *s, const anet_chat_tok *t,
                    uint16_t *hist, int hist_cap);
 
@@ -122,16 +114,16 @@ int anet_dialogue_init(anet_dialogue *c, const anet_chat_model *m, anet_chat_sta
  * other added token, which is not kept), after max_new ids (MAXNEW), when the next id and the
  * closing ids would not fit the context (CTX), or when tick returns nonzero (ABORT).
  * Context policy (ruling P4-R2): when n_hist + message ids + ANET_DIALOGUE_RESERVE > seq_len, the
- * oldest whole user+assistant pairs are dropped until the kept turns (after the system turn)
+ * oldest whole user+assistant pairs are dropped until the kept turns
  * total <= ANET_DIALOGUE_KEEP(seq_len) ids and the message + reserve fit; the kept ids are moved
- * down to sys_len and re-prefilled (<= seq_len/4 forwards, then room for several more turns). A message that does not fit even after dropping every pair (or
+ * to the start of the history and re-prefilled (<= seq_len/4 forwards, then room for several more turns). A message that does not fit even after dropping every pair (or
  * longer than ANET_DIALOGUE_MAX_USER bytes) gives ANET_CHAT_STOP_TOOLONG and leaves the history and the
  * cache untouched. Returns 0 with *st filled, or a negative ANET_CHAT_ERR_* (forward failure,
  * ANET_CHAT_ERR_LOGITS); after an error call anet_dialogue_reset. */
 int anet_dialogue_turn(anet_dialogue *c, const char *user, size_t len, anet_chat_emit_fn emit,
                    anet_chat_tick_fn tick, void *ctx, anet_chat_turn_stats *st);
 
-/* New conversation: n_hist = n_kv = sys_len, no pairs. No forward needed. */
+/* New conversation: n_hist = n_kv = 0, no pairs. No forward needed. */
 void anet_dialogue_reset(anet_dialogue *c);
 
 /* The decoding rule: checks that logits[0..vocab) are finite (else ANET_CHAT_ERR_LOGITS), bans (sets
@@ -143,7 +135,7 @@ int anet_dialogue_pick(float *logits, int vocab, const uint16_t *out, int n_out,
 /* anet_dialogue_pick plus the prior-reply ban (ruling P4-R16; anet_chat_py.decode rule step 4, prior_ngram =
  * m, 0 = off): also bans every id that would complete an m-gram of an EARLIER assistant reply,
  * the prefix being the last m-1 ids of out (nothing until n_out >= m-1). turns[0..n_turns) are
- * whole user+assistant pairs in the history layout (hist[sys_len..) up to the current user
+ * whole user+assistant pairs in the history layout (hist[0..) up to the current user
  * block); the replies are the ids between each assistant header (every second <|im_start|>, then
  * asst_n ids) and the next <|im_end|>. The system turn and the user turns are never scanned, so a
  * reply may quote the user. One pass over turns per call (<= seq_len ids), no allocation. */

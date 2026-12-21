@@ -10,13 +10,12 @@
 # GPIO11, CLK GPIO12, or --display-pins <cs>,<rs>,<rst>,<sdi>,<clk>). --chip esp32 --chat builds
 # the chat firmware for the original ESP32 of specs/0122 instead (no PSRAM, the link on UART0
 # behind the board's USB bridge), with --display tft320x240 for the board's own screen of
-# specs/0123, and --speech to read the stories aloud through the board's speaker (specs/0125);
-# the diagnostics are the ESP32-S3's only.
+# specs/0123.
+# Diagnostics are available on the ESP32-S3.
 #
 # Usage: micro/scripts/run-esp32s3-suite [--chip esp32s3|esp32] [--kernels esp_nn|reference] [--board <serial port>]
 #          [--firmware <device key file> | --chat <device key file> [--step-bound-ms <ms>] [--diagnostics]
-#           [--display ssd1306|st7735s|tft320x240 [--display-pins <pins>] [--display-address <0xNN>]]
-#           [--speech]]
+#           [--display ssd1306|st7735s|tft320x240 [--display-pins <pins>] [--display-address <0xNN>]]]
 #
 # ESP-IDF, the Xtensa toolchain and CMake are read from vendor/micro-esp32s3-downloads and checked by
 # SHA-256 when the image is built; the build itself runs with --network none. The board is flashed
@@ -32,7 +31,6 @@ image="decision"
 step_bound_ms="30000"
 diagnostics="OFF"
 display="none"
-speech="OFF"
 display_pins=""
 display_address="0x3C"
 while [ $# -gt 0 ]; do
@@ -44,7 +42,6 @@ while [ $# -gt 0 ]; do
     --chat) device_key="${2:?--chat needs a device key file}"; image="chat"; shift 2 ;;
     --step-bound-ms) step_bound_ms="${2:?--step-bound-ms needs milliseconds}"; shift 2 ;;
     --diagnostics) diagnostics="ON"; shift ;;
-    --speech) speech="ON"; shift ;;
     --display) display="${2:?--display needs ssd1306 or st7735s}"; shift 2 ;;
     --display-pins) display_pins="${2:?--display-pins needs GPIO numbers, comma-separated}"; shift 2 ;;
     --display-address) display_address="${2:?--display-address needs an address such as 0x3C}"; shift 2 ;;
@@ -112,9 +109,6 @@ fi
 display_options="$display_options -DANET_CHAT_DISPLAY_ADDRESS=$display_address"
 if [ "$display" = "tft320x240" ] && [ "$chip" != "esp32" ]; then
   echo "run-esp32s3-suite: --display tft320x240 is the original ESP32 board's screen (--chip esp32)" >&2; exit 2
-fi
-if [ "$speech" = "ON" ] && [ "$display" != "tft320x240" ]; then
-  echo "run-esp32s3-suite: --speech is for the original ESP32 board with its screen (--chip esp32 --display tft320x240)" >&2; exit 2
 fi
 case "$step_bound_ms" in
   ''|*[!0-9]*|0*) echo "run-esp32s3-suite: --step-bound-ms must be a whole number above zero" >&2; exit 2 ;;
@@ -184,14 +178,11 @@ fi
 
 mkdir -p "$output"
 if [ "$image" = "chat" ]; then
-  name="${prefix}chat-firmware-$step_bound_ms-diagnostics-$diagnostics-display-$display-speech-$speech"
+  name="${prefix}chat-firmware-$step_bound_ms-diagnostics-$diagnostics-display-$display"
   program="anet_chat_firmware"
   elf="targets/$chip/chat/firmware/anet_chat_firmware"
   cp "$device_key" "$output/device.key"
   options="-DANET_MICRO_BUILD_TESTS=OFF -D$image_option=chat -DANET_MICRO_DEVICE_KEY_FILE=/out/device.key -DANET_CHAT_STEP_BOUND_MS=$step_bound_ms -DANET_CHAT_DIAGNOSTICS=$diagnostics $display_options"
-  if [ "$chip" = "esp32" ]; then
-    options="$options -DANET_CHAT_SPEECH=$speech"
-  fi
 elif [ -n "$device_key" ]; then
   name="${prefix}firmware-$kernels"
   program="anet_micro_firmware"

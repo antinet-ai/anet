@@ -15,7 +15,7 @@
 namespace {
 
 [[noreturn]] void Fail(const char* message) {
-  std::fprintf(stderr, "chat story tokenizer fuzz: %s\n", message);
+  std::fprintf(stderr, "scored tokenizer fuzz: %s\n", message);
   std::abort();
 }
 
@@ -50,7 +50,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   }
   anet_chat_stok tokenizer;
   if (anet_chat_stok_init(&tokenizer, blob, size) == 0) {
-    static const char kSentence[] = "  Once upon a time, Tom  saw a big red ball. \xC3\xA9\xE2\x98\x95 ";
+    static const char kSentence[] = "  Read  the motor temperature. \xC3\xA9\xE2\x98\x95 ";
     EncodeAndDecode(tokenizer, kSentence, sizeof(kSentence) - 1);
     EncodeAndDecode(tokenizer, reinterpret_cast<const char*>(data), size);
   }
