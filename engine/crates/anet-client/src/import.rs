@@ -36,7 +36,8 @@ pub struct ModelImport {
     pub name: String,
     /// `None` takes the store's next free version, which the answer names.
     pub version: Option<u64>,
-    /// `explanation` (the service's default) or `embedding`.
+    /// `explanation`, `embedding`, `reranking` or `micro-chat`; `None` takes
+    /// the role the model file's header shows (specs/0149, RRK-1).
     pub role: Option<String>,
     pub projector: Option<PathBuf>,
     /// The block drafter of an explanation model (specs/0146, BDS-3).
