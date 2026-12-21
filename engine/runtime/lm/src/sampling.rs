@@ -431,9 +431,14 @@ impl LmSampler {
     /// regexes, inference capabilities, or other configuration llguidance supports) and,
     /// from it, a `llguidance::Matcher` to convert into a `LmSampler` via
     /// `LmSampler::from` (or `.into()`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::TokenToStringError`] if detokenizing a vocabulary token fails.
     #[cfg(feature = "llguidance")]
-    #[must_use]
-    pub fn llguidance_tok_env(model: &LmModel) -> toktrie::TokEnv {
+    pub fn llguidance_tok_env(
+        model: &LmModel,
+    ) -> Result<toktrie::TokEnv, crate::TokenToStringError> {
         crate::llguidance_sampler::llguidance_build_tok_env(model)
     }
 

@@ -378,7 +378,11 @@ public:
         // but is not exactly "block_indices_begins" (which belongs to the KV cache).
         auto compiled_model = m_request.get_compiled_model();
         for (const auto& input : compiled_model.inputs()) {
-            for (const auto& name : input.get_names()) {
+            const auto& names = input.get_names();
+            if (names.count("sampled_tokens_indices") > 0) {
+                m_has_sampled_tokens_indices = true;
+            }
+            for (const auto& name : names) {
                 const std::string marker = "block_indices_begins";
                 if (name.size() > marker.size() &&
                     name.compare(name.size() - marker.size(), marker.size(), marker) == 0) {
@@ -614,11 +618,9 @@ public:
         subsequence_begins_data[0] = 0;
         block_indices_begins_data[0] = 0;
 
-        bool matmul_gathering_is_available = false;
+        const bool matmul_gathering_is_available = m_has_sampled_tokens_indices;
         size_t gathering_current_index = 0;
         std::vector<int64_t> gather_indices_values;
-        std::ignore = m_request.get_tensor("sampled_tokens_indices");
-        matmul_gathering_is_available = true;
 
         size_t current_token_idx = 0;
         std::map<size_t, std::set<size_t>> seq_id_to_skipped_blocks_map;
@@ -1115,6 +1117,7 @@ private:
     // Guards _set_query_to_query_tensors so the HS_EXPORT flag, which Qwen3-Omni also reuses to
     // collect thinker hidden states, does not trigger an Eagle3-only tensor bind on Omni models.
     bool m_has_qq_bias_input = false;
+    bool m_has_sampled_tokens_indices = false;
 
     // Hidden state flags and helpers
     bool _is_hs_export()   const { return m_hidden_state_flags & HS_EXPORT; }

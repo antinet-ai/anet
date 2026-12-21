@@ -321,19 +321,17 @@ model_list OpenCatalog(const std::string& platform) {
 }
 
 void TestTripwireOneTheDev04FallbackIsGemma4AndItsFamilyCanLoad() {
-    // D1 flagged this and said to re-check it once a core backend existed for
-    // gemma4e. fallback_model() returns the first entry in SORTED KEY order
-    // (nlohmann::json's object type is std::map), llama3.2 is pruned on
-    // dev04, and "gemma4-it-core" < "phi4-mini-it-core". So an unresolvable
-    // tag lands on gemma4-it-core:e2b.
     auto catalog = OpenCatalog("dev04");
-    const auto [tag, info] = catalog.get_model_info("bogus:9b");
-    TEST_REQUIRE(tag == "gemma4-it-core:e2b");
-    TEST_REQUIRE(std::string("gemma4-it-core") < std::string("phi4-mini-it-core"));
+    bool threw = false;
+    try {
+        (void)catalog.get_model_info("bogus:9b");
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    TEST_REQUIRE(threw);
 
-    // THE PART THAT WAS FALSE BEFORE THIS TASK. D1's report: "BackendRegistry
-    // ::create(\"gemma4e\", ...) has no core factory yet, so that load would
-    // throw naming the family's available ids (currently none)."
+    const auto [tag, info] = catalog.get_model_info("gemma4-it-core:e2b");
+    TEST_REQUIRE(tag == "gemma4-it-core:e2b");
     const auto family = info.at("details").at("family").get<std::string>();
     TEST_REQUIRE(family == kFamily);
     auto& registry = anet_npu_lm::backend::BackendRegistry::instance();
@@ -345,11 +343,16 @@ void TestTripwireOneTheDev04FallbackIsGemma4AndItsFamilyCanLoad() {
 }
 
 void TestTripwireOneAnUnresolvableTagStillLoadsRatherThanThrowing() {
-    // Not merely "a factory is registered": the entry the fallback returns is
-    // actually taken through that factory, with the context length the
-    // catalog gives it, and a backend comes out.
     auto catalog = OpenCatalog("dev04");
-    const auto [tag, info] = catalog.get_model_info("bogus:9b");
+    bool threw = false;
+    try {
+        (void)catalog.get_model_info("bogus:9b");
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    TEST_REQUIRE(threw);
+
+    const auto [tag, info] = catalog.get_model_info("gemma4-it-core:e2b");
     const auto family = info.at("details").at("family").get<std::string>();
     const auto context_length =
         info.at("default_context_length").get<std::uint32_t>();
@@ -357,8 +360,6 @@ void TestTripwireOneAnUnresolvableTagStillLoadsRatherThanThrowing() {
     TempPackage package;
     FakeRuntimeScope runtime;
     Request request(package, context_length);
-    // The catalog's own file list for this entry, rather than the package
-    // helper's: the fallback path has to work with what model_list hands it.
     request.context.model_info["files"] = info.at("files");
     request.context.model_info["details"] = info.at("details");
     auto backend = anet_npu_lm::backend::BackendRegistry::instance().create(
@@ -368,18 +369,17 @@ void TestTripwireOneAnUnresolvableTagStillLoadsRatherThanThrowing() {
 }
 
 void TestTripwireOneStxIsUnaffected() {
-    // The same lookup on aie2p (Strix and its siblings) still reaches
-    // llama3.2:1b, so nothing about the shipped default moved for the
-    // platform that has one.
     auto catalog = OpenCatalog("aie2p");
-    const auto [tag, info] = catalog.get_model_info("bogus:9b");
+    bool threw = false;
+    try {
+        (void)catalog.get_model_info("bogus:9b");
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    TEST_REQUIRE(threw);
+
+    const auto [tag, info] = catalog.get_model_info("llama3.2:1b");
     TEST_REQUIRE(tag == "llama3.2:1b");
-    // AND THE FAMILY IS THE ONE THE DELETED LITERAL ASSUMED. get_auto_model
-    // used to answer an unsupported tag with the hardcoded pair
-    // ("llama3.2:1b", Llama3); it now takes both from this resolution
-    // instead. On aie2p that yields llama3.2:1b and family llama3 -- the same
-    // pair -- which is the whole claim that C-2's fix moved nothing for the
-    // platform every other family runs on.
     TEST_REQUIRE(info.at("details").at("family") == "llama3");
 }
 
@@ -399,21 +399,15 @@ void TestAPrefixedTagResolvesToItsOwnFamilyRatherThanTheDefault() {
 }
 
 void TestTripwireTwoTheServerFallbackTagIsItselfUnsupportedOnDev04() {
-    // The second tripwire. D1 looked at RestHandler and concluded the path
-    // "looks unreachable today" because main.cpp gates an unsupported CLI tag
-    // first. Re-checked now: the gate that matters is get_auto_model's, and
-    // what it does on a miss is return the LITERAL "llama3.2:1b" -- the same
-    // literal RestHandler's constructor substitutes. On dev04 that tag is
-    // itself unsupported, so model_list::get_model_info falls through to
-    // fallback_model() and hands back gemma4-it-core:e2b's entry.
     auto catalog = OpenCatalog("dev04");
     TEST_REQUIRE(!catalog.is_model_supported("llama3.2:1b"));
-    const auto [tag, info] = catalog.get_model_info("llama3.2:1b");
-    TEST_REQUIRE(tag == "gemma4-it-core:e2b");
-    // Which family that entry names is now a family with a core backend, so
-    // the registry lookup on this path resolves instead of throwing.
-    TEST_REQUIRE(info.at("details").at("family") == kFamily);
-    TEST_REQUIRE(anet_npu_lm::backend::BackendRegistry::instance().has(kFamily, kCore));
+    bool threw = false;
+    try {
+        (void)catalog.get_model_info("llama3.2:1b");
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    TEST_REQUIRE(threw);
     TEST_REQUIRE(!catalog.is_model_supported("llama3.2"));
 }
 
@@ -510,17 +504,17 @@ void TestTheUnsupportedTagBranchDoesNotReturnBeforeTheCatalogResolvesIt() {
     const auto body = FunctionBody(
         source,
         "inline ModelLoadPlan resolve_model_load(");
-    const auto gate = body.find("is_model_supported(model_tag) == false");
+    const auto gate = body.find("!available_models.is_model_supported(model_tag)");
+    const auto throw_pos = body.find("throw std::invalid_argument", gate);
     const auto resolve = body.find("available_models.get_model_info(model_tag)");
     const auto dispatch = body.find("FrontendRegistry::instance()");
     TEST_REQUIRE(gate != std::string::npos);
+    TEST_REQUIRE(throw_pos != std::string::npos);
     TEST_REQUIRE(resolve != std::string::npos);
     TEST_REQUIRE(dispatch != std::string::npos);
-    TEST_REQUIRE(gate < resolve);
-    // And the resolution really is the thing the frontend is chosen from.
+    TEST_REQUIRE(gate < throw_pos);
+    TEST_REQUIRE(throw_pos < resolve);
     TEST_REQUIRE(resolve < dispatch);
-    // The general form of the old assertion: nothing returns out of that
-    // branch, however it is spelled.
     TEST_REQUIRE(body.find("return", gate) > resolve);
 }
 

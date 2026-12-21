@@ -390,6 +390,9 @@ void AutoModel::_shared_after_inference_failure(bool poisoned) {
     this->token_history.clear();
     this->checkpoint_his.clear();
     this->_forget_history_media();
+    if (this->sampler) {
+        this->sampler->reset_penalties();
+    }
     // A poisoned engine cannot be driven at all, not even to clear itself.
     if (!poisoned && this->lm_engine) {
         try {
@@ -399,7 +402,6 @@ void AutoModel::_shared_after_inference_failure(bool poisoned) {
             throw;
         }
     }
-    if (this->sampler) this->sampler->reset_penalties();
 }
 
 void AutoModel::_shared_guard_poisoned() const {

@@ -2869,6 +2869,9 @@ class AnetRackLlmConfig:
             not in ("127.0.0.1", "::1", "localhost"),
             "non-safetensors load_format": self.load_config.load_format.lower()
             != "safetensors",
+            "structured_outputs_config.reasoning_parser_plugin": bool(
+                self.structured_outputs_config.reasoning_parser_plugin
+            ),
         }
         names = [name for name, is_set in refused.items() if is_set]
         if names:

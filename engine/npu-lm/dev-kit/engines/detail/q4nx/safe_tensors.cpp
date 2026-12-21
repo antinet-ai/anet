@@ -147,6 +147,9 @@ void SafeTensors::_load_tensors(){
                 }
                 tensor_meta.byte_size = tensor_meta.byte_size * 5 / 8;
             }
+            if (tensor_meta.byte_size > offsets[1] - offsets[0]){
+                throw std::runtime_error("Tensor byte size exceeds data_offsets range for: " + key);
+            }
             for (size_t i = 0; i < offsets.size(); i++){
                 tensor_meta.offsets[i] += static_cast<size_t>(data_offset);
             }

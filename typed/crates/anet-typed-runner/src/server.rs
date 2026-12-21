@@ -693,7 +693,6 @@ pub(crate) fn ordinal_unsupported(model: &dyn Engine, questions: &Value) -> Opti
 }
 
 #[cfg(feature = "http")]
-#[cfg(feature = "http")]
 fn error(status: StatusCode, code: &str, message: &str) -> Response {
     (
         status,

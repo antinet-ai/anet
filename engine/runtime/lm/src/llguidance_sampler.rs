@@ -14,35 +14,24 @@ use crate::sampling::LmSampler;
 use crate::token::LmToken;
 use crate::TokenToStringError;
 
-fn token_piece_bytes(model: &LmModel, token: LmToken, special: bool) -> Vec<u8> {
+fn token_piece_bytes(
+    model: &LmModel,
+    token: LmToken,
+    special: bool,
+) -> Result<Vec<u8>, TokenToStringError> {
     match model.token_to_piece_bytes(token, 32, special, None) {
-        Ok(bytes) => bytes,
+        Ok(bytes) => Ok(bytes),
         Err(TokenToStringError::InsufficientBufferSpace(neg_len)) => {
             let needed = usize::try_from(neg_len.unsigned_abs())
                 .expect("token piece length fits into usize");
-            model
-                .token_to_piece_bytes(token, needed, special, None)
-                .unwrap_or_else(|err| {
-                    tracing::error!(
-                        token = token.0,
-                        needed,
-                        special,
-                        error = %err,
-                        "token_to_piece_bytes retry failed after sizing"
-                    );
-                    Vec::new()
-                })
+            match model.token_to_piece_bytes(token, needed, special, None) {
+                Ok(bytes) => Ok(bytes),
+                Err(TokenToStringError::UnknownTokenType) => Ok(Vec::new()),
+                Err(err) => Err(err),
+            }
         }
-        Err(TokenToStringError::UnknownTokenType) => Vec::new(),
-        Err(err) => {
-            tracing::error!(
-                token = token.0,
-                special,
-                error = %err,
-                "token_to_piece_bytes failed"
-            );
-            Vec::new()
-        }
+        Err(TokenToStringError::UnknownTokenType) => Ok(Vec::new()),
+        Err(err) => Err(err),
     }
 }
 
@@ -63,7 +52,7 @@ fn token_piece_bytes(model: &LmModel, token: LmToken, special: bool) -> Vec<u8> 
 /// This mirrors the logic in the runtime's `llguidance.cpp` — for each token:
 /// - Try normal detokenize (special=false)
 /// - If empty, detokenize with special=true and prefix with 0xFF marker byte
-pub fn llguidance_build_tok_env(model: &LmModel) -> TokEnv {
+pub fn llguidance_build_tok_env(model: &LmModel) -> Result<TokEnv, TokenToStringError> {
     let n_vocab = model.n_vocab().cast_unsigned();
     let tok_eos = {
         let eot = unsafe { anet_lm_sys::lm_vocab_eot(model.vocab_ptr()) };
@@ -85,9 +74,9 @@ pub fn llguidance_build_tok_env(model: &LmModel) -> TokEnv {
         if model.is_eog_token(token) && i.cast_unsigned() != tok_eos {
             eog_tokens.push(i.cast_unsigned());
         }
-        let bytes = token_piece_bytes(model, token, false);
+        let bytes = token_piece_bytes(model, token, false)?;
         if bytes.is_empty() {
-            let special_bytes = token_piece_bytes(model, token, true);
+            let special_bytes = token_piece_bytes(model, token, true)?;
             if special_bytes.is_empty() {
                 words.push(vec![]);
             } else {
@@ -108,7 +97,7 @@ pub fn llguidance_build_tok_env(model: &LmModel) -> TokEnv {
     // Mirrors the runtime's GBNF sampler, which unmasks all EOG at accepting states.
     let trie = TokTrie::from(&info, &words).with_eos_tokens(&eog_tokens);
 
-    Arc::new(ApproximateTokEnv::new(trie))
+    Ok(Arc::new(ApproximateTokEnv::new(trie)))
 }
 
 /// Internal state for the llguidance sampler.
@@ -148,6 +137,9 @@ unsafe extern "C" fn llg_apply(
 ) {
     let ctx = unsafe { &mut *(*smpl).ctx.cast::<LlgContext>() };
     let cur_p = unsafe { &mut *cur_p };
+    if cur_p.data.is_null() || cur_p.size == 0 {
+        return;
+    }
     let data = unsafe { std::slice::from_raw_parts_mut(cur_p.data, cur_p.size) };
 
     if ctx.failed {

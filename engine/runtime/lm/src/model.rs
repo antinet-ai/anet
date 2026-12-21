@@ -37,11 +37,7 @@ pub struct LmLoraAdapter<'a> {
     _model: std::marker::PhantomData<&'a LmModel>,
 }
 
-impl Drop for LmLoraAdapter<'_> {
-    fn drop(&mut self) {
-        unsafe { anet_lm_sys::lm_adapter_lora_free(self.lora_adapter.as_ptr()) }
-    }
-}
+// No `Drop`: `LmContext` holds raw pointers into `ctx->loras` without borrowing `LmLoraAdapter`, and `~lm_model()` frees all attached adapters once all contexts drop.
 
 /// A performance-friendly wrapper around [`LmModel::chat_template`] which is then
 /// fed into [`LmModel::apply_chat_template`] to convert a list of messages into an LLM

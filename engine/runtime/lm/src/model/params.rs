@@ -262,22 +262,28 @@ impl LmModelParams {
     /// Appends a buffer type override to the model parameters, to move layers matching pattern to CPU.
     /// It must be pinned as this creates a self-referential struct.
     pub fn add_cpu_buft_override(mut self: Pin<&mut Self>, key: &CStr) {
-        let owned = key.to_owned();
-        let pattern_ptr = owned.as_ptr();
+        assert!(
+            self.buft_overrides
+                .last()
+                .expect("buft_overrides did not have a next allocated")
+                .pattern
+                .is_null(),
+            "last buft_override was not empty"
+        );
+
+        self.buft_override_patterns.push(key.to_owned());
+        let pattern_ptr = self
+            .buft_override_patterns
+            .last()
+            .expect("buft_override_patterns was just pushed")
+            .as_ptr();
 
         let buft_override = self
             .buft_overrides
             .last_mut()
             .expect("buft_overrides did not have a next allocated");
-
-        assert!(
-            buft_override.pattern.is_null(),
-            "last buft_override was not empty"
-        );
-
         buft_override.pattern = pattern_ptr;
         buft_override.buft = unsafe { anet_lm_sys::anet_backend_cpu_buffer_type() };
-        self.buft_override_patterns.push(owned);
 
         // set to null pointer for panic safety (as push may move the vector, invalidating the pointer)
         self.params.tensor_buft_overrides = null();

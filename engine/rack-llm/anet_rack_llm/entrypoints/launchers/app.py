@@ -28,7 +28,9 @@ def build_app(
         )
         supported_tasks = FALLBACK_SUPPORTED_TASKS
 
-    if args.enable_offline_docs and not args.disable_fastapi_docs:
+    if getattr(args, "enable_offline_docs", False) and not getattr(
+        args, "disable_fastapi_docs", False
+    ):
         app = FastAPI(docs_url=None, redoc_url=None, lifespan=lifespan)
     else:
         app = FastAPI(

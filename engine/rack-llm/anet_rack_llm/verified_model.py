@@ -269,6 +269,15 @@ def validate_airgap_serve_args(args: object) -> None:
         refused.append("--tool-parser-plugin")
     if getattr(args, "reasoning_parser_plugin", None):
         refused.append("--reasoning-parser-plugin")
+    structured_outputs_config = getattr(args, "structured_outputs_config", None)
+    if isinstance(structured_outputs_config, dict):
+        structured_reasoning_plugin = structured_outputs_config.get("reasoning_parser_plugin")
+    else:
+        structured_reasoning_plugin = getattr(
+            structured_outputs_config, "reasoning_parser_plugin", None
+        )
+    if structured_reasoning_plugin:
+        refused.append("--structured-outputs-config (reasoning_parser_plugin)")
     if refused:
         raise ValueError(
             f"{', '.join(refused)} refused: disabled in air-gapped rack runtime"

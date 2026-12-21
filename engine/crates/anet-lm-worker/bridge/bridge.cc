@@ -85,8 +85,8 @@ ov::AnyMap pipeline_properties(const std::string &device, uint32_t threads,
         properties["BLOB_PATH"] = std::string(npu_blob_path);
         properties["WEIGHTS_PATH"] = std::string(npu_weights_path);
     }
-    if (device == "NPU") {
-        properties["MAX_PROMPT_LEN"] = static_cast<int>(context_tokens);
+    if (device == "NPU" && npu_blob_path == nullptr) {
+        properties["MAX_PROMPT_LEN"] = static_cast<int64_t>(context_tokens);
     }
     if (device == "CPU") {
         properties["INFERENCE_NUM_THREADS"] = static_cast<int>(threads);

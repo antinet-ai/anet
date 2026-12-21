@@ -337,6 +337,17 @@ class AirGapPolicyTests(unittest.TestCase):
                 Namespace(reasoning_parser_plugin="/tmp/custom_reasoning_parser.py")
             )
 
+    def test_structured_outputs_reasoning_parser_plugin_is_refused(self) -> None:
+        for config in (
+            {"reasoning_parser_plugin": "/tmp/custom_reasoning_parser.py"},
+            Namespace(reasoning_parser_plugin="/tmp/custom_reasoning_parser.py"),
+        ):
+            with self.subTest(config=config):
+                with self.assertRaisesRegex(ValueError, "reasoning_parser_plugin"):
+                    verified_model.validate_airgap_serve_args(
+                        Namespace(structured_outputs_config=config)
+                    )
+
     def test_dummy_load_format_in_serve_args_is_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "refused"):
             verified_model.validate_airgap_serve_args(Namespace(load_format="dummy"))

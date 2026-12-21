@@ -118,7 +118,6 @@ class model_list {
         /// \param tag the tag of the model
         /// \return the model info
         std::pair<std::string, nlohmann::json> get_model_info(const std::string tag) const {
-            static std::string last_error_tag = "";
             std::string new_tag = rectify_model_tag(tag);
             bool model_found = false;
             // get model type, the string before ':' in the tag

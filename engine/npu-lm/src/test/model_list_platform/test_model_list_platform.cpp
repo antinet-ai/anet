@@ -243,9 +243,13 @@ void test_the_tag_name_decides_the_backend() {
     // back as something the caller can safely report on.
     TEST_REQUIRE(stock.rectify_model_tag("demo-core") == "demo-core");
     TEST_REQUIRE(stock.rectify_model_tag("demo") == "demo:1b");
-    const auto [missing_tag, missing_info] = stock.get_model_info("bogus:9b");
-    TEST_REQUIRE(stock.is_model_supported(missing_tag));
-    TEST_REQUIRE(missing_info.contains("name"));
+    bool missing_threw = false;
+    try {
+        (void)stock.get_model_info("bogus:9b");
+    } catch (const std::invalid_argument&) {
+        missing_threw = true;
+    }
+    TEST_REQUIRE(missing_threw);
 
     model_list corelib(list_path, exe_dir, "aie2p", {"anet_npu_lm", "core"});
     TEST_REQUIRE(corelib.is_model_supported("demo:1b"));
