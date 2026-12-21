@@ -151,12 +151,18 @@ extern "C" int anet_npu_lm_devices(char **devices_json, char *message, size_t me
     } catch (const std::exception &error) {
         return fail(ANET_NPU_LM_FAILED, message, message_size,
                     std::string("the NPU could not be opened: ") + error.what());
+    } catch (...) {
+        return fail(ANET_NPU_LM_FAILED, message, message_size,
+                    "the NPU could not be opened: unknown C++ exception");
     }
 }
 
-extern "C" int anet_npu_lm_open(const char *model_folder, const char *catalog_entry_json,
-                                uint32_t context_tokens, anet_npu_lm_model **model, char *message,
-                                size_t message_size) {
+extern "C" int anet_npu_lm_open(const char *model_folder, const char *xclbin_root,
+                                const char *catalog_entry_json, uint32_t context_tokens,
+                                anet_npu_lm_model **model, char *message, size_t message_size) {
+    if (xclbin_root == nullptr || *xclbin_root == '\0') {
+        return fail(ANET_NPU_LM_REFUSED, message, message_size, "xclbin root path is empty");
+    }
     nlohmann::ordered_json entry;
     std::string family;
     try {
@@ -165,8 +171,12 @@ extern "C" int anet_npu_lm_open(const char *model_folder, const char *catalog_en
     } catch (const std::exception &error) {
         return fail(ANET_NPU_LM_REFUSED, message, message_size,
                     std::string("the catalog entry does not name a family: ") + error.what());
+    } catch (...) {
+        return fail(ANET_NPU_LM_REFUSED, message, message_size,
+                    "the catalog entry could not be parsed: unknown C++ exception");
     }
     try {
+        utils::set_xclbin_path_override(xclbin_root);
         auto &frontends = anet_npu_lm::frontend::FrontendRegistry::instance();
         if (!frontends.has(family)) {
             return fail(ANET_NPU_LM_REFUSED, message, message_size,
@@ -189,6 +199,9 @@ extern "C" int anet_npu_lm_open(const char *model_folder, const char *catalog_en
     } catch (const std::exception &error) {
         return fail(ANET_NPU_LM_FAILED, message, message_size,
                     std::string("the language model does not load: ") + error.what());
+    } catch (...) {
+        return fail(ANET_NPU_LM_FAILED, message, message_size,
+                    "the language model does not load: unknown C++ exception");
     }
 }
 
@@ -226,6 +239,9 @@ extern "C" int anet_npu_lm_generate(anet_npu_lm_model *model, const char *messag
     } catch (const std::exception &error) {
         return fail(ANET_NPU_LM_REFUSED, message, message_size,
                     std::string("the request does not fit the model: ") + error.what());
+    } catch (...) {
+        return fail(ANET_NPU_LM_REFUSED, message, message_size,
+                    "the request does not fit the model: unknown C++ exception");
     }
     try {
         chat_meta_info_t meta;
@@ -267,9 +283,17 @@ extern "C" int anet_npu_lm_generate(anet_npu_lm_model *model, const char *messag
     } catch (const std::exception &error) {
         return fail(ANET_NPU_LM_FAILED, message, message_size,
                     std::string("the answer failed: ") + error.what());
+    } catch (...) {
+        return fail(ANET_NPU_LM_FAILED, message, message_size,
+                    "the answer failed: unknown C++ exception");
     }
 }
 
-extern "C" void anet_npu_lm_close(anet_npu_lm_model *model) { delete model; }
+extern "C" void anet_npu_lm_close(anet_npu_lm_model *model) {
+    try {
+        delete model;
+    } catch (...) {
+    }
+}
 
 extern "C" void anet_npu_lm_free(char *text) { std::free(text); }

@@ -30,10 +30,19 @@ fn template_settings_json(prompt: &Prompt<'_>) -> Result<String, RuntimeError> {
         .map_err(|error| RuntimeError::Failed(format!("the template settings: {error}")))
 }
 
-/// specs/0108 INP-8: the blob was compiled for this machine's NPU driver.
-fn check_npu_blob(provenance: &[u8]) -> Result<(), Refusal> {
+/// specs/0108 INP-8: the blob was compiled for this machine's NPU driver and context length.
+fn check_npu_blob(provenance: &[u8], context_tokens: u32) -> Result<(), Refusal> {
     let provenance = files::npu_provenance(provenance)
         .map_err(|reason| refusal(RefusalCode::UnsupportedModel, reason))?;
+    if context_tokens > provenance.max_prompt_len {
+        return Err(refusal(
+            RefusalCode::UnsupportedModel,
+            format!(
+                "requested context_tokens ({context_tokens}) exceeds NPU blob max_prompt_len ({})",
+                provenance.max_prompt_len
+            ),
+        ));
+    }
     let site_driver = bridge::npu_driver_version().map_err(|error| {
         refusal(
             RefusalCode::NoDevice,
@@ -53,6 +62,12 @@ impl LanguageBackend for IntelBackend {
     }
 
     fn open(files: ModelFiles<'_>) -> Result<Opened<Self>, Refusal> {
+        if files.context_tokens == 0 {
+            return Err(refusal(
+                RefusalCode::UnsupportedModel,
+                "context_tokens must be greater than 0".to_string(),
+            ));
+        }
         let for_npu = files.device == NPU_DEVICE;
         let selected = files::select(files.entry, &files.names, for_npu)
             .map_err(|reason| refusal(RefusalCode::UnsupportedModel, reason))?;
@@ -64,7 +79,7 @@ impl LanguageBackend for IntelBackend {
         };
         let npu = match selected.npu {
             Some(npu) => {
-                check_npu_blob(mappings[npu.provenance].bytes())?;
+                check_npu_blob(mappings[npu.provenance].bytes(), files.context_tokens)?;
                 Some(NpuImport {
                     blob_path: proc_name(&mappings[npu.blob]),
                     weights_path: proc_name(&mappings[selected.weights]),
@@ -80,11 +95,17 @@ impl LanguageBackend for IntelBackend {
             detokenizer_xml: mappings[selected.detokenizer_model].bytes(),
             detokenizer_weights: mappings[selected.detokenizer_weights].bytes(),
         };
-        let model = LanguageModel::open(&bytes, files.device, files.threads, npu.as_ref())
-            .map_err(|error| match error {
-                RuntimeError::Refused(message) => refusal(RefusalCode::UnsupportedModel, message),
-                RuntimeError::Failed(message) => refusal(RefusalCode::NotACompiledModel, message),
-            })?;
+        let model = LanguageModel::open(
+            &bytes,
+            files.device,
+            files.threads,
+            files.context_tokens,
+            npu.as_ref(),
+        )
+        .map_err(|error| match error {
+            RuntimeError::Refused(message) => refusal(RefusalCode::UnsupportedModel, message),
+            RuntimeError::Failed(message) => refusal(RefusalCode::NotACompiledModel, message),
+        })?;
         let mut resources = vec![
             files::TOKENIZER_MODEL.to_string(),
             files::DETOKENIZER_MODEL.to_string(),

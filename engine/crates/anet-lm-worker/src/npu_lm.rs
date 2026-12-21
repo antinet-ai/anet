@@ -19,6 +19,29 @@ const NPU_DEVICE: &str = "NPU";
 const MODEL_FOLDER: &str = "model";
 /// Where the runtime looks for kernels, relative to its working directory.
 const KERNEL_ROOT: &str = "xclbins";
+const DISALLOWED_ENV_VARS: &[&str] = &[
+    "ANET_NPU_LM_XCLBIN_PATH",
+    "ANET_NPU_LM_BACKEND",
+    "ANET_NPU_LM_LOG_CONTENT",
+];
+
+fn check_disallowed_env_with<F>(is_set: F) -> Result<(), String>
+where
+    F: Fn(&str) -> bool,
+{
+    for name in DISALLOWED_ENV_VARS {
+        if is_set(name) {
+            return Err(format!(
+                "environment variable {name} is not allowed in the AMD NPU language worker"
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn check_disallowed_env_vars() -> Result<(), String> {
+    check_disallowed_env_with(|name| std::env::var_os(name).is_some())
+}
 
 /// The model and the sealed copies its files were read from.
 pub struct NpuLmBackend {
@@ -95,7 +118,7 @@ fn load_in(
 ) -> Result<NpuLanguageModel, Refusal> {
     let previous = std::env::current_dir().map_err(failed_folder)?;
     std::env::set_current_dir(folder.root()).map_err(failed_folder)?;
-    let loaded = NpuLanguageModel::open(model_folder, catalog_entry, context_tokens);
+    let loaded = NpuLanguageModel::open(model_folder, folder.root(), catalog_entry, context_tokens);
     std::env::set_current_dir(&previous).map_err(failed_folder)?;
     loaded.map_err(|error| match error {
         RuntimeError::Refused(message) => refusal(RefusalCode::UnsupportedModel, message),
@@ -127,6 +150,8 @@ impl LanguageBackend for NpuLmBackend {
         let catalog_entry =
             npu_lm_files::catalog_entry(files.mappings[selected.catalog_entry].bytes())
                 .map_err(|reason| refusal(RefusalCode::UnsupportedModel, reason))?;
+        check_disallowed_env_vars()
+            .map_err(|reason| refusal(RefusalCode::UnsupportedModel, reason))?;
         refuse_kernels_beside_the_worker()?;
         let (folder, model_folder) = lay_out(&files.names, &files.mappings, &selected.placements)?;
         let model = load_in(
@@ -197,5 +222,19 @@ impl LanguageBackend for NpuLmBackend {
             "{} cannot count a prompt's tokens without answering it",
             Self::LABEL
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disallowed_env_vars_are_rejected() {
+        assert!(check_disallowed_env_with(|_| false).is_ok());
+        for forbidden in DISALLOWED_ENV_VARS {
+            let error = check_disallowed_env_with(|name| name == *forbidden).unwrap_err();
+            assert!(error.contains(forbidden), "{error}");
+        }
     }
 }

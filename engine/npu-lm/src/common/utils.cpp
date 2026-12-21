@@ -8,6 +8,7 @@
 #include "utils/utils.hpp"
 #include <filesystem>
 #include <cstdlib>
+#include <mutex>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -117,7 +118,31 @@ std::string find_model_info() {
     throw std::runtime_error("model_info.json not found. Please set ANET_NPU_LM_MODELINFO_PATH or place it next to the executable.");
 }
 
+namespace {
+std::mutex g_xclbin_override_mutex;
+std::string g_xclbin_path_override;
+} // namespace
+
+void set_xclbin_path_override(const std::string& path) {
+    if (path.empty()) {
+        throw std::invalid_argument("xclbin path override must not be empty");
+    }
+    std::lock_guard<std::mutex> lock(g_xclbin_override_mutex);
+    g_xclbin_path_override = path;
+}
+
 std::string find_xclbin_path() {
+    {
+        std::lock_guard<std::mutex> lock(g_xclbin_override_mutex);
+        if (!g_xclbin_path_override.empty()) {
+            if (!std::filesystem::exists(g_xclbin_path_override + "/xclbins")) {
+                throw std::runtime_error("configured xclbins directory not found: " +
+                                         g_xclbin_path_override + "/xclbins");
+            }
+            return g_xclbin_path_override;
+        }
+    }
+
     std::string xclbin_prefix = CMAKE_XCLBIN_PREFIX;
 
     // Check ANET_NPU_LM_CONFIG_PATH environment variable

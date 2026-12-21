@@ -88,7 +88,11 @@ impl LinkFolder {
         name: &str,
         descriptor: BorrowedFd<'_>,
     ) -> std::io::Result<()> {
-        if !folder.starts_with(&self.root) || name.contains('/') || name.is_empty() {
+        if !folder.starts_with(&self.root)
+            || name.contains('/')
+            || name.is_empty()
+            || matches!(name, "." | "..")
+        {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!("{name:?} in {} is not inside the folder", folder.display()),
@@ -148,6 +152,8 @@ mod tests {
         );
         assert!(folder.folder(Path::new("../outside")).is_err());
         assert!(folder.link(&scratch, "x", source.as_fd()).is_err());
+        assert!(folder.link(&kernels, ".", source.as_fd()).is_err());
+        assert!(folder.link(&kernels, "..", source.as_fd()).is_err());
         folder.remove().unwrap();
         assert!(!root.exists());
     }

@@ -8,6 +8,7 @@ use std::path::Path;
 const MESSAGE_BYTES: usize = 2048;
 const OK: c_int = 0;
 const REFUSED: c_int = 1;
+const END_FINISHED: c_int = 0;
 const END_MAX_TOKENS: c_int = 1;
 const END_ABORTED: c_int = 2;
 
@@ -37,6 +38,7 @@ unsafe extern "C" {
     ) -> c_int;
     fn anet_npu_lm_open(
         model_folder: *const c_char,
+        xclbin_root: *const c_char,
         catalog_entry_json: *const c_char,
         context_tokens: u32,
         model: *mut *mut Model,
@@ -135,6 +137,7 @@ impl NpuLanguageModel {
     /// The model in `model_folder`, of the family its catalog entry names, at the site's context.
     pub fn open(
         model_folder: &Path,
+        xclbin_root: &Path,
         catalog_entry_json: &str,
         context_tokens: u32,
     ) -> Result<Self, RuntimeError> {
@@ -144,6 +147,12 @@ impl NpuLanguageModel {
             })?,
             "the model folder",
         )?;
+        let xclbins = c_string(
+            xclbin_root.to_str().ok_or_else(|| {
+                RuntimeError::Failed(format!("{} is not UTF-8", xclbin_root.display()))
+            })?,
+            "the xclbin root",
+        )?;
         let catalog_entry = c_string(catalog_entry_json, "the catalog entry")?;
         let mut message = [0u8; MESSAGE_BYTES];
         let mut model: *mut Model = std::ptr::null_mut();
@@ -151,6 +160,7 @@ impl NpuLanguageModel {
         let code = unsafe {
             anet_npu_lm_open(
                 folder.as_ptr(),
+                xclbins.as_ptr(),
                 catalog_entry.as_ptr(),
                 context_tokens,
                 &mut model,
@@ -204,9 +214,14 @@ impl NpuLanguageModel {
             return Err(error_of(code, &message));
         }
         let end = match end {
+            END_FINISHED => AnswerEnd::Finished,
             END_MAX_TOKENS => AnswerEnd::MaxTokens,
             END_ABORTED => AnswerEnd::Aborted,
-            _ => AnswerEnd::Finished,
+            other => {
+                return Err(RuntimeError::Failed(format!(
+                    "the runtime returned an unknown answer end code {other}"
+                )));
+            }
         };
         Ok((generated, end))
     }

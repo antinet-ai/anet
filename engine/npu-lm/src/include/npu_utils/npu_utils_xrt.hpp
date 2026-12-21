@@ -448,14 +448,18 @@ public:
         // int verbosity = VERBOSE;
         std::string Node = "MLIR_AIE";
         auto xkernels = this_xclbin.get_kernels();
-        auto xkernel = *std::find_if(
-            xkernels.begin(), 
+        auto kernel_it = std::find_if(
+            xkernels.begin(),
             xkernels.end(),
             [Node](xrt::xclbin::kernel &k) {
                 auto name = k.get_name();
                 return name.rfind(Node, 0) == 0;
             }
         );
+        if (kernel_it == xkernels.end()) {
+            throw std::runtime_error("xclbin '" + xclbin_name + "' contains no " + Node + " kernel");
+        }
+        auto xkernel = *kernel_it;
         this->device->register_xclbin(this_xclbin);
         auto kernelName = xkernel.get_name();
         this->context = std::make_unique<xrt::hw_context>(*this->device, this_xclbin.get_uuid());

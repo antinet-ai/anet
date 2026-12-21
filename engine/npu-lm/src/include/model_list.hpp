@@ -151,24 +151,13 @@ class model_list {
                     }
                 } 
                 if (!model_found) {
-                    auto fallback = this->fallback_model();
-                    if (last_error_tag != new_tag) {
-                        last_error_tag = new_tag;
-                        header_print_r("ERROR", "Model not found: " + model_size + " in subset " + model_type);
-                        header_print_r("ERROR", "Using default model: " + fallback.first);
-                    }
-                    return fallback;
+                    throw std::invalid_argument("Model not found: " + model_size + " in subset " + model_type);
                 }
             }
             else{
-                auto fallback = this->fallback_model();
-                if (last_error_tag != new_tag) {
-                    last_error_tag = new_tag;
-                    header_print_r("ERROR", "Model subset not found: " << model_type << "; using default model: " << fallback.first);
-                }
-                return fallback;
+                throw std::invalid_argument("Model subset not found: " + model_type);
             }
-            return this->fallback_model();
+            throw std::invalid_argument("Model not found: " + new_tag);
         }
 
         /// \brief cut the tag, some program adds a prefix to the tag, like "Ollama/llama3.2-1B", we need to cut the prefix
@@ -654,28 +643,6 @@ class model_list {
             for (const auto& model_type : empty_families) {
                 this->config["models"].erase(model_type);
             }
-        }
-
-        /// \brief the entry to fall back on when a tag cannot be resolved
-        /// \return the fallback tag and its info
-        /// \note llama3.2:1b is the historical default, but it is pruned on
-        ///       silicon that cannot run it, so fall back to whatever survived.
-        std::pair<std::string, nlohmann::json> fallback_model() const {
-            const auto& models = this->config["models"];
-            if (models.contains("llama3.2") &&
-                models["llama3.2"].contains("1b")) {
-                return std::make_pair("llama3.2:1b",
-                                      this->resolve_source("llama3.2:1b", models["llama3.2"]["1b"]));
-            }
-            for (const auto& [model_type, model_subset] : models.items()) {
-                for (const auto& [size, model_info] : model_subset.items()) {
-                    const std::string tag = model_type + ":" + size;
-                    return std::make_pair(tag, this->resolve_source(tag, model_info));
-                }
-            }
-            throw std::runtime_error("No models available for NPU platform " +
-                                     this->platform_ + " with backends " +
-                                     this->backend_summary());
         }
 
 };

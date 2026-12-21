@@ -2,6 +2,10 @@
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
+    if let Err(error) = anet_lm_worker::npu_lm::check_disallowed_env_vars() {
+        eprintln!("anet-npu-lm-worker: {error}");
+        return std::process::ExitCode::FAILURE;
+    }
     match anet_lm_worker::worker::run::<anet_lm_worker::npu_lm::NpuLmBackend>() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {

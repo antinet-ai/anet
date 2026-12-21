@@ -7,6 +7,8 @@
 
 #include "tensor_utils/q4_npu_eXpress.hpp"
 
+#include <stdexcept>
+
 // compared with the safetensor, the q4nx data type is added.
 /*
 Safetensor data format:
@@ -79,22 +81,12 @@ struct Q4NX::npu_quantize_block{
     uint8_t qs[row_chunk_size / parallel_size][col_chunk_size][parallel_size / 2];           // 4-bit quantized values
 };
 Q4NX::Q4NX(std::string model_path) : SafeTensors() {
-    // check if model.q4nx exists, if not, try model.safetensors
     std::string q4nx_model_path = model_path + "/model.q4nx";
-    // check if q4nx model exists
     std::ifstream q4nx_file(q4nx_model_path);
-    if (q4nx_file.good()) {
-        this->switch_model(q4nx_model_path);
+    if (!q4nx_file.good()) {
+        throw std::runtime_error("Failed to open Q4NX model file: " + q4nx_model_path);
     }
-    else {
-        // load the safetensors model. Say which path was probed: the fallback
-        // used to be silent, so a model.q4nx that is present but not openable
-        // (wrong model_path, a non-ASCII path under MSVC's narrow ifstream)
-        // surfaced only as "Failed to open file: .../model.safetensors".
-        std::cerr << "No model.q4nx at " << q4nx_model_path
-                  << ", falling back to model.safetensors" << std::endl;
-        this->switch_model(model_path + "/model.safetensors");
-    }
+    this->switch_model(q4nx_model_path);
     this->_grap_metadata();
 }
 
@@ -108,9 +100,10 @@ void Q4NX::_grap_metadata(){
             this->tensors_data[i].byte_size = this->tensors_data[i].size * qb / 8;
         }
         if (this->tensors_data[i].name.find("input_layernorm.weight") != std::string::npos) {
-            int layer_idx;
-            sscanf(this->tensors_data[i].name.c_str(), "model.layers.%d.input_layernorm.weight", &layer_idx);
-            this->layers = std::max(this->layers, layer_idx + 1);
+            int layer_idx = -1;
+            if (sscanf(this->tensors_data[i].name.c_str(), "model.layers.%d.input_layernorm.weight", &layer_idx) == 1 && layer_idx >= 0) {
+                this->layers = std::max(this->layers, layer_idx + 1);
+            }
         }
     }
     LOG_VERBOSE(1, "Layers: " << this->layers);

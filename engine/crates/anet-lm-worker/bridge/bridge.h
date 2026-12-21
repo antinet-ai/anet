@@ -56,8 +56,9 @@ int anet_lm_npu_driver_version(uint32_t *version, char *message, size_t message_
 int anet_lm_open(anet_lm_bytes model_xml, anet_lm_bytes weights, anet_lm_bytes tokenizer_xml,
                  anet_lm_bytes tokenizer_weights, anet_lm_bytes detokenizer_xml,
                  anet_lm_bytes detokenizer_weights, const char *device, uint32_t threads,
-                 const char *npu_blob_path, const char *npu_weights_path, anet_lm_model **model,
-                 char *message, size_t message_size);
+                 uint32_t context_tokens, const char *npu_blob_path,
+                 const char *npu_weights_path, anet_lm_model **model, char *message,
+                 size_t message_size);
 
 // `messages_json` is a JSON array of chat messages; `extra_context_json` a JSON object the chat
 // template reads, such as {"enable_thinking": false}; `tools_json` a JSON array of tool definitions

@@ -25,31 +25,16 @@ struct ModelLoadPlan {
 
 inline ModelLoadPlan resolve_model_load(const std::string& model_tag, model_list& available_models,
                                         const std::string& requested_backend) {
-    if (available_models.is_model_supported(model_tag) == false) {
-        header_print_r("ERROR", "Model tag '" << model_tag << "' is not supported. Please check the model list.");
-        // Fall through: get_model_info resolves the platform's fallback entry,
-        // and the frontend must come from that entry's family, not from a
-        // literal tag that may be pruned on this platform.
+    if (!available_models.is_model_supported(model_tag)) {
+        throw std::invalid_argument("Model tag '" + model_tag + "' is not supported.");
     }
 
     auto [new_model_tag, model_info] = available_models.get_model_info(model_tag);
-    std::string family = model_info["details"]["family"];
+    std::string family = model_info.at("details").at("family").get<std::string>();
 
     auto& registry = anet_npu_lm::frontend::FrontendRegistry::instance();
     if (!registry.has(family)) {
-        // These built-in non-generation families use the CLI fallback. Any
-        // other unregistered family remains an error so a missing extension
-        // cannot silently select another model.
-        if (family == "whisper-v3" || family == "embed-gemma" ||
-            family == "d3") {
-            header_print_r("ERROR", "Unsupported model family or non-llm: "
-                                        << family);
-            auto fallback = available_models.get_model_info("llama3.2:1b");
-            new_model_tag = std::move(fallback.first);
-            model_info = std::move(fallback.second);
-            family = model_info.at("details").at("family").get<std::string>();
-        }
-        if (!registry.has(family)) throw std::runtime_error("No frontend for model family '" + family + "'");
+        throw std::runtime_error("No frontend for model family '" + family + "'");
     }
     auto selection = anet_npu_lm::backend::resolve_model_backend(model_info, requested_backend);
     return {std::move(new_model_tag), std::move(family), std::move(model_info), std::move(selection)};

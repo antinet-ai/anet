@@ -617,10 +617,8 @@ public:
         bool matmul_gathering_is_available = false;
         size_t gathering_current_index = 0;
         std::vector<int64_t> gather_indices_values;
-        try {
-            std::ignore = m_request.get_tensor("sampled_tokens_indices");
-            matmul_gathering_is_available = true;
-        } catch (const ov::Exception&) {}
+        std::ignore = m_request.get_tensor("sampled_tokens_indices");
+        matmul_gathering_is_available = true;
 
         size_t current_token_idx = 0;
         std::map<size_t, std::set<size_t>> seq_id_to_skipped_blocks_map;

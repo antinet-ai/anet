@@ -10,11 +10,7 @@ namespace ov::anet_lm::cdpruner {
 void Config::update_from_env() {
     // CDPRUNER_SPLIT_THRESHOLD
     if (const char* env = std::getenv("CDPRUNER_SPLIT_THRESHOLD")) {
-        try {
-            split_threshold = std::stoul(env);
-        } catch (...) {
-            split_threshold = 0;
-        }
+        split_threshold = std::stoul(env);
     }
 
     // CDPRUNER_USE_CL_KERNEL

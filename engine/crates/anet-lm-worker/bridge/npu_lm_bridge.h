@@ -47,9 +47,9 @@ int anet_npu_lm_devices(char **devices_json, char *message, size_t message_size)
 // `model_folder` holds the model's files by the names the runtime reads; its kernels are in
 // `xclbins/<folder name>/` of the working directory. `catalog_entry_json` is the model's entry in
 // the runtime's catalog. Every file is read before this returns.
-int anet_npu_lm_open(const char *model_folder, const char *catalog_entry_json,
-                     uint32_t context_tokens, anet_npu_lm_model **model, char *message,
-                     size_t message_size);
+int anet_npu_lm_open(const char *model_folder, const char *xclbin_root,
+                     const char *catalog_entry_json, uint32_t context_tokens,
+                     anet_npu_lm_model **model, char *message, size_t message_size);
 
 // `messages_json` and `tools_json` are JSON arrays; `template_settings_json` a JSON object of
 // booleans, such as {"enable_thinking": false}.

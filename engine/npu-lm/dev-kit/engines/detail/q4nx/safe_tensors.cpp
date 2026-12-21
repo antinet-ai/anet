@@ -7,6 +7,14 @@
 
 #include "tensor_utils/safe_tensors.hpp"
 
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+
+namespace {
+constexpr uint64_t MAX_HEADER_SIZE = 64ULL * 1024 * 1024;
+}
+
 /*
 Safetensor data format:
 
@@ -40,8 +48,7 @@ void SafeTensors::_open_file(){
     if (!this->file.is_open()){
         this->file.open(this->model_path, std::ios::binary);
         if (!this->file.is_open()){
-            std::cerr << "Failed to open file: " << this->model_path << std::endl;
-            exit(1);
+            throw std::runtime_error("Failed to open file: " + this->model_path);
         }
     }
 }
@@ -63,14 +70,37 @@ void SafeTensors::switch_model(std::string new_model_path){
 void SafeTensors::_load_tensors(){
     this->_open_file();
 
-    // read first 8 bytes (size of the header)
-    unsigned long long header_size;
-    this->file.read(reinterpret_cast<char*>(&header_size), sizeof(header_size));
+    this->file.seekg(0, std::ios::end);
+    if (!this->file){
+        throw std::runtime_error("Failed to seek to end of file: " + this->model_path);
+    }
+    const std::streamoff end_pos = this->file.tellg();
+    if (end_pos < static_cast<std::streamoff>(sizeof(uint64_t))){
+        throw std::runtime_error("File too small to contain SafeTensors header: " + this->model_path);
+    }
+    const uint64_t file_size = static_cast<uint64_t>(end_pos);
+    this->file.seekg(0, std::ios::beg);
+    if (!this->file){
+        throw std::runtime_error("Failed to seek to start of file: " + this->model_path);
+    }
 
-    // read the json header from the current byte to byte size of header_size
+    uint64_t header_size = 0;
+    if (!this->file.read(reinterpret_cast<char*>(&header_size), sizeof(header_size))){
+        throw std::runtime_error("Failed to read SafeTensors header size: " + this->model_path);
+    }
+    if (header_size == 0 || header_size > MAX_HEADER_SIZE){
+        throw std::runtime_error("Invalid SafeTensors header size: " + std::to_string(header_size));
+    }
+    const uint64_t data_offset = sizeof(header_size) + header_size;
+    if (data_offset > file_size){
+        throw std::runtime_error("SafeTensors header exceeds file size: " + this->model_path);
+    }
+    const uint64_t max_data_size = file_size - data_offset;
 
-    std::string json_str(header_size, '\0');
-    this->file.read(&json_str[0], header_size);
+    std::string json_str(static_cast<size_t>(header_size), '\0');
+    if (!this->file.read(&json_str[0], static_cast<std::streamsize>(header_size))){
+        throw std::runtime_error("Failed to read SafeTensors JSON header: " + this->model_path);
+    }
     nlohmann::json json_data = nlohmann::json::parse(json_str);
 
     // read __metadata__
@@ -84,30 +114,37 @@ void SafeTensors::_load_tensors(){
             tensor_metadata tensor_meta;
             std::vector<size_t> shape = value["shape"];
             std::vector<size_t> offsets = value["data_offsets"];
+            if (offsets.size() != 2 || offsets[0] > offsets[1] || offsets[1] > max_data_size){
+                throw std::runtime_error("Invalid tensor data_offsets for: " + key);
+            }
             tensor_meta.name = key;
             tensor_meta.shape = shape;
             tensor_meta.dtype = std::string(value["dtype"]);
             tensor_meta.offsets = offsets;
-            // correct shape and compute and offsets
             tensor_meta.size = 1;
             for (size_t i = 0; i < shape.size(); i++){
                 if (shape[i] == 0){
                     shape[i] = 1;
                     tensor_meta.shape[i] = 1; // 0 dim is not valid, set to 1
                 }
+                if (tensor_meta.size > std::numeric_limits<size_t>::max() / shape[i]){
+                    throw std::runtime_error("Tensor element count overflow for: " + key);
+                }
                 tensor_meta.size *= shape[i];
             }
             size_t data_size = this->_get_data_size(tensor_meta);
-            if (data_size > 0){
-                tensor_meta.byte_size = data_size * tensor_meta.size;
-                if (tensor_meta.dtype == "Q4NX"){
-                    tensor_meta.byte_size = tensor_meta.byte_size * 5 / 8;
+            if (tensor_meta.size > std::numeric_limits<size_t>::max() / data_size){
+                throw std::runtime_error("Tensor byte size overflow for: " + key);
+            }
+            tensor_meta.byte_size = data_size * tensor_meta.size;
+            if (tensor_meta.dtype == "Q4NX"){
+                if (tensor_meta.byte_size > std::numeric_limits<size_t>::max() / 5){
+                    throw std::runtime_error("Q4NX tensor byte size overflow for: " + key);
                 }
-            } else {
-                tensor_meta.byte_size = -1;
+                tensor_meta.byte_size = tensor_meta.byte_size * 5 / 8;
             }
             for (size_t i = 0; i < offsets.size(); i++){
-                tensor_meta.offsets[i] += (8 + header_size); // 8 bytes for the header_size, header_size bytes for the json header
+                tensor_meta.offsets[i] += static_cast<size_t>(data_offset);
             }
             this->tensors_data.push_back(tensor_meta);
             LOG_VERBOSE_IF_ELSE(1, tensor_meta.shape.size() == 2,
@@ -137,8 +174,7 @@ size_t SafeTensors::_get_data_size(tensor_metadata tensor_meta){
             return data_size[i].second;
         }
     }
-    std::cerr << "Unknown dtype: " << dtype << std::endl;
-    exit(1);
+    throw std::runtime_error("Unknown dtype: " + dtype);
 }
 
 std::string SafeTensors::load_weights(bytes& weight_buffer, std::string weights_name){
@@ -151,16 +187,19 @@ std::string SafeTensors::load_weights(bytes& weight_buffer, std::string weights_
                 weight_buffer.resize(this->tensors_data[i].byte_size);
             }
             else if (this->tensors_data[i].byte_size != weight_buffer.size()){
-                std::cerr << weights_name << " size mismatch: " << this->tensors_data[i].byte_size << " != " << weight_buffer.size() << std::endl;
-                exit(1);
+                throw std::runtime_error(weights_name + " size mismatch: " + std::to_string(this->tensors_data[i].byte_size) + " != " + std::to_string(weight_buffer.size()));
             }
-            this->file.seekg(this->tensors_data[i].offsets[0]);
-            this->file.read(reinterpret_cast<char*>(weight_buffer.data()), this->tensors_data[i].byte_size);
+            this->file.seekg(static_cast<std::streamoff>(this->tensors_data[i].offsets[0]));
+            if (!this->file){
+                throw std::runtime_error("Failed to seek to tensor data: " + weights_name);
+            }
+            if (!this->file.read(reinterpret_cast<char*>(weight_buffer.data()), static_cast<std::streamsize>(this->tensors_data[i].byte_size))){
+                throw std::runtime_error("Failed to read tensor data: " + weights_name);
+            }
             return this->tensors_data[i].dtype;
         }
     }
-    std::cerr << "Weight not found: " << weights_name << std::endl;
-    exit(1);
+    throw std::runtime_error("Weight not found: " + weights_name);
 }
 
 std::string SafeTensors::load_weights(bytes& weight_buffer, std::string weights_name, size_t byte_offset){
@@ -170,20 +209,22 @@ std::string SafeTensors::load_weights(bytes& weight_buffer, std::string weights_
     for (size_t i = 0; i < this->tensors_data.size(); i++){
         if (this->tensors_data[i].name == weights_name){
             if (weight_buffer.size() == 0){
-                std::cerr << weights_name << " buffer size is 0" << std::endl;
-                exit(1);
+                throw std::runtime_error(weights_name + " buffer size is 0");
             }
-            if (weight_buffer.size() < byte_offset + this->tensors_data[i].byte_size){
-                std::cerr << weights_name << " buffer size insufficient: " << weight_buffer.size() << " < " << byte_offset << " + " << this->tensors_data[i].byte_size << std::endl;
-                exit(1);
+            if (byte_offset > weight_buffer.size() || this->tensors_data[i].byte_size > weight_buffer.size() - byte_offset){
+                throw std::runtime_error(weights_name + " buffer size insufficient: " + std::to_string(weight_buffer.size()) + " < " + std::to_string(byte_offset) + " + " + std::to_string(this->tensors_data[i].byte_size));
             }
-            this->file.seekg(this->tensors_data[i].offsets[0]);
-            this->file.read(reinterpret_cast<char*>(weight_buffer.data() + byte_offset), this->tensors_data[i].byte_size);
+            this->file.seekg(static_cast<std::streamoff>(this->tensors_data[i].offsets[0]));
+            if (!this->file){
+                throw std::runtime_error("Failed to seek to tensor data: " + weights_name);
+            }
+            if (!this->file.read(reinterpret_cast<char*>(weight_buffer.data() + byte_offset), static_cast<std::streamsize>(this->tensors_data[i].byte_size))){
+                throw std::runtime_error("Failed to read tensor data: " + weights_name);
+            }
             return this->tensors_data[i].dtype;
         }
     }
-    std::cerr << "Weight not found: " << weights_name << std::endl;
-    exit(1);
+    throw std::runtime_error("Weight not found: " + weights_name);
 }
 
 void SafeTensors::write_safetensors(std::string output_path){
@@ -209,6 +250,5 @@ tensor_metadata SafeTensors::get_tensor_metadata(std::string tensor_name){
             return this->tensors_data[i];
         }
     }
-    std::cerr << "Tensor not found: " << tensor_name << std::endl;
-    exit(1);
+    throw std::runtime_error("Tensor not found: " + tensor_name);
 }

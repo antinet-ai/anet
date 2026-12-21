@@ -158,10 +158,23 @@ class LM_Config{
 
             this->_json_config["is_vlm"] = !vision_model_weight.empty();
             this->_json_config["is_audio"] = !audio_model_weight.empty();
+            auto validate_relative_weight = [](const std::string& field, const std::string& rel) {
+                std::filesystem::path p(rel);
+                if (p.is_absolute()) {
+                    throw std::invalid_argument(field + " must be a relative path: " + rel);
+                }
+                for (const auto& part : p) {
+                    if (part == "..") {
+                        throw std::invalid_argument(field + " must not contain '..': " + rel);
+                    }
+                }
+            };
             if (!vision_model_weight.empty()){
+                validate_relative_weight("vision_model_weight", vision_model_weight);
                 this->_json_config["vision_model_weight"] = this->model_path + "/" + vision_model_weight;
             }
             if (!audio_model_weight.empty()){
+                validate_relative_weight("audio_model_weight", audio_model_weight);
                 this->_json_config["audio_model_weight"] = this->model_path + "/" + audio_model_weight;
             }
             // A Hugging Face multimodal config (Gemma 4, Qwen3.5) states the

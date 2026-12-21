@@ -7,6 +7,7 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 const MESSAGE_BYTES: usize = 2048;
 const OK: c_int = 0;
 const REFUSED: c_int = 1;
+const END_FINISHED: c_int = 0;
 const END_MAX_TOKENS: c_int = 1;
 const END_ABORTED: c_int = 2;
 
@@ -57,6 +58,7 @@ unsafe extern "C" {
         detokenizer_weights: Bytes,
         device: *const c_char,
         threads: u32,
+        context_tokens: u32,
         npu_blob_path: *const c_char,
         npu_weights_path: *const c_char,
         model: *mut *mut Model,
@@ -205,6 +207,7 @@ impl LanguageModel {
         bytes: &ModelBytes<'_>,
         device: &str,
         threads: u32,
+        context_tokens: u32,
         npu: Option<&NpuImport>,
     ) -> Result<Self, RuntimeError> {
         let device = c_string(device, "the device name")?;
@@ -228,6 +231,7 @@ impl LanguageModel {
                 Bytes::of(bytes.detokenizer_weights),
                 device.as_ptr(),
                 threads,
+                context_tokens,
                 optional_pointer(&blob_path),
                 optional_pointer(&weights_path),
                 &mut model,
@@ -288,9 +292,14 @@ impl LanguageModel {
             return Err(error_of(code, &message));
         }
         let end = match end {
+            END_FINISHED => AnswerEnd::Finished,
             END_MAX_TOKENS => AnswerEnd::MaxTokens,
             END_ABORTED => AnswerEnd::Aborted,
-            _ => AnswerEnd::Finished,
+            other => {
+                return Err(RuntimeError::Failed(format!(
+                    "the runtime returned an unknown answer end code {other}"
+                )));
+            }
         };
         Ok((generated, end))
     }

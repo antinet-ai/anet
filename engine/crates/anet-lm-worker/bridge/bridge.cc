@@ -141,6 +141,9 @@ extern "C" int anet_lm_devices(char **devices_json, char *message, size_t messag
     } catch (const std::exception &error) {
         return fail(ANET_LM_FAILED, message, message_size,
                     std::string("the devices could not be listed: ") + error.what());
+    } catch (...) {
+        return fail(ANET_LM_FAILED, message, message_size,
+                    "the devices could not be listed: unknown C++ exception");
     }
 }
 
@@ -153,15 +156,21 @@ extern "C" int anet_lm_npu_driver_version(uint32_t *version, char *message,
     } catch (const std::exception &error) {
         return fail(ANET_LM_FAILED, message, message_size,
                     std::string("the NPU driver version could not be read: ") + error.what());
+    } catch (...) {
+        return fail(ANET_LM_FAILED, message, message_size,
+                    "the NPU driver version could not be read: unknown C++ exception");
     }
 }
 
 extern "C" int anet_lm_open(anet_lm_bytes model_xml, anet_lm_bytes weights,
                             anet_lm_bytes tokenizer_xml, anet_lm_bytes tokenizer_weights,
                             anet_lm_bytes detokenizer_xml, anet_lm_bytes detokenizer_weights,
-                            const char *device, uint32_t threads, const char *npu_blob_path,
-                            const char *npu_weights_path, anet_lm_model **model, char *message,
-                            size_t message_size) {
+                            const char *device, uint32_t threads, uint32_t context_tokens,
+                            const char *npu_blob_path, const char *npu_weights_path,
+                            anet_lm_model **model, char *message, size_t message_size) {
+    if (context_tokens == 0) {
+        return fail(ANET_LM_REFUSED, message, message_size, "context_tokens must be greater than 0");
+    }
     if ((npu_blob_path == nullptr) != (npu_weights_path == nullptr)) {
         return fail(ANET_LM_REFUSED, message, message_size,
                     "an NPU blob needs both its path and its weights' path");
@@ -178,6 +187,9 @@ extern "C" int anet_lm_open(anet_lm_bytes model_xml, anet_lm_bytes weights,
     } catch (const std::exception &error) {
         return fail(ANET_LM_FAILED, message, message_size,
                     std::string("the language model does not load: ") + error.what());
+    } catch (...) {
+        return fail(ANET_LM_FAILED, message, message_size,
+                    "the language model does not load: unknown C++ exception");
     }
 }
 
@@ -197,6 +209,9 @@ extern "C" int anet_lm_generate(anet_lm_model *model, const char *messages_json,
         return fail(ANET_LM_REFUSED, message, message_size,
                     std::string("the model's chat template does not take the messages: ") +
                         error.what());
+    } catch (...) {
+        return fail(ANET_LM_REFUSED, message, message_size,
+                    "the model's chat template failed: unknown C++ exception");
     }
     std::optional<ov::anet_lm::StructuredOutputConfig> structured;
     if (json_schema != nullptr) {
@@ -210,6 +225,9 @@ extern "C" int anet_lm_generate(anet_lm_model *model, const char *messages_json,
                         std::string("the runtime's grammar library cannot hold the answer to the "
                                     "JSON schema: ") +
                             error.what());
+        } catch (...) {
+            return fail(ANET_LM_REFUSED, message, message_size,
+                        "the runtime's grammar library failed: unknown C++ exception");
         }
     }
     try {
@@ -258,6 +276,9 @@ extern "C" int anet_lm_generate(anet_lm_model *model, const char *messages_json,
     } catch (const std::exception &error) {
         return fail(ANET_LM_FAILED, message, message_size,
                     std::string("the answer failed: ") + error.what());
+    } catch (...) {
+        return fail(ANET_LM_FAILED, message, message_size,
+                    "the answer failed: unknown C++ exception");
     }
 }
 
@@ -272,6 +293,9 @@ extern "C" int anet_lm_count(anet_lm_model *model, const char *messages_json,
         return fail(ANET_LM_REFUSED, message, message_size,
                     std::string("the model's chat template does not take the messages: ") +
                         error.what());
+    } catch (...) {
+        return fail(ANET_LM_REFUSED, message, message_size,
+                    "the model's chat template failed: unknown C++ exception");
     }
     try {
         // The template already wrote the model's special tokens, as for an answer.
@@ -281,9 +305,17 @@ extern "C" int anet_lm_count(anet_lm_model *model, const char *messages_json,
     } catch (const std::exception &error) {
         return fail(ANET_LM_FAILED, message, message_size,
                     std::string("the prompt could not be counted: ") + error.what());
+    } catch (...) {
+        return fail(ANET_LM_FAILED, message, message_size,
+                    "the prompt could not be counted: unknown C++ exception");
     }
 }
 
-extern "C" void anet_lm_close(anet_lm_model *model) { delete model; }
+extern "C" void anet_lm_close(anet_lm_model *model) {
+    try {
+        delete model;
+    } catch (...) {
+    }
+}
 
 extern "C" void anet_lm_free(char *text) { std::free(text); }

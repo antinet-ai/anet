@@ -380,6 +380,9 @@ std::string find_model_info();
 ///@return path to the xclbin directory
 std::string find_xclbin_path();
 
+///@brief pin the xclbin directory so environment variables cannot override it
+void set_xclbin_path_override(const std::string& path);
+
 ///@brief get_server_port gets the server port from environment variable ANET_NPU_LM_SERVE_PORT
 ///@return the server port, default is 52625 if environment variable is not set
 int get_server_port(int user_port);
