@@ -459,11 +459,10 @@ pub fn router(state: AppState) -> Router {
             get(tasks::read_settings).put(tasks::write_settings),
         )
         .merge(local::routes());
+    // The counting layer is the outermost, so a request the other layers
+    // refuse is counted too (MET-3); every layer here runs after routing,
+    // so the matched route's template is already known to it.
     router
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            count_request,
-        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             program_requests::certificate_requests,
@@ -475,6 +474,10 @@ pub fn router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(local::refuse_foreign_requests))
         .layer(DefaultBodyLimit::max(
             ServeSettings::MAX_REQUEST_BYTES as usize,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            count_request,
         ))
         .with_state(state)
 }

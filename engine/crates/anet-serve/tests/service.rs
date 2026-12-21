@@ -3084,6 +3084,17 @@ async fn the_console_and_its_browser_session() {
             .iter()
             .any(|event| event["fields"]["reason"] == "cross_site_request")
     );
+    // specs/0150, MET-3: a request a layer refuses before its route is
+    // still counted under the route's template.
+    let (status, _, page) = other
+        .send_with_headers("GET", "/metrics", &[("cookie", &pair)], None)
+        .await;
+    assert_eq!(status, 200);
+    let page = String::from_utf8(page.to_vec()).unwrap();
+    assert!(
+        page.contains("anet_requests_total{route=\"/v1/password\",status=\"403\"} 1\n"),
+        "{page}"
+    );
     let (status, _, body) = other
         .send_with_headers(
             "POST",
