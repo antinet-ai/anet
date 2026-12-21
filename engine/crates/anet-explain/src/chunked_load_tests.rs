@@ -144,7 +144,7 @@ fn a_file_changed_after_verification_is_refused_and_logged() {
 
     let last_chunk = (size - 1) / anet_trust::VERIFIED_CHUNK_BYTES;
     match refused {
-        Err(LoadModelError::ChangedAfterVerification(failure)) => {
+        Err(LoadModelError::ChangedAfterVerification { failure, .. }) => {
             assert_eq!(failure.chunk_index(), last_chunk);
         }
         other => panic!("expected the integrity refusal, got {other:?}"),

@@ -184,8 +184,10 @@ pub struct Manifest {
     pub parts: Vec<String>,
 }
 
-/// The most parts a split model may have.
-pub const MAX_MODEL_PARTS: usize = 256;
+/// The most parts a split model may have. Every part reaches a Linux
+/// worker as a descriptor in one packet, which carries at most
+/// `anet_worker_channel::MAX_DESCRIPTORS_PER_PACKET` (specs/0154, SPL-8).
+pub const MAX_MODEL_PARTS: usize = 64;
 
 impl Manifest {
     pub fn from_json(payload: &[u8]) -> Result<Self, ManifestError> {

@@ -460,7 +460,7 @@ fn plan_weights(
                     model_memory: estimate,
                     device,
                     use_mmap: false,
-                    loading_bytes: entry_bytes_of(files)?.saturating_add(held_bytes),
+                    loading_bytes: model_bytes_of(files)?.saturating_add(held_bytes),
                     held_bytes,
                 });
             }
@@ -474,7 +474,7 @@ fn plan_weights(
         }
         ComputeDevice::Gpu { serving } => {
             let chunk_stream_bytes = verified_chunk_stream_bytes(files);
-            let entry_bytes = entry_bytes_of(files)?;
+            let entry_bytes = model_bytes_of(files)?;
             let (device_index, card) = memory::gpu_card()?;
             let context_bytes = serving_context_memory(shape, serving)?.reservation();
             let placement = memory::placement::plan_gpu_placement(
@@ -555,23 +555,43 @@ fn serving_context_memory(
 
 /// The header is read through the handle the file was verified through
 /// where the platform has one (specs/0002, WIN-10), through the checking
-/// reader of a chunk-verified entry, so the load is planned from verified
-/// bytes (specs/0137, CVL-2), and by its verified path elsewhere.
+/// reader of a chunk-verified file, so the load is planned from verified
+/// bytes (specs/0137, CVL-2), and by its verified path elsewhere. A split
+/// model's parts are each read so, checked as the runtime will check them
+/// and merged into one header (specs/0154, SPL-6).
 fn read_header(files: &dyn ModelFiles) -> Result<anet_gguf::GgufHeader, LoadModelError> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    if let Some(chunks) = files.entry_chunks() {
-        let mut reader = chunks.reader();
-        let header = anet_gguf::read_reader(&mut reader, chunks.size());
-        if let Some(failure) = reader.take_failure() {
-            return Err(LoadModelError::ChangedAfterVerification(failure));
+    if let Some(part_chunks) = files.part_chunks() {
+        let parts = part_chunks.len();
+        let mut headers = Vec::with_capacity(parts);
+        for (index, chunks) in part_chunks.into_iter().enumerate() {
+            let mut reader = chunks.reader();
+            let header = anet_gguf::read_reader(&mut reader, chunks.size());
+            if let Some(failure) = reader.take_failure() {
+                return Err(LoadModelError::ChangedAfterVerification {
+                    part: index + 1,
+                    parts,
+                    failure,
+                });
+            }
+            headers.push(header.map_err(MemoryError::Header)?);
         }
-        return Ok(header.map_err(MemoryError::Header)?);
+        return Ok(anet_gguf::split::merge_split_parts(headers).map_err(MemoryError::Split)?);
     }
     #[cfg(windows)]
-    let header = anet_gguf::read_file(files.entry_file());
+    let headers = files
+        .part_files()
+        .into_iter()
+        .map(anet_gguf::read_file)
+        .collect::<Result<Vec<_>, _>>();
     #[cfg(not(windows))]
-    let header = anet_gguf::read(files.entry_path());
-    Ok(header.map_err(MemoryError::Header)?)
+    let headers = files
+        .part_paths()
+        .into_iter()
+        .map(anet_gguf::read)
+        .collect::<Result<Vec<_>, _>>();
+    let headers = headers.map_err(MemoryError::Header)?;
+    Ok(anet_gguf::split::merge_split_parts(headers).map_err(MemoryError::Split)?)
 }
 
 /// The verified files a language model is loaded from (specs/0028, WRK-5).
@@ -588,8 +608,19 @@ pub trait ModelFiles: Send + Sync + std::fmt::Debug + 'static {
     /// read the model through (specs/0002, WIN-10).
     #[cfg(windows)]
     fn entry_file(&self) -> &std::fs::File;
-    /// The size of the entry file, which a GPU load reserves.
-    fn entry_bytes(&self) -> std::io::Result<u64>;
+    /// The size of the model's weight files together, which a GPU load
+    /// reserves and a load from sealed copies holds while it repacks.
+    fn model_bytes(&self) -> std::io::Result<u64>;
+    /// The model's weight files in order (specs/0154): the entry alone, or
+    /// every part of a split model, each valid only while `self` is alive.
+    fn part_paths(&self) -> Vec<&std::path::Path> {
+        vec![self.entry_path()]
+    }
+    /// The handles the model's weight files were verified through, in order.
+    #[cfg(windows)]
+    fn part_files(&self) -> Vec<&std::fs::File> {
+        vec![self.entry_file()]
+    }
     fn projector(&self) -> Option<ProjectorFile<'_>>;
     /// The bundle's `draft.gguf`, a block drafter for the entry (specs/0146).
     /// Worker processes draft nothing, so their files carry none.
@@ -602,6 +633,11 @@ pub trait ModelFiles: Send + Sync + std::fmt::Debug + 'static {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn entry_chunks(&self) -> Option<&anet_trust::VerifiedChunks> {
         None
+    }
+    /// The model's weight files in the chunk-verified form, in order.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn part_chunks(&self) -> Option<Vec<&anet_trust::VerifiedChunks>> {
+        self.entry_chunks().map(|chunks| vec![chunks])
     }
 }
 
@@ -630,8 +666,21 @@ impl ModelFiles for VerifiedBundle {
         VerifiedBundle::entry_file(self)
     }
 
-    fn entry_bytes(&self) -> std::io::Result<u64> {
-        Ok(std::fs::metadata(VerifiedBundle::entry_path(self))?.len())
+    fn model_bytes(&self) -> std::io::Result<u64> {
+        let mut total = 0u64;
+        for path in self.model_part_paths() {
+            total = total.saturating_add(std::fs::metadata(path)?.len());
+        }
+        Ok(total)
+    }
+
+    fn part_paths(&self) -> Vec<&std::path::Path> {
+        self.model_part_paths()
+    }
+
+    #[cfg(windows)]
+    fn part_files(&self) -> Vec<&std::fs::File> {
+        self.model_part_files()
     }
 
     fn projector(&self) -> Option<ProjectorFile<'_>> {
@@ -662,15 +711,24 @@ impl ModelFiles for VerifiedBundle {
     fn entry_chunks(&self) -> Option<&anet_trust::VerifiedChunks> {
         VerifiedBundle::entry_chunks(self)
     }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn part_chunks(&self) -> Option<Vec<&anet_trust::VerifiedChunks>> {
+        self.model_part_chunks()
+    }
 }
 
-/// What reading a chunk-verified entry holds besides the loaded weights:
-/// one chunk and the digest list. `None` for any other entry.
+/// What reading chunk-verified weight files holds besides the loaded
+/// weights: one chunk and the digest list of each part, all open while the
+/// runtime reads them. `None` for any other files.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn verified_chunk_stream_bytes(files: &dyn ModelFiles) -> Option<u64> {
-    files
-        .entry_chunks()
-        .map(|chunks| anet_trust::VerifiedChunks::memory_bytes_for(chunks.size()))
+    files.part_chunks().map(|part_chunks| {
+        part_chunks
+            .iter()
+            .map(|chunks| anet_trust::VerifiedChunks::memory_bytes_for(chunks.size()))
+            .sum()
+    })
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -739,9 +797,9 @@ pub fn load_reservation(
     })
 }
 
-fn entry_bytes_of(files: &dyn ModelFiles) -> Result<u64, MemoryError> {
+fn model_bytes_of(files: &dyn ModelFiles) -> Result<u64, MemoryError> {
     files
-        .entry_bytes()
+        .model_bytes()
         .map_err(|source| MemoryError::ModelFileUnreadable {
             path: files.entry_path().display().to_string(),
             source,
@@ -826,6 +884,8 @@ pub struct LoadRecord {
     kind: BundleKind,
     version: u64,
     signer: String,
+    /// The model's weight files: 1, or the parts of a split model.
+    parts: usize,
 }
 
 impl LoadRecord {
@@ -837,6 +897,7 @@ impl LoadRecord {
             kind: bundle.kind(),
             version: bundle.version(),
             signer: bundle.signer().to_string(),
+            parts: bundle.model_part_names().len(),
         }
     }
 
@@ -845,10 +906,11 @@ impl LoadRecord {
     /// refusal; other refusals pass through as they are.
     pub fn refusal_recorded(&self, refusal: LoadModelError) -> LoadModelError {
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if let LoadModelError::ChangedAfterVerification(failure) = &refusal {
+        if let LoadModelError::ChangedAfterVerification { part, failure, .. } = &refusal {
             let event =
                 SecurityEvent::new(SecurityEventKind::ModelLoadRefused, SECURITY_EVENT_SOURCE)
                     .field("bundle", self.digest)
+                    .field("part", *part as u64)
                     .field("chunk", failure.chunk_index())
                     .display_field("error", &refusal);
             if let Err(log) = self.security_log.record(event) {
@@ -877,6 +939,9 @@ impl LoadRecord {
             .field("device", facts.device.as_str())
             .field("flash_attention", facts.flash_attention.as_str())
             .field("model_file_mapped", !facts.files_released);
+        if self.parts > 1 {
+            event = event.field("parts", self.parts as u64);
+        }
         if let Some(placement) = &facts.gpu_placement {
             event = event
                 .field(
@@ -1057,19 +1122,27 @@ fn load_planned(
     let _guard = load_span.enter();
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    let loaded = match files.entry_chunks() {
-        Some(chunks) => load_through_verified_chunks(chunks, &model_params)?,
-        None => LmModel::load_from_file(&LM_BACKEND, real_model_path, &model_params),
+    let loaded = match files.part_chunks() {
+        Some(part_chunks) => load_through_verified_chunks(&part_chunks, &model_params)?,
+        None => load_by_paths(&files.part_paths(), &model_params),
     };
     #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
-    let loaded = LmModel::load_from_file(&LM_BACKEND, real_model_path, &model_params);
+    let loaded = load_by_paths(&files.part_paths(), &model_params);
     // A second open by path could be redirected by a junction, so Windows
-    // loads through the handle the file was verified and pinned through
+    // loads through the handles the files were verified and pinned through
     // (specs/0002, WIN-10).
     #[cfg(windows)]
     let loaded = {
-        let verified_stream = VerifiedCFile::open(files.entry_file())?;
-        unsafe { LmModel::load_from_file_ptr(&LM_BACKEND, verified_stream.0.cast(), &model_params) }
+        let verified_streams = files
+            .part_files()
+            .into_iter()
+            .map(VerifiedCFile::open)
+            .collect::<Result<Vec<_>, _>>()?;
+        let pointers = verified_streams
+            .iter()
+            .map(|stream| stream.0.cast())
+            .collect::<Vec<_>>();
+        unsafe { LmModel::load_from_file_ptrs(&LM_BACKEND, &pointers, &model_params) }
     };
     let language_model = loaded.map_err(|e| {
         let error_msg = format!(
@@ -1159,19 +1232,46 @@ const SECURITY_EVENT_SOURCE: &str = env!("CARGO_PKG_NAME");
 /// and drops anything it built (CVL-3).
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn load_through_verified_chunks(
-    chunks: &anet_trust::VerifiedChunks,
+    part_chunks: &[&anet_trust::VerifiedChunks],
     model_params: &LmModelParams,
 ) -> Result<Result<LmModel, anet_lm::LmModelLoadError>, LoadModelError> {
-    let mut stream =
-        crate::chunk_stream::ChunkStream::open(chunks).map_err(LoadModelError::VerifiedStream)?;
-    // SAFETY: the stream stays open until after the call returns, and the
-    // runtime reads it only during the call.
-    let loaded =
-        unsafe { LmModel::load_from_file_ptr(&LM_BACKEND, stream.as_ptr().cast(), model_params) };
-    if let Some(failure) = stream.take_failure() {
-        return Err(LoadModelError::ChangedAfterVerification(failure));
+    let mut streams = part_chunks
+        .iter()
+        .map(|chunks| crate::chunk_stream::ChunkStream::open(chunks))
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(LoadModelError::VerifiedStream)?;
+    let pointers = streams
+        .iter()
+        .map(|stream| stream.as_ptr().cast())
+        .collect::<Vec<_>>();
+    // SAFETY: the streams stay open until after the call returns, and the
+    // runtime reads them only during the call.
+    let loaded = unsafe { LmModel::load_from_file_ptrs(&LM_BACKEND, &pointers, model_params) };
+    let parts = streams.len();
+    for (index, stream) in streams.iter_mut().enumerate() {
+        if let Some(failure) = stream.take_failure() {
+            return Err(LoadModelError::ChangedAfterVerification {
+                part: index + 1,
+                parts,
+                failure,
+            });
+        }
     }
     Ok(loaded)
+}
+
+/// A model in one file loads by its path; a split model loads from the
+/// list of its parts' paths, which never depends on how they are named
+/// (specs/0154, SPL-4).
+#[cfg(not(windows))]
+fn load_by_paths(
+    paths: &[&std::path::Path],
+    model_params: &LmModelParams,
+) -> Result<LmModel, anet_lm::LmModelLoadError> {
+    match paths {
+        [path] => LmModel::load_from_file(&LM_BACKEND, path, model_params),
+        parts => LmModel::load_from_splits(&LM_BACKEND, parts, model_params),
+    }
 }
 
 /// Opens the projector through the runtime beside the loaded model, which
@@ -1425,6 +1525,9 @@ mod expert_rows_tests;
 #[cfg(test)]
 #[path = "lfm3_model_tests.rs"]
 mod lfm3_model_tests;
+#[cfg(test)]
+#[path = "split_bundle_tests.rs"]
+mod split_bundle_tests;
 #[cfg(test)]
 #[path = "split_load_tests.rs"]
 mod split_load_tests;

@@ -476,6 +476,12 @@ impl ModelStore {
                         .display_field("kind", format_args!("{:?}", bundle.kind()))
                         .field("version", bundle.version())
                         .field("signer", bundle.signer());
+                let parts = bundle.model_part_names().len();
+                let event = if parts > 1 {
+                    event.field("parts", parts as u64)
+                } else {
+                    event
+                };
                 self.security_log.record(event)?;
                 Ok(bundle)
             }

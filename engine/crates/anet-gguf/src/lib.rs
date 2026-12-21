@@ -7,6 +7,7 @@
 //! this crate accepts is one the runtime accepts too.
 
 pub mod experts;
+pub mod split;
 pub mod types;
 
 pub use types::{ALL_TYPES, TensorType};

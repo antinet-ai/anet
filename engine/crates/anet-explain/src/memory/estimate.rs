@@ -507,7 +507,23 @@ impl LoadEstimate {
         n_ctx: u32,
         sequences: std::num::NonZeroU32,
     ) -> Result<LoadEstimate, MemoryError> {
-        let header = anet_gguf::read(path)?;
+        LoadEstimate::for_files(&[path], repack_enabled, n_ctx, sequences)
+    }
+
+    /// The estimate for a model in the weight files `paths`, in order: one
+    /// file, or every part of a split model, whose tensors are counted
+    /// together (specs/0154, SPL-6).
+    pub fn for_files(
+        paths: &[&std::path::Path],
+        repack_enabled: bool,
+        n_ctx: u32,
+        sequences: std::num::NonZeroU32,
+    ) -> Result<LoadEstimate, MemoryError> {
+        let headers = paths
+            .iter()
+            .map(|path| anet_gguf::read(path))
+            .collect::<Result<Vec<_>, _>>()?;
+        let header = anet_gguf::split::merge_split_parts(headers)?;
         LoadEstimate::for_header(
             &header,
             &RepackCpu::of_build(),

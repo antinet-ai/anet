@@ -203,6 +203,25 @@ pub mod test_utils {
         path: &std::path::Path,
         companions: &[(&std::path::Path, &str)],
     ) -> TestStore {
+        signed_store_of_parts(&[path], companions)
+    }
+
+    /// The bundle name of the weight file at `index` of a model's parts.
+    pub fn bundle_part_name(index: usize) -> String {
+        if index == 0 {
+            "model.gguf".to_string()
+        } else {
+            format!("model-part-{:05}.gguf", index + 1)
+        }
+    }
+
+    /// `signed_store_with` for a model in one file or in several parts,
+    /// given in order and signed as a split model's parts (specs/0154).
+    pub fn signed_store_of_parts(
+        parts: &[&std::path::Path],
+        companions: &[(&std::path::Path, &str)],
+    ) -> TestStore {
+        let path = parts[0];
         let model_directory = path
             .canonicalize()
             .unwrap_or_else(|e| panic!("Test model {} is not readable: {e}", path.display()));
@@ -238,8 +257,10 @@ pub mod test_utils {
         let (security_log, _initial_key) =
             SecurityLog::create(SecurityLogConfig::new(&log_directory))
                 .expect("Failed to create the test security log");
-        std::fs::hard_link(path, source.join("model.gguf"))
-            .expect("Failed to link the test model into the test bundle");
+        for (index, part) in parts.iter().enumerate() {
+            std::fs::hard_link(part, source.join(bundle_part_name(index)))
+                .expect("Failed to link the test model into the test bundle");
+        }
         for (companion, name) in companions {
             std::fs::hard_link(companion, source.join(name))
                 .expect("Failed to link a companion file into the test bundle");
@@ -253,7 +274,19 @@ pub mod test_utils {
             base_bundle: None,
             entry: "model.gguf".to_string(),
         };
-        sign_bundle_directory(&source, &spec, &signer).expect("Failed to sign the test bundle");
+        if parts.len() == 1 {
+            sign_bundle_directory(&source, &spec, &signer).expect("Failed to sign the test bundle");
+        } else {
+            let part_names = (0..parts.len()).map(bundle_part_name).collect::<Vec<_>>();
+            anet_trust::sign::sign_split_bundle_directory_with_digests(
+                &source,
+                &spec,
+                &part_names,
+                &signer,
+                &[],
+            )
+            .expect("Failed to sign the split test bundle");
+        }
         let anchor = TrustAnchor::new(
             "test-vendor",
             signer

@@ -55,6 +55,9 @@ pub enum MemoryError {
     #[error("Could not read the model's GGUF header: {0}")]
     Header(#[from] anet_gguf::GgufError),
 
+    #[error("The model's files are not one split model's parts in order: {0}")]
+    Split(#[from] anet_gguf::split::SplitError),
+
     #[error("The model's experts were refused: {0}")]
     Experts(#[from] anet_gguf::experts::ExpertError),
 
@@ -109,8 +112,13 @@ pub enum LoadModelError {
     /// recorded when it was verified, so nothing of it was used (specs/0137,
     /// CVL-3).
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[error("The model file changed after it was verified: {0}")]
-    ChangedAfterVerification(#[source] anet_trust::ChunkReadError),
+    #[error("The model file (part {part} of {parts}) changed after it was verified: {failure}")]
+    ChangedAfterVerification {
+        part: usize,
+        parts: usize,
+        #[source]
+        failure: anet_trust::ChunkReadError,
+    },
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[error("Could not open a stream over the verified model file: {0}")]
     VerifiedStream(#[source] std::io::Error),
