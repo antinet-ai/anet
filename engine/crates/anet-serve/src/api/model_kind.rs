@@ -10,7 +10,7 @@ use std::path::Path;
 
 /// The short name of the reranker the release's catalog carries, which a
 /// refusal points to (RRK-16).
-pub const CATALOG_RERANKER: &str = "reranker";
+pub const CATALOG_RERANKER: &str = "bge-reranker-v2-m3";
 
 fn refused(reason: impl Into<String>) -> ServeError {
     ServeError::ModelImportRefused(reason.into())
@@ -61,4 +61,24 @@ fn check_reranker(head: &RankHead) -> Result<(), ServeError> {
             "{error}; `anet pull {CATALOG_RERANKER}` gets a reranker that works"
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CATALOG_RERANKER;
+
+    /// The refusal's advice once named a reranker the catalog did not
+    /// hold, so following it failed; the name must resolve alone.
+    #[test]
+    fn the_advised_reranker_is_in_the_catalog_with_one_tag() {
+        let catalog: serde_json::Value =
+            serde_json::from_str(include_str!("../../../anet-pull/catalog.json")).unwrap();
+        let tags = catalog["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["name"] == CATALOG_RERANKER)
+            .count();
+        assert_eq!(tags, 1, "{CATALOG_RERANKER} has {tags} catalog entries");
+    }
 }
