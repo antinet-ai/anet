@@ -4,6 +4,7 @@
 
 #include "anet.h"
 
+#include <cstdlib>
 #include <cstring>
 #include <climits>
 #include <stdexcept>

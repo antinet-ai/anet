@@ -7,6 +7,7 @@
 #include "anet-metal-context.h"
 #include "anet-metal-ops.h"
 
+#include <memory>
 #include <mutex>
 #include <string>
 

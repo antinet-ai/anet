@@ -52,6 +52,13 @@ if [ -z "$llvm_bin" ]; then
   exit 1
 fi
 
+# That clang finds Homebrew's OpenMP, which the runtime then compiles in without linking it, and
+# writes Objective-C class-message stubs that the system linker cannot resolve; a fuzz target
+# needs neither OpenMP nor Metal, so both stay out of its build on macOS (found 2026-12-21).
+if [ "$(uname -s)" = Darwin ]; then
+  export ANET_METAL=OFF CMAKE_DISABLE_FIND_PACKAGE_OpenMP=TRUE
+fi
+
 cd "$crate"
 CC="$llvm_bin/clang" CXX="$llvm_bin/clang++" AR="$llvm_bin/llvm-ar" \
   exec cargo +nightly fuzz "$@"
