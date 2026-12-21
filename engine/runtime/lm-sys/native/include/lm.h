@@ -504,6 +504,14 @@ extern "C" {
                                    FILE * file,
               struct lm_model_params   params);
 
+    // Load a model from open FILE pointers, one per split part in order (a model in
+    // one file is a list of one). Each part's split.no must be its position and the
+    // list must hold every part the first file's split.count names.
+    LM_API struct lm_model * lm_model_load_from_file_ptrs(
+                                  FILE ** files,
+                                  size_t   n_files,
+              struct lm_model_params   params);
+
     // Load a model from multiple splits (support custom naming scheme)
     // The paths must be in the correct order
     LM_API struct lm_model * lm_model_load_from_splits(

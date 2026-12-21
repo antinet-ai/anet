@@ -844,6 +844,81 @@ impl LmModel {
         Ok(LmModel { model })
     }
 
+    /// Loads a model from open C `FILE` streams, one per split part in
+    /// order; a model in one file is a list of one. The runtime reads and
+    /// memory-maps every part through its stream and never opens a path.
+    ///
+    /// # Safety
+    ///
+    /// Every pointer in `files` must be a `FILE` open for reading in binary
+    /// mode, created by the C runtime the runtime is linked against, and
+    /// left open until this function returns. The runtime closes none of
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// See [`LmModelLoadError`]. A wrong number of parts, a part out of
+    /// order or the first part of a split model given alone is refused by
+    /// the runtime and reported as [`LmModelLoadError::NullResult`].
+    #[tracing::instrument(skip_all, fields(parts = files.len()))]
+    pub unsafe fn load_from_file_ptrs(
+        _: &LmBackend,
+        files: &[*mut anet_lm_sys::FILE],
+        params: &LmModelParams,
+    ) -> Result<Self, LmModelLoadError> {
+        if files.is_empty() {
+            return Err(LmModelLoadError::NoFiles);
+        }
+        let mut files = files.to_vec();
+        let lm_model = unsafe {
+            anet_lm_sys::lm_model_load_from_file_ptrs(
+                files.as_mut_ptr(),
+                files.len(),
+                params.params,
+            )
+        };
+        let model = NonNull::new(lm_model).ok_or(LmModelLoadError::NullResult)?;
+        tracing::debug!(parts = files.len(), "Loaded model from open files");
+        Ok(LmModel { model })
+    }
+
+    /// Loads a model from the paths of its split parts in order, whatever
+    /// the files are named.
+    ///
+    /// # Errors
+    ///
+    /// See [`LmModelLoadError`].
+    #[tracing::instrument(skip_all, fields(parts = paths.len()))]
+    pub fn load_from_splits(
+        _: &LmBackend,
+        paths: &[&Path],
+        params: &LmModelParams,
+    ) -> Result<Self, LmModelLoadError> {
+        if paths.is_empty() {
+            return Err(LmModelLoadError::NoFiles);
+        }
+        let names = paths
+            .iter()
+            .map(|path| {
+                let text = path
+                    .to_str()
+                    .ok_or_else(|| LmModelLoadError::PathToStrError(path.to_path_buf()))?;
+                Ok(CString::new(text)?)
+            })
+            .collect::<Result<Vec<CString>, LmModelLoadError>>()?;
+        let mut pointers: Vec<*const c_char> = names.iter().map(|name| name.as_ptr()).collect();
+        let lm_model = unsafe {
+            anet_lm_sys::lm_model_load_from_splits(
+                pointers.as_mut_ptr(),
+                pointers.len(),
+                params.params,
+            )
+        };
+        let model = NonNull::new(lm_model).ok_or(LmModelLoadError::NullResult)?;
+        tracing::debug!(parts = paths.len(), "Loaded model from split paths");
+        Ok(LmModel { model })
+    }
+
     /// Initializes a lora adapter from a file.
     ///
     /// # Errors

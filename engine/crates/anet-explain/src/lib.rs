@@ -115,6 +115,30 @@ pub mod test_utils {
         std::env::var("TEST_MODEL").unwrap_or_else(|_| "model.gguf".to_string())
     }
 
+    /// The parts of the test model written as a split model, in order, from
+    /// the directory `TEST_SPLIT_MODEL_DIR` names (specs/0154). Made with
+    /// `tools/anet-convert-gguf/split_gguf.py <TEST_MODEL> <directory> --parts 3`.
+    pub fn test_split_model_parts() -> Vec<std::path::PathBuf> {
+        let directory = std::env::var("TEST_SPLIT_MODEL_DIR").expect(
+            "TEST_SPLIT_MODEL_DIR must name the directory of the test model split in 3 parts",
+        );
+        let mut parts = std::fs::read_dir(&directory)
+            .expect("Failed to read TEST_SPLIT_MODEL_DIR")
+            .map(|entry| entry.expect("Failed to read a split part's entry").path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "gguf")
+            })
+            .collect::<Vec<_>>();
+        parts.sort();
+        assert_eq!(
+            parts.len(),
+            3,
+            "{directory} must hold the 3 parts of the test model"
+        );
+        parts
+    }
+
     fn test_model_estimate(repack: bool) -> crate::memory::ModelMemory {
         let header = anet_gguf::read(std::path::Path::new(&test_model_path()))
             .expect("Failed to read the test model's header");

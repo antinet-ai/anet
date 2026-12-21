@@ -1426,6 +1426,9 @@ mod expert_rows_tests;
 #[path = "lfm3_model_tests.rs"]
 mod lfm3_model_tests;
 #[cfg(test)]
+#[path = "split_load_tests.rs"]
+mod split_load_tests;
+#[cfg(test)]
 #[path = "widened_rows_tests.rs"]
 mod widened_rows_tests;
 

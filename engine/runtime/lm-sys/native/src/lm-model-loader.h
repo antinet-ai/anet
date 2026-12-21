@@ -125,7 +125,7 @@ struct lm_model_loader {
         void * set_tensor_data_ud,
         const std::string & fname,
         std::vector<std::string> & splits, // optional, only need if the split does not follow naming scheme
-        FILE * file,
+        const std::vector<FILE *> & file_parts, // the model's open files in order: one, or every split part
         lm_load_mode load_mode,
         bool check_tensors,
         bool no_alloc,

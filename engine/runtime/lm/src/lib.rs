@@ -241,6 +241,9 @@ pub enum LmModelLoadError {
     /// Failed to convert the path to a rust str. This means the path was not valid unicode
     #[error("failed to convert path {0} to str")]
     PathToStrError(PathBuf),
+    /// A load from a list of files or paths was given none.
+    #[error("no model files were given")]
+    NoFiles,
 }
 
 /// An error that can occur when loading a model.

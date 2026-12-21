@@ -522,7 +522,7 @@ lm_model_loader::lm_model_loader(
         void * set_tensor_data_ud,
         const std::string & fname,
         std::vector<std::string> & splits,
-        FILE * file,
+        const std::vector<FILE *> & file_parts,
         lm_load_mode load_mode,
         bool check_tensors,
         bool no_alloc,
@@ -658,14 +658,14 @@ lm_model_loader::lm_model_loader(
 
             LM_LOG_INFO("%s: additional %d GGUFs metadata loaded.\n",  __func__, n_split - 1);
         }
-    } else if (file != nullptr) {
+    } else if (!file_parts.empty()) {
         struct anet_context * ctx = NULL;
         struct gguf_init_params params = {
             /*.no_alloc = */ true,
             /*.ctx      = */ &ctx,
         };
 
-        metadata_ptr.reset(gguf_init_from_file_ptr(file, params));
+        metadata_ptr.reset(gguf_init_from_file_ptr(file_parts.front(), params));
         metadata = metadata_ptr.get();
         if (metadata == nullptr) {
             throw std::runtime_error(format("%s: failed to load model from file pointer", __func__));
@@ -674,7 +674,7 @@ lm_model_loader::lm_model_loader(
         get_key(llm_kv(LLM_KV_GENERAL_ARCHITECTURE), arch_name, false);
         llm_kv = LLM_KV(llm_arch_from_string(arch_name));
 
-        files.emplace_back(new lm_file(file));
+        files.emplace_back(new lm_file(file_parts.front()));
         contexts.emplace_back(ctx);
 
         // Save tensors data offset info of the main file.
@@ -687,6 +687,72 @@ lm_model_loader::lm_model_loader(
             n_elements += anet_nelements(cur);
             n_bytes    += anet_nbytes(cur);
             weights_map.emplace(tensor_name, lm_tensor_weight(files.back().get(), 0, metadata, cur));
+        }
+
+        // An open file cannot name its sibling parts, so a split model loads only
+        // from the full list of its parts, and its first part alone is refused
+        // here rather than failing later on a missing tensor (specs/0154, SPL-1).
+        uint16_t n_split = 0;
+        get_key(llm_kv(LLM_KV_SPLIT_COUNT), n_split, false);
+        const size_t n_given = file_parts.size();
+        if (n_split <= 1 && n_given != 1) {
+            throw std::runtime_error(format("the model is in one file, but %zu files were given", n_given));
+        }
+        if (n_split > 1) {
+            uint16_t idx = 0;
+            const std::string kv_split_no = llm_kv(LLM_KV_SPLIT_NO);
+            get_key(kv_split_no, idx);
+            if (idx != 0) {
+                throw std::runtime_error(format("the first file given is split part %d; a split model loads from its first part", idx + 1));
+            }
+            if ((size_t) n_split != n_given) {
+                throw std::runtime_error(format("the model is in %d parts, but %zu files were given", n_split, n_given));
+            }
+
+            for (idx = 1; idx < n_split; idx++) {
+                struct gguf_init_params split_params = {
+                    /*.no_alloc = */ true,
+                    /*.ctx      = */ &ctx,
+                };
+                gguf_context_ptr ctx_gguf { gguf_init_from_file_ptr(file_parts[idx], split_params) };
+                if (!ctx_gguf) {
+                    throw std::runtime_error(format("%s: failed to read split part %d of %d", __func__, idx + 1, n_split));
+                }
+
+                {
+                    const int kid = gguf_find_key(ctx_gguf.get(), kv_split_no.c_str());
+                    if (kid < 0) {
+                        throw std::runtime_error(format("split part %d of %d has no key %s", idx + 1, n_split, kv_split_no.c_str()));
+                    }
+                    const int idx_gguf = gguf_get_val_u16(ctx_gguf.get(), kid);
+                    if (idx_gguf != idx) {
+                        throw std::runtime_error(format("file %d of %d given is split part %d", idx + 1, n_split, idx_gguf + 1));
+                    }
+                }
+
+                files.emplace_back(new lm_file(file_parts[idx]));
+                contexts.emplace_back(ctx);
+
+                for (anet_tensor * cur = anet_get_first_tensor(ctx); cur; cur = anet_get_next_tensor(ctx, cur)) {
+                    std::string tensor_name = std::string(cur->name);
+                    if (weights_map.find(tensor_name) != weights_map.end()) {
+                        throw std::runtime_error(format("invalid model: tensor '%s' is duplicated", anet_get_name(cur)));
+                    }
+                    n_elements += anet_nelements(cur);
+                    n_bytes    += anet_nbytes(cur);
+                    weights_map.emplace(tensor_name, lm_tensor_weight(files.back().get(), idx, ctx_gguf.get(), cur));
+                }
+            }
+
+            get_key(llm_kv(LLM_KV_SPLIT_TENSORS_COUNT), n_tensors);
+            {
+                const int n_tensors_loaded = (int) weights_map.size();
+                if (n_tensors != n_tensors_loaded) {
+                    throw std::runtime_error(format("corrupted model: %d tensors expected but %d found", n_tensors, n_tensors_loaded));
+                }
+            }
+
+            LM_LOG_INFO("%s: additional %d GGUFs metadata loaded from open files.\n", __func__, n_split - 1);
         }
     } else {
         get_key(llm_kv(LLM_KV_GENERAL_ARCHITECTURE), arch_name, false);
