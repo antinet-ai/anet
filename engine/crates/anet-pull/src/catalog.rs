@@ -163,6 +163,18 @@ mod tests {
         assert_eq!(pinned.file, "Qwen3-4B-Q4_K_M.gguf");
     }
 
+    /// RRK-16: each reranker resolves by its name alone.
+    #[test]
+    fn the_rerankers_resolve_by_name() {
+        let catalog = Catalog::embedded().unwrap();
+        for (name, file) in [
+            ("bge-reranker-v2-m3", "bge-reranker-v2-m3-F16.gguf"),
+            ("qwen3-reranker", "Qwen3-Reranker-0.6B.F16.gguf"),
+        ] {
+            assert_eq!(catalog.resolve(name, None).unwrap().file, file);
+        }
+    }
+
     /// A renaming pass once rewrote a publisher's owner name into ours, and
     /// the hub has no such repository, so every pull of it failed. No
     /// catalog model is published under an anet owner.

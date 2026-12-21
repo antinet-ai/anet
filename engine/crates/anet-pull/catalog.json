@@ -50,6 +50,26 @@
       "sha256": "27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901",
       "size": 12109566624,
       "licence": "apache-2.0"
+    },
+    {
+      "name": "bge-reranker-v2-m3",
+      "tag": "f16",
+      "repository": "sinjab/bge-reranker-v2-m3-F16-GGUF",
+      "revision": "1458e3304258a8a11773000c7d0c192abfe78291",
+      "file": "bge-reranker-v2-m3-F16.gguf",
+      "sha256": "3c2de408d2c0a85a9472dc09f9d5a22c9b73743c6343952c15053299c777c298",
+      "size": 1159774912,
+      "licence": "apache-2.0"
+    },
+    {
+      "name": "qwen3-reranker",
+      "tag": "0.6b",
+      "repository": "giladgd/Qwen3-Reranker-0.6B-GGUF",
+      "revision": "dfad7d6a83064e655eadb0c7f049d3f68a51d823",
+      "file": "Qwen3-Reranker-0.6B.F16.gguf",
+      "sha256": "d2da5c0aec50da8548de099adfd38dd8a6939175aeac204b6179ccb19f643a0e",
+      "size": 1197634336,
+      "licence": "apache-2.0"
     }
   ]
 }
