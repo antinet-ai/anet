@@ -208,9 +208,7 @@ impl MtmdContext {
     /// Check whether non-causal attention mask is needed before `lm_decode`.
     #[must_use]
     pub fn decode_use_non_causal(&self) -> bool {
-        unsafe {
-            anet_lm_sys::mtmd_decode_use_non_causal(self.context.as_ptr(), std::ptr::null())
-        }
+        unsafe { anet_lm_sys::mtmd_decode_use_non_causal(self.context.as_ptr(), std::ptr::null()) }
     }
 
     /// Check whether the current model uses M-RoPE for `lm_decode`.
@@ -339,9 +337,8 @@ impl MtmdContext {
     ///
     /// Returns `MtmdEncodeError::EncodeFailure` if encoding fails.
     pub fn encode_chunk(&self, chunk: &MtmdInputChunk<'_>) -> Result<(), MtmdEncodeError> {
-        let result = unsafe {
-            anet_lm_sys::mtmd_encode_chunk(self.context.as_ptr(), chunk.chunk.as_ptr())
-        };
+        let result =
+            unsafe { anet_lm_sys::mtmd_encode_chunk(self.context.as_ptr(), chunk.chunk.as_ptr()) };
 
         if result == 0 {
             Ok(())
@@ -362,7 +359,7 @@ impl Drop for MtmdContext {
 /// Represents bitmap data for images or audio that can be processed
 /// by the multimodal system. For images, data is stored in RGB format.
 /// For audio, data is stored as PCM F32 samples.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct MtmdBitmap {
     pub(crate) bitmap: NonNull<anet_lm_sys::mtmd_bitmap>,
 }
@@ -402,7 +399,12 @@ impl MtmdBitmap {
     /// assert!(bitmap.is_ok());
     /// ```
     pub fn from_image_data(nx: u32, ny: u32, data: &[u8]) -> Result<Self, MtmdBitmapError> {
-        if data.len() != (nx * ny * 3) as usize {
+        let expected_len = usize::try_from(nx)
+            .ok()
+            .and_then(|w| usize::try_from(ny).ok().and_then(|h| w.checked_mul(h)))
+            .and_then(|px| px.checked_mul(3))
+            .ok_or(MtmdBitmapError::InvalidDataSize)?;
+        if data.len() != expected_len {
             return Err(MtmdBitmapError::InvalidDataSize);
         }
 
@@ -440,8 +442,7 @@ impl MtmdBitmap {
     /// // Note: This will likely fail without proper MTMD context setup
     /// ```
     pub fn from_audio_data(data: &[f32]) -> Result<Self, MtmdBitmapError> {
-        let bitmap =
-            unsafe { anet_lm_sys::mtmd_bitmap_init_from_audio(data.len(), data.as_ptr()) };
+        let bitmap = unsafe { anet_lm_sys::mtmd_bitmap_init_from_audio(data.len(), data.as_ptr()) };
 
         let bitmap = NonNull::new(bitmap).ok_or(MtmdBitmapError::NullResult)?;
         Ok(Self { bitmap })
@@ -560,6 +561,9 @@ impl MtmdBitmap {
     pub fn data(&self) -> &[u8] {
         let ptr = unsafe { anet_lm_sys::mtmd_bitmap_get_data(self.bitmap.as_ptr()) };
         let len = unsafe { anet_lm_sys::mtmd_bitmap_get_n_bytes(self.bitmap.as_ptr()) };
+        if ptr.is_null() || len == 0 {
+            return &[];
+        }
         unsafe { slice::from_raw_parts(ptr, len) }
     }
 
@@ -603,13 +607,13 @@ impl MtmdBitmap {
     ///
     /// ```no_run
     /// # use anet_lm::mtmd::MtmdBitmap;
-    /// # fn example(bitmap: &MtmdBitmap) -> Result<(), Box<dyn std::error::Error>> {
+    /// # fn example(bitmap: &mut MtmdBitmap) -> Result<(), Box<dyn std::error::Error>> {
     /// bitmap.set_id("image_001")?;
     /// assert_eq!(bitmap.id(), Some("image_001".to_string()));
     /// # Ok(())
     /// # }
     /// ```
-    pub fn set_id(&self, id: &str) -> Result<(), std::ffi::NulError> {
+    pub fn set_id(&mut self, id: &str) -> Result<(), std::ffi::NulError> {
         let id_cstr = CString::new(id)?;
         unsafe {
             anet_lm_sys::mtmd_bitmap_set_id(self.bitmap.as_ptr(), id_cstr.as_ptr());
@@ -681,8 +685,7 @@ impl MtmdInputChunks {
             return None;
         }
 
-        let chunk_ptr =
-            unsafe { anet_lm_sys::mtmd_input_chunks_get(self.chunks.as_ptr(), index) };
+        let chunk_ptr = unsafe { anet_lm_sys::mtmd_input_chunks_get(self.chunks.as_ptr(), index) };
 
         // The chunk borrows the collection that owns it (a chunk
         // without the lifetime could outlive its list).
@@ -810,10 +813,7 @@ impl MtmdInputChunk<'_> {
 
         let mut n_tokens = 0usize;
         let tokens_ptr = unsafe {
-            anet_lm_sys::mtmd_input_chunk_get_tokens_text(
-                self.chunk.as_ptr(),
-                &raw mut n_tokens,
-            )
+            anet_lm_sys::mtmd_input_chunk_get_tokens_text(self.chunk.as_ptr(), &raw mut n_tokens)
         };
 
         if tokens_ptr.is_null() || n_tokens == 0 {

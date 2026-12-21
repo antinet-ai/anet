@@ -9,6 +9,8 @@ use std::marker::PhantomData;
 pub struct LmBatch<'a> {
     /// The number of tokens the batch was allocated with. they are safe to write to - but not necessarily read from as they are not necessarily initialized
     allocated: usize,
+    /// Maximum number of sequence IDs allocated per token slot.
+    n_seq_max: usize,
     /// The logits that are initialized. Used by [`LmContext`] to ensure that only initialized logits are accessed.
     pub(crate) initialized_logits: Vec<i32>,
     #[allow(clippy::doc_markdown)]
@@ -26,6 +28,9 @@ pub enum BatchAddError {
     /// Empty buffer is provided for [`LmBatch::get_one`]
     #[error("Empty buffer")]
     EmptyBuffer,
+    /// More sequence IDs were provided than the batch was allocated to hold per token.
+    #[error("Too many sequence IDs: {provided} exceeds n_seq_max ({max})")]
+    TooManySeqIds { provided: usize, max: usize },
 }
 
 impl<'a> LmBatch<'a> {
@@ -64,6 +69,12 @@ impl<'a> LmBatch<'a> {
             < usize::try_from(self.n_tokens() + 1).expect("cannot fit n_tokens into a usize")
         {
             return Err(BatchAddError::InsufficientSpace(self.allocated));
+        }
+        if seq_ids.len() > self.n_seq_max {
+            return Err(BatchAddError::TooManySeqIds {
+                provided: seq_ids.len(),
+                max: self.n_seq_max,
+            });
         }
         let offset = self.lm_batch.n_tokens;
         let offset_usize = usize::try_from(offset).expect("cannot fit n_tokens into a usize");
@@ -152,10 +163,12 @@ impl<'a> LmBatch<'a> {
     #[must_use]
     pub fn new(n_tokens: usize, n_seq_max: i32) -> Self {
         let n_tokens_i32 = i32::try_from(n_tokens).expect("cannot fit n_tokens into a i32");
+        let n_seq_max_usize = usize::try_from(n_seq_max).expect("n_seq_max must be non-negative");
         let batch = unsafe { lm_batch_init(n_tokens_i32, 0, n_seq_max) };
 
         LmBatch {
             allocated: n_tokens,
+            n_seq_max: n_seq_max_usize,
             initialized_logits: vec![],
             lm_batch: batch,
             phantom: PhantomData,
@@ -188,6 +201,7 @@ impl<'a> LmBatch<'a> {
         };
         let batch = Self {
             allocated: 0,
+            n_seq_max: 0,
             initialized_logits: vec![(tokens.len() - 1)
                 .try_into()
                 .expect("number of tokens exceeds i32::MAX + 1")],
@@ -222,5 +236,25 @@ impl<'a> Drop for LmBatch<'a> {
                 lm_batch_free(self.lm_batch);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_rejects_seq_ids_exceeding_n_seq_max() {
+        let mut batch = LmBatch::new(4, 1);
+        assert_eq!(
+            batch.add(LmToken(1), 0, &[0, 1], false),
+            Err(BatchAddError::TooManySeqIds {
+                provided: 2,
+                max: 1,
+            })
+        );
+        assert_eq!(batch.n_tokens(), 0);
+        assert_eq!(batch.add(LmToken(1), 0, &[0], false), Ok(()));
+        assert_eq!(batch.n_tokens(), 1);
     }
 }

@@ -88,12 +88,12 @@ fn meta_for_level(
 ) -> (&'static Metadata<'static>, &'static OverridableFields) {
     match level {
         anet_lm_sys::ANET_LOG_LEVEL_DEBUG => (&DEBUG_META, &DEBUG_FIELDS),
-        anet_lm_sys::ANET_LOG_LEVEL_INFO => (&INFO_META, &INFO_FIELDS),
+        anet_lm_sys::ANET_LOG_LEVEL_NONE | anet_lm_sys::ANET_LOG_LEVEL_INFO => {
+            (&INFO_META, &INFO_FIELDS)
+        }
         anet_lm_sys::ANET_LOG_LEVEL_WARN => (&WARN_META, &WARN_FIELDS),
         anet_lm_sys::ANET_LOG_LEVEL_ERROR => (&ERROR_META, &ERROR_FIELDS),
-        _ => {
-            unreachable!("Illegal log level to be called here")
-        }
+        _ => (&WARN_META, &WARN_FIELDS),
     }
 }
 
@@ -240,7 +240,6 @@ impl State {
             | anet_lm_sys::ANET_LOG_LEVEL_INFO
             | anet_lm_sys::ANET_LOG_LEVEL_WARN
             | anet_lm_sys::ANET_LOG_LEVEL_ERROR => Self::generate_log(self.module, level, text),
-            anet_lm_sys::ANET_LOG_LEVEL_CONT => unreachable!(),
             _ => {
                 tracing::warn!(
                     level = level,
@@ -356,16 +355,8 @@ mod tests {
             c"Hello ".as_ptr(),
             log_ptr,
         );
-        logs_to_trace(
-            anet_lm_sys::ANET_LOG_LEVEL_CONT,
-            c"world".as_ptr(),
-            log_ptr,
-        );
-        logs_to_trace(
-            anet_lm_sys::ANET_LOG_LEVEL_CONT,
-            c"\n".as_ptr(),
-            log_ptr,
-        );
+        logs_to_trace(anet_lm_sys::ANET_LOG_LEVEL_CONT, c"world".as_ptr(), log_ptr);
+        logs_to_trace(anet_lm_sys::ANET_LOG_LEVEL_CONT, c"\n".as_ptr(), log_ptr);
     }
 
     #[test]
@@ -387,5 +378,30 @@ mod tests {
 
         // Not sure where the extra \n comes from.
         assert_eq!(*logger.logs.lock().unwrap(), vec!["Hello world\n\n"]);
+    }
+
+    #[test]
+    fn none_level_log_does_not_panic() {
+        let logger = create_logger(tracing::Level::INFO);
+        let mut log_state = Box::new(State::new(Module::Lm, LogOptions::default()));
+        let log_ptr = log_state.as_mut() as *mut State as *mut std::os::raw::c_void;
+
+        logs_to_trace(
+            anet_lm_sys::ANET_LOG_LEVEL_NONE,
+            c"plain line\n".as_ptr(),
+            log_ptr,
+        );
+        logs_to_trace(
+            anet_lm_sys::ANET_LOG_LEVEL_NONE,
+            c"part 1 ".as_ptr(),
+            log_ptr,
+        );
+        logs_to_trace(
+            anet_lm_sys::ANET_LOG_LEVEL_CONT,
+            c"part 2\n".as_ptr(),
+            log_ptr,
+        );
+
+        assert!(!logger.logs.lock().unwrap().is_empty());
     }
 }

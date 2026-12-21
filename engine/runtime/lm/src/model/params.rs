@@ -3,7 +3,7 @@
 use crate::context::params::LmContextParams;
 use crate::model::params::kv_overrides::KvOverrides;
 use crate::LmError;
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::fmt::{Debug, Formatter};
 use std::pin::Pin;
 use std::ptr::null;
@@ -28,6 +28,9 @@ pub enum FitError {
     /// A hard error occurred during fitting (e.g. model not found at the specified path).
     #[error("hard error during parameter fitting")]
     Error,
+    /// The caller provided fewer device margins than `lm_max_devices()`.
+    #[error("margins slice too short: got {got}, need at least {required}")]
+    MarginsTooShort { got: usize, required: usize },
 }
 
 #[allow(clippy::cast_possible_wrap)]
@@ -69,9 +72,7 @@ impl TryFrom<i32> for LmSplitMode {
     type Error = LmSplitModeParseError;
 
     fn try_from(value: i32) -> Result<Self, Self::Error> {
-        let i8_value = value
-            .try_into()
-            .map_err(|_| LmSplitModeParseError(value))?;
+        let i8_value = value.try_into().map_err(|_| LmSplitModeParseError(value))?;
         match i8_value {
             LM_SPLIT_MODE_NONE => Ok(Self::None),
             LM_SPLIT_MODE_LAYER => Ok(Self::Layer),
@@ -98,9 +99,7 @@ impl TryFrom<u32> for LmSplitMode {
             LM_SPLIT_MODE_LAYER => Ok(Self::Layer),
             LM_SPLIT_MODE_ROW => Ok(Self::Row),
             LM_SPLIT_MODE_TENSOR => Ok(Self::Tensor),
-            _ => Err(LmSplitModeParseError(
-                value.try_into().unwrap_or(i32::MAX),
-            )),
+            _ => Err(LmSplitModeParseError(value.try_into().unwrap_or(i32::MAX))),
         }
     }
 }
@@ -159,6 +158,7 @@ pub struct LmModelParams {
     pub(crate) params: anet_lm_sys::lm_model_params,
     kv_overrides: Vec<anet_lm_sys::lm_model_kv_override>,
     buft_overrides: Vec<anet_lm_sys::lm_model_tensor_buft_override>,
+    buft_override_patterns: Vec<CString>,
     devices: Pin<Box<[anet_lm_sys::anet_backend_dev_t; LM_CPP_MAX_DEVICES]>>,
     tensor_split: Vec<f32>,
     progress_callback: Option<Box<dyn FnMut(f32) -> bool>>,
@@ -225,7 +225,7 @@ impl LmModelParams {
     ) {
         let kv_override = self
             .kv_overrides
-            .get_mut(0)
+            .last_mut()
             .expect("kv_overrides did not have a next allocated");
 
         assert_eq!(kv_override.key[0], 0, "last kv_override was not empty");
@@ -242,19 +242,14 @@ impl LmModelParams {
         self.params.kv_overrides = null();
 
         // push the next one to ensure we maintain the iterator invariant of ending with a 0
-        self.kv_overrides
-            .push(anet_lm_sys::lm_model_kv_override {
-                key: [0; 128],
-                tag: 0,
-                __bindgen_anon_1: anet_lm_sys::lm_model_kv_override__bindgen_ty_1 {
-                    val_i64: 0,
-                },
-            });
+        self.kv_overrides.push(anet_lm_sys::lm_model_kv_override {
+            key: [0; 128],
+            tag: 0,
+            __bindgen_anon_1: anet_lm_sys::lm_model_kv_override__bindgen_ty_1 { val_i64: 0 },
+        });
 
         // set the pointer to the (potentially) new vector
         self.params.kv_overrides = self.kv_overrides.as_ptr();
-
-        eprintln!("saved ptr: {:?}", self.params.kv_overrides);
     }
 }
 
@@ -267,9 +262,12 @@ impl LmModelParams {
     /// Appends a buffer type override to the model parameters, to move layers matching pattern to CPU.
     /// It must be pinned as this creates a self-referential struct.
     pub fn add_cpu_buft_override(mut self: Pin<&mut Self>, key: &CStr) {
+        let owned = key.to_owned();
+        let pattern_ptr = owned.as_ptr();
+
         let buft_override = self
             .buft_overrides
-            .get_mut(0)
+            .last_mut()
             .expect("buft_overrides did not have a next allocated");
 
         assert!(
@@ -277,13 +275,9 @@ impl LmModelParams {
             "last buft_override was not empty"
         );
 
-        // There should be some way to do this without iterating over everything.
-        for &c in key.to_bytes_with_nul().iter() {
-            c_char::try_from(c).expect("invalid character in key");
-        }
-
-        buft_override.pattern = key.as_ptr();
+        buft_override.pattern = pattern_ptr;
         buft_override.buft = unsafe { anet_lm_sys::anet_backend_cpu_buffer_type() };
+        self.buft_override_patterns.push(owned);
 
         // set to null pointer for panic safety (as push may move the vector, invalidating the pointer)
         self.params.tensor_buft_overrides = null();
@@ -317,11 +311,9 @@ impl LmModelParams {
             .map(|o| {
                 // SAFETY: a non-null `pattern` is a NUL-terminated C string. For fit-produced
                 // overrides it points into process-lifetime function-local `static` storage in
-                // The runtime's `common/fit.cpp`, so it is always valid to read here. For overrides set
-                // via `add_cpu_buft_override` the pointer refers to the caller's `&CStr` with
-                // no lifetime tie recorded on the params, so that setter's callers are responsible
-                // for keeping the string alive at least as long as the params; every in-tree caller
-                // passes a `'static` literal. In both cases the string outlives this `&self` borrow.
+                // the runtime's `common/fit.cpp`. For overrides set via `add_cpu_buft_override`
+                // it points into an owned `CString` held by `self.buft_override_patterns`. In both
+                // cases the string outlives this `&self` borrow.
                 unsafe { CStr::from_ptr(o.pattern) }
                     .to_string_lossy()
                     .into_owned()
@@ -377,6 +369,12 @@ impl LmModelParams {
         log_level: anet_lm_sys::anet_log_level,
     ) -> Result<FitResult, FitError> {
         let max_devices = unsafe { anet_lm_sys::lm_max_devices() };
+        if margins.len() < max_devices {
+            return Err(FitError::MarginsTooShort {
+                got: margins.len(),
+                required: max_devices,
+            });
+        }
         let max_buft = unsafe { anet_lm_sys::lm_max_tensor_buft_overrides() };
 
         // Allocate tensor_split output buffer.
@@ -385,6 +383,7 @@ impl LmModelParams {
 
         // Reset and resize buft_overrides for fit output (null-terminated).
         self.buft_overrides.clear();
+        self.buft_override_patterns.clear();
         self.buft_overrides.resize(
             max_buft + 1,
             anet_lm_sys::lm_model_tensor_buft_override {
@@ -668,14 +667,13 @@ impl Default for LmModelParams {
             kv_overrides: vec![anet_lm_sys::lm_model_kv_override {
                 key: [0; 128],
                 tag: 0,
-                __bindgen_anon_1: anet_lm_sys::lm_model_kv_override__bindgen_ty_1 {
-                    val_i64: 0,
-                },
+                __bindgen_anon_1: anet_lm_sys::lm_model_kv_override__bindgen_ty_1 { val_i64: 0 },
             }],
             buft_overrides: vec![anet_lm_sys::lm_model_tensor_buft_override {
                 pattern: std::ptr::null(),
                 buft: std::ptr::null_mut(),
             }],
+            buft_override_patterns: Vec::new(),
             devices: Box::pin([std::ptr::null_mut(); 16]),
             tensor_split: Vec::new(),
             progress_callback: None,
@@ -707,6 +705,73 @@ mod tests {
         assert_eq!(
             params.tensor_buft_override_patterns(),
             vec!["\\.ffn_(up|down|gate)_(ch|)exps".to_owned()],
+        );
+    }
+
+    #[test]
+    fn multiple_overrides_append_and_own_patterns() {
+        use super::kv_overrides::ParamOverrideValue;
+        use std::ffi::CString;
+
+        let mut params = pin!(LmModelParams::default());
+        {
+            let first = CString::new("blk\\.0\\.ffn_up").unwrap();
+            let second = CString::new("blk\\.1\\.ffn_down").unwrap();
+            params.as_mut().add_cpu_buft_override(&first);
+            params.as_mut().add_cpu_buft_override(&second);
+        }
+        assert_eq!(
+            params.tensor_buft_override_patterns(),
+            vec![
+                "blk\\.0\\.ffn_up".to_owned(),
+                "blk\\.1\\.ffn_down".to_owned()
+            ],
+        );
+
+        params
+            .as_mut()
+            .append_kv_override(c"first_key", ParamOverrideValue::Int(1));
+        params
+            .as_mut()
+            .append_kv_override(c"second_key", ParamOverrideValue::Int(2));
+        let kvs: Vec<_> = params.kv_overrides().into_iter().collect();
+        assert_eq!(kvs.len(), 2);
+        assert_eq!(
+            kvs[0],
+            (c"first_key".to_owned(), ParamOverrideValue::Int(1))
+        );
+        assert_eq!(
+            kvs[1],
+            (c"second_key".to_owned(), ParamOverrideValue::Int(2))
+        );
+    }
+
+    #[cfg(feature = "common")]
+    #[test]
+    fn fit_params_rejects_short_margins() {
+        use super::FitError;
+        use crate::context::params::LmContextParams;
+
+        let mut params = pin!(LmModelParams::default());
+        let mut cparams = LmContextParams::default();
+        let mut margins = Vec::new();
+        let max_devices = unsafe { anet_lm_sys::lm_max_devices() };
+        let err = params
+            .as_mut()
+            .fit_params(
+                c"nonexistent.gguf",
+                &mut cparams,
+                &mut margins,
+                0,
+                anet_lm_sys::ANET_LOG_LEVEL_ERROR,
+            )
+            .unwrap_err();
+        assert_eq!(
+            err,
+            FitError::MarginsTooShort {
+                got: 0,
+                required: max_devices,
+            }
         );
     }
 

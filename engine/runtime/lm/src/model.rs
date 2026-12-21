@@ -7,17 +7,16 @@ use std::ptr::{self, NonNull};
 use std::slice;
 use std::str::Utf8Error;
 
+use crate::backend::LmBackend;
 use crate::context::params::LmContextParams;
 use crate::context::LmContext;
-use crate::backend::LmBackend;
 use crate::model::params::LmModelParams;
 use crate::sampling::LmSampler;
 use crate::token::LmToken;
 use crate::token_type::{LmTokenAttr, LmTokenAttrs};
 use crate::{
     ApplyChatTemplateError, ChatTemplateError, LmContextLoadError, LmLoraAdapterInitError,
-    LmModelLoadError, MetaValError, NewLmChatMessageError, StringToTokenError,
-    TokenToStringError,
+    LmModelLoadError, MetaValError, NewLmChatMessageError, StringToTokenError, TokenToStringError,
 };
 
 pub mod params;
@@ -36,6 +35,12 @@ pub struct LmModel {
 #[allow(clippy::module_name_repetitions)]
 pub struct LmLoraAdapter {
     pub(crate) lora_adapter: NonNull<anet_lm_sys::lm_adapter_lora>,
+}
+
+impl Drop for LmLoraAdapter {
+    fn drop(&mut self) {
+        unsafe { anet_lm_sys::lm_adapter_lora_free(self.lora_adapter.as_ptr()) }
+    }
 }
 
 /// A performance-friendly wrapper around [`LmModel::chat_template`] which is then
@@ -151,15 +156,13 @@ impl LmModel {
         &self,
         decode_special: bool,
     ) -> impl Iterator<Item = (LmToken, Result<String, TokenToStringError>)> + '_ {
-        (0..self.n_vocab())
-            .map(LmToken::new)
-            .map(move |lm_token| {
-                let mut decoder = encoding_rs::UTF_8.new_decoder();
-                (
-                    lm_token,
-                    self.token_to_piece(lm_token, &mut decoder, decode_special, None),
-                )
-            })
+        (0..self.n_vocab()).map(LmToken::new).map(move |lm_token| {
+            let mut decoder = encoding_rs::UTF_8.new_decoder();
+            (
+                lm_token,
+                self.token_to_piece(lm_token, &mut decoder, decode_special, None),
+            )
+        })
     }
 
     /// Get the beginning of stream token.
@@ -192,8 +195,7 @@ impl LmModel {
     /// Get the decoder start token.
     #[must_use]
     pub fn decode_start_token(&self) -> LmToken {
-        let token =
-            unsafe { anet_lm_sys::lm_model_decoder_start_token(self.model.as_ptr()) };
+        let token = unsafe { anet_lm_sys::lm_model_decoder_start_token(self.model.as_ptr()) };
         LmToken(token)
     }
 
@@ -341,7 +343,6 @@ impl LmModel {
         add_bos: bool,
         parse_special: bool,
     ) -> Result<Vec<LmToken>, StringToTokenError> {
-
         let tokens_estimation = std::cmp::max(8, (str.len() / 2) + usize::from(add_bos));
         let mut buffer: Vec<LmToken> = Vec::with_capacity(tokens_estimation);
 
@@ -553,8 +554,7 @@ impl LmModel {
         // unsure what to do with this in the face of the 'special' arg + attr changes
         let attrs = self.token_attr(token);
         if attrs.is_empty()
-            || attrs
-                .intersects(LmTokenAttr::Unknown | LmTokenAttr::Byte | LmTokenAttr::Unused)
+            || attrs.intersects(LmTokenAttr::Unknown | LmTokenAttr::Byte | LmTokenAttr::Unused)
             || attrs.contains(LmTokenAttr::Control)
                 && (token == self.token_bos() || token == self.token_eos())
         {
@@ -680,8 +680,7 @@ impl LmModel {
     pub fn n_head_kv(&self) -> u32 {
         // It's never possible for this to panic because while the API interface is defined as an int32_t,
         // the field it's accessing is a uint32_t.
-        u32::try_from(unsafe { anet_lm_sys::lm_model_n_head_kv(self.model.as_ptr()) })
-            .unwrap()
+        u32::try_from(unsafe { anet_lm_sys::lm_model_n_head_kv(self.model.as_ptr()) }).unwrap()
     }
 
     /// The raw model, for calls of the runtime this wrapper has no method for.
@@ -697,12 +696,7 @@ impl LmModel {
 
         extract_meta_string(
             |buf_ptr, buf_len| unsafe {
-                anet_lm_sys::lm_model_meta_val_str(
-                    self.model.as_ptr(),
-                    key_ptr,
-                    buf_ptr,
-                    buf_len,
-                )
+                anet_lm_sys::lm_model_meta_val_str(self.model.as_ptr(), key_ptr, buf_ptr, buf_len)
             },
             256,
         )
@@ -752,7 +746,10 @@ impl LmModel {
             anet_lm_sys::LM_ROPE_TYPE_MROPE => Some(RopeType::MRope),
             anet_lm_sys::LM_ROPE_TYPE_VISION => Some(RopeType::Vision),
             rope_type => {
-                tracing::error!(rope_type = rope_type, "Unexpected rope type from the runtime");
+                tracing::error!(
+                    rope_type = rope_type,
+                    "Unexpected rope type from the runtime"
+                );
                 None
             }
         }
@@ -771,10 +768,7 @@ impl LmModel {
     ///
     /// * If the model has no chat template by that name
     /// * If the chat template is not a valid [`CString`].
-    pub fn chat_template(
-        &self,
-        name: Option<&str>,
-    ) -> Result<LmChatTemplate, ChatTemplateError> {
+    pub fn chat_template(&self, name: Option<&str>) -> Result<LmChatTemplate, ChatTemplateError> {
         // The name must outlive the call: a CString moved into a match arm
         // is freed at the arm's end, which left the runtime reading freed
         // memory and missing named templates such as `rerank` (specs/0149).
@@ -782,8 +776,7 @@ impl LmModel {
         let name_ptr = name_cstr
             .as_ref()
             .map_or(std::ptr::null(), |name| name.as_ptr());
-        let result =
-            unsafe { anet_lm_sys::lm_model_chat_template(self.model.as_ptr(), name_ptr) };
+        let result = unsafe { anet_lm_sys::lm_model_chat_template(self.model.as_ptr(), name_ptr) };
 
         // Convert result to Rust String if not null
         if result.is_null() {
@@ -843,8 +836,7 @@ impl LmModel {
         file: *mut anet_lm_sys::FILE,
         params: &LmModelParams,
     ) -> Result<Self, LmModelLoadError> {
-        let lm_model =
-            unsafe { anet_lm_sys::lm_model_load_from_file_ptr(file, params.params) };
+        let lm_model = unsafe { anet_lm_sys::lm_model_load_from_file_ptr(file, params.params) };
 
         let model = NonNull::new(lm_model).ok_or(LmModelLoadError::NullResult)?;
 
@@ -866,9 +858,7 @@ impl LmModel {
 
         let path = path
             .to_str()
-            .ok_or(LmLoraAdapterInitError::PathToStrError(
-                path.to_path_buf(),
-            ))?;
+            .ok_or(LmLoraAdapterInitError::PathToStrError(path.to_path_buf()))?;
 
         let cstr = CString::new(path)?;
         let adapter =
@@ -895,9 +885,8 @@ impl LmModel {
         params: LmContextParams,
     ) -> Result<LmContext<'a>, LmContextLoadError> {
         let context_params = params.context_params;
-        let context = unsafe {
-            anet_lm_sys::lm_new_context_with_model(self.model.as_ptr(), context_params)
-        };
+        let context =
+            unsafe { anet_lm_sys::lm_new_context_with_model(self.model.as_ptr(), context_params) };
         let context = NonNull::new(context).ok_or(LmContextLoadError::NullReturn)?;
 
         Ok(LmContext::new(self, context, params.embeddings()))
@@ -921,9 +910,8 @@ impl LmModel {
     ) -> Result<LmContext<'a>, LmContextLoadError> {
         let mut context_params = params.context_params;
         context_params.ctx_other = ctx_other.context.as_ptr();
-        let context = unsafe {
-            anet_lm_sys::lm_new_context_with_model(self.model.as_ptr(), context_params)
-        };
+        let context =
+            unsafe { anet_lm_sys::lm_new_context_with_model(self.model.as_ptr(), context_params) };
         let context = NonNull::new(context).ok_or(LmContextLoadError::NullReturn)?;
 
         Ok(LmContext::new(self, context, params.embeddings()))
@@ -978,12 +966,16 @@ impl LmModel {
             context_params.n_samplers = sampler_configs.len();
         }
 
-        let context = unsafe {
-            anet_lm_sys::lm_new_context_with_model(self.model.as_ptr(), context_params)
-        };
+        let context =
+            unsafe { anet_lm_sys::lm_new_context_with_model(self.model.as_ptr(), context_params) };
         let context = NonNull::new(context).ok_or(LmContextLoadError::NullReturn)?;
 
-        Ok(LmContext::with_samplers(self, context, params.embeddings(), samplers))
+        Ok(LmContext::with_samplers(
+            self,
+            context,
+            params.embeddings(),
+            samplers,
+        ))
     }
 
     /// Apply the models chat template to some messages.

@@ -566,6 +566,9 @@ impl Decoder {
                     if redundancy {
                         celt_to_silk = ec.dec_bit_logp(1);
                         redundancy_bytes = ec.dec_uint(256) as usize + 2;
+                        if frame.len().checked_sub(redundancy_bytes).is_none() {
+                            return Err(Error::BadPacket);
+                        }
                         ec.shrink_storage(redundancy_bytes);
                     }
                     let mut celt_to_silk_audio = Vec::new();
@@ -579,7 +582,11 @@ impl Decoder {
                         && !self.prev_redundancy;
                     if redundancy && celt_to_silk {
                         let redundancy_samples = (self.fs_hz as usize) / 200;
-                        let redundancy_data = &frame[frame.len() - redundancy_bytes..];
+                        let redundancy_offset = frame
+                            .len()
+                            .checked_sub(redundancy_bytes)
+                            .ok_or(Error::BadPacket)?;
+                        let redundancy_data = &frame[redundancy_offset..];
                         self.celt.set_start_band(0);
                         celt_to_silk_audio = vec![0i16; redundancy_samples * channels];
                         let redundancy_frame = self.celt.decode_frame(
@@ -622,7 +629,11 @@ impl Decoder {
                         let redundancy_samples = (self.fs_hz as usize) / 200;
                         let overlap = (self.fs_hz as usize) / 400;
                         let frame_len = celt_frame.samples_per_channel * channels;
-                        let redundancy_data = &frame[frame.len() - redundancy_bytes..];
+                        let redundancy_offset = frame
+                            .len()
+                            .checked_sub(redundancy_bytes)
+                            .ok_or(Error::BadPacket)?;
+                        let redundancy_data = &frame[redundancy_offset..];
                         let mut redundancy_out = vec![0i16; redundancy_samples * channels];
                         self.celt.reset();
                         self.celt.set_start_band(0);

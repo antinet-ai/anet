@@ -23,10 +23,10 @@ use std::os::raw::c_int;
 use std::path::PathBuf;
 use std::string::FromUtf8Error;
 
-pub mod context;
-pub mod gguf;
 pub mod backend;
 pub mod batch;
+pub mod context;
+pub mod gguf;
 #[cfg(feature = "llguidance")]
 pub(crate) mod llguidance_sampler;
 mod log;
@@ -333,21 +333,18 @@ pub fn json_schema_to_grammar(schema_json: &str) -> Result<String> {
         anet_lm_sys::lm_ext_json_schema_to_grammar(schema_cstr.as_ptr(), false, &mut out)
     };
 
-    let result = {
-        if !status_is_ok(rc) || out.is_null() {
-            return Err(LmError::JsonSchemaToGrammarError(format!(
-                "ffi error {}",
-                rc
-            )));
+    if !status_is_ok(rc) || out.is_null() {
+        if !out.is_null() {
+            unsafe { anet_lm_sys::lm_ext_string_free(out) };
         }
-        let grammar_bytes = unsafe { CStr::from_ptr(out) }.to_bytes().to_vec();
-        let grammar = String::from_utf8(grammar_bytes)
-            .map_err(|err| LmError::JsonSchemaToGrammarError(err.to_string()))?;
-        Ok(grammar)
-    };
+        return Err(LmError::JsonSchemaToGrammarError(format!("ffi error {rc}")));
+    }
 
+    let grammar_bytes = unsafe { CStr::from_ptr(out) }.to_bytes().to_vec();
     unsafe { anet_lm_sys::lm_ext_string_free(out) };
-    result
+
+    String::from_utf8(grammar_bytes)
+        .map_err(|err| LmError::JsonSchemaToGrammarError(err.to_string()))
 }
 
 #[cfg(all(test, feature = "common"))]
@@ -620,8 +617,7 @@ pub fn send_logs_to_tracing(options: LogOptions) {
     // newline and calls a ANET function, the logs won't be weirdly intermixed and instead we'll the runtime logs
     // will CONT previous the runtime logs and ANET logs will CONT previous anet logs.
     let lm_heap_state = Box::as_ref(
-        log::LM_STATE
-            .get_or_init(|| Box::new(log::State::new(log::Module::Lm, options.clone()))),
+        log::LM_STATE.get_or_init(|| Box::new(log::State::new(log::Module::Lm, options.clone()))),
     ) as *const _;
     let anet_heap_state = Box::as_ref(
         log::ANET_STATE.get_or_init(|| Box::new(log::State::new(log::Module::ANET, options))),

@@ -13,9 +13,7 @@ use std::hash::{Hash, Hasher};
 use crate::chat::Message;
 use crate::errors::{MediaKindName, Refusal, RenderError, TokenizationError};
 use crate::template::{ChatTemplate, ChatTemplateContext};
-use anet_lm::mtmd::{
-    MtmdBitmap, MtmdContext, MtmdInputChunk, MtmdInputChunkType, MtmdInputText,
-};
+use anet_lm::mtmd::{MtmdBitmap, MtmdContext, MtmdInputChunk, MtmdInputChunkType, MtmdInputText};
 use std::sync::Arc;
 
 const ADD_SPECIAL_TOKENS: AddBos = AddBos::Always;
@@ -482,7 +480,7 @@ impl<'a> Tokenizer<'a> {
         }
         let mut bitmaps = Vec::with_capacity(media.len());
         for item in media {
-            let bitmap = match &item.kind {
+            let mut bitmap = match &item.kind {
                 MediaKind::Image { width, height, rgb } => {
                     if !capabilities.vision {
                         return Err(TokenizationError::Refused(Refusal::MediaKindNotSupported {
@@ -588,10 +586,7 @@ pub(crate) fn is_control_token(model: &LmModel, token: LmToken) -> bool {
     attributes.contains(LmTokenAttr::Control) || attributes.contains(LmTokenAttr::Unknown)
 }
 
-fn control_tokens(
-    tokens: &[LmToken],
-    is_control: impl Fn(LmToken) -> bool,
-) -> Vec<LmToken> {
+fn control_tokens(tokens: &[LmToken], is_control: impl Fn(LmToken) -> bool) -> Vec<LmToken> {
     tokens
         .iter()
         .copied()
@@ -920,15 +915,11 @@ mod tests {
         assert_eq!(tripled, [2, 2, 7].map(LmToken::new));
 
         for unchanged in [vec![2, 7, 2], vec![7, 2, 2], vec![2], vec![]] {
-            let mut tokens: Vec<LmToken> =
-                unchanged.iter().copied().map(LmToken::new).collect();
+            let mut tokens: Vec<LmToken> = unchanged.iter().copied().map(LmToken::new).collect();
             drop_repeated_leading_bos(&mut tokens, bos);
             assert_eq!(
                 tokens,
-                unchanged
-                    .into_iter()
-                    .map(LmToken::new)
-                    .collect::<Vec<_>>()
+                unchanged.into_iter().map(LmToken::new).collect::<Vec<_>>()
             );
         }
     }

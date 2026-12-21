@@ -13,8 +13,7 @@ use crate::token::data::LmTokenData;
 use crate::token::data_array::LmTokenDataArray;
 use crate::token::LmToken;
 use crate::{
-    DecodeError, EmbeddingsError, EncodeError, LmLoraAdapterRemoveError,
-    LmLoraAdapterSetError,
+    DecodeError, EmbeddingsError, EncodeError, LmLoraAdapterRemoveError, LmLoraAdapterSetError,
 };
 
 pub mod kv_cache;
@@ -105,8 +104,7 @@ impl<'model> LmContext<'model> {
     ///
     /// - the returned [`std::ffi::c_int`] from lm-cpp does not fit into a i32 (this should never happen on most systems)
     pub fn decode(&mut self, batch: &mut LmBatch) -> Result<(), DecodeError> {
-        let result =
-            unsafe { anet_lm_sys::lm_decode(self.context.as_ptr(), batch.lm_batch) };
+        let result = unsafe { anet_lm_sys::lm_decode(self.context.as_ptr(), batch.lm_batch) };
 
         match NonZeroI32::new(result) {
             None => {
@@ -128,8 +126,7 @@ impl<'model> LmContext<'model> {
     ///
     /// - the returned [`std::ffi::c_int`] from lm-cpp does not fit into a i32 (this should never happen on most systems)
     pub fn encode(&mut self, batch: &mut LmBatch) -> Result<(), EncodeError> {
-        let result =
-            unsafe { anet_lm_sys::lm_encode(self.context.as_ptr(), batch.lm_batch) };
+        let result = unsafe { anet_lm_sys::lm_encode(self.context.as_ptr(), batch.lm_batch) };
 
         match NonZeroI32::new(result) {
             None => {
@@ -337,6 +334,10 @@ impl<'model> LmContext<'model> {
         );
 
         let data = unsafe { anet_lm_sys::lm_get_logits_ith(self.context.as_ptr(), i) };
+        assert!(
+            !data.is_null(),
+            "lm_get_logits_ith returned null for index {i}"
+        );
         let len = usize::try_from(self.model.n_vocab()).expect("n_vocab does not fit into a usize");
 
         unsafe { slice::from_raw_parts(data, len) }
@@ -422,8 +423,7 @@ impl<'model> LmContext<'model> {
     /// * `i` - The token index, matching the order from the batch.
     #[must_use]
     pub fn sampled_token_ith(&self, i: i32) -> Option<LmToken> {
-        let token =
-            unsafe { anet_lm_sys::lm_get_sampled_token_ith(self.context.as_ptr(), i) };
+        let token = unsafe { anet_lm_sys::lm_get_sampled_token_ith(self.context.as_ptr(), i) };
         // LM_TOKEN_NULL is #define'd as -1 in lm.h (not exposed by bindgen)
         if token == -1 {
             None

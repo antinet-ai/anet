@@ -29,6 +29,7 @@ anet-lm = { path = "../../runtime/lm", default-features = false, features = [
     "openmp",
     "android-static-stdcxx",
     "mtmd",
+    "common",
 ] }
 # The raw runtime interface, for anet's own CPU feature answers, which
 # decide the repack set (specs/0022, MEM-3).
@@ -57,6 +58,7 @@ anet-lm = { path = "../../runtime/lm", default-features = false, features = [
     "vulkan",
     "android-static-stdcxx",
     "mtmd",
+    "common",
 ] }
 
 [target.'cfg(unix)'.dependencies]

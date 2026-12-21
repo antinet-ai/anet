@@ -12,6 +12,39 @@ use toktrie::{ApproximateTokEnv, TokEnv, TokRxInfo, TokTrie};
 use crate::model::LmModel;
 use crate::sampling::LmSampler;
 use crate::token::LmToken;
+use crate::TokenToStringError;
+
+fn token_piece_bytes(model: &LmModel, token: LmToken, special: bool) -> Vec<u8> {
+    match model.token_to_piece_bytes(token, 32, special, None) {
+        Ok(bytes) => bytes,
+        Err(TokenToStringError::InsufficientBufferSpace(neg_len)) => {
+            let needed = usize::try_from(neg_len.unsigned_abs())
+                .expect("token piece length fits into usize");
+            model
+                .token_to_piece_bytes(token, needed, special, None)
+                .unwrap_or_else(|err| {
+                    tracing::error!(
+                        token = token.0,
+                        needed,
+                        special,
+                        error = %err,
+                        "token_to_piece_bytes retry failed after sizing"
+                    );
+                    Vec::new()
+                })
+        }
+        Err(TokenToStringError::UnknownTokenType) => Vec::new(),
+        Err(err) => {
+            tracing::error!(
+                token = token.0,
+                special,
+                error = %err,
+                "token_to_piece_bytes failed"
+            );
+            Vec::new()
+        }
+    }
+}
 
 /// Build a [`toktrie::TokEnv`] from a [`LmModel`]'s vocabulary.
 ///
@@ -26,7 +59,7 @@ use crate::token::LmToken;
 /// order of hundreds of milliseconds for large vocabularies. Build it once per model and
 /// reuse the result (it's an `Arc`-backed [`TokEnv`], so cloning is cheap) across every
 /// grammar and request; don't call this per-request or per-grammar.
-/// 
+///
 /// This mirrors the logic in the runtime's `llguidance.cpp` — for each token:
 /// - Try normal detokenize (special=false)
 /// - If empty, detokenize with special=true and prefix with 0xFF marker byte
@@ -52,13 +85,9 @@ pub fn llguidance_build_tok_env(model: &LmModel) -> TokEnv {
         if model.is_eog_token(token) && i.cast_unsigned() != tok_eos {
             eog_tokens.push(i.cast_unsigned());
         }
-        let bytes = model
-            .token_to_piece_bytes(token, 32, false, None)
-            .unwrap_or_default();
+        let bytes = token_piece_bytes(model, token, false);
         if bytes.is_empty() {
-            let special_bytes = model
-                .token_to_piece_bytes(token, 32, true, None)
-                .unwrap_or_default();
+            let special_bytes = token_piece_bytes(model, token, true);
             if special_bytes.is_empty() {
                 words.push(vec![]);
             } else {
@@ -85,6 +114,7 @@ pub fn llguidance_build_tok_env(model: &LmModel) -> TokEnv {
 /// Internal state for the llguidance sampler.
 struct LlgContext {
     matcher: Matcher,
+    failed: bool,
 }
 
 // --- extern "C" vtable callbacks ---
@@ -95,17 +125,21 @@ unsafe extern "C" fn llg_name(
     c"llguidance".as_ptr()
 }
 
-unsafe extern "C" fn llg_accept(
-    smpl: *mut anet_lm_sys::lm_sampler,
-    token: anet_lm_sys::lm_token,
-) {
+unsafe extern "C" fn llg_accept(smpl: *mut anet_lm_sys::lm_sampler, token: anet_lm_sys::lm_token) {
     let ctx = unsafe { &mut *(*smpl).ctx.cast::<LlgContext>() };
     // Consuming a token into an already-stopped parser errors and permanently
     // poisons the matcher (reset() can't clear it), so skip it.
-    if ctx.matcher.is_stopped() {
+    if ctx.failed || ctx.matcher.is_stopped() {
         return;
     }
-    let _ = ctx.matcher.consume_token(token.cast_unsigned());
+    if let Err(err) = ctx.matcher.consume_token(token.cast_unsigned()) {
+        tracing::error!(
+            token,
+            error = %err,
+            "llguidance consume_token failed; poisoning sampler"
+        );
+        ctx.failed = true;
+    }
 }
 
 unsafe extern "C" fn llg_apply(
@@ -114,22 +148,50 @@ unsafe extern "C" fn llg_apply(
 ) {
     let ctx = unsafe { &mut *(*smpl).ctx.cast::<LlgContext>() };
     let cur_p = unsafe { &mut *cur_p };
-
-    let Ok(mask) = ctx.matcher.compute_mask_or_eos() else {
-        return;
-    };
-
     let data = unsafe { std::slice::from_raw_parts_mut(cur_p.data, cur_p.size) };
-    for item in data.iter_mut() {
-        if !mask.is_allowed(item.id.cast_unsigned()) {
+
+    if ctx.failed {
+        for item in data.iter_mut() {
             item.logit = f32::NEG_INFINITY;
+        }
+        return;
+    }
+
+    match ctx.matcher.compute_mask_or_eos() {
+        Ok(mask) => {
+            for item in data.iter_mut() {
+                if !mask.is_allowed(item.id.cast_unsigned()) {
+                    item.logit = f32::NEG_INFINITY;
+                }
+            }
+        }
+        Err(err) => {
+            tracing::error!(
+                error = %err,
+                "llguidance compute_mask_or_eos failed; masking all tokens"
+            );
+            ctx.failed = true;
+            for item in data.iter_mut() {
+                item.logit = f32::NEG_INFINITY;
+            }
         }
     }
 }
 
 unsafe extern "C" fn llg_reset(smpl: *mut anet_lm_sys::lm_sampler) {
     let ctx = unsafe { &mut *(*smpl).ctx.cast::<LlgContext>() };
-    let _ = ctx.matcher.reset();
+    match ctx.matcher.reset() {
+        Ok(()) => {
+            ctx.failed = false;
+        }
+        Err(err) => {
+            tracing::error!(
+                error = %err,
+                "llguidance reset failed; keeping sampler poisoned"
+            );
+            ctx.failed = true;
+        }
+    }
 }
 
 unsafe extern "C" fn llg_clone(
@@ -138,6 +200,7 @@ unsafe extern "C" fn llg_clone(
     let ctx = unsafe { &*(*smpl).ctx.cast::<LlgContext>() };
     let new_ctx = Box::new(LlgContext {
         matcher: ctx.matcher.deep_clone(),
+        failed: ctx.failed,
     });
     unsafe {
         anet_lm_sys::lm_sampler_init(
@@ -176,7 +239,10 @@ static mut LLG_SAMPLER_I: anet_lm_sys::lm_sampler_i = anet_lm_sys::lm_sampler_i 
 /// built.
 impl From<Matcher> for LmSampler {
     fn from(matcher: Matcher) -> Self {
-        let ctx = Box::new(LlgContext { matcher });
+        let ctx = Box::new(LlgContext {
+            matcher,
+            failed: false,
+        });
         let sampler = unsafe {
             anet_lm_sys::lm_sampler_init(
                 &raw mut LLG_SAMPLER_I,

@@ -64,6 +64,7 @@ version = "0.7.12"
 
 [dependencies.anet-lm-sys]
 path = "../lm-sys"
+default-features = false
 
 [dependencies.llguidance]
 version = "1.7.5"
@@ -91,6 +92,7 @@ features = ["json"]
 
 [target.'cfg(all(target_os = "macos", any(target_arch = "aarch64", target_arch = "arm64")))'.dependencies.anet-lm-sys]
 path = "../lm-sys"
+default-features = false
 features = ["metal"]
 
 # Cargo shows warnings for a path dependency that it hides for a registry one
