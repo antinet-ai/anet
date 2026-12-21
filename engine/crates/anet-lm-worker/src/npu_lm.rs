@@ -23,6 +23,7 @@ const DISALLOWED_ENV_VARS: &[&str] = &[
     "ANET_NPU_LM_XCLBIN_PATH",
     "ANET_NPU_LM_BACKEND",
     "ANET_NPU_LM_LOG_CONTENT",
+    "ANET_NPU_LM_LOG_RAW_OUTPUT",
 ];
 
 fn check_disallowed_env_with<F>(is_set: F) -> Result<(), String>
