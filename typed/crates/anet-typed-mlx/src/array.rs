@@ -140,7 +140,12 @@ impl Array {
 
     /// An array holding a copy of little-endian `bytes` of `dtype`, row-major with `shape`.
     pub fn from_bytes(bytes: &[u8], shape: &[i32], dtype: Dtype) -> Result<Array> {
-        if elements(shape)? * dtype.size() != bytes.len() {
+        let expected = elements(shape)?.checked_mul(dtype.size()).ok_or_else(|| {
+            Error(format!(
+                "byte size overflow for shape {shape:?} of {dtype:?}"
+            ))
+        })?;
+        if expected != bytes.len() {
             return Err(Error(format!(
                 "{} bytes for shape {shape:?} of {dtype:?}",
                 bytes.len()
@@ -169,13 +174,17 @@ impl Array {
     }
 
     pub fn shape(&self) -> Vec<i32> {
-        // SAFETY: the handle is valid; the shape pointer holds `ndim` entries while it lives.
+        // SAFETY: the handle is valid; when non-null, the shape pointer holds `ndim` entries while it lives.
         unsafe {
             let n = sys::mlx_array_ndim(self.raw);
             if n == 0 {
                 return Vec::new();
             }
-            std::slice::from_raw_parts(sys::mlx_array_shape(self.raw), n).to_vec()
+            let ptr = sys::mlx_array_shape(self.raw);
+            if ptr.is_null() {
+                return Vec::new();
+            }
+            std::slice::from_raw_parts(ptr, n).to_vec()
         }
     }
 

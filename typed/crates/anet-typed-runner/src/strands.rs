@@ -108,7 +108,7 @@ impl StrandsModel {
             return Err(bad("contract.seq_multiple must be positive".into()));
         }
         let calibration = match &files.calibration {
-            Some(path) => Calibration::from_file(&read_json::<CalibrationFile>(path)?),
+            Some(path) => Calibration::from_file(&read_json::<CalibrationFile>(path)?)?,
             None => Calibration::default(),
         };
         let tokenizer = load_tokenizer(&files.tokenizer)?;

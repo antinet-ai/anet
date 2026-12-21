@@ -264,7 +264,7 @@ fn main() -> Result<()> {
             logit_max = logit_max.max(max_diff(got, &want));
 
             let want: Vec<f64> = serde_json::from_value(p["probabilities"].clone())?;
-            let answer = Answer::new(q, &model.calibration, got, None, 0);
+            let answer = Answer::new(q, &model.calibration, got, None, 0)?;
             let probs = &answer.probabilities;
             prob_diffs.push(
                 want.iter()

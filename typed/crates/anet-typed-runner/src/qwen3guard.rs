@@ -92,7 +92,7 @@ impl GuardModel {
         let layout = GuardLayout::new(config.guard)
             .map_err(|e| Error::Model(format!("{}: {e}", files.decision.display())))?;
         let calibration = match &files.calibration {
-            Some(path) => Calibration::from_file(&read_json::<CalibrationFile>(path)?),
+            Some(path) => Calibration::from_file(&read_json::<CalibrationFile>(path)?)?,
             None => Calibration::default(),
         };
         let tokenizer = Tokenizer(load_tokenizer(&files.tokenizer)?);

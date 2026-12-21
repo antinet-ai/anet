@@ -7,6 +7,29 @@ use anet_typed_registry::manifest::{Descriptor, MANIFEST_V2, Manifest, media};
 use anet_typed_registry::store::sha256_hex;
 use anet_typed_registry::{Error, ModelName, Progress, Puller, Store};
 
+fn dev_puller(store: Store) -> Puller {
+    Puller::from_lookup(store, |k| {
+        (k == "ANET_TYPED_DEVELOPMENT").then(|| "1".to_owned())
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn refuses_pull_without_development_switch() {
+    let local = tempfile::tempdir().unwrap();
+    let store = Store::open(local.path()).unwrap();
+    let puller = Puller::from_lookup(store, |_| None).unwrap();
+    let name = ModelName::parse("http://127.0.0.1:9/library/test").unwrap();
+    assert!(matches!(
+        puller.pull(&name, &|_| {}).await,
+        Err(Error::DevelopmentRequired(_))
+    ));
+    assert!(matches!(
+        puller.fetch_manifest(&name).await,
+        Err(Error::DevelopmentRequired(_))
+    ));
+}
+
 /// A static registry served from a temp dir, the way the website serves `/v2/...`.
 async fn serve(dir: &std::path::Path) -> String {
     let app = axum::Router::new().fallback_service(tower_http::services::ServeDir::new(dir));
@@ -92,7 +115,7 @@ async fn falls_back_to_a_single_stream_when_the_server_ignores_range() {
     publish(remote.path(), &base, "latest", &weights, None);
     let local = tempfile::tempdir().unwrap();
     let store = Store::open(local.path()).unwrap();
-    let puller = Puller::new(store.clone()).unwrap();
+    let puller = dev_puller(store.clone());
     let name = ModelName::parse(&format!("{base}/library/test")).unwrap();
     let digest = format!("sha256:{}", sha256_hex(&weights));
 
@@ -135,7 +158,7 @@ async fn retries_a_408_timeout_and_completes() {
     publish(remote.path(), &base, "latest", &weights, None);
     let local = tempfile::tempdir().unwrap();
     let store = Store::open(local.path()).unwrap();
-    let puller = Puller::new(store.clone()).unwrap();
+    let puller = dev_puller(store.clone());
     let name = ModelName::parse(&format!("{base}/library/test")).unwrap();
     let digest = format!("sha256:{}", sha256_hex(&weights));
 
@@ -153,7 +176,7 @@ async fn pulls_ranged_blob_and_resumes() {
 
     let local = tempfile::tempdir().unwrap();
     let store = Store::open(local.path()).unwrap();
-    let puller = Puller::new(store.clone()).unwrap();
+    let puller = dev_puller(store.clone());
     let name = ModelName::parse(&format!("{base}/library/test")).unwrap();
 
     // Simulate an interrupted earlier pull: half of the first part already on disk.
@@ -216,7 +239,7 @@ async fn rejects_digest_mismatch_and_writes_no_manifest() {
 
     let local = tempfile::tempdir().unwrap();
     let store = Store::open(local.path()).unwrap();
-    let puller = Puller::new(store.clone()).unwrap();
+    let puller = dev_puller(store.clone());
     let name = ModelName::parse(&format!("{base}/library/test:bad")).unwrap();
     let err = puller.pull(&name, &|_| {}).await.unwrap_err();
     assert!(matches!(err, Error::DigestMismatch { .. }), "{err}");
@@ -229,7 +252,7 @@ async fn unknown_model_is_not_found() {
     let remote = tempfile::tempdir().unwrap();
     let base = serve(remote.path()).await;
     let local = tempfile::tempdir().unwrap();
-    let puller = Puller::new(Store::open(local.path()).unwrap()).unwrap();
+    let puller = dev_puller(Store::open(local.path()).unwrap());
     let err = puller
         .pull(
             &ModelName::parse(&format!("{base}/library/nope")).unwrap(),
@@ -256,7 +279,7 @@ async fn a_model_this_client_cannot_run_downloads_nothing_but_its_config() {
             Ok(())
         }
     });
-    let puller = Puller::new(store.clone()).unwrap().with_check(check);
+    let puller = dev_puller(store.clone()).with_check(check);
     let name = ModelName::parse(&format!("{base}/library/test")).unwrap();
     let err = puller.pull(&name, &|_| {}).await.unwrap_err();
     assert!(
@@ -271,7 +294,7 @@ async fn a_model_this_client_cannot_run_downloads_nothing_but_its_config() {
 
     // A check that accepts the model pulls it as before.
     let accept: anet_typed_registry::pull::RunCheck = std::sync::Arc::new(|_, _| Ok(()));
-    let puller = Puller::new(store.clone()).unwrap().with_check(accept);
+    let puller = dev_puller(store.clone()).with_check(accept);
     puller.pull(&name, &|_| {}).await.unwrap();
     assert!(weights_blob.exists());
 }
@@ -364,7 +387,7 @@ async fn pulls_by_digest_alone_and_stores_under_the_digest_tag() {
 
     let local = tempfile::tempdir().unwrap();
     let store = Store::open(local.path()).unwrap();
-    let puller = Puller::new(store.clone()).unwrap();
+    let puller = dev_puller(store.clone());
     let name = ModelName::parse(&format!("{base}/library/test@{digest}")).unwrap();
     puller.pull(&name, &|_| {}).await.unwrap();
 
@@ -407,7 +430,7 @@ async fn a_moved_tag_still_pulls_the_pinned_manifest_under_the_tag() {
 
     let local = tempfile::tempdir().unwrap();
     let store = Store::open(local.path()).unwrap();
-    let puller = Puller::new(store.clone()).unwrap();
+    let puller = dev_puller(store.clone());
     let en = format!("{base}/library/test:en");
 
     // By tag: the tag's manifest now.
@@ -460,7 +483,7 @@ async fn the_tag_of_a_pinned_pull_is_where_it_is_stored() {
 
     let local = tempfile::tempdir().unwrap();
     let store = Store::open(local.path()).unwrap();
-    let puller = Puller::new(store.clone()).unwrap();
+    let puller = dev_puller(store.clone());
     let pinned = format!("{base}/library/test:pinned@{d1}");
     puller
         .pull(&ModelName::parse(&pinned).unwrap(), &|_| {})
@@ -488,7 +511,7 @@ async fn a_manifest_that_does_not_match_its_digest_is_refused_before_any_downloa
 
     let local = tempfile::tempdir().unwrap();
     let store = Store::open(local.path()).unwrap();
-    let puller = Puller::new(store.clone()).unwrap();
+    let puller = dev_puller(store.clone());
     let en = format!("{base}/library/test:en");
     puller
         .pull(&ModelName::parse(&en).unwrap(), &|_| {})
@@ -534,7 +557,7 @@ async fn an_unknown_digest_is_its_own_error_not_an_html_page() {
         publish_version(remote.path(), &base, "en", &pseudo_random(1 << 20));
         let local = tempfile::tempdir().unwrap();
         let store = Store::open(local.path()).unwrap();
-        let puller = Puller::new(store.clone()).unwrap();
+        let puller = dev_puller(store.clone());
         let name = ModelName::parse(&format!("{base}/library/test:en@{unknown}")).unwrap();
         let err = puller.pull(&name, &|_| {}).await.unwrap_err();
         if html_200 {

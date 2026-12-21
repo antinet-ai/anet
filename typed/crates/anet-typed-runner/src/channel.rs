@@ -237,12 +237,15 @@ impl Files {
     }
 
     /// ONNX Runtime reads a graph's weight files from the graph's own directory, so every file of
-    /// the model must sit in one directory; the runtime library comes from its own bundle.
-    fn check_one_directory(&self, runtime: &str) -> Result<(), String> {
+    /// the model must sit in one directory; the runtime and CUDA libraries come from their own
+    /// bundles.
+    fn check_one_directory(&self, runtime: &str, cuda_libraries: &[String]) -> Result<(), String> {
         let mut parents = self
             .held
             .iter()
-            .filter(|(name, _)| name.as_str() != runtime)
+            .filter(|(name, _)| {
+                name.as_str() != runtime && !cuda_libraries.iter().any(|lib| lib == *name)
+            })
             .map(|(_, file)| file.path.parent());
         let first = parents.next().flatten();
         if parents.all(|parent| parent == first) {
@@ -545,7 +548,7 @@ fn load_from(
         threads,
         ..
     } = *request;
-    files.check_one_directory(runtime)?;
+    files.check_one_directory(runtime, request.cuda_libraries)?;
     let threads = usize::try_from(threads)
         .ok()
         .filter(|threads| *threads > 0)
@@ -590,6 +593,32 @@ mod tests {
         for bad in ["", ".", "..", "a/b", "../x", "a\\b", "x\0y", "/etc/passwd"] {
             assert!(check_name(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn one_directory_allows_runtime_and_cuda_libraries_from_their_own_bundles() {
+        let mut files = Files::new();
+        for (name, path) in [
+            ("model.onnx", "/bundles/model/model.onnx"),
+            ("tokenizer.json", "/bundles/model/tokenizer.json"),
+            ("libonnxruntime.so", "/bundles/runtime/libonnxruntime.so"),
+            ("libcudart.so", "/bundles/cuda/libcudart.so"),
+        ] {
+            files.held.insert(
+                name.to_owned(),
+                HeldFile {
+                    path: PathBuf::from(path),
+                    _hold: None,
+                },
+            );
+        }
+        let cuda = vec!["libcudart.so".to_owned()];
+        assert!(
+            files
+                .check_one_directory("libonnxruntime.so", &cuda)
+                .is_ok()
+        );
+        assert!(files.check_one_directory("libonnxruntime.so", &[]).is_err());
     }
 
     #[test]

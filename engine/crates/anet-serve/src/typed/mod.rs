@@ -253,7 +253,9 @@ impl TypedModels {
                 let parsed: CalibrationFile = serde_json::from_slice(&bytes).map_err(|error| {
                     ServeError::TypedBundle(format!("{file} is not a calibration: {error}"))
                 })?;
-                Calibration::from_file(&parsed)
+                Calibration::from_file(&parsed).map_err(|error| {
+                    ServeError::TypedBundle(format!("{file} is not a valid calibration: {error}"))
+                })?
             }
             None => Calibration::default(),
         };

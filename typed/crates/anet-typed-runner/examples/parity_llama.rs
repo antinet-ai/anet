@@ -131,7 +131,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let calibration: CalibrationFile =
         serde_json::from_str(&std::fs::read_to_string(dir.join("calibration.json"))?)?;
-    let calibration = Calibration::from_file(&calibration);
+    let calibration = Calibration::from_file(&calibration)?;
 
     let t0 = Instant::now();
     let model = LlamaModel::load(

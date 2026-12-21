@@ -223,7 +223,7 @@ fn main() -> Result<()> {
             let option_ids: Vec<String> = serde_json::from_value(p["option_ids"].clone())?;
             let gold: Vec<f64> = serde_json::from_value(p["probabilities"].clone())?;
             let want = in_answer_order(q, &option_ids, &gold);
-            let answer = Answer::new(q, &model.calibration, &got.logits, None, 0);
+            let answer = Answer::new(q, &model.calibration, &got.logits, None, 0)?;
             let probs = &answer.probabilities;
             prob_diffs.push(
                 want.iter()

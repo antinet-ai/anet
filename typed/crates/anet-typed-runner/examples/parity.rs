@@ -109,7 +109,7 @@ fn main() -> Result<()> {
                     &out.questions[r].logits,
                     out.questions[r].act_logits.as_deref(),
                     out.state_tokens,
-                );
+                )?;
                 if let Some(diff) = compare(&answer.to_laya(q), want, 2e-4, "") {
                     ans_bad += 1;
                     if ans_bad <= 5 {

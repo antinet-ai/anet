@@ -64,6 +64,8 @@ pub struct Puller {
     http: Result<reqwest::Client, String>,
     store: Store,
     check: Option<RunCheck>,
+    /// Whether `ANET_TYPED_DEVELOPMENT=1` was set when this puller was built (specs/0046).
+    development_enabled: bool,
     /// Hugging Face endpoint override (`ANET_TYPED_HF_ENDPOINT`, else `HF_ENDPOINT`): swaps
     /// `huggingface.co` for a mirror or an enterprise instance when downloading weights. `None`
     /// keeps the URLs minted by `convert/` (the author's repositories).
@@ -86,6 +88,13 @@ struct PartState {
 
 impl Puller {
     pub fn new(store: Store) -> Result<Self, Error> {
+        Self::from_lookup(store, env)
+    }
+
+    pub fn from_lookup(
+        store: Store,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, Error> {
         let http = reqwest::Client::builder()
             .user_agent(concat!("anet-typed/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(20))
@@ -100,13 +109,24 @@ impl Puller {
             http,
             store,
             check: None,
-            hf_endpoint: env("ANET_TYPED_HF_ENDPOINT")
-                .or_else(|| env("HF_ENDPOINT"))
+            development_enabled: lookup("ANET_TYPED_DEVELOPMENT").as_deref() == Some("1"),
+            hf_endpoint: lookup("ANET_TYPED_HF_ENDPOINT")
+                .or_else(|| lookup("HF_ENDPOINT"))
                 .map(|s| s.trim_end_matches('/').to_owned())
                 .filter(|s| !s.is_empty()),
-            hf_token: env("ANET_TYPED_HF_TOKEN").filter(|s| !s.is_empty()),
-            hf_token_env: env("HF_TOKEN").filter(|s| !s.is_empty()),
+            hf_token: lookup("ANET_TYPED_HF_TOKEN").filter(|s| !s.is_empty()),
+            hf_token_env: lookup("HF_TOKEN").filter(|s| !s.is_empty()),
         })
+    }
+
+    fn require_development(&self, what: &str) -> Result<(), Error> {
+        if self.development_enabled {
+            return Ok(());
+        }
+        Err(Error::DevelopmentRequired(format!(
+            "{what} is refused: anet-typed is a development build (specs/0046) that pulls models \
+             over the network; set ANET_TYPED_DEVELOPMENT=1 to run it on a development machine"
+        )))
     }
 
     /// Refuse, before downloading its layers, any model `check` rejects.
@@ -126,6 +146,7 @@ impl Puller {
     /// Fetch and parse a manifest without storing anything. A name with a digest fetches the
     /// manifest by that digest and checks the bytes against it before anything else reads them.
     pub async fn fetch_manifest(&self, name: &ModelName) -> Result<(Manifest, Vec<u8>), Error> {
+        self.require_development("fetching a model manifest")?;
         let resp = self.http()?.get(name.manifest_url()).send().await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             // The registry's 404 page (HTML on a static site) is never read as a manifest.
@@ -158,6 +179,7 @@ impl Puller {
         name: &ModelName,
         progress: &(dyn Fn(Progress) + Send + Sync),
     ) -> Result<Manifest, Error> {
+        self.require_development("pulling a model")?;
         let manifest = self.pull_one(name, progress).await?;
         progress(Progress::status("success"));
         Ok(manifest)

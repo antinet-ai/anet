@@ -4,19 +4,30 @@
 //! (`anet-typed runner`, hidden). The CLI and the daemon never load ONNX Runtime themselves: only
 //! runner processes do, so a GPU provider is never registered in-process here.
 
+#[cfg(feature = "dev")]
 mod commands;
+#[cfg(feature = "dev")]
 mod daemon;
+#[cfg(feature = "dev")]
 mod development;
+#[cfg(feature = "dev")]
 mod mcp;
+#[cfg(feature = "dev")]
 use anet_typed_api::presets;
+#[cfg(feature = "dev")]
 mod modelfile;
+#[cfg(feature = "dev")]
 mod render;
+#[cfg(feature = "dev")]
 mod run;
+#[cfg(feature = "dev")]
 mod update;
 
 use std::io::IsTerminal;
+#[cfg(feature = "dev")]
 use std::path::PathBuf;
 
+#[cfg(feature = "dev")]
 use anet_typed_server::config::VERSION;
 use anyhow::{Context, Result};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -39,8 +50,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Start anet-typed
+    #[cfg(feature = "dev")]
     Serve,
     /// Run a model: answer questions about a state, or start a REPL
+    #[cfg(feature = "dev")]
     Run(run::RunArgs),
     /// Pull a model from a registry
     ///
@@ -49,6 +62,7 @@ enum Command {
     /// even after the tag has moved, and `laya@sha256:<hex>` stores it as `laya@sha256:<hex>`
     /// (the tag `sha256-<hex>`). A registry serves the manifests it keeps by digest; the public
     /// one keeps every manifest published under a tag.
+    #[cfg(feature = "dev")]
     Pull {
         /// [host/][namespace/]model[:tag][@sha256:<hex>]
         model: String,
@@ -57,11 +71,14 @@ enum Command {
         insecure: bool,
     },
     /// List models
+    #[cfg(feature = "dev")]
     #[command(visible_alias = "ls")]
     List,
     /// List running models
+    #[cfg(feature = "dev")]
     Ps,
     /// Show information for a model
+    #[cfg(feature = "dev")]
     Show {
         model: String,
         /// Show the model's built-in questions
@@ -78,30 +95,37 @@ enum Command {
         parameters: bool,
     },
     /// Remove a model
+    #[cfg(feature = "dev")]
     Rm {
         #[arg(required = true)]
         models: Vec<String>,
     },
     /// Copy a model
+    #[cfg(feature = "dev")]
     Cp { source: String, destination: String },
     /// Stop a running model, or without one the server (which unloads every model)
+    #[cfg(feature = "dev")]
     Stop { model: Option<String> },
     /// Serve the local models to AI agents over the Model Context Protocol
+    #[cfg(feature = "dev")]
     Mcp {
         /// Serve streamable HTTP at ADDR/mcp instead of stdio (default address 127.0.0.1:11436)
         #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = "127.0.0.1:11436")]
         http: Option<String>,
     },
     /// Manage presets: named question sets for `run --preset` and `/api/decide`
+    #[cfg(feature = "dev")]
     #[command(subcommand)]
     Preset(PresetCommand),
     /// Update anet-typed to the latest release
+    #[cfg(feature = "dev")]
     Update {
         /// Only say whether a newer release exists
         #[arg(long)]
         check: bool,
     },
     /// Create a model from a Modelfile
+    #[cfg(feature = "dev")]
     Create {
         name: String,
         /// Name of the Modelfile
@@ -110,9 +134,11 @@ enum Command {
     },
     /// Internal: the GGUF runtime build this installation loads for GGUF models, and the devices it
     /// finds (JSON).
+    #[cfg(feature = "dev")]
     #[command(hide = true)]
     LlamaDevices,
     /// Internal: serve one loaded model for the daemon.
+    #[cfg(feature = "dev")]
     #[command(hide = true)]
     Runner {
         /// Serve the anet service over the private channel on standard input, loading the
@@ -151,6 +177,13 @@ enum Command {
         #[arg(long)]
         threads: Option<usize>,
     },
+    /// Internal: serve the anet service over the private channel on standard input (specs/0047).
+    #[cfg(not(feature = "dev"))]
+    #[command(hide = true)]
+    Runner {
+        #[arg(long, required = true)]
+        channel: bool,
+    },
 }
 
 /// Logs at the levels in `ANET_TYPED_LOG` (else `default`) to stderr, or to `<log_dir>/server.log`.
@@ -181,6 +214,7 @@ fn logging(default: &str, log_dir: Option<&std::path::Path>) -> Result<()> {
 }
 
 /// `anet-typed -v`: the server's version, and the client's when they differ (as Ollama prints it).
+#[cfg(feature = "dev")]
 async fn version() {
     let server = match anet_typed_api::Client::from_env() {
         Ok(c) => c.version().await.ok().map(|v| v.version),
@@ -207,7 +241,11 @@ where
     T: Into<std::ffi::OsString> + Clone,
 {
     let matches = Cli::command().try_get_matches_from(args)?;
+    #[cfg(feature = "dev")]
     let mut cli = Cli::from_arg_matches(&matches)?;
+    #[cfg(not(feature = "dev"))]
+    let cli = Cli::from_arg_matches(&matches)?;
+    #[cfg(feature = "dev")]
     if let (Some(Command::Run(r)), Some(("run", m))) = (&mut cli.command, matches.subcommand()) {
         r.asked = run::asked_questions(m).map_err(|e| {
             Cli::command().error(clap::error::ErrorKind::ValueValidation, e.to_string())
@@ -216,6 +254,7 @@ where
     Ok(cli)
 }
 
+#[cfg(feature = "dev")]
 fn main() -> Result<()> {
     // SAFETY: the first statement of `main`; no other thread exists yet.
     unsafe { anet_typed_runner::prepare_process() };
@@ -248,6 +287,7 @@ fn main() -> Result<()> {
             device,
             threads,
         } => {
+            development::require_development_switch("running the HTTP runner")?;
             logging("info,ort=warn", None)?;
             let decision = decision.context("the runner needs --decision")?;
             rt.block_on(anet_typed_runner::server::run(
@@ -313,6 +353,31 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(feature = "dev"))]
+fn main() -> Result<()> {
+    // SAFETY: the first statement of `main`; no other thread exists yet.
+    unsafe { anet_typed_runner::prepare_process() };
+    let cli = parse_cli(std::env::args_os()).unwrap_or_else(|e| e.exit());
+    if cli.version {
+        println!("anet-typed version is {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let Some(command) = cli.command else {
+        return Ok(());
+    };
+    match command {
+        Command::Runner { channel: true } => {
+            logging("info,ort=warn", None)?;
+            anet_typed_runner::channel::run_channel()?;
+        }
+        Command::Runner { channel: false } => {
+            anyhow::bail!("the production runner only supports `runner --channel`");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "dev")]
 async fn client_command(command: Command) -> Result<()> {
     let client = daemon::client().await?;
     match command {
@@ -363,6 +428,7 @@ async fn client_command(command: Command) -> Result<()> {
     }
 }
 
+#[cfg(feature = "dev")]
 #[derive(Subcommand)]
 enum PresetCommand {
     /// List built-in and custom presets
@@ -389,6 +455,7 @@ enum PresetCommand {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "dev")]
     use std::path::Path;
 
     use super::*;
@@ -398,6 +465,28 @@ mod tests {
             .unwrap_or_else(|e| panic!("{args:?}: {e}"))
     }
 
+    #[cfg(not(feature = "dev"))]
+    #[test]
+    fn production_build_only_accepts_runner_channel() {
+        assert!(matches!(
+            parse(&["runner", "--channel"]).command,
+            Some(Command::Runner { channel: true })
+        ));
+        for rejected in [
+            &["runner"][..],
+            &["serve"][..],
+            &["pull", "laya"][..],
+            &["mcp"][..],
+            &["update"][..],
+        ] {
+            assert!(
+                parse_cli(std::iter::once("anet-typed").chain(rejected.iter().copied())).is_err(),
+                "{rejected:?}"
+            );
+        }
+    }
+
+    #[cfg(feature = "dev")]
     #[test]
     fn run_arguments() {
         let Some(Command::Run(r)) = parse(&[
@@ -455,6 +544,7 @@ mod tests {
         assert_eq!(r.questions.as_deref(), Some(r#"{"a":{"type":"noul"}}"#));
     }
 
+    #[cfg(feature = "dev")]
     #[test]
     fn other_subcommands() {
         assert!(matches!(parse(&["ls"]).command, Some(Command::List)));
@@ -500,6 +590,7 @@ mod tests {
         assert!(parse(&["-v"]).version);
     }
 
+    #[cfg(feature = "dev")]
     #[test]
     fn ask_builds_questions_in_command_line_order() {
         let Some(Command::Run(r)) = parse(&[
@@ -550,6 +641,7 @@ mod tests {
         assert!(bad(&["run", "kev", "--level", "low"]));
     }
 
+    #[cfg(feature = "dev")]
     #[test]
     fn rejects_bad_arguments() {
         let bad = |args: &[&str]| {

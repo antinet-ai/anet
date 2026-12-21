@@ -46,6 +46,9 @@ pub enum Error {
          `apt-get install ca-certificates`)"
     )]
     NoHttps(String),
+    /// Network pulls are refused unless `ANET_TYPED_DEVELOPMENT=1` is set (specs/0046).
+    #[error("{0}")]
+    DevelopmentRequired(String),
     #[error(transparent)]
     Http(#[from] reqwest::Error),
     #[error(transparent)]

@@ -13,20 +13,32 @@
 //!   Errors are `{"error":{"code","message"}}` with status 400 (bad request) or 500.
 
 use std::path::{Path, PathBuf};
+#[cfg(feature = "http")]
 use std::sync::Arc;
 
+#[cfg(feature = "http")]
 use axum::extract::State;
+#[cfg(feature = "http")]
 use axum::http::StatusCode;
+#[cfg(feature = "http")]
 use axum::response::{IntoResponse, Response};
+#[cfg(feature = "http")]
 use axum::routing::{get, post};
+#[cfg(feature = "http")]
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+#[cfg(feature = "http")]
+use serde::Deserialize;
+use serde::Serialize;
+use serde_json::Value;
+#[cfg(feature = "http")]
+use serde_json::json;
 
+use crate::Error;
+#[cfg(feature = "http")]
+use crate::QuestionOutput;
 use crate::engine::{self, Engine};
 use crate::llama::{Libraries, LlamaModel, Target};
 use crate::onnx::{Device, ModelFiles};
-use crate::{Error, QuestionOutput};
 
 /// Which device to try. `Auto` prefers MLX on the Metal GPU (builds with the `mlx` feature, models
 /// with an arch layer), then CUDA, then the CPU.
@@ -105,6 +117,7 @@ pub struct Loaded {
     pub engine: &'static str,
 }
 
+#[cfg(feature = "http")]
 #[derive(Debug, Deserialize)]
 struct DecideRequest {
     state: Value,
@@ -114,6 +127,7 @@ struct DecideRequest {
     images: Vec<String>,
 }
 
+#[cfg(feature = "http")]
 #[derive(Debug, Serialize)]
 struct QuestionLogits {
     logits: Vec<f32>,
@@ -121,6 +135,7 @@ struct QuestionLogits {
     act_logits: Option<Vec<f32>>,
 }
 
+#[cfg(feature = "http")]
 struct AppState {
     model: Box<dyn Engine>,
     loaded: Loaded,
@@ -493,24 +508,15 @@ pub(crate) fn warm_up(model: &dyn Engine) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(feature = "http")]
 type Job = Box<dyn FnOnce() + Send>;
 
-/// The one thread that calls into the model: it loads it, warms it up and runs every request, for
-/// as long as the runner lives.
-///
-/// ONNX Runtime 1.26 and newer pools the device streams of a run per calling thread, and frees a
-/// thread's pool once that thread has exited (microsoft/onnxruntime#28002). The decoder graphs run
-/// in parallel execution mode on CUDA ([`crate::decider::configure`]), so their `Scan` nodes run on
-/// an inter-op thread, where the stream collection of the `Scan` body is pooled too. That
-/// collection keeps a pointer to the CUDA stream of the last run that used it. Once the thread that
-/// started that run has exited, the next run frees the stream and the `Scan` reads freed memory:
-/// "Subgraph has nodes running on device ... this is not supported yet" on every later run, or a
-/// crash. Tokio retires a blocking thread after 10 s idle, so with `spawn_blocking` the first
-/// request after a pause started on a new thread. Here the thread never changes.
+#[cfg(feature = "http")]
 struct ModelThread {
     jobs: std::sync::mpsc::Sender<Job>,
 }
 
+#[cfg(feature = "http")]
 impl ModelThread {
     fn spawn() -> Result<Self, Error> {
         let (jobs, queue) = std::sync::mpsc::channel::<Job>();
@@ -551,8 +557,23 @@ impl ModelThread {
     }
 }
 
+#[cfg(feature = "http")]
+fn check_development_switch(value: Option<&str>) -> Result<(), Error> {
+    if value == Some("1") {
+        return Ok(());
+    }
+    Err(Error::Model(
+        "running the HTTP runner is refused: anet-typed is a development build (specs/0046) that \
+         serves without authentication; set ANET_TYPED_DEVELOPMENT=1 to run it on a development \
+         machine"
+            .into(),
+    ))
+}
+
 /// Load, bind, announce the port on stdout, and serve until killed.
+#[cfg(feature = "http")]
 pub async fn run(config: RunnerConfig) -> Result<(), Error> {
+    check_development_switch(std::env::var("ANET_TYPED_DEVELOPMENT").ok().as_deref())?;
     let thread = ModelThread::spawn()?;
     let (model, loaded) = thread
         .run(move || {
@@ -599,6 +620,7 @@ pub async fn run(config: RunnerConfig) -> Result<(), Error> {
         .map_err(|e| Error::Model(e.to_string()))
 }
 
+#[cfg(feature = "http")]
 async fn health(State(s): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({
         "status": "ok",
@@ -608,6 +630,7 @@ async fn health(State(s): State<Arc<AppState>>) -> Json<Value> {
     }))
 }
 
+#[cfg(feature = "http")]
 async fn decide(State(s): State<Arc<AppState>>, Json(req): Json<DecideRequest>) -> Response {
     let state = Arc::clone(&s);
     let result = s
@@ -669,6 +692,8 @@ pub(crate) fn ordinal_unsupported(model: &dyn Engine, questions: &Value) -> Opti
     Some(qid.clone())
 }
 
+#[cfg(feature = "http")]
+#[cfg(feature = "http")]
 fn error(status: StatusCode, code: &str, message: &str) -> Response {
     (
         status,
@@ -913,10 +938,11 @@ mod tests {
         assert_eq!(*guard.asked.lock().unwrap(), [["unsafe"]]);
     }
 
-    /// Records the OS thread of every run.
+    #[cfg(feature = "http")]
     #[derive(Default)]
     struct Threads(std::sync::Arc<Mutex<Vec<std::thread::ThreadId>>>);
 
+    #[cfg(feature = "http")]
     impl Engine for Threads {
         fn run(&self, _state: &Value, _questions: &Questions) -> Result<Output, Error> {
             self.0.lock().unwrap().push(std::thread::current().id());
@@ -929,8 +955,7 @@ mod tests {
         }
     }
 
-    /// A runtime that retires an idle blocking thread after 1 ms instead of tokio's 10 s, so a
-    /// request after a pause would land on a new thread if requests ran on the blocking pool.
+    #[cfg(feature = "http")]
     fn runtime_with_short_lived_blocking_threads() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -939,6 +964,19 @@ mod tests {
             .unwrap()
     }
 
+    #[cfg(feature = "http")]
+    #[test]
+    fn http_runner_requires_development_switch() {
+        assert!(super::check_development_switch(Some("1")).is_ok());
+        for value in [None, Some(""), Some("0"), Some("true")] {
+            let err = super::check_development_switch(value)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("ANET_TYPED_DEVELOPMENT=1"), "{err}");
+        }
+    }
+
+    #[cfg(feature = "http")]
     #[test]
     fn requests_after_a_pause_run_on_the_thread_that_loaded_the_model() {
         // ONNX Runtime frees a thread's device streams when the thread exits, while a
@@ -977,6 +1015,7 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "http")]
     #[test]
     fn a_panic_on_the_model_thread_is_an_error_and_the_thread_keeps_serving() {
         runtime_with_short_lived_blocking_threads().block_on(async {

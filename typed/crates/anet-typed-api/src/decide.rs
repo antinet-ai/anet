@@ -478,7 +478,8 @@ mod tests {
         .unwrap();
         let cal = anet_typed_decision::Calibration::default();
         let decided =
-            anet_typed_decision::Answer::new(&q, &cal, &[2.0, 0.5, -1.0], Some(&[1.5, -0.5]), 10);
+            anet_typed_decision::Answer::new(&q, &cal, &[2.0, 0.5, -1.0], Some(&[1.5, -0.5]), 10)
+                .unwrap();
         let answer = Answer::from_decision(&decided, &q).unwrap();
         assert_eq!(
             serde_json::to_value(&answer).unwrap(),
@@ -503,7 +504,7 @@ mod tests {
             &json!({"type": "noul", "instructions": "x"}),
         )
         .unwrap();
-        let decided = anet_typed_decision::Answer::new(&noul, &cal, &[0.0, 1.0], None, 10);
+        let decided = anet_typed_decision::Answer::new(&noul, &cal, &[0.0, 1.0], None, 10).unwrap();
         let answer = DecideAnswer {
             answer: Answer::from_decision(&decided, &noul).unwrap(),
             laya: Some(LayaExtra::from_decision(&decided, &noul).unwrap()),

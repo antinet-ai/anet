@@ -43,6 +43,8 @@ pub enum RawError {
     },
     #[error("question {question:?}: a score from the runner is not a finite number")]
     NotFinite { question: String },
+    #[error("question {question:?}: act_logits from the runner must not be empty")]
+    EmptyActLogits { question: String },
 }
 
 /// Calibrated answers, in question order, from a runner's reply.
@@ -68,6 +70,11 @@ pub fn answers_from_raw(
                     options: question.num_options(),
                 });
             }
+            if row.act_logits.as_deref().is_some_and(<[f32]>::is_empty) {
+                return Err(RawError::EmptyActLogits {
+                    question: id.clone(),
+                });
+            }
             let all_finite = row
                 .logits
                 .iter()
@@ -78,13 +85,16 @@ pub fn answers_from_raw(
                     question: id.clone(),
                 });
             }
-            Ok(Answer::new(
+            Answer::new(
                 question,
                 calibration,
                 &row.logits,
                 row.act_logits.as_deref(),
                 raw.state_tokens,
-            ))
+            )
+            .map_err(|_| RawError::EmptyActLogits {
+                question: id.clone(),
+            })
         })
         .collect()
 }
@@ -157,6 +167,18 @@ mod tests {
         assert_eq!(
             refused(vec![row(&[0.0, f32::NAN, 1.0]), row(&[0.0, 1.0])]),
             RawError::NotFinite {
+                question: "intent".into()
+            }
+        );
+        assert_eq!(
+            refused(vec![
+                RawQuestion {
+                    logits: vec![0.0, 1.0, 2.0],
+                    act_logits: Some(vec![]),
+                },
+                row(&[0.0, 1.0]),
+            ]),
+            RawError::EmptyActLogits {
                 question: "intent".into()
             }
         );

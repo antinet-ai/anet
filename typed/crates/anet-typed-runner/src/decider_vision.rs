@@ -213,7 +213,7 @@ impl VisionDeciderModel {
             .as_ref()
             .ok_or_else(|| Error::Model("a decider-vision model needs its vision graph".into()))?;
         let calibration = match &files.calibration {
-            Some(path) => Calibration::from_file(&read_json::<CalibrationFile>(path)?),
+            Some(path) => Calibration::from_file(&read_json::<CalibrationFile>(path)?)?,
             None => Calibration::default(),
         };
         let tokenizer = load_tokenizer(&files.tokenizer)?;

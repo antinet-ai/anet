@@ -1,3 +1,5 @@
+#![cfg(feature = "dev")]
+
 //! `anet-typed mcp` over stdio, driven by the official MCP SDK's client: the handshake, the tool and
 //! resource listings, a preset resource, and a tool error. None of it needs a running daemon.
 
@@ -11,6 +13,7 @@ async fn client() -> rmcp::service::RunningService<rmcp::RoleClient, ()> {
     let transport = TokioChildProcess::new(
         tokio::process::Command::new(env!("CARGO_BIN_EXE_anet-typed")).configure(|cmd| {
             cmd.arg("mcp")
+                .env("ANET_TYPED_DEVELOPMENT", "1")
                 // Nothing in these tests may reach (or start) a real daemon.
                 .env("ANET_TYPED_HOST", "127.0.0.1:9")
                 .env("HOME", home.path());

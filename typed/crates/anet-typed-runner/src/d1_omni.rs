@@ -113,7 +113,7 @@ impl D1OmniModel {
             .validate()
             .map_err(|e| Error::Model(format!("{}: {e}", files.decision.display())))?;
         let calibration = match &files.calibration {
-            Some(path) => Calibration::from_file(&read_json::<CalibrationFile>(path)?),
+            Some(path) => Calibration::from_file(&read_json::<CalibrationFile>(path)?)?,
             None => Calibration::default(),
         };
         let tokenizer = load_tokenizer(&files.tokenizer)?;

@@ -125,7 +125,8 @@ pub fn resolve_entry(store: &Store, entry: Entry) -> Result<Resolved, Error> {
         Ok(store.blob_path(&d.digest)?)
     };
     let calibration = match manifest.layer(media::CALIBRATION) {
-        Some(d) => Calibration::from_file(&store.read_blob_json::<CalibrationFile>(d)?),
+        Some(d) => Calibration::from_file(&store.read_blob_json::<CalibrationFile>(d)?)
+            .map_err(|e| Error::Corrupt(format!("{name}: invalid calibration: {e}")))?,
         None => Calibration::default(),
     };
     if config.model_format == "gguf" {

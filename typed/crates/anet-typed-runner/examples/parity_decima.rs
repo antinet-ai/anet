@@ -229,7 +229,7 @@ fn main() -> Result<()> {
                 .max(max_diff(&s.ordinal_g, &g))
                 .max(max_diff(&s.ordinal_gap, &gap));
             let gold = in_answer_order(q, &want("probabilities")?);
-            let answer = Answer::new(q, &model.calibration, &got.logits, None, out.state_tokens);
+            let answer = Answer::new(q, &model.calibration, &got.logits, None, out.state_tokens)?;
             let probs = &answer.probabilities;
             prob_diffs.push(
                 gold.iter()

@@ -320,6 +320,7 @@ fn tool_error(message: &str) -> CallToolResult {
 
 /// `anet-typed mcp`: serve over stdio until the client closes it.
 pub async fn serve_stdio() -> anyhow::Result<()> {
+    crate::development::require_development_switch("serving MCP over stdio")?;
     let service = AnetTypedMcp::new().serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())

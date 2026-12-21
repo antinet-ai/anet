@@ -45,15 +45,23 @@ fn dtype(tag: &str) -> Result<Dtype, Error> {
     }
 }
 
-fn entry(dt: Dtype, shape: Vec<usize>, offset: u64) -> Entry {
-    let len = shape.iter().product::<usize>() as u64 * dt.size() as u64;
-    Entry {
+fn entry(dt: Dtype, shape: Vec<usize>, offset: u64) -> Result<Entry, String> {
+    let elements = shape.iter().try_fold(1u64, |acc, &dim| {
+        u64::try_from(dim)
+            .ok()
+            .and_then(|d| acc.checked_mul(d))
+            .ok_or_else(|| format!("tensor shape {shape:?} overflows size"))
+    })?;
+    let len = elements
+        .checked_mul(dt.size() as u64)
+        .ok_or_else(|| format!("tensor shape {shape:?} of {dt:?} overflows byte length"))?;
+    Ok(Entry {
         dtype: dt,
         shape,
         offset,
         len,
         file: 0,
-    }
+    })
 }
 
 impl Tensors {
@@ -82,12 +90,16 @@ impl Tensors {
                     .map(|(name, t)| {
                         Ok((
                             name.clone(),
-                            entry(dtype(&t.dtype)?, t.shape.clone(), t.offset),
+                            entry(dtype(&t.dtype)?, t.shape.clone(), t.offset)
+                                .map_err(|e| err(&e))?,
                         ))
                     })
                     .collect::<Result<_, Error>>()?,
             };
-            if let Some((name, _)) = part.iter().find(|(_, e)| e.offset + e.len > size) {
+            if let Some((name, _)) = part
+                .iter()
+                .find(|(_, e)| e.offset.checked_add(e.len).is_none_or(|end| end > size))
+            {
                 return Err(err(&format!("tensor {name} lies past the end of the file")));
             }
             for (name, mut e) in part {
@@ -129,12 +141,17 @@ impl Tensors {
         let Some((a, b)) = self.adapter(name) else {
             return Ok(w);
         };
+        let &[out_dim, in_dim] = shape else {
+            return Err(Error::Model(format!(
+                "LoRA weight {name} must be 2-D, got shape {shape:?}"
+            )));
+        };
         let scaling = self.lora.as_ref().map(|l| l.2).unwrap_or(1.0);
         let r = self
             .shape(&a)
-            .map(|s| s[0])
-            .ok_or_else(|| Error::Model(format!("no tensor {a}")))?;
-        let (a, b) = (self.raw(&a, &[r, shape[1]])?, self.raw(&b, &[shape[0], r])?);
+            .and_then(|s| s.first().copied())
+            .ok_or_else(|| Error::Model(format!("tensor {a} is missing or has empty shape")))?;
+        let (a, b) = (self.raw(&a, &[r, in_dim])?, self.raw(&b, &[out_dim, r])?);
         let merged = b
             .matmul(&a)
             .and_then(|d| d.multiply(&Array::scalar(scaling)))
@@ -147,7 +164,12 @@ impl Tensors {
     /// `name` as float32, checked against `shape`, as stored.
     fn raw(&self, name: &str, shape: &[usize]) -> Result<Array, Error> {
         let e = self.index.get(name).ok_or_else(|| {
-            Error::Model(format!("{}: no tensor {name}", self.files[0].1.display()))
+            let label = self
+                .files
+                .first()
+                .map(|(_, p)| p.display().to_string())
+                .unwrap_or_else(|| "<no weights>".to_owned());
+            Error::Model(format!("{label}: no tensor {name}"))
         })?;
         let (file, path) = &self.files[e.file];
         if e.shape != shape {
@@ -157,10 +179,23 @@ impl Tensors {
                 e.shape
             )));
         }
-        let mut bytes = vec![0u8; e.len as usize];
+        let len = usize::try_from(e.len)
+            .map_err(|_| Error::Model(format!("{}: {name}: tensor too large", path.display())))?;
+        let mut bytes = vec![0u8; len];
         file.read_exact_at(&mut bytes, e.offset)
             .map_err(|err| Error::Model(format!("{}: {name}: {err}", path.display())))?;
-        let dims: Vec<i32> = e.shape.iter().map(|&d| d as i32).collect();
+        let dims: Vec<i32> = e
+            .shape
+            .iter()
+            .map(|&d| {
+                i32::try_from(d).map_err(|_| {
+                    Error::Model(format!(
+                        "{}: {name}: dimension {d} overflows i32",
+                        path.display()
+                    ))
+                })
+            })
+            .collect::<Result<_, _>>()?;
         let a = Array::from_bytes(&bytes, &dims, e.dtype).map_err(mlx)?;
         let a = if e.dtype == Dtype::Float32 {
             a
@@ -196,7 +231,9 @@ fn safetensors_index(file: &File) -> Result<HashMap<String, Entry>, String> {
         .map_err(|e| e.to_string())?;
     let header: serde_json::Map<String, serde_json::Value> =
         serde_json::from_slice(&header).map_err(|e| e.to_string())?;
-    let base = 8 + n;
+    let base = 8u64
+        .checked_add(n)
+        .ok_or_else(|| format!("safetensors header of {n} bytes overflows offset"))?;
     let mut index = HashMap::new();
     for (name, v) in header {
         if name == "__metadata__" {
@@ -209,12 +246,15 @@ fn safetensors_index(file: &File) -> Result<HashMap<String, Entry>, String> {
             serde_json::from_value(v["data_offsets"].clone()).map_err(|e| e.to_string())?;
         // Tensors of dtypes the models never read (I64 buffers and the like) are left out.
         let Ok(dt) = dtype(tag) else { continue };
-        let e = entry(dt, shape, base + offsets[0]);
-        if offsets[1] - offsets[0] != e.len {
-            return Err(format!(
-                "tensor {name}: {} bytes for its shape",
-                offsets[1] - offsets[0]
-            ));
+        let span = offsets[1]
+            .checked_sub(offsets[0])
+            .ok_or_else(|| format!("tensor {name}: data_offsets {offsets:?} out of order"))?;
+        let data_offset = base
+            .checked_add(offsets[0])
+            .ok_or_else(|| format!("tensor {name}: offset overflow"))?;
+        let e = entry(dt, shape, data_offset)?;
+        if span != e.len {
+            return Err(format!("tensor {name}: {span} bytes for its shape"));
         }
         index.insert(name, e);
     }

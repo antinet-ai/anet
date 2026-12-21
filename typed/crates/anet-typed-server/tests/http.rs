@@ -1785,6 +1785,10 @@ fn main() {
         fake_runner::main(&args[2..]);
         return;
     }
+    // SAFETY: called at the start of `main` before any threads or runtime exist.
+    unsafe {
+        std::env::set_var("ANET_TYPED_DEVELOPMENT", "1");
+    }
     let filter = args.iter().skip(1).find(|a| !a.starts_with('-')).cloned();
     let all: Vec<(&str, Test)> = tests![
         liveness_version_and_request_ids,

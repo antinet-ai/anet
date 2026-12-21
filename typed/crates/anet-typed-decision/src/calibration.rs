@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::Error;
 use crate::question::QType;
 
 /// A fitted temperature below this sharpens logits instead of softening them. Laya's shipped
@@ -73,17 +74,27 @@ pub enum TemperatureMap {
 
 impl TemperatureMap {
     /// A map of a kind this build knows, validated as the author's code validates it
-    /// (`_validate_calibration_map`): every coefficient a number, missing ones 0, at least one
-    /// present, bounds defaulting to [0.5, 12] with `lo <= hi`. Anything else is `None`, and the
-    /// fixed temperatures apply.
-    pub fn parse(value: &Value) -> Option<Self> {
-        let map = value.as_object()?;
-        match map.get("kind")?.as_str()? {
+    /// (`_validate_calibration_map`): every coefficient a finite number, missing ones 0, at least
+    /// one present, bounds defaulting to [0.5, 12] with `0 < lo <= hi`.
+    pub fn parse(value: &Value) -> Result<Self, Error> {
+        let map = value
+            .as_object()
+            .ok_or_else(|| Error::invalid("temperature_map must be a JSON object"))?;
+        let kind = map
+            .get("kind")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::invalid("temperature_map missing string \"kind\""))?;
+        match kind {
             "von-entropy-length-v1" => {
-                // `Some(None)` for a missing key, `None` for one that is not a number.
                 let get = |key: &str| match map.get(key) {
-                    None => Some(None),
-                    Some(v) => v.as_f64().filter(|x| x.is_finite()).map(Some),
+                    None => Ok(None),
+                    Some(v) => v
+                        .as_f64()
+                        .filter(|x| x.is_finite())
+                        .map(Some)
+                        .ok_or_else(|| {
+                            Error::invalid(format!("temperature_map.{key} must be a finite number"))
+                        }),
                 };
                 let (bias, entropy) = (get("bias")?, get("entropy")?);
                 let (log_tokens, n_options) = (get("log_tokens")?, get("n_options")?);
@@ -91,10 +102,17 @@ impl TemperatureMap {
                     .iter()
                     .all(Option::is_none)
                 {
-                    return None;
+                    return Err(Error::invalid(
+                        "temperature_map must specify at least one coefficient",
+                    ));
                 }
                 let (lo, hi) = (get("lo")?.unwrap_or(0.5), get("hi")?.unwrap_or(12.0));
-                (lo <= hi).then_some(TemperatureMap::EntropyLength {
+                if lo <= 0.0 || lo > hi {
+                    return Err(Error::invalid(format!(
+                        "temperature_map bounds [{lo}, {hi}] must satisfy 0 < lo <= hi"
+                    )));
+                }
+                Ok(TemperatureMap::EntropyLength {
                     bias: bias.unwrap_or(0.0),
                     entropy: entropy.unwrap_or(0.0),
                     log_tokens: log_tokens.unwrap_or(0.0),
@@ -103,7 +121,9 @@ impl TemperatureMap {
                     hi,
                 })
             }
-            _ => None,
+            other => Err(Error::invalid(format!(
+                "unknown temperature_map kind {other:?}"
+            ))),
         }
     }
 
@@ -130,29 +150,41 @@ impl TemperatureMap {
                     + entropy * h
                     + log_tokens * (tokens.log10() / 4.0)
                     + n_options * (k as f64 / 8.0);
-                t.max(lo).min(hi)
+                t.clamp(lo, hi)
             }
         }
     }
 }
 
-pub fn clamp_temperature(t: &Value) -> f64 {
+pub fn clamp_temperature(t: &Value) -> Result<f64, Error> {
     clamp_temperature_in(t, [TEMP_MIN, TEMP_MAX])
 }
 
-pub fn clamp_temperature_in(t: &Value, [lo, hi]: [f64; 2]) -> f64 {
+pub fn clamp_temperature_in(t: &Value, [lo, hi]: [f64; 2]) -> Result<f64, Error> {
+    if !lo.is_finite() || !hi.is_finite() || lo <= 0.0 || lo > hi {
+        return Err(Error::invalid(format!(
+            "invalid temperature_range [{lo}, {hi}]: expected finite bounds with 0 < lo <= hi"
+        )));
+    }
     match t.as_f64() {
-        Some(t) if t.is_finite() => t.clamp(lo, hi),
-        _ => 1.0,
+        Some(t) if t.is_finite() && t > 0.0 => Ok(t.clamp(lo, hi)),
+        _ => Err(Error::invalid(format!(
+            "invalid temperature {t}: expected a finite positive number"
+        ))),
     }
 }
 
 impl CalibrationFile {
-    /// The clamp range: the file's own, when it is a valid range, else the default.
-    pub fn range(&self) -> [f64; 2] {
+    /// The clamp range: the file's own when provided, else the default.
+    pub fn range(&self) -> Result<[f64; 2], Error> {
         match self.temperature_range {
-            Some([lo, hi]) if lo.is_finite() && hi.is_finite() && 0.0 < lo && lo <= hi => [lo, hi],
-            _ => [TEMP_MIN, TEMP_MAX],
+            None => Ok([TEMP_MIN, TEMP_MAX]),
+            Some([lo, hi]) if lo.is_finite() && hi.is_finite() && 0.0 < lo && lo <= hi => {
+                Ok([lo, hi])
+            }
+            Some([lo, hi]) => Err(Error::invalid(format!(
+                "invalid temperature_range [{lo}, {hi}]: expected finite bounds with 0 < lo <= hi"
+            ))),
         }
     }
 }
@@ -169,25 +201,34 @@ pub fn bucket(qtype: QType, k: usize) -> String {
 }
 
 impl Calibration {
-    pub fn from_file(file: &CalibrationFile) -> Self {
-        let range = file.range();
+    pub fn from_file(file: &CalibrationFile) -> Result<Self, Error> {
+        let range = file.range()?;
         let mut by_type = [1.0; 3];
+        if file.temperature.len() > by_type.len() {
+            return Err(Error::invalid(format!(
+                "temperature has {} entries, expected at most {}",
+                file.temperature.len(),
+                by_type.len()
+            )));
+        }
         for (slot, t) in by_type.iter_mut().zip(&file.temperature) {
-            *slot = clamp_temperature_in(t, range);
+            *slot = clamp_temperature_in(t, range)?;
         }
         let by_options = file
             .temperature_by_options
             .iter()
-            .map(|(k, v)| (k.clone(), clamp_temperature_in(v, range)))
-            .collect();
-        Calibration {
+            .map(|(k, v)| Ok((k.clone(), clamp_temperature_in(v, range)?)))
+            .collect::<Result<HashMap<_, _>, Error>>()?;
+        let map = file
+            .temperature_map
+            .as_ref()
+            .map(TemperatureMap::parse)
+            .transpose()?;
+        Ok(Calibration {
             by_type,
             by_options,
-            map: file
-                .temperature_map
-                .as_ref()
-                .and_then(TemperatureMap::parse),
-        }
+            map,
+        })
     }
 
     /// The input-conditioned temperature, when the calibration has a valid one.
@@ -245,7 +286,7 @@ mod tests {
 
     #[test]
     fn entropy_length_map_matches_von() {
-        let cal = Calibration::from_file(&von());
+        let cal = Calibration::from_file(&von()).unwrap();
         // goldens-von.jsonl, preset/triage/tr_billing, "intent": the reference's option logits
         // (f32 values), temperature and probabilities.
         let z = [
@@ -270,32 +311,31 @@ mod tests {
     }
 
     #[test]
-    fn invalid_or_unknown_maps_fall_back_to_temperatures() {
+    fn invalid_or_unknown_maps_are_rejected() {
         for map in [
             json!({"kind": "something-else", "bias": 1.0}),
             json!({"kind": "von-entropy-length-v1", "bias": "high"}),
             json!({"kind": "von-entropy-length-v1", "lo": 0.1}),
             json!({"kind": "von-entropy-length-v1", "bias": 1.0, "lo": 3.0, "hi": 2.0}),
+            json!({"kind": "von-entropy-length-v1", "bias": 1.0, "lo": 0.0, "hi": 2.0}),
             json!({"bias": 1.0}),
             json!("von-entropy-length-v1"),
         ] {
             let mut file = von();
             file.temperature_map = Some(map.clone());
-            let cal = Calibration::from_file(&file);
-            assert!(cal.map().is_none(), "{map}");
-            assert_eq!(cal.temperature_for(QType::Choice, &[0.0, 1.0], 10), 2.2);
+            assert!(Calibration::from_file(&file).is_err(), "{map}");
         }
         let partial = json!({"kind": "von-entropy-length-v1", "bias": 1.0});
         assert_eq!(
-            TemperatureMap::parse(&partial),
-            Some(TemperatureMap::EntropyLength {
+            TemperatureMap::parse(&partial).unwrap(),
+            TemperatureMap::EntropyLength {
                 bias: 1.0,
                 entropy: 0.0,
                 log_tokens: 0.0,
                 n_options: 0.0,
                 lo: 0.5,
                 hi: 12.0
-            })
+            }
         );
     }
 
@@ -305,7 +345,7 @@ mod tests {
             "temperature": [0.1, 2.0, 9.0], "temperature_by_options": {"choice:3-5": 1.5},
         }))
         .unwrap();
-        let cal = Calibration::from_file(&file);
+        let cal = Calibration::from_file(&file).unwrap();
         assert_eq!(
             cal.temperature_for(QType::Choice, &[0.0, 1.0], 5000),
             TEMP_MIN
@@ -318,19 +358,22 @@ mod tests {
         );
     }
 
-    fn load(v: Value) -> Calibration {
+    fn load(v: Value) -> Result<Calibration, Error> {
         Calibration::from_file(&serde_json::from_value(v).unwrap())
     }
 
     #[test]
     fn a_file_may_widen_the_clamp_range() {
         let t = json!([6.08, 15.1, 40.0]);
-        let laya = load(json!({"temperature": t}));
+        let laya = load(json!({"temperature": t})).unwrap();
         assert_eq!(laya.temperature(QType::Choice, 4), TEMP_MAX);
-        let llm = load(json!({"temperature": t, "temperature_range": [0.5, 50.0]}));
+        let llm = load(json!({"temperature": t, "temperature_range": [0.5, 50.0]})).unwrap();
         assert_eq!(llm.temperature(QType::Choice, 4), 6.08);
         assert_eq!(llm.temperature(QType::Noul, 2), 40.0);
-        let bad = load(json!({"temperature": t, "temperature_range": [10.0, 1.0]}));
-        assert_eq!(bad.temperature(QType::Score, 3), TEMP_MAX);
+        assert!(load(json!({"temperature": t, "temperature_range": [10.0, 1.0]})).is_err());
+        assert!(load(json!({"temperature": t, "temperature_range": [0.0, 5.0]})).is_err());
+        assert!(load(json!({"temperature": ["bad"]})).is_err());
+        assert!(load(json!({"temperature": [0.0]})).is_err());
+        assert!(load(json!({"temperature_by_options": {"choice:2": "bad"}})).is_err());
     }
 }

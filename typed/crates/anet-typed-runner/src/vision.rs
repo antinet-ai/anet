@@ -180,6 +180,9 @@ pub fn smart_resize(
     min_pixels: usize,
     max_pixels: usize,
 ) -> Result<(usize, usize), ImageError> {
+    if width == 0 || height == 0 {
+        return Err(ImageError::Aspect { width, height });
+    }
     let (h, w, f) = (height as f64, width as f64, factor as f64);
     if h.max(w) / h.min(w) > 200.0 {
         return Err(ImageError::Aspect { width, height });
@@ -420,6 +423,27 @@ mod tests {
             (480, 640)
         );
         assert!(smart_resize(1, 500, 32, 65536, 16777216).is_err());
+        assert!(matches!(
+            smart_resize(0, 0, 32, 65536, 16777216),
+            Err(ImageError::Aspect {
+                width: 0,
+                height: 0
+            })
+        ));
+        assert!(matches!(
+            smart_resize(0, 10, 32, 65536, 16777216),
+            Err(ImageError::Aspect {
+                width: 10,
+                height: 0
+            })
+        ));
+        assert!(matches!(
+            smart_resize(10, 0, 32, 65536, 16777216),
+            Err(ImageError::Aspect {
+                width: 0,
+                height: 10
+            })
+        ));
     }
 
     #[test]

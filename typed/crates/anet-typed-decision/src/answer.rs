@@ -35,13 +35,17 @@ impl Answer {
         logits: &[f32],
         act_logits: Option<&[f32]>,
         state_tokens: usize,
-    ) -> Self {
-        let act_probability = act_logits.map(|a| softmax(a.iter().map(|&v| f64::from(v)))[0]);
-        Answer {
+    ) -> Result<Self, crate::Error> {
+        let act_probability = match act_logits {
+            Some([]) => return Err(crate::Error::invalid("act_logits must not be empty")),
+            Some(a) => softmax(a.iter().map(|&v| f64::from(v))).into_iter().next(),
+            None => None,
+        };
+        Ok(Answer {
             qtype: q.qtype,
             probabilities: calibration.probabilities(q.head(), logits, state_tokens),
             act_probability,
-        }
+        })
     }
 
     fn argmax(&self) -> usize {
@@ -162,4 +166,16 @@ fn legend(levels: &[Value]) -> IndexMap<String, Value> {
         .enumerate()
         .map(|(i, c)| (i.to_string(), c.clone()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_empty_act_logits() {
+        let q = Question::parse("u", &json!({"type": "noul", "instructions": "Urgent?"})).unwrap();
+        let cal = Calibration::default();
+        assert!(Answer::new(&q, &cal, &[0.0, 1.0], Some(&[]), 4).is_err());
+    }
 }
