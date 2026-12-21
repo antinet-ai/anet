@@ -12,7 +12,8 @@
 #include <stdexcept>
 
 namespace {
-constexpr uint64_t MAX_HEADER_SIZE = 64ULL * 1024 * 1024;
+// Matches Hugging Face safetensors' official MAX_HEADER_SIZE (100 MB).
+constexpr uint64_t MAX_HEADER_SIZE = 100'000'000ULL;
 }
 
 /*
@@ -100,6 +101,9 @@ void SafeTensors::_load_tensors(){
     std::string json_str(static_cast<size_t>(header_size), '\0');
     if (!this->file.read(&json_str[0], static_cast<std::streamsize>(header_size))){
         throw std::runtime_error("Failed to read SafeTensors JSON header: " + this->model_path);
+    }
+    if (json_str[0] != '{'){
+        throw std::runtime_error("SafeTensors JSON header must begin with '{': " + this->model_path);
     }
     nlohmann::json json_data = nlohmann::json::parse(json_str);
 

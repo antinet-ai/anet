@@ -361,7 +361,7 @@ impl<'model> LmContext<'model> {
     /// See [`LmLoraAdapterSetError`] for more information.
     pub fn lora_adapter_set(
         &self,
-        adapter: &mut LmLoraAdapter,
+        adapter: &mut LmLoraAdapter<'_>,
         scale: f32,
     ) -> Result<(), LmLoraAdapterSetError> {
         let mut adapters = [adapter.lora_adapter.as_ptr()];
@@ -392,7 +392,7 @@ impl<'model> LmContext<'model> {
     /// See [`LmLoraAdapterRemoveError`] for more information.
     pub fn lora_adapter_remove(
         &self,
-        _adapter: &mut LmLoraAdapter,
+        _adapter: &mut LmLoraAdapter<'_>,
     ) -> Result<(), LmLoraAdapterRemoveError> {
         let err_code = unsafe {
             anet_lm_sys::lm_set_adapters_lora(

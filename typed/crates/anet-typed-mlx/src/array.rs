@@ -181,9 +181,10 @@ impl Array {
                 return Vec::new();
             }
             let ptr = sys::mlx_array_shape(self.raw);
-            if ptr.is_null() {
-                return Vec::new();
-            }
+            assert!(
+                !ptr.is_null(),
+                "mlx_array_shape returned null for {n}-D array"
+            );
             std::slice::from_raw_parts(ptr, n).to_vec()
         }
     }

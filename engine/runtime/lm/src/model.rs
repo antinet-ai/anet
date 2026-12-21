@@ -31,13 +31,13 @@ pub struct LmModel {
 
 /// A safe wrapper around `lm_lora_adapter`.
 #[derive(Debug)]
-#[repr(transparent)]
 #[allow(clippy::module_name_repetitions)]
-pub struct LmLoraAdapter {
+pub struct LmLoraAdapter<'a> {
     pub(crate) lora_adapter: NonNull<anet_lm_sys::lm_adapter_lora>,
+    _model: std::marker::PhantomData<&'a LmModel>,
 }
 
-impl Drop for LmLoraAdapter {
+impl Drop for LmLoraAdapter<'_> {
     fn drop(&mut self) {
         unsafe { anet_lm_sys::lm_adapter_lora_free(self.lora_adapter.as_ptr()) }
     }
@@ -849,10 +849,10 @@ impl LmModel {
     /// # Errors
     ///
     /// See [`LmLoraAdapterInitError`] for more information.
-    pub fn lora_adapter_init(
-        &self,
+    pub fn lora_adapter_init<'a>(
+        &'a self,
         path: impl AsRef<Path>,
-    ) -> Result<LmLoraAdapter, LmLoraAdapterInitError> {
+    ) -> Result<LmLoraAdapter<'a>, LmLoraAdapterInitError> {
         let path = path.as_ref();
         debug_assert!(Path::new(path).exists(), "{path:?} does not exist");
 
@@ -869,6 +869,7 @@ impl LmModel {
         tracing::debug!(?path, "Initialized lora adapter");
         Ok(LmLoraAdapter {
             lora_adapter: adapter,
+            _model: std::marker::PhantomData,
         })
     }
 

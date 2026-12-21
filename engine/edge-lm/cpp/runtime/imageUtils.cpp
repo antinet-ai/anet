@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string_view>
 
+#define STBI_MAX_DIMENSIONS 16384
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_RESIZE_IMPLEMENTATION
 #include <stb_image.h>

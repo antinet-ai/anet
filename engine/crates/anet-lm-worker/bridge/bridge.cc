@@ -26,6 +26,7 @@
 struct anet_lm_model {
     ov::anet_lm::Tokenizer tokenizer;
     std::unique_ptr<ov::anet_lm::LLMPipeline> pipeline;
+    uint32_t context_tokens;
 };
 
 namespace {
@@ -75,13 +76,17 @@ ov::Tensor tensor_of(anet_lm_bytes bytes) {
 }
 
 ov::AnyMap pipeline_properties(const std::string &device, uint32_t threads,
-                               const char *npu_blob_path, const char *npu_weights_path) {
+                               uint32_t context_tokens, const char *npu_blob_path,
+                               const char *npu_weights_path) {
     ov::AnyMap properties;
     if (npu_blob_path != nullptr) {
         // The runtime's NPU path imports the blob from BLOB_PATH instead of compiling the model;
         // the blob carries no weights, which the plugin reads from WEIGHTS_PATH.
         properties["BLOB_PATH"] = std::string(npu_blob_path);
         properties["WEIGHTS_PATH"] = std::string(npu_weights_path);
+    }
+    if (device == "NPU") {
+        properties["MAX_PROMPT_LEN"] = static_cast<int>(context_tokens);
     }
     if (device == "CPU") {
         properties["INFERENCE_NUM_THREADS"] = static_cast<int>(threads);
@@ -178,10 +183,11 @@ extern "C" int anet_lm_open(anet_lm_bytes model_xml, anet_lm_bytes weights,
     try {
         ov::anet_lm::Tokenizer tokenizer(text_of(tokenizer_xml), tensor_of(tokenizer_weights),
                                          text_of(detokenizer_xml), tensor_of(detokenizer_weights));
-        auto handle = std::make_unique<anet_lm_model>(anet_lm_model{tokenizer, nullptr});
+        auto handle =
+            std::make_unique<anet_lm_model>(anet_lm_model{tokenizer, nullptr, context_tokens});
         handle->pipeline = std::make_unique<ov::anet_lm::LLMPipeline>(
             text_of(model_xml), tensor_of(weights), handle->tokenizer, device,
-            pipeline_properties(device, threads, npu_blob_path, npu_weights_path));
+            pipeline_properties(device, threads, context_tokens, npu_blob_path, npu_weights_path));
         *model = handle.release();
         return ANET_LM_OK;
     } catch (const std::exception &error) {
@@ -233,7 +239,14 @@ extern "C" int anet_lm_generate(anet_lm_model *model, const char *messages_json,
     try {
         // The template already wrote the model's special tokens.
         const auto inputs = model->tokenizer.encode(prompt, {{"add_special_tokens", false}});
-        on_prompted(context, static_cast<uint32_t>(inputs.input_ids.get_shape().at(1)));
+        const size_t prompt_tokens = inputs.input_ids.get_shape().at(1);
+        if (prompt_tokens > model->context_tokens) {
+            return fail(ANET_LM_REFUSED, message, message_size,
+                        "prompt length (" + std::to_string(prompt_tokens) +
+                            ") exceeds configured context_tokens (" +
+                            std::to_string(model->context_tokens) + ")");
+        }
+        on_prompted(context, static_cast<uint32_t>(prompt_tokens));
 
         auto config = model->pipeline->get_generation_config();
         config.max_new_tokens = settings->max_tokens;
