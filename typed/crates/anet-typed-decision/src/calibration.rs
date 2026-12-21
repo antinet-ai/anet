@@ -22,8 +22,8 @@ pub struct CalibrationFile {
     pub temperature: Vec<Value>,
     #[serde(default)]
     pub temperature_by_options: HashMap<String, Value>,
-    /// An input-conditioned temperature (see [`TemperatureMap`]). When it is valid and of a known
-    /// kind it replaces the fixed temperatures, which stay as the fallback otherwise.
+    /// An input-conditioned temperature (see [`TemperatureMap`]). When present it replaces the
+    /// fixed temperatures; an unknown kind or an invalid value fails the load.
     #[serde(default)]
     pub temperature_map: Option<Value>,
     /// `[min, max]` the fixed temperatures are clamped to, when a model's fitted temperatures lie
@@ -32,7 +32,7 @@ pub struct CalibrationFile {
     pub temperature_range: Option<[f64; 2]>,
 }
 
-/// Temperatures as they are applied: clamped, with neutral fallbacks for invalid entries.
+/// Temperatures as they are applied: validated when the file is parsed, then clamped.
 #[derive(Debug, Clone)]
 pub struct Calibration {
     by_type: [f64; 3],

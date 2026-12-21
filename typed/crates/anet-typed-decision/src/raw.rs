@@ -45,6 +45,8 @@ pub enum RawError {
     NotFinite { question: String },
     #[error("question {question:?}: act_logits from the runner must not be empty")]
     EmptyActLogits { question: String },
+    #[error("question {question:?}: the answer cannot be built: {reason}")]
+    Answer { question: String, reason: String },
 }
 
 /// Calibrated answers, in question order, from a runner's reply.
@@ -92,8 +94,9 @@ pub fn answers_from_raw(
                 row.act_logits.as_deref(),
                 raw.state_tokens,
             )
-            .map_err(|_| RawError::EmptyActLogits {
+            .map_err(|error| RawError::Answer {
                 question: id.clone(),
+                reason: error.to_string(),
             })
         })
         .collect()
