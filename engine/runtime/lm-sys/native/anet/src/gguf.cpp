@@ -3,6 +3,7 @@
 #include "anet-impl.h"
 #include "gguf.h"
 
+#include <cerrno>
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
