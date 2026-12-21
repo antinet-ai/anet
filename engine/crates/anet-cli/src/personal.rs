@@ -11,7 +11,9 @@ use crate::setup::{
 use crate::{CliError, io_error};
 use anet_access::{site_key, terminal};
 use anet_records::DecisionRecords;
-use anet_trust::store::{create_private_file, create_private_folder, open_private_directory};
+use anet_trust::store::{
+    create_private_file, create_private_folder, ensure_ancestors_protected, open_private_directory,
+};
 use anet_trust::{
     AccessConfig, AccessControl, PeerAccount, PeerIdentity, SecurityEvent, SecurityEventKind,
     SecurityLog, SecurityLogConfig, ServeDevice, Session,
@@ -80,6 +82,7 @@ fn this_process() -> Result<PeerIdentity, CliError> {
 }
 
 pub fn create_personal_site(home: &SiteHome) -> Result<(), CliError> {
+    create_missing_parents(home)?;
     let home_exists = check_home_is_new(home)?;
     let account = current_account()?;
     let (serve_device, device_note) = anet_serve::new_site_device();
@@ -95,6 +98,52 @@ pub fn create_personal_site(home: &SiteHome) -> Result<(), CliError> {
         });
     }
     eprintln!("anet: {device_note}");
+    Ok(())
+}
+
+/// The folders above the home that do not exist yet, such as `anet` in the
+/// platform's data folder on a machine's first run (specs/0151, QIN-1).
+/// The folders already there are checked as they are for the home itself
+/// before anything is made, and each new one is private to this account.
+fn create_missing_parents(home: &SiteHome) -> Result<(), CliError> {
+    let Some(parent) = home.root().parent() else {
+        return Ok(());
+    };
+    let mut missing = Vec::new();
+    for ancestor in parent.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(ancestor),
+            Err(source) => {
+                return Err(CliError::Io {
+                    action: "inspect",
+                    path: ancestor.to_path_buf(),
+                    source,
+                });
+            }
+        }
+    }
+    let Some(topmost_missing) = missing.last() else {
+        return Ok(());
+    };
+    let existing = match topmost_missing.parent() {
+        Some(existing) if !existing.as_os_str().is_empty() => existing,
+        _ => Path::new("."),
+    };
+    let existing = std::fs::canonicalize(existing).map_err(io_error("resolve", existing))?;
+    let name = topmost_missing.file_name().ok_or_else(|| {
+        CliError::Usage(format!(
+            "{} does not name a folder",
+            topmost_missing.display()
+        ))
+    })?;
+    ensure_ancestors_protected(&existing.join(name))?;
+    for folder in missing.iter().rev() {
+        create_private_folder(folder)?;
+    }
     Ok(())
 }
 

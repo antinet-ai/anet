@@ -247,6 +247,26 @@ fn setup_creates_a_whole_site_and_hands_over_both_keys_once() {
     DecisionRecords::open(&home.join("records"), site_key, retention, access).unwrap();
 }
 
+/// specs/0151 QIN-1: on a machine's first run the data folder holds no
+/// `anet` folder yet; the personal site is made with the folders above it,
+/// each private to the account.
+#[cfg(unix)]
+#[test]
+fn a_personal_site_is_made_with_the_missing_folders_above_it() {
+    let workspace = private_workspace();
+    let data_folder = workspace.path().join("data");
+    fs::create_dir(&data_folder).unwrap();
+    let home = data_folder.join("anet").join("site");
+
+    let output = anet(&["setup", "--home", home.to_str().unwrap()], "");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(home.join("personal").is_file());
+    for created in [data_folder.join("anet"), home.clone()] {
+        let mode = fs::metadata(&created).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{}", created.display());
+    }
+}
+
 #[test]
 fn setup_refuses_a_home_with_files_and_mismatched_passwords() {
     let workspace = private_workspace();
