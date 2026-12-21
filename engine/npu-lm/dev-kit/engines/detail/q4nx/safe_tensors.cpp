@@ -13,7 +13,7 @@
 
 namespace {
 // The safetensors format's own header limit (100 MB); a larger header is refused before it is read.
-constexpr uint64_t MAX_HEADER_SIZE = 100'000'000ULL;
+constexpr uint64_t kMaxSafetensorsHeaderBytes = 100'000'000ULL;
 }
 
 /*
@@ -89,7 +89,7 @@ void SafeTensors::_load_tensors(){
     if (!this->file.read(reinterpret_cast<char*>(&header_size), sizeof(header_size))){
         throw std::runtime_error("Failed to read SafeTensors header size: " + this->model_path);
     }
-    if (header_size == 0 || header_size > MAX_HEADER_SIZE){
+    if (header_size == 0 || header_size > kMaxSafetensorsHeaderBytes){
         throw std::runtime_error("Invalid SafeTensors header size: " + std::to_string(header_size));
     }
     const uint64_t data_offset = sizeof(header_size) + header_size;
