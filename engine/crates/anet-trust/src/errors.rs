@@ -32,6 +32,16 @@ pub enum ManifestError {
     FileNamesDifferOnlyByCase { first: String, second: String },
     #[error("Entry file {0:?} is not listed in the manifest")]
     EntryNotListed(String),
+    #[error("A split model lists {found} parts; it needs at least 2 and at most {limit}")]
+    PartCount { found: usize, limit: usize },
+    #[error("A split model's first part must be its entry file {entry:?}, not {first:?}")]
+    FirstPartIsNotEntry { entry: String, first: String },
+    #[error("Model part {0:?} is not listed in the manifest")]
+    PartNotListed(String),
+    #[error("Model part {0:?} is listed twice")]
+    DuplicatePart(String),
+    #[error("{0:?} names the projector or drafter file and cannot be a model part")]
+    PartIsAnAddedFile(String),
     #[error(
         "Role {0:?} is not a name of 1 to 64 lower-case letters, digits and hyphens without a hyphen at either end or two in a row"
     )]

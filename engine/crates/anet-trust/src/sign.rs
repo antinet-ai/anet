@@ -4,8 +4,8 @@ use crate::envelope::sign_envelope;
 use crate::errors::{ManifestError, SignError};
 use crate::keys::SignerKeyPair;
 use crate::manifest::{
-    BundleKind, FileEntry, MANIFEST_FORMAT_VERSION, MANIFEST_PAYLOAD_TYPE, Manifest, ModelRole,
-    validate_file_list, validate_file_name, validate_release,
+    BundleKind, FileEntry, MANIFEST_FORMAT_VERSION, MANIFEST_PAYLOAD_TYPE, MAX_MODEL_PARTS,
+    Manifest, ModelRole, validate_file_list, validate_file_name, validate_parts, validate_release,
 };
 use std::fs;
 use std::io::Write;
@@ -55,6 +55,35 @@ pub fn sign_bundle_directory_with_digests(
     signer: &SignerKeyPair,
     hashed_files: &[FileEntry],
 ) -> Result<Sha256Digest, SignError> {
+    sign_model_bundle(bundle_directory, spec, &[], signer, hashed_files)
+}
+
+/// `sign_bundle_directory_with_digests` for a model published in several
+/// files (specs/0154): `parts` names every part in order, the entry first,
+/// and goes into the signed manifest.
+pub fn sign_split_bundle_directory_with_digests(
+    bundle_directory: &Path,
+    spec: &BundleSpec,
+    parts: &[String],
+    signer: &SignerKeyPair,
+    hashed_files: &[FileEntry],
+) -> Result<Sha256Digest, SignError> {
+    if parts.is_empty() {
+        return Err(SignError::Manifest(ManifestError::PartCount {
+            found: 0,
+            limit: MAX_MODEL_PARTS,
+        }));
+    }
+    sign_model_bundle(bundle_directory, spec, parts, signer, hashed_files)
+}
+
+fn sign_model_bundle(
+    bundle_directory: &Path,
+    spec: &BundleSpec,
+    parts: &[String],
+    signer: &SignerKeyPair,
+    hashed_files: &[FileEntry],
+) -> Result<Sha256Digest, SignError> {
     // Everything that can be checked without file contents is checked before
     // hashing starts, because hashing a model can take minutes.
     spec.validate()?;
@@ -73,10 +102,12 @@ pub fn sign_bundle_directory_with_digests(
 
     let mut bundle_files = list_bundle_files(bundle_directory)?;
     bundle_files.sort_by(|left, right| left.name.cmp(&right.name));
-    validate_file_list(
-        bundle_files.iter().map(|file| file.name.as_str()),
-        &spec.entry,
-    )?;
+    let file_names = bundle_files
+        .iter()
+        .map(|file| file.name.as_str())
+        .collect::<Vec<_>>();
+    validate_file_list(file_names.iter().copied(), &spec.entry)?;
+    validate_parts(parts, &spec.entry, &file_names)?;
     let files = bundle_files
         .into_iter()
         .map(
@@ -95,6 +126,7 @@ pub fn sign_bundle_directory_with_digests(
         base_bundle: spec.base_bundle,
         entry: spec.entry.clone(),
         files,
+        parts: parts.to_vec(),
     };
     let payload = manifest.to_json()?;
     let envelope = sign_envelope(MANIFEST_PAYLOAD_TYPE, &payload, signer)?;

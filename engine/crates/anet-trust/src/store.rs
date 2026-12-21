@@ -117,6 +117,9 @@ pub struct BundleSummary {
     pub projector_path: Option<PathBuf>,
     /// The bundle's `draft.gguf`, when it lists one (specs/0146, BDS-3).
     pub drafter_path: Option<PathBuf>,
+    /// Every weight file of the model in the store, in order: the entry
+    /// alone, or each part of a split model (specs/0154, SPL-6).
+    pub part_paths: Vec<PathBuf>,
     pub bytes: u64,
 }
 
@@ -283,6 +286,12 @@ impl ModelStore {
                     PROJECTOR_FILE_NAME,
                 ),
                 drafter_path: listed_file_path(&entry.path(), &checked.manifest, DRAFTER_FILE_NAME),
+                part_paths: checked
+                    .manifest
+                    .model_part_names()
+                    .into_iter()
+                    .map(|name| entry.path().join(name))
+                    .collect(),
                 entry: checked.manifest.entry.clone(),
                 bytes,
             });
@@ -440,7 +449,8 @@ impl ModelStore {
         self.verified_bundle_in(digest, None)
     }
 
-    /// `verified_bundle` with the entry file in the chunk-verified form
+    /// `verified_bundle` with the model's weight files (the entry, or every
+    /// part of a split model, specs/0154 SPL-3) in the chunk-verified form
     /// where the platform makes sealed copies, so a loader that reads the
     /// model once can read the stored file without a second copy of it in
     /// memory (specs/0137, CVL-1, CVL-2). Elsewhere it is `verified_bundle`.
@@ -633,7 +643,7 @@ impl ModelStore {
             .iter()
             .map(|file| {
                 let file_guard = match entry_guard {
-                    Some(entry_guard) if file.name == checked.manifest.entry => entry_guard,
+                    Some(entry_guard) if checked.manifest.is_model_part(&file.name) => entry_guard,
                     _ => guard,
                 };
                 verify_bundle_file(&directory.join(&file.name), file, file_guard)

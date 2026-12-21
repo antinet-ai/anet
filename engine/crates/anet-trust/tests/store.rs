@@ -4,7 +4,10 @@
 
 use anet_test_support::AccessFixture;
 use anet_trust::errors::{AccessError, StoreError, VerifyError};
-use anet_trust::sign::{BundleSpec, sign_bundle_directory, sign_bundle_directory_with_digests};
+use anet_trust::sign::{
+    BundleSpec, sign_bundle_directory, sign_bundle_directory_with_digests,
+    sign_split_bundle_directory_with_digests,
+};
 use anet_trust::{
     BundleKind, DRAFTER_FILE_NAME, ENVELOPE_FILE_NAME, ModelRole, ModelStore, PROJECTOR_FILE_NAME,
     RolePatterns, SecurityLog, SecurityLogConfig, Sha256Digest, SignerKeyPair, SiteKey,
@@ -1141,4 +1144,119 @@ fn the_next_free_version_is_past_every_version_ever_imported() {
             .unwrap(),
         1
     );
+}
+
+const SPLIT_PARTS: [&str; 3] = [
+    "model.gguf",
+    "model-part-00002.gguf",
+    "model-part-00003.gguf",
+];
+
+fn split_source(site: &Site) -> (PathBuf, Sha256Digest) {
+    let directory = site.sources.join("split");
+    fs::create_dir(&directory).unwrap();
+    for (index, name) in SPLIT_PARTS.iter().enumerate() {
+        fs::write(directory.join(name), format!("part {}", index + 1)).unwrap();
+    }
+    let parts = SPLIT_PARTS.map(str::to_string);
+    let digest = sign_split_bundle_directory_with_digests(
+        &directory,
+        &base_spec(1),
+        &parts,
+        &site.vendor,
+        &[],
+    )
+    .unwrap();
+    (directory, digest)
+}
+
+/// specs/0154, SPL-2 and SPL-3: a split model's parts are signed in order,
+/// listed with the bundle, reachable in order through the verified bundle,
+/// and each is verified as the entry is.
+#[test]
+fn a_split_bundle_lists_and_verifies_every_part_in_order() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, digest) = split_source(&site);
+    store.import(&site.access.engineer, &source).unwrap();
+
+    let listed = store.list(&site.access.engineer).unwrap();
+    let expected_paths = SPLIT_PARTS
+        .iter()
+        .map(|name| fs::canonicalize(stored_file(&site, digest, name)).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(listed[0].part_paths, expected_paths);
+
+    let bundle = store.verified_bundle(digest).unwrap();
+    assert_eq!(bundle.model_part_names(), SPLIT_PARTS.to_vec());
+    let contents = bundle
+        .model_part_paths()
+        .into_iter()
+        .map(|path| fs::read(path).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        contents,
+        vec![b"part 1".to_vec(), b"part 2".to_vec(), b"part 3".to_vec()]
+    );
+    drop(bundle);
+
+    let (plain_source, plain) = site.base("plain", 2);
+    store.import(&site.access.engineer, &plain_source).unwrap();
+    let plain_bundle = store.verified_bundle(plain).unwrap();
+    assert_eq!(plain_bundle.model_part_names(), vec!["model.gguf"]);
+    drop(plain_bundle);
+
+    overwrite_read_only(
+        &stored_file(&site, digest, "model-part-00002.gguf"),
+        b"part X",
+    );
+    assert!(matches!(
+        store.verified_bundle(digest),
+        Err(StoreError::FileDigestMismatch { name }) if name == "model-part-00002.gguf"
+    ));
+}
+
+/// specs/0154, SPL-3: where sealed copies are made, every part of a split
+/// model is chunk-verified as the entry is, and no part is copied whole.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn every_part_of_a_split_bundle_is_chunk_verified() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, digest) = split_source(&site);
+    store.import(&site.access.engineer, &source).unwrap();
+
+    let bundle = store.verified_bundle_chunked(digest).unwrap();
+    let chunks = bundle
+        .model_part_chunks()
+        .expect("every part is chunk-verified");
+    assert_eq!(chunks.len(), SPLIT_PARTS.len());
+    assert_eq!(bundle.model_part_files().len(), SPLIT_PARTS.len());
+}
+
+/// specs/0154, SPL-2: the parts are checked before any file is hashed.
+#[test]
+fn a_split_bundle_with_a_part_it_does_not_hold_is_not_signed() {
+    let site = Site::new();
+    let directory = site.sources.join("missing-part");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("model.gguf"), b"part 1").unwrap();
+    let parts = [
+        "model.gguf".to_string(),
+        "model-part-00002.gguf".to_string(),
+    ];
+    let result = sign_split_bundle_directory_with_digests(
+        &directory,
+        &base_spec(1),
+        &parts,
+        &site.vendor,
+        &[],
+    );
+    assert!(matches!(
+        result,
+        Err(anet_trust::errors::SignError::Manifest(
+            anet_trust::errors::ManifestError::PartNotListed(name)
+        )) if name == "model-part-00002.gguf"
+    ));
+    assert!(!directory.join(anet_trust::ENVELOPE_FILE_NAME).exists());
 }

@@ -28,7 +28,7 @@ pub use access::{
 pub use bundle::VerifiedBundle;
 pub use digest::{Sha256Digest, Sha256Stream};
 pub use keys::{RolePatterns, SignerKeyPair, SignerPublicKeys, SiteKey, TrustAnchor, TrustAnchors};
-pub use manifest::{BundleKind, FileEntry, Manifest, ModelRole};
+pub use manifest::{BundleKind, FileEntry, MAX_MODEL_PARTS, Manifest, ModelRole};
 pub use security_log::{
     InitialKey, SecurityEvent, SecurityEventKind, SecurityLog, SecurityLogConfig,
 };

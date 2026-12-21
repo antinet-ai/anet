@@ -1,6 +1,7 @@
 use crate::ENVELOPE_FILE_NAME;
 use crate::digest::Sha256Digest;
 use crate::errors::ManifestError;
+use crate::store::{DRAFTER_FILE_NAME, PROJECTOR_FILE_NAME};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -176,7 +177,15 @@ pub struct Manifest {
     /// The file the runtime opens first, for example the GGUF file.
     pub entry: String,
     pub files: Vec<FileEntry>,
+    /// A model published in several files: every part in order, the entry
+    /// first (specs/0154). Empty for a model in one file, and then left out
+    /// of the JSON, so the manifests of one-file models keep their bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<String>,
 }
+
+/// The most parts a split model may have.
+pub const MAX_MODEL_PARTS: usize = 256;
 
 impl Manifest {
     pub fn from_json(payload: &[u8]) -> Result<Self, ManifestError> {
@@ -199,8 +208,64 @@ impl Manifest {
         validate_file_list(
             self.files.iter().map(|file| file.name.as_str()),
             &self.entry,
-        )
+        )?;
+        let names = self
+            .files
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect::<Vec<_>>();
+        validate_parts(&self.parts, &self.entry, &names)
     }
+
+    /// The model's weight files in order: the parts of a split model, or
+    /// the entry alone.
+    pub fn model_part_names(&self) -> Vec<&str> {
+        if self.parts.is_empty() {
+            return vec![self.entry.as_str()];
+        }
+        self.parts.iter().map(String::as_str).collect()
+    }
+
+    pub fn is_model_part(&self, name: &str) -> bool {
+        self.model_part_names().contains(&name)
+    }
+}
+
+/// The rules for a split model's parts (specs/0154, SPL-2), checked against
+/// the names of the bundle's files.
+pub fn validate_parts(
+    parts: &[String],
+    entry: &str,
+    file_names: &[&str],
+) -> Result<(), ManifestError> {
+    if parts.is_empty() {
+        return Ok(());
+    }
+    if parts.len() < 2 || parts.len() > MAX_MODEL_PARTS {
+        return Err(ManifestError::PartCount {
+            found: parts.len(),
+            limit: MAX_MODEL_PARTS,
+        });
+    }
+    if parts[0] != entry {
+        return Err(ManifestError::FirstPartIsNotEntry {
+            entry: entry.to_string(),
+            first: parts[0].clone(),
+        });
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for part in parts {
+        if part == PROJECTOR_FILE_NAME || part == DRAFTER_FILE_NAME {
+            return Err(ManifestError::PartIsAnAddedFile(part.clone()));
+        }
+        if !file_names.contains(&part.as_str()) {
+            return Err(ManifestError::PartNotListed(part.clone()));
+        }
+        if !seen.insert(part.as_str()) {
+            return Err(ManifestError::DuplicatePart(part.clone()));
+        }
+    }
+    Ok(())
 }
 
 /// The parts of a manifest the signer states, checked apart from the file
@@ -310,6 +375,7 @@ mod tests {
                 size: 3,
                 sha256: Sha256Digest::of_bytes(b"abc"),
             }],
+            parts: Vec::new(),
         }
     }
 
@@ -477,5 +543,106 @@ mod tests {
         let parsed: ModelRole = serde_json::from_str("\"sensor-pattern\"").unwrap();
         assert_eq!(parsed.to_string(), "sensor-pattern");
         assert!(serde_json::from_str::<ModelRole>("\"Bad Role\"").is_err());
+    }
+
+    fn split_manifest(parts: &[&str]) -> Manifest {
+        let mut manifest = base_manifest();
+        manifest.files = [
+            "model.gguf",
+            "model-part-00002.gguf",
+            "model-part-00003.gguf",
+        ]
+        .iter()
+        .map(|name| FileEntry {
+            name: name.to_string(),
+            size: 3,
+            sha256: Sha256Digest::of_bytes(name.as_bytes()),
+        })
+        .collect();
+        manifest.parts = parts.iter().map(|part| part.to_string()).collect();
+        manifest
+    }
+
+    /// specs/0154, SPL-2: a one-file manifest has no `parts` key, so its
+    /// bytes and the digests of stored bundles are what they were.
+    #[test]
+    fn a_manifest_without_parts_keeps_its_bytes() {
+        let json = String::from_utf8(base_manifest().to_json().unwrap()).unwrap();
+        assert!(!json.contains("parts"), "{json}");
+        assert_eq!(base_manifest().model_part_names(), vec!["model.gguf"]);
+    }
+
+    #[test]
+    fn a_split_manifest_round_trips_with_its_parts_in_order() {
+        let manifest = split_manifest(&[
+            "model.gguf",
+            "model-part-00002.gguf",
+            "model-part-00003.gguf",
+        ]);
+        let json = manifest.to_json().unwrap();
+        let read = Manifest::from_json(&json).unwrap();
+        assert_eq!(read, manifest);
+        assert_eq!(
+            read.model_part_names(),
+            vec![
+                "model.gguf",
+                "model-part-00002.gguf",
+                "model-part-00003.gguf"
+            ]
+        );
+        assert!(read.is_model_part("model-part-00003.gguf"));
+    }
+
+    #[test]
+    fn each_parts_rule_is_enforced() {
+        let refused = |parts: &[&str]| split_manifest(parts).validate().unwrap_err();
+        assert!(matches!(
+            refused(&["model.gguf"]),
+            ManifestError::PartCount { found: 1, .. }
+        ));
+        assert!(matches!(
+            refused(&["model-part-00002.gguf", "model.gguf"]),
+            ManifestError::FirstPartIsNotEntry { .. }
+        ));
+        assert!(matches!(
+            refused(&["model.gguf", "model-part-00009.gguf"]),
+            ManifestError::PartNotListed(name) if name == "model-part-00009.gguf"
+        ));
+        assert!(matches!(
+            refused(&["model.gguf", "model-part-00002.gguf", "model-part-00002.gguf"]),
+            ManifestError::DuplicatePart(name) if name == "model-part-00002.gguf"
+        ));
+        let mut with_projector = split_manifest(&["model.gguf", PROJECTOR_FILE_NAME]);
+        with_projector.files.push(FileEntry {
+            name: PROJECTOR_FILE_NAME.to_string(),
+            size: 3,
+            sha256: Sha256Digest::of_bytes(b"projector"),
+        });
+        assert!(matches!(
+            with_projector.validate().unwrap_err(),
+            ManifestError::PartIsAnAddedFile(_)
+        ));
+        let too_many = (0..=MAX_MODEL_PARTS)
+            .map(|index| format!("model-part-{index:05}.gguf"))
+            .collect::<Vec<_>>();
+        let mut over_limit = base_manifest();
+        over_limit.parts = std::iter::once("model.gguf".to_string())
+            .chain(too_many)
+            .collect();
+        assert!(matches!(
+            over_limit.validate().unwrap_err(),
+            ManifestError::PartCount { .. }
+        ));
+    }
+
+    #[test]
+    fn a_manifest_with_an_unknown_parts_shape_is_refused() {
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&base_manifest().to_json().unwrap()).unwrap();
+        value["parts"] = serde_json::json!("model.gguf");
+        assert!(matches!(
+            Manifest::from_json(&serde_json::to_vec(&value).unwrap()).unwrap_err(),
+            ManifestError::Malformed(_)
+        ));
     }
 }

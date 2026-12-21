@@ -26,6 +26,9 @@ pub struct VerifiedBundle {
     signer: String,
     files: Vec<VerifiedFile>,
     entry_index: usize,
+    /// Indices into `files` of the model's weight files in order: the
+    /// entry alone, or every part of a split model (specs/0154).
+    part_indices: Vec<usize>,
     security_log: Arc<SecurityLog>,
     access: Arc<AccessControl>,
 }
@@ -223,12 +226,23 @@ impl VerifiedBundle {
             .iter()
             .position(|file| file.name == manifest.entry)
             .ok_or_else(|| ManifestError::EntryNotListed(manifest.entry.clone()))?;
+        let part_indices = manifest
+            .model_part_names()
+            .into_iter()
+            .map(|name| {
+                files
+                    .iter()
+                    .position(|file| file.name == name)
+                    .ok_or_else(|| ManifestError::PartNotListed(name.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             digest,
             manifest,
             signer,
             files,
             entry_index,
+            part_indices,
             security_log,
             access,
         })
@@ -340,6 +354,43 @@ impl VerifiedBundle {
             FileGuard::ChunkVerified(chunks) => Some(chunks),
             _ => None,
         }
+    }
+
+    /// The model's weight files in order (specs/0154): the entry alone, or
+    /// every part of a split model. Each is protected as the entry is.
+    pub fn model_part_names(&self) -> Vec<&str> {
+        self.manifest.model_part_names()
+    }
+
+    /// The paths of the model's weight files in order, borrowed from the
+    /// bundle for the same reason as `entry_path`.
+    pub fn model_part_paths(&self) -> Vec<&Path> {
+        self.part_indices
+            .iter()
+            .map(|index| self.files[*index].path())
+            .collect()
+    }
+
+    /// The handles the model's weight files were verified through, in order.
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
+    pub fn model_part_files(&self) -> Vec<&std::fs::File> {
+        self.part_indices
+            .iter()
+            .map(|index| self.files[*index].handle())
+            .collect()
+    }
+
+    /// The model's weight files in the chunk-verified form, in order, where
+    /// the bundle was verified in that form.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn model_part_chunks(&self) -> Option<Vec<&crate::verified_chunks::VerifiedChunks>> {
+        self.part_indices
+            .iter()
+            .map(|index| match &self.files[*index].guard {
+                FileGuard::ChunkVerified(chunks) => Some(chunks),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The directory the files are loaded from when they are not sealed
