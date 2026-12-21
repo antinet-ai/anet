@@ -33,7 +33,7 @@ public:
         m_message_header.status = status;
         m_message_header.size = static_cast<uint32_t>(response.size());
         TRY(auto message_buffer, m_client_connection->allocate_message_buffer());
-        RpcConnection::fill_message_buffer(message_buffer, m_message_header, response.as_view());
+        CHECK_SUCCESS(RpcConnection::fill_message_buffer(message_buffer, m_message_header, response.as_view()));
 
         std::unique_lock<std::mutex> lock(*m_mutex);
 

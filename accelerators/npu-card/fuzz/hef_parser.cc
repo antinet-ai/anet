@@ -5,10 +5,42 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <type_traits>
+#include <unordered_set>
+
+namespace {
+
+template <typename T, typename = void>
+struct HasParseHefForTransfer : std::false_type {};
+
+template <typename T>
+struct HasParseHefForTransfer<
+    T,
+    std::void_t<decltype(T::parse_hef_for_transfer(
+        std::declval<const anet_accel_rt::MemoryView &>(),
+        std::declval<const std::unordered_set<std::string> &>()))>> : std::true_type {};
+
+template <typename HefT>
+void fuzz_parse_for_transfer(const anet_accel_rt::MemoryView &view)
+{
+    if constexpr (HasParseHefForTransfer<HefT>::value) {
+        static const std::unordered_set<std::string> local_resources = {
+            "tokenizer",
+            "hailo-config.json",
+        };
+        auto transfer = HefT::parse_hef_for_transfer(view, local_resources);
+        (void)transfer;
+    }
+}
+
+} // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
-    auto hef = anet_accel_rt::Hef::create(anet_accel_rt::MemoryView::create_const(data, size));
+    const auto view = anet_accel_rt::MemoryView::create_const(data, size);
+    fuzz_parse_for_transfer<anet_accel_rt::Hef>(view);
+    auto hef = anet_accel_rt::Hef::create(view);
     if (!hef) {
         return 0;
     }

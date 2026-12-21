@@ -48,15 +48,22 @@ Expected<BufferPtr> RpcConnection::allocate_message_buffer()
     return buffer;
 }
 
-void RpcConnection::fill_message_buffer(BufferPtr buffer, const rpc_message_header_t &header, const MemoryView &body)
+anet_accel_status RpcConnection::fill_message_buffer(BufferPtr buffer, const rpc_message_header_t &header, const MemoryView &body)
 {
+    CHECK(body.size() <= MAX_BODY_SIZE, ANET_ACCEL_INVALID_ARGUMENT,
+        "RPC message body size ({}) exceeds maximum ({})", body.size(), MAX_BODY_SIZE);
+    CHECK(buffer->size() >= sizeof(header) + body.size(), ANET_ACCEL_INSUFFICIENT_BUFFER,
+        "RPC message buffer size ({}) is smaller than header + body ({})", buffer->size(), sizeof(header) + body.size());
     auto &dma_header = *reinterpret_cast<rpc_message_header_t*>(buffer->data());
     dma_header.magic = RPC_MESSAGE_MAGIC;
     dma_header.size = static_cast<uint32_t>(body.size());
     dma_header.message_id = header.message_id;
     dma_header.action_id = header.action_id;
     dma_header.status = header.status;
-    memcpy(buffer->data() + sizeof(header), body.data(), body.size());
+    if (body.size() > 0) {
+        memcpy(buffer->data() + sizeof(header), body.data(), body.size());
+    }
+    return ANET_ACCEL_SUCCESS;
 }
 
 Expected<BufferPtr> RpcConnection::read_message()

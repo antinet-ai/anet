@@ -50,11 +50,29 @@ nlohmann::json parse_json_no_throw(const std::string &text)
 // Returns the index of the '}' matching the '{' at open_brace, or std::string::npos if unbalanced.
 size_t find_matching_brace(const std::string &text, size_t open_brace)
 {
+    if ((open_brace >= text.size()) || ('{' != text[open_brace])) {
+        return std::string::npos;
+    }
     size_t depth = 0;
+    bool in_string = false;
+    bool escaped = false;
     for (size_t i = open_brace; i < text.size(); ++i) {
-        if ('{' == text[i]) {
+        const char c = text[i];
+        if (in_string) {
+            if (escaped) {
+                escaped = false;
+            } else if ('\\' == c) {
+                escaped = true;
+            } else if ('"' == c) {
+                in_string = false;
+            }
+            continue;
+        }
+        if ('"' == c) {
+            in_string = true;
+        } else if ('{' == c) {
             ++depth;
-        } else if ('}' == text[i]) {
+        } else if ('}' == c) {
             --depth;
             if (0 == depth) {
                 return i;
@@ -139,9 +157,14 @@ std::optional<ToolCall> tool_call_from_json(const nlohmann::json &object)
         const auto &arguments = object[args_key];
         if (arguments.is_string()) {
             const auto parsed = parse_json_no_throw(arguments.get<std::string>());
-            out.arguments = parsed.is_object() ? parsed : nlohmann::json::object();
+            if (parsed.is_discarded() || !parsed.is_object()) {
+                return std::nullopt;
+            }
+            out.arguments = parsed;
         } else if (arguments.is_object()) {
             out.arguments = arguments;
+        } else {
+            return std::nullopt;
         }
     }
     return out;
@@ -298,26 +321,23 @@ ToolCallParseResult parse_bare_json(const std::string &text, const std::string &
     return result;
 }
 
-// Probes the chat template to learn the tool-call wrapper. Returns the derived {call_start, call_end} on
-// success, or the default delimiters on any failure
+// Probes the chat template to learn the tool-call wrapper. Throws if the chat template itself is
+// invalid; returns the derived {call_start, call_end} on match, or the default delimiters when the
+// template renders a non-wrapped or name-outside-JSON shape.
 std::pair<std::string, std::string> derive_delimiters(const std::string &chat_template)
 {
-    try {
-        minja::chat_template tmpl(chat_template, "", "");
+    minja::chat_template tmpl(chat_template, "", "");
 
-        nlohmann::ordered_json user_message = {{"role", "user"}, {"content", "hi"}};
-        nlohmann::ordered_json gen_messages = nlohmann::ordered_json::array({user_message});
-        const auto gen_prompt_render = render_template(tmpl, gen_messages, /* add_generation_prompt = */ true);
-        if (gen_prompt_render) {
-            const auto probe = render_probe(tmpl, *gen_prompt_render);
-            if (probe) {
-                if (auto derived = derive_from_emitted(*probe)) {
-                    return *derived;
-                }
+    nlohmann::ordered_json user_message = {{"role", "user"}, {"content", "hi"}};
+    nlohmann::ordered_json gen_messages = nlohmann::ordered_json::array({user_message});
+    const auto gen_prompt_render = render_template(tmpl, gen_messages, /* add_generation_prompt = */ true);
+    if (gen_prompt_render) {
+        const auto probe = render_probe(tmpl, *gen_prompt_render);
+        if (probe) {
+            if (auto derived = derive_from_emitted(*probe)) {
+                return *derived;
             }
         }
-    } catch (const std::exception &) {
-        // Fall through to the default delimiters.
     }
     return {DEFAULT_TOOL_CALL_PREFIX, DEFAULT_TOOL_CALL_SUFFIX};
 }

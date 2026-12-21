@@ -203,7 +203,7 @@ Expected<message_id_t> Client::execute_request_async_impl(uint32_t action_id, co
     header.status = ANET_ACCEL_UNINITIALIZED;
 
     TRY(auto message_buffer, m_connection->allocate_message_buffer());
-    RpcConnection::fill_message_buffer(message_buffer, header, request);
+    CHECK_SUCCESS(RpcConnection::fill_message_buffer(message_buffer, header, request));
 
     TransferRequest transfer_request;
     transfer_request.callback = [message_buffer] (anet_accel_status status) {

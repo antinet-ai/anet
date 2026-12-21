@@ -152,7 +152,10 @@ extern "C" int anet_card_lm_generate(anet_card_language_model *model, const char
                 // Once the first tokens are out the prompt is read: what the context gained beyond
                 // the tokens generated is the prompt (specs/0094 CCR-3).
                 const size_t usage = stream.context_usage();
-                const size_t prompt = usage - before - static_cast<size_t>(event.tokens);
+                const size_t generated = static_cast<size_t>(event.tokens);
+                const size_t prompt = (usage > before && (usage - before) > generated)
+                                          ? (usage - before - generated)
+                                          : 0;
                 if (on_prompted(context, static_cast<uint32_t>(prompt), static_cast<uint32_t>(before)) != 0) {
                     stream.abort();
                     stopped = true;

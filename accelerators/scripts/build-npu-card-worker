@@ -2,8 +2,11 @@
 # Builds the NPU card worker `anet-npu-card` and the card runtime library it links, for one runtime
 # line and one Linux platform (specs/0088 NPC-11), in the release build image of specs/0079
 # (glibc 2.34), so the worker runs wherever `anet` runs. The runtime builds from the repository and
-# the pinned externals of vendor/accelerators/; the crates come from the network with the locked
-# digests, as in a release build. Writes both files and their SHA-256 to the output folder.
+# the pinned externals of vendor/accelerators/. By default Cargo fetches crates with --locked digests
+# because the repository does not vendor Rust crates and the release build image has no pre-populated
+# Cargo cache (blocking unconditional --network none). Set CARGO_OFFLINE_HOME to a populated Cargo
+# cache directory to run the container with --network none and cargo build --locked --offline.
+# Writes both files and their SHA-256 to the output folder.
 #
 # Usage: accelerators/scripts/build-npu-card-worker <line-4|line-5> <linux-aarch64|linux-x86_64> <output folder>
 set -euo pipefail
@@ -38,14 +41,30 @@ if ! docker image inspect "$release_image" >/dev/null 2>&1; then
     "$repository/release/linux-build" >/dev/null
 fi
 mkdir -p "$output"
-docker run --rm --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME=/tmp \
-  -e "LINE=$line" -e "LINE_NUMBER=$line_number" \
+docker_net_args=()
+cargo_mount_args=()
+cargo_offline_flag=""
+if [ -n "${CARGO_OFFLINE_HOME:-}" ]; then
+  if [ ! -d "$CARGO_OFFLINE_HOME" ]; then
+    echo "build-npu-card-worker: CARGO_OFFLINE_HOME ($CARGO_OFFLINE_HOME) is not a directory" >&2
+    exit 1
+  fi
+  docker_net_args+=(--network none)
+  cargo_mount_args+=(-v "$(cd "$CARGO_OFFLINE_HOME" && pwd):/cargo-home-source:ro")
+  cargo_offline_flag="--offline"
+fi
+docker run --rm ${docker_net_args[@]+"${docker_net_args[@]}"} --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -e "LINE=$line" -e "LINE_NUMBER=$line_number" -e "CARGO_OFFLINE_FLAG=$cargo_offline_flag" \
   -e CARGO_TARGET_DIR=/tmp/target -e CARGO_HOME=/tmp/cargo-home \
   -v "$repository:/source:ro" \
   -v "$repository/vendor/accelerators/$externals:/externals-source:ro" \
+  ${cargo_mount_args[@]+"${cargo_mount_args[@]}"} \
   -v "$(cd "$output" && pwd):/out" \
   -w /source/engine "$release_image" bash -c '
     set -euo pipefail
+    if [ -d /cargo-home-source ]; then
+      cp -r /cargo-home-source /tmp/cargo-home
+    fi
     # The runtime build compiles protobuf inside the externals folder, so it works on a copy.
     cp -r /externals-source /tmp/externals
     # CMake 4 refuses projects that ask for compatibility with releases before 3.5, which some of
@@ -89,7 +108,8 @@ docker run --rm --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME
       cp -r /tmp/externals/minja-src/include/minja /tmp/runtime/include/
     fi
     ANET_NPU_CARD_RUNTIME=/tmp/runtime ANET_NPU_CARD_LINE="$LINE_NUMBER" \
-      cargo build --release --locked -p anet-npu-card --features runtime --bin anet-npu-card
+      cargo build --release --locked ${CARGO_OFFLINE_FLAG:+"$CARGO_OFFLINE_FLAG"} \
+        -p anet-npu-card --features runtime --bin anet-npu-card
     needed="$(readelf -d /tmp/target/release/anet-npu-card | sed -n "s/.*(NEEDED).*\[\(.*\)\]/\1/p")"
     printf "%s\n" "$needed" | grep -qx "$soname" \
       || { echo "build-npu-card-worker: anet-npu-card does not link $soname" >&2; exit 1; }

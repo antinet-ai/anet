@@ -298,10 +298,12 @@ Expected<sockaddr_un> OsSession::get_localhost_server_addr()
     std::string addr = tmp_path + HRT_UNIX_SOCKET_FILE_NAME;
 
     struct sockaddr_un server_addr;
+    CHECK(addr.size() < sizeof(server_addr.sun_path), ANET_ACCEL_INVALID_ARGUMENT,
+        "Unix socket path length ({}) exceeds sun_path capacity ({})", addr.size(), sizeof(server_addr.sun_path) - 1);
 
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sun_family = AF_UNIX;
-    strncpy(server_addr.sun_path, addr.c_str(), addr.size());
+    memcpy(server_addr.sun_path, addr.c_str(), addr.size() + 1);
 
     return server_addr;
 }

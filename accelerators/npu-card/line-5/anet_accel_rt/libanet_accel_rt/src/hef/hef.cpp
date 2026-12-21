@@ -413,8 +413,9 @@ anet_accel_status Hef::Impl::validate_hef_header(const hef__header_t &header, co
     CHECK((HEADER_VERSION_1 == header.version), ANET_ACCEL_INTERNAL_FAILURE,
         "HEF version does not match. Should be {} but detected {}", HEADER_VERSION_1, header.version);
 
-    CHECK(hef_file_residue_size == header.hef_proto_size + header.distinct.v1.ccws_size, ANET_ACCEL_HEF_FILE_CORRUPTED,
-        "HEF file length does not match");
+    CHECK(header.hef_proto_size <= hef_file_residue_size &&
+        header.distinct.v1.ccws_size == static_cast<uint64_t>(hef_file_residue_size - header.hef_proto_size),
+        ANET_ACCEL_HEF_FILE_CORRUPTED, "HEF file length does not match");
 
     CHECK(ANET_ACCEL_CHECKSUM_MATCHES(0 == memcmp(&crc_32, &header.distinct.v1.crc, sizeof(crc_32))), ANET_ACCEL_HEF_FILE_CORRUPTED,
         "HEF crc does not match");
@@ -433,14 +434,18 @@ anet_accel_status Hef::Impl::validate_hef_header(const hef__header_t &header, co
         non_proto_size = header.distinct.v2.ccws_size;
         xxh3_64bits_from_hef = header.distinct.v2.xxh3_64bits;
     } else if (HEADER_VERSION_3 == header.version) {
+        CHECK(header.distinct.v3.ccws_size_with_padding <=
+            std::numeric_limits<uint64_t>::max() - header.distinct.v3.additional_info_size,
+            ANET_ACCEL_HEF_FILE_CORRUPTED, "HEF file length overflow");
         non_proto_size = header.distinct.v3.ccws_size_with_padding + header.distinct.v3.additional_info_size;
         xxh3_64bits_from_hef = header.distinct.v3.xxh3_64bits;
     } else {
         LOGGER__ERROR("Invalid HEF version");
         return ANET_ACCEL_HEF_NOT_SUPPORTED;
     }
-    CHECK(hef_file_residue_size == header.hef_proto_size + non_proto_size, ANET_ACCEL_HEF_FILE_CORRUPTED,
-       "HEF file length does not match");
+    CHECK(header.hef_proto_size <= hef_file_residue_size &&
+        non_proto_size == static_cast<uint64_t>(hef_file_residue_size - header.hef_proto_size),
+        ANET_ACCEL_HEF_FILE_CORRUPTED, "HEF file length does not match");
 
     CHECK(ANET_ACCEL_CHECKSUM_MATCHES(0 == memcmp(&calculated_xxh3_64bits, &xxh3_64bits_from_hef, sizeof(calculated_xxh3_64bits))), ANET_ACCEL_HEF_FILE_CORRUPTED,
         "HEF xxhash does not match, calculated: {}, expected: {}", calculated_xxh3_64bits, xxh3_64bits_from_hef);
@@ -4364,24 +4369,40 @@ Expected<Hef::HefParseForTransferResult> Hef::Impl::parse_hef_for_transfer(std::
     const std::unordered_set<std::string> &local_resources)
 {
     CHECK_SUCCESS(hef_reader->open());
+    TRY(const auto total_size_raw, hef_reader->get_size());
+    const uint64_t total_size = static_cast<uint64_t>(total_size_raw);
+    CHECK(total_size >= HEF_HEADER_SIZE_V3, ANET_ACCEL_HEF_FILE_CORRUPTED,
+        "HEF size ({}) is smaller than v3 header ({})", total_size, HEF_HEADER_SIZE_V3);
 
     // Read and parse the HEF header and proto to extract external resources
     hef__header_t hef_header = {};
     CHECK_SUCCESS(hef_reader->read(reinterpret_cast<uint8_t*>(&hef_header), HEF_COMMON_SIZE));
+
+    const auto magic = BYTE_ORDER__htonl(hef_header.magic);
+    CHECK(HEADER_MAGIC == magic, ANET_ACCEL_HEF_NOT_SUPPORTED,
+        "HEF magic does not match. Should be {:x} but detected magic - {:x}", HEADER_MAGIC, magic);
 
     auto hef_version = BYTE_ORDER__htonl(hef_header.version);
     CHECK(hef_version >= HEADER_VERSION_3, ANET_ACCEL_HEF_NOT_SUPPORTED,
         "Only HEF version 3 and higher is supported. Current version: {}", hef_version);
 
     CHECK_SUCCESS(hef_reader->read(reinterpret_cast<uint8_t*>(&hef_header.distinct), sizeof(hef__header_distinct_t::v3)));
-    auto proto_size = BYTE_ORDER__htonl(hef_header.hef_proto_size);
-    auto padding_size = BYTE_ORDER__htonl(hef_header.distinct.v3.hef_padding_size);
-    auto ccws_size_with_padding = BYTE_ORDER__htonll(hef_header.distinct.v3.ccws_size_with_padding);
-    size_t offset_zero_point = HEF_HEADER_SIZE_V3 + proto_size + padding_size;
+    const uint64_t proto_size = BYTE_ORDER__htonl(hef_header.hef_proto_size);
+    const uint64_t padding_size = BYTE_ORDER__htonl(hef_header.distinct.v3.hef_padding_size);
+    const uint64_t ccws_size_with_padding = BYTE_ORDER__htonll(hef_header.distinct.v3.ccws_size_with_padding);
+
+    constexpr uint64_t MAX_PROTO_SIZE = 64ULL * 1024 * 1024;
+    CHECK(proto_size <= MAX_PROTO_SIZE, ANET_ACCEL_HEF_FILE_CORRUPTED,
+        "HEF proto size ({}) exceeds maximum ({})", proto_size, MAX_PROTO_SIZE);
+    CHECK(proto_size <= total_size - HEF_HEADER_SIZE_V3, ANET_ACCEL_HEF_FILE_CORRUPTED,
+        "HEF proto size ({}) exceeds remaining size ({})", proto_size, total_size - HEF_HEADER_SIZE_V3);
+    CHECK(padding_size <= total_size - HEF_HEADER_SIZE_V3 - proto_size, ANET_ACCEL_HEF_FILE_CORRUPTED,
+        "HEF padding size ({}) exceeds remaining size", padding_size);
+    const uint64_t offset_zero_point = HEF_HEADER_SIZE_V3 + proto_size + padding_size;
 
     // Read and parse the proto message
-    TRY(auto proto_buffer, Buffer::create_shared(proto_size));
-    CHECK_SUCCESS(hef_reader->read(proto_buffer->data(), proto_size));
+    TRY(auto proto_buffer, Buffer::create_shared(static_cast<size_t>(proto_size)));
+    CHECK_SUCCESS(hef_reader->read(proto_buffer->data(), static_cast<size_t>(proto_size)));
     auto arena = std::make_unique<google::protobuf::Arena>();
     ProtoHEFHef* hef_message = google::protobuf::Arena::CreateMessage<ProtoHEFHef>(arena.get());
     auto parse_result = hef_message->ParseFromArray(proto_buffer->data(), static_cast<int>(proto_size));
@@ -4391,25 +4412,29 @@ Expected<Hef::HefParseForTransferResult> Hef::Impl::parse_hef_for_transfer(std::
     std::vector<HefChunksInfo> chunks_to_send;
 
     // 1. Header + Proto + Padding chunk
-    size_t header_proto_padding_size = HEF_HEADER_SIZE_V3 + proto_size + padding_size;
+    const uint64_t header_proto_padding_size = offset_zero_point;
     chunks_to_send.emplace_back(generative::HEADER_PROTO_PADDING, header_proto_padding_size, 0);
 
     // 2. External resources chunks_to_send and extract their data, not including local resources
     std::map<std::string, BufferPtr> local_resources_buffers;
     for (const auto &external_resource : hef_message->external_resources()) {
         const auto &resource_name = external_resource.name();
-        const auto resource_size = external_resource.size();
-        const auto relative_resource_offset = external_resource.offset();
-        const size_t absolute_offset = offset_zero_point + relative_resource_offset;
+        const uint64_t resource_size = external_resource.size();
+        const uint64_t relative_resource_offset = external_resource.offset();
+        CHECK(relative_resource_offset <= total_size - offset_zero_point, ANET_ACCEL_HEF_FILE_CORRUPTED,
+            "Resource '{}' offset ({}) exceeds HEF size", resource_name, relative_resource_offset);
+        const uint64_t absolute_offset = offset_zero_point + relative_resource_offset;
+        CHECK(resource_size <= total_size - absolute_offset, ANET_ACCEL_HEF_FILE_CORRUPTED,
+            "Resource '{}' size ({}) exceeds remaining HEF size", resource_name, resource_size);
         if (contains(local_resources, resource_name)) {
             // Read external resource data
-            TRY(auto resource_buffer, Buffer::create_shared(resource_size));
-            CHECK_SUCCESS(hef_reader->seek(absolute_offset));
-            CHECK_SUCCESS(hef_reader->read(resource_buffer->data(), resource_size));
+            TRY(auto resource_buffer, Buffer::create_shared(static_cast<size_t>(resource_size)));
+            CHECK_SUCCESS(hef_reader->seek(static_cast<size_t>(absolute_offset)));
+            CHECK_SUCCESS(hef_reader->read(resource_buffer->data(), static_cast<size_t>(resource_size)));
 
             const uint64_t resource_checksum = external_resource.xxhash();
             if (resource_checksum != 0) {
-                TRY(auto resource_checksum_result, Xxhash::calc_xxh3_on_buffer(MemoryView::create_const(resource_buffer->data(), resource_size)));
+                TRY(auto resource_checksum_result, Xxhash::calc_xxh3_on_buffer(MemoryView::create_const(resource_buffer->data(), static_cast<size_t>(resource_size))));
                 CHECK(resource_checksum == resource_checksum_result, ANET_ACCEL_HEF_FILE_CORRUPTED,
                     "Resource '{}' checksum does not match", resource_name);
             }
@@ -4422,8 +4447,10 @@ Expected<Hef::HefParseForTransferResult> Hef::Impl::parse_hef_for_transfer(std::
     // 3. CCWs chunk
     CHECK(ccws_size_with_padding >= padding_size, ANET_ACCEL_HEF_FILE_CORRUPTED,
         "Invalid HEF - ccws size  (with padding - {}) is smaller than padding size ({})", ccws_size_with_padding, padding_size);
-    size_t ccws_size = ccws_size_with_padding - padding_size;
-    size_t ccws_offset = offset_zero_point;
+    const uint64_t ccws_size = ccws_size_with_padding - padding_size;
+    const uint64_t ccws_offset = offset_zero_point;
+    CHECK(ccws_size <= total_size - ccws_offset, ANET_ACCEL_HEF_FILE_CORRUPTED,
+        "Invalid HEF - ccws size ({}) exceeds remaining HEF size ({})", ccws_size, total_size - ccws_offset);
     chunks_to_send.emplace_back(generative::CCWS, ccws_size, ccws_offset);
 
     Hef::HefParseForTransferResult result;
@@ -4434,6 +4461,8 @@ Expected<Hef::HefParseForTransferResult> Hef::Impl::parse_hef_for_transfer(std::
     // Compute the minimum buffer size needed to hold all chunks at their original file offsets.
     result.total_hef_size = 0;
     for (const auto &chunk : result.chunks) {
+        CHECK(chunk.size <= std::numeric_limits<uint64_t>::max() - chunk.offset, ANET_ACCEL_HEF_FILE_CORRUPTED,
+            "Invalid HEF - chunk '{}' offset + size overflow", chunk.name);
         result.total_hef_size = std::max(result.total_hef_size, chunk.offset + chunk.size);
     }
 

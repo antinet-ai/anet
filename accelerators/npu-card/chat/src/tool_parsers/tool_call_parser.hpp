@@ -25,8 +25,9 @@ struct ToolCallParseResult {
 };
 
 // Parses content and tool calls from complete model output. At construction it probes the chat
-// template to learn the tool-call wrapper (fallback: <tool_call> / bare-JSON). No-throw: anything
-// that doesn't parse as a tool call is returned as content.
+// template to learn the tool-call wrapper (throwing if the template is invalid; falling back to
+// <tool_call> / bare-JSON only when a valid template renders no wrapped call). parse() is no-throw:
+// anything that does not parse as a valid tool call is returned as content.
 class ToolCallParser
 {
 public:

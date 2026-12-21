@@ -427,8 +427,9 @@ anet_accel_status Hef::Impl::validate_hef_header(const hef__header_t &header, co
     CHECK((HEADER_VERSION_1 == header.version), ANET_ACCEL_INTERNAL_FAILURE,
         "HEF version does not match. Should be {} but detected {}", HEADER_VERSION_1, header.version);
 
-    CHECK(hef_file_residue_size == header.hef_proto_size + header.distinct.v1.ccws_size, ANET_ACCEL_HEF_FILE_CORRUPTED,
-        "HEF file length does not match");
+    CHECK(header.hef_proto_size <= hef_file_residue_size &&
+        header.distinct.v1.ccws_size == static_cast<uint64_t>(hef_file_residue_size - header.hef_proto_size),
+        ANET_ACCEL_HEF_FILE_CORRUPTED, "HEF file length does not match");
 
     CHECK(ANET_ACCEL_CHECKSUM_MATCHES(0 == memcmp(&crc_32, &header.distinct.v1.crc, sizeof(crc_32))), ANET_ACCEL_HEF_FILE_CORRUPTED,
         "HEF crc does not match");
@@ -447,14 +448,18 @@ anet_accel_status Hef::Impl::validate_hef_header(const hef__header_t &header, co
         non_proto_size = header.distinct.v2.ccws_size;
         xxh3_64bits_from_hef = header.distinct.v2.xxh3_64bits;
     } else if (HEADER_VERSION_3 == header.version) {
+        CHECK(header.distinct.v3.ccws_size_with_padding <=
+            std::numeric_limits<uint64_t>::max() - header.distinct.v3.additional_info_size,
+            ANET_ACCEL_HEF_FILE_CORRUPTED, "HEF file length overflow");
         non_proto_size = header.distinct.v3.ccws_size_with_padding + header.distinct.v3.additional_info_size;
         xxh3_64bits_from_hef = header.distinct.v3.xxh3_64bits;
     } else {
         LOGGER__ERROR("Invalid HEF version");
         return ANET_ACCEL_HEF_NOT_SUPPORTED;
     }
-    CHECK(hef_file_residue_size == header.hef_proto_size + non_proto_size, ANET_ACCEL_HEF_FILE_CORRUPTED,
-       "HEF file length does not match");
+    CHECK(header.hef_proto_size <= hef_file_residue_size &&
+        non_proto_size == static_cast<uint64_t>(hef_file_residue_size - header.hef_proto_size),
+        ANET_ACCEL_HEF_FILE_CORRUPTED, "HEF file length does not match");
 
     CHECK(ANET_ACCEL_CHECKSUM_MATCHES(0 == memcmp(&calculated_xxh3_64bits, &xxh3_64bits_from_hef, sizeof(calculated_xxh3_64bits))), ANET_ACCEL_HEF_FILE_CORRUPTED,
         "HEF xxhash does not match, calculated: {}, expected: {}", calculated_xxh3_64bits, xxh3_64bits_from_hef);

@@ -64,7 +64,7 @@ public:
     ~RpcConnection() = default;
 
     Expected<BufferPtr> allocate_message_buffer();
-    static void fill_message_buffer(BufferPtr buffer, const rpc_message_header_t &header, const MemoryView &body);
+    static anet_accel_status fill_message_buffer(BufferPtr buffer, const rpc_message_header_t &header, const MemoryView &body);
 
     Expected<BufferPtr> read_message();
     std::tuple<rpc_message_header_t, MemoryView> parse_message(BufferPtr buffer);
