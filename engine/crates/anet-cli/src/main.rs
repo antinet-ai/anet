@@ -1180,13 +1180,15 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
         }
         return send_signed_bundle(&options, Path::new(file), "/v1/bundles").await;
     }
+    let split = split_parts_of(Path::new(file))?;
     let mut client = connect(&options).await?;
-    // Without --name the file's own name is used, and without --version
-    // the service takes the store's next free one (specs/0147, TWI-13);
-    // both are said below.
-    let name = match &options.name {
-        Some(name) => name.clone(),
-        None => name_from_file(Path::new(file))?,
+    // Without --name the file's own name is used, a split model's without
+    // its part number, and without --version the service takes the store's
+    // next free one (specs/0147, TWI-13); both are said below.
+    let name = match (&options.name, &split) {
+        (Some(name), _) => name.clone(),
+        (None, Some(split)) => name_from_file(Path::new(&format!("{}.gguf", split.prefix)))?,
+        (None, None) => name_from_file(Path::new(file))?,
     };
     if options.for_board != options.ports.is_some() {
         return Err(CliError::Usage(
@@ -1196,6 +1198,7 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
     let drafter = import_drafter(&options)?;
     let import = anet_client::ModelImport {
         model: PathBuf::from(file),
+        parts: split.map(|split| split.further_parts).unwrap_or_default(),
         name: name.clone(),
         version: options.version,
         role: options.role.clone(),
@@ -1205,10 +1208,18 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
         ports: options.ports.clone(),
         source: None,
     };
-    eprintln!(
-        "anet: sending {} to be signed and imported as {name}",
-        import.model.display()
-    );
+    if import.parts.is_empty() {
+        eprintln!(
+            "anet: sending {} to be signed and imported as {name}",
+            import.model.display()
+        );
+    } else {
+        eprintln!(
+            "anet: sending {} and its {} further parts to be signed and imported as {name}",
+            import.model.display(),
+            import.parts.len()
+        );
+    }
     let imported = client.import_model(&import).await?;
     let (Some(version), Some(role), Some(digest)) = (
         imported["version"].as_u64(),
@@ -1357,6 +1368,51 @@ fn worker_and_cgroup(
 /// so `--drafter` with another role or a board model is refused (specs/0146, BDS-3).
 /// A store name from a model file's name: its stem in lower case, with
 /// any character a stored name cannot hold made '-'.
+/// A split model's first part as `anet import` takes it (specs/0154, SPL-7).
+struct SplitImport {
+    /// The file names' common start, which names the model.
+    prefix: String,
+    /// Parts 2 onwards, found beside the first by the published naming.
+    further_parts: Vec<PathBuf>,
+}
+
+/// The further parts beside `file` when its name is a split part's,
+/// `<prefix>-00001-of-00003.gguf`; `None` for any other file. A later part,
+/// or a part that is not beside the first, is refused naming it.
+fn split_parts_of(file: &Path) -> Result<Option<SplitImport>, CliError> {
+    let Some(file_name) = file.file_name().and_then(|name| name.to_str()) else {
+        return Ok(None);
+    };
+    let Some(split) = anet_gguf::split::split_part_name(file_name) else {
+        return Ok(None);
+    };
+    if split.part != 1 {
+        return Err(CliError::Usage(format!(
+            "{file_name} is part {} of {}; import the model by its first part, {}",
+            split.part,
+            split.count,
+            split.sibling(1)
+        )));
+    }
+    let directory = file.parent().unwrap_or(Path::new("."));
+    let mut further_parts = Vec::with_capacity(split.count as usize - 1);
+    for part in 2..=split.count {
+        let sibling = directory.join(split.sibling(part));
+        if !sibling.is_file() {
+            return Err(CliError::Usage(format!(
+                "{file_name} is the first of {} parts, and part {part}, {}, is not beside it",
+                split.count,
+                sibling.display()
+            )));
+        }
+        further_parts.push(sibling);
+    }
+    Ok(Some(SplitImport {
+        prefix: split.prefix.to_string(),
+        further_parts,
+    }))
+}
+
 fn name_from_file(file: &Path) -> Result<String, CliError> {
     let stem = file
         .file_stem()

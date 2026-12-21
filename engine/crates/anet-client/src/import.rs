@@ -33,6 +33,9 @@ const PIECES_AHEAD: usize = 4;
 #[derive(Debug, Clone)]
 pub struct ModelImport {
     pub model: PathBuf,
+    /// A split model's further parts, in order after `model`, which is its
+    /// first part (specs/0154, SPL-8). Empty for a model in one file.
+    pub parts: Vec<PathBuf>,
     pub name: String,
     /// `None` takes the store's next free version, which the answer names.
     pub version: Option<u64>,
@@ -61,10 +64,20 @@ pub struct ModelSource {
     pub sha256: String,
     pub digest_source: String,
     pub licence: Option<String>,
+    /// A split model's further parts, in order, each with its own address
+    /// and SHA-256; `url` and `sha256` are the first part's (specs/0154).
+    pub parts: Vec<ModelSourcePart>,
+}
+
+/// One further part of a pulled split model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelSourcePart {
+    pub url: String,
+    pub sha256: String,
 }
 
 struct SentFile {
-    wire_name: &'static str,
+    wire_name: String,
     path: PathBuf,
     size: u64,
 }
@@ -171,13 +184,25 @@ impl Client {
             MODEL_FILE
         };
         let mut files = vec![SentFile {
-            wire_name: model_wire_name,
+            wire_name: model_wire_name.to_string(),
             size: file_size(&import.model)?,
             path: import.model.clone(),
         }];
+        if import.for_board && !import.parts.is_empty() {
+            return Err(AnetError::Request(
+                "a board model is one file and has no parts".to_string(),
+            ));
+        }
+        for (index, part) in import.parts.iter().enumerate() {
+            files.push(SentFile {
+                wire_name: format!("model-part-{:05}.gguf", index + 2),
+                size: file_size(part)?,
+                path: part.clone(),
+            });
+        }
         match (import.for_board, &import.ports) {
             (true, Some(ports)) => files.push(SentFile {
-                wire_name: BOARD_PORTS_FILE,
+                wire_name: BOARD_PORTS_FILE.to_string(),
                 size: file_size(ports)?,
                 path: ports.clone(),
             }),
@@ -191,14 +216,14 @@ impl Client {
         }
         if let Some(projector) = &import.projector {
             files.push(SentFile {
-                wire_name: PROJECTOR_FILE,
+                wire_name: PROJECTOR_FILE.to_string(),
                 size: file_size(projector)?,
                 path: projector.clone(),
             });
         }
         if let Some(drafter) = &import.drafter {
             files.push(SentFile {
-                wire_name: DRAFTER_FILE,
+                wire_name: DRAFTER_FILE.to_string(),
                 size: file_size(drafter)?,
                 path: drafter.clone(),
             });
@@ -227,6 +252,15 @@ impl Client {
                 "digest_source": source.digest_source,
                 "licence": source.licence,
             });
+            // Sent only for a split model, so a service from before
+            // specs/0154 still takes a model in one file.
+            if !source.parts.is_empty() {
+                description["source"]["parts"] = source
+                    .parts
+                    .iter()
+                    .map(|part| serde_json::json!({ "url": part.url, "sha256": part.sha256 }))
+                    .collect();
+            }
         }
         let description = serde_json::to_vec(&description)
             .map_err(|error| AnetError::Request(error.to_string()))?;

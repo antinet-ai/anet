@@ -24,6 +24,24 @@ pub fn read_header(model: &Path) -> Result<GgufHeader, ServeError> {
     })
 }
 
+/// The header of a model in the weight files `parts`, in order: one file,
+/// or every part of a split model, checked as the runtime will check them
+/// and merged (specs/0154, SPL-7). A refusal names the part.
+pub fn read_model_header(parts: &[&Path]) -> Result<GgufHeader, ServeError> {
+    let mut headers = Vec::with_capacity(parts.len());
+    for (index, part) in parts.iter().enumerate() {
+        let header = anet_gguf::read(part).map_err(|error| {
+            refused(format!(
+                "part {} of the model is not a GGUF file anet can read: {error}",
+                index + 1
+            ))
+        })?;
+        headers.push(header);
+    }
+    anet_gguf::split::merge_split_parts(headers)
+        .map_err(|error| refused(format!("the model's parts: {error}")))
+}
+
 /// A file that scores pairs is a reranker, one with a pooling type an
 /// embedding model, and any other a chat model.
 pub fn role_of_header(header: &GgufHeader) -> Result<ModelRole, ServeError> {

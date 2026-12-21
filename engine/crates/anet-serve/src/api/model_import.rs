@@ -11,7 +11,9 @@ use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use anet_trust::BundleKind;
 use anet_trust::micro_model::MICRO_DEVICE_SIGNATURE_FILE;
-use anet_trust::sign::{BundleSpec, sign_bundle_directory_with_digests};
+use anet_trust::sign::{
+    BundleSpec, sign_bundle_directory_with_digests, sign_split_bundle_directory_with_digests,
+};
 use anet_trust::{DRAFTER_FILE_NAME, PROJECTOR_FILE_NAME};
 use anet_trust::{ModelRole, SignerKeyPair};
 use axum::Json;
@@ -25,6 +27,35 @@ use std::sync::Arc;
 pub const MODEL_IMPORT_HEADER_BYTES: &str = "x-anet-model-header-bytes";
 /// The name the description gives the model file.
 pub const MODEL_IMPORT_FILE: &str = "model.gguf";
+
+/// The part number of a split model's further part as the description
+/// names it, `model-part-00002.gguf` onwards (specs/0154, SPL-8);
+/// `None` for any other name.
+fn import_part_number(name: &str) -> Option<usize> {
+    let digits = name.strip_prefix("model-part-")?.strip_suffix(".gguf")?;
+    if digits.len() != 5 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// The name a split model's part `part` (from 2) is stored under beside
+/// the entry `<name>.gguf`.
+fn stored_part_name(name: &str, part: usize) -> String {
+    format!("{name}-part-{part:05}.gguf")
+}
+
+/// Whether `staged` is a further part stored beside the entry `entry`.
+fn is_stored_part(staged: &str, entry: &str) -> bool {
+    let Some(stem) = entry.strip_suffix(".gguf") else {
+        return false;
+    };
+    staged
+        .strip_prefix(stem)
+        .and_then(|rest| rest.strip_prefix("-part-"))
+        .and_then(|rest| rest.strip_suffix(".gguf"))
+        .is_some_and(|digits| digits.len() == 5 && digits.bytes().all(|byte| byte.is_ascii_digit()))
+}
 
 fn refused(reason: impl Into<String>) -> ServeError {
     ServeError::ModelImportRefused(reason.into())
@@ -125,37 +156,64 @@ fn staged_files(
     let mut model_seen = false;
     let mut projector_seen = false;
     let mut drafter_seen = false;
+    let mut next_part = 2usize;
     let mut total: u64 = 0;
     let mut staged = Vec::with_capacity(description.files.len());
     for file in &description.files {
-        let staged_name = match file.name.as_str() {
-            MODEL_IMPORT_FILE if !model_seen => {
-                model_seen = true;
-                entry_name(&description.name, role)
+        let staged_name = if let Some(part) = import_part_number(&file.name) {
+            if role.is_micro_chat() {
+                return Err(refused("a board model is one file and takes no parts"));
             }
-            PROJECTOR_FILE_NAME if role.is_micro_chat() => {
-                return Err(refused("a board model takes no projector"));
-            }
-            PROJECTOR_FILE_NAME if !projector_seen => {
-                projector_seen = true;
-                PROJECTOR_FILE_NAME.to_string()
-            }
-            DRAFTER_FILE_NAME if !role.is_explanation() => {
+            if !model_seen {
                 return Err(refused(format!(
-                    "a {role} model takes no drafter; only an explanation model drafts"
+                    "{:?} comes before {MODEL_IMPORT_FILE}, the model's first part",
+                    file.name
                 )));
             }
-            DRAFTER_FILE_NAME if !drafter_seen => {
-                drafter_seen = true;
-                DRAFTER_FILE_NAME.to_string()
-            }
-            MODEL_IMPORT_FILE | PROJECTOR_FILE_NAME | DRAFTER_FILE_NAME => {
-                return Err(refused(format!("{:?} is sent twice", file.name)));
-            }
-            other => {
+            if part != next_part {
                 return Err(refused(format!(
-                    "{other:?} is not a file the import takes; it takes {MODEL_IMPORT_FILE}, {PROJECTOR_FILE_NAME} and {DRAFTER_FILE_NAME}"
+                    "{:?} is out of order: part {next_part} comes next",
+                    file.name
                 )));
+            }
+            if part > anet_trust::MAX_MODEL_PARTS {
+                return Err(refused(format!(
+                    "a split model has at most {} parts",
+                    anet_trust::MAX_MODEL_PARTS
+                )));
+            }
+            next_part += 1;
+            stored_part_name(&description.name, part)
+        } else {
+            match file.name.as_str() {
+                MODEL_IMPORT_FILE if !model_seen => {
+                    model_seen = true;
+                    entry_name(&description.name, role)
+                }
+                PROJECTOR_FILE_NAME if role.is_micro_chat() => {
+                    return Err(refused("a board model takes no projector"));
+                }
+                PROJECTOR_FILE_NAME if !projector_seen => {
+                    projector_seen = true;
+                    PROJECTOR_FILE_NAME.to_string()
+                }
+                DRAFTER_FILE_NAME if !role.is_explanation() => {
+                    return Err(refused(format!(
+                        "a {role} model takes no drafter; only an explanation model drafts"
+                    )));
+                }
+                DRAFTER_FILE_NAME if !drafter_seen => {
+                    drafter_seen = true;
+                    DRAFTER_FILE_NAME.to_string()
+                }
+                MODEL_IMPORT_FILE | PROJECTOR_FILE_NAME | DRAFTER_FILE_NAME => {
+                    return Err(refused(format!("{:?} is sent twice", file.name)));
+                }
+                other => {
+                    return Err(refused(format!(
+                        "{other:?} is not a file the import takes; it takes {MODEL_IMPORT_FILE}, a split model's further parts as model-part-00002.gguf onwards, {PROJECTOR_FILE_NAME} and {DRAFTER_FILE_NAME}"
+                    )));
+                }
             }
         };
         if file.size == 0 {
@@ -268,16 +326,38 @@ pub(super) async fn import(
         let role = role.clone();
         super::import_blocking(Some(import_hold), move || {
             let mut role = role;
-            let staged_entry = staged_directory.join(&entry);
-            if let Some(pulled) = &pulled {
-                let staged_sha256 = staged_entries
+            // The model's weight files in order: the entry, then a split
+            // model's further parts as they arrived (specs/0154, SPL-7).
+            let part_names = std::iter::once(entry.clone())
+                .chain(
+                    staged_entries
+                        .iter()
+                        .filter(|staged| is_stored_part(&staged.name, &entry))
+                        .map(|staged| staged.name.clone()),
+                )
+                .collect::<Vec<_>>();
+            let staged_part = |name: &String| {
+                staged_entries
                     .iter()
-                    .find(|staged| staged.name == entry)
-                    .map(|staged| staged.sha256)
-                    .ok_or_else(|| refused(format!("{entry} was not staged")))?;
+                    .find(|staged| staged.name == *name)
+                    .map(|staged| (staged_directory.join(name), staged.sha256))
+                    .ok_or_else(|| refused(format!("{name} was not staged")))
+            };
+            let staged_parts = part_names
+                .iter()
+                .map(staged_part)
+                .collect::<Result<Vec<_>, _>>()?;
+            let staged_paths = staged_parts
+                .iter()
+                .map(|(path, _)| path.as_path())
+                .collect::<Vec<_>>();
+            if let Some(pulled) = &pulled {
+                let checked = staged_parts
+                    .iter()
+                    .map(|(path, sha256)| (path.as_path(), *sha256))
+                    .collect::<Vec<_>>();
                 let header_role = super::pull_check::check_staged(
-                    &staged_entry,
-                    &staged_sha256,
+                    &checked,
                     pulled,
                     &check_settings,
                     budget_bytes,
@@ -285,16 +365,20 @@ pub(super) async fn import(
                 if role_from_header {
                     role = header_role;
                 }
-            } else if role_from_header {
-                role = super::model_kind::role_of_header(&super::model_kind::read_header(
-                    &staged_entry,
-                )?)?;
+            } else if !role.is_micro_chat() && !for_board {
+                // Every GGUF model's files are read before they are signed,
+                // so a split model missing a part, or a part from another
+                // model, never enters the store (SPL-7).
+                let header = super::model_kind::read_model_header(&staged_paths)?;
+                if role_from_header {
+                    role = super::model_kind::role_of_header(&header)?;
+                }
             }
             // A role named by the request gets the same head check the
             // header's own role gets (RRK-2).
             if role.is_reranking() && !role_from_header {
-                super::model_kind::check_reranker_header(&super::model_kind::read_header(
-                    &staged_entry,
+                super::model_kind::check_reranker_header(&super::model_kind::read_model_header(
+                    &staged_paths,
                 )?)?;
             }
             if for_board {
@@ -324,7 +408,22 @@ pub(super) async fn import(
             if spec.role.is_micro_chat() || for_board {
                 write_device_signature(&staged_directory, &spec.entry, &signer)?;
             }
-            sign_bundle_directory_with_digests(&staged_directory, &spec, &signer, &staged_entries)?;
+            if part_names.len() > 1 {
+                sign_split_bundle_directory_with_digests(
+                    &staged_directory,
+                    &spec,
+                    &part_names,
+                    &signer,
+                    &staged_entries,
+                )?;
+            } else {
+                sign_bundle_directory_with_digests(
+                    &staged_directory,
+                    &spec,
+                    &signer,
+                    &staged_entries,
+                )?;
+            }
             let digest = store.import(&session_for_import, &staged_directory)?;
             Ok::<_, ServeError>((digest, spec.role, version))
         })
@@ -449,6 +548,78 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(embedding.contains("takes no drafter"), "{embedding}");
+    }
+
+    /// specs/0154, SPL-8: a split model's parts follow its first part in
+    /// order, are stored beside the entry, and are refused out of order,
+    /// before the first part, on a board model or past the limit.
+    #[test]
+    fn a_split_models_parts_are_staged_in_order_beside_the_entry() {
+        let staged = staged_files(
+            &description(&[
+                ("model.gguf", 10),
+                ("model-part-00002.gguf", 4),
+                ("model-part-00003.gguf", 4),
+                ("mmproj.gguf", 5),
+            ]),
+            &ModelRole::explanation(),
+            100,
+        )
+        .unwrap();
+        assert_eq!(
+            staged,
+            vec![
+                ("site-model.gguf".to_string(), 10),
+                ("site-model-part-00002.gguf".to_string(), 4),
+                ("site-model-part-00003.gguf".to_string(), 4),
+                ("mmproj.gguf".to_string(), 5)
+            ]
+        );
+        assert!(is_stored_part(
+            "site-model-part-00003.gguf",
+            "site-model.gguf"
+        ));
+        assert!(!is_stored_part("mmproj.gguf", "site-model.gguf"));
+        assert!(!is_stored_part("other-part-00002.gguf", "site-model.gguf"));
+
+        let refusal = |files: &[(&str, u64)], role: &ModelRole| {
+            staged_files(&description(files), role, u64::MAX)
+                .unwrap_err()
+                .to_string()
+        };
+        let skipped = refusal(
+            &[("model.gguf", 1), ("model-part-00003.gguf", 1)],
+            &ModelRole::explanation(),
+        );
+        assert!(skipped.contains("out of order"), "{skipped}");
+        let first = refusal(
+            &[("model-part-00002.gguf", 1), ("model.gguf", 1)],
+            &ModelRole::explanation(),
+        );
+        assert!(first.contains("comes before"), "{first}");
+        let board = refusal(
+            &[("model.gguf", 1), ("model-part-00002.gguf", 1)],
+            &ModelRole::micro_chat(),
+        );
+        assert!(board.contains("takes no parts"), "{board}");
+        let mut too_many = vec![("model.gguf".to_string(), 1)];
+        for part in 2..=anet_trust::MAX_MODEL_PARTS + 1 {
+            too_many.push((format!("model-part-{part:05}.gguf"), 1));
+        }
+        let too_many = too_many
+            .iter()
+            .map(|(name, size)| (name.as_str(), *size))
+            .collect::<Vec<_>>();
+        let over = refusal(&too_many, &ModelRole::explanation());
+        assert!(over.contains("at most 64 parts"), "{over}");
+        let bad_name = refusal(
+            &[("model.gguf", 1), ("model-part-2.gguf", 1)],
+            &ModelRole::explanation(),
+        );
+        assert!(
+            bad_name.contains("not a file the import takes"),
+            "{bad_name}"
+        );
     }
 
     fn board_description(files: &[(&str, u64)]) -> ModelImportDescription {

@@ -84,6 +84,7 @@ version = "0.1.0"
 dependencies = [
  "anet-access",
  "anet-client",
+ "anet-gguf",
  "anet-host",
  "anet-host-helper",
  "anet-objects",

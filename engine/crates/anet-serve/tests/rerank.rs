@@ -252,6 +252,7 @@ async fn the_role_is_read_at_import_and_the_one_reranker_answers() {
         .unwrap();
     let import = |model: &std::path::Path, name: &str, role: Option<&str>| ModelImport {
         model: model.to_path_buf(),
+        parts: Vec::new(),
         name: name.to_string(),
         version: None,
         role: role.map(str::to_string),

@@ -28,7 +28,7 @@ use anet_trust::{
 };
 use std::collections::HashMap;
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -849,31 +849,37 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         } else {
             NonZeroU32::new(settings.sequences_per_model).unwrap_or(NonZeroU32::MIN)
         };
-        let estimate = LoadEstimate::for_file(
-            &summary.entry_path,
-            repack,
-            settings.context_tokens,
-            sequences,
-        )
-        .map_err(|error| ServeError::Estimate {
-            model: name.to_string(),
-            error,
-        })?;
+        let part_paths = summary
+            .part_paths
+            .iter()
+            .map(PathBuf::as_path)
+            .collect::<Vec<_>>();
+        let estimate =
+            LoadEstimate::for_files(&part_paths, repack, settings.context_tokens, sequences)
+                .map_err(|error| ServeError::Estimate {
+                    model: name.to_string(),
+                    error,
+                })?;
         let kept_bytes = estimate.kept_reservation(anet_trust::MODEL_FILES_ARE_SEALED_COPIES);
         // What the load holds at its peak beside what it keeps (specs/0137,
         // CVL-5): one chunk and the digest list where a CPU language model
         // is read through verified chunks, the whole sealed copy where it is
         // read from one while its tensors are repacked.
         let entry_bytes = || {
-            std::fs::metadata(&summary.entry_path)
-                .map(|metadata| metadata.len())
-                .map_err(|source| ServeError::Estimate {
-                    model: name.to_string(),
-                    error: anet_explain::errors::MemoryError::ModelFileUnreadable {
-                        path: summary.entry_path.display().to_string(),
-                        source,
-                    },
-                })
+            let mut total = 0u64;
+            for part in &summary.part_paths {
+                let bytes = std::fs::metadata(part)
+                    .map(|metadata| metadata.len())
+                    .map_err(|source| ServeError::Estimate {
+                        model: name.to_string(),
+                        error: anet_explain::errors::MemoryError::ModelFileUnreadable {
+                            path: part.display().to_string(),
+                            source,
+                        },
+                    })?;
+                total = total.saturating_add(bytes);
+            }
+            Ok::<u64, ServeError>(total)
         };
         let load_peak_extra = if pooled || !matches!(settings.device, ServeDevice::Cpu) {
             0

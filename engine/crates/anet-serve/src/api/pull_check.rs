@@ -23,6 +23,19 @@ pub struct PullSource {
     /// `publisher` when it is the hub's own.
     pub digest_source: String,
     pub licence: Option<String>,
+    /// A split model's parts after the first, in order, each with its own
+    /// address and SHA-256 (specs/0154, SPL-9); `url` and `sha256` are the
+    /// first part's.
+    #[serde(default)]
+    pub parts: Vec<PulledPart>,
+}
+
+/// One further part of a pulled split model.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PulledPart {
+    pub url: String,
+    pub sha256: String,
 }
 
 fn refused(reason: impl Into<String>) -> ServeError {
@@ -38,7 +51,13 @@ pub fn check_allowed(source: &PullSource, settings: &ServeSettings) -> Result<()
         "signed-catalog" | "publisher" if !settings.allow_pull => Err(refused(
             "pulling models is off on this site; a ConfigureAdmin turns it on with serve.allow_pull",
         )),
-        "signed-catalog" | "publisher" if !source.url.starts_with("https://") => {
+        "signed-catalog" | "publisher"
+            if !source.url.starts_with("https://")
+                || source
+                    .parts
+                    .iter()
+                    .any(|part| !part.url.starts_with("https://")) =>
+        {
             Err(refused("a pulled model's url is an HTTPS address"))
         }
         "signed-catalog" | "publisher" => Ok(()),
@@ -49,29 +68,47 @@ pub fn check_allowed(source: &PullSource, settings: &ServeSettings) -> Result<()
 }
 
 /// The staged model's SHA-256, header and memory need, against the source
-/// and the engine's budget. Answers with the role its header shows
+/// and the engine's budget. `parts` are the model's weight files in order
+/// with the digests taken as they were staged: one file, or every part of a
+/// split model (specs/0154, SPL-9). Answers with the role its header shows
 /// (TWI-11, RRK-1), which the model is stored under when the request names
 /// none.
 pub fn check_staged(
-    model: &Path,
-    staged_sha256: &Sha256Digest,
+    parts: &[(&Path, Sha256Digest)],
     source: &PullSource,
     settings: &ServeSettings,
     budget_bytes: u64,
 ) -> Result<ModelRole, ServeError> {
-    let actual = staged_sha256.to_string();
-    if actual != source.sha256 {
+    let expected = std::iter::once(source.sha256.as_str())
+        .chain(source.parts.iter().map(|part| part.sha256.as_str()))
+        .collect::<Vec<_>>();
+    if expected.len() != parts.len() {
         return Err(refused(format!(
-            "the pulled model's SHA-256 is {actual}, but its source gives {}",
-            source.sha256
+            "the pulled model's source names {} files, but {} were sent",
+            expected.len(),
+            parts.len()
         )));
     }
-    let header = super::model_kind::read_header(model)?;
+    for (index, ((_, staged_sha256), expected)) in parts.iter().zip(&expected).enumerate() {
+        let actual = staged_sha256.to_string();
+        if actual != *expected {
+            let which = if parts.len() == 1 {
+                "the pulled model's".to_string()
+            } else {
+                format!("part {} of the pulled model's", index + 1)
+            };
+            return Err(refused(format!(
+                "{which} SHA-256 is {actual}, but its source gives {expected}"
+            )));
+        }
+    }
+    let paths = parts.iter().map(|(path, _)| *path).collect::<Vec<_>>();
+    let header = super::model_kind::read_model_header(&paths)?;
     let role = super::model_kind::role_of_header(&header)?;
     drop(header);
     let repack = matches!(settings.device, anet_trust::ServeDevice::Cpu) && settings.repack;
     let sequences = NonZeroU32::new(settings.sequences_per_model).unwrap_or(NonZeroU32::MIN);
-    let estimate = LoadEstimate::for_file(model, repack, settings.context_tokens, sequences)
+    let estimate = LoadEstimate::for_files(&paths, repack, settings.context_tokens, sequences)
         .map_err(|error| {
             refused(format!(
                 "the pulled model's memory cannot be estimated: {error}"
@@ -101,6 +138,7 @@ mod tests {
             sha256: sha256.to_string(),
             digest_source: "publisher".to_string(),
             licence: None,
+            parts: Vec::new(),
         }
     }
 
@@ -122,8 +160,7 @@ mod tests {
         std::fs::write(&path, b"not a model").unwrap();
         let staged = Sha256Digest::of_bytes(b"not a model");
         let error = check_staged(
-            &path,
-            &staged,
+            &[(path.as_path(), staged)],
             &source(&"0".repeat(64)),
             &ServeSettings::default(),
             u64::MAX,
@@ -133,8 +170,7 @@ mod tests {
         assert!(error.contains("SHA-256"), "{error}");
         let right = staged.to_string();
         let error = check_staged(
-            &path,
-            &staged,
+            &[(path.as_path(), staged)],
             &source(&right),
             &ServeSettings::default(),
             u64::MAX,
@@ -142,5 +178,54 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("GGUF"), "{error}");
+    }
+
+    /// SPL-9: every part is checked against its own digest, and a source
+    /// naming a different number of parts is refused.
+    #[test]
+    fn each_pulled_part_is_checked_against_its_own_digest() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("a.gguf");
+        let second = directory.path().join("b.gguf");
+        std::fs::write(&first, b"part one").unwrap();
+        std::fs::write(&second, b"part two").unwrap();
+        let first_digest = Sha256Digest::of_bytes(b"part one");
+        let second_digest = Sha256Digest::of_bytes(b"part two");
+        let mut split = source(&first_digest.to_string());
+        split.parts.push(PulledPart {
+            url: "https://huggingface.co/o/r/resolve/0/m-00002-of-00002.gguf".to_string(),
+            sha256: "0".repeat(64),
+        });
+        let staged = [
+            (first.as_path(), first_digest),
+            (second.as_path(), second_digest),
+        ];
+        let error = check_staged(&staged, &split, &ServeSettings::default(), u64::MAX)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("part 2"), "{error}");
+        let error = check_staged(&staged[..1], &split, &ServeSettings::default(), u64::MAX)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("names 2 files"), "{error}");
+        split.parts[0].sha256 = second_digest.to_string();
+        let error = check_staged(&staged, &split, &ServeSettings::default(), u64::MAX)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("GGUF"), "{error}");
+    }
+
+    #[test]
+    fn a_pulled_part_over_plain_http_is_refused() {
+        let settings = ServeSettings {
+            allow_pull: true,
+            ..ServeSettings::default()
+        };
+        let mut split = source("");
+        split.parts.push(PulledPart {
+            url: "http://example/m-00002-of-00002.gguf".to_string(),
+            sha256: String::new(),
+        });
+        assert!(check_allowed(&split, &settings).is_err());
     }
 }

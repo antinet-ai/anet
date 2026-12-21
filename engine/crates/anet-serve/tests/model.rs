@@ -534,6 +534,7 @@ async fn a_site_import_is_signed_listed_and_served() {
     let imported = engineer
         .import_model(&anet_client::ModelImport {
             model: site.model_path.clone(),
+            parts: Vec::new(),
             name: "site-model".to_string(),
             version: Some(1),
             role: None,
@@ -570,6 +571,88 @@ async fn a_site_import_is_signed_listed_and_served() {
     running.stop().await;
 }
 
+/// The test model's 3 parts from `TEST_SPLIT_MODEL_DIR`, in order
+/// (specs/0154), made with `tools/anet-convert-gguf/split_gguf.py`.
+fn split_model_parts() -> Vec<std::path::PathBuf> {
+    let directory = std::env::var("TEST_SPLIT_MODEL_DIR")
+        .expect("TEST_SPLIT_MODEL_DIR must name the test model split in 3 parts");
+    let mut parts = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "gguf")
+        })
+        .collect::<Vec<_>>();
+    parts.sort();
+    assert_eq!(parts.len(), 3, "{directory} must hold 3 parts");
+    parts
+}
+
+/// specs/0154, SPL-7, SPL-8 and SPL-10: a split model sent over the
+/// connection is checked, signed as one bundle and served; a set missing a
+/// part is refused before anything is signed or stored.
+#[tokio::test]
+async fn a_split_model_is_imported_signed_and_served() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(&site, 16 << 30).await;
+    let options = anet_client::ConnectOptions {
+        socket: Some(site.socket_path.clone()),
+        ..anet_client::ConnectOptions::default()
+    };
+    let mut engineer = anet_client::Client::connect(&options).await.unwrap();
+    engineer
+        .login("engineer", anet_test_support::PERSON_PASSWORD)
+        .await
+        .unwrap();
+    let parts = split_model_parts();
+    let import = |further: &[std::path::PathBuf], name: &str| anet_client::ModelImport {
+        model: parts[0].clone(),
+        parts: further.to_vec(),
+        name: name.to_string(),
+        version: None,
+        role: None,
+        projector: None,
+        drafter: None,
+        for_board: false,
+        ports: None,
+        source: None,
+    };
+
+    let missing = engineer
+        .import_model(&import(&parts[1..2], "split-missing"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(missing.contains("3 parts"), "{missing}");
+    assert!(staged_imports(&site).is_empty());
+
+    let imported = engineer
+        .import_model(&import(&parts[1..], "split-model"))
+        .await
+        .unwrap();
+    assert_eq!(imported["role"], "explanation");
+    assert!(staged_imports(&site).is_empty());
+    let (status, body) = post(
+        &site.socket_path,
+        "/v1/chat/completions",
+        serde_json::json!({
+            "model": "split-model",
+            "messages": [{ "role": "user", "content": "Say hello." }],
+            "max_tokens": 4,
+            "temperature": 0
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let loads = site.events_named(&running.log, "model_loaded");
+    assert!(
+        loads.iter().any(|event| event["fields"]["parts"] == 3),
+        "{loads:?}"
+    );
+    running.stop().await;
+}
+
 fn sha256_hex(path: &Path) -> String {
     let bytes = std::fs::read(path).unwrap();
     aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &bytes)
@@ -585,6 +668,7 @@ fn local_copy_of(path: &Path) -> anet_client::ModelSource {
         sha256: sha256_hex(path),
         digest_source: "local-copy".to_string(),
         licence: None,
+        parts: Vec::new(),
     }
 }
 
@@ -611,6 +695,7 @@ async fn copied_models_take_the_next_free_version_and_their_own_role() {
         .unwrap();
     let copy = |model: &Path, name: &str| anet_client::ModelImport {
         model: model.to_path_buf(),
+        parts: Vec::new(),
         name: name.to_string(),
         version: None,
         role: None,
