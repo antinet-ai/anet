@@ -43,7 +43,7 @@ pub fn setup(arguments: &[String]) -> Result<(), CliError> {
         }
         crate::personal::create_personal_site(&home)?;
         eprintln!(
-            "anet: set up a personal site in {}; you sign in as this computer account, and `anet run <model>` starts the service",
+            "anet: set up a personal site in {}; you sign in as this computer account, and `anet chat <model>` starts the service",
             home.root().display()
         );
         return Ok(());

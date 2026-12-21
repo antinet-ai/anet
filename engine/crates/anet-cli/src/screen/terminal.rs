@@ -1,0 +1,158 @@
+//! What the terminal behind stdout can show: escapes or plain text (TCH-4,
+//! TCH-5), and how many columns it has (TCH-3).
+
+use std::borrow::Cow;
+use std::ffi::OsStr;
+use std::io::IsTerminal;
+
+/// How text reaches stdout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Output {
+    /// stdout is a terminal, so control characters in a reply are dropped
+    /// (TCH-9) even when escapes are off.
+    pub terminal: bool,
+    /// Bold, dim, the live line and erasing lines are allowed.
+    pub styled: bool,
+}
+
+impl Output {
+    /// The output of this process, with the Windows console switched to
+    /// escape sequences when styling is allowed.
+    pub fn of_stdout() -> Self {
+        let terminal = std::io::stdout().is_terminal();
+        let allowed = styling_allowed(
+            terminal,
+            std::env::var_os("NO_COLOR").as_deref(),
+            std::env::var_os("TERM").as_deref(),
+        );
+        Self {
+            terminal,
+            styled: allowed && platform::enable_escape_sequences(),
+        }
+    }
+}
+
+/// No escapes for a pipe or a file, under `NO_COLOR` (any non-empty value,
+/// per no-color.org) or on a `dumb` terminal.
+pub fn styling_allowed(terminal: bool, no_color: Option<&OsStr>, term: Option<&OsStr>) -> bool {
+    if !terminal {
+        return false;
+    }
+    if no_color.is_some_and(|value| !value.is_empty()) {
+        return false;
+    }
+    term != Some(OsStr::new("dumb"))
+}
+
+/// `text` without the characters that steer a terminal instead of showing:
+/// every C0 control but newline and tab, DEL, and the C1 controls, which
+/// some terminals read as the start of an escape sequence (TCH-9).
+pub fn printable(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(steers_the_terminal) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        text.chars()
+            .filter(|character| !steers_the_terminal(*character))
+            .collect(),
+    )
+}
+
+fn steers_the_terminal(character: char) -> bool {
+    match character {
+        '\n' | '\t' => false,
+        '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}' => true,
+        _ => false,
+    }
+}
+
+/// The width of the terminal behind stdout; `None` for a pipe, a file or a
+/// terminal that reports no size.
+pub fn stdout_columns() -> Option<usize> {
+    platform::stdout_columns().filter(|columns| *columns > 0)
+}
+
+#[cfg(unix)]
+mod platform {
+    pub fn enable_escape_sequences() -> bool {
+        true
+    }
+
+    pub fn stdout_columns() -> Option<usize> {
+        let size = rustix::termios::tcgetwinsize(std::io::stdout()).ok()?;
+        Some(usize::from(size.ws_col))
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Console::{
+        CONSOLE_SCREEN_BUFFER_INFO, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
+        GetConsoleScreenBufferInfo, GetStdHandle, STD_OUTPUT_HANDLE, SetConsoleMode,
+    };
+
+    /// The console host draws escapes only with virtual terminal processing
+    /// on; Windows Terminal has it on already. Every escape anet writes goes
+    /// to stdout (TCH-5).
+    pub fn enable_escape_sequences() -> bool {
+        let handle: HANDLE = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut mode = 0;
+        if unsafe { GetConsoleMode(handle, &mut mode) } == 0 {
+            return false;
+        }
+        if mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0 {
+            return true;
+        }
+        let switched_on =
+            unsafe { SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) };
+        switched_on != 0
+    }
+
+    pub fn stdout_columns() -> Option<usize> {
+        let handle = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut info: CONSOLE_SCREEN_BUFFER_INFO = unsafe { std::mem::zeroed() };
+        if unsafe { GetConsoleScreenBufferInfo(handle, &mut info) } == 0 {
+            return None;
+        }
+        let width = i32::from(info.srWindow.Right) - i32::from(info.srWindow.Left) + 1;
+        usize::try_from(width).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_only_on_a_terminal_without_no_color_or_a_dumb_term() {
+        assert!(styling_allowed(true, None, None));
+        assert!(styling_allowed(
+            true,
+            None,
+            Some(OsStr::new("xterm-256color"))
+        ));
+        assert!(!styling_allowed(false, None, None));
+        assert!(!styling_allowed(true, Some(OsStr::new("1")), None));
+        assert!(!styling_allowed(true, None, Some(OsStr::new("dumb"))));
+        assert!(
+            styling_allowed(true, Some(OsStr::new("")), None),
+            "an empty NO_COLOR asks for nothing"
+        );
+    }
+
+    #[test]
+    fn printable_text_keeps_words_newlines_and_tabs_and_drops_what_steers() {
+        assert!(matches!(printable("plain é 日本\n\tok"), Cow::Borrowed(_)));
+        assert_eq!(
+            printable("a\u{1b}[2Jb\u{1b}]0;title\u{7}c\rd\u{7f}e\u{9b}f\u{85}g"),
+            "a[2Jb]0;titlecdefg"
+        );
+    }
+}

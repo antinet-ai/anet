@@ -71,8 +71,18 @@ fn staging_folder(options: &Options) -> Result<PathBuf, CliError> {
 
 /// Pulls `text` into the store and answers with its stored name.
 pub async fn pull_model(options: &Options, text: &str) -> Result<String, CliError> {
-    let reference = ModelReference::parse(text)?;
     let mut client = connect(options).await?;
+    pull_model_with(&mut client, options, text).await
+}
+
+/// `pull_model` over a connection the caller already holds, so a person
+/// who logged in with `--as` types the password once.
+async fn pull_model_with(
+    client: &mut Client,
+    options: &Options,
+    text: &str,
+) -> Result<String, CliError> {
+    let reference = ModelReference::parse(text)?;
     let status = client.status().await?;
     if status["allow_pull"] != true {
         return Err(CliError::Usage(
@@ -99,7 +109,7 @@ pub async fn pull_model(options: &Options, text: &str) -> Result<String, CliErro
         .to_string(),
         licence: pinned.licence.clone(),
     };
-    let imported = import_checked(&mut client, &path, &name, None, source).await;
+    let imported = import_checked(client, &path, &name, None, source).await;
     std::fs::remove_file(&path).map_err(io_error("remove", &path))?;
     let imported = imported?;
     eprintln!(
@@ -183,10 +193,13 @@ pub fn ensure_ready(options: &Options) -> Result<(), CliError> {
 }
 
 /// The stored name `anet run` uses for `text`, pulling the model first when
-/// the store does not hold it (TWI-8).
-pub async fn model_for_run(options: &Options, text: &str) -> Result<String, CliError> {
+/// the store does not hold it (TWI-8), over the chat's own connection.
+pub async fn model_for_run(
+    client: &mut Client,
+    options: &Options,
+    text: &str,
+) -> Result<String, CliError> {
     let stored = crate::local_name(text);
-    let mut client = connect(options).await?;
     if client
         .models()
         .await?
@@ -196,7 +209,7 @@ pub async fn model_for_run(options: &Options, text: &str) -> Result<String, CliE
         return Ok(stored);
     }
     match ModelReference::parse(text) {
-        Ok(_) => pull_model(options, text).await,
+        Ok(_) => pull_model_with(client, options, text).await,
         Err(_) => Err(AnetError::Answer(format!("{text} is not in the store")).into()),
     }
 }

@@ -3,21 +3,23 @@
 //! client of the socket or pipe, so the service's rules apply to the
 //! person at the keyboard exactly as to a program.
 
+mod chat;
 mod home;
 mod local_store;
 mod personal;
 mod pull;
 mod release;
+mod screen;
 #[cfg(any(target_os = "linux", windows))]
 mod service;
 mod setup;
 
 use anet_access::terminal;
-use anet_client::{AnetError, ChatRequest, Client, ConnectOptions, Message, RerankRequest};
+use anet_client::{AnetError, Client, ConnectOptions, RerankRequest};
 use anet_serve::{NetworkConfig, ServeConfig, Service, TaskRegistration, WorkerConfig};
 use anet_trust::{BundleKind, RolePatterns, SignerPublicKeys, TrustAnchor};
 use home::SiteHome;
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -39,7 +41,9 @@ const USAGE: &str = "usage:
              [--lm-worker <anet-lm-worker file> --lm-cgroup <dir>]
              [--npu-lm-worker <anet-npu-lm-worker file> --npu-lm-cgroup <dir>]
              [--board-port <serial port>]
-  anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
+  anet help [--all]
+  anet chat <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
+  anet run  <model> [prompt] (the same as anet chat)
   anet board key <file> [--as <person>] [--socket <path>]
   anet list [--as <person>] [--socket <path>]
   anet rerank <query> <document>... [--model <reranker>] [--as <person>] [--socket <path>]
@@ -90,7 +94,9 @@ model from the release page, as it is.
 names, prefixes such as `detector-*`, or `*` for every role, comma-separated.
 `--records` names the decision records stream when the folders are given one
 by one; without it the service serves chat, tools and embeddings but no
-decision loop. `--think`
+decision loop. `chat` (or `run`) without a prompt opens a conversation in
+the terminal; a prompt, or a message piped on stdin, is sent once and its answer
+printed. `--think`
 lets a model that supports it think before answering; by default the chat
 template is asked not to. The socket defaults to $ANET_SOCKET, then /var/run/anet/anet.sock (Unix) or
 \\\\.\\pipe\\anet (Windows). Without --as, a command runs as the program the
@@ -107,6 +113,11 @@ const MAX_VENDOR_KEY_FILE_BYTES: u64 = 64 << 10;
 enum CliError {
     #[error("{0}\n\n{USAGE}")]
     Usage(String),
+    /// Ctrl-C ended the command; the shell's convention for it is exit 130.
+    #[error("interrupted")]
+    Interrupted,
+    #[error(transparent)]
+    PipedMessage(#[from] chat::PipedMessageError),
     #[error(transparent)]
     Client(#[from] AnetError),
     #[error(transparent)]
@@ -192,6 +203,7 @@ fn main() -> ExitCode {
     };
     match runtime.block_on(run(&arguments)) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(CliError::Interrupted) => ExitCode::from(130),
         Err(error) => {
             eprintln!("anet: {error}");
             ExitCode::FAILURE
@@ -206,7 +218,8 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
         Some((command, rest)) if command == "update" => update_command(rest).await,
         Some((command, rest)) if command == "version" && rest.is_empty() => version(),
         Some((command, rest)) if command == "serve" => serve(rest).await,
-        Some((command, rest)) if command == "run" => chat(rest).await,
+        Some((command, rest)) if command == "run" || command == "chat" => chat::chat(rest).await,
+        Some((command, rest)) if command == "help" => help(rest),
         Some((command, rest)) if command == "list" => list(rest).await,
         Some((command, rest)) if command == "rerank" => rerank(rest).await,
         Some((command, rest)) if command == "status" => status(rest).await,
@@ -216,7 +229,40 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
         Some((command, rest)) if command == "audit" => audit(rest),
         Some((command, rest)) if command == "typed" => typed(rest).await,
         Some((command, _)) => Err(CliError::Usage(format!("unknown command {command}"))),
-        None => Err(CliError::Usage("a command is required".to_string())),
+        None => start_screen(),
+    }
+}
+
+/// A bare `anet` and `anet help` (specs/0153, TCH-1).
+fn start_screen() -> Result<(), CliError> {
+    let output = screen::Output::of_stdout();
+    let facts = screen::ScreenFacts {
+        version: env!("CARGO_PKG_VERSION"),
+        machine: screen::machine_line(),
+    };
+    let columns = output.terminal.then(screen::stdout_columns).flatten();
+    screen::write_start_screen(
+        &mut std::io::stdout().lock(),
+        &facts,
+        columns,
+        output.styled,
+    )
+    .map_err(io_error("write to", Path::new("stdout")))
+}
+
+/// `anet help` shows the start screen; `anet help --all` every command.
+fn help(arguments: &[String]) -> Result<(), CliError> {
+    match arguments {
+        [] => start_screen(),
+        [all] if all == "--all" => {
+            let mut stdout = std::io::stdout().lock();
+            writeln!(stdout, "{USAGE}")
+                .and_then(|()| stdout.flush())
+                .map_err(io_error("write to", Path::new("stdout")))
+        }
+        _ => Err(CliError::Usage(
+            "anet help takes nothing, or --all for every command".to_string(),
+        )),
     }
 }
 
@@ -1173,107 +1219,6 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
     };
     println!("imported {name} v{version} ({role}) as {digest}");
     Ok(())
-}
-
-async fn chat(arguments: &[String]) -> Result<(), CliError> {
-    let options = Options::parse(arguments)?;
-    let model = options
-        .positional
-        .first()
-        .cloned()
-        .ok_or_else(|| CliError::Usage("the model name is required".to_string()))?;
-    let one_shot = options.positional.get(1).cloned();
-    pull::ensure_ready(&options)?;
-    let model = pull::model_for_run(&options, &model).await?;
-    let mut client = connect(&options).await?;
-    let mut messages: Vec<Message> = Vec::new();
-    if let Some(system) = &options.system {
-        messages.push(Message::system(system.as_str()));
-    }
-    match one_shot {
-        Some(prompt) => {
-            ask(&mut client, &model, &mut messages, &prompt, &options).await?;
-        }
-        None => {
-            eprintln!("anet: chatting with {model}; an empty line or Ctrl-D ends the chat");
-            let stdin = std::io::stdin();
-            loop {
-                eprint!("> ");
-                std::io::stderr().flush().map_err(|source| CliError::Io {
-                    action: "flush",
-                    path: PathBuf::from("stderr"),
-                    source,
-                })?;
-                let mut line = String::new();
-                let read = stdin
-                    .lock()
-                    .read_line(&mut line)
-                    .map_err(|source| CliError::Io {
-                        action: "read from",
-                        path: PathBuf::from("stdin"),
-                        source,
-                    })?;
-                let prompt = line.trim_end_matches(['\r', '\n']);
-                if read == 0 || prompt.is_empty() {
-                    break;
-                }
-                ask(&mut client, &model, &mut messages, prompt, &options).await?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// One turn: the user's message goes into the history, the answer streams
-/// to the terminal and joins the history afterwards. A turn that fails
-/// leaves the history as it was.
-async fn ask(
-    client: &mut Client,
-    model: &str,
-    messages: &mut Vec<Message>,
-    prompt: &str,
-    options: &Options,
-) -> Result<(), CliError> {
-    messages.push(Message::user(prompt));
-    let mut request = ChatRequest::new(model, messages.clone());
-    request.max_tokens = options.max_tokens;
-    request.chat_template_kwargs = Some([("enable_thinking".to_string(), options.think)].into());
-    let answer = stream_to_terminal(client, &request).await;
-    println!();
-    match answer {
-        Ok(answer) => {
-            messages.push(Message::assistant(answer));
-            Ok(())
-        }
-        Err(error) => {
-            messages.pop();
-            Err(error)
-        }
-    }
-}
-
-/// Writes each piece of the streamed answer as it arrives and returns the
-/// whole answer.
-async fn stream_to_terminal(
-    client: &mut Client,
-    request: &ChatRequest,
-) -> Result<String, CliError> {
-    let mut stream = client.chat_stream(request).await?;
-    let mut stdout = std::io::stdout();
-    let mut answer = String::new();
-    while let Some(chunk) = stream.next().await {
-        for choice in chunk?.choices {
-            if let Some(text) = choice.delta.content {
-                // A terminal that stopped taking output must not end the
-                // turn; the answer is still kept in the history.
-                let _ = stdout
-                    .write_all(text.as_bytes())
-                    .and_then(|()| stdout.flush());
-                answer.push_str(&text);
-            }
-        }
-    }
-    Ok(answer)
 }
 
 async fn typed(arguments: &[String]) -> Result<(), CliError> {

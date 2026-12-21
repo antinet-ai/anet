@@ -1,6 +1,7 @@
 //! `anet` against a running service on the signed test model (specs/0015,
-//! SRV-21): `list`, `status`, `run` with a prompt, and `import` as an
-//! engineer whose password arrives on stdin. Needs `TEST_MODEL`.
+//! SRV-21): `list`, `status`, `run` with a prompt, `chat` with a piped
+//! message (specs/0153), and `import` as an engineer whose password arrives
+//! on stdin. Needs `TEST_MODEL`.
 
 use anet_serve::{ServeConfig, Service};
 use anet_test_support::{PERSON_PASSWORD, SIGNED_MODEL_NAME, SignedModelSite};
@@ -98,6 +99,32 @@ async fn list_status_run_and_import_work_over_the_socket() {
     .unwrap();
     assert!(ok, "{stderr}");
     assert!(!stdout.trim().is_empty(), "no answer: {stderr}");
+
+    // specs/0153 TCH-14, TCH-15: `chat` sends a piped message once, and only
+    // the answer reaches stdout, without a single escape.
+    let (ok, stdout, stderr) = run_in_background(
+        vec![
+            "chat".into(),
+            SIGNED_MODEL_NAME.into(),
+            "--max-tokens".into(),
+            "4".into(),
+        ],
+        Some("  Say hello.\n\n".to_string()),
+    )
+    .await
+    .unwrap();
+    assert!(ok, "{stderr}");
+    assert!(!stdout.trim().is_empty(), "no answer: {stderr}");
+    assert!(!stdout.contains('\u{1b}'), "{stdout:?}");
+
+    let (ok, stdout, stderr) = run_in_background(
+        vec!["chat".into(), SIGNED_MODEL_NAME.into()],
+        Some(" \n".into()),
+    )
+    .await
+    .unwrap();
+    assert!(!ok && stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("stdin held no message"), "{stderr}");
 
     let (ok, stdout, stderr) = run_in_background(vec!["status".into()], None)
         .await

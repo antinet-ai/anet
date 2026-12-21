@@ -16,7 +16,7 @@
 ```bash
 cd engine
 cargo build --release
-./target/release/anet run qwen3:4b
+./target/release/anet chat qwen3:4b
 ```
 
 See the [docs](docs/README.md) for building, installing, the SDKs and the model tools.
