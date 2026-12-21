@@ -294,6 +294,7 @@ impl WorkerModel {
             bundle: bundle.digest(),
             version: bundle.version(),
             entry: handed.entry,
+            parts: handed.parts,
             projector,
         };
         let reply = connection
@@ -429,6 +430,8 @@ impl Drop for WorkerModel {
 /// The verified files as the worker receives them.
 struct HandedOver<'bundle> {
     entry: WireFile,
+    /// A split model's parts after the entry, in order (specs/0154).
+    parts: Vec<WireFile>,
     projector: Option<WireFile>,
     descriptors: Vec<SentDescriptor<'bundle>>,
 }
@@ -457,8 +460,17 @@ fn hand_over<'bundle>(
             descriptors.push(projector.as_fd());
             WireFile::Descriptor { index: 1 }
         });
+    let mut parts = Vec::new();
+    for part in bundle.model_part_files().into_iter().skip(1) {
+        let index = u32::try_from(descriptors.len()).map_err(|_| {
+            ServeError::WorkerLoad("the model has too many parts to hand over".to_string())
+        })?;
+        descriptors.push(part.as_fd());
+        parts.push(WireFile::Descriptor { index });
+    }
     Ok(HandedOver {
         entry: WireFile::Descriptor { index: 0 },
+        parts,
         projector,
         descriptors,
     })
@@ -491,8 +503,19 @@ fn hand_over<'bundle>(
     let entry = duplicate(bundle.entry_name())?.ok_or_else(|| {
         ServeError::WorkerLoad("the bundle does not hold its entry file".to_string())
     })?;
+    let parts = bundle
+        .model_part_names()
+        .into_iter()
+        .skip(1)
+        .map(|name| {
+            duplicate(name)?.ok_or_else(|| {
+                ServeError::WorkerLoad(format!("the bundle does not hold its part {name}"))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(HandedOver {
         entry,
+        parts,
         projector: duplicate(anet_trust::PROJECTOR_FILE_NAME)?,
         descriptors: Vec::new(),
     })
@@ -518,6 +541,12 @@ fn hand_over<'bundle>(
     };
     Ok(HandedOver {
         entry: as_path(bundle.entry_path())?,
+        parts: bundle
+            .model_part_paths()
+            .into_iter()
+            .skip(1)
+            .map(as_path)
+            .collect::<Result<Vec<_>, _>>()?,
         projector: bundle
             .file_path(anet_trust::PROJECTOR_FILE_NAME)
             .map(as_path)

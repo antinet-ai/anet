@@ -25,8 +25,9 @@ pub use anet_worker_channel::framing::{
 /// (specs/0052, SFT-4); version 9 an answer's reasoning apart from its
 /// text, a history message's reasoning and the reasoning effort
 /// (specs/0139, RSN-12); version 10 the kind of a loaded model and the
-/// rerank of a query against documents (specs/0149, RRK-10).
-pub const PROTOCOL_VERSION: u32 = 10;
+/// rerank of a query against documents (specs/0149, RRK-10); version 11
+/// the further parts of a split model (specs/0154, SPL-5).
+pub const PROTOCOL_VERSION: u32 = 11;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -342,6 +343,9 @@ pub enum ServiceMessage {
         bundle: Sha256Digest,
         version: u64,
         entry: WireFile,
+        /// A split model's parts after `entry`, in order; empty for a model
+        /// in one file (specs/0154, SPL-5).
+        parts: Vec<WireFile>,
         projector: Option<WireProjector>,
     },
     Unload {

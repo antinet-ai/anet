@@ -287,6 +287,7 @@ impl Worker {
                     bundle,
                     version,
                     entry,
+                    parts,
                     projector,
                 } => {
                     let Some(admitted) = self.lifetime.admit() else {
@@ -306,6 +307,7 @@ impl Worker {
                             bundle,
                             version,
                             entry,
+                            parts,
                             projector,
                             descriptors,
                         }) {
@@ -739,6 +741,7 @@ struct LoadRequest {
     bundle: Sha256Digest,
     version: u64,
     entry: WireFile,
+    parts: Vec<WireFile>,
     projector: Option<WireProjector>,
     descriptors: Vec<ReceivedDescriptor>,
 }
@@ -759,12 +762,19 @@ struct HandedFiles {
     bundle: Sha256Digest,
     version: u64,
     entry: HandedFile,
+    /// A split model's parts after the entry, in order (specs/0154).
+    parts: Vec<HandedFile>,
     projector: Option<(HandedFile, Sha256Digest)>,
 }
 
 impl HandedFiles {
     fn receive(request: &LoadRequest) -> Result<Self, String> {
         let entry = HandedFile::receive(&request.entry, &request.descriptors)?;
+        let parts = request
+            .parts
+            .iter()
+            .map(|part| HandedFile::receive(part, &request.descriptors))
+            .collect::<Result<Vec<_>, _>>()?;
         let projector = match &request.projector {
             Some(projector) => Some((
                 HandedFile::receive(&projector.file, &request.descriptors)?,
@@ -776,6 +786,7 @@ impl HandedFiles {
             bundle: request.bundle,
             version: request.version,
             entry,
+            parts,
             projector,
         })
     }
@@ -864,8 +875,27 @@ impl ModelFiles for HandedFiles {
         &self.entry.file
     }
 
-    fn entry_bytes(&self) -> std::io::Result<u64> {
-        self.entry.bytes()
+    fn model_bytes(&self) -> std::io::Result<u64> {
+        let mut total = self.entry.bytes()?;
+        for part in &self.parts {
+            total = total.saturating_add(part.bytes()?);
+        }
+        Ok(total)
+    }
+
+    fn part_paths(&self) -> Vec<&Path> {
+        std::iter::once(&self.entry)
+            .chain(&self.parts)
+            .map(|file| file.path.as_path())
+            .collect()
+    }
+
+    #[cfg(windows)]
+    fn part_files(&self) -> Vec<&std::fs::File> {
+        std::iter::once(&self.entry)
+            .chain(&self.parts)
+            .map(|file| &file.file)
+            .collect()
     }
 
     fn projector(&self) -> Option<ProjectorFile<'_>> {

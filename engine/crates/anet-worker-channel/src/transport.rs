@@ -6,11 +6,12 @@
 
 use crate::framing::{Packet, PacketLimits, ProtocolError, read_packet};
 
-/// The most descriptors one packet may carry: a model and its projector, or the files of an
-/// OpenVINO IR language model, twelve as `anet-convert-lm` writes them (specs/0100).
+/// The most descriptors one packet may carry: a model and its projector, the files of an
+/// OpenVINO IR language model, twelve as `anet-convert-lm` writes them (specs/0100), or
+/// every part of a split model, at most 64 (specs/0154, SPL-8), with its projector.
 /// Only Unix packets carry descriptors.
 #[cfg(unix)]
-pub const MAX_DESCRIPTORS_PER_PACKET: usize = 16;
+pub const MAX_DESCRIPTORS_PER_PACKET: usize = 72;
 
 pub struct Received {
     pub packet: Packet,
@@ -56,11 +57,11 @@ mod platform {
     /// Room for the control message of one packet, aligned as the kernel's
     /// control headers need.
     #[repr(C, align(8))]
-    struct ControlBuffer([u8; 128]);
+    struct ControlBuffer([u8; 512]);
 
     fn control_space() -> usize {
         let payload = u32::try_from(MAX_DESCRIPTORS_PER_PACKET * DESCRIPTOR_BYTES)
-            .expect("16 descriptors are a few bytes");
+            .expect("72 descriptors are a few bytes");
         let space = unsafe { libc::CMSG_SPACE(payload) } as usize;
         assert!(space <= std::mem::size_of::<ControlBuffer>());
         space
@@ -117,7 +118,7 @@ mod platform {
 
     impl Read for ChannelReader {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            let mut control = ControlBuffer([0; 128]);
+            let mut control = ControlBuffer([0; 512]);
             let mut data = libc::iovec {
                 iov_base: buffer.as_mut_ptr().cast::<libc::c_void>(),
                 iov_len: buffer.len(),
@@ -205,13 +206,13 @@ mod platform {
             if descriptors.len() > MAX_DESCRIPTORS_PER_PACKET {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "a packet carries at most 16 descriptors",
+                    "a packet carries at most 72 descriptors",
                 ));
             }
             let payload_bytes = descriptors.len() * DESCRIPTOR_BYTES;
             let payload_length =
-                u32::try_from(payload_bytes).expect("16 descriptors are a few bytes");
-            let mut control = ControlBuffer([0; 128]);
+                u32::try_from(payload_bytes).expect("72 descriptors are a few bytes");
+            let mut control = ControlBuffer([0; 512]);
             let mut data = libc::iovec {
                 iov_base: bytes.as_ptr().cast_mut().cast::<libc::c_void>(),
                 iov_len: bytes.len(),
