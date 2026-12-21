@@ -63,14 +63,55 @@ pub struct Gauges {
     pub profile: &'static str,
 }
 
+/// One route's series: its answers by HTTP status and their times, kept
+/// under one entry so a request takes one lock to count (MET-10).
+#[derive(Default)]
+struct RouteSeries {
+    answered_by_status: BTreeMap<u16, u64>,
+    duration: Arc<Histogram>,
+}
+
+/// One model's series (MET-4). A request finds it under one short lock and
+/// then only adds to its atomics, however many tokens its answer has.
+#[derive(Default)]
+pub struct ModelSeries {
+    prompt_tokens: AtomicU64,
+    cached_prompt_tokens: AtomicU64,
+    completion_tokens: AtomicU64,
+    first_token: Histogram,
+}
+
+impl ModelSeries {
+    /// A finished chat answer's tokens.
+    pub fn add_answer_tokens(&self, prompt: u32, cached: u32, completion: u32) {
+        self.add_prompt_tokens(prompt);
+        add_atomic(&self.cached_prompt_tokens, cached);
+        add_atomic(&self.completion_tokens, completion);
+    }
+
+    /// The tokens an embeddings request or a rerank read.
+    pub fn add_prompt_tokens(&self, prompt: u32) {
+        add_atomic(&self.prompt_tokens, prompt);
+    }
+
+    /// The time from the service taking up a chat request to its first
+    /// answer token.
+    pub fn observe_first_token(&self, elapsed: Duration) {
+        self.first_token.observe(elapsed);
+    }
+}
+
+/// Picks one of a model's token counters, so the three are written alike.
+type TokenCounter = fn(&ModelSeries) -> &AtomicU64;
+
+fn add_atomic(counter: &AtomicU64, amount: u32) {
+    counter.fetch_add(u64::from(amount), Ordering::Relaxed);
+}
+
 #[derive(Default)]
 pub struct Metrics {
-    requests: Mutex<BTreeMap<(String, u16), u64>>,
-    request_seconds: Mutex<BTreeMap<String, Arc<Histogram>>>,
-    prompt_tokens: Mutex<BTreeMap<String, u64>>,
-    cached_prompt_tokens: Mutex<BTreeMap<String, u64>>,
-    completion_tokens: Mutex<BTreeMap<String, u64>>,
-    first_token_seconds: Mutex<BTreeMap<String, Arc<Histogram>>>,
+    routes: Mutex<BTreeMap<String, RouteSeries>>,
+    models: Mutex<BTreeMap<String, Arc<ModelSeries>>>,
     loads: Mutex<BTreeMap<(String, &'static str), u64>>,
     unloads: Mutex<BTreeMap<(String, &'static str), u64>>,
 }
@@ -81,47 +122,31 @@ fn add<K: Ord>(map: &Mutex<BTreeMap<K, u64>>, key: K, amount: u64) {
     *value = value.saturating_add(amount);
 }
 
-fn histogram(map: &Mutex<BTreeMap<String, Arc<Histogram>>>, key: &str) -> Arc<Histogram> {
-    let mut map = lock(map);
-    if let Some(found) = map.get(key) {
-        return Arc::clone(found);
-    }
-    let made = Arc::new(Histogram::default());
-    map.insert(key.to_string(), Arc::clone(&made));
-    made
-}
-
 impl Metrics {
     /// MET-3: `route` is the route's template, or `UNMATCHED_ROUTE`.
     pub fn observe_request(&self, route: &str, status: u16, elapsed: Duration) {
-        add(&self.requests, (route.to_string(), status), 1);
-        histogram(&self.request_seconds, route).observe(elapsed);
+        let mut routes = lock(&self.routes);
+        let series = routes.entry(route.to_string()).or_default();
+        let answered = series.answered_by_status.entry(status).or_insert(0);
+        *answered = answered.saturating_add(1);
+        series.duration.observe(elapsed);
     }
 
-    /// MET-4: a finished chat answer's tokens.
-    pub fn add_answer_tokens(&self, model: &str, prompt: u32, cached: u32, completion: u32) {
-        add(&self.prompt_tokens, model.to_string(), u64::from(prompt));
-        add(
-            &self.cached_prompt_tokens,
-            model.to_string(),
-            u64::from(cached),
-        );
-        add(
-            &self.completion_tokens,
-            model.to_string(),
-            u64::from(completion),
-        );
+    /// MET-4: the series of a model the store holds. A caller keeps it for
+    /// the life of its answer, so the answer takes this one lock.
+    pub fn model(&self, model: &str) -> Arc<ModelSeries> {
+        let mut models = lock(&self.models);
+        if let Some(found) = models.get(model) {
+            return Arc::clone(found);
+        }
+        let made = Arc::new(ModelSeries::default());
+        models.insert(model.to_string(), Arc::clone(&made));
+        made
     }
 
     /// MET-4: the tokens an embeddings request or a rerank read.
     pub fn add_prompt_tokens(&self, model: &str, prompt: u32) {
-        add(&self.prompt_tokens, model.to_string(), u64::from(prompt));
-    }
-
-    /// MET-4: the time from the service taking up a chat request to its
-    /// first answer token.
-    pub fn observe_first_token(&self, model: &str, elapsed: Duration) {
-        histogram(&self.first_token_seconds, model).observe(elapsed);
+        self.model(model).add_prompt_tokens(prompt);
     }
 
     /// MET-6: `outcome` is `loaded` or `refused`.
@@ -217,53 +242,8 @@ impl Metrics {
         );
         sample(&mut page, "anet_threads", &[], u64::from(gauges.threads));
 
-        header(
-            &mut page,
-            "anet_requests_total",
-            "counter",
-            "Requests answered, by route template and HTTP status",
-        );
-        for ((route, status), count) in lock(&self.requests).iter() {
-            let status = status.to_string();
-            sample(
-                &mut page,
-                "anet_requests_total",
-                &[("route", route), ("status", &status)],
-                *count,
-            );
-        }
-        histograms(
-            &mut page,
-            "anet_request_duration_seconds",
-            "Time to answer a request, by route template",
-            "route",
-            &self.request_seconds,
-        );
-        counters(
-            &mut page,
-            "anet_prompt_tokens_total",
-            "Prompt tokens read, by model",
-            &self.prompt_tokens,
-        );
-        counters(
-            &mut page,
-            "anet_cached_prompt_tokens_total",
-            "Prompt tokens taken from the context instead of read, by model",
-            &self.cached_prompt_tokens,
-        );
-        counters(
-            &mut page,
-            "anet_completion_tokens_total",
-            "Answer tokens written, by model",
-            &self.completion_tokens,
-        );
-        histograms(
-            &mut page,
-            "anet_time_to_first_token_seconds",
-            "Time from taking up a chat request to its first answer token, by model",
-            "model",
-            &self.first_token_seconds,
-        );
+        self.write_routes(&mut page);
+        self.write_models(&mut page);
         header(
             &mut page,
             "anet_model_loads_total",
@@ -293,6 +273,110 @@ impl Metrics {
             );
         }
         page
+    }
+}
+
+impl Metrics {
+    /// MET-3: requests by route and status, then their times by route.
+    fn write_routes(&self, page: &mut String) {
+        // Copied out so the page is written without holding the lock that
+        // every request takes.
+        let routes: Vec<(String, BTreeMap<u16, u64>, Arc<Histogram>)> = lock(&self.routes)
+            .iter()
+            .map(|(route, series)| {
+                (
+                    route.clone(),
+                    series.answered_by_status.clone(),
+                    Arc::clone(&series.duration),
+                )
+            })
+            .collect();
+        header(
+            page,
+            "anet_requests_total",
+            "counter",
+            "Requests answered, by route template and HTTP status",
+        );
+        for (route, answered_by_status, _) in &routes {
+            for (status, count) in answered_by_status {
+                let status = status.to_string();
+                sample(
+                    page,
+                    "anet_requests_total",
+                    &[("route", route), ("status", &status)],
+                    *count,
+                );
+            }
+        }
+        header(
+            page,
+            "anet_request_duration_seconds",
+            "histogram",
+            "Time to answer a request, by route template",
+        );
+        for (route, _, duration) in &routes {
+            write_histogram(
+                page,
+                "anet_request_duration_seconds",
+                ("route", route),
+                duration,
+            );
+        }
+    }
+
+    /// MET-4: tokens by model, then the first-token times of the models
+    /// that wrote an answer.
+    fn write_models(&self, page: &mut String) {
+        let models: Vec<(String, Arc<ModelSeries>)> = lock(&self.models)
+            .iter()
+            .map(|(model, series)| (model.clone(), Arc::clone(series)))
+            .collect();
+        let counters: [(&str, &str, TokenCounter); 3] = [
+            (
+                "anet_prompt_tokens_total",
+                "Prompt tokens read, by model",
+                |series| &series.prompt_tokens,
+            ),
+            (
+                "anet_cached_prompt_tokens_total",
+                "Prompt tokens taken from the context instead of read, by model",
+                |series| &series.cached_prompt_tokens,
+            ),
+            (
+                "anet_completion_tokens_total",
+                "Answer tokens written, by model",
+                |series| &series.completion_tokens,
+            ),
+        ];
+        for (name, help, counter) in counters {
+            header(page, name, "counter", help);
+            for (model, series) in &models {
+                sample(
+                    page,
+                    name,
+                    &[("model", model)],
+                    counter(series).load(Ordering::Relaxed),
+                );
+            }
+        }
+        header(
+            page,
+            "anet_time_to_first_token_seconds",
+            "histogram",
+            "Time from taking up a chat request to its first answer token, by model",
+        );
+        for (model, series) in &models {
+            // An embedding model or a reranker writes no answer, so it has
+            // no first-token series.
+            if series.first_token.count.load(Ordering::Relaxed) > 0 {
+                write_histogram(
+                    page,
+                    "anet_time_to_first_token_seconds",
+                    ("model", model),
+                    &series.first_token,
+                );
+            }
+        }
     }
 }
 
@@ -338,52 +422,29 @@ fn escape_label(value: &str) -> String {
     escaped
 }
 
-fn counters(page: &mut String, name: &str, help: &str, map: &Mutex<BTreeMap<String, u64>>) {
-    header(page, name, "counter", help);
-    for (model, count) in lock(map).iter() {
-        sample(page, name, &[("model", model)], *count);
-    }
-}
-
-fn histograms(
-    page: &mut String,
-    name: &str,
-    help: &str,
-    label: &str,
-    map: &Mutex<BTreeMap<String, Arc<Histogram>>>,
-) {
-    header(page, name, "histogram", help);
-    let series: Vec<(String, Arc<Histogram>)> = lock(map)
-        .iter()
-        .map(|(key, histogram)| (key.clone(), Arc::clone(histogram)))
-        .collect();
+/// A histogram's `_bucket`, `_sum` and `_count` lines for one series
+/// (MET-11), the buckets cumulative up to `+Inf`.
+fn write_histogram(page: &mut String, name: &str, label: (&str, &str), histogram: &Histogram) {
     let bucket_name = format!("{name}_bucket");
-    for (key, histogram) in &series {
-        let mut cumulative = 0u64;
-        for (index, count) in histogram.buckets.iter().enumerate() {
-            cumulative = cumulative.saturating_add(count.load(Ordering::Relaxed));
-            let bound = BUCKETS
-                .get(index)
-                .map_or_else(|| "+Inf".to_string(), ToString::to_string);
-            sample(
-                page,
-                &bucket_name,
-                &[(label, key), ("le", &bound)],
-                cumulative,
-            );
-        }
-        let sum = histogram.sum_microseconds.load(Ordering::Relaxed) as f64 / 1e6;
-        page.push_str(name);
-        page.push_str("_sum");
-        write_labels(page, &[(label, key)]);
-        let _ = writeln!(page, " {sum}");
-        sample(
-            page,
-            &format!("{name}_count"),
-            &[(label, key)],
-            histogram.count.load(Ordering::Relaxed),
-        );
+    let mut cumulative = 0u64;
+    for (index, count) in histogram.buckets.iter().enumerate() {
+        cumulative = cumulative.saturating_add(count.load(Ordering::Relaxed));
+        let bound = BUCKETS
+            .get(index)
+            .map_or_else(|| "+Inf".to_string(), ToString::to_string);
+        sample(page, &bucket_name, &[label, ("le", &bound)], cumulative);
     }
+    let sum = histogram.sum_microseconds.load(Ordering::Relaxed) as f64 / 1e6;
+    page.push_str(name);
+    page.push_str("_sum");
+    write_labels(page, &[label]);
+    let _ = writeln!(page, " {sum}");
+    sample(
+        page,
+        &format!("{name}_count"),
+        &[label],
+        histogram.count.load(Ordering::Relaxed),
+    );
 }
 
 #[cfg(test)]

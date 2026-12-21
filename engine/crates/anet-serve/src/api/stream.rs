@@ -54,8 +54,7 @@ pub struct Generation {
 }
 
 struct CountedAnswer {
-    metrics: std::sync::Arc<crate::metrics::Metrics>,
-    model: String,
+    series: std::sync::Arc<crate::metrics::ModelSeries>,
     taken_up: std::time::Instant,
     first_token_seen: bool,
 }
@@ -63,8 +62,7 @@ struct CountedAnswer {
 impl Drop for Generation {
     fn drop(&mut self) {
         if let Some(counted) = &self.counted {
-            counted.metrics.add_answer_tokens(
-                &counted.model,
+            counted.series.add_answer_tokens(
                 self.prompt_tokens,
                 self.cached_tokens.min(self.prompt_tokens),
                 self.completion_tokens,
@@ -117,8 +115,7 @@ impl Generation {
         taken_up: std::time::Instant,
     ) -> Self {
         self.counted = Some(CountedAnswer {
-            metrics,
-            model: model.to_string(),
+            series: metrics.model(model),
             taken_up,
             first_token_seen: false,
         });
@@ -132,8 +129,8 @@ impl Generation {
         {
             counted.first_token_seen = true;
             counted
-                .metrics
-                .observe_first_token(&counted.model, counted.taken_up.elapsed());
+                .series
+                .observe_first_token(counted.taken_up.elapsed());
         }
     }
 

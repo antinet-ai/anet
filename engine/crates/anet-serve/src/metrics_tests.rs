@@ -60,8 +60,8 @@ fn counts_show_under_their_labels() {
     metrics.observe_request("/v1/tasks/{task}/decisions", 200, Duration::from_millis(30));
     metrics.observe_request("/v1/tasks/{task}/decisions", 200, Duration::from_millis(70));
     metrics.observe_request(UNMATCHED_ROUTE, 404, Duration::from_millis(1));
-    metrics.add_answer_tokens("qwen3", 100, 60, 25);
-    metrics.add_answer_tokens("qwen3", 10, 0, 5);
+    metrics.model("qwen3").add_answer_tokens(100, 60, 25);
+    metrics.model("qwen3").add_answer_tokens(10, 0, 5);
     metrics.add_prompt_tokens("bge", 40);
     metrics.count_load("qwen3", "loaded");
     metrics.count_unload("qwen3", "idle");
@@ -78,15 +78,21 @@ fn counts_show_under_their_labels() {
     assert!(page.contains("anet_completion_tokens_total{model=\"qwen3\"} 30\n"));
     assert!(page.contains("anet_model_loads_total{model=\"qwen3\",outcome=\"loaded\"} 1\n"));
     assert!(page.contains("anet_model_unloads_total{model=\"qwen3\",reason=\"idle\"} 1\n"));
+    assert!(page.contains("anet_completion_tokens_total{model=\"bge\"} 0\n"));
+    assert!(
+        !page.contains("anet_time_to_first_token_seconds_count{model=\"bge\"}"),
+        "a model that wrote no answer has no first-token series"
+    );
 }
 
 /// MET-11: buckets are cumulative up to `+Inf`, with the sum and count.
 #[test]
 fn a_histogram_has_cumulative_buckets_a_sum_and_a_count() {
     let metrics = Metrics::default();
-    metrics.observe_first_token("qwen3", Duration::from_millis(40));
-    metrics.observe_first_token("qwen3", Duration::from_millis(300));
-    metrics.observe_first_token("qwen3", Duration::from_secs(500));
+    let qwen = metrics.model("qwen3");
+    qwen.observe_first_token(Duration::from_millis(40));
+    qwen.observe_first_token(Duration::from_millis(300));
+    qwen.observe_first_token(Duration::from_secs(500));
     let page = metrics.render(&gauges());
     let bucket = |bound: &str| {
         let line =
@@ -131,8 +137,9 @@ fn a_large_page_is_written_quickly() {
     let metrics = Metrics::default();
     for model in 0..50 {
         let model = format!("model-{model}");
-        metrics.add_answer_tokens(&model, 100, 10, 20);
-        metrics.observe_first_token(&model, Duration::from_millis(200));
+        let series = metrics.model(&model);
+        series.add_answer_tokens(100, 10, 20);
+        series.observe_first_token(Duration::from_millis(200));
         metrics.count_load(&model, "loaded");
     }
     for route in 0..60 {
@@ -143,9 +150,18 @@ fn a_large_page_is_written_quickly() {
         );
     }
     let gauges = gauges();
-    let started = std::time::Instant::now();
-    let page = metrics.render(&gauges);
-    let elapsed = started.elapsed();
-    assert!(page.len() > 10_000);
-    assert!(elapsed < Duration::from_millis(5), "{elapsed:?}");
+    // The fastest of five writes is the writer's own cost: the test runs
+    // beside the crate's other tests, whose model loads can take the CPU
+    // away from any single write.
+    let fastest = (0..5)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            let page = metrics.render(&gauges);
+            let elapsed = started.elapsed();
+            assert!(page.len() > 10_000);
+            elapsed
+        })
+        .min()
+        .unwrap();
+    assert!(fastest < Duration::from_millis(5), "{fastest:?}");
 }
