@@ -770,8 +770,17 @@ fn main() {
         if build_shared_libs { "ON" } else { "OFF" },
     );
 
-    if matches!(target_os, TargetOs::Apple(_)) {
-        config.define("ANET_BLAS", "OFF");
+    // Large matrix multiplies run through Accelerate's BLAS on macOS (specs/0155,
+    // ACC-1); the other Apple targets keep the CPU kernels alone.
+    match target_os {
+        TargetOs::Apple(AppleVariant::MacOS) => {
+            config.define("ANET_BLAS", "ON");
+            config.define("ANET_BLAS_VENDOR", "Apple");
+        }
+        TargetOs::Apple(_) => {
+            config.define("ANET_BLAS", "OFF");
+        }
+        _ => {}
     }
 
     // watchOS has no Metal framework, so disable the Metal backend there.

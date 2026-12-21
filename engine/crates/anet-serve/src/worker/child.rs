@@ -312,7 +312,7 @@ impl Worker {
                             descriptors,
                         }) {
                             Ok(loaded) => loaded,
-                            Err(refusal) => refusal,
+                            Err(refusal) => *refusal,
                         };
                         drop(in_progress);
                         worker.reply(request, &reply, Vec::new());
@@ -422,8 +422,9 @@ impl Worker {
         }
     }
 
-    fn load(&self, request: LoadRequest) -> Result<WorkerMessage, WorkerMessage> {
-        let refused = |error: String, budget: bool| WorkerMessage::LoadFailed { error, budget };
+    fn load(&self, request: LoadRequest) -> Result<WorkerMessage, Box<WorkerMessage>> {
+        let refused =
+            |error: String, budget: bool| Box::new(WorkerMessage::LoadFailed { error, budget });
         let _loading = lock(&self.loading);
         if lock(&self.models).contains_key(&request.name) {
             return Err(refused(
@@ -486,6 +487,7 @@ impl Worker {
             files_released: facts.files_released,
             device: facts.device,
             flash_attention: facts.flash_attention,
+            matrix_library: facts.matrix_library,
             projector: facts.projector.map(|projector| WireProjectorFacts {
                 projector_type: projector.projector_type,
                 tensor_bytes: projector.tensor_bytes,

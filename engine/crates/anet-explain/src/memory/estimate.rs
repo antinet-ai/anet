@@ -160,6 +160,10 @@ pub struct RepackCpu {
     pub sve: bool,
     /// `anet_cpu_get_sve_cnt`: the SVE vector length in bytes.
     pub sve_bytes: u32,
+    /// The runtime's BLAS device is registered, so a multiply of F16 or
+    /// BF16 weights over a batch converts the weight to F32 into a work
+    /// buffer the context keeps (specs/0155, ACC-3).
+    pub blas: bool,
 }
 
 impl RepackCpu {
@@ -171,6 +175,7 @@ impl RepackCpu {
         matmul_int8: false,
         sve: false,
         sve_bytes: 0,
+        blas: false,
     };
 
     /// The x86 floor build (specs/0001): AVX2 and nothing above it.
@@ -199,6 +204,7 @@ impl RepackCpu {
                 matmul_int8: anet_lm_sys::anet_cpu_has_matmul_int8() != 0,
                 sve: anet_lm_sys::anet_cpu_has_sve() != 0,
                 sve_bytes: u32::try_from(anet_lm_sys::anet_cpu_get_sve_cnt()).unwrap_or(0),
+                blas: crate::llm::cpu_blas_registered(),
             }
         }
     }
@@ -263,11 +269,14 @@ pub struct ModelMemory {
     /// reads the file instead of mapping it never holds besides their
     /// copies (specs/0126, MOE-19).
     pub repacked_source: u64,
+    /// The BLAS work buffer: the largest F16 or BF16 multiply weight as F32,
+    /// which the backend converts into and keeps (specs/0155, ACC-3).
+    pub matrix_work: u64,
 }
 
 impl ModelMemory {
     pub fn total(&self) -> u64 {
-        self.weights + self.repack
+        self.weights + self.repack + self.matrix_work
     }
 
     pub fn reservation(&self) -> u64 {
@@ -279,7 +288,7 @@ impl ModelMemory {
     /// (specs/0126, MOE-19). The tied output's copy is a second tensor, so
     /// it stays.
     pub fn held_once(&self) -> u64 {
-        self.weights - self.repacked_source + self.repack
+        self.weights - self.repacked_source + self.repack + self.matrix_work
     }
 
     /// What a loaded CPU model keeps reserved once its files are let go:
@@ -312,10 +321,14 @@ pub fn model_memory(
     let mut repack = 0u64;
     let mut repacked_tensors = 0u32;
     let mut repacked_source = 0u64;
+    let mut matrix_work = 0u64;
     for tensor in &header.tensors {
         weights = weights
             .checked_add(tensor.bytes)
             .ok_or(MemoryError::SizeOverflow)?;
+        if cpu.blas {
+            matrix_work = matrix_work.max(blas_work_bytes(tensor)?);
+        }
         if !repack_enabled {
             continue;
         }
@@ -346,7 +359,30 @@ pub fn model_memory(
         repack,
         repacked_tensors,
         repacked_source,
+        matrix_work,
     })
+}
+
+/// The fewest output rows a weight has for the BLAS backend to take it, as
+/// `anet-blas.cpp` decides.
+const BLAS_MIN_WEIGHT_ROWS: u64 = 256;
+
+/// What the BLAS backend converts `tensor` into when it multiplies it over
+/// a batch: F16 and BF16 multiply weights with enough output rows become
+/// F32 (the backend takes no other stored type), 0 for anything else.
+fn blas_work_bytes(tensor: &TensorInfo) -> Result<u64, MemoryError> {
+    let converted = matches!(tensor.anet_type, TensorType::F16 | TensorType::Bf16)
+        && tensor.rank() == 2
+        && tensor.ne(1) >= BLAS_MIN_WEIGHT_ROWS
+        && matmul_rank(&tensor.name) == Some(2);
+    if !converted {
+        return Ok(0);
+    }
+    tensor
+        .ne(0)
+        .checked_mul(tensor.ne(1))
+        .and_then(|elements| elements.checked_mul(4))
+        .ok_or(MemoryError::SizeOverflow)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -690,6 +726,7 @@ mod tests {
             repack: 600 * MIB,
             repacked_tensors: 100,
             repacked_source: 600 * MIB,
+            matrix_work: 0,
         };
         assert_eq!(repacking.kept_reservation(true), with_margin(1_000 * MIB));
         assert_eq!(repacking.kept_reservation(false), with_margin(1_600 * MIB));

@@ -39,6 +39,7 @@ include = [
     "/native/anet/src/anet-metal.metal",
     "/native/include/lm.h",
     "/native/include/lm-cpp.h",
+    "/native/anet/src/anet-blas/**/*",
     "/native/anet/src/anet-cpu/**/*",
     "/native/anet/src/anet-cuda/**/*",
     "/native/anet/src/anet-metal/**/*",

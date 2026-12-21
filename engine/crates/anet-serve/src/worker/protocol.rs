@@ -26,8 +26,9 @@ pub use anet_worker_channel::framing::{
 /// text, a history message's reasoning and the reasoning effort
 /// (specs/0139, RSN-12); version 10 the kind of a loaded model and the
 /// rerank of a query against documents (specs/0149, RRK-10); version 11
-/// the further parts of a split model (specs/0154, SPL-5).
-pub const PROTOCOL_VERSION: u32 = 11;
+/// the further parts of a split model (specs/0154, SPL-5); version 12 the
+/// matrix library a load used (specs/0155, ACC-7).
+pub const PROTOCOL_VERSION: u32 = 12;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -397,6 +398,9 @@ pub enum WorkerMessage {
         reserved_bytes: u64,
         device: String,
         flash_attention: String,
+        /// What the worker's large CPU matrix multiplies run through
+        /// (specs/0155, ACC-7).
+        matrix_library: String,
         projector: Option<WireProjectorFacts>,
         // Boxed so the message stays small; the wire form is the same.
         gpu_placement: Option<Box<WireGpuPlacement>>,

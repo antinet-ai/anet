@@ -331,6 +331,7 @@ impl WorkerModel {
             LoadedFacts {
                 device: reply.device,
                 flash_attention: reply.flash_attention,
+                matrix_library: reply.matrix_library,
                 projector,
                 drafter: None,
                 gpu_placement: reply.gpu_placement.map(|placement| (*placement).into()),

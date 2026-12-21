@@ -80,6 +80,31 @@ pub enum FlashAttention {
     ChosenByRuntime,
 }
 
+/// What the CPU's large matrix multiplies run through (specs/0155, ACC-7):
+/// Accelerate where the runtime registered its BLAS device, which it does
+/// only where Accelerate can be held to the engine's threads, and the
+/// runtime's own kernels elsewhere.
+pub fn cpu_matrix_library() -> &'static str {
+    if cpu_blas_registered() {
+        "accelerate on the calling thread"
+    } else {
+        "runtime kernels"
+    }
+}
+
+/// Whether the runtime registered its BLAS device in this process.
+pub fn cpu_blas_registered() -> bool {
+    static REGISTERED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REGISTERED.get_or_init(|| {
+        anet_lm::list_runtime_backend_devices()
+            .iter()
+            .any(|device| {
+                device.device_type == anet_lm::LmBackendDeviceType::Accelerator
+                    && device.backend == "BLAS"
+            })
+    })
+}
+
 impl FlashAttention {
     pub(crate) fn for_placement(placement: Placement) -> Self {
         match placement {
@@ -261,6 +286,7 @@ impl Model {
             flash_attention: FlashAttention::for_placement(self.placement)
                 .as_str()
                 .to_string(),
+            matrix_library: cpu_matrix_library().to_string(),
             projector: self.projector().cloned(),
             drafter: self
                 .drafter()
@@ -489,6 +515,7 @@ fn plan_weights(
                 repack: 0,
                 repacked_tensors: 0,
                 repacked_source: 0,
+                matrix_work: 0,
             };
             let device = PlannedDevice::Gpu {
                 device_index,
@@ -862,6 +889,9 @@ pub struct LoadedFacts {
     /// The flash attention setting of the model's contexts (specs/0063,
     /// KVM-2), as the record states it.
     pub flash_attention: String,
+    /// What large matrix multiplies on the CPU ran through (specs/0155,
+    /// ACC-7), as `cpu_matrix_library` names it.
+    pub matrix_library: String,
     pub projector: Option<ProjectorInfo>,
     /// The digest and block size of the block drafter loaded beside the
     /// model (specs/0146, BDS-11).
@@ -938,6 +968,7 @@ impl LoadRecord {
             .field("signer", self.signer.as_str())
             .field("device", facts.device.as_str())
             .field("flash_attention", facts.flash_attention.as_str())
+            .field("matrix_library", facts.matrix_library.as_str())
             .field("model_file_mapped", !facts.files_released);
         if self.parts > 1 {
             event = event.field("parts", self.parts as u64);
@@ -1515,6 +1546,9 @@ impl<'a> Worker<'a> {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+#[path = "blas_tests.rs"]
+mod blas_tests;
 #[cfg(test)]
 #[path = "expert_load_tests.rs"]
 mod expert_load_tests;
