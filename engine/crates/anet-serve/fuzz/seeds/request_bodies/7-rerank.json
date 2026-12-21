@@ -1,0 +1,1 @@
+{"model": "reranker", "query": "pump seal", "documents": ["the seal", {"text": "the bearing"}], "top_n": 1, "return_documents": true, "max_tokens_per_doc": 64, "truncate": false}
