@@ -146,6 +146,7 @@ extern "C" int anet_card_lm_generate(anet_card_language_model *model, const char
 
         bool prompted = false;
         bool stopped = false;
+        std::string usage_error;
         anet_card_chat::GenerationEvent event;
         while (stream.next(event)) {
             if (!prompted) {
@@ -153,10 +154,17 @@ extern "C" int anet_card_lm_generate(anet_card_language_model *model, const char
                 // the tokens generated is the prompt (specs/0094 CCR-3).
                 const size_t usage = stream.context_usage();
                 const size_t generated = static_cast<size_t>(event.tokens);
-                const size_t prompt = (usage > before && (usage - before) > generated)
-                                          ? (usage - before - generated)
-                                          : 0;
-                if (on_prompted(context, static_cast<uint32_t>(prompt), static_cast<uint32_t>(before)) != 0) {
+                if (usage < before || usage - before < generated) {
+                    // The stream is drained to its final event so the card's context ends in a
+                    // known state before the error is returned.
+                    usage_error = "the card's context holds " + std::to_string(usage) +
+                                  " tokens, fewer than the " + std::to_string(before) +
+                                  " before the prompt plus the " + std::to_string(generated) +
+                                  " generated";
+                    stream.abort();
+                    stopped = true;
+                } else if (on_prompted(context, static_cast<uint32_t>(usage - before - generated),
+                                       static_cast<uint32_t>(before)) != 0) {
                     stream.abort();
                     stopped = true;
                 }
@@ -181,6 +189,10 @@ extern "C" int anet_card_lm_generate(anet_card_language_model *model, const char
                     *end = ANET_CARD_END_LOGICAL;
                 }
             }
+        }
+        if (!usage_error.empty()) {
+            return fail(ANET_CARD_RUNTIME_ERROR, message, message_size,
+                        "the prompt's token count cannot be read: " + usage_error);
         }
     } catch (const anet_accel_rt_error &error) {
         return status_failed(error.status(), "the answer failed", message, message_size);
