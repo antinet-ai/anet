@@ -83,7 +83,27 @@ fn a_split_model_plans_the_memory_of_the_whole_model() {
         split_reservation.context_bytes,
         whole_reservation.context_bytes
     );
-    assert_eq!(split_reservation.model_bytes, whole_reservation.model_bytes);
+    // A load that reads sealed copies holds the files while it repacks, and
+    // the parts hold a GGUF header each, so it holds those headers' bytes
+    // more; a load that maps or streams the files plans the same bytes.
+    let file_bytes = |paths: &[&Path]| {
+        paths
+            .iter()
+            .map(|path| std::fs::metadata(path).expect("a file is readable").len())
+            .sum::<u64>()
+    };
+    let headers_beyond_whole =
+        file_bytes(&part_paths) - file_bytes(&[Path::new(&test_model_path())]);
+    let holds_the_files = anet_trust::MODEL_FILES_ARE_SEALED_COPIES && whole.model.repack > 0;
+    let expected_extra = if holds_the_files {
+        headers_beyond_whole
+    } else {
+        0
+    };
+    assert_eq!(
+        split_reservation.model_bytes - whole_reservation.model_bytes,
+        expected_extra
+    );
 }
 
 /// SPL-1 and SPL-10: the parts given out of order do not load, and a split
