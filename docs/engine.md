@@ -38,6 +38,8 @@ anet is a Rust workspace in [`engine/`](../engine/), and its crates are in `engi
 | TensorRT language-model runtime (`engine/edge-lm`) | Jetson Thor | Built on its own; `anet` does not start it yet |
 | Multi-user language-model runtime (`engine/rack-llm`) | NVIDIA workstation and data-center GPUs | Built on its own; `anet` does not start it yet |
 
+On macOS 15 and later the language-model runtime sends large matrix multiplies of F32, F16 and BF16 weights (prompts, embeddings and reranking, never one token at a time) to Apple's Accelerate, held to the thread that runs them so a model never uses more cores than its thread setting; quantized weights stay on the runtime's own kernels. Each load records this as `matrix_library` in its `model_loaded` event. Older macOS runs without it.
+
 Signed releases ship `anet`, `anet-worker` and `anet-typed` (`engine/scripts/release.sh`), while `anet-lm-worker`, `anet-npu-lm-worker` and `anet-npu-card` are built by their own scripts. The microcontroller runtime has its own pages for the [ESP32 and ESP32-S3](micro-esp32s3.md) and the [STM32F401](micro-stm32f401.md).
 
 ## Decision loop and workloads
