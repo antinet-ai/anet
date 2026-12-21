@@ -25,7 +25,7 @@ struct ModelLoadPlan {
 
 inline ModelLoadPlan resolve_model_load(const std::string& model_tag, model_list& available_models,
                                         const std::string& requested_backend) {
-    if (!available_models.is_model_supported(model_tag)) {
+    if (!available_models.is_model_supported(available_models.rectify_model_tag(model_tag))) {
         throw std::invalid_argument("Model tag '" + model_tag + "' is not supported.");
     }
 

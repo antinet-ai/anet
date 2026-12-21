@@ -311,7 +311,7 @@ void TestAnUnknownBackendIdForGemma4eNamesTheRealOne() {
 }
 
 // ---------------------------------------------------------------------------
-// 9. The two tripwires D1 left for this task.
+// 9. A catalog lookup refuses a tag the platform does not ship.
 
 /// \brief the shipped catalog as a build that links both kernel flows sees it
 model_list OpenCatalog(const std::string& platform) {
@@ -320,7 +320,7 @@ model_list OpenCatalog(const std::string& platform) {
     return model_list(path, exe_dir, platform, {"anet_npu_lm", "core"});
 }
 
-void TestTripwireOneTheDev04FallbackIsGemma4AndItsFamilyCanLoad() {
+void TestDev04RefusesAnUnknownTagAndGemma4CoreResolves() {
     auto catalog = OpenCatalog("dev04");
     bool threw = false;
     try {
@@ -342,7 +342,7 @@ void TestTripwireOneTheDev04FallbackIsGemma4AndItsFamilyCanLoad() {
     TEST_REQUIRE(default_context >= 1 && default_context <= traits.max_context_length);
 }
 
-void TestTripwireOneAnUnresolvableTagStillLoadsRatherThanThrowing() {
+void TestDev04RefusesAnUnknownTagAndBuildsTheCoreBackend() {
     auto catalog = OpenCatalog("dev04");
     bool threw = false;
     try {
@@ -368,7 +368,7 @@ void TestTripwireOneAnUnresolvableTagStillLoadsRatherThanThrowing() {
     TEST_REQUIRE(backend->max_decode_length() == context_length - 1);
 }
 
-void TestTripwireOneStxIsUnaffected() {
+void TestAie2pRefusesAnUnknownTagAndResolvesLlama() {
     auto catalog = OpenCatalog("aie2p");
     bool threw = false;
     try {
@@ -383,14 +383,10 @@ void TestTripwireOneStxIsUnaffected() {
     TEST_REQUIRE(info.at("details").at("family") == "llama3");
 }
 
-void TestAPrefixedTagResolvesToItsOwnFamilyRatherThanTheDefault() {
-    // The behaviour change C-2 DOES make on aie2p, stated rather than
-    // discovered later. "Ollama/qwen3:4b" is not itself a catalog tag, so it
-    // missed get_auto_model's is_model_supported check and was answered with
-    // the hardcoded ("llama3.2:1b", Llama3) pair -- the wrong model, served
-    // successfully, with only a log line to say so. cut_tag exists precisely
-    // to accept this spelling, and get_model_info has always resolved it
-    // correctly; it was only the frontend choice that ignored the result.
+void TestAPrefixedTagResolvesToItsOwnFamily() {
+    // "Ollama/qwen3:4b" is not itself a catalog tag; rectify_model_tag strips
+    // the prefix, so the load gate and get_model_info both resolve it to its
+    // own entry.
     auto catalog = OpenCatalog("aie2p");
     TEST_REQUIRE(!catalog.is_model_supported("Ollama/qwen3:4b"));
     const auto [tag, info] = catalog.get_model_info("Ollama/qwen3:4b");
@@ -398,7 +394,7 @@ void TestAPrefixedTagResolvesToItsOwnFamilyRatherThanTheDefault() {
     TEST_REQUIRE(info.at("details").at("family") == "qwen3");
 }
 
-void TestTripwireTwoTheServerFallbackTagIsItselfUnsupportedOnDev04() {
+void TestDev04RefusesTheLlamaTag() {
     auto catalog = OpenCatalog("dev04");
     TEST_REQUIRE(!catalog.is_model_supported("llama3.2:1b"));
     bool threw = false;
@@ -412,17 +408,13 @@ void TestTripwireTwoTheServerFallbackTagIsItselfUnsupportedOnDev04() {
 }
 
 // ---------------------------------------------------------------------------
-// 9b. C-2 -- an unknown model name must not reach that fallback chain at all.
+// 9b. An unknown model name is refused before any load.
 //
-// The chain above is only dangerous because arbitrary user input can enter
-// it: /api/generate, /api/chat and rest_handler.cpp:1156 passed
-// request["model"] straight to ensure_model_loaded with no check, and
-// get_auto_model answered an unknown tag with the LITERAL "llama3.2:1b" plus
-// a Llama3 frontend -- a tag that is itself pruned on dev04, so the
-// catalog then resolved it to gemma4-it-core:e2b and paired a Llama-3 chat
-// template with the Gemma 4 engine. Two things had to change and both are
-// asserted here: the server refuses the name, and get_auto_model no longer
-// picks a frontend from a literal it has not resolved.
+// User input reaches the load through /api/generate, /api/chat and the REST
+// handler. An unknown tag used to be answered with a hardcoded tag and
+// frontend that the catalog then resolved to a different model. Both halves
+// are asserted here: the gate refuses the name, and the frontend comes from
+// the entry the catalog resolved.
 //
 // Neither production function can be LINKED here -- get_auto_model includes
 // every frontend in the tree and ensure_model_loaded is the whole server --
@@ -504,7 +496,8 @@ void TestTheUnsupportedTagBranchDoesNotReturnBeforeTheCatalogResolvesIt() {
     const auto body = FunctionBody(
         source,
         "inline ModelLoadPlan resolve_model_load(");
-    const auto gate = body.find("!available_models.is_model_supported(model_tag)");
+    const auto gate = body.find(
+        "!available_models.is_model_supported(available_models.rectify_model_tag(model_tag))");
     const auto throw_pos = body.find("throw std::invalid_argument", gate);
     const auto resolve = body.find("available_models.get_model_info(model_tag)");
     const auto dispatch = body.find("FrontendRegistry::instance()");
@@ -537,11 +530,11 @@ int main() {
     RUN_TEST(TestResolveBackendSelectionPicksCoreForGemma4e);
     RUN_TEST(TestAnUnknownBackendIdForGemma4eNamesTheRealOne);
 
-    RUN_TEST(TestTripwireOneTheDev04FallbackIsGemma4AndItsFamilyCanLoad);
-    RUN_TEST(TestTripwireOneAnUnresolvableTagStillLoadsRatherThanThrowing);
-    RUN_TEST(TestTripwireOneStxIsUnaffected);
-    RUN_TEST(TestAPrefixedTagResolvesToItsOwnFamilyRatherThanTheDefault);
-    RUN_TEST(TestTripwireTwoTheServerFallbackTagIsItselfUnsupportedOnDev04);
+    RUN_TEST(TestDev04RefusesAnUnknownTagAndGemma4CoreResolves);
+    RUN_TEST(TestDev04RefusesAnUnknownTagAndBuildsTheCoreBackend);
+    RUN_TEST(TestAie2pRefusesAnUnknownTagAndResolvesLlama);
+    RUN_TEST(TestAPrefixedTagResolvesToItsOwnFamily);
+    RUN_TEST(TestDev04RefusesTheLlamaTag);
 
     RUN_TEST(TestTheServerGateAdmitsEveryShippedTagOnBothPlatforms);
     RUN_TEST(TestTheServerGateRejectsNamesThatUsedToBeSubstituted);
