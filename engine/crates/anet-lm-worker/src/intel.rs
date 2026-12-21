@@ -30,19 +30,11 @@ fn template_settings_json(prompt: &Prompt<'_>) -> Result<String, RuntimeError> {
         .map_err(|error| RuntimeError::Failed(format!("the template settings: {error}")))
 }
 
-/// specs/0108 INP-8: the blob was compiled for this machine's NPU driver and context length.
-fn check_npu_blob(provenance: &[u8], context_tokens: u32) -> Result<(), Refusal> {
+/// specs/0108 INP-8: the blob was compiled for this machine's NPU driver. Returns the prompt length
+/// the blob was compiled for, which bounds every prompt it answers.
+fn check_npu_blob(provenance: &[u8]) -> Result<u32, Refusal> {
     let provenance = files::npu_provenance(provenance)
         .map_err(|reason| refusal(RefusalCode::UnsupportedModel, reason))?;
-    if context_tokens > provenance.max_prompt_len {
-        return Err(refusal(
-            RefusalCode::UnsupportedModel,
-            format!(
-                "requested context_tokens ({context_tokens}) exceeds NPU blob max_prompt_len ({})",
-                provenance.max_prompt_len
-            ),
-        ));
-    }
     let site_driver = bridge::npu_driver_version().map_err(|error| {
         refusal(
             RefusalCode::NoDevice,
@@ -50,7 +42,8 @@ fn check_npu_blob(provenance: &[u8], context_tokens: u32) -> Result<(), Refusal>
         )
     })?;
     files::check_npu_driver(&provenance, site_driver)
-        .map_err(|reason| refusal(RefusalCode::UnsupportedModel, reason))
+        .map_err(|reason| refusal(RefusalCode::UnsupportedModel, reason))?;
+    Ok(provenance.max_prompt_len)
 }
 
 impl LanguageBackend for IntelBackend {
@@ -77,15 +70,21 @@ impl LanguageBackend for IntelBackend {
                 .map_err(|reason| refusal(RefusalCode::UnsupportedModel, reason))?,
             None => Vec::new(),
         };
-        let npu = match selected.npu {
+        // A blob's prompt length is fixed when it is compiled, and the site's context window may be
+        // longer, so a prompt is bounded by whichever is shorter.
+        let (npu, prompt_token_limit) = match selected.npu {
             Some(npu) => {
-                check_npu_blob(mappings[npu.provenance].bytes(), files.context_tokens)?;
-                Some(NpuImport {
+                let blob_max_prompt_tokens = check_npu_blob(mappings[npu.provenance].bytes())?;
+                let import = NpuImport {
                     blob_path: proc_name(&mappings[npu.blob]),
                     weights_path: proc_name(&mappings[selected.weights]),
-                })
+                };
+                (
+                    Some(import),
+                    files.context_tokens.min(blob_max_prompt_tokens),
+                )
             }
-            None => None,
+            None => (None, files.context_tokens),
         };
         let bytes = ModelBytes {
             model_xml: mappings[selected.model].bytes(),
@@ -99,7 +98,7 @@ impl LanguageBackend for IntelBackend {
             &bytes,
             files.device,
             files.threads,
-            files.context_tokens,
+            prompt_token_limit,
             npu.as_ref(),
         )
         .map_err(|error| match error {

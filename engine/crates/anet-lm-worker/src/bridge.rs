@@ -58,7 +58,7 @@ unsafe extern "C" {
         detokenizer_weights: Bytes,
         device: *const c_char,
         threads: u32,
-        context_tokens: u32,
+        prompt_token_limit: u32,
         npu_blob_path: *const c_char,
         npu_weights_path: *const c_char,
         model: *mut *mut Model,
@@ -207,7 +207,7 @@ impl LanguageModel {
         bytes: &ModelBytes<'_>,
         device: &str,
         threads: u32,
-        context_tokens: u32,
+        prompt_token_limit: u32,
         npu: Option<&NpuImport>,
     ) -> Result<Self, RuntimeError> {
         let device = c_string(device, "the device name")?;
@@ -231,7 +231,7 @@ impl LanguageModel {
                 Bytes::of(bytes.detokenizer_weights),
                 device.as_ptr(),
                 threads,
-                context_tokens,
+                prompt_token_limit,
                 optional_pointer(&blob_path),
                 optional_pointer(&weights_path),
                 &mut model,

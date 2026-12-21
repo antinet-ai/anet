@@ -26,7 +26,7 @@
 struct anet_lm_model {
     ov::anet_lm::Tokenizer tokenizer;
     std::unique_ptr<ov::anet_lm::LLMPipeline> pipeline;
-    uint32_t context_tokens;
+    uint32_t prompt_token_limit;
 };
 
 namespace {
@@ -76,7 +76,7 @@ ov::Tensor tensor_of(anet_lm_bytes bytes) {
 }
 
 ov::AnyMap pipeline_properties(const std::string &device, uint32_t threads,
-                               uint32_t context_tokens, const char *npu_blob_path,
+                               uint32_t prompt_token_limit, const char *npu_blob_path,
                                const char *npu_weights_path) {
     ov::AnyMap properties;
     if (npu_blob_path != nullptr) {
@@ -86,7 +86,7 @@ ov::AnyMap pipeline_properties(const std::string &device, uint32_t threads,
         properties["WEIGHTS_PATH"] = std::string(npu_weights_path);
     }
     if (device == "NPU" && npu_blob_path == nullptr) {
-        properties["MAX_PROMPT_LEN"] = static_cast<int64_t>(context_tokens);
+        properties["MAX_PROMPT_LEN"] = static_cast<int64_t>(prompt_token_limit);
     }
     if (device == "CPU") {
         properties["INFERENCE_NUM_THREADS"] = static_cast<int>(threads);
@@ -170,11 +170,13 @@ extern "C" int anet_lm_npu_driver_version(uint32_t *version, char *message,
 extern "C" int anet_lm_open(anet_lm_bytes model_xml, anet_lm_bytes weights,
                             anet_lm_bytes tokenizer_xml, anet_lm_bytes tokenizer_weights,
                             anet_lm_bytes detokenizer_xml, anet_lm_bytes detokenizer_weights,
-                            const char *device, uint32_t threads, uint32_t context_tokens,
-                            const char *npu_blob_path, const char *npu_weights_path,
+                            const char *device, uint32_t threads,
+                            uint32_t prompt_token_limit, const char *npu_blob_path,
+                            const char *npu_weights_path,
                             anet_lm_model **model, char *message, size_t message_size) {
-    if (context_tokens == 0) {
-        return fail(ANET_LM_REFUSED, message, message_size, "context_tokens must be greater than 0");
+    if (prompt_token_limit == 0) {
+        return fail(ANET_LM_REFUSED, message, message_size,
+                    "the prompt token limit must be greater than 0");
     }
     if ((npu_blob_path == nullptr) != (npu_weights_path == nullptr)) {
         return fail(ANET_LM_REFUSED, message, message_size,
@@ -184,10 +186,11 @@ extern "C" int anet_lm_open(anet_lm_bytes model_xml, anet_lm_bytes weights,
         ov::anet_lm::Tokenizer tokenizer(text_of(tokenizer_xml), tensor_of(tokenizer_weights),
                                          text_of(detokenizer_xml), tensor_of(detokenizer_weights));
         auto handle =
-            std::make_unique<anet_lm_model>(anet_lm_model{tokenizer, nullptr, context_tokens});
+            std::make_unique<anet_lm_model>(anet_lm_model{tokenizer, nullptr, prompt_token_limit});
         handle->pipeline = std::make_unique<ov::anet_lm::LLMPipeline>(
             text_of(model_xml), tensor_of(weights), handle->tokenizer, device,
-            pipeline_properties(device, threads, context_tokens, npu_blob_path, npu_weights_path));
+            pipeline_properties(device, threads, prompt_token_limit, npu_blob_path,
+                                npu_weights_path));
         *model = handle.release();
         return ANET_LM_OK;
     } catch (const std::exception &error) {
@@ -240,11 +243,11 @@ extern "C" int anet_lm_generate(anet_lm_model *model, const char *messages_json,
         // The template already wrote the model's special tokens.
         const auto inputs = model->tokenizer.encode(prompt, {{"add_special_tokens", false}});
         const size_t prompt_tokens = inputs.input_ids.get_shape().at(1);
-        if (prompt_tokens > model->context_tokens) {
+        if (prompt_tokens > model->prompt_token_limit) {
             return fail(ANET_LM_REFUSED, message, message_size,
                         "prompt length (" + std::to_string(prompt_tokens) +
-                            ") exceeds configured context_tokens (" +
-                            std::to_string(model->context_tokens) + ")");
+                            ") exceeds the model's prompt token limit (" +
+                            std::to_string(model->prompt_token_limit) + ")");
         }
         on_prompted(context, static_cast<uint32_t>(prompt_tokens));
 
