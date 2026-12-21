@@ -163,14 +163,13 @@ impl Tensors {
 
     /// `name` as float32, checked against `shape`, as stored.
     fn raw(&self, name: &str, shape: &[usize]) -> Result<Array, Error> {
-        let e = self.index.get(name).ok_or_else(|| {
-            let label = self
-                .files
-                .first()
-                .map(|(_, p)| p.display().to_string())
-                .unwrap_or_else(|| "<no weights>".to_owned());
-            Error::Model(format!("{label}: no tensor {name}"))
-        })?;
+        let e = self
+            .index
+            .get(name)
+            .ok_or_else(|| match self.files.first() {
+                Some((_, path)) => Error::Model(format!("{}: no tensor {name}", path.display())),
+                None => Error::Model(format!("no weight file is loaded to hold tensor {name}")),
+            })?;
         let (file, path) = &self.files[e.file];
         if e.shape != shape {
             return Err(Error::Model(format!(
