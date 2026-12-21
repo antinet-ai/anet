@@ -930,6 +930,19 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         }
     }
 
+    /// Unloads idle models until one more fits under the site's limit on
+    /// loaded models. Called by a load, so under the `loading` mutex.
+    fn unload_down_to_room_for_one_more(
+        &self,
+        session: &Session,
+        settings: &ServeSettings,
+    ) -> Result<(), ServeError> {
+        while self.lock_loaded().len() >= settings.max_loaded_models as usize {
+            self.unload_one_idle(session)?;
+        }
+        Ok(())
+    }
+
     /// Records the unload of a model already taken out of the table and
     /// lets go of its runtime, which can take as long as a worker takes to
     /// stop. The caller holds the `loading` mutex and not the table's lock
@@ -1264,10 +1277,9 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         }
         let mut info = self.resolve(session, name)?;
         let settings = self.access.settings().serve;
-        while self.lock_loaded().len() >= settings.max_loaded_models as usize {
-            self.unload_one_idle(session)?;
-        }
-        let loaded = self.load_making_room(session, &info, &settings);
+        let loaded = self
+            .unload_down_to_room_for_one_more(session, &settings)
+            .and_then(|()| self.load_making_room(session, &info, &settings));
         // Counted only once the store has resolved the name, so a caller
         // cannot make a series by naming a model (specs/0150, MET-8).
         self.metrics
