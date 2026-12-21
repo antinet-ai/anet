@@ -1,15 +1,18 @@
 //! `anet pull` (specs/0147, TWI-4, TWI-5, TWI-15 to TWI-17): resolves a model
-//! name to one pinned file, downloads it over HTTPS in the calling process,
-//! and checks its size, SHA-256 and GGUF header before handing it on. The
-//! service never runs this code; it checks the file again when it imports it.
+//! name to its pinned files (one, or every part of a split model, specs/0154),
+//! downloads them over HTTPS in the calling process, and checks each one's
+//! size, SHA-256 and GGUF header, and the parts as one set, before handing
+//! them on. The service never runs this code; it checks the files again when
+//! it imports them.
 
 mod catalog;
 mod download;
 mod https;
 mod hub;
+mod listing;
 mod reference;
 
-pub use catalog::{Catalog, CatalogEntry};
+pub use catalog::{Catalog, CatalogEntry, CatalogPart};
 pub use download::{Progress, download};
 pub use https::HttpsClient;
 pub use hub::resolve_hub;
@@ -48,12 +51,13 @@ impl PinnedFile {
     }
 }
 
-/// Resolves a reference to its pinned file: through the catalog carried in
-/// this release, or through the hub's listing for an `hf.co/` reference.
+/// Resolves a reference to its pinned files in order, one or every part of a
+/// split model: through the catalog carried in this release, or through the
+/// hub's listing for an `hf.co/` reference.
 pub async fn resolve(
     reference: &ModelReference,
     client: &HttpsClient,
-) -> Result<PinnedFile, PullError> {
+) -> Result<Vec<PinnedFile>, PullError> {
     match reference {
         ModelReference::Catalog { name, tag } => Catalog::embedded()?.resolve(name, tag.as_deref()),
         ModelReference::Hub {
@@ -103,4 +107,13 @@ pub enum PullError {
     Digest { expected: String, actual: String },
     #[error("the download is not a GGUF model anet can read: {0}")]
     Header(#[from] anet_gguf::GgufError),
+    #[error("the downloaded files are not one model's parts: {0}")]
+    Split(#[from] anet_gguf::split::SplitError),
+    #[error("{cause}; and {path} could not be removed: {source}")]
+    Cleanup {
+        cause: Box<PullError>,
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 }

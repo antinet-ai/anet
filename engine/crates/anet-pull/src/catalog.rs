@@ -1,5 +1,7 @@
+use crate::listing::MAX_SPLIT_PARTS;
 use crate::reference::is_hub_word;
 use crate::{DigestSource, PinnedFile, PullError};
+use anet_gguf::split::split_part_name;
 use serde::Deserialize;
 
 const CATALOG_FORMAT_VERSION: u32 = 1;
@@ -19,6 +21,19 @@ pub struct CatalogEntry {
     pub sha256: String,
     pub size: u64,
     pub licence: String,
+    /// A split model's parts after `file`, which is its first part, in
+    /// order (specs/0154, SPL-9). Absent for a model in one file.
+    #[serde(default)]
+    pub parts: Vec<CatalogPart>,
+}
+
+/// One further part of a split model in the catalog.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogPart {
+    pub file: String,
+    pub sha256: String,
+    pub size: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,7 +76,7 @@ impl Catalog {
 
     /// A name alone resolves only when the catalog has one tag for it, so a
     /// person is never handed a size they did not choose.
-    pub fn resolve(&self, name: &str, tag: Option<&str>) -> Result<PinnedFile, PullError> {
+    pub fn resolve(&self, name: &str, tag: Option<&str>) -> Result<Vec<PinnedFile>, PullError> {
         let tags: Vec<&CatalogEntry> = self
             .models
             .iter()
@@ -97,15 +112,23 @@ impl Catalog {
                 )));
             }
         };
-        Ok(PinnedFile {
-            repository: entry.repository.clone(),
-            revision: entry.revision.clone(),
-            file: entry.file.clone(),
-            sha256: entry.sha256.clone(),
-            size: entry.size,
-            licence: Some(entry.licence.clone()),
-            digest_source: DigestSource::SignedCatalog,
-        })
+        let first = (&entry.file, &entry.sha256, entry.size);
+        let further = entry
+            .parts
+            .iter()
+            .map(|part| (&part.file, &part.sha256, part.size));
+        Ok(std::iter::once(first)
+            .chain(further)
+            .map(|(file, sha256, size)| PinnedFile {
+                repository: entry.repository.clone(),
+                revision: entry.revision.clone(),
+                file: file.clone(),
+                sha256: sha256.clone(),
+                size,
+                licence: Some(entry.licence.clone()),
+                digest_source: DigestSource::SignedCatalog,
+            })
+            .collect())
     }
 }
 
@@ -140,6 +163,56 @@ fn check_entry(entry: &CatalogEntry) -> Result<(), PullError> {
     if entry.size == 0 {
         return malformed("the size is zero");
     }
+    check_parts(entry).map_err(|what| PullError::Catalog(format!("{label}: {what}")))
+}
+
+/// A split entry's `file` is part 1 of `<prefix>-NNNNN-of-MMMMM.gguf` and
+/// its `parts` are parts 2 to MMMMM by the same name, each with its own
+/// digest and size; an entry whose file is not a split part lists none.
+fn check_parts(entry: &CatalogEntry) -> Result<(), String> {
+    let Some(first) = split_part_name(&entry.file) else {
+        if entry.parts.is_empty() {
+            return Ok(());
+        }
+        return Err("parts are listed, but the file is not a split model's first part".to_string());
+    };
+    if first.part != 1 {
+        return Err(format!(
+            "the file is part {} of a split model, not its first",
+            first.part
+        ));
+    }
+    if first.count > MAX_SPLIT_PARTS {
+        return Err(format!(
+            "the model is in {} parts; anet takes at most {MAX_SPLIT_PARTS}",
+            first.count
+        ));
+    }
+    if entry.parts.len() + 1 != first.count as usize {
+        return Err(format!(
+            "the file names {} parts, but {} are listed",
+            first.count,
+            entry.parts.len() + 1
+        ));
+    }
+    let mut digests = std::collections::HashSet::from([entry.sha256.as_str()]);
+    for (number, part) in (2..).zip(&entry.parts) {
+        let expected = first.sibling(number);
+        if part.file != expected {
+            return Err(format!("part {number} is {:?}, not {expected}", part.file));
+        }
+        if !is_lower_hex(&part.sha256, 64) {
+            return Err(format!(
+                "the SHA-256 of {expected} is not 64 lower-case hex digits"
+            ));
+        }
+        if !digests.insert(part.sha256.as_str()) {
+            return Err(format!("{expected} has the same SHA-256 as another part"));
+        }
+        if part.size == 0 {
+            return Err(format!("the size of {expected} is zero"));
+        }
+    }
     Ok(())
 }
 
@@ -159,8 +232,9 @@ mod tests {
         let catalog = Catalog::embedded().unwrap();
         assert!(!catalog.entries().is_empty());
         let pinned = catalog.resolve("qwen3", Some("4b")).unwrap();
-        assert_eq!(pinned.digest_source, DigestSource::SignedCatalog);
-        assert_eq!(pinned.file, "Qwen3-4B-Q4_K_M.gguf");
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].digest_source, DigestSource::SignedCatalog);
+        assert_eq!(pinned[0].file, "Qwen3-4B-Q4_K_M.gguf");
     }
 
     /// RRK-16: each reranker resolves by its name alone.
@@ -171,7 +245,7 @@ mod tests {
             ("bge-reranker-v2-m3", "bge-reranker-v2-m3-F16.gguf"),
             ("qwen3-reranker", "Qwen3-Reranker-0.6B.F16.gguf"),
         ] {
-            assert_eq!(catalog.resolve(name, None).unwrap().file, file);
+            assert_eq!(catalog.resolve(name, None).unwrap()[0].file, file);
         }
     }
 
@@ -235,5 +309,130 @@ mod tests {
         assert!(entry("file", "m.bin").is_err());
         assert!(entry("revision", "main").is_err());
         assert!(entry("sha256", &"A".repeat(64)).is_err());
+    }
+
+    fn split_entry(parts: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "format_version": 1,
+            "models": [{
+                "name": "m", "tag": "t", "repository": "o/r",
+                "revision": "0".repeat(40), "file": "M-Q4_K_M-00001-of-00003.gguf",
+                "sha256": "a".repeat(64), "size": 10, "licence": "x",
+                "parts": parts
+            }]
+        })
+    }
+
+    fn part(file: &str, digit: &str, size: u64) -> serde_json::Value {
+        serde_json::json!({ "file": file, "sha256": digit.repeat(64), "size": size })
+    }
+
+    /// SPL-9: a catalog entry names its parts with a digest and size each,
+    /// and resolves to every part in order.
+    #[test]
+    fn a_split_entry_resolves_to_every_part_in_order() {
+        let json = split_entry(serde_json::json!([
+            part("M-Q4_K_M-00002-of-00003.gguf", "b", 20),
+            part("M-Q4_K_M-00003-of-00003.gguf", "c", 30),
+        ]));
+        let catalog = Catalog::from_bytes(json.to_string().as_bytes()).unwrap();
+        let pinned = catalog.resolve("m", None).unwrap();
+        let files: Vec<(&str, &str, u64)> = pinned
+            .iter()
+            .map(|file| (file.file.as_str(), &file.sha256[..1], file.size))
+            .collect();
+        assert_eq!(
+            files,
+            vec![
+                ("M-Q4_K_M-00001-of-00003.gguf", "a", 10),
+                ("M-Q4_K_M-00002-of-00003.gguf", "b", 20),
+                ("M-Q4_K_M-00003-of-00003.gguf", "c", 30),
+            ]
+        );
+        assert!(pinned.iter().all(|file| file.repository == "o/r"
+            && file.revision == "0".repeat(40)
+            && file.digest_source == DigestSource::SignedCatalog));
+    }
+
+    #[test]
+    fn malformed_split_entries_are_refused_naming_why() {
+        let refused = |json: serde_json::Value, expected: &str| {
+            let error = Catalog::from_bytes(json.to_string().as_bytes())
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{error} lacks {expected:?}");
+        };
+        let second = || part("M-Q4_K_M-00002-of-00003.gguf", "b", 20);
+        let third = || part("M-Q4_K_M-00003-of-00003.gguf", "c", 30);
+
+        refused(split_entry(serde_json::json!([])), "names 3 parts, but 1");
+        refused(
+            split_entry(serde_json::json!([second()])),
+            "names 3 parts, but 2",
+        );
+        refused(
+            split_entry(serde_json::json!([third(), second()])),
+            "part 2 is",
+        );
+        refused(
+            split_entry(serde_json::json!([
+                second(),
+                part("N-Q4_K_M-00003-of-00003.gguf", "c", 30)
+            ])),
+            "part 3 is",
+        );
+        refused(
+            split_entry(serde_json::json!([
+                second(),
+                part("../M-Q4_K_M-00003-of-00003.gguf", "c", 30)
+            ])),
+            "part 3 is",
+        );
+        refused(
+            split_entry(serde_json::json!([
+                second(),
+                part("M-Q4_K_M-00003-of-00003.gguf", "C", 30)
+            ])),
+            "not 64 lower-case hex",
+        );
+        refused(
+            split_entry(serde_json::json!([
+                second(),
+                part("M-Q4_K_M-00003-of-00003.gguf", "b", 30)
+            ])),
+            "same SHA-256",
+        );
+        refused(
+            split_entry(serde_json::json!([
+                second(),
+                part("M-Q4_K_M-00003-of-00003.gguf", "c", 0)
+            ])),
+            "size of M-Q4_K_M-00003-of-00003.gguf is zero",
+        );
+
+        let mut extra_field = split_entry(serde_json::json!([second(), third()]));
+        extra_field["models"][0]["parts"][0]["url"] = serde_json::json!("https://x");
+        refused(extra_field, "unknown field");
+
+        let mut not_first = split_entry(serde_json::json!([second(), third()]));
+        not_first["models"][0]["file"] = serde_json::json!("M-Q4_K_M-00002-of-00003.gguf");
+        refused(not_first, "not its first");
+
+        let mut whole_with_parts = split_entry(serde_json::json!([second()]));
+        whole_with_parts["models"][0]["file"] = serde_json::json!("M-Q4_K_M.gguf");
+        refused(whole_with_parts, "not a split model's first part");
+
+        let mut too_many = split_entry(serde_json::json!([]));
+        too_many["models"][0]["file"] = serde_json::json!("M-00001-of-00065.gguf");
+        too_many["models"][0]["parts"] = (2..=65)
+            .map(|number| {
+                serde_json::json!({
+                    "file": format!("M-{number:05}-of-00065.gguf"),
+                    "sha256": format!("{number:064x}"),
+                    "size": 1
+                })
+            })
+            .collect();
+        refused(too_many, "at most 64");
     }
 }

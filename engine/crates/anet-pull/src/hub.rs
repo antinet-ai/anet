@@ -1,13 +1,11 @@
 use crate::catalog::is_lower_hex;
 use crate::https::{HttpsClient, check_status, read_small_body};
-use crate::reference::is_hub_word;
+use crate::listing::{Choice, ListingEntry, choose_in_folder, choose_top_level, listing_error};
 use crate::{DigestSource, PinnedFile, PullError};
 use serde::Deserialize;
 
 pub(crate) const HOST: &str = "huggingface.co";
 const LISTING_LIMIT: usize = 8 * 1024 * 1024;
-/// The size taken when a repository holds several and none is named.
-const DEFAULT_QUANTISATION: &str = "Q4_K_M";
 
 #[derive(Deserialize)]
 struct Revision {
@@ -22,47 +20,19 @@ struct Card {
     license_name: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct ListingEntry {
-    path: String,
-    #[serde(rename = "type")]
-    kind: String,
-    lfs: Option<LargeFile>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LargeFile {
-    oid: String,
-    size: u64,
-}
-
-/// Pins an `hf.co/` reference to one file of the repository's current
-/// commit, with the SHA-256 and size the hub publishes for it (TWI-16).
+/// Pins an `hf.co/` reference to the files of the repository's current
+/// commit that hold its model, with the SHA-256 and size the hub publishes
+/// for each (TWI-16): one file, or every part of a split model in order
+/// (specs/0154, SPL-9).
 pub async fn resolve_hub(
     client: &HttpsClient,
     repository: &str,
     quantisation: Option<&str>,
-) -> Result<PinnedFile, PullError> {
+) -> Result<Vec<PinnedFile>, PullError> {
     let revision_url = format!("https://{HOST}/api/models/{repository}/revision/main");
     let revision: Revision = fetch_json(client, &revision_url, repository).await?;
     if !is_lower_hex(&revision.sha, 40) {
         return Err(listing_error(repository, "the commit is not 40 hex digits"));
-    }
-    let listing_url = format!(
-        "https://{HOST}/api/models/{repository}/tree/{}",
-        revision.sha
-    );
-    let listing: Vec<ListingEntry> = fetch_json(client, &listing_url, repository).await?;
-    let chosen = choose_file(repository, &listing, quantisation)?;
-    let lfs = chosen
-        .lfs
-        .as_ref()
-        .ok_or_else(|| listing_error(repository, "the model file has no published SHA-256"))?;
-    if !is_lower_hex(&lfs.oid, 64) || lfs.size == 0 {
-        return Err(listing_error(
-            repository,
-            "the model file's SHA-256 or size is malformed",
-        ));
     }
     let licence = revision
         .card
@@ -70,15 +40,64 @@ pub async fn resolve_hub(
             Some("other") => card.license_name,
             _ => card.license,
         });
-    Ok(PinnedFile {
-        repository: repository.to_string(),
-        revision: revision.sha,
-        file: chosen.path.clone(),
-        sha256: lfs.oid.clone(),
-        size: lfs.size,
-        licence,
-        digest_source: DigestSource::Publisher,
-    })
+    let pin = |chosen: Vec<&ListingEntry>| {
+        pin_files(repository, &revision.sha, licence.as_deref(), &chosen)
+    };
+    let listing_url = format!(
+        "https://{HOST}/api/models/{repository}/tree/{}",
+        revision.sha
+    );
+    let listing: Vec<ListingEntry> = fetch_json(client, &listing_url, repository).await?;
+    match choose_top_level(repository, &listing, quantisation)? {
+        Choice::Files(chosen) => pin(chosen),
+        Choice::Folder(folder) => {
+            let folder_url = format!("{listing_url}/{folder}");
+            let folder_listing: Vec<ListingEntry> =
+                fetch_json(client, &folder_url, repository).await?;
+            pin(choose_in_folder(
+                repository,
+                folder,
+                &folder_listing,
+                quantisation,
+            )?)
+        }
+    }
+}
+
+/// The chosen files as pinned files, refused when the hub publishes no
+/// SHA-256 for one or a digest or size is malformed.
+fn pin_files(
+    repository: &str,
+    revision: &str,
+    licence: Option<&str>,
+    chosen: &[&ListingEntry],
+) -> Result<Vec<PinnedFile>, PullError> {
+    chosen
+        .iter()
+        .map(|entry| {
+            let lfs = entry.lfs.as_ref().ok_or_else(|| {
+                listing_error(
+                    repository,
+                    &format!("{} has no published SHA-256", entry.path),
+                )
+            })?;
+            if !is_lower_hex(&lfs.oid, 64) || lfs.size == 0 {
+                return Err(listing_error(
+                    repository,
+                    &format!("the SHA-256 or size of {} is malformed", entry.path),
+                ));
+            }
+            Ok(PinnedFile {
+                repository: repository.to_string(),
+                revision: revision.to_string(),
+                file: entry.path.clone(),
+                sha256: lfs.oid.clone(),
+                size: lfs.size,
+                licence: licence.map(str::to_string),
+                digest_source: DigestSource::Publisher,
+            })
+        })
+        .collect()
 }
 
 async fn fetch_json<T: serde::de::DeserializeOwned>(
@@ -105,161 +124,73 @@ async fn fetch_json<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(&body).map_err(|error| listing_error(repository, &error.to_string()))
 }
 
-fn listing_error(repository: &str, reason: &str) -> PullError {
-    PullError::Listing {
-        repository: repository.to_string(),
-        reason: reason.to_string(),
-    }
-}
-
-/// The one language-model file a reference means. Projector files and
-/// split files are never chosen: a projector is not a model, and a split
-/// model needs every part.
-fn choose_file<'a>(
-    repository: &str,
-    listing: &'a [ListingEntry],
-    quantisation: Option<&str>,
-) -> Result<&'a ListingEntry, PullError> {
-    let models: Vec<&ListingEntry> = listing
-        .iter()
-        .filter(|entry| entry.kind == "file" && entry.path.ends_with(".gguf"))
-        .filter(|entry| !entry.path.to_ascii_lowercase().contains("mmproj"))
-        .collect();
-    let (whole, split): (Vec<&ListingEntry>, Vec<&ListingEntry>) = models
-        .into_iter()
-        .partition(|entry| !is_split_part(&entry.path));
-    let wanted = quantisation
-        .unwrap_or(DEFAULT_QUANTISATION)
-        .to_ascii_lowercase();
-    let matching: Vec<&ListingEntry> = whole
-        .iter()
-        .copied()
-        .filter(|entry| quantisation_of(&entry.path) == Some(wanted.clone()))
-        .collect();
-    let chosen = match (matching.as_slice(), quantisation, whole.as_slice()) {
-        ([one], _, _) => *one,
-        ([], None, [only]) => *only,
-        ([], _, []) if !split.is_empty() => {
-            return Err(PullError::NoSuchFile(format!(
-                "{repository} holds its model only as split files, which anet pull does not take yet"
-            )));
-        }
-        ([], _, []) => {
-            return Err(PullError::NoSuchFile(format!(
-                "{repository} holds no GGUF model file"
-            )));
-        }
-        _ => {
-            return Err(PullError::NoSuchFile(format!(
-                "{repository} has no single {} file; name one of: {}",
-                quantisation.unwrap_or(DEFAULT_QUANTISATION),
-                whole
-                    .iter()
-                    .filter_map(|entry| quantisation_of(&entry.path))
-                    .map(|found| format!("hf.co/{repository}:{}", found.to_ascii_uppercase()))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )));
-        }
-    };
-    if !is_hub_word(&chosen.path) {
-        return Err(listing_error(
-            repository,
-            "the model file's name is not a plain file name",
-        ));
-    }
-    Ok(chosen)
-}
-
-fn is_split_part(path: &str) -> bool {
-    let stem = path.trim_end_matches(".gguf");
-    let Some((_, tail)) = stem.rsplit_once("-of-") else {
-        return false;
-    };
-    tail.len() == 5 && tail.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-/// The quantisation a file name ends with, such as `q4_k_m` from
-/// `Model-Q4_K_M.gguf`: the text after the last '-' or '.' before `.gguf`.
-fn quantisation_of(path: &str) -> Option<String> {
-    let stem = path.strip_suffix(".gguf")?;
-    let start = stem.rfind(['-', '.']).map_or(0, |index| index + 1);
-    let found = &stem[start..];
-    (!found.is_empty()).then(|| found.to_ascii_lowercase())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::listing::LargeFile;
 
-    fn listing(paths: &[&str]) -> Vec<ListingEntry> {
-        paths
-            .iter()
-            .map(|path| ListingEntry {
-                path: path.to_string(),
-                kind: "file".to_string(),
-                lfs: Some(LargeFile {
-                    oid: "a".repeat(64),
-                    size: 1,
-                }),
-            })
-            .collect()
+    fn entry(path: &str, lfs: Option<(&str, u64)>) -> ListingEntry {
+        ListingEntry {
+            path: path.to_string(),
+            kind: "file".to_string(),
+            lfs: lfs.map(|(oid, size)| LargeFile {
+                oid: oid.to_string(),
+                size,
+            }),
+        }
     }
 
+    /// SPL-9: every part is pinned with its own published SHA-256 and size.
     #[test]
-    fn the_named_quantisation_is_chosen() {
-        let files = listing(&[
-            "M-Q4_K_M.gguf",
-            "M-Q8_0.gguf",
-            "mmproj-M-F16.gguf",
-            "README.md",
-        ]);
+    fn every_part_is_pinned_with_its_own_digest_and_size() {
+        let first_digest = "a".repeat(64);
+        let second_digest = "b".repeat(64);
+        let first = entry("Q4_K_M/M-00001-of-00002.gguf", Some((&first_digest, 10)));
+        let second = entry("Q4_K_M/M-00002-of-00002.gguf", Some((&second_digest, 20)));
+        let revision = "0".repeat(40);
+        let pinned = pin_files("o/r", &revision, Some("mit"), &[&first, &second]).unwrap();
+        assert_eq!(pinned.len(), 2);
+        assert_eq!(pinned[1].file, "Q4_K_M/M-00002-of-00002.gguf");
+        assert_eq!(pinned[1].sha256, second_digest);
+        assert_eq!(pinned[1].size, 20);
+        assert_eq!(pinned[1].licence.as_deref(), Some("mit"));
         assert_eq!(
-            choose_file("o/r", &files, Some("q8_0")).unwrap().path,
-            "M-Q8_0.gguf"
-        );
-        assert_eq!(
-            choose_file("o/r", &files, None).unwrap().path,
-            "M-Q4_K_M.gguf"
+            pinned[1].download_url(),
+            format!("https://{HOST}/o/r/resolve/{revision}/Q4_K_M/M-00002-of-00002.gguf")
         );
     }
 
     #[test]
-    fn a_lone_model_file_needs_no_name() {
-        let files = listing(&["gpt-oss-20b-MXFP4.gguf", "mmproj-x.gguf"]);
-        assert_eq!(
-            choose_file("o/r", &files, None).unwrap().path,
-            "gpt-oss-20b-MXFP4.gguf"
-        );
-    }
-
-    #[test]
-    fn a_missing_quantisation_lists_the_choices() {
-        let files = listing(&["M-Q4_0.gguf", "M-Q8_0.gguf"]);
-        let error = choose_file("o/r", &files, None).unwrap_err().to_string();
-        assert!(
-            error.contains("hf.co/o/r:Q4_0") && error.contains("hf.co/o/r:Q8_0"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn split_files_are_refused_by_name() {
-        let files = listing(&[
-            "M-Q4_K_M-00001-of-00002.gguf",
-            "M-Q4_K_M-00002-of-00002.gguf",
-        ]);
-        let error = choose_file("o/r", &files, None).unwrap_err().to_string();
-        assert!(error.contains("split"), "{error}");
-    }
-
-    #[test]
-    fn a_hub_listing_parses() {
-        let json = r#"[{"type":"file","oid":"x","size":134,"path":"Qwen3-0.6B-Q8_0.gguf",
-            "lfs":{"oid":"9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031","size":639446688,"pointerSize":134}},
-            {"type":"directory","oid":"y","size":0,"path":"docs"}]"#;
-        let entries: Vec<ListingEntry> = serde_json::from_str(json).unwrap();
-        let chosen = choose_file("Qwen/Qwen3-0.6B-GGUF", &entries, None).unwrap();
-        assert_eq!(chosen.lfs.as_ref().unwrap().size, 639_446_688);
+    fn a_part_without_a_published_digest_or_with_a_malformed_one_is_refused_by_name() {
+        let good_digest = "a".repeat(64);
+        let first = entry("M-00001-of-00002.gguf", Some((&good_digest, 10)));
+        let revision = "0".repeat(40);
+        let cases = [
+            (
+                entry("M-00002-of-00002.gguf", None),
+                "has no published SHA-256",
+            ),
+            (
+                entry("M-00002-of-00002.gguf", Some((&"B".repeat(64), 1))),
+                "is malformed",
+            ),
+            (
+                entry("M-00002-of-00002.gguf", Some(("abc", 1))),
+                "is malformed",
+            ),
+            (
+                entry("M-00002-of-00002.gguf", Some((&"b".repeat(64), 0))),
+                "is malformed",
+            ),
+        ];
+        for (second, expected) in cases {
+            let error = pin_files("o/r", &revision, None, &[&first, &second])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("M-00002-of-00002.gguf") && error.contains(expected),
+                "{error}"
+            );
+        }
     }
 }

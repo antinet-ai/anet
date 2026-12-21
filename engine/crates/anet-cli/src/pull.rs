@@ -5,21 +5,25 @@
 //! service checks the file again, signs it and logs it.
 
 use crate::{CliError, Options, connect, io_error, personal};
-use anet_client::{AnetError, Client, ModelImport, ModelSource};
+use anet_client::{AnetError, Client, ModelImport, ModelSource, ModelSourcePart};
 use anet_pull::{DigestSource, HttpsClient, ModelReference, PinnedFile, Progress};
 use std::path::{Path, PathBuf};
 
 /// The store's name for a reference: `name-tag` from the catalog, the
-/// file's own name for a hub file, both as the local API maps an app's
-/// `name:tag` (specs/0147, amendment 2).
-pub fn store_name(reference: &ModelReference, pinned: &PinnedFile) -> Result<String, CliError> {
+/// file's own name for a hub file, or for a split model the name its parts
+/// share (specs/0154), both as the local API maps an app's `name:tag`
+/// (specs/0147, amendment 2).
+pub fn store_name(reference: &ModelReference, pinned: &[PinnedFile]) -> Result<String, CliError> {
+    let first = pinned
+        .first()
+        .ok_or_else(|| CliError::Usage("the model resolved to no file".to_string()))?;
     match reference {
         ModelReference::Catalog { name, .. } => {
             let catalog = anet_pull::Catalog::embedded()?;
             let entry = catalog
                 .entries()
                 .iter()
-                .find(|entry| entry.name == *name && entry.sha256 == pinned.sha256)
+                .find(|entry| entry.name == *name && entry.sha256 == first.sha256)
                 .ok_or_else(|| {
                     CliError::Usage(format!(
                         "{name} resolved to a file its catalog does not list"
@@ -28,7 +32,15 @@ pub fn store_name(reference: &ModelReference, pinned: &PinnedFile) -> Result<Str
             Ok(format!("{name}-{}", entry.tag))
         }
         ModelReference::Hub { .. } => {
-            Ok(pinned.file.trim_end_matches(".gguf").to_ascii_lowercase())
+            let file_name = first
+                .file
+                .rsplit_once('/')
+                .map_or(first.file.as_str(), |(_, name)| name);
+            let stem = match anet_gguf::split::split_part_name(file_name) {
+                Some(part) => part.prefix,
+                None => file_name.trim_end_matches(".gguf"),
+            };
+            Ok(stem.to_ascii_lowercase())
         }
     }
 }
@@ -96,25 +108,71 @@ async fn pull_model_with(
     bar.progress
         .finish()
         .map_err(io_error("write to", Path::new("stderr")))?;
-    let path = downloaded?;
+    let paths = downloaded?;
+    let imported = import_pulled(client, &pinned, &paths, &name).await;
+    remove_downloads(&paths)?;
+    let imported = imported?;
+    eprintln!(
+        "anet: pulled {name} v{} ({}) from {}",
+        imported.version, imported.role, pinned[0].repository
+    );
+    Ok(name)
+}
+
+/// Imports the downloaded files as one model, the first as the model and
+/// the rest as its further parts, each with the address and digest it was
+/// pulled by (specs/0154, SPL-9).
+async fn import_pulled(
+    client: &mut Client,
+    pinned: &[PinnedFile],
+    paths: &[PathBuf],
+    name: &str,
+) -> Result<Imported, CliError> {
+    let (Some((first, further)), Some((first_path, further_paths))) =
+        (pinned.split_first(), paths.split_first())
+    else {
+        return Err(CliError::Usage("the model resolved to no file".to_string()));
+    };
     let source = ModelSource {
-        url: pinned.download_url(),
-        sha256: pinned.sha256.clone(),
-        digest_source: match pinned.digest_source {
+        url: first.download_url(),
+        sha256: first.sha256.clone(),
+        digest_source: match first.digest_source {
             DigestSource::SignedCatalog => "signed-catalog",
             DigestSource::Publisher => "publisher",
         }
         .to_string(),
-        licence: pinned.licence.clone(),
+        licence: first.licence.clone(),
+        parts: further
+            .iter()
+            .map(|part| ModelSourcePart {
+                url: part.download_url(),
+                sha256: part.sha256.clone(),
+            })
+            .collect(),
     };
-    let imported = import_checked(client, &path, &name, None, source).await;
-    std::fs::remove_file(&path).map_err(io_error("remove", &path))?;
-    let imported = imported?;
-    eprintln!(
-        "anet: pulled {name} v{} ({}) from {}",
-        imported.version, imported.role, pinned.repository
-    );
-    Ok(name)
+    import_checked(
+        client,
+        first_path,
+        further_paths.to_vec(),
+        name,
+        None,
+        source,
+    )
+    .await
+}
+
+/// Removes every downloaded file, trying each even when one fails, and
+/// answers with the first failure.
+fn remove_downloads(paths: &[PathBuf]) -> Result<(), CliError> {
+    let mut first_failure = None;
+    for path in paths {
+        if let Err(error) = std::fs::remove_file(path).map_err(io_error("remove", path))
+            && first_failure.is_none()
+        {
+            first_failure = Some(error);
+        }
+    }
+    first_failure.map_or(Ok(()), Err)
 }
 
 /// What the service stored a checked model as: the version and role it chose.
@@ -126,6 +184,7 @@ struct Imported {
 async fn import_checked(
     client: &mut Client,
     model: &Path,
+    parts: Vec<PathBuf>,
     name: &str,
     projector: Option<PathBuf>,
     source: ModelSource,
@@ -134,6 +193,7 @@ async fn import_checked(
     let answer = client
         .import_model(&ModelImport {
             model: model.to_path_buf(),
+            parts,
             name: name.to_string(),
             version: None,
             role: None,
@@ -229,10 +289,12 @@ pub async fn import_local_store(options: &Options) -> Result<(), CliError> {
             sha256: model.sha256.clone(),
             digest_source: "local-copy".to_string(),
             licence: None,
+            parts: Vec::new(),
         };
         let imported = import_checked(
             &mut client,
             &model.blob,
+            Vec::new(),
             &model.name,
             model.projector.clone(),
             source,
