@@ -264,6 +264,8 @@ enum OutputItem {
 struct CollectedItems {
     items: Vec<OutputItem>,
     in_order: bool,
+    /// From here on, text is as complete as the answer.
+    last_written: usize,
 }
 
 impl CollectedItems {
@@ -293,17 +295,23 @@ impl CollectedItems {
         })
     }
 
+    fn finish(&mut self) -> Result<(), ServeError> {
+        if self.in_order {
+            self.last_written = self.items.len().saturating_sub(1);
+        }
+        // An answer without a call always has a message, if an empty one.
+        if !self.answers() {
+            self.add_text(TextKind::Message, "")?;
+        }
+        Ok(())
+    }
+
     fn to_json(&self, ending: Ending) -> Vec<Value> {
-        let unfinished = if self.in_order {
-            self.items.len().checked_sub(1)
-        } else {
-            Some(0)
-        };
         self.items
             .iter()
             .enumerate()
             .map(|(index, item)| match item {
-                OutputItem::Text(text) if Some(index) == unfinished => {
+                OutputItem::Text(text) if index >= self.last_written => {
                     text.to_json(item_status(ending))
                 }
                 OutputItem::Text(text) => text.to_json("completed"),
@@ -326,6 +334,7 @@ pub(super) async fn collected(mut pieces: Pieces, answer: Answer) -> Result<Resp
     let mut collected = CollectedItems {
         items: Vec::new(),
         in_order: answer.shows_reasoning(),
+        last_written: 0,
     };
     while let Some(piece) = pieces.next().await? {
         match piece {
@@ -340,10 +349,7 @@ pub(super) async fn collected(mut pieces: Pieces, answer: Answer) -> Result<Resp
             }
         }
     }
-    // An answer without a call always has a message, if an empty one.
-    if !collected.answers() {
-        collected.add_text(TextKind::Message, "")?;
-    }
+    collected.finish()?;
     let ending = Ending::of(pieces.finish_reason());
     let object = answer.object(
         ending,

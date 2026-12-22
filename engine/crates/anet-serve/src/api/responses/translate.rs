@@ -11,6 +11,7 @@ use super::tool_names::ToolNames;
 use crate::api::types::{ChatCompletionRequest, JsonSchemaSpec, ResponseFormat};
 use crate::errors::ServeError;
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 
 /// The request's tools as the chat path takes them, as the answer repeats
 /// them, and what the names given to the model stand for.
@@ -49,9 +50,10 @@ fn translate_tools(tools: Option<&Value>) -> Result<TranslatedTools, ServeError>
                         format!("namespace {namespace:?} needs tools, an array"),
                     )
                 })?;
+                let shared_namespace = Arc::from(namespace);
                 for member in members {
                     only_functions(member, index)?;
-                    let name = names.give(namespace, tool_name(member, index)?)?;
+                    let name = names.give(&shared_namespace, tool_name(member, index)?)?;
                     functions.push(function(member, &name));
                 }
                 echo.push(tool.clone());

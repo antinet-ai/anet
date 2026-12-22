@@ -200,11 +200,20 @@ struct Conversation {
 
 impl Conversation {
     fn assistant_message(&mut self, content: Value) {
-        self.end_assistant();
-        self.assistant = Some(ApiMessage {
-            content,
-            ..ApiMessage::text("assistant", String::new())
-        });
+        match &mut self.assistant {
+            // Text after calls: a message between them and their results
+            // would part the two, which some templates refuse.
+            Some(message) if message.tool_calls.is_some() && message.content.is_null() => {
+                message.content = content;
+            }
+            _ => {
+                self.end_assistant();
+                self.assistant = Some(ApiMessage {
+                    content,
+                    ..ApiMessage::text("assistant", String::new())
+                });
+            }
+        }
         self.give_reasoning();
     }
 
@@ -264,7 +273,7 @@ fn earlier_call(item: &Value, index: usize) -> Result<Value, ServeError> {
     let name = required_str(item, "name", index, "function_call")?;
     let name = match item.get("namespace") {
         None | Some(Value::Null) => name.to_string(),
-        Some(Value::String(namespace)) => given_name(namespace, name)?,
+        Some(Value::String(namespace)) => given_name("input", namespace, name)?,
         Some(_) => {
             return Err(bound(
                 "input",

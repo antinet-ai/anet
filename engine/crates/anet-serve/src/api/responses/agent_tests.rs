@@ -290,3 +290,32 @@ fn chat_refusal(body: Value) -> ServeError {
         .and_then(|chat| bound_request(chat, &ServeSettings::default()).map(|_| ()))
         .unwrap_err()
 }
+
+#[test]
+fn a_namespace_too_long_to_repeat_is_refused() {
+    let long = "n".repeat(257);
+    let refused = chat_refusal(json!({ "tools": namespaced(&[(&long, "a")]) }));
+    assert!(
+        refused.to_string().contains("at most 256 bytes"),
+        "{refused}"
+    );
+    let earlier = json!([
+        user("a"),
+        { "type": "function_call", "call_id": "1", "namespace": long, "name": "a", "arguments": "{}" },
+    ]);
+    let refused = chat(json!({ "model": "m", "input": earlier })).unwrap_err();
+    assert_eq!(responses_param(&refused), "input");
+}
+
+#[test]
+fn text_after_a_call_does_not_part_it_from_its_result() {
+    let messages = messages(json!([
+        user("a"),
+        call("1"),
+        assistant("I look."),
+        result("1", json!("4")),
+    ]));
+    assert_eq!(roles(&messages), ["user", "assistant", "tool"]);
+    assert_eq!(messages[1].tool_calls.as_ref().unwrap()[0]["id"], "1");
+    assert!(messages[1].content.to_string().contains("I look."));
+}

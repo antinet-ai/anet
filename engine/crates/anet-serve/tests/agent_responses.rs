@@ -142,6 +142,7 @@ async fn streamed_reasoning_is_an_item_before_what_it_led_to() {
     }
     plain["max_output_tokens"] = json!(12);
     for (request, last) in [(with_tools, "function_call"), (plain, "message")] {
+        let mut whole = request.clone();
         let (status, _, bytes) = engineer.raw("POST", "/v1/responses", Some(request)).await;
         let sent = String::from_utf8(bytes.to_vec()).unwrap();
         assert_eq!(status, 200, "{sent}");
@@ -187,6 +188,18 @@ async fn streamed_reasoning_is_an_item_before_what_it_led_to() {
             .map(|(_, data)| &data["item"])
             .collect();
         assert_eq!(json!(done), *output);
+
+        // Whole, the same answer has items of the same kinds and endings.
+        whole["stream"] = json!(false);
+        let (status, answered) = engineer.request("POST", "/v1/responses", Some(whole)).await;
+        assert_eq!(status, 200, "{answered}");
+        let endings = |output: &Value| -> Vec<(Value, Value)> {
+            let items = output.as_array().unwrap().iter();
+            items
+                .map(|item| (item["type"].clone(), item["status"].clone()))
+                .collect()
+        };
+        assert_eq!(endings(&answered["output"]), endings(output), "{answered}");
     }
     running.stop().await;
 }
