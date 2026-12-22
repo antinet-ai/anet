@@ -5,7 +5,6 @@
 //! them on. The service never runs this code; it checks the files again when
 //! it imports them.
 
-mod catalog;
 mod download;
 mod fetch;
 mod https;
@@ -16,12 +15,13 @@ mod reference;
 #[cfg(test)]
 mod test_files;
 
-pub use catalog::{Catalog, CatalogEntry, CatalogPart};
 pub use download::{Progress, download};
 pub use fetch::Admission;
 pub use https::HttpsClient;
 pub use hub::resolve_hub;
 pub use reference::ModelReference;
+
+use anet_catalog::{Catalog, CatalogEntry, CatalogError};
 
 /// Where a pinned file's digest came from, which decides what its check
 /// proves: a catalog digest was fixed when this release was signed; a hub
@@ -64,7 +64,10 @@ pub async fn resolve(
     client: &HttpsClient,
 ) -> Result<Vec<PinnedFile>, PullError> {
     match reference {
-        ModelReference::Catalog { name, tag } => Catalog::embedded()?.resolve(name, tag.as_deref()),
+        ModelReference::Catalog { name, tag } => {
+            let catalog = Catalog::embedded()?;
+            Ok(pinned_files(catalog.entry(name, tag.as_deref())?))
+        }
         ModelReference::Hub {
             repository,
             quantisation,
@@ -72,14 +75,33 @@ pub async fn resolve(
     }
 }
 
+/// The entry's file, then its further parts in order (specs/0154, SPL-9).
+fn pinned_files(entry: &CatalogEntry) -> Vec<PinnedFile> {
+    let first = (&entry.file, &entry.sha256, entry.size);
+    let further = entry
+        .parts
+        .iter()
+        .map(|part| (&part.file, &part.sha256, part.size));
+    std::iter::once(first)
+        .chain(further)
+        .map(|(file, sha256, size)| PinnedFile {
+            repository: entry.repository.clone(),
+            revision: entry.revision.clone(),
+            file: file.clone(),
+            sha256: sha256.clone(),
+            size,
+            licence: Some(entry.licence.clone()),
+            digest_source: DigestSource::SignedCatalog,
+        })
+        .collect()
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PullError {
     #[error("{0}")]
     Reference(String),
-    #[error("the catalog carried in this release is malformed: {0}")]
-    Catalog(String),
-    #[error("{0}")]
-    NotInCatalog(String),
+    #[error(transparent)]
+    Catalog(#[from] CatalogError),
     #[error("{0}")]
     NoSuchFile(String),
     #[error(
@@ -125,4 +147,41 @@ pub enum PullError {
         #[source]
         source: std::io::Error,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TWI-16, SPL-9: a catalog model is pinned as the signed catalog
+    /// states it, a split one with every part in order.
+    #[test]
+    fn a_catalog_entry_is_pinned_with_every_part_in_order() {
+        let part = |number: u32| format!("M-{number:05}-of-00003.gguf");
+        let digest = |digit: &str| digit.repeat(64);
+        let json = serde_json::json!({
+            "format_version": 1,
+            "models": [{
+                "name": "m", "tag": "t", "repository": "o/r",
+                "revision": "0".repeat(40), "file": part(1),
+                "sha256": digest("a"), "size": 10, "licence": "x",
+                "parts": [
+                    { "file": part(2), "sha256": digest("b"), "size": 20 },
+                    { "file": part(3), "sha256": digest("c"), "size": 30 },
+                ]
+            }]
+        });
+        let catalog = Catalog::from_bytes(json.to_string().as_bytes()).unwrap();
+        let expected =
+            [(1, "a", 10), (2, "b", 20), (3, "c", 30)].map(|(number, digit, size)| PinnedFile {
+                repository: "o/r".to_string(),
+                revision: "0".repeat(40),
+                file: part(number),
+                sha256: digest(digit),
+                size,
+                licence: Some("x".to_string()),
+                digest_source: DigestSource::SignedCatalog,
+            });
+        assert_eq!(pinned_files(&catalog.entries()[0]), expected);
+    }
 }

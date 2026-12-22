@@ -74,6 +74,8 @@ enum CliError {
     #[error(transparent)]
     Pull(#[from] anet_pull::PullError),
     #[error(transparent)]
+    Catalog(#[from] anet_catalog::CatalogError),
+    #[error(transparent)]
     Serve(#[from] anet_serve::ServeError),
     #[error(transparent)]
     Terminal(#[from] terminal::TerminalError),

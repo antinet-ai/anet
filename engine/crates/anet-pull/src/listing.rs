@@ -9,15 +9,13 @@ use crate::published_name::{
     MATCH_ORDER, NameMatch, file_name, is_companion, is_projector, name_in_folder, name_match,
     names_a_draft, quantisation_of,
 };
-use crate::reference::is_hub_word;
+use anet_catalog::{MAX_SPLIT_PARTS, is_hub_word};
 use anet_gguf::split::split_part_name;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The size taken when a repository holds several and none is named.
 const DEFAULT_QUANTISATION: &str = "Q4_K_M";
-/// The most parts a split model may have (SPL-8).
-pub(crate) const MAX_SPLIT_PARTS: u32 = 64;
 /// The most quantisations, and the most folders, a refusal names (SPL-15).
 const MAX_NAMED_CHOICES: usize = 20;
 

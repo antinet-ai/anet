@@ -1,4 +1,5 @@
 use crate::PullError;
+use anet_catalog::{is_catalog_word, is_hub_word};
 
 /// What a person typed after `anet pull`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,24 +87,6 @@ fn split_tag(text: &str) -> (&str, Option<&str>) {
         Some((name, tag)) => (name, Some(tag)),
         None => (text, None),
     }
-}
-
-pub(crate) fn is_catalog_word(word: &str) -> bool {
-    !word.is_empty()
-        && word.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-".contains(&byte)
-        })
-}
-
-/// The characters the hub allows in an owner, repository or file name; any
-/// other character, a slash or a percent sign above all, would change the
-/// URL the name is put into.
-pub(crate) fn is_hub_word(word: &str) -> bool {
-    !word.is_empty()
-        && !word.starts_with('.')
-        && word
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
 #[cfg(test)]

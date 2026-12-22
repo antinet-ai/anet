@@ -18,6 +18,7 @@ anet is a Rust workspace in [`engine/`](../engine/), and its crates are in `engi
 | `anet-connections` | Reads the folders and databases a site connects, for a model that looks things up |
 | `anet-engine` | Scheduling of requests onto a model's steps, the prefix cache and drafted tokens |
 | `anet-media` | Image and WAV decoding for the chat runtime |
+| `anet-catalog` | The models a release names, each pinned to its files by digest |
 | `anet-gguf` | GGUF header reader behind the memory estimate |
 | `anet-decide` | Decision models: IR and ONNX on OpenVINO, on the CPU, GPU or NPU a task names, and tree ensembles on the engine's tree library, on the CPU |
 | `anet-onnx` | Guard that refuses ONNX files with external data before the reader sees them |

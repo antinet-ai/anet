@@ -85,10 +85,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "anet-catalog"
+version = "0.1.0"
+dependencies = [
+ "anet-gguf",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "anet-cli"
 version = "0.1.0"
 dependencies = [
  "anet-access",
+ "anet-catalog",
  "anet-client",
  "anet-connections",
  "anet-gguf",
@@ -411,6 +422,7 @@ dependencies = [
 name = "anet-pull"
 version = "0.1.0"
 dependencies = [
+ "anet-catalog",
  "anet-gguf",
  "aws-lc-rs",
  "bytes",
@@ -476,6 +488,7 @@ dependencies = [
 name = "anet-serve"
 version = "0.1.0"
 dependencies = [
+ "anet-catalog",
  "anet-client",
  "anet-connections",
  "anet-decide",

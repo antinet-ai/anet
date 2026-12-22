@@ -1,7 +1,7 @@
-use crate::catalog::is_lower_hex;
 use crate::https::{HttpsClient, check_status, read_small_body};
 use crate::listing::{Choice, ListingEntry, choose_in_folder, choose_top_level, listing_error};
 use crate::{DigestSource, PinnedFile, PullError};
+use anet_catalog::is_lower_hex;
 use serde::Deserialize;
 
 pub(crate) const HOST: &str = "huggingface.co";

@@ -23,7 +23,7 @@ pub fn store_name(reference: &ModelReference, pinned: &[PinnedFile]) -> Result<S
         .first()
         .ok_or_else(|| CliError::Failed("the model resolved to no file".to_string()))?;
     match reference {
-        ModelReference::Catalog { name, tag } => Ok(anet_pull::Catalog::embedded()?
+        ModelReference::Catalog { name, tag } => Ok(anet_catalog::Catalog::embedded()?
             .entry(name, tag.as_deref())?
             .store_name()),
         ModelReference::Hub { .. } => {

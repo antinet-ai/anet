@@ -1,0 +1,17 @@
+[package]
+name = "anet-catalog"
+version = "0.1.0"
+license = "LicenseRef-Antinet-Proprietary"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "The models a release names, each pinned to its files by digest, for the command that pulls them and the service that serves them (specs/0147, specs/0172)"
+
+[dependencies]
+anet-gguf = { path = "../anet-gguf" }
+serde = { version = "1.0.215", features = ["derive"] }
+serde_json = "1.0.140"
+thiserror = "2.0.3"
+
+[lints]
+workspace = true

@@ -99,15 +99,13 @@ mod tests {
     /// hold, so following it failed; the name must resolve alone.
     #[test]
     fn the_advised_reranker_is_one_entrys_short_name() {
-        let catalog: serde_json::Value =
-            serde_json::from_str(include_str!("../../../anet-pull/catalog.json")).unwrap();
-        let holders = catalog["models"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|entry| entry["short_names"].as_array())
-            .filter(|names| names.iter().any(|name| name == CATALOG_RERANKER))
-            .count();
-        assert_eq!(holders, 1, "{CATALOG_RERANKER} names {holders} entries");
+        let catalog = anet_catalog::Catalog::embedded().unwrap();
+        let entry = catalog.entry(CATALOG_RERANKER, None).unwrap();
+        assert!(
+            entry
+                .short_names
+                .iter()
+                .any(|name| name == CATALOG_RERANKER)
+        );
     }
 }

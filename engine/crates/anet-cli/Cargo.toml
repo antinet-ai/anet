@@ -23,6 +23,7 @@ anet-access = { path = "../anet-access" }
 anet-connections = { path = "../anet-connections" }
 anet-client = { path = "../anet-client" }
 anet-gguf = { path = "../anet-gguf" }
+anet-catalog = { path = "../anet-catalog" }
 anet-pull = { path = "../anet-pull" }
 anet-records = { path = "../anet-records" }
 anet-objects = { path = "../anet-objects" }
