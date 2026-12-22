@@ -23,10 +23,38 @@ impl Site {
         self.workspace.path().join("site")
     }
 
+    /// The store `import --from-ollama` reads.
+    fn local_store(&self) -> PathBuf {
+        self.workspace.path().join("local-store")
+    }
+
+    /// Fills that store with `model` under each of `names`.
+    fn fill_local_store(&self, model: &Path, names: &[&str]) {
+        let bytes = std::fs::read(model).unwrap();
+        let digest = anet_trust::Sha256Digest::of_bytes(&bytes).to_string();
+        let blobs = self.local_store().join("blobs");
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::write(blobs.join(format!("sha256-{digest}")), &bytes).unwrap();
+        for name in names {
+            let folder = self
+                .local_store()
+                .join("manifests/registry.ollama.ai/library")
+                .join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let manifest = serde_json::json!({ "layers": [{
+                "mediaType": "application/vnd.ollama.image.model",
+                "digest": format!("sha256:{digest}"),
+                "size": bytes.len(),
+            }]});
+            std::fs::write(folder.join("latest"), manifest.to_string()).unwrap();
+        }
+    }
+
     fn run(&self, executable: &Path, arguments: &[&OsStr]) -> Answer {
         let output = Command::new(executable)
             .args(arguments)
             .env("ANET_HOME", self.home())
+            .env("OLLAMA_MODELS", self.local_store())
             .env_remove("ANET_SOCKET")
             .stdin(std::process::Stdio::null())
             .output()
@@ -90,6 +118,23 @@ fn a_model_and_the_service_are_handled_with_short_commands() {
     for fact in ["family", "parameters", "quantization", "context", "digest"] {
         assert!(shown.contains(fact), "{shown}");
     }
+
+    // specs/0147 TWI-11: a copied model never takes a stored model's name.
+    site.fill_local_store(Path::new(&model), &["copied", "small"]);
+    let answer = site.anet(&["import", "--from-ollama"]);
+    assert_eq!(answer.code, Some(0), "{}", answer.stderr);
+    assert!(
+        answer.stdout.contains("imported copied v"),
+        "{}",
+        answer.stdout
+    );
+    assert!(!answer.stdout.contains("small"), "{}", answer.stdout);
+    assert!(
+        answer.stderr.contains("small is already in the store"),
+        "{}",
+        answer.stderr
+    );
+    assert_eq!(site.done(&["rm", "copied"]), "removed copied\n");
 
     assert_eq!(site.done(&["ps"]), "no model is loaded\n");
     site.done(&["chat", "small", "Say hello.", "--max-tokens", "4"]);

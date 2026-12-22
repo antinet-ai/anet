@@ -906,16 +906,7 @@ fn a_worker_nobody_greets_exits_at_its_deadline() {
 fn a_greeted_worker_answers_and_exits_with_its_channel() {
     let this_process = ProcessIdentity::current().unwrap();
 
-    // Versions 1 to 3, before the count of specs/0050 (RSP-10), the
-    // refusal of specs/0052 (SFT-4) and the engine settings and request
-    // owner of specs/0063, and 4, before the dropping of a principal's
-    // cached prefixes (PCH-8), and 5, before the prefix store's limit and
-    // the compute priority of specs/0065, and 7, before the GPU placement
-    // and the release of read files of specs/0126, and 8, before the
-    // reasoning parts of specs/0139, are refused like any version but this
-    // one.
-    assert_eq!(PROTOCOL_VERSION, 9);
-    for version in [1, 2, 3, 4, 5, 6, 7, 8, PROTOCOL_VERSION + 1] {
+    for version in (1..PROTOCOL_VERSION).chain([PROTOCOL_VERSION + 1]) {
         let mut other_version = HandDrivenWorker::start();
         other_version.hello(version, this_process);
         assert_eq!(

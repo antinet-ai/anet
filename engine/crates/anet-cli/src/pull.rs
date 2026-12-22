@@ -325,6 +325,8 @@ pub async fn model_for_run(
 
 /// `anet import --from-ollama`: every model in the other engine's store on
 /// this machine, checked against the digest its file is named by (TWI-11).
+/// A model whose name the store already holds stays as it is, so a copy
+/// never takes the name of a model that was pulled.
 pub async fn import_local_store(options: &Options) -> Result<(), CliError> {
     let root = local_store_root()?;
     let models = crate::local_store::models(&root)?;
@@ -333,7 +335,19 @@ pub async fn import_local_store(options: &Options) -> Result<(), CliError> {
         return Ok(());
     }
     let mut client = connect(options).await?;
+    let held = client.models().await?;
     for model in models {
+        if held
+            .iter()
+            .any(|stored| stored["id"] == model.name.as_str())
+        {
+            eprintln!(
+                "anet: {} is already in the store and stays as it is; to copy it under another name: anet import {} --name <name>",
+                model.name,
+                model.blob.display()
+            );
+            continue;
+        }
         eprintln!("anet: copying {} ({} MiB)", model.name, model.size >> 20);
         let source = ModelSource {
             url: format!("local:{}", model.manifest.display()),
