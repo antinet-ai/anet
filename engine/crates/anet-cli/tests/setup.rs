@@ -407,6 +407,71 @@ fn a_setup_that_fails_part_way_removes_everything_it_made() {
     assert_eq!(fs::read_dir(&existing).unwrap().count(), 0);
 }
 
+/// Runs an enterprise setup in `home` with passwords that are accepted.
+fn enterprise_setup(home: &Path) -> Output {
+    anet(
+        &[
+            "setup",
+            "--enterprise",
+            "--home",
+            home.to_str().unwrap(),
+            "--admin",
+            ADMIN,
+        ],
+        &format!("{PERSON_PASSWORD}\n{PERSON_PASSWORD}\n"),
+    )
+}
+
+/// specs/0167 SPF-1: an account that owns the site's folder and may not
+/// write beside it, as the service's account under `/var/lib`.
+#[cfg(unix)]
+#[test]
+fn setup_needs_no_more_than_the_empty_folder_it_was_given() {
+    use std::os::unix::fs::PermissionsExt;
+    let workspace = private_workspace();
+    let closed = workspace.path().join("closed");
+    private_folder(&closed);
+    let (enterprise, personal) = (closed.join("enterprise"), closed.join("personal"));
+    private_folder(&enterprise);
+    private_folder(&personal);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o500)).unwrap();
+
+    let first = enterprise_setup(&enterprise);
+    let second = anet(&["setup", "--home", personal.to_str().unwrap()], "");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert!(first.status.success(), "{}", text(&first.stderr));
+    assert_eq!(printed_keys(&text(&first.stdout)).len(), 2);
+    assert!(second.status.success(), "{}", text(&second.stderr));
+    for home in [&enterprise, &personal] {
+        read_site_key(&home.join("site.key")).unwrap();
+        assert!(!home.join(".setup-partial").exists());
+        assert_private(home, true);
+    }
+    assert_eq!(fs::read_dir(&closed).unwrap().count(), 2);
+}
+
+/// specs/0167 SPF-3.
+#[test]
+fn a_cut_off_build_in_the_site_s_folder_is_replaced_only_when_it_is_alone() {
+    let workspace = private_workspace();
+    let home = workspace.path().join("site");
+    let cut_off = home.join(".setup-partial");
+    private_folder(&home);
+    private_folder(&cut_off);
+    fs::write(cut_off.join("site.key"), b"left by a cut-off setup").unwrap();
+    fs::write(home.join("notes.txt"), b"a person's file").unwrap();
+    let output = enterprise_setup(&home);
+    assert!(!output.status.success());
+    assert!(cut_off.join("site.key").exists() && home.join("notes.txt").exists());
+
+    fs::remove_file(home.join("notes.txt")).unwrap();
+    let output = enterprise_setup(&home);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(!cut_off.exists());
+    read_site_key(&home.join("site.key")).unwrap();
+}
+
 #[test]
 fn serve_runs_the_site_in_the_home_with_its_decision_records() {
     let workspace = private_workspace();

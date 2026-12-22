@@ -73,7 +73,7 @@ pub fn create_personal_site(home: &SiteHome) -> Result<(), CliError> {
     let home_exists = check_home_is_new(home)?;
     let account = current_account()?;
     let (serve_device, device_note) = anet_serve::new_site_device();
-    let staging = staging_home(home)?;
+    let staging = staging_home(home, home_exists)?;
     remove_cut_off_staging(&staging)?;
     let built = create(&staging, account, serve_device)
         .and_then(|()| move_into_place(&staging, home, home_exists));
@@ -198,7 +198,7 @@ pub fn become_enterprise(home: &SiteHome, admin: Option<&str>) -> Result<(), Cli
     // Without --socket an enterprise service opens the system socket, which
     // only the service account can create, so the site's own one is named.
     eprintln!(
-        "anet: {} is now an enterprise site with SecurityAdmin {admin:?}; start it with `anet serve --home {} --socket {}`",
+        "anet: {} is now an enterprise site with the administrator {admin:?}; start it with `anet serve --home {} --socket {}`",
         home.root().display(),
         home.root().display(),
         socket_path(home)?.display()

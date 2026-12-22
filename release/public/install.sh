@@ -208,7 +208,7 @@ if [ "$platform" = macos-aarch64 ] || [ "$enterprise" = no ]; then
     releases="$HOME/.local/share/anet/releases"
     mkdir -p "$releases" "$HOME/.local/bin"
     if [ -e "$releases/$release" ]; then
-        # Already installed, so this goes back or forward to it (specs/0165).
+        # Already installed, so this goes back or forward to it (specs/0166).
         installed="$("$releases/$release/anet" version 2>&1)" && [ "$installed" = "$printed" ] ||
             fail "$releases/$release exists and is not the release in $file_name; remove that folder and run this again: $installed"
     else

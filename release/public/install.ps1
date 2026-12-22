@@ -108,7 +108,7 @@ try {
     $Releases = Join-Path $Root "releases"
     $Target = Join-Path $Releases $Release
     if (Test-Path $Target) {
-        # Already installed, so this goes back or forward to it (specs/0165).
+        # Already installed, so this goes back or forward to it (specs/0166).
         $InstalledProgram = Join-Path $Target "anet.exe"
         if (-not (Test-Path $InstalledProgram)) { Fail "$Target exists and holds no anet.exe; remove that folder and run this again" }
         $Installed = (& $InstalledProgram version) -join "`n"

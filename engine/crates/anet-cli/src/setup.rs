@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const SOURCE: &str = "anet-cli";
+const STAGING_SUFFIX: &str = ".setup-partial";
 
 /// What a finished setup hands back once every store is closed.
 pub(crate) struct CreatedSite {
@@ -59,11 +60,10 @@ pub fn setup(arguments: &[String]) -> Result<(), CliError> {
     let password = terminal::read_new_password(&format!("Password for {admin}"))?;
 
     let (serve_device, device_note) = anet_serve::new_site_device();
-    // The site is built in a private folder beside its place and moved
-    // there only once the auditor holds its keys: a setup that fails, or
+    // The site is built in a private folder and moved to its place only once the auditor holds its keys: a setup that fails, or
     // whose keys cannot be printed, or that is cut off, leaves nothing at
     // the site's place that a new setup would refuse (specs/0144, LCF-5).
-    let staging = staging_home(&home)?;
+    let staging = staging_home(&home, home_exists)?;
     remove_cut_off_staging(&staging)?;
     let built = create_site(&staging, &admin, &password, serve_device)
         .and_then(|site| {
@@ -86,12 +86,12 @@ pub fn setup(arguments: &[String]) -> Result<(), CliError> {
     };
 
     eprintln!(
-        "anet: set up the site in {} with SecurityAdmin {admin:?} and the site signing key (Ed25519 {}, ML-DSA-65 {})",
+        "anet: set up the site in {} with the administrator {admin:?} and the site signing key (Ed25519 {}, ML-DSA-65 {})",
         home.root().display(),
         site.signing_keys.ed25519_key_id(),
         site.signing_keys.ml_dsa_65_key_id()
     );
-    eprintln!("anet: {device_note}; a ConfigureAdmin changes it with serve.device");
+    eprintln!("anet: {device_note}; an administrator changes it with serve.device");
     match &options.home {
         Some(_) => eprintln!(
             "anet: start the service with `anet serve --home {}`",
@@ -122,16 +122,21 @@ pub(crate) fn print_auditor_keys(site: &CreatedSite) -> Result<(), CliError> {
     .map_err(io_error("write to", Path::new("standard output")))
 }
 
-/// The private folder beside the home that a site is built in: on the same
-/// file system, so it moves into place with one rename.
-pub(crate) fn staging_home(home: &SiteHome) -> Result<SiteHome, CliError> {
+/// The private folder that a site is built in, on the home's file system.
+/// It is beside the home, so the site moves into place with one rename. For
+/// a home that already exists it is inside: the account may own that folder
+/// alone, as the service's account does under `/var/lib` (specs/0167).
+pub(crate) fn staging_home(home: &SiteHome, home_exists: bool) -> Result<SiteHome, CliError> {
     let root = home.root();
+    if home_exists {
+        return Ok(SiteHome::find(Some(&root.join(STAGING_SUFFIX)))?);
+    }
     let name = root
         .file_name()
         .ok_or_else(|| CliError::Usage(format!("{} does not name a folder", root.display())))?;
     let mut staging_name = std::ffi::OsString::from(".");
     staging_name.push(name);
-    staging_name.push(".setup-partial");
+    staging_name.push(STAGING_SUFFIX);
     Ok(SiteHome::find(Some(&root.with_file_name(staging_name)))?)
 }
 
@@ -152,30 +157,63 @@ pub(crate) fn remove_cut_off_staging(staging: &SiteHome) -> Result<(), CliError>
     }
 }
 
-/// Moves the built site to its place. An empty home that already existed
-/// is replaced: on Unix the rename replaces an empty folder in one step;
-/// Windows refuses to rename over a folder, so the empty one goes first.
+/// Moves the built site to its place, entry by entry into a home that
+/// already exists. A move that fails takes back the entries already moved.
 pub(crate) fn move_into_place(
     staging: &SiteHome,
     home: &SiteHome,
     home_exists: bool,
 ) -> Result<(), CliError> {
-    if home_exists && cfg!(windows) {
-        fs::remove_dir(home.root()).map_err(io_error("remove the empty home", home.root()))?;
+    if !home_exists {
+        return fs::rename(staging.root(), home.root())
+            .map_err(io_error("move the site into", home.root()));
     }
-    fs::rename(staging.root(), home.root()).map_err(io_error("move the site into", home.root()))
+    let mut moved = Vec::new();
+    let result = move_entries_into(staging, home, &mut moved);
+    if result.is_err() {
+        for (path, error) in remove_created(&moved) {
+            eprintln!("anet: could not remove {}: {error}", path.display());
+        }
+    }
+    result
 }
 
-/// Refuses a home that holds anything or that other accounts could change
+fn move_entries_into(
+    staging: &SiteHome,
+    home: &SiteHome,
+    moved: &mut Vec<PathBuf>,
+) -> Result<(), CliError> {
+    let mut entries: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(staging.root()).map_err(io_error("list", staging.root()))? {
+        entries.push(entry.map_err(io_error("list", staging.root()))?.path());
+    }
+    // Nothing serves a site without its access store, so a move cut off
+    // half way leaves no site that could be started.
+    let access = staging.access();
+    entries.sort_by_key(|entry| *entry == access);
+    for entry in entries {
+        let name = entry
+            .strip_prefix(staging.root())
+            .map_err(|_| CliError::Usage(format!("{} is not in the site", entry.display())))?;
+        let place = home.root().join(name);
+        fs::rename(&entry, &place).map_err(io_error("move the site into", &place))?;
+        moved.push(place);
+    }
+    fs::remove_dir(staging.root()).map_err(io_error("remove", staging.root()))
+}
+
+/// Refuses a home that holds anything but a cut-off build or that other accounts could change
 /// (SET-3), and says whether the home folder already exists.
 pub(crate) fn check_home_is_new(home: &SiteHome) -> Result<bool, CliError> {
     let root = home.root();
     match fs::symlink_metadata(root) {
         Ok(_) => {
             let root = open_private_directory(root)?;
-            let mut entries = fs::read_dir(&root).map_err(io_error("list", &root))?;
-            if entries.next().is_some() {
-                return Err(CliError::SiteExists(root));
+            for entry in fs::read_dir(&root).map_err(io_error("list", &root))? {
+                let entry = entry.map_err(io_error("list", &root))?;
+                if entry.file_name() != STAGING_SUFFIX {
+                    return Err(CliError::SiteExists(root));
+                }
             }
             Ok(true)
         }
@@ -201,7 +239,7 @@ pub(crate) fn check_home_is_new(home: &SiteHome) -> Result<bool, CliError> {
 
 pub(crate) fn read_admin_name() -> Result<String, CliError> {
     let mut stderr = std::io::stderr();
-    write!(stderr, "Name of the first SecurityAdmin: ")
+    write!(stderr, "Name of the first administrator: ")
         .and_then(|()| stderr.flush())
         .map_err(io_error("write to", Path::new("standard error")))?;
     let mut line = String::new();
@@ -212,7 +250,7 @@ pub(crate) fn read_admin_name() -> Result<String, CliError> {
     let name = line.trim();
     if name.is_empty() {
         return Err(CliError::Usage(
-            "the first SecurityAdmin needs a name; type one or give --admin".to_string(),
+            "the first administrator needs a name; type one or give --admin".to_string(),
         ));
     }
     Ok(name.to_string())

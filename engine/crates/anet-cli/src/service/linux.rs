@@ -95,7 +95,7 @@ pub async fn install(budget: Budget, admin: Option<&str>) -> Result<(), ServiceE
     eprintln!(
         "anet: release {} runs as the service {ACCOUNT}.\n\
          Programs reach it at {SOCKET} once their account is in the group {ACCOUNT} \
-         (usermod -aG {ACCOUNT} <account>) and bound with anet-access.\n\
+         (usermod -aG {ACCOUNT} <account>) and added with `anet program add <name> --account <account>`.\n\
          The site's data is in {SITE_HOME}.",
         release.number
     );
@@ -337,6 +337,10 @@ fn ensure_account(undo: &mut UndoLog) -> Result<Account, ServiceError> {
     if lookup("group", ACCOUNT)?.is_none() {
         run_command("groupadd", &["--system", ACCOUNT])?;
         undo.taken(format!("the group {ACCOUNT}"), || {
+            // Removing the account takes its own group with it.
+            if lookup("group", ACCOUNT)?.is_none() {
+                return Ok(());
+            }
             run_command("groupdel", &[ACCOUNT]).map(|_| ())
         });
     }
