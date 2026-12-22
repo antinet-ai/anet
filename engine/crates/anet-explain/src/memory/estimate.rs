@@ -735,7 +735,7 @@ mod tests {
     /// a model with an output weight of its own does not have.
     #[test]
     fn the_read_buffer_and_the_tied_output_s_copy_are_stated() {
-        let cpu = RepackCpu::of_build();
+        let cpu = RepackCpu::ARM_I8MM;
         let tensor = |name: &str, rows: u64| TensorInfo {
             name: name.to_string(),
             dims: vec![1024, rows],
@@ -751,7 +751,6 @@ mod tests {
             data_size: 0,
             tensors,
         };
-        assert!(cpu.repacks(TensorType::Q8_0, 1024), "no Q8_0 kernel here");
         let embedding = tensor("token_embd.weight", 4096);
         let layer = tensor("blk.0.ffn_up.weight", 1024);
         let tied = header(vec![embedding.clone(), layer.clone()]);

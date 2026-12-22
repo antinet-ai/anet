@@ -19,7 +19,7 @@ fn hashes_in(login: impl FnOnce() -> Result<super::Session, AccessError>) -> u32
 
 #[test]
 fn a_locked_login_is_refused_without_hashing() {
-    let workspace = tempfile::tempdir().unwrap();
+    let workspace = anet_test_support::private_temp_dir();
     let root = workspace.path().canonicalize().unwrap();
     let (access, log) = (root.join("access"), root.join("log"));
     store::create_private_folder(&access).unwrap();

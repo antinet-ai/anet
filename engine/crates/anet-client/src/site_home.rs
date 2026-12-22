@@ -62,7 +62,7 @@ fn platform_data_folder(account_home: &Path) -> Option<PathBuf> {
 
 /// `$XDG_DATA_HOME` when it is absolute, else `~/.local/share`, as the
 /// XDG Base Directory Specification says.
-#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
 fn xdg_data_folder(variable: Option<PathBuf>, account_home: &Path) -> PathBuf {
     match variable {
         Some(folder) if folder.is_absolute() => folder,
@@ -115,6 +115,7 @@ mod tests {
         assert_eq!(site_home_in(home, None, nothing), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_xdg_variable_counts_only_when_absolute() {
         let home = Path::new("/home/person");

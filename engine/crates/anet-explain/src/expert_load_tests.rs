@@ -206,7 +206,10 @@ fn a_sealed_cpu_load_reads_the_copy_and_lets_it_go() {
         plan.held_bytes,
         memory::with_margin(plan.model_memory.held_once())
     );
-    assert_eq!(plan.reserved_bytes, file_bytes + plan.held_bytes);
+    assert_eq!(
+        plan.reserved_bytes,
+        file_bytes + plan.held_bytes + plan.model_memory.largest_repacked
+    );
     let held_bytes = plan.held_bytes;
 
     let budget =

@@ -117,12 +117,12 @@ fn a_split_model_plans_the_memory_of_the_whole_model() {
 fn a_split_load_is_recorded_with_its_parts() {
     let test_store = split_store();
     drop(load(&test_store));
+    // The lock file beside the records cannot be read on Windows.
     let log: String = std::fs::read_dir(&test_store.log_directory)
         .expect("the security log is readable")
-        .map(|entry| {
-            std::fs::read_to_string(entry.expect("a log entry is readable").path())
-                .expect("a log file is readable")
-        })
+        .map(|entry| entry.expect("a log entry is readable").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "jsonl"))
+        .map(|path| std::fs::read_to_string(path).expect("a log file is readable"))
         .collect();
     let loaded = log
         .lines()

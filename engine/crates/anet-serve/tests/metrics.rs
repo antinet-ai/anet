@@ -335,19 +335,28 @@ async fn a_new_site_keeps_three_models_loaded() {
     running.stop().await;
 }
 
-/// The listing at `budget`: each model's name, what its load needs and
-/// whether it is loaded, once `models` were loaded in turn.
-async fn listing_after_loading(site: &Site, budget: u64, models: &[&str]) -> serde_json::Value {
+/// Which models are loaded at `budget`, and the bytes they hold of it, once
+/// `models` were loaded in turn.
+async fn state_after_loading(site: &Site, budget: u64, models: &[&str]) -> (Vec<String>, u64) {
     let running = Running::start(config(site, budget)).await;
     let mut client = running.connect().await;
     for model in models {
         load(&mut client, "/v1/models/load", model).await;
     }
-    let (status, body) = client.request("GET", "/v1/models", None).await;
-    assert_eq!(status, 200, "{body}");
+    let (status, state) = client.request("GET", "/v1/status", None).await;
+    assert_eq!(status, 200, "{state}");
+    let (status, listed) = client.request("GET", "/v1/models", None).await;
+    assert_eq!(status, 200, "{listed}");
     drop(client);
     running.stop().await;
-    body["data"].clone()
+    let loaded = listed["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|model| model["loaded"] == true)
+        .map(|model| model["id"].as_str().unwrap().to_string())
+        .collect();
+    (loaded, state["reserved_bytes"].as_u64().unwrap())
 }
 
 /// specs/0162 MST-2: a model whose weights fit beside an idle one, but not
@@ -355,15 +364,11 @@ async fn listing_after_loading(site: &Site, budget: u64, models: &[&str]) -> ser
 #[tokio::test(flavor = "multi_thread")]
 async fn room_is_made_for_the_context_and_not_only_for_the_weights() {
     let site = site_with_three_models(|serve| serve.prefix_store_megabytes = Some(16));
-    let listed = listing_after_loading(&site, 16 << 30, &[]).await;
-    let needs = |name: &str| {
-        let models = listed.as_array().unwrap();
-        let model = models.iter().find(|model| model["id"] == name).unwrap();
-        model["estimated_bytes"].as_u64().unwrap()
-    };
-    let one_byte_short = needs(CHAT_MODEL) + needs(RERANK_MODEL) - 1;
-    let listed = listing_after_loading(&site, one_byte_short, &[RERANK_MODEL, CHAT_MODEL]).await;
-    for model in listed.as_array().unwrap() {
-        assert_eq!(model["loaded"], model["id"] == CHAT_MODEL, "{listed}");
-    }
+    let models = [RERANK_MODEL, CHAT_MODEL];
+    let (loaded, held_together) = state_after_loading(&site, 16 << 30, &models).await;
+    assert_eq!(loaded.len(), 2, "{loaded:?}");
+    let (loaded, _) = state_after_loading(&site, held_together, &models).await;
+    assert_eq!(loaded.len(), 2, "{loaded:?}");
+    let (loaded, _) = state_after_loading(&site, held_together - 1, &models).await;
+    assert_eq!(loaded, [CHAT_MODEL]);
 }
