@@ -66,6 +66,8 @@ pub(crate) struct ActiveRequest {
     /// False for a request that asked for a fresh context, which starts
     /// from no cached prefix (specs/0023, VEN-8).
     pub(crate) reads_from_cache: bool,
+    /// Whether what the request reads may be kept for a later one.
+    may_be_kept: bool,
     /// The prompt positions its sequence held when it first took one.
     cached_positions: Option<u32>,
     /// The position at which the sequence's state is stored on the way
@@ -142,6 +144,7 @@ impl ActiveRequest {
         Self {
             owner,
             reads_from_cache,
+            may_be_kept: true,
             cached_positions: None,
             checkpoint_at: None,
             shared_head_end,
@@ -162,6 +165,19 @@ impl ActiveRequest {
             answer_tokens: 0,
             last_token_place: None,
         }
+    }
+
+    pub(crate) fn may_be_kept(&self) -> bool {
+        self.may_be_kept
+    }
+
+    /// Lets nothing of the request be kept, now or when it ends, because
+    /// its principal is gone (specs/0063, PCH-8; specs/0172, FIM-28).
+    pub(crate) fn keep_nothing(&mut self) {
+        self.may_be_kept = false;
+        self.checkpoint_at = None;
+        self.shared_head_end = None;
+        self.rewind_point_at = None;
     }
 
     pub(crate) fn prompt_positions(&self) -> u32 {

@@ -88,7 +88,9 @@ pub(crate) enum Command {
         reply: tokio::sync::oneshot::Sender<Result<Vec<Option<i32>>, RequestError>>,
     },
     Cancel(RequestId),
+    Finish(RequestId),
     CancelEvery,
+    BeginUnload,
     Stats(tokio::sync::oneshot::Sender<EngineStats>),
     ForgetOwner(String),
     Shutdown,
@@ -183,7 +185,16 @@ impl ModelEngine {
         }
     }
 
-    /// Ends a request within one step and frees its sequence (SCH-11).
+    /// Ends a request whose caller found the answer complete, as at a stop
+    /// string. It is kept as an answer the model ended (specs/0172,
+    /// FIM-27).
+    pub fn finish(&self, request: RequestId) {
+        let _ = self.shared.commands.send(Command::Finish(request));
+    }
+
+    /// Ends a request whose caller left, within one step, and frees its
+    /// sequence (SCH-11). What it read is kept for the caller's next
+    /// request (specs/0172, FIM-28).
     pub fn cancel(&self, request: RequestId) {
         let _ = self.shared.commands.send(Command::Cancel(request));
     }
@@ -191,6 +202,13 @@ impl ModelEngine {
     /// Ends every request the engine has, as when its model is unloaded.
     pub fn cancel_every_request(&self) {
         let _ = self.shared.commands.send(Command::CancelEvery);
+    }
+
+    /// Says that the model is being unloaded: the answers in progress go
+    /// on, and one whose caller leaves now is not kept (specs/0172,
+    /// FIM-28).
+    pub fn begin_unload(&self) {
+        let _ = self.shared.commands.send(Command::BeginUnload);
     }
 
     /// What the engine has decoded and drafted so far.

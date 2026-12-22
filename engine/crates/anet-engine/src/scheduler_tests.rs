@@ -84,7 +84,7 @@ pub(crate) struct Simulation {
     pub(crate) now: Duration,
     answer_lengths: HashMap<RequestId, u32>,
     decoded: HashMap<RequestId, u32>,
-    plans: Vec<StepPlan>,
+    pub(crate) plans: Vec<StepPlan>,
     pub(crate) ended: Vec<EndedRequest>,
 }
 

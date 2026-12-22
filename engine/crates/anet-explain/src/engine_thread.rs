@@ -120,6 +120,12 @@ pub(crate) struct EngineThread<'model> {
     commands: Sender<Command>,
     draft_tuner: DraftTuner,
     stats: EngineStats,
+    is_being_unloaded: bool,
+    /// The requests a step found nobody reading. Their caller may have said
+    /// just before that the answer is complete, so they are abandoned at
+    /// the next step, once the commands sent until then are carried out
+    /// (specs/0172, FIM-27).
+    unread: Vec<RequestId>,
 }
 
 impl<'model> EngineThread<'model> {
@@ -184,6 +190,8 @@ impl<'model> EngineThread<'model> {
             commands,
             draft_tuner: DraftTuner::new(),
             stats: EngineStats::default(),
+            is_being_unloaded: false,
+            unread: Vec::new(),
         })
     }
 
@@ -300,7 +308,14 @@ impl<'model> EngineThread<'model> {
             }
             Command::Cancel(id) => {
                 self.compiling_grammar.remove(&id);
-                self.drop_request(id);
+                if let Err(error) = self.abandon_request(id) {
+                    self.fail_every_request(&error);
+                }
+            }
+            Command::Finish(id) => {
+                if let Err(error) = self.finish_request(id) {
+                    self.fail_every_request(&error);
+                }
             }
             Command::CancelEvery => {
                 self.compiling_grammar.clear();
@@ -309,8 +324,14 @@ impl<'model> EngineThread<'model> {
                     self.drop_request(id);
                 }
             }
+            Command::BeginUnload => self.is_being_unloaded = true,
             Command::ForgetOwner(owner) => {
                 self.prefix_store.forget_owner(&owner);
+                for request in self.active.values_mut() {
+                    if request.owner == owner {
+                        request.keep_nothing();
+                    }
+                }
             }
             Command::Shutdown => {}
         }
@@ -661,6 +682,7 @@ impl<'model> EngineThread<'model> {
         Ok(apart)
     }
 
+    /// Ends a request with its model; nothing of it is kept.
     fn drop_request(&mut self, id: RequestId) {
         self.scheduler.cancel(id);
         self.active.remove(&id);

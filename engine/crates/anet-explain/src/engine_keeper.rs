@@ -60,7 +60,7 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
         // point stored with the state it left.
         let reads_its_prompt_only =
             active_request.positions_to_read() == active_request.prompt_positions();
-        active_request.rewind_point_at = if reads_its_prompt_only {
+        active_request.rewind_point_at = if reads_its_prompt_only && active_request.may_be_kept() {
             self.prefix_store
                 .rewind_position_for(active_request.prompt_positions())
         } else {
@@ -87,7 +87,7 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
                     .prefix_store
                     .fork_position(&active_request.owner, &keys)
                     .or(active_request.shared_head_end)
-                    .filter(|checkpoint| *checkpoint > positions);
+                    .filter(|checkpoint| *checkpoint > positions && active_request.may_be_kept());
                 positions
             }
             Err(error) => {
@@ -99,10 +99,25 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
     }
 
     fn end_sequence(&mut self, request: RequestId, sequence: u32, positions: u32, how: Departure) {
-        let stored = match (how, self.active.get(&request)) {
+        let kept_request = self
+            .active
+            .get(&request)
+            .filter(|active_request| active_request.may_be_kept());
+        let stored = match (how, kept_request) {
             (Departure::Cancelled, _) | (_, None) => {
                 self.prefix_store.drop_pending_rewind_point(request);
                 Ok(())
+            }
+            // Its rewind point goes, as for every request that did not end
+            // (specs/0129, RPR-5); the positions stay (specs/0172, FIM-28).
+            (Departure::Abandoned, Some(active_request)) => {
+                self.prefix_store.drop_pending_rewind_point(request);
+                self.prefix_store.store(
+                    &active_request.owner,
+                    active_request.position_keys(positions),
+                    self.context,
+                    sequence,
+                )
             }
             (Departure::Ended | Departure::Suspended, Some(active_request)) => {
                 self.prefix_store.store_ended(

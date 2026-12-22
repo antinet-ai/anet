@@ -82,8 +82,17 @@ impl Scheduler {
             .is_some()
     }
 
-    /// Takes a request out, waiting or running. A running request leaves
-    /// its sequence in the next plan (SCH-11).
+    /// Takes out a request whose caller left, waiting or running, and hands
+    /// a running one's sequence back at once (SCH-11; specs/0172, FIM-25).
+    /// Returns whether it was known.
+    pub fn abandon_request(&mut self, request: RequestId, keeper: &mut dyn SequenceKeeper) -> bool {
+        self.remove_running(request, Departure::Abandoned, keeper)
+            .is_some()
+            || self.cancel(request)
+    }
+
+    /// Takes a request out, waiting or running, and keeps nothing of it. A
+    /// running request leaves its sequence in the next plan.
     pub fn cancel(&mut self, request: RequestId) -> bool {
         let waiting_before = self.waiting.len();
         self.waiting.retain(|waiting| waiting.request.id != request);

@@ -21,4 +21,6 @@ mod scheduler_cache_tests;
 #[cfg(test)]
 mod scheduler_chunk_tests;
 #[cfg(test)]
+mod scheduler_departure_tests;
+#[cfg(test)]
 mod scheduler_tests;

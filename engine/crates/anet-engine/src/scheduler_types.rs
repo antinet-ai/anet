@@ -59,6 +59,10 @@ pub enum Departure {
     Ended,
     /// It was suspended to free cells and will ask for its prefix again.
     Suspended,
+    /// Its caller left before the answer ended; the positions it read serve
+    /// that caller's next request (specs/0172, FIM-28).
+    Abandoned,
+    /// It failed, or its model is being unloaded; nothing of it is kept.
     Cancelled,
 }
 

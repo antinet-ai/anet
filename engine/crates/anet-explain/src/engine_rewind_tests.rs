@@ -177,6 +177,35 @@ fn the_same_prompt_again_reads_only_its_last_token() {
     assert_eq!(third.text, first.text);
 }
 
+/// specs/0172, FIM-27: an answer its caller found complete keeps the
+/// prompt's rewind point, also where the caller lets go of the answer at
+/// once, as it does after a stop string.
+#[test]
+fn an_answer_ended_by_its_caller_keeps_the_rewind_point() {
+    let engine = recurrent_engine();
+    let running = engine.complete(
+        CompletionRequest {
+            max_response_tokens: NonZeroU32::new(512),
+            ..request_with_system(&long_system_prompt(), FIRST_QUESTION)
+        },
+        RequestClass::Standard,
+    );
+    let mut stream = running.completion.stream;
+    let start = running
+        .completion
+        .started
+        .blocking_recv()
+        .expect("the engine is up")
+        .expect("the request starts");
+    stream.blocking_next_token();
+    engine.finish(running.request);
+    drop(stream);
+
+    let again = ask(&engine, FIRST_QUESTION);
+
+    assert_eq!(again.start.cached_tokens, start.prompt_tokens - 1);
+}
+
 /// RPR-1: the state stored where the conversation's head ends serves a
 /// second question under the same system prompt (specs/0077, EFM-11).
 #[test]

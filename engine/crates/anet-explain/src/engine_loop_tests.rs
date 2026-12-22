@@ -481,3 +481,6 @@ mod rewind_tests;
 
 #[path = "engine_store_tests.rs"]
 mod store_tests;
+
+#[path = "engine_leaving_tests.rs"]
+mod leaving_tests;

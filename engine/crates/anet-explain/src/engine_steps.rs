@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use anet_engine::{EndReason, EntryOutcome, PlannedWork, RequestId, StepPlan};
+use anet_engine::{EndReason, EntryOutcome, PlannedWork, RequestId, Scheduler, StepPlan};
 use tracing::{debug, info};
 
 use super::EngineThread;
@@ -139,6 +139,12 @@ fn save_rewind_point_on_the_way(
 impl EngineThread<'_> {
     /// Plans and runs one step. Returns whether there was anything to do.
     pub(crate) fn step(&mut self) -> bool {
+        for id in std::mem::take(&mut self.unread) {
+            if let Err(error) = self.abandon_request(id) {
+                self.fail_every_request(&error);
+                return true;
+            }
+        }
         let now = self.started_at.elapsed();
         let mut keeper_error = None;
         let plan = {
@@ -267,7 +273,7 @@ impl EngineThread<'_> {
             match end {
                 AnswerEnd::Finished => self.finish_request(id)?,
                 AnswerEnd::Failed(error) => self.fail_request(id, error.as_ref()),
-                AnswerEnd::CallerGone => self.drop_request(id),
+                AnswerEnd::CallerGone => self.unread.push(id),
             }
         }
         Ok(())
@@ -491,27 +497,51 @@ impl EngineThread<'_> {
         Ok(read)
     }
 
-    /// Ends a request whose answer the model finished: its sequence goes
-    /// back to the scheduler, which parks what it holds, and the caller
-    /// gets the whole answer.
-    fn finish_request(&mut self, id: RequestId) -> Result<(), SharedStepError> {
-        let mut keeper_error = None;
-        {
-            let mut keeper = EngineKeeper {
-                context: &mut self.context,
-                prefix_store: &mut self.prefix_store,
-                active: &mut self.active,
-                first_error: &mut keeper_error,
-            };
-            self.scheduler.end_request(id, &mut keeper);
-        }
+    /// Ends a request whose answer the model finished or its caller found
+    /// complete: its sequence goes back to the scheduler, which parks what
+    /// it holds, and the caller gets the whole answer.
+    pub(super) fn finish_request(&mut self, id: RequestId) -> Result<(), SharedStepError> {
+        let left = self.leave_scheduler(|scheduler, keeper| {
+            // A suspended request waits, and what it had computed was
+            // stored when it was suspended.
+            if !scheduler.end_request(id, keeper) {
+                scheduler.cancel(id);
+            }
+        });
         if let Some(request) = self.active.remove(&id) {
             request.finish(false);
         }
-        match keeper_error {
-            Some(error) => Err(error),
-            None => Ok(()),
+        left
+    }
+
+    /// Ends a request whose caller left, wherever it is by now, and keeps
+    /// what it had read, unless the model is being unloaded (specs/0172,
+    /// FIM-25 and FIM-28).
+    pub(super) fn abandon_request(&mut self, id: RequestId) -> Result<(), SharedStepError> {
+        if self.is_being_unloaded {
+            self.drop_request(id);
+            return Ok(());
         }
+        let left = self.leave_scheduler(|scheduler, keeper| {
+            scheduler.abandon_request(id, keeper);
+        });
+        self.active.remove(&id);
+        left
+    }
+
+    fn leave_scheduler(
+        &mut self,
+        leave: impl FnOnce(&mut Scheduler, &mut EngineKeeper<'_, '_>),
+    ) -> Result<(), SharedStepError> {
+        let mut keeper_error = None;
+        let mut keeper = EngineKeeper {
+            context: &mut self.context,
+            prefix_store: &mut self.prefix_store,
+            active: &mut self.active,
+            first_error: &mut keeper_error,
+        };
+        leave(&mut self.scheduler, &mut keeper);
+        keeper_error.map_or(Ok(()), Err)
     }
 }
 

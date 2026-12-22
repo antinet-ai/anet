@@ -181,7 +181,8 @@ impl TokenStreamAsync {
         }
     }
 
-    fn has_ended(&self) -> bool {
+    /// Whether the answer has ended, in order or not.
+    pub fn has_ended(&self) -> bool {
         self.completed_response.is_some() || self.refused.is_some() || self.failed.is_some()
     }
 
