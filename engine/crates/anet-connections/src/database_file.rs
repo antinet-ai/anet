@@ -24,6 +24,28 @@ const PAGE_COUNT_VALID_FOR_AT: usize = 92;
 const LARGEST_PAGE_SIZE: u64 = 65_536;
 const HEADER_BYTES: usize = 100;
 
+/// What the library adds to a database's name for its log, the log's index
+/// and the pages a writer has yet to finish.
+const LOG_ENDING: &str = "-wal";
+const LOG_INDEX_ENDING: &str = "-shm";
+const UNFINISHED_ENDING: &str = "-journal";
+
+/// Every file the library may read to answer from the database at `path`.
+pub(crate) fn files_of(path: &Path) -> [PathBuf; 4] {
+    [
+        path.to_path_buf(),
+        beside(path, LOG_ENDING),
+        beside(path, LOG_INDEX_ENDING),
+        beside(path, UNFINISHED_ENDING),
+    ]
+}
+
+fn beside(path: &Path, ending: &str) -> PathBuf {
+    let mut name = OsString::from(path);
+    name.push(ending);
+    PathBuf::from(name)
+}
+
 /// What tells that a file was written to.
 #[derive(Debug, PartialEq, Eq)]
 struct FileState {
@@ -146,9 +168,7 @@ fn state_of(path: &Path) -> Result<FileState, CallError> {
     let modified = metadata
         .modified()
         .map_err(|_| CallError::DatabaseUnavailable)?;
-    let mut log_path = OsString::from(path);
-    log_path.push("-wal");
-    let has_log = match fs::metadata(&log_path) {
+    let has_log = match fs::metadata(beside(path, LOG_ENDING)) {
         Ok(log) => log.len() > 0,
         Err(error) if error.kind() == ErrorKind::NotFound => false,
         Err(_) => return Err(CallError::DatabaseUnavailable),

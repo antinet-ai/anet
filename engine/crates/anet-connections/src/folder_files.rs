@@ -31,7 +31,7 @@ impl FolderFiles {
     pub(crate) fn open(folder: &Path) -> Result<Self, CallError> {
         Dir::open_ambient_dir(folder, ambient_authority())
             .map(|root| Self { root })
-            .map_err(|error| CallError::FolderUnavailable(error.kind()))
+            .map_err(|error| CallError::FolderUnavailable(error.kind().to_string()))
     }
 
     /// Lists the files, in the order of their names. Hidden files and
@@ -44,7 +44,7 @@ impl FolderFiles {
         let root = self
             .root
             .try_clone()
-            .map_err(|error| CallError::FolderUnavailable(error.kind()))?;
+            .map_err(|error| CallError::FolderUnavailable(error.kind().to_string()))?;
         add_files_of(&root, "", 0, &mut list, stop)?;
         Ok(list)
     }
@@ -61,7 +61,7 @@ impl FolderFiles {
         let mut folder = self
             .root
             .try_clone()
-            .map_err(|error| CallError::FolderUnavailable(error.kind()))?;
+            .map_err(|error| CallError::FolderUnavailable(error.kind().to_string()))?;
         for name in folder_names {
             folder = folder
                 .open_dir_nofollow(name)
@@ -167,7 +167,7 @@ fn read_text_of(folder: &Dir, file_name: &str) -> Result<String, CallError> {
 fn unreadable(error: &std::io::Error) -> CallError {
     match error.kind() {
         ErrorKind::NotFound | ErrorKind::NotADirectory => CallError::NoSuchFile,
-        kind => CallError::FileUnreadable(kind),
+        kind => CallError::FileUnreadable(kind.to_string()),
     }
 }
 

@@ -4,8 +4,10 @@
 //! model and the sources it came from, which the engine records as evidence.
 
 mod call;
+mod confinement;
 mod database;
 mod database_file;
+mod database_process;
 mod database_rows;
 mod folder;
 mod folder_files;
@@ -14,4 +16,5 @@ mod words;
 
 pub use call::{CallError, CallLimits, CallResult, ConnectedTool, Source, StopSignal};
 pub use database::Database;
+pub use database_process::{DatabaseProcess, ReaderProgram, run_database_reader};
 pub use folder::Folder;

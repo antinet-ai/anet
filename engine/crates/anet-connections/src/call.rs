@@ -75,6 +75,10 @@ impl StopSignal {
         self.is_stopped.store(true, Ordering::Relaxed);
     }
 
+    pub(crate) fn time_left(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
     /// Fails once the call has to end.
     pub fn check(&self) -> Result<(), CallError> {
         if self.is_stopped.load(Ordering::Relaxed) {
@@ -89,7 +93,8 @@ impl StopSignal {
 
 /// Why a call gave no result. The model reads the message, so it says what
 /// to do differently and never quotes what was read.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CallError {
     #[error("this connection has no such tool")]
     UnknownTool,
@@ -100,11 +105,11 @@ pub enum CallError {
     #[error("the call was stopped")]
     Stopped,
     #[error("the connected folder cannot be opened: {0}")]
-    FolderUnavailable(std::io::ErrorKind),
+    FolderUnavailable(String),
     #[error("the folder holds no readable file of that name; use a file name that search returned")]
     NoSuchFile,
     #[error("that file cannot be read: {0}")]
-    FileUnreadable(std::io::ErrorKind),
+    FileUnreadable(String),
     #[error("that file is larger than the {limit} bytes this connection reads")]
     FileTooLarge { limit: u64 },
     #[error("that file is not text")]
@@ -130,6 +135,8 @@ pub enum CallError {
     TooMuchWork,
     #[error("the database refused the statement: {0}")]
     Database(String),
+    #[error("the program that reads the database could not do its work: {0}")]
+    ReaderFailed(String),
 }
 
 pub(crate) fn read_arguments<Arguments: DeserializeOwned>(
