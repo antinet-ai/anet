@@ -11,6 +11,7 @@ mod local_store;
 mod models;
 mod output;
 mod personal;
+mod private_folders;
 mod pull;
 mod release;
 mod screen;

@@ -147,9 +147,7 @@ fn staging_folder(options: &Options) -> Result<PathBuf, CliError> {
                 CliError::Failed("this account has no folder for program data".to_string())
             })?,
     };
-    if let Some(parent) = folder.parent() {
-        std::fs::create_dir_all(parent).map_err(io_error("create", parent))?;
-    }
+    crate::private_folders::prepare_folders_above(&folder)?;
     if std::fs::symlink_metadata(&folder).is_err() {
         anet_trust::store::create_private_folder(&folder)?;
     }

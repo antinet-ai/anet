@@ -4,6 +4,7 @@
 //! into an enterprise site with `anet setup --enterprise`.
 
 use crate::home::SiteHome;
+use crate::private_folders::prepare_folders_above;
 use crate::service_control::service_answers;
 use crate::setup::{
     check_home_is_new, move_into_place, read_admin_name, remove_created, remove_cut_off_staging,
@@ -12,9 +13,7 @@ use crate::setup::{
 use crate::{CliError, io_error};
 use anet_access::{site_key, terminal};
 use anet_records::DecisionRecords;
-use anet_trust::store::{
-    create_private_file, create_private_folder, ensure_ancestors_protected, open_private_directory,
-};
+use anet_trust::store::{create_private_file, create_private_folder, open_private_directory};
 use anet_trust::{
     AccessConfig, AccessControl, PeerAccount, PeerIdentity, SecurityEvent, SecurityEventKind,
     SecurityLog, SecurityLogConfig, ServeDevice, Session,
@@ -70,9 +69,7 @@ fn this_process() -> Result<PeerIdentity, CliError> {
 }
 
 pub fn create_personal_site(home: &SiteHome) -> Result<(), CliError> {
-    #[cfg(unix)]
-    close_own_folders_above(home)?;
-    create_missing_parents(home)?;
+    prepare_folders_above(home.root())?;
     let home_exists = check_home_is_new(home)?;
     let account = current_account()?;
     let (serve_device, device_note) = anet_serve::new_site_device();
@@ -88,97 +85,6 @@ pub fn create_personal_site(home: &SiteHome) -> Result<(), CliError> {
         });
     }
     eprintln!("anet: {device_note}");
-    Ok(())
-}
-
-/// Takes the write access of group and others from this account's own
-/// folders between its home folder and the site (specs/0164, FRU-2): where
-/// the umask is 002, as on Ubuntu, other programs make `~/.local/share`
-/// group-writable, and no site opens under such a folder.
-#[cfg(unix)]
-fn close_own_folders_above(home: &SiteHome) -> Result<(), CliError> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    const WRITABLE_BY_OTHERS: u32 = 0o022;
-    const STICKY_BIT: u32 = 0o1000;
-    let Some(account_home) = std::env::home_dir() else {
-        return Ok(());
-    };
-    let PeerAccount::Unix { uid: this_account } = current_account()? else {
-        return Ok(());
-    };
-    let inside_account_home = home
-        .root()
-        .ancestors()
-        .skip(1)
-        .take_while(|folder| *folder != account_home && folder.starts_with(&account_home));
-    for path in inside_account_home {
-        let folder = match std::fs::File::open(path) {
-            Ok(folder) => folder,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(io_error("open", path)(source)),
-        };
-        let metadata = folder.metadata().map_err(io_error("inspect", path))?;
-        let mode = metadata.mode() & 0o7777;
-        if metadata.uid() != this_account
-            || mode & WRITABLE_BY_OTHERS == 0
-            || mode & STICKY_BIT != 0
-        {
-            continue;
-        }
-        folder
-            .set_permissions(std::fs::Permissions::from_mode(mode & !WRITABLE_BY_OTHERS))
-            .map_err(io_error("close to other accounts", path))?;
-        eprintln!(
-            "anet: other accounts can no longer write to {}, which holds your site",
-            path.display()
-        );
-    }
-    Ok(())
-}
-
-/// The folders above the home that do not exist yet, such as `anet` in the
-/// platform's data folder on a machine's first run (specs/0151, QIN-1).
-/// The folders already there are checked as they are for the home itself
-/// before anything is made, and each new one is private to this account.
-fn create_missing_parents(home: &SiteHome) -> Result<(), CliError> {
-    let Some(parent) = home.root().parent() else {
-        return Ok(());
-    };
-    let mut missing = Vec::new();
-    for ancestor in parent.ancestors() {
-        if ancestor.as_os_str().is_empty() {
-            break;
-        }
-        match std::fs::symlink_metadata(ancestor) {
-            Ok(_) => break,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(ancestor),
-            Err(source) => {
-                return Err(CliError::Io {
-                    action: "inspect",
-                    path: ancestor.to_path_buf(),
-                    source,
-                });
-            }
-        }
-    }
-    let Some(topmost_missing) = missing.last() else {
-        return Ok(());
-    };
-    let existing = match topmost_missing.parent() {
-        Some(existing) if !existing.as_os_str().is_empty() => existing,
-        _ => Path::new("."),
-    };
-    let existing = std::fs::canonicalize(existing).map_err(io_error("resolve", existing))?;
-    let name = topmost_missing.file_name().ok_or_else(|| {
-        CliError::Usage(format!(
-            "{} does not name a folder",
-            topmost_missing.display()
-        ))
-    })?;
-    ensure_ancestors_protected(&existing.join(name))?;
-    for folder in missing.iter().rev() {
-        create_private_folder(folder)?;
-    }
     Ok(())
 }
 

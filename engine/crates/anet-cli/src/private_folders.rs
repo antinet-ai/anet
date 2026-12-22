@@ -1,0 +1,105 @@
+//! The folders above a private one of this account, such as its personal
+//! site or its downloads (specs/0151, QIN-1; specs/0164).
+
+use crate::{CliError, io_error};
+use anet_trust::store::{create_private_folder, ensure_ancestors_protected};
+use std::path::Path;
+
+/// Makes the folders above `private_folder` ready to hold it: the ones this
+/// account left open to others inside its home folder are closed, and the
+/// missing ones are made private to it.
+pub fn prepare_folders_above(private_folder: &Path) -> Result<(), CliError> {
+    #[cfg(unix)]
+    close_own_folders_above(private_folder)?;
+    create_missing_folders_above(private_folder)
+}
+
+/// Takes the write access of group and others from this account's own
+/// folders between its home folder and `private_folder` (FRU-2): where the
+/// umask is 002, as on Ubuntu, other programs make `~/.local/share`
+/// group-writable, and the store trusts nothing under such a folder.
+#[cfg(unix)]
+fn close_own_folders_above(private_folder: &Path) -> Result<(), CliError> {
+    use anet_trust::PeerAccount;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    const WRITABLE_BY_OTHERS: u32 = 0o022;
+    const STICKY_BIT: u32 = 0o1000;
+    let Some(account_home) = std::env::home_dir() else {
+        return Ok(());
+    };
+    let account =
+        PeerAccount::current().map_err(io_error("read", Path::new("this process's account")))?;
+    let inside_account_home = private_folder
+        .ancestors()
+        .skip(1)
+        .take_while(|folder| *folder != account_home && folder.starts_with(&account_home));
+    for path in inside_account_home {
+        let folder = match std::fs::File::open(path) {
+            Ok(folder) => folder,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(io_error("open", path)(source)),
+        };
+        let metadata = folder.metadata().map_err(io_error("inspect", path))?;
+        let owner = PeerAccount::Unix {
+            uid: metadata.uid(),
+        };
+        let mode = metadata.mode() & 0o7777;
+        if owner != account || mode & WRITABLE_BY_OTHERS == 0 || mode & STICKY_BIT != 0 {
+            continue;
+        }
+        folder
+            .set_permissions(std::fs::Permissions::from_mode(mode & !WRITABLE_BY_OTHERS))
+            .map_err(io_error("close to other accounts", path))?;
+        eprintln!(
+            "anet: other accounts can no longer write to {}, which holds anet's private files",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// The folders above `private_folder` that do not exist yet, such as `anet`
+/// in the platform's data folder on a machine's first run (specs/0151,
+/// QIN-1). The folders already there are checked as they are for a site
+/// before anything is made.
+fn create_missing_folders_above(private_folder: &Path) -> Result<(), CliError> {
+    let Some(parent) = private_folder.parent() else {
+        return Ok(());
+    };
+    let mut missing = Vec::new();
+    for ancestor in parent.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(ancestor),
+            Err(source) => {
+                return Err(CliError::Io {
+                    action: "inspect",
+                    path: ancestor.to_path_buf(),
+                    source,
+                });
+            }
+        }
+    }
+    let Some(topmost_missing) = missing.last() else {
+        return Ok(());
+    };
+    let existing = match topmost_missing.parent() {
+        Some(existing) if !existing.as_os_str().is_empty() => existing,
+        _ => Path::new("."),
+    };
+    let existing = std::fs::canonicalize(existing).map_err(io_error("resolve", existing))?;
+    let name = topmost_missing.file_name().ok_or_else(|| {
+        CliError::Usage(format!(
+            "{} does not name a folder",
+            topmost_missing.display()
+        ))
+    })?;
+    ensure_ancestors_protected(&existing.join(name))?;
+    for folder in missing.iter().rev() {
+        create_private_folder(folder)?;
+    }
+    Ok(())
+}
