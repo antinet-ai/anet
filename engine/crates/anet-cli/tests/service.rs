@@ -206,10 +206,12 @@ fn the_socket_opens_to_one_group_only() {
 
     let mut running = site.serve(&socket, &["--socket-group", &group_name]);
     wait_until_listening(&mut running, &socket);
+    // The socket exists a moment before its group and mode are set; the
+    // first answer comes after both.
+    assert!(status_as_admin(&socket).status.success());
     let metadata = fs::symlink_metadata(&socket).unwrap();
     assert_eq!(metadata.mode() & 0o777, 0o660);
     assert_eq!(metadata.gid(), group_id);
-    assert!(status_as_admin(&socket).status.success());
     signal(&running, "TERM");
     assert!(running.wait_with_output().unwrap().status.success());
 
