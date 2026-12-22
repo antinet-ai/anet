@@ -4,6 +4,7 @@ use crate::errors::{
 };
 use crate::grammar_engine::GrammarEngine;
 use crate::memory;
+pub use crate::memory::{ContextUse, ServingContext};
 use crate::tokenizer::ProjectorCapabilities;
 use anet_lm::backend::LmBackend;
 use anet_lm::batch::LmBatch;
@@ -55,13 +56,6 @@ pub(crate) fn test_gpu_device() -> ComputeDevice {
             },
         },
     }
-}
-
-/// The context a model is loaded to serve: its size in tokens and its use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ServingContext {
-    pub tokens: u32,
-    pub context_use: ContextUse,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -502,7 +496,10 @@ fn plan_weights(
             let chunk_stream_bytes = verified_chunk_stream_bytes(files);
             let entry_bytes = model_bytes_of(files)?;
             let (device_index, card) = memory::gpu_card()?;
-            let context_bytes = serving_context_memory(shape, serving)?.reservation();
+            let context_bytes =
+                memory::plan_serving_context(shape, serving, FlashAttention::ChosenByRuntime)?
+                    .memory
+                    .reservation();
             let placement = memory::placement::plan_gpu_placement(
                 &header.tensors,
                 has_experts,
@@ -555,28 +552,6 @@ fn plan_weights(
                 held_bytes: reserved_bytes,
             })
         }
-    }
-}
-
-/// The memory of the context a model is served with: a chat context shared
-/// by its sequences, or an embedding context as wide as its input.
-fn serving_context_memory(
-    shape: &memory::ModelShape,
-    serving: ServingContext,
-) -> Result<memory::ContextMemory, MemoryError> {
-    match serving.context_use {
-        ContextUse::Chat { sequences } => memory::shared_context_memory(
-            shape,
-            serving.tokens,
-            memory::runtime_ubatch(serving.tokens),
-            sequences,
-        ),
-        ContextUse::Embedding => memory::shared_context_memory(
-            shape,
-            serving.tokens,
-            serving.tokens,
-            crate::embed::EMBEDDING_SEQUENCES,
-        ),
     }
 }
 
@@ -776,18 +751,6 @@ pub fn verified_chunk_stream_bytes_for(_file_bytes: u64) -> u64 {
     0
 }
 
-/// What a context is opened for, which decides its micro-batch and so its
-/// memory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ContextUse {
-    /// A chat context whose cache is shared by this many sequences: those
-    /// that compute requests and those that keep prefixes (specs/0063).
-    Chat {
-        sequences: std::num::NonZeroU32,
-    },
-    Embedding,
-}
-
 /// What loading the files and opening one context will reserve from the
 /// budget at most, read from the headers alone, so a process that does not
 /// load the model can hold the same bytes (specs/0028, WRK-4). An embedding
@@ -811,16 +774,21 @@ pub fn load_reservation(
     context_use: ContextUse,
 ) -> Result<LoadReservation, LoadModelError> {
     let plan = plan_model(files, device)?;
-    let context = serving_context_memory(
+    let flash_attention = match device {
+        ComputeDevice::Cpu { .. } => FlashAttention::On,
+        ComputeDevice::Gpu { .. } => FlashAttention::ChosenByRuntime,
+    };
+    let context = memory::plan_serving_context(
         &plan.shape,
         ServingContext {
             tokens: context_tokens,
             context_use,
         },
+        flash_attention,
     )?;
     Ok(LoadReservation {
         model_bytes: plan.reserved_bytes,
-        context_bytes: context.reservation(),
+        context_bytes: context.memory.reservation(),
     })
 }
 
@@ -1501,19 +1469,23 @@ impl<'a> Worker<'a> {
             });
         }
 
-        // An embedding model reads a whole input in one micro-batch, since
-        // pooled, non-causal attention cannot span two (the runtime refuses
-        // a sequence longer than the micro-batch), so its micro-batch is
-        // the context.
-        let n_ubatch = n_ctx;
         let sequences = crate::embed::EMBEDDING_SEQUENCES;
-        let (ctx_plan, context_memory) =
-            memory::plan_shared_context(n_ctx, n_ubatch, sequences, model.placement, &model.shape)?;
+        let flash_attention = FlashAttention::for_placement(model.placement);
+        let plan = memory::plan_serving_context(
+            &model.shape,
+            ServingContext {
+                tokens: n_ctx,
+                context_use: ContextUse::Embedding,
+            },
+            flash_attention,
+        )?;
+        let context_memory = plan.memory;
+        memory::check_cache_fits(&context_memory, plan.tokens, model.placement)?;
         let memory = model
             .budget
             .reserve(context_memory.reservation(), "The embedding context")?;
         info!(
-            n_ctx = ctx_plan.n_ctx,
+            n_ctx = plan.tokens,
             kv = context_memory.kv,
             recurrent = context_memory.recurrent,
             compute = context_memory.compute,
@@ -1523,15 +1495,15 @@ impl<'a> Worker<'a> {
         );
 
         let ctx_params = LmContextParams::default()
-            .with_n_ctx(std::num::NonZero::new(ctx_plan.n_ctx))
-            .with_n_batch(ctx_plan.n_ctx)
-            .with_n_ubatch(ctx_plan.n_ubatch)
+            .with_n_ctx(std::num::NonZero::new(plan.tokens))
+            .with_n_batch(plan.tokens)
+            .with_n_ubatch(plan.micro_batch)
             .with_n_threads(model.n_threads)
             .with_n_threads_batch(model.n_threads)
             .with_op_offload(matches!(model.placement, Placement::Gpu { .. }))
             .with_n_seq_max(sequences.get())
             .with_kv_unified(sequences.get() > 1)
-            .with_flash_attention_policy(FlashAttention::for_placement(model.placement).policy())
+            .with_flash_attention_policy(flash_attention.policy())
             .with_embeddings(true)
             .with_pooling_type(pooling);
         let ctx = model.language_model.new_context(&LM_BACKEND, ctx_params)?;

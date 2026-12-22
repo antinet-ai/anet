@@ -4,8 +4,10 @@
 //! recurrent caches, a bound on the compute buffer and the output buffer,
 //! each with the margin MEM-6 states.
 
+use super::serving::{plan_serving_context, ServingContext};
 use super::shape::ModelShape;
 use crate::errors::MemoryError;
+use crate::llm::FlashAttention;
 use anet_gguf::{TensorType, GgufHeader, TensorInfo};
 
 /// The margin on top of each reservation (MEM-6): the graph metadata and
@@ -521,29 +523,28 @@ pub fn shared_context_memory(
 }
 
 impl LoadEstimate {
-    /// The estimate for a model loaded with a context of `n_ctx` cells
-    /// shared by `sequences` sequences.
+    /// The estimate for a model loaded to serve `serving`.
     pub fn for_header(
         header: &GgufHeader,
         cpu: &RepackCpu,
         repack_enabled: bool,
-        n_ctx: u32,
-        sequences: std::num::NonZeroU32,
+        serving: ServingContext,
+        flash_attention: FlashAttention,
     ) -> Result<LoadEstimate, MemoryError> {
         let shape = ModelShape::from_header(header)?;
         Ok(LoadEstimate {
             model: model_memory(header, cpu, repack_enabled)?,
-            context: shared_context_memory(&shape, n_ctx, runtime_ubatch(n_ctx), sequences)?,
+            context: plan_serving_context(&shape, serving, flash_attention)?.memory,
         })
     }
 
     pub fn for_file(
         path: &std::path::Path,
         repack_enabled: bool,
-        n_ctx: u32,
-        sequences: std::num::NonZeroU32,
+        serving: ServingContext,
+        flash_attention: FlashAttention,
     ) -> Result<LoadEstimate, MemoryError> {
-        LoadEstimate::for_files(&[path], repack_enabled, n_ctx, sequences)
+        LoadEstimate::for_files(&[path], repack_enabled, serving, flash_attention)
     }
 
     /// The estimate for a model in the weight files `paths`, in order: one
@@ -552,8 +553,8 @@ impl LoadEstimate {
     pub fn for_files(
         paths: &[&std::path::Path],
         repack_enabled: bool,
-        n_ctx: u32,
-        sequences: std::num::NonZeroU32,
+        serving: ServingContext,
+        flash_attention: FlashAttention,
     ) -> Result<LoadEstimate, MemoryError> {
         let headers = paths
             .iter()
@@ -564,8 +565,8 @@ impl LoadEstimate {
             &header,
             &RepackCpu::of_build(),
             repack_enabled,
-            n_ctx,
-            sequences,
+            serving,
+            flash_attention,
         )
     }
 
@@ -592,6 +593,7 @@ mod tests {
     fn gemma_3_1b() -> ModelShape {
         ModelShape {
             architecture: "gemma3".to_string(),
+            context_length: 32_768,
             n_layer: 26,
             n_embd: 1152,
             n_vocab: 262_144,
@@ -633,6 +635,7 @@ mod tests {
     fn kv_matches_the_qwen3_record_and_pads_cells() {
         let shape = ModelShape {
             architecture: "qwen3".to_string(),
+            context_length: 40_960,
             n_layer: 28,
             n_embd: 1024,
             n_vocab: 151_936,

@@ -751,6 +751,7 @@ async fn status(
         threads: state.budget.threads().get(),
         waiting: state.queues.waiting(),
         allow_pull: state.settings().allow_pull,
+        load: crate::fit::LoadSettings::of(&state.settings()),
         release: state.process.release,
         build: state.process.build.clone(),
         background: state.process.background,

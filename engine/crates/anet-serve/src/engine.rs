@@ -8,6 +8,7 @@
 
 use crate::cache_owners::CacheOwners;
 use crate::errors::ServeError;
+use crate::fit::LoadSettings;
 use crate::npu_card::CardWorkers;
 use crate::npu_card::runtime::WithCard;
 use crate::worker::protocol::{WireEngineSettings, WirePriority, prefix_store_megabytes_for};
@@ -17,7 +18,6 @@ use anet_explain::embed::{Embedding, EmbeddingHandle};
 use anet_explain::engine_loop::{ModelEngine, RequestClass};
 use anet_explain::errors::{EmbedError, LoadModelError, RequestError};
 use anet_explain::llm::{ComputeDevice, get_model};
-use anet_explain::memory::{LoadEstimate, RepackCpu};
 use anet_explain::prefix_park::{ParkTag, PrefixPark};
 use anet_explain::rank::{RankRequest, RankedDocument};
 use anet_explain::sampler_config::SamplerConfig;
@@ -654,25 +654,13 @@ impl ModelRuntime for InProcessRuntime {
 /// The device the site's settings name for language models the engine runs itself (SRV-16); the
 /// NPU runs only models compiled for it on the Intel language worker (specs/0108 INP-6). A GPU
 /// load is told the context the model will be served with (specs/0126, MOE-9).
-pub fn compute_device(
-    settings: &ServeSettings,
-    embedding: bool,
-) -> Result<ComputeDevice, ServeError> {
+pub fn compute_device(settings: &ServeSettings, pooled: bool) -> Result<ComputeDevice, ServeError> {
     match settings.device {
         ServeDevice::Cpu => Ok(ComputeDevice::Cpu {
             repack: settings.repack,
         }),
         ServeDevice::Gpu => Ok(ComputeDevice::Gpu {
-            serving: anet_explain::llm::ServingContext {
-                tokens: settings.context_tokens,
-                context_use: if embedding {
-                    anet_explain::llm::ContextUse::Embedding
-                } else {
-                    anet_explain::llm::ContextUse::Chat {
-                        sequences: WireEngineSettings::of(settings, 0).sequences,
-                    }
-                },
-            },
+            serving: LoadSettings::of(settings).serving_context(pooled),
         }),
         ServeDevice::Npu => Err(ServeError::Engine(
             "the site's serve.device is npu, and the engine runs GGUF models on the cpu or gpu only; models for the NPU are OpenVINO IR with an NPU blob compiled on the build machine".to_string(),
@@ -840,18 +828,12 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         if let Some(runtime) = crate::lm_worker::LanguageRuntime::of_entry(&summary.entry) {
             return language_model_info(name, summary, loaded, runtime, settings.context_tokens);
         }
-        let repack = matches!(settings.device, ServeDevice::Cpu) && settings.repack;
         // A chat model's context has a sequence for every request it
         // computes at once (specs/0063), and its load reserves the store
         // of its finished prompts beside it (specs/0065, HPS-8); an
         // embedding model's or a reranker's context has its own count and
         // no store.
         let pooled = summary.role.is_pooled();
-        let sequences = if pooled {
-            anet_explain::embed::EMBEDDING_SEQUENCES
-        } else {
-            NonZeroU32::new(settings.sequences_per_model).unwrap_or(NonZeroU32::MIN)
-        };
         let unreadable = |error: anet_explain::errors::MemoryError| ServeError::Estimate {
             model: name.to_string(),
             error,
@@ -859,14 +841,9 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         let header = merged_header(&summary.part_paths).map_err(unreadable)?;
         let description = anet_gguf::ModelDescription::of_header(&header)
             .map_err(|error| unreadable(anet_explain::errors::MemoryError::from(error)))?;
-        let estimate = LoadEstimate::for_header(
-            &header,
-            &RepackCpu::of_build(),
-            repack,
-            settings.context_tokens,
-            sequences,
-        )
-        .map_err(unreadable)?;
+        let estimate = LoadSettings::of(&settings)
+            .estimate(&header, pooled)
+            .map_err(unreadable)?;
         let kept_bytes = estimate.kept_reservation(anet_trust::MODEL_FILES_ARE_SEALED_COPIES);
         // What the load holds at its peak beside what it keeps (specs/0137,
         // CVL-5): one chunk and the digest list where a CPU language model

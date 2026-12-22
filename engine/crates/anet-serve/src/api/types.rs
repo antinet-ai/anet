@@ -332,6 +332,9 @@ pub struct StatusResponse {
     /// Whether `anet pull` may bring models in (specs/0147, TWI-6), so the
     /// command can say so before it downloads anything.
     pub allow_pull: bool,
+    /// What a model's memory follows from, so the command judges the fit of
+    /// a pull as the service will (specs/0161, PFR-3).
+    pub load: crate::fit::LoadSettings,
     /// The signed release the service runs from; `None` for a development
     /// build (specs/0156, CMD-15).
     pub release: Option<u64>,

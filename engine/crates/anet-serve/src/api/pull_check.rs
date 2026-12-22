@@ -6,10 +6,9 @@
 //! check reads nothing again (TWI-5). The service itself never downloads anything.
 
 use crate::errors::ServeError;
-use anet_explain::memory::LoadEstimate;
+use crate::fit::LoadSettings;
 use anet_trust::{ModelRole, ServeSettings, Sha256Digest};
 use serde::Deserialize;
-use std::num::NonZeroU32;
 use std::path::Path;
 
 /// Where a pulled model came from, as the command found it.
@@ -105,24 +104,9 @@ pub fn check_staged(
     let paths = parts.iter().map(|(path, _)| *path).collect::<Vec<_>>();
     let header = super::model_kind::read_model_header(&paths)?;
     let role = super::model_kind::role_of_header(&header)?;
-    drop(header);
-    let repack = matches!(settings.device, anet_trust::ServeDevice::Cpu) && settings.repack;
-    let sequences = NonZeroU32::new(settings.sequences_per_model).unwrap_or(NonZeroU32::MIN);
-    let estimate = LoadEstimate::for_files(&paths, repack, settings.context_tokens, sequences)
-        .map_err(|error| {
-            refused(format!(
-                "the pulled model's memory cannot be estimated: {error}"
-            ))
-        })?;
-    let needed = estimate.kept_reservation(anet_trust::MODEL_FILES_ARE_SEALED_COPIES);
-    if needed > budget_bytes {
-        return Err(refused(format!(
-            "the model needs {} MiB at a {}-token context, and the engine's memory budget is {} MiB",
-            needed >> 20,
-            settings.context_tokens,
-            budget_bytes >> 20
-        )));
-    }
+    LoadSettings::of(settings)
+        .check_fit(&header, 0, role.is_pooled(), budget_bytes)
+        .map_err(refused)?;
     Ok(role)
 }
 

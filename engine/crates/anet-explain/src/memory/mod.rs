@@ -3,12 +3,14 @@
 
 pub mod estimate;
 pub mod placement;
+pub mod serving;
 pub mod shape;
 
 pub use estimate::{
     context_memory, matmul_rank, model_memory, runtime_ubatch, shared_context_memory, with_margin,
     ContextMemory, LoadEstimate, ModelMemory, RepackCpu, MARGIN_PERCENT, RUNTIME_SWA_FULL,
 };
+pub use serving::{plan_serving_context, ContextUse, PlannedContext, ServingContext};
 pub use shape::ModelShape;
 
 use crate::errors::MemoryError;
@@ -202,7 +204,17 @@ pub(crate) fn plan_context(
     shape: &ModelShape,
 ) -> Result<(ContextPlan, ContextMemory), MemoryError> {
     let memory = context_memory(shape, n_ctx, n_ubatch, 1, RUNTIME_SWA_FULL)?;
+    check_cache_fits(&memory, n_ctx, placement)?;
+    Ok((ContextPlan { n_ctx, n_ubatch }, memory))
+}
 
+/// Refuses a context of `n_ctx` tokens whose cache is larger than what the
+/// model's device has free.
+pub(crate) fn check_cache_fits(
+    memory: &ContextMemory,
+    n_ctx: u32,
+    placement: Placement,
+) -> Result<(), MemoryError> {
     let available = match placement {
         Placement::Cpu => find_cpu_device()
             .map(|d| device_free(&d))
@@ -221,8 +233,7 @@ pub(crate) fn plan_context(
             suggestion: format!("reduce n_ctx to {max_n_ctx}"),
         });
     }
-
-    Ok((ContextPlan { n_ctx, n_ubatch }, memory))
+    Ok(())
 }
 
 /// `plan_context` for a context whose sequences share one cache of `n_ctx`

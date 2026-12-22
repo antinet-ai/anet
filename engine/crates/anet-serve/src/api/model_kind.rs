@@ -50,18 +50,28 @@ pub fn role_of_header(header: &GgufHeader) -> Result<ModelRole, ServeError> {
         check_reranker(&head)?;
         return Ok(ModelRole::reranking());
     }
-    let architecture = header
-        .string("general.architecture")
-        .map_err(|error| refused(format!("the model's header: {error}")))?
-        .ok_or_else(|| refused("the model's header names no general.architecture"))?;
-    if header
-        .get(&format!("{architecture}.pooling_type"))
-        .is_some()
-    {
+    if names_pooling(header)? {
         Ok(ModelRole::embedding())
     } else {
         Ok(ModelRole::explanation())
     }
+}
+
+/// Whether a model answers with one vector or score for each input, told
+/// from the first part of a split model, whose scoring head may stand in a
+/// part that is not there yet.
+pub fn first_part_is_pooled(header: &GgufHeader) -> Result<bool, ServeError> {
+    Ok(rank_head(header)?.is_reranker() || names_pooling(header)?)
+}
+
+fn names_pooling(header: &GgufHeader) -> Result<bool, ServeError> {
+    let architecture = header
+        .string("general.architecture")
+        .map_err(|error| refused(format!("the model's header: {error}")))?
+        .ok_or_else(|| refused("the model's header names no general.architecture"))?;
+    Ok(header
+        .get(&format!("{architecture}.pooling_type"))
+        .is_some())
 }
 
 /// RRK-2 for a file imported as a reranker, whatever named its role.

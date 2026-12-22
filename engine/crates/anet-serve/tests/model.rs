@@ -831,8 +831,13 @@ async fn the_listing_estimates_what_a_load_reserves() {
     let load = anet_explain::memory::LoadEstimate::for_file(
         Path::new(&std::env::var("TEST_MODEL").unwrap()),
         settings.repack,
-        settings.context_tokens,
-        NonZeroU32::new(settings.sequences_per_model).unwrap(),
+        anet_explain::memory::ServingContext {
+            tokens: settings.context_tokens,
+            context_use: anet_explain::memory::ContextUse::Chat {
+                sequences: NonZeroU32::new(settings.sequences_per_model).unwrap(),
+            },
+        },
+        anet_explain::llm::FlashAttention::On,
     )
     .unwrap();
     let one_context_state = load.context.kv >> 20 << 20;

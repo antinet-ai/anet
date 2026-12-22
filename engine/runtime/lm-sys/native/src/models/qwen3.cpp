@@ -149,11 +149,13 @@ lm_model_qwen3::graph::graph(const lm_model & model, const llm_graph_params & pa
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    if (cparams.gives_vocabulary_scores()) {
+        // lm_head
+        cur = build_lora_mm(model.output, cur, model.output_s);
 
-    cb(cur, "result_output", -1);
-    res->t_logits = cur;
+        cb(cur, "result_output", -1);
+        res->t_logits = cur;
+    }
 
     anet_build_forward_expand(gf, cur);
 }

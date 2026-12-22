@@ -57,6 +57,8 @@ const UNSUPPORTED: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelShape {
     pub architecture: String,
+    /// The longest context the model was trained for (`n_ctx_train`).
+    pub context_length: u32,
     pub n_layer: u32,
     pub n_embd: u32,
     pub n_vocab: u32,
@@ -128,6 +130,7 @@ impl ModelShape {
             header,
             architecture: &architecture,
         };
+        let context_length = keys.required_u32("context_length")?;
         let n_layer = keys.required_u32("block_count")?;
         let n_embd = keys.required_u32("embedding_length")?;
         let n_vocab = match header.array_len("tokenizer.ggml.tokens")? {
@@ -198,6 +201,7 @@ impl ModelShape {
 
         Ok(ModelShape {
             architecture,
+            context_length,
             n_layer,
             n_embd,
             n_vocab,
@@ -563,6 +567,7 @@ mod tests {
         let mut metadata = std::collections::BTreeMap::new();
         for (key, value) in [
             ("general.architecture", Text("qwen35moe".to_string())),
+            ("qwen35moe.context_length", U32(4096)),
             ("qwen35moe.block_count", U32(9)),
             ("qwen35moe.embedding_length", U32(64)),
             ("qwen35moe.vocab_size", U32(100)),
@@ -633,6 +638,7 @@ mod tests {
         let mut metadata = std::collections::BTreeMap::new();
         for (key, value) in [
             ("general.architecture", Text("lfm3".to_string())),
+            ("lfm3.context_length", U32(4096)),
             ("lfm3.block_count", U32(8)),
             ("lfm3.embedding_length", U32(64)),
             ("lfm3.vocab_size", U32(100)),

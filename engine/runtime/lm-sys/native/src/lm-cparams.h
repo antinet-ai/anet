@@ -62,4 +62,10 @@ struct lm_cparams {
     void * cb_eval_user_data;
 
     lm_context * ctx_other;
+
+    // whether the context answers with a score for each word of the vocabulary; a pooled context answers with one
+    // vector or rank per sequence, and nothing reads scores from it
+    bool gives_vocabulary_scores() const {
+        return !embeddings || pooling_type == LM_POOLING_TYPE_NONE;
+    }
 };

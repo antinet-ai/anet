@@ -1,7 +1,7 @@
 //! specs/0154: a split model signed as one bundle loads through the verified
 //! path, plans its memory and answers as the same model in one file does.
 
-use super::{get_model, load_reservation, ComputeDevice, ContextUse, Model};
+use super::{get_model, load_reservation, ComputeDevice, ContextUse, FlashAttention, Model, ServingContext};
 use crate::engine_loop::ModelEngine;
 use crate::memory::LoadEstimate;
 use crate::test_utils::{
@@ -59,10 +59,15 @@ fn a_split_bundle_answers_as_the_whole_model_does() {
 fn a_split_model_plans_the_memory_of_the_whole_model() {
     let parts = test_split_model_parts();
     let part_paths = parts.iter().map(PathBuf::as_path).collect::<Vec<&Path>>();
-    let sequences = NonZeroU32::MIN;
-    let whole = LoadEstimate::for_file(Path::new(&test_model_path()), true, 512, sequences)
+    let serving = ServingContext {
+        tokens: 512,
+        context_use: ContextUse::Chat {
+            sequences: NonZeroU32::MIN,
+        },
+    };
+    let whole = LoadEstimate::for_file(Path::new(&test_model_path()), true, serving, FlashAttention::On)
         .expect("the whole model is estimated");
-    let split = LoadEstimate::for_files(&part_paths, true, 512, sequences)
+    let split = LoadEstimate::for_files(&part_paths, true, serving, FlashAttention::On)
         .expect("the split model is estimated");
     assert_eq!(split.model, whole.model);
     assert_eq!(split.context, whole.context);
