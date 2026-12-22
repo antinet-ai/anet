@@ -1,0 +1,280 @@
+use super::*;
+use crate::test_files::{gguf, pinned_as};
+use std::collections::VecDeque;
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::task::{Context as TaskContext, Poll};
+
+const CHUNK_BYTES: usize = 64 << 10;
+
+/// What one opened connection does.
+enum Connection {
+    /// Gives the asked range, and fails after this many bytes of it.
+    BreaksAfter(usize),
+    /// Gives the whole file whatever was asked for.
+    IgnoresTheRange,
+    Whole,
+    Refuses,
+}
+
+struct Chunks {
+    left: VecDeque<Bytes>,
+    breaks: bool,
+}
+
+impl Body for Chunks {
+    type Data = Bytes;
+    type Error = String;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _context: &mut TaskContext<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<Bytes>, String>>> {
+        Poll::Ready(match self.left.pop_front() {
+            Some(chunk) => Some(Ok(hyper::body::Frame::data(chunk))),
+            None if self.breaks => Some(Err("the line dropped".to_string())),
+            None => None,
+        })
+    }
+}
+
+/// Serves `file` over the listed connections in turn.
+struct Line {
+    file: Vec<u8>,
+    connections: Mutex<VecDeque<Connection>>,
+    asked_from: Mutex<Vec<u64>>,
+}
+
+impl Line {
+    fn new(file: Vec<u8>, connections: impl IntoIterator<Item = Connection>) -> Self {
+        Self {
+            file,
+            connections: Mutex::new(connections.into_iter().collect()),
+            asked_from: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn asked_from(&self) -> Vec<u64> {
+        self.asked_from.lock().unwrap().clone()
+    }
+}
+
+impl RangeSource for Line {
+    type Body = Chunks;
+
+    async fn open(&self, _: &PinnedFile, from: u64) -> Result<RangeAnswer<Chunks>, PullError> {
+        self.asked_from.lock().unwrap().push(from);
+        let connection = self.connections.lock().unwrap().pop_front();
+        let start = usize::try_from(from).unwrap();
+        let (starts_at, end, breaks) = match connection.expect("one connection too many") {
+            Connection::BreaksAfter(bytes) => (start, start + bytes, true),
+            Connection::IgnoresTheRange => (0, self.file.len(), false),
+            Connection::Whole => (start, self.file.len(), false),
+            Connection::Refuses => {
+                return Err(PullError::Connection {
+                    host: "o".to_string(),
+                    reason: "refused".to_string(),
+                });
+            }
+        };
+        Ok(RangeAnswer {
+            starts_at: starts_at as u64,
+            body: Chunks {
+                left: self.file[starts_at..end]
+                    .chunks(CHUNK_BYTES)
+                    .map(Bytes::copy_from_slice)
+                    .collect(),
+                breaks,
+            },
+        })
+    }
+}
+
+#[derive(Default)]
+struct Told {
+    last: u64,
+    interruptions: Vec<u64>,
+}
+
+impl Progress for Told {
+    fn advanced(&mut self, received: u64, _total: u64) {
+        self.last = received;
+    }
+
+    fn interrupted(&mut self, _error: &PullError, wait: Duration) {
+        self.interruptions.push(wait.as_secs());
+    }
+}
+
+/// A GGUF file a few chunks long, whose tensors start with other bytes than
+/// zero so that a wrong range shows.
+fn model_file() -> Vec<u8> {
+    let mut file = gguf(None, &["a", "b"]);
+    let tail = (0..CHUNK_BYTES as u32 * 3).flat_map(u32::to_le_bytes);
+    file.extend(tail);
+    file
+}
+
+async fn fetch(line: &Line, staging: &Path, told: &mut Told) -> Result<PathBuf, PullError> {
+    fetch_file(line, &pinned_as(&line.file), staging, None, told)
+        .await
+        .map(|(path, _)| path)
+}
+
+fn partial_of(line: &Line, staging: &Path) -> PathBuf {
+    staging.join(format!("{}.partial", pinned_as(&line.file).sha256))
+}
+
+/// PFR-5: the connection is opened again from the byte reached.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_connection_goes_on_from_the_byte_reached() {
+    let staging = tempfile::tempdir().unwrap();
+    let line = Line::new(
+        model_file(),
+        [
+            Connection::BreaksAfter(100_000),
+            Connection::Refuses,
+            Connection::BreaksAfter(50_000),
+            Connection::Whole,
+        ],
+    );
+    let mut told = Told::default();
+    let path = fetch(&line, staging.path(), &mut told).await.unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), line.file);
+    assert_eq!(line.asked_from(), [0, 100_000, 100_000, 150_000]);
+    assert_eq!(told.interruptions, [1, 2, 1]);
+    assert_eq!(told.last, line.file.len() as u64);
+    assert!(!partial_of(&line, staging.path()).exists());
+}
+
+/// PFR-5 and PFR-6: a dead line ends the pull, and the next pull asks only
+/// for what is missing.
+#[tokio::test(start_paused = true)]
+async fn a_pull_goes_on_where_the_last_one_ended() {
+    let staging = tempfile::tempdir().unwrap();
+    let first = std::iter::once(Connection::BreaksAfter(100_000));
+    let line = Line::new(
+        model_file(),
+        first.chain((0..MAX_IDLE_ATTEMPTS).map(|_| Connection::Refuses)),
+    );
+    let mut told = Told::default();
+    let error = fetch(&line, staging.path(), &mut told).await.unwrap_err();
+    assert!(matches!(error, PullError::Connection { .. }), "{error}");
+    assert_eq!(told.interruptions, [1, 2, 4, 8, 16]);
+    let partial = partial_of(&line, staging.path());
+    assert_eq!(std::fs::metadata(&partial).unwrap().len(), 100_000);
+
+    line.connections
+        .lock()
+        .unwrap()
+        .push_back(Connection::Whole);
+    let path = fetch(&line, staging.path(), &mut told).await.unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), line.file);
+    assert_eq!(line.asked_from().last(), Some(&100_000));
+}
+
+/// A machine that is offline from the start is told so at once.
+#[tokio::test(start_paused = true)]
+async fn a_line_that_never_brought_a_byte_is_not_waited_for() {
+    let staging = tempfile::tempdir().unwrap();
+    let line = Line::new(model_file(), [Connection::Refuses]);
+    let mut told = Told::default();
+    fetch(&line, staging.path(), &mut told).await.unwrap_err();
+    assert!(told.interruptions.is_empty());
+}
+
+/// PFR-5: a server that does not give the range is read from the start.
+#[tokio::test(start_paused = true)]
+async fn an_ignored_range_starts_the_file_over() {
+    let staging = tempfile::tempdir().unwrap();
+    let line = Line::new(
+        model_file(),
+        [
+            Connection::BreaksAfter(100_000),
+            Connection::IgnoresTheRange,
+        ],
+    );
+    let path = fetch(&line, staging.path(), &mut Told::default())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), line.file);
+}
+
+/// PFR-6: a damaged start is refused by the whole file's digest and never
+/// continued again.
+#[tokio::test]
+async fn a_damaged_unfinished_file_is_refused_and_removed() {
+    let staging = tempfile::tempdir().unwrap();
+    let line = Line::new(model_file(), [Connection::Whole, Connection::Whole]);
+    let partial = partial_of(&line, staging.path());
+    std::fs::write(&partial, vec![7u8; 1000]).unwrap();
+    let error = fetch(&line, staging.path(), &mut Told::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PullError::Digest { .. }), "{error}");
+    assert!(!partial.exists());
+    fetch(&line, staging.path(), &mut Told::default())
+        .await
+        .unwrap();
+    assert_eq!(line.asked_from(), [1000, 0]);
+}
+
+/// PFR-7: the second of two pulls of one file is refused and harms nothing.
+#[tokio::test]
+async fn one_unfinished_file_has_one_writer() {
+    let staging = tempfile::tempdir().unwrap();
+    let line = Line::new(model_file(), [Connection::Whole]);
+    let pinned = pinned_as(&line.file);
+    let first = Unfinished::open(staging.path(), &pinned).await.unwrap();
+    let error = fetch(&line, staging.path(), &mut Told::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PullError::UnderWay(_)), "{error}");
+    assert!(first.path.exists());
+    drop(first);
+    fetch(&line, staging.path(), &mut Told::default())
+        .await
+        .unwrap();
+}
+
+/// PFR-8, for a new file and for one an older release left.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unfinished_file_is_its_owners_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let staging = tempfile::tempdir().unwrap();
+    let pinned = pinned_as(&model_file());
+    for _ in 0..2 {
+        let unfinished = Unfinished::open(staging.path(), &pinned).await.unwrap();
+        let mode = || std::fs::metadata(&unfinished.path).unwrap().permissions();
+        assert_eq!(mode().mode() & 0o777, 0o600);
+        std::fs::set_permissions(&unfinished.path, PermissionsExt::from_mode(0o664)).unwrap();
+    }
+}
+
+/// PFR-2: a model that does not fit stops after its header, and nothing of
+/// it stays.
+#[tokio::test]
+async fn a_model_that_does_not_fit_stops_after_its_header() {
+    let staging = tempfile::tempdir().unwrap();
+    let mut file = model_file();
+    file.resize(8 << 20, 1);
+    let line = Line::new(file, [Connection::Whole]);
+    let mut told = Told::default();
+    let admits = |header: &GgufHeader, further: u64| {
+        assert_eq!((header.tensors.len(), further), (2, 5));
+        Err("too large".to_string())
+    };
+    let error = fetch_file(
+        &line,
+        &pinned_as(&line.file),
+        staging.path(),
+        Some((&admits, 5)),
+        &mut told,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "too large");
+    assert!(told.last < 2 << 20, "{} bytes were fetched", told.last);
+    assert!(!partial_of(&line, staging.path()).exists());
+}

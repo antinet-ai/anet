@@ -17,6 +17,12 @@ pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_REDIRECTS: usize = 5;
 const USER_AGENT: &str = concat!("anet/", env!("CARGO_PKG_VERSION"));
 
+/// A file's bytes from `starts_at` to its end.
+pub(crate) struct RangeAnswer<B> {
+    pub starts_at: u64,
+    pub body: B,
+}
+
 /// An HTTPS-only client that trusts what the operating system trusts
 /// (TWI-17), so a company's own authority works without a setting.
 pub struct HttpsClient {
@@ -40,9 +46,49 @@ impl HttpsClient {
     /// GETs `url`, following HTTPS redirects only, and returns the final
     /// response whatever its status, for the caller to judge.
     pub async fn get(&self, url: &str) -> Result<Response<Incoming>, PullError> {
+        self.get_from(url, 0).await
+    }
+
+    /// The `size` bytes at `url` from byte `from`, or from the first where
+    /// the server gives no such range (specs/0161, PFR-5).
+    pub(crate) async fn get_range(
+        &self,
+        url: &str,
+        repository: &str,
+        from: u64,
+        size: u64,
+    ) -> Result<RangeAnswer<Incoming>, PullError> {
+        if from > 0 {
+            let response = self.get_from(url, from).await?;
+            if response.status() == StatusCode::PARTIAL_CONTENT && is_range(&response, from, size) {
+                return Ok(RangeAnswer {
+                    starts_at: from,
+                    body: response.into_body(),
+                });
+            }
+            if !matches!(
+                response.status(),
+                StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE
+            ) {
+                check_status(&response, url, repository)?;
+                return Ok(RangeAnswer {
+                    starts_at: 0,
+                    body: response.into_body(),
+                });
+            }
+        }
+        let response = self.get(url).await?;
+        check_status(&response, url, repository)?;
+        Ok(RangeAnswer {
+            starts_at: 0,
+            body: response.into_body(),
+        })
+    }
+
+    async fn get_from(&self, url: &str, from: u64) -> Result<Response<Incoming>, PullError> {
         let mut uri = parse_https(url)?;
         for _ in 0..=MAX_REDIRECTS {
-            let response = self.get_once(&uri).await?;
+            let response = self.get_once(&uri, from).await?;
             if !response.status().is_redirection() {
                 return Ok(response);
             }
@@ -59,7 +105,7 @@ impl HttpsClient {
         Err(PullError::TooManyRedirects(MAX_REDIRECTS))
     }
 
-    async fn get_once(&self, uri: &Uri) -> Result<Response<Incoming>, PullError> {
+    async fn get_once(&self, uri: &Uri, from: u64) -> Result<Response<Incoming>, PullError> {
         let host = uri
             .host()
             .ok_or_else(|| PullError::Reference(format!("{uri} has no host")))?;
@@ -86,7 +132,11 @@ impl HttpsClient {
         tokio::spawn(connection);
         let path = uri.path_and_query().map_or("/", |path| path.as_str());
         let authority = uri.authority().map_or(host, |authority| authority.as_str());
-        let request = Request::get(path)
+        let mut request = Request::get(path);
+        if from > 0 {
+            request = request.header(header::RANGE, format!("bytes={from}-"));
+        }
+        let request = request
             .header(header::HOST, authority)
             .header(header::USER_AGENT, USER_AGENT)
             .header(header::ACCEPT_ENCODING, "identity")
@@ -100,6 +150,16 @@ impl HttpsClient {
             })?
             .map_err(|error| failed(error.to_string()))
     }
+}
+
+/// Whether the answer says it holds bytes `from` to the end of a file of
+/// `size` bytes.
+fn is_range<B>(response: &Response<B>, from: u64, size: u64) -> bool {
+    let last = size.saturating_sub(1);
+    response
+        .headers()
+        .get(header::CONTENT_RANGE)
+        .is_some_and(|range| range.as_bytes() == format!("bytes {from}-{last}/{size}").as_bytes())
 }
 
 /// Reads a whole small body, such as a listing, refusing more than `limit`.
@@ -199,6 +259,26 @@ mod tests {
         ] {
             assert!(redirect_target(&from, refused).is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn only_the_asked_range_counts() {
+        let answer = |range: &str| {
+            Response::builder()
+                .header(header::CONTENT_RANGE, range)
+                .body(())
+                .unwrap()
+        };
+        assert!(is_range(&answer("bytes 100-999/1000"), 100, 1000));
+        for other in [
+            "bytes 0-999/1000",
+            "bytes 100-899/1000",
+            "bytes 100-999/2000",
+            "bytes 100-999/*",
+        ] {
+            assert!(!is_range(&answer(other), 100, 1000), "{other}");
+        }
+        assert!(!is_range(&Response::new(()), 100, 1000));
     }
 
     #[test]

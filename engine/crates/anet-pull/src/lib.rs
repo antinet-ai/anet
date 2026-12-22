@@ -7,13 +7,17 @@
 
 mod catalog;
 mod download;
+mod fetch;
 mod https;
 mod hub;
 mod listing;
 mod reference;
+#[cfg(test)]
+mod test_files;
 
 pub use catalog::{Catalog, CatalogEntry, CatalogPart};
 pub use download::{Progress, download};
+pub use fetch::Admission;
 pub use https::HttpsClient;
 pub use hub::resolve_hub;
 pub use reference::ModelReference;
@@ -101,6 +105,10 @@ pub enum PullError {
         #[source]
         source: std::io::Error,
     },
+    #[error("another pull of {0} is under way")]
+    UnderWay(String),
+    #[error("{0}")]
+    DoesNotFit(String),
     #[error("the download is {actual} bytes, but {expected} were expected")]
     Size { expected: u64, actual: u64 },
     #[error("the download's SHA-256 is {actual}, but {expected} was expected")]

@@ -8,7 +8,10 @@ use crate::output::print_line;
 use crate::service_control::ensure_site;
 use crate::{CliError, Options, connect, io_error};
 use anet_client::{AnetError, Client, ModelImport, ModelSource, ModelSourcePart};
+use anet_gguf::GgufHeader;
 use anet_pull::{DigestSource, HttpsClient, ModelReference, PinnedFile, Progress};
+use anet_serve::api::model_kind;
+use anet_serve::fit::LoadSettings;
 use std::path::{Path, PathBuf};
 
 /// The store's name for a reference: `name-tag` from the catalog, the
@@ -58,6 +61,63 @@ impl Progress for Bar {
         // cannot be written leaves the download itself unharmed.
         let _ = self.progress.advanced(received, total);
     }
+
+    fn interrupted(&mut self, error: &anet_pull::PullError, wait: std::time::Duration) {
+        // As above: a note that cannot be written does not end the download.
+        let _ = self.progress.finish();
+        eprintln!("anet: {error}; trying again in {} s", wait.as_secs());
+    }
+}
+
+/// The room the service has for a model, and the settings it loads one by
+/// (specs/0161).
+struct Fit {
+    budget_bytes: u64,
+    load: LoadSettings,
+}
+
+impl Fit {
+    fn of_service(status: &serde_json::Value) -> Result<Self, CliError> {
+        let unreadable = |what: &str| {
+            CliError::from(AnetError::Answer(format!(
+                "the service's status has no readable {what}; restart the service so that it runs this release"
+            )))
+        };
+        Ok(Self {
+            budget_bytes: status["budget_bytes"]
+                .as_u64()
+                .ok_or_else(|| unreadable("budget_bytes"))?,
+            load: serde_json::from_value(status["load"].clone())
+                .map_err(|_| unreadable("load settings"))?,
+        })
+    }
+
+    /// PFR-1: weights that alone are over the budget need no header.
+    fn check_files(&self, pinned: &[PinnedFile]) -> Result<(), CliError> {
+        let bytes = pinned
+            .iter()
+            .fold(0u64, |total, file| total.saturating_add(file.size));
+        if bytes <= self.budget_bytes {
+            return Ok(());
+        }
+        Err(CliError::Failed(format!(
+            "the model is {} MiB, and the engine's memory budget is {} MiB",
+            bytes >> 20,
+            self.budget_bytes >> 20
+        )))
+    }
+
+    /// PFR-2.
+    fn check_header(&self, header: &GgufHeader, further_bytes: u64) -> Result<(), String> {
+        let pooled = if further_bytes == 0 {
+            model_kind::role_of_header(header).map(|role| role.is_pooled())
+        } else {
+            model_kind::first_part_is_pooled(header)
+        }
+        .map_err(|error| error.to_string())?;
+        self.load
+            .check_fit(header, further_bytes, pooled, self.budget_bytes)
+    }
 }
 
 /// A private folder for downloads in progress: the site's own home for a
@@ -96,6 +156,8 @@ async fn pull_model_with(
     }
     let https = HttpsClient::new()?;
     let pinned = anet_pull::resolve(&reference, &https).await?;
+    let fit = Fit::of_service(&status)?;
+    fit.check_files(&pinned)?;
     let name = store_name(&reference, &pinned)?;
     let staging = staging_folder(options)?;
     let mut bar = Bar {
@@ -106,7 +168,14 @@ async fn pull_model_with(
             crate::screen::stdout_columns(),
         ),
     };
-    let downloaded = anet_pull::download(&https, &pinned, &staging, &mut bar).await;
+    let downloaded = anet_pull::download(
+        &https,
+        &pinned,
+        &staging,
+        &|header, further_bytes| fit.check_header(header, further_bytes),
+        &mut bar,
+    )
+    .await;
     bar.progress
         .finish()
         .map_err(io_error("write to", Path::new("stderr")))?;
@@ -297,4 +366,69 @@ fn local_store_root() -> Result<PathBuf, CliError> {
     let home = std::env::home_dir()
         .ok_or_else(|| CliError::Failed("this account has no home folder".to_string()))?;
     Ok(home.join(".ollama").join("models"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fit(budget_bytes: u64) -> Fit {
+        Fit::of_service(&serde_json::json!({
+            "budget_bytes": budget_bytes,
+            "load": {
+                "context_tokens": 4096,
+                "sequences_per_model": 1,
+                "device": "cpu",
+                "repack": true,
+            },
+        }))
+        .unwrap()
+    }
+
+    fn file(size: u64) -> PinnedFile {
+        PinnedFile {
+            repository: "o/r".to_string(),
+            revision: "0".repeat(40),
+            file: "m.gguf".to_string(),
+            sha256: "0".repeat(64),
+            size,
+            licence: None,
+            digest_source: DigestSource::Publisher,
+        }
+    }
+
+    /// PFR-1: the files of a split model count together.
+    #[test]
+    fn weights_over_the_budget_are_refused_before_a_download() {
+        let fit = fit(4 << 30);
+        assert!(fit.check_files(&[file(2 << 30), file(2 << 30)]).is_ok());
+        let error = fit
+            .check_files(&[file(3 << 30), file(2 << 30)])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("5120 MiB") && error.contains("4096 MiB"),
+            "{error}"
+        );
+    }
+
+    /// PFR-2: needs `TEST_MODEL`. The bytes of the parts to come are held
+    /// at least once.
+    #[test]
+    fn a_header_decides_the_fit() {
+        let path = std::env::var("TEST_MODEL").expect("Set TEST_MODEL to a chat model's GGUF");
+        let header = anet_gguf::read(Path::new(&path)).unwrap();
+        assert!(fit(8 << 30).check_header(&header, 0).is_ok());
+        let error = fit(400 << 20).check_header(&header, 0).unwrap_err();
+        assert!(error.contains("at a 4096-token context"), "{error}");
+        assert!(fit(8 << 30).check_header(&header, 8 << 30).is_err());
+    }
+
+    /// A service of an older release does not state its load settings.
+    #[test]
+    fn a_status_without_load_settings_says_what_to_do() {
+        let status = serde_json::json!({ "budget_bytes": 1 });
+        let error = Fit::of_service(&status).err().unwrap().to_string();
+        assert!(error.contains("restart the service"), "{error}");
+    }
 }

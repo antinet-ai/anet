@@ -4,7 +4,9 @@
 //! `hf.co/unsloth/SmolLM2-135M-Instruct-GGUF:Q4_K_M`, or a split model to
 //! pull every part of it (specs/0154, SPL-9).
 
-use anet_pull::{DigestSource, HttpsClient, ModelReference, Progress, download, resolve};
+use anet_pull::{
+    DigestSource, HttpsClient, ModelReference, Progress, PullError, download, resolve,
+};
 
 struct Counted {
     calls: u64,
@@ -15,6 +17,10 @@ impl Progress for Counted {
     fn advanced(&mut self, received: u64, _total: u64) {
         self.calls += 1;
         self.last = received;
+    }
+
+    fn interrupted(&mut self, error: &PullError, wait: std::time::Duration) {
+        eprintln!("{error}; again in {wait:?}");
     }
 }
 
@@ -35,9 +41,15 @@ async fn a_real_model_is_pulled_and_checked() {
     let staging = tempfile::tempdir().unwrap();
     let mut progress = Counted { calls: 0, last: 0 };
     let started = std::time::Instant::now();
-    let paths = download(&client, &pinned, staging.path(), &mut progress)
-        .await
-        .unwrap();
+    let paths = download(
+        &client,
+        &pinned,
+        staging.path(),
+        &|_, _| Ok(()),
+        &mut progress,
+    )
+    .await
+    .unwrap();
     eprintln!(
         "pulled {} file(s) from {} ({total} bytes) in {:?}",
         pinned.len(),
@@ -58,9 +70,15 @@ async fn a_real_model_is_pulled_and_checked() {
     let mut wrong = pinned.clone();
     let last = wrong.len() - 1;
     wrong[last].sha256 = "0".repeat(64);
-    let error = download(&client, &wrong, staging.path(), &mut progress)
-        .await
-        .unwrap_err();
+    let error = download(
+        &client,
+        &wrong,
+        staging.path(),
+        &|_, _| Ok(()),
+        &mut progress,
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(error, anet_pull::PullError::Digest { .. }),
         "{error}"

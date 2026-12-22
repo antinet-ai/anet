@@ -1,14 +1,15 @@
-use crate::https::{HttpsClient, IDLE_TIMEOUT, check_status};
+use crate::fetch::{Admission, fetch_file};
+use crate::https::HttpsClient;
 use crate::{PinnedFile, PullError};
 use anet_gguf::GgufHeader;
-use aws_lc_rs::digest::{Context, SHA256};
-use http_body_util::BodyExt;
 use std::path::{Path, PathBuf};
-use tokio::io::AsyncWriteExt;
+use std::time::Duration;
 
 /// Told how far a download has come, for a progress line.
 pub trait Progress {
     fn advanced(&mut self, received: u64, total: u64);
+    /// The connection failed, and is opened again after `wait` (PFR-5).
+    fn interrupted(&mut self, error: &PullError, wait: Duration);
 }
 
 /// Downloads a model's pinned files into `staging` in order, one or every
@@ -17,22 +18,27 @@ pub trait Progress {
 /// is checked as it arrives; once all have, their headers are checked as one
 /// model's parts (specs/0154, SPL-9). When any check fails, the files this
 /// call already checked are removed, so nothing of the model is handed on.
+/// `admission` decides on the first file's header, which names the model,
+/// whether the rest is downloaded (specs/0161, PFR-2).
 pub async fn download(
     client: &HttpsClient,
     files: &[PinnedFile],
     staging: &Path,
+    admission: &Admission<'_>,
     progress: &mut dyn Progress,
 ) -> Result<Vec<PathBuf>, PullError> {
     let total = total_size(files)?;
     let mut downloaded: Vec<(PathBuf, GgufHeader)> = Vec::with_capacity(files.len());
     let mut before: u64 = 0;
-    for pinned in files {
+    for (index, pinned) in files.iter().enumerate() {
+        let further_bytes = total - before - pinned.size;
+        let asks = (index == 0).then_some((admission, further_bytes));
         let mut across = AcrossFiles {
             whole: &mut *progress,
             before,
             total,
         };
-        match download_file(client, pinned, staging, &mut across).await {
+        match fetch_file(client, pinned, staging, asks, &mut across).await {
             Ok(file) => downloaded.push(file),
             Err(error) => {
                 let checked = downloaded.into_iter().map(|(path, _)| path).collect();
@@ -82,6 +88,10 @@ impl Progress for AcrossFiles<'_> {
     fn advanced(&mut self, received: u64, _file_total: u64) {
         self.whole.advanced(self.before + received, self.total);
     }
+
+    fn interrupted(&mut self, error: &PullError, wait: Duration) {
+        self.whole.interrupted(error, wait);
+    }
 }
 
 /// Checks the downloaded headers as one model's parts in order, as the
@@ -116,135 +126,12 @@ async fn remove_after_failure(cause: PullError, checked: Vec<PathBuf>) -> PullEr
     }
 }
 
-/// Downloads `pinned` into `staging`, hashing while it writes so the file
-/// is never read twice (TWI-5), and returns the checked file's path and its
-/// header. The file is refused, and left only under its `.partial` name,
-/// when its size, SHA-256 or GGUF header is wrong; the next pull of it
-/// starts that file over. A later part of a split model has a header like
-/// any other file's, with its tensors but none of the model's metadata.
-async fn download_file(
-    client: &HttpsClient,
-    pinned: &PinnedFile,
-    staging: &Path,
-    progress: &mut dyn Progress,
-) -> Result<(PathBuf, GgufHeader), PullError> {
-    let url = pinned.download_url();
-    let response = client.get(&url).await?;
-    check_status(&response, &url, &pinned.repository)?;
-
-    let partial = staging.join(format!("{}.partial", pinned.sha256));
-    let io_error = |path: &Path| {
-        let path = path.to_path_buf();
-        move |source| PullError::Io { path, source }
-    };
-    let mut file = tokio::fs::File::create(&partial)
-        .await
-        .map_err(io_error(&partial))?;
-    let mut hasher = Context::new(&SHA256);
-    let mut received: u64 = 0;
-    let mut body = response.into_body();
-    loop {
-        let frame = tokio::time::timeout(IDLE_TIMEOUT, body.frame())
-            .await
-            .map_err(|_| PullError::Stalled {
-                host: url.clone(),
-                seconds: IDLE_TIMEOUT.as_secs(),
-            })?;
-        let Some(frame) = frame else { break };
-        let frame = frame.map_err(|error| PullError::Connection {
-            host: url.clone(),
-            reason: error.to_string(),
-        })?;
-        let Some(data) = frame.data_ref() else {
-            continue;
-        };
-        received += data.len() as u64;
-        if received > pinned.size {
-            return Err(PullError::Size {
-                expected: pinned.size,
-                actual: received,
-            });
-        }
-        hasher.update(data);
-        file.write_all(data).await.map_err(io_error(&partial))?;
-        progress.advanced(received, pinned.size);
-    }
-    file.flush().await.map_err(io_error(&partial))?;
-    file.sync_all().await.map_err(io_error(&partial))?;
-    drop(file);
-
-    if received != pinned.size {
-        return Err(PullError::Size {
-            expected: pinned.size,
-            actual: received,
-        });
-    }
-    let actual = to_lower_hex(hasher.finish().as_ref());
-    if actual != pinned.sha256 {
-        return Err(PullError::Digest {
-            expected: pinned.sha256.clone(),
-            actual,
-        });
-    }
-    let header = anet_gguf::read(&partial)?;
-
-    let checked = staging.join(format!("{}.gguf", pinned.sha256));
-    tokio::fs::rename(&partial, &checked)
-        .await
-        .map_err(io_error(&checked))?;
-    Ok((checked, header))
-}
-
-fn to_lower_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::DigestSource;
+    use crate::test_files::gguf;
     use anet_gguf::split::SplitError;
-
-    /// A small GGUF file as a split writer makes one: `split.no`,
-    /// `split.count`, and on the first part `split.tensors.count`, then
-    /// tensors of four f32 values each, but no model metadata.
-    fn gguf(split: Option<(u16, u16, i32)>, tensors: &[&str]) -> Vec<u8> {
-        fn string(out: &mut Vec<u8>, text: &str) {
-            out.extend_from_slice(&(text.len() as u64).to_le_bytes());
-            out.extend_from_slice(text.as_bytes());
-        }
-        let mut key_values = Vec::new();
-        let mut key_value_count: u64 = 0;
-        if let Some((number, count, tensor_count)) = split {
-            for (key, value) in [("split.no", number), ("split.count", count)] {
-                string(&mut key_values, key);
-                key_values.extend_from_slice(&2u32.to_le_bytes());
-                key_values.extend_from_slice(&value.to_le_bytes());
-                key_value_count += 1;
-            }
-            if number == 0 {
-                string(&mut key_values, "split.tensors.count");
-                key_values.extend_from_slice(&5u32.to_le_bytes());
-                key_values.extend_from_slice(&tensor_count.to_le_bytes());
-                key_value_count += 1;
-            }
-        }
-        let mut out = b"GGUF".to_vec();
-        out.extend_from_slice(&3u32.to_le_bytes());
-        out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
-        out.extend_from_slice(&key_value_count.to_le_bytes());
-        out.extend_from_slice(&key_values);
-        for (index, name) in tensors.iter().enumerate() {
-            string(&mut out, name);
-            out.extend_from_slice(&1u32.to_le_bytes());
-            out.extend_from_slice(&4u64.to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&(index as u64 * 32).to_le_bytes());
-        }
-        let data_offset = out.len().div_ceil(32) * 32;
-        out.resize(data_offset + tensors.len() * 32, 0);
-        out
-    }
 
     /// Writes each file and reads its header as the download does.
     fn downloaded(folder: &Path, files: &[Vec<u8>]) -> Vec<(PathBuf, GgufHeader)> {
@@ -416,6 +303,10 @@ mod tests {
         fn advanced(&mut self, received: u64, total: u64) {
             self.0.push((received, total));
         }
+
+        fn interrupted(&mut self, error: &PullError, _wait: Duration) {
+            panic!("{error}");
+        }
     }
 
     #[test]
@@ -429,14 +320,5 @@ mod tests {
         across.advanced(50, 150);
         across.advanced(150, 150);
         assert_eq!(recorded.0, vec![(150, 250), (250, 250)]);
-    }
-
-    #[test]
-    fn digests_print_as_lower_hex() {
-        let digest = aws_lc_rs::digest::digest(&SHA256, b"");
-        assert_eq!(
-            to_lower_hex(digest.as_ref()),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
     }
 }
