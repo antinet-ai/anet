@@ -71,6 +71,14 @@ impl StopSignal {
         }
     }
 
+    /// The same signal with a time limit of its own, for one call of several.
+    pub fn within(&self, time_limit: Duration) -> Self {
+        Self {
+            is_stopped: Arc::clone(&self.is_stopped),
+            deadline: Instant::now() + time_limit,
+        }
+    }
+
     pub fn stop(&self) {
         self.is_stopped.store(true, Ordering::Relaxed);
     }

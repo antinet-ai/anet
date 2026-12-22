@@ -20,3 +20,4 @@ pub use connected_source::{ConnectedSource, Contents};
 pub use database::Database;
 pub use database_process::{DatabaseProcess, ReaderProgram, run_database_reader};
 pub use folder::{Folder, FolderContents};
+pub use words::shared_word_count;

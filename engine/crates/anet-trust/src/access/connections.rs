@@ -7,11 +7,13 @@ use super::principals::PrincipalTable;
 use super::roles::PrincipalKind;
 use super::sessions::{Session, SiteProfile};
 use super::{AccessControl, SOURCE, State, store};
+use crate::Sha256Digest;
 use crate::errors::AccessError;
 use crate::security_log::{SecurityEvent, SecurityEventKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::time::Duration;
 
 const CONNECTIONS_FORMAT_VERSION: u32 = 1;
 const MAX_CONNECTIONS: usize = 64;
@@ -71,6 +73,20 @@ impl Connection {
             programs,
         }
     }
+}
+
+/// One call to a connection, as the log keeps it: digests and sizes, and
+/// nothing that was asked or read (CNX-13).
+#[derive(Clone, Debug)]
+pub struct ConnectionUse<'call> {
+    pub connection: &'call str,
+    pub tool: &'call str,
+    pub arguments: Sha256Digest,
+    pub result: Sha256Digest,
+    pub result_bytes: usize,
+    pub took: Duration,
+    /// A name for how it ended, such as `answered` or `timed_out`.
+    pub outcome: &'static str,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -225,6 +241,24 @@ impl AccessControl {
             }
         }
         Ok(usable)
+    }
+
+    pub fn record_connection_use(
+        &self,
+        session: &Session,
+        call: &ConnectionUse<'_>,
+    ) -> Result<(), AccessError> {
+        self.record(
+            SecurityEvent::new(SecurityEventKind::ConnectionUsed, SOURCE)
+                .field("principal", self.pseudonym(session.principal())?)
+                .field("connection", call.connection)
+                .field("tool", call.tool)
+                .field("arguments_digest", call.arguments.to_string())
+                .field("result_digest", call.result.to_string())
+                .field("result_bytes", call.result_bytes.to_string())
+                .field("took_ms", call.took.as_millis().to_string())
+                .field("outcome", call.outcome),
+        )
     }
 
     /// Takes `name` out of every connection's users, so that nobody given the

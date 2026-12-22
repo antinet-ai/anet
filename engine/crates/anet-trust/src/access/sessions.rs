@@ -305,6 +305,10 @@ pub struct ServeSettings {
     pub max_tools: u32,
     #[serde(default = "max_tool_calls_default")]
     pub max_tool_calls: u32,
+    /// The connected tools a model is offered for one request; one of them
+    /// searches the rest where more are connected (specs/0170, CNX-4).
+    #[serde(default = "max_offered_tools_default")]
+    pub max_offered_tools: u32,
     #[serde(default = "max_embedding_inputs_default")]
     pub max_embedding_inputs: u32,
     /// The bounds on media a chat request carries (specs/0026, VIS-6):
@@ -463,6 +467,10 @@ fn max_tool_calls_default() -> u32 {
     4
 }
 
+fn max_offered_tools_default() -> u32 {
+    8
+}
+
 fn max_image_bytes_default() -> u64 {
     4 << 20
 }
@@ -500,6 +508,8 @@ impl ServeSettings {
     pub const MAX_RESPONSE_TOKENS: u32 = 32_768;
     pub const MAX_SCHEMA_DEPTH: u32 = 64;
     pub const MIN_CONTEXT_TOKENS: u32 = 512;
+    /// One connected tool and the tool that searches the others.
+    const MIN_OFFERED_TOOLS: u32 = 2;
     pub const MAX_CONTEXT_TOKENS: u32 = 262_144;
     pub const MAX_TYPED_IMPORT_BYTES: u64 = 16 << 30;
     pub const MAX_MODEL_IMPORT_BYTES: u64 = 1 << 40;
@@ -569,6 +579,8 @@ impl ServeSettings {
                 "a request must be allowed at least one tool"
             } else if self.max_tool_calls == 0 {
                 "an answer must be allowed at least one tool call"
+            } else if self.max_offered_tools < Self::MIN_OFFERED_TOOLS {
+                "a request must be offered at least two connected tools"
             } else if self.max_image_bytes == 0
                 || self.max_image_pixels == 0
                 || self.max_audio_seconds == 0
@@ -689,6 +701,7 @@ impl Default for ServeSettings {
             records_retention_days: records_retention_days_default(),
             max_tools: max_tools_default(),
             max_tool_calls: max_tool_calls_default(),
+            max_offered_tools: max_offered_tools_default(),
             max_embedding_inputs: max_embedding_inputs_default(),
             max_image_bytes: max_image_bytes_default(),
             max_image_pixels: max_image_pixels_default(),

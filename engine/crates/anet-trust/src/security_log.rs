@@ -260,6 +260,8 @@ pub enum SecurityEventKind {
     ConnectionAdded,
     ConnectionChanged,
     ConnectionRemoved,
+    /// A model read a connection while it answered (specs/0170, CNX-13).
+    ConnectionUsed,
     RequestRefused,
     ModelUnloaded,
     TaskLoaded,
@@ -338,6 +340,7 @@ impl SecurityEventKind {
             Self::ConnectionAdded => "connection_added",
             Self::ConnectionChanged => "connection_changed",
             Self::ConnectionRemoved => "connection_removed",
+            Self::ConnectionUsed => "connection_used",
             Self::RequestRefused => "request_refused",
             Self::ModelUnloaded => "model_unloaded",
             Self::TaskLoaded => "task_loaded",
@@ -407,6 +410,7 @@ impl SecurityEventKind {
             | Self::ConnectionAdded
             | Self::ConnectionChanged
             | Self::ConnectionRemoved
+            | Self::ConnectionUsed
             | Self::ProgramRequest => EventCategory::Access,
             Self::ServeStarted
             | Self::ServeStopRequested
@@ -461,6 +465,7 @@ impl SecurityEventKind {
             | Self::ConnectionAdded
             | Self::ConnectionChanged
             | Self::ConnectionRemoved
+            | Self::ConnectionUsed
             | Self::ModelUnloaded
             | Self::TaskLoaded
             | Self::TaskUnloaded
@@ -549,6 +554,7 @@ impl SecurityEventKind {
             Self::ConnectionAdded => "Connected something that models may read",
             Self::ConnectionChanged => "Changed who may use a connection",
             Self::ConnectionRemoved => "Removed a connection",
+            Self::ConnectionUsed => "Read a connection for an answer",
             Self::RequestRefused => "Refused a request that exceeded a bound",
             Self::ModelUnloaded => "Unloaded a model from the service",
             Self::TaskLoaded => "Loaded a decision task on the service",

@@ -28,7 +28,7 @@ mod stored_settings;
 
 pub use actions::{Action, OwnedResource, Resource};
 pub use bindings::{Binding, PeerAccount, PeerIdentity, client_authority_digest};
-pub use connections::{Connection, ConnectionSource, ConnectionUsers};
+pub use connections::{Connection, ConnectionSource, ConnectionUse, ConnectionUsers};
 pub use model_limits::ModelLimits;
 pub use passwords::{MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, Password};
 pub use principals::PrincipalSummary;

@@ -1,5 +1,7 @@
 //! Words as a search compares them, in any language that separates words.
 
+use std::collections::BTreeSet;
+
 /// The shortest word that also finds longer words starting with it, so that
 /// "contract" finds "contracts" and "sözleşme" finds "sözleşmesi".
 const MIN_STEM_CHARACTERS: usize = 4;
@@ -31,6 +33,16 @@ pub(crate) fn finds(searched: &str, written: &str) -> bool {
     shorter.chars().count() >= MIN_STEM_CHARACTERS
         && !shorter.chars().any(char::is_numeric)
         && longer.starts_with(shorter)
+}
+
+/// How many different words of `question` a word of `text` answers.
+pub fn shared_word_count(question: &str, text: &str) -> usize {
+    let asked: BTreeSet<String> = words_of(question).collect();
+    let written: BTreeSet<String> = words_of(text).collect();
+    asked
+        .iter()
+        .filter(|asked| written.iter().any(|written| finds(asked, written)))
+        .count()
 }
 
 #[cfg(test)]
