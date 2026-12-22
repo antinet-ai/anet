@@ -82,11 +82,11 @@ A model that was trained to call tools is given them, and is read, in its own fo
 `POST /v1/rerank` (also `POST /rerank`) scores each document against a query with a reranker and answers best first, in the request and answer shape retrieval tools already use for reranking:
 
 ```json
-{"query": "How often is the oil filter replaced?", "documents": ["Every 1,000 hours.", "The frame is welded steel."]}
+{"query": "How often is the oil filter replaced?", "documents": ["Replace the oil filter every 1,000 hours.", "The frame is welded steel."]}
 ```
 
 ```json
-{"object": "list", "model": "qwen3-reranker-0.6b", "results": [{"index": 0, "relevance_score": 0.98, "truncated": false}, {"index": 1, "relevance_score": 0.01, "truncated": false}], "usage": {"prompt_tokens": 41, "total_tokens": 41, "truncated_documents": 0}}
+{"object": "list", "model": "qwen3-reranker-0.6b", "results": [{"index": 0, "relevance_score": 0.9992, "truncated": false}, {"index": 1, "relevance_score": 0.0, "truncated": false}], "usage": {"prompt_tokens": 41, "total_tokens": 41, "truncated_documents": 0}}
 ```
 
 `relevance_score` is the probability, between 0 and 1, that the document answers the query: the logistic function of a cross-encoder's logit, or a Qwen3 reranker's probability of "yes", so thresholds mean the same on every reranker. `model` may be left out when the site holds one reranker. `top_n` keeps the best results, `return_documents` puts each document's text in its result, and a request holds at most 1,000 documents. A document too long for the model is cut from its end to fit and its result says `truncated: true`; `max_tokens_per_doc` cuts shorter, and `truncate: false` refuses such a document instead, naming it. Reranking needs the same permission as embeddings (`Embed`). From the command line, `anet rerank <query> <document>...` prints the scores.
