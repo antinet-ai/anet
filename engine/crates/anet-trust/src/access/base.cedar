@@ -39,7 +39,7 @@ permit(principal in Role::"Engineer", action in [Action::"LoadModel", Action::"R
 @id("configure-admin-task")
 permit(principal in Role::"ConfigureAdmin", action == Action::"ChangeThreshold", resource is Task);
 @id("configure-admin-engine")
-permit(principal in Role::"ConfigureAdmin", action in [Action::"LoadModel", Action::"ReadDecisionRecords", Action::"ImportBundle", Action::"PromoteModel", Action::"RollBackModel", Action::"ShredRecords", Action::"ChangeSettings"], resource is Engine);
+permit(principal in Role::"ConfigureAdmin", action in [Action::"LoadModel", Action::"ReadDecisionRecords", Action::"ImportBundle", Action::"PromoteModel", Action::"RollBackModel", Action::"ShredRecords", Action::"ChangeSettings", Action::"ManageConnections"], resource is Engine);
 
 // SecurityAdmin: accounts, roles, rules, sessions and the security log.
 @id("security-admin-engine")
@@ -104,6 +104,15 @@ when { principal.purpose == "product" };
 @id("security-admin-bindings")
 permit(principal in Role::"SecurityAdmin", action == Action::"ManageBindings", resource is Engine);
 
+// Connections (specs/0170, CNX-14): only those a connection names, whatever
+// their roles are.
+@id("person-named-for-connection")
+permit(principal is Person, action == Action::"UseConnection", resource is Connection)
+when { resource.everyone || resource.people.contains(principal) };
+@id("program-named-for-connection")
+permit(principal is Program, action == Action::"UseConnection", resource is Connection)
+when { resource.everyone || resource.programs.contains(principal) };
+
 // Every principal on itself.
 @id("person-own-session")
 permit(principal is Person, action == Action::"EndSession", resource is Person)
@@ -116,6 +125,12 @@ permit(principal is Person, action == Action::"ChangePassword", resource is Pers
 when { principal == resource };
 
 // Forbids: these win over any permit a site adds.
+@id("forbid-person-not-named-for-connection")
+forbid(principal is Person, action == Action::"UseConnection", resource is Connection)
+unless { resource.everyone || resource.people.contains(principal) };
+@id("forbid-program-not-named-for-connection")
+forbid(principal is Program, action == Action::"UseConnection", resource is Connection)
+unless { resource.everyone || resource.programs.contains(principal) };
 @id("forbid-program-acting-on-decisions")
 forbid(principal is Program, action == Action::"ActOnDecision", resource);
 @id("forbid-security-actions-outside-security-admin")

@@ -8,6 +8,7 @@
 mod accounts;
 mod actions;
 mod bindings;
+mod connections;
 #[cfg(fuzzing)]
 #[doc(hidden)]
 pub mod fuzzing;
@@ -27,6 +28,7 @@ mod stored_settings;
 
 pub use actions::{Action, OwnedResource, Resource};
 pub use bindings::{Binding, PeerAccount, PeerIdentity, client_authority_digest};
+pub use connections::{Connection, ConnectionSource, ConnectionUsers};
 pub use model_limits::ModelLimits;
 pub use passwords::{MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, Password};
 pub use principals::PrincipalSummary;
@@ -46,6 +48,7 @@ use crate::security_log::{SecurityEvent, SecurityEventKind, SecurityLog};
 use actions::ResourceEntity;
 use bindings::BindingTable;
 use chrono::{DateTime, Utc};
+use connections::ConnectionTable;
 use policy::{Outcome, PolicyEngine};
 use principals::{Credential, PrincipalRecord, PrincipalTable};
 use program_login::{ChallengeCheck, ChallengeTable};
@@ -152,6 +155,7 @@ struct State {
     policies: cedar_policy::PolicySet,
     settings: Settings,
     bindings: BindingTable,
+    connections: ConnectionTable,
     site_signing_public_keys: Option<SignerPublicKeys>,
 }
 
@@ -319,6 +323,7 @@ impl AccessControl {
                 policies,
                 settings,
                 bindings,
+                connections: ConnectionTable::default(),
                 site_signing_public_keys: None,
             }),
         });
@@ -403,6 +408,16 @@ impl AccessControl {
         } else {
             BindingTable::default()
         };
+        let connections = if store.exists(store::CONNECTIONS_FILE)? {
+            ConnectionTable::from_bytes(&store.read(store::CONNECTIONS_FILE)?).map_err(
+                |reason| AccessError::MalformedStore {
+                    file: store::CONNECTIONS_FILE,
+                    reason,
+                },
+            )?
+        } else {
+            ConnectionTable::default()
+        };
         let site_signing_public_keys = if store.exists(site_signing::SITE_SIGNING_KEY_FILE)? {
             let key_pair = site_signing::unseal(
                 &config.site_key,
@@ -429,6 +444,7 @@ impl AccessControl {
                 policies,
                 settings,
                 bindings,
+                connections,
                 site_signing_public_keys,
             }),
         });
@@ -852,6 +868,13 @@ impl AccessControl {
             Resource::Engine => (ResourceEntity::Engine, None),
             Resource::Task(name) => (ResourceEntity::Task(name.to_string()), None),
             Resource::Model(name) => (ResourceEntity::Model(name.to_string()), None),
+            Resource::Connection(name) => {
+                let connection = state
+                    .connections
+                    .get(name)
+                    .ok_or_else(|| AccessError::UnknownConnection(name.to_string()))?;
+                (connection.to_entity(name, &state.principals), None)
+            }
             Resource::Principal(name) => {
                 let target = state
                     .principals
@@ -991,6 +1014,7 @@ impl AccessControl {
                 &mut state,
                 |bindings| Ok(bindings.remove_of_principal(name)),
             )?;
+        self.replace_connection_user(&mut state, name, None)?;
         self.change_principals(&mut state, |principals| {
             principals
                 .remove(name)
@@ -1045,6 +1069,7 @@ impl AccessControl {
                 .field("profile", SiteProfile::Enterprise.name()),
         )?;
         let owner_name = owner.principal().to_string();
+        self.replace_connection_user(&mut self.lock_state(), &owner_name, Some(admin))?;
         self.remove_principal(owner, &owner_name)
     }
 

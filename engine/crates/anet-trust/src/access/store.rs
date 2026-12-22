@@ -17,6 +17,7 @@ pub(crate) const PRINCIPALS_FILE: &str = "principals.json";
 pub(crate) const POLICIES_FILE: &str = "policies.cedar";
 pub(crate) const SETTINGS_FILE: &str = "settings.json";
 pub(crate) const BINDINGS_FILE: &str = "bindings.json";
+pub(crate) const CONNECTIONS_FILE: &str = "connections.json";
 const LOCK_FILE: &str = "access.lock";
 const TEMPORARY_SUFFIX: &str = ".tmp";
 const TAGGED_FORMAT_VERSION: u32 = 1;

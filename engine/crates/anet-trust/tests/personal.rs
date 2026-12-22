@@ -7,12 +7,25 @@ use anet_test_support::private_directory;
 use anet_trust::access::{PrincipalKind, SiteProfile};
 use anet_trust::errors::AccessError;
 use anet_trust::{
-    AccessConfig, AccessControl, Action, Password, PeerAccount, PeerIdentity, Resource, Role,
-    SecurityLog, SecurityLogConfig, Session, SiteKey,
+    AccessConfig, AccessControl, Action, ConnectionSource, ConnectionUsers, Password, PeerAccount,
+    PeerIdentity, Resource, Role, SecurityLog, SecurityLogConfig, Session, SiteKey,
 };
+use std::path::PathBuf;
 use std::sync::Arc;
 
 const OWNER: &str = "owner";
+const NOTES: &str = "notes";
+
+/// Connects a folder for `session` alone.
+fn connect_notes(control: &AccessControl, session: &Session) {
+    let source = ConnectionSource::Folder {
+        path: PathBuf::from("/home/ada/notes"),
+    };
+    let users = ConnectionUsers::Named([session.principal().to_string()].into());
+    control
+        .set_connection(session, NOTES, source, users)
+        .unwrap();
+}
 
 fn peer(account: PeerAccount) -> PeerIdentity {
     PeerIdentity {
@@ -74,6 +87,7 @@ fn assert_nothing_is_refused(control: &AccessControl, session: &Session) {
             | Action::ActOnDecision
             | Action::ChangeThreshold => Resource::Task("typed:largha:v1"),
             Action::Chat | Action::Embed => Resource::Model("assistant"),
+            Action::UseConnection => Resource::Connection(NOTES),
             Action::EndSession | Action::ChangePassword => Resource::Principal(session.principal()),
             Action::LoadModel
             | Action::UnloadModel
@@ -90,6 +104,7 @@ fn assert_nothing_is_refused(control: &AccessControl, session: &Session) {
             | Action::ManagePrincipals
             | Action::ManageRoles
             | Action::ManageBindings
+            | Action::ManageConnections
             | Action::ChangePolicy => Resource::Engine,
         };
         if let Err(error) = control.authorize(session, action, resource) {
@@ -104,6 +119,7 @@ fn nothing_is_refused_to_the_owner() {
     let mine = PeerAccount::Unix { uid: 4242 };
     let control = personal_site(&workspace, mine.clone());
     let owner = control.login_bound(&peer(mine), None).unwrap();
+    connect_notes(&control, &owner);
     assert_nothing_is_refused(&control, &owner);
 }
 
@@ -115,6 +131,7 @@ fn nothing_is_refused_to_the_first_administrator() {
     let mine = PeerAccount::Unix { uid: 4242 };
     let control = personal_site(&converted, mine.clone());
     let owner = control.login_bound(&peer(mine), None).unwrap();
+    connect_notes(&control, &owner);
     control
         .become_enterprise(&owner, "site-admin", &password)
         .unwrap();
@@ -134,6 +151,7 @@ fn nothing_is_refused_to_the_first_administrator() {
     )
     .unwrap();
     let admin = control.login_person("site-admin", &password).unwrap();
+    connect_notes(&control, &admin);
     assert_nothing_is_refused(&control, &admin);
 }
 

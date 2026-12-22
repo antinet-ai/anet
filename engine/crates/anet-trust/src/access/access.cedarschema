@@ -10,11 +10,18 @@ entity Program in [Role] {
 entity Engine;
 entity Task;
 entity Model;
+// A folder or database models may answer from, with those it is for
+// (specs/0170, CNX-14).
+entity Connection {
+    everyone: Bool,
+    people: Set<Person>,
+    programs: Set<Program>,
+};
 
 action LoadModel, ImportBundle, ReadDecisionRecords, ExportTrainingData,
     PromoteModel, RollBackModel, StartTraining, ShredRecords, ChangeSettings,
     ExportSecurityLog, ManagePrincipals, ManageRoles, ChangePolicy, ReadModels,
-    UnloadModel, ManageBindings appliesTo {
+    UnloadModel, ManageBindings, ManageConnections appliesTo {
     principal: [Person, Program],
     resource: [Engine],
     context: { time: Long },
@@ -38,6 +45,12 @@ action Decide, ReadExplanation, ActOnDecision, ChangeThreshold appliesTo {
 action Chat, Embed appliesTo {
     principal: [Person, Program],
     resource: [Model],
+    context: { time: Long },
+};
+
+action UseConnection appliesTo {
+    principal: [Person, Program],
+    resource: [Connection],
     context: { time: Long },
 };
 

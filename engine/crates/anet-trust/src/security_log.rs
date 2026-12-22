@@ -255,6 +255,11 @@ pub enum SecurityEventKind {
     ServeStopped,
     PeerRefused,
     BindingChanged,
+    /// A folder or database was opened to the site's models, its users
+    /// changed, or it was removed (specs/0170, CNX-13).
+    ConnectionAdded,
+    ConnectionChanged,
+    ConnectionRemoved,
     RequestRefused,
     ModelUnloaded,
     TaskLoaded,
@@ -330,6 +335,9 @@ impl SecurityEventKind {
             Self::ServeStopped => "serve_stopped",
             Self::PeerRefused => "peer_refused",
             Self::BindingChanged => "binding_changed",
+            Self::ConnectionAdded => "connection_added",
+            Self::ConnectionChanged => "connection_changed",
+            Self::ConnectionRemoved => "connection_removed",
             Self::RequestRefused => "request_refused",
             Self::ModelUnloaded => "model_unloaded",
             Self::TaskLoaded => "task_loaded",
@@ -396,6 +404,9 @@ impl SecurityEventKind {
             | Self::AccessRefused
             | Self::PolicyError
             | Self::BindingChanged
+            | Self::ConnectionAdded
+            | Self::ConnectionChanged
+            | Self::ConnectionRemoved
             | Self::ProgramRequest => EventCategory::Access,
             Self::ServeStarted
             | Self::ServeStopRequested
@@ -447,6 +458,9 @@ impl SecurityEventKind {
             | Self::ServeStopRequested
             | Self::ServeStopped
             | Self::BindingChanged
+            | Self::ConnectionAdded
+            | Self::ConnectionChanged
+            | Self::ConnectionRemoved
             | Self::ModelUnloaded
             | Self::TaskLoaded
             | Self::TaskUnloaded
@@ -532,6 +546,9 @@ impl SecurityEventKind {
             Self::ServeStopped => "The local service stopped",
             Self::PeerRefused => "Refused a connection whose peer could not be identified",
             Self::BindingChanged => "Changed a binding from a peer account to a principal",
+            Self::ConnectionAdded => "Connected something that models may read",
+            Self::ConnectionChanged => "Changed who may use a connection",
+            Self::ConnectionRemoved => "Removed a connection",
             Self::RequestRefused => "Refused a request that exceeded a bound",
             Self::ModelUnloaded => "Unloaded a model from the service",
             Self::TaskLoaded => "Loaded a decision task on the service",

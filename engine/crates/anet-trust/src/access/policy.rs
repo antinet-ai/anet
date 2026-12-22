@@ -24,8 +24,12 @@ const ENGINE_TYPE: &str = "Engine";
 const ENGINE_ID: &str = "site";
 const TASK_TYPE: &str = "Task";
 const MODEL_TYPE: &str = "Model";
+const CONNECTION_TYPE: &str = "Connection";
 const ACTION_TYPE: &str = "Action";
 const PURPOSE_ATTRIBUTE: &str = "purpose";
+const EVERYONE_ATTRIBUTE: &str = "everyone";
+const PEOPLE_ATTRIBUTE: &str = "people";
+const PROGRAMS_ATTRIBUTE: &str = "programs";
 const TIME_CONTEXT: &str = "time";
 const ID_ANNOTATION: &str = "id";
 const SITE_ID_PREFIX: &str = "site-";
@@ -163,6 +167,34 @@ impl PolicyEngine {
                 entities.push(Entity::new_no_attrs(uid.clone(), HashSet::new()));
                 uid
             }
+            ResourceEntity::Connection {
+                name,
+                is_for_everyone,
+                people,
+                programs,
+            } => {
+                let uid = uid(CONNECTION_TYPE, name)?;
+                let attributes = HashMap::from([
+                    (
+                        EVERYONE_ATTRIBUTE.to_string(),
+                        RestrictedExpression::new_bool(*is_for_everyone),
+                    ),
+                    (
+                        PEOPLE_ATTRIBUTE.to_string(),
+                        principal_set(PrincipalKind::Person, people)?,
+                    ),
+                    (
+                        PROGRAMS_ATTRIBUTE.to_string(),
+                        principal_set(PrincipalKind::Program, programs)?,
+                    ),
+                ]);
+                let connection =
+                    Entity::new(uid.clone(), attributes, HashSet::new()).map_err(|error| {
+                        policy_error(format!("connection {name} is not a valid entity: {error}"))
+                    })?;
+                entities.push(connection);
+                uid
+            }
             ResourceEntity::Principal { name, kind } => {
                 if *name == principal.name {
                     principal_uid.clone()
@@ -226,6 +258,22 @@ fn uid(type_name: &str, id: &str) -> Result<EntityUid, AccessError> {
 
 fn role_uid(role: Role) -> Result<EntityUid, AccessError> {
     uid(ROLE_TYPE, role.name())
+}
+
+fn principal_set(
+    kind: PrincipalKind,
+    names: &[String],
+) -> Result<RestrictedExpression, AccessError> {
+    let members = names
+        .iter()
+        .map(|name| {
+            Ok(RestrictedExpression::new_entity_uid(uid(
+                kind.entity_type(),
+                name,
+            )?))
+        })
+        .collect::<Result<Vec<_>, AccessError>>()?;
+    Ok(RestrictedExpression::new_set(members))
 }
 
 fn principal_uid(principal: &PrincipalRecord) -> Result<EntityUid, AccessError> {
@@ -345,6 +393,7 @@ mod tests {
             ReadModels,
             UnloadModel,
             ManageBindings,
+            ManageConnections,
         ];
         let task_actions = [Decide, ReadExplanation, ActOnDecision, ChangeThreshold];
         let model_actions = [Chat, Embed];
@@ -408,6 +457,7 @@ mod tests {
                     RollBackModel,
                     ShredRecords,
                     ChangeSettings,
+                    ManageConnections,
                     Chat,
                     Embed,
                     ReadModels,
@@ -510,6 +560,7 @@ mod tests {
                     kind: other.kind,
                 },
                 Action::Chat | Action::Embed => ResourceEntity::Model("assistant".to_string()),
+                Action::UseConnection => connection_for(true, &[], &[]),
                 Action::Decide
                 | Action::ReadExplanation
                 | Action::ActOnDecision
@@ -530,6 +581,44 @@ mod tests {
                 assert!(!permits(lower), "{} may {action} too", lower.name());
             }
         }
+    }
+
+    fn connection_for(everyone: bool, people: &[&str], programs: &[&str]) -> ResourceEntity {
+        let owned = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        ResourceEntity::Connection {
+            name: "notes".to_string(),
+            is_for_everyone: everyone,
+            people: owned(people),
+            programs: owned(programs),
+        }
+    }
+
+    /// specs/0170, CNX-14: a connection is for those it names, whatever
+    /// their roles are, and no site policy opens it to others.
+    #[test]
+    fn a_connection_is_used_only_by_those_it_is_for() {
+        let engine = PolicyEngine::new().unwrap();
+        let policies = engine
+            .combine("permit(principal, action, resource);")
+            .unwrap();
+        let admin = person("admin", &Role::ALL);
+        let ada = person("ada", &[Role::Observer]);
+        let shop = program("shop", ProgramPurpose::Product);
+        // A program that has a person's name is not that person.
+        let ada_program = program("ada", ProgramPurpose::Product);
+        let may_use = |principal: &PrincipalRecord, connection: &ResourceEntity| {
+            let action = Action::UseConnection;
+            allowed(&engine, &policies, principal, action, connection, None)
+        };
+        let for_everyone = connection_for(true, &[], &[]);
+        for principal in [&admin, &ada, &shop, &ada_program] {
+            assert!(may_use(principal, &for_everyone), "{}", principal.name);
+        }
+        let for_two = connection_for(false, &["ada"], &["shop"]);
+        assert!(may_use(&ada, &for_two) && may_use(&shop, &for_two));
+        assert!(!may_use(&admin, &for_two) && !may_use(&ada_program, &for_two));
+        let for_nobody = connection_for(false, &[], &[]);
+        assert!(!may_use(&admin, &for_nobody) && !may_use(&shop, &for_nobody));
     }
 
     /// ACC-17: sessions and passwords: one's own always, another's only as

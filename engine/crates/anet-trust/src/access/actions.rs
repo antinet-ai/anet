@@ -30,10 +30,12 @@ pub enum Action {
     UnloadModel,
     ManageBindings,
     Embed,
+    ManageConnections,
+    UseConnection,
 }
 
 impl Action {
-    pub const ALL: [Action; 24] = [
+    pub const ALL: [Action; 26] = [
         Action::LoadModel,
         Action::Decide,
         Action::ReadExplanation,
@@ -58,6 +60,8 @@ impl Action {
         Action::UnloadModel,
         Action::ManageBindings,
         Action::Embed,
+        Action::ManageConnections,
+        Action::UseConnection,
     ];
 
     /// Declared in the schema for the training-loop spec, with no
@@ -96,13 +100,16 @@ impl Action {
             Action::UnloadModel => "UnloadModel",
             Action::ManageBindings => "ManageBindings",
             Action::Embed => "Embed",
+            Action::ManageConnections => "ManageConnections",
+            Action::UseConnection => "UseConnection",
         }
     }
 
     /// Permitted checks of these actions are recorded (ACC-19); the four
     /// decision actions are carried by the decision records already, and a
-    /// chat, an embedding or a models listing happens per request
-    /// (specs/0015, SRV-24; specs/0023, VEN-21).
+    /// chat, an embedding, a models listing or the use of a connection happens
+    /// per request (specs/0015, SRV-24; specs/0023, VEN-21; specs/0170,
+    /// CNX-13, which records each call instead).
     pub fn is_recorded_when_permitted(self) -> bool {
         !matches!(
             self,
@@ -113,6 +120,7 @@ impl Action {
                 | Action::Chat
                 | Action::ReadModels
                 | Action::Embed
+                | Action::UseConnection
         )
     }
 }
@@ -131,6 +139,7 @@ pub enum Resource<'a> {
     Task(&'a str),
     Principal(&'a str),
     Model(&'a str),
+    Connection(&'a str),
 }
 
 impl Resource<'_> {
@@ -140,6 +149,7 @@ impl Resource<'_> {
             Resource::Task(name) => OwnedResource::Task(name.to_string()),
             Resource::Principal(name) => OwnedResource::Principal(name.to_string()),
             Resource::Model(name) => OwnedResource::Model(name.to_string()),
+            Resource::Connection(name) => OwnedResource::Connection(name.to_string()),
         }
     }
 }
@@ -150,6 +160,7 @@ pub enum OwnedResource {
     Task(String),
     Principal(String),
     Model(String),
+    Connection(String),
 }
 
 impl fmt::Display for OwnedResource {
@@ -159,6 +170,7 @@ impl fmt::Display for OwnedResource {
             OwnedResource::Task(name) => write!(formatter, "Task::{name:?}"),
             OwnedResource::Principal(name) => write!(formatter, "Principal::{name:?}"),
             OwnedResource::Model(name) => write!(formatter, "Model::{name:?}"),
+            OwnedResource::Connection(name) => write!(formatter, "Connection::{name:?}"),
         }
     }
 }
@@ -168,6 +180,15 @@ impl fmt::Display for OwnedResource {
 pub(crate) enum ResourceEntity {
     Engine,
     Task(String),
-    Principal { name: String, kind: PrincipalKind },
+    Principal {
+        name: String,
+        kind: PrincipalKind,
+    },
     Model(String),
+    Connection {
+        name: String,
+        is_for_everyone: bool,
+        people: Vec<String>,
+        programs: Vec<String>,
+    },
 }

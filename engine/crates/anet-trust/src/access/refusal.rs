@@ -45,6 +45,7 @@ impl AccessLevel {
             | Action::ActOnDecision
             | Action::Chat
             | Action::Embed
+            | Action::UseConnection
             | Action::ReadModels => AccessLevel::Operator,
             Action::LoadModel
             | Action::UnloadModel
@@ -63,6 +64,7 @@ impl AccessLevel {
             | Action::ChangePolicy
             | Action::EndSession
             | Action::ChangePassword
+            | Action::ManageConnections
             | Action::ManageBindings => AccessLevel::Admin,
         }
     }
@@ -123,6 +125,8 @@ fn deed(action: Action) -> &'static str {
         Action::UnloadModel => "unload models",
         Action::ManageBindings => "manage programs' accounts",
         Action::Embed => "make embeddings",
+        Action::ManageConnections => "add or remove connections",
+        Action::UseConnection => "use this connection",
     }
 }
 
@@ -134,13 +138,19 @@ pub(crate) fn message(
     action: Action,
     resource: &OwnedResource,
 ) -> String {
+    if let OwnedResource::Connection(connection) = resource {
+        return format!(
+            "the connection {connection:?} is not for {principal:?}; an admin names who may use it with `--for` in `anet connect`"
+        );
+    }
     let level = AccessLevel::that_permits(action);
     let deed = deed(action);
     let on = match resource {
         OwnedResource::Engine => String::new(),
-        OwnedResource::Task(name) | OwnedResource::Model(name) | OwnedResource::Principal(name) => {
-            format!(" (on {name:?})")
-        }
+        OwnedResource::Task(name)
+        | OwnedResource::Model(name)
+        | OwnedResource::Principal(name)
+        | OwnedResource::Connection(name) => format!(" (on {name:?})"),
     };
     let level_name = level.name();
     let Some(held) = held else {

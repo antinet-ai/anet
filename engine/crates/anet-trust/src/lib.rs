@@ -20,10 +20,11 @@ mod windows_acl;
 pub mod windows_security;
 
 pub use access::{
-    AccessConfig, AccessControl, AccessLevel, Action, Binding, Clock, ModelLimits, Password,
-    PeerAccount, PeerIdentity, Permit, PrincipalKind, ProgramPurpose, Resource, Role, ServeDevice,
-    ServePriority, ServeSettings, Session, SessionId, Settings, SiteProfile, SystemClock,
-    TaskDevice, TaskSettings, client_authority_digest, role_words, roles_named,
+    AccessConfig, AccessControl, AccessLevel, Action, Binding, Clock, Connection, ConnectionSource,
+    ConnectionUsers, ModelLimits, Password, PeerAccount, PeerIdentity, Permit, PrincipalKind,
+    ProgramPurpose, Resource, Role, ServeDevice, ServePriority, ServeSettings, Session, SessionId,
+    Settings, SiteProfile, SystemClock, TaskDevice, TaskSettings, client_authority_digest,
+    role_words, roles_named,
 };
 pub use bundle::VerifiedBundle;
 pub use digest::{Sha256Digest, Sha256Stream};

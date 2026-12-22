@@ -187,6 +187,16 @@ pub enum AccessError {
     AccountTaken { account: String, program: String },
     #[error("No binding exists for account {0}")]
     UnknownBinding(String),
+    #[error("{0:?} cannot name a connection; use 1 to 64 lowercase letters, digits and hyphens")]
+    InvalidConnectionName(String),
+    #[error("No connection is named {0:?}")]
+    UnknownConnection(String),
+    #[error(
+        "A connection named {0:?} already reads something else; remove it first with `anet disconnect`, or give this one another name"
+    )]
+    ConnectionExists(String),
+    #[error("The site has {0} connections, the most it can have; remove one first")]
+    TooManyConnections(usize),
     #[error("A site signing key already exists; it is created once")]
     SiteSigningKeyExists,
     #[error("No site signing key has been created; a SecurityAdmin creates it with anet-access")]
