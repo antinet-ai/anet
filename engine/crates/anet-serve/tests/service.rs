@@ -3115,6 +3115,29 @@ async fn the_console_and_its_browser_session() {
         .await;
     assert_eq!(status, 204, "{}", String::from_utf8_lossy(&body));
 
+    // specs/0165, OWN-8: accounts are not managed over the network.
+    for (method, path) in [
+        ("GET", "/v1/people"),
+        ("POST", "/v1/people"),
+        ("PUT", "/v1/people/operator/roles"),
+        ("DELETE", "/v1/people/operator"),
+        ("GET", "/v1/programs"),
+        ("POST", "/v1/programs"),
+        ("DELETE", "/v1/programs/vendor-product"),
+    ] {
+        let (status, _, body) = other
+            .send_with_headers(
+                method,
+                path,
+                &[("cookie", &pair), ("x-anet-request", "1")],
+                None,
+            )
+            .await;
+        let body = String::from_utf8_lossy(&body).into_owned();
+        assert_eq!(status, 403, "{method} {path}: {body}");
+        assert!(body.contains("anet person"), "{method} {path}: {body}");
+    }
+
     // Logout clears the cookie and ends the session.
     let (status, _, _) = other
         .send_with_headers(

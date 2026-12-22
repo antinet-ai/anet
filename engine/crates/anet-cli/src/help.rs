@@ -152,6 +152,41 @@ site key.",
         in_prompt: true,
     },
     CommandHelp {
+        name: "person",
+        purpose: "the people of an enterprise site",
+        usage: &[
+            "person add <name> [role]... --as <administrator>",
+            "person role <name> <role>... --as <administrator>",
+            "person list --as <administrator>",
+            "person remove <name> --as <administrator>",
+        ],
+        explanation: "\
+A role is one of three, and a person added without one is an operator:
+  operator   chats, asks for decisions and acts on them
+  engineer   also adds, loads and replaces models, but does not act on decisions
+  admin      everything, people and settings included
+`role` replaces the roles a person has, and several may be given. A site that
+separates duties can use Observer, Supervisor, ConfigureAdmin and SecurityAdmin
+as well.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "program",
+        purpose: "the programs that may use an enterprise site",
+        usage: &[
+            "program add <name> [--account <computer account>] --as <administrator>",
+            "program list --as <administrator>",
+            "program remove <name> --as <administrator>",
+        ],
+        explanation: "\
+A program is known by the computer account it runs as, yours unless --account
+names another, so it needs no key or password. It may load models, chat,
+embed and ask for decisions. The account must be able to open the service's socket, which for an
+installed service on Linux means being in the group anet. Programs on other
+machines, and programs that sign in with a key, are added with anet-access.",
+        in_prompt: true,
+    },
+    CommandHelp {
         name: "setup",
         purpose: "set up a site",
         usage: &[
@@ -162,8 +197,9 @@ site key.",
 A personal site needs no name or password: you sign in as your computer
 account. anet pull and anet chat set one up on their own.
 With --enterprise, the site has people with passwords and roles. It creates the
-first SecurityAdmin, or turns a personal site into an enterprise one and keeps
-its models, and prints once the two keys the site's auditor needs.
+first administrator, who can do everything, or turns a personal site into an
+enterprise one and keeps its models, and prints once the two keys the site's
+auditor needs. anet person and anet program add everyone else.
 The home is --home, else $ANET_HOME, else anet/site in the platform's data
 folder, or ~/.anet where an older site already is.",
         in_prompt: true,

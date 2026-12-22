@@ -3,6 +3,8 @@
 //! named by the service's executable path, which an update changes.
 
 mod acl;
+
+pub(crate) use acl::account_sid;
 mod runtime;
 
 pub use runtime::{cap_this_process, run_as_service};
@@ -197,7 +199,7 @@ pub async fn install(budget: Budget, admin: Option<&str>) -> Result<(), ServiceE
     wait_for_health(&socket(), LOG_COMMAND).await?;
     eprintln!(
         "anet: release {} runs as the service {ACCOUNT} under {VIRTUAL_ACCOUNT}.\n\
-         Programs reach it at {PIPE} once their account is bound with anet-access.\n\
+         Programs reach it at {PIPE} once `anet program add <name> --account <account>` names their account.\n\
          The site's data is in {}.",
         release.number,
         home.display()

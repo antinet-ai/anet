@@ -35,7 +35,7 @@ fn bytes(model: &Value, field: &str) -> u64 {
 }
 
 /// Rows under a heading, each column as wide as its widest cell.
-fn table(heading: &[&str], rows: &[Vec<String>]) -> String {
+pub(crate) fn table(heading: &[&str], rows: &[Vec<String>]) -> String {
     let mut widths: Vec<usize> = heading.iter().map(|title| title.chars().count()).collect();
     for row in rows {
         for (width, cell) in widths.iter_mut().zip(row) {

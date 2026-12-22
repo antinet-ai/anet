@@ -182,6 +182,14 @@ pub enum ServeError {
     ConsoleUnknown,
     #[error("A request made with the session cookie must carry x-anet-request: 1")]
     CrossSiteRequest,
+    #[error(
+        "People and programs are managed on the machine that runs the service, with `anet person` and `anet program`"
+    )]
+    AccountsOverNetwork,
+    #[error(
+        "This is a personal site, so everything on it is already yours; to give other people and programs access, turn it into an enterprise site with `anet stop` and `anet setup --enterprise`"
+    )]
+    AccountsOnPersonalSite,
 }
 
 /// A caller without the permission is refused as such wherever the check
@@ -236,8 +244,25 @@ impl ServeError {
             | ServeError::Pipeline(PipelineError::Access(AccessError::Refused { .. }))
             | ServeError::Records(RecordsError::Access(AccessError::Refused { .. }))
             | ServeError::StopNotOffered
-            | ServeError::CrossSiteRequest => 403,
-            ServeError::Access(AccessError::Settings { .. }) => 400,
+            | ServeError::CrossSiteRequest
+            | ServeError::AccountsOverNetwork => 403,
+            ServeError::Access(
+                AccessError::Settings { .. }
+                | AccessError::UnknownRole(_)
+                | AccessError::InvalidPrincipalName { .. }
+                | AccessError::NotAPerson(_)
+                | AccessError::NotAProgram(_)
+                | AccessError::PasswordLength { .. }
+                | AccessError::PasswordBlocked { .. }
+                | AccessError::NetworkBinding,
+            ) => 400,
+            ServeError::Access(AccessError::UnknownPrincipal(_)) => 404,
+            ServeError::Access(
+                AccessError::PrincipalExists(_)
+                | AccessError::AccountTaken { .. }
+                | AccessError::LastSecurityAdmin,
+            )
+            | ServeError::AccountsOnPersonalSite => 409,
             ServeError::Access(
                 AccessError::LoginRefused
                 | AccessError::SessionEnded
@@ -352,7 +377,13 @@ impl ServeError {
             ServeError::Budget(_) => "budget",
             ServeError::NoIdleModel => "no_idle_model",
             ServeError::ShuttingDown => "shutting_down",
+            ServeError::Access(AccessError::UnknownPrincipal(_)) => "unknown_account",
+            ServeError::Access(AccessError::PrincipalExists(_)) => "name_taken",
+            ServeError::Access(AccessError::AccountTaken { .. }) => "account_taken",
+            ServeError::Access(AccessError::LastSecurityAdmin) => "last_administrator",
             ServeError::Access(_) => "access",
+            ServeError::AccountsOverNetwork => "accounts_over_network",
+            ServeError::AccountsOnPersonalSite => "accounts_on_personal_site",
             ServeError::Store(StoreError::BundleNotFound(_)) => "bundle_not_found",
             ServeError::Store(StoreError::BundleLoaded(_)) => "bundle_loaded",
             ServeError::Store(StoreError::BundleIsBase { .. }) => "bundle_is_base",

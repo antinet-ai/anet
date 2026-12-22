@@ -3,6 +3,7 @@
 //! checked under the rules and answered in the OpenAI chat-completions
 //! shape or, on `/v1/messages`, the Anthropic Messages shape.
 
+mod accounts;
 mod audio;
 mod board;
 mod body;
@@ -50,7 +51,7 @@ use anet_trust::{
 use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use bytes::Bytes;
 use std::collections::HashMap;
@@ -398,6 +399,17 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/login", post(login))
         .route("/v1/logout", post(logout))
         .route("/v1/password", post(console::change_password))
+        .route(
+            "/v1/people",
+            get(accounts::people).post(accounts::add_person),
+        )
+        .route("/v1/people/{name}", delete(accounts::remove_person))
+        .route("/v1/people/{name}/roles", put(accounts::set_person_roles))
+        .route(
+            "/v1/programs",
+            get(accounts::programs).post(accounts::add_program),
+        )
+        .route("/v1/programs/{name}", delete(accounts::remove_program))
         .route("/console/", get(console::index))
         .route("/console/{*path}", get(console::file))
         .route("/v1/models", get(models))

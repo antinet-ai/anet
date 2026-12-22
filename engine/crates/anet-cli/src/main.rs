@@ -3,6 +3,7 @@
 //! client of the socket or pipe, so the service's rules apply to the
 //! person at the keyboard exactly as to a program.
 
+mod accounts;
 mod budget;
 mod chat;
 mod help;
@@ -189,6 +190,8 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
         "board" => board(rest).await,
         "import" => import(rest).await,
         "pull" => pull::pull(rest).await,
+        "person" => accounts::person(rest).await,
+        "program" => accounts::program(rest).await,
         "audit" => audit(rest),
         "typed" => typed(rest).await,
         unknown => Err(CliError::Usage(help::unknown_command(unknown))),
@@ -287,6 +290,8 @@ struct Options {
     description: Option<String>,
     home: Option<PathBuf>,
     admin: Option<String>,
+    /// `anet program add --account`: the computer account the program runs as.
+    account: Option<String>,
     socket_group: Option<String>,
     board_port: Option<String>,
     service: bool,
@@ -386,6 +391,7 @@ impl Options {
                 "--description" => options.description = Some(value("--description")?),
                 "--home" => options.home = Some(PathBuf::from(value("--home")?)),
                 "--admin" => options.admin = Some(value("--admin")?),
+                "--account" => options.account = Some(value("--account")?),
                 "--socket-group" => options.socket_group = Some(value("--socket-group")?),
                 "--board-port" => options.board_port = Some(value("--board-port")?),
                 "--service" => options.service = true,

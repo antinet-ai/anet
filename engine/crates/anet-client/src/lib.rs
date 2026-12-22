@@ -305,6 +305,61 @@ impl Client {
         self.request_json("GET", "/v1/status", None).await
     }
 
+    /// The people of an enterprise site and the roles each holds.
+    pub async fn people(&mut self) -> Result<Vec<serde_json::Value>, AnetError> {
+        self.listed("/v1/people").await
+    }
+
+    /// `roles` are `operator`, `engineer`, `admin` or the standard role names.
+    pub async fn add_person(
+        &mut self,
+        name: &str,
+        password: &str,
+        roles: &[&str],
+    ) -> Result<(), AnetError> {
+        let person = serde_json::json!({ "name": name, "password": password, "roles": roles });
+        self.request_json("POST", "/v1/people", Some(&person))
+            .await?;
+        Ok(())
+    }
+
+    /// Replaces the roles the person holds.
+    pub async fn set_person_roles(&mut self, name: &str, roles: &[&str]) -> Result<(), AnetError> {
+        let path = format!("/v1/people/{}/roles", segment(name));
+        self.request_json("PUT", &path, Some(&serde_json::json!({ "roles": roles })))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn remove_person(&mut self, name: &str) -> Result<(), AnetError> {
+        self.request_json("DELETE", &format!("/v1/people/{}", segment(name)), None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn programs(&mut self) -> Result<Vec<serde_json::Value>, AnetError> {
+        self.listed("/v1/programs").await
+    }
+
+    /// Whatever runs as `account`, `{"os": "unix", "uid": 1000}` or
+    /// `{"os": "windows", "sid": "S-1-..."}`, signs in as the program.
+    pub async fn add_program(
+        &mut self,
+        name: &str,
+        account: &serde_json::Value,
+    ) -> Result<(), AnetError> {
+        let program = serde_json::json!({ "name": name, "account": account });
+        self.request_json("POST", "/v1/programs", Some(&program))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn remove_program(&mut self, name: &str) -> Result<(), AnetError> {
+        self.request_json("DELETE", &format!("/v1/programs/{}", segment(name)), None)
+            .await?;
+        Ok(())
+    }
+
     pub async fn tasks(&mut self) -> Result<Vec<serde_json::Value>, AnetError> {
         self.listed("/v1/tasks").await
     }
