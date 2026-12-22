@@ -292,3 +292,7 @@ mod tests;
 #[cfg(test)]
 #[path = "engine_reasoning_tests.rs"]
 mod reasoning_tests;
+
+#[cfg(test)]
+#[path = "engine_tool_tests.rs"]
+mod tool_tests;

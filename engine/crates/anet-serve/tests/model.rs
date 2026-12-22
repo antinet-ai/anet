@@ -823,6 +823,8 @@ async fn the_listing_estimates_what_a_load_reserves() {
     let estimated = model["estimated_bytes"].as_u64().unwrap();
     assert!(estimated > model["bytes"].as_u64().unwrap(), "{model}");
     assert_eq!(model["loaded"], false);
+    // specs/0170 TCL-1: the test model's template writes tools and calls.
+    assert_eq!(model["has_own_tool_format"], true, "{model}");
     // specs/0077 EFM-10: with no store limit set, a load reserves the
     // model, its context and the state of one whole context for its
     // stored prefixes, in whole megabytes.
@@ -1185,13 +1187,8 @@ async fn tool_calls_follow_the_schema_on_the_test_model() {
     let (status, body) = post_chat(capped).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["choices"][0]["finish_reason"], "length", "{body}");
-    assert!(
-        body["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap()
-            .starts_with('{'),
-        "{body}"
-    );
+    let text = body["choices"][0]["message"]["content"].as_str().unwrap();
+    assert!(!text.contains("tool_call"), "{body}");
     assert!(
         body["choices"][0]["message"].get("tool_calls").is_none(),
         "{body}"
@@ -1318,7 +1315,7 @@ async fn messages_tool_use_on_the_test_model() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["stop_reason"], "tool_use", "{body}");
     let block = &body["content"][0];
-    assert_eq!(block["type"], "tool_use");
+    assert_eq!(block["type"], "tool_use", "{body}");
     assert!(block["id"].as_str().unwrap().starts_with("toolu_"));
     assert_eq!(block["name"], "get_weather");
     assert!(block["input"]["city"].is_string(), "{body}");

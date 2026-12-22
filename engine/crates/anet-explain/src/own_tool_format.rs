@@ -1,0 +1,431 @@
+//! The tool format a model brings in its chat template (specs/0170, TCL-1 and TCL-2): whether it
+//! has one, the prompt of a conversation with tools, and what binds and reads the calls.
+
+use std::collections::{HashMap, HashSet};
+
+use anet_gguf::{GgufError, GgufHeader, MetadataArray, MetadataValue};
+use anet_lm::model::{AddBos, LmModel};
+use anet_lm::token::LmToken;
+use anet_lm::token_type::LmTokenAttr;
+use anet_lm::tool_format::{ToolAnswerReader, ToolFormat, ToolFormatError};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::call_constraint::CallConstraint;
+use crate::errors::ToolCallError;
+use crate::sampler_config::ReasoningEffort;
+use crate::tool_conversation::{
+    role_of, MessageRole, ToolChoice, ToolConversation, CALLS_KEY, CONTENT_KEY, FAILED_RESULT_KEY,
+    REASONING_KEY,
+};
+use crate::tool_schema::{with_any_arguments, with_loosened_parameters};
+
+const CHAT_TEMPLATE_KEY: &str = "tokenizer.chat_template";
+const TRIAL_TOOL: &str = "anet_trial_tool";
+const THINKING_VARIABLE: &str = "enable_thinking";
+const REASONING_EFFORT_VARIABLE: &str = "reasoning_effort";
+
+/// What the library returns for one rendered conversation.
+#[derive(Debug, Deserialize)]
+struct RenderedConversation {
+    prompt: String,
+    grammar: String,
+    grammar_lazy: bool,
+    triggers: Vec<CallTrigger>,
+    generation_prompt: String,
+    format_id: i32,
+    parser: String,
+}
+
+/// What starts a call: a word, or a pattern where the format has no fixed word.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct CallTrigger {
+    pub(crate) word: Option<String>,
+    pub(crate) pattern: String,
+}
+
+/// What an answer to a request with tools is held to.
+#[derive(Debug)]
+pub(crate) struct RenderedCalls {
+    pub(crate) grammar: String,
+    pub(crate) triggers: Vec<CallTrigger>,
+    pub(crate) generation_prompt: String,
+}
+
+/// How an answer with tools in effect is generated and read.
+pub(crate) struct CallReading {
+    /// `None` where the format has nothing that starts a call, so that nothing can bind it
+    /// (TCL-3).
+    pub(crate) constraint: Option<CallConstraint>,
+    /// Whether the constraint holds from the answer's first token.
+    pub(crate) must_call: bool,
+    pub(crate) reader: ToolAnswerReader,
+    pub(crate) triggers: Vec<CallTrigger>,
+}
+
+/// The settings of a request that its template reads.
+pub(crate) struct TemplateSettings<'request> {
+    pub(crate) variables: Option<&'request HashMap<String, bool>>,
+    pub(crate) reasoning_effort: Option<ReasoningEffort>,
+}
+
+impl TemplateSettings<'_> {
+    const NONE: TemplateSettings<'static> = TemplateSettings {
+        variables: None,
+        reasoning_effort: None,
+    };
+}
+
+/// Whether the model of a file brings its own tool format, from the file's header alone (TCL-1).
+pub fn has_own_tool_format(header: &GgufHeader) -> Result<bool, GgufError> {
+    let Some(template) = header.string(CHAT_TEMPLATE_KEY)? else {
+        return Ok(false);
+    };
+    let bos_token = special_token(header, "tokenizer.ggml.bos_token_id")?;
+    let eos_token = special_token(header, "tokenizer.ggml.eos_token_id")?;
+    Ok(OwnToolFormat::of(template, bos_token, eos_token).is_some())
+}
+
+/// The text of the token a header key names; empty where the file names none, as the runtime reads
+/// it.
+fn special_token<'header>(
+    header: &'header GgufHeader,
+    id_key: &str,
+) -> Result<&'header str, GgufError> {
+    let Some(id) = header.u32(id_key)? else {
+        return Ok("");
+    };
+    let text = match header.get("tokenizer.ggml.tokens") {
+        Some(MetadataValue::Array(MetadataArray::String(tokens))) => {
+            usize::try_from(id).ok().and_then(|index| tokens.get(index))
+        }
+        _ => None,
+    };
+    Ok(text.map_or("", String::as_str))
+}
+
+pub(crate) struct OwnToolFormat {
+    format: ToolFormat,
+}
+
+impl OwnToolFormat {
+    /// The tool format of `template`, or `None` when it has none: a trial tool must reach the
+    /// prompt, and the library must build a grammar for a call to it (TCL-1).
+    pub(crate) fn of(template: &str, bos_token: &str, eos_token: &str) -> Option<Self> {
+        let format = ToolFormat::new(template, bos_token, eos_token).ok()?;
+        let own = Self { format };
+        let rendered = own
+            .rendered(
+                &trial_messages(),
+                &trial_tools(),
+                Choice::Required,
+                false,
+                &TemplateSettings::NONE,
+            )
+            .ok()?;
+        let has_one = rendered.prompt.contains(TRIAL_TOOL) && !rendered.grammar.is_empty();
+        has_one.then_some(own)
+    }
+
+    fn rendered(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+        choice: Choice,
+        several_calls: bool,
+        settings: &TemplateSettings<'_>,
+    ) -> Result<RenderedConversation, ToolCallError> {
+        let mut variables = serde_json::Map::new();
+        for (name, value) in settings.variables.into_iter().flatten() {
+            variables.insert(name.clone(), Value::Bool(*value));
+        }
+        if let Some(effort) = settings.reasoning_effort {
+            variables.insert(
+                REASONING_EFFORT_VARIABLE.to_string(),
+                Value::from(effort.template_value()),
+            );
+        }
+        let thinks = variables.get(THINKING_VARIABLE) != Some(&Value::Bool(false));
+        let request = json!({
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": choice.name(),
+            "parallel_tool_calls": several_calls,
+            "enable_thinking": thinks,
+            "template_variables": variables,
+        });
+        let rendered = self
+            .format
+            .render(&request.to_string())
+            .map_err(ToolCallError::from)?;
+        serde_json::from_str(&rendered).map_err(|_| ToolCallError::Render)
+    }
+
+    /// The prompt of `messages` with the conversation's tools.
+    pub(crate) fn prompt(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+        settings: &TemplateSettings<'_>,
+    ) -> Result<String, ToolCallError> {
+        let messages: Vec<Value> = messages.iter().map(as_the_template_reads_it).collect();
+        Ok(self
+            .rendered(&messages, tools, Choice::NoCall, false, settings)?
+            .prompt)
+    }
+
+    /// What binds and reads the calls of an answer. The tools' own schemas are tried first; where
+    /// the library cannot build a grammar for them, looser ones bind what they can, and the
+    /// service's check of each call does the rest (TCL-4).
+    pub(crate) fn call_reading(
+        &self,
+        model: &LmModel,
+        conversation: &ToolConversation,
+        settings: &TemplateSettings<'_>,
+    ) -> Result<CallReading, ToolCallError> {
+        let messages: Vec<Value> = conversation
+            .messages
+            .iter()
+            .map(as_the_template_reads_it)
+            .collect();
+        let tools = conversation.callable_tools();
+        let attempt =
+            |tools: &[Value]| self.reading_of(model, &messages, tools, conversation, settings);
+        attempt(&tools)
+            .or_else(|_| attempt(&with_loosened_parameters(&tools)))
+            .or_else(|_| attempt(&with_any_arguments(&tools)))
+    }
+
+    fn reading_of(
+        &self,
+        model: &LmModel,
+        messages: &[Value],
+        tools: &[Value],
+        conversation: &ToolConversation,
+        settings: &TemplateSettings<'_>,
+    ) -> Result<CallReading, ToolCallError> {
+        let several_calls = conversation.several_calls;
+        let free = self.rendered(messages, tools, Choice::Free, several_calls, settings)?;
+        let must_call = conversation.choice != ToolChoice::Auto;
+        let triggers = free.triggers.clone();
+        let rendered = if must_call {
+            self.rendered(messages, tools, Choice::Required, several_calls, settings)?
+        } else {
+            free
+        };
+        let reader = ToolAnswerReader::new(
+            rendered.format_id,
+            &rendered.generation_prompt,
+            &rendered.parser,
+        )?;
+        let calls = RenderedCalls {
+            grammar: rendered.grammar,
+            triggers: rendered.triggers,
+            generation_prompt: rendered.generation_prompt,
+        };
+        let constraint = if must_call {
+            if calls.grammar.is_empty() || rendered.grammar_lazy {
+                return Err(ToolCallError::Grammar);
+            }
+            Some(CallConstraint::from_the_first_token(
+                model, &calls, &triggers,
+            )?)
+        } else if calls.grammar.is_empty() || calls.triggers.is_empty() {
+            None
+        } else {
+            Some(CallConstraint::from_the_first_call(model, &calls)?)
+        };
+        Ok(CallReading {
+            constraint,
+            must_call,
+            reader,
+            triggers,
+        })
+    }
+
+    /// The tokens only the template may write to mark a call or a result (TCL-7): those it writes
+    /// around a trial call and its result that are not ordinary text, and the single tokens that
+    /// start a call. The reasoning markers are left out, since a result may well quote them.
+    pub(crate) fn marker_tokens(
+        &self,
+        model: &LmModel,
+        reasoning_markers: &[LmToken],
+    ) -> Result<HashSet<LmToken>, ToolCallError> {
+        let mut messages = trial_messages();
+        messages.push(json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": "trial0001",
+                "type": "function",
+                "function": { "name": TRIAL_TOOL, "arguments": { "text": "trial" } }
+            }]
+        }));
+        messages.push(json!({
+            "role": "tool",
+            "name": TRIAL_TOOL,
+            "tool_call_id": "trial0001",
+            "content": "trial"
+        }));
+        let rendered = self.rendered(
+            &messages,
+            &trial_tools(),
+            Choice::Free,
+            false,
+            &TemplateSettings::NONE,
+        )?;
+        let tokens_of = |text: &str| {
+            model
+                .str_to_token(text, AddBos::Never)
+                .map_err(|_| ToolCallError::Tokens)
+        };
+        let mut markers = HashSet::new();
+        for token in tokens_of(&rendered.prompt)? {
+            if model.token_attr(token).contains(LmTokenAttr::UserDefined)
+                && !is_whitespace(model, token)?
+            {
+                markers.insert(token);
+            }
+        }
+        for word in rendered
+            .triggers
+            .iter()
+            .filter_map(|trigger| trigger.word.as_deref())
+        {
+            if let [token] = tokens_of(word.trim())?.as_slice() {
+                markers.insert(*token);
+            }
+        }
+        for marker in reasoning_markers {
+            markers.remove(marker);
+        }
+        Ok(markers)
+    }
+}
+
+fn is_whitespace(model: &LmModel, token: LmToken) -> Result<bool, ToolCallError> {
+    let text = model
+        .token_to_piece_bytes(token, 256, true, None)
+        .map_err(|_| ToolCallError::Tokens)?;
+    Ok(text.iter().all(u8::is_ascii_whitespace))
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Choice {
+    NoCall,
+    Free,
+    Required,
+}
+
+impl Choice {
+    fn name(self) -> &'static str {
+        match self {
+            Self::NoCall => "none",
+            Self::Free => "auto",
+            Self::Required => "required",
+        }
+    }
+}
+
+fn trial_messages() -> Vec<Value> {
+    vec![json!({ "role": "user", "content": "trial" })]
+}
+
+fn trial_tools() -> Vec<Value> {
+    vec![json!({
+        "type": "function",
+        "function": {
+            "name": TRIAL_TOOL,
+            "description": "trial",
+            "parameters": {
+                "type": "object",
+                "properties": { "text": { "type": "string" } },
+                "required": ["text"]
+            }
+        }
+    })]
+}
+
+/// A message in the fields chat templates know. None of them has one for a call that failed, so
+/// the result itself says it.
+fn as_the_template_reads_it(message: &Value) -> Value {
+    let mut message = message.clone();
+    if role_of(&message) == MessageRole::Tool && message[FAILED_RESULT_KEY] == Value::Bool(true) {
+        message[CONTENT_KEY] =
+            Value::String(json!({ "error": message[CONTENT_KEY].clone() }).to_string());
+    }
+    if let Some(fields) = message.as_object_mut() {
+        fields.remove(FAILED_RESULT_KEY);
+    }
+    message
+}
+
+/// Every text of the tools, calls and results of a conversation, keys included: the fields a
+/// token of the format may not be spelled in (TCL-7).
+pub(crate) fn tool_texts<'texts>(
+    tools: &'texts [Value],
+    messages: &'texts [Value],
+) -> Vec<&'texts str> {
+    let mut texts = Vec::new();
+    for tool in tools {
+        push_texts(tool, &mut texts);
+    }
+    for message in messages {
+        if let Some(calls) = message.get(CALLS_KEY) {
+            push_texts(calls, &mut texts);
+        }
+        if role_of(message) == MessageRole::Tool {
+            push_texts(message, &mut texts);
+        }
+    }
+    texts
+}
+
+fn push_texts<'value>(value: &'value Value, texts: &mut Vec<&'value str>) {
+    match value {
+        Value::String(text) => texts.push(text),
+        Value::Array(items) => items.iter().for_each(|item| push_texts(item, texts)),
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                texts.push(key);
+                push_texts(field, texts);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+/// `messages` with every text a person or a program wrote replaced by `placeholder`, which shows
+/// the control tokens the template writes by itself (specs/0018, CTL-1).
+pub(crate) fn with_placeholder_texts(messages: &[Value], placeholder: &str) -> Vec<Value> {
+    messages
+        .iter()
+        .map(|message| {
+            let mut message = message.clone();
+            for key in [CONTENT_KEY, REASONING_KEY] {
+                if let Some(Value::String(text)) = message.get_mut(key) {
+                    if !text.is_empty() {
+                        *text = placeholder.to_string();
+                    }
+                }
+            }
+            message
+        })
+        .collect()
+}
+
+impl From<ToolFormatError> for ToolCallError {
+    fn from(error: ToolFormatError) -> Self {
+        match error {
+            ToolFormatError::Template | ToolFormatError::Render => Self::Render,
+            ToolFormatError::Reader => Self::Reader,
+            ToolFormatError::Answer => Self::Answer,
+            ToolFormatError::Grammar => Self::Grammar,
+            ToolFormatError::NulByte | ToolFormatError::NotUtf8 => Self::Text,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "own_tool_format_tests.rs"]
+mod tests;

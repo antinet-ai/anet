@@ -164,6 +164,17 @@ fn description(model: &Value) -> String {
                 .as_u64()
                 .map(|tokens| format!("{tokens} tokens")),
         ),
+        (
+            "tool calls",
+            model["has_own_tool_format"].as_bool().map(|is_own| {
+                if is_own {
+                    "in the model's own format"
+                } else {
+                    "in a format Antinet gives it"
+                }
+                .to_string()
+            }),
+        ),
         ("size", Some(file_size(bytes(model, "bytes")))),
         (
             "memory",
@@ -348,7 +359,8 @@ mod tests {
             "estimated_bytes": 3_865_470_566u64, "loaded": true, "version": 1,
             "owned_by": "site", "digest": "ab12", "media": [],
             "family": "qwen3", "parameters": 4_022_468_096u64, "parameter_size": "4B",
-            "quantization": "Q4_K_M", "context_length": 40960
+            "quantization": "Q4_K_M", "context_length": 40960,
+            "has_own_tool_format": true
         })
     }
 
@@ -376,6 +388,7 @@ mod tests {
              parameters   4B\n\
              quantization Q4_K_M\n\
              context      40960 tokens\n\
+             tool calls   in the model's own format\n\
              size         2.4 GB\n\
              memory       3.6 GB when loaded\n\
              version      1\n\

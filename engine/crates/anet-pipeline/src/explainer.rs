@@ -154,6 +154,7 @@ impl Explainer for ModelExplainer {
             system_prompt: Some(self.system_prompt.clone()),
             history: Vec::new(),
             user_message: explanation_user_message(request),
+            tools: None,
             media: Vec::new(),
             sampler_config: self.sampler.clone(),
             max_response_tokens: Some(self.cap),

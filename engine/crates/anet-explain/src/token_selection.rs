@@ -2,13 +2,15 @@
 //! request has one, its grammar (specs/0063, GRD-1 to GRD-6 and GRD-11 to
 //! GRD-13).
 
+use std::collections::VecDeque;
+
 use anet_lm::context::LmContext;
 use anet_lm::model::{AddBos, LmModel};
 use anet_lm::sampling::LmSampler;
 use anet_lm::token::data_array::LmTokenDataArray;
 use anet_lm::token::LmToken;
 
-use crate::errors::{GenerationFailure, TokenSelectionError};
+use crate::errors::{GenerationFailure, TokenSelectionError, ToolCallError};
 use crate::grammar_engine::TokenConstraint;
 use crate::tokenizer::is_control_token;
 
@@ -119,6 +121,30 @@ impl ThinkingGate {
     }
 }
 
+fn is_white_space(model: &LmModel, token: LmToken) -> Result<bool, TokenSelectionError> {
+    if model.is_eog_token(token) {
+        return Ok(false);
+    }
+    let text = model
+        .token_to_piece_bytes(token, 64, true, None)
+        .map_err(|_| TokenSelectionError::ToolCalls(ToolCallError::Tokens))?;
+    Ok(text.iter().all(u8::is_ascii_whitespace))
+}
+
+/// Which part of an answer its grammar speaks of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GrammarScope {
+    /// The answer after the thinking block, which the answer must reach
+    /// (specs/0063, GRD-13).
+    WholeAnswer,
+    /// The tool calls the answer may hold after the thinking block; an
+    /// answer without one is complete (specs/0170, TCL-3).
+    CallsAfterThinking,
+    /// The whole turn, its thinking block included, up to the tool call it
+    /// must end in (specs/0170, TCL-3).
+    TurnWithCalls,
+}
+
 /// How many tokens an answer may spend inside its thinking block, and how
 /// many it has spent; the markers themselves are not counted (specs/0136,
 /// TBG-1 and TBG-2).
@@ -216,6 +242,7 @@ impl TokenSelector {
     pub(crate) fn constrained(
         chain: LmSampler,
         grammar: Box<dyn TokenConstraint>,
+        scope: GrammarScope,
         order: GrammarOrder,
         gate: ThinkingGate,
         budget: Option<ThinkingBudget>,
@@ -223,6 +250,10 @@ impl TokenSelector {
         Self::Constrained(ConstrainedSelector {
             chain,
             grammar,
+            scope,
+            settled: VecDeque::new(),
+            call_started: false,
+            space_written: false,
             order,
             gate,
             budget,
@@ -349,6 +380,11 @@ impl BudgetedThinking {
 pub(crate) struct ConstrainedSelector {
     chain: LmSampler,
     grammar: Box<dyn TokenConstraint>,
+    scope: GrammarScope,
+    /// Tokens the answer goes on with whatever the model prefers.
+    settled: VecDeque<LmToken>,
+    call_started: bool,
+    space_written: bool,
     order: GrammarOrder,
     gate: ThinkingGate,
     budget: Option<ThinkingBudget>,
@@ -362,6 +398,10 @@ impl ConstrainedSelector {
         ctx: &LmContext,
         logits_at: LogitsAt,
     ) -> Result<SelectedToken, TokenSelectionError> {
+        if self.scope == GrammarScope::TurnWithCalls {
+            return self.select_in_turn(ctx, logits_at);
+        }
+        let withheld = self.scope == GrammarScope::WholeAnswer;
         match self.gate {
             ThinkingGate::Open(markers) => {
                 let budget_spent = self.budget.is_some_and(|budget| budget.is_spent());
@@ -377,10 +417,7 @@ impl ConstrainedSelector {
                     budget.count_thinking_token();
                 }
                 self.counts.kept_tokens += 1;
-                Ok(SelectedToken {
-                    token,
-                    withheld: true,
-                })
+                Ok(SelectedToken { token, withheld })
             }
             ThinkingGate::MayOpen(markers) => {
                 let chain_choice = self.chain_choice(ctx, logits_at)?;
@@ -390,13 +427,51 @@ impl ConstrainedSelector {
                     self.counts.kept_tokens += 1;
                     return Ok(SelectedToken {
                         token: chain_choice,
-                        withheld: true,
+                        withheld,
                     });
                 }
                 self.gate = ThinkingGate::Closed;
                 self.select_under_grammar(ctx, logits_at, Some(chain_choice))
             }
             ThinkingGate::Closed => self.select_under_grammar(ctx, logits_at, None),
+        }
+    }
+
+    /// The next token of a turn the grammar covers from its first token: the
+    /// thinking block is under the grammar like the rest, and its budget
+    /// closes it as it does without a grammar.
+    fn select_in_turn(
+        &mut self,
+        ctx: &LmContext,
+        logits_at: LogitsAt,
+    ) -> Result<SelectedToken, TokenSelectionError> {
+        if let Some(token) = self.settled.pop_front() {
+            return self.keep_under_grammar(token);
+        }
+        match self.gate {
+            ThinkingGate::Open(markers) if self.budget.is_some_and(|budget| budget.is_spent()) => {
+                self.gate = ThinkingGate::Closed;
+                self.keep_under_grammar(markers.close)
+            }
+            ThinkingGate::Open(markers) => {
+                let selected = self.select_under_grammar(ctx, logits_at, None)?;
+                if selected.token == markers.close {
+                    self.gate = ThinkingGate::Closed;
+                } else if let Some(budget) = self.budget.as_mut() {
+                    budget.count_thinking_token();
+                }
+                Ok(selected)
+            }
+            ThinkingGate::MayOpen(markers) => {
+                let choice = self.chain_choice(ctx, logits_at)?;
+                if choice == markers.open && self.grammar.accepts(choice)? {
+                    self.gate = ThinkingGate::Open(markers);
+                    return self.select_under_grammar(ctx, logits_at, Some(choice));
+                }
+                self.gate = ThinkingGate::Closed;
+                self.select_owed_call(ctx, logits_at, Some(choice))
+            }
+            ThinkingGate::Closed => self.select_owed_call(ctx, logits_at, None),
         }
     }
 
@@ -442,7 +517,44 @@ impl ConstrainedSelector {
             }
             GrammarOrder::MaskFirst => self.masked_choice(ctx, logits_at)?,
         };
+        self.keep_under_grammar(token)
+    }
 
+    /// The next token of a turn that must hold a tool call and whose thinking
+    /// is over. The call is started here and not left to the model: a small
+    /// model that would rather answer first invents what the tool was to
+    /// tell it, and one that then ends its answer never calls at all
+    /// (specs/0170, TCL-3). `choice` is the chain's, where it is known.
+    fn select_owed_call(
+        &mut self,
+        ctx: &LmContext,
+        logits_at: LogitsAt,
+        choice: Option<LmToken>,
+    ) -> Result<SelectedToken, TokenSelectionError> {
+        let start = self.grammar.required_start().to_vec();
+        let Some((first, rest)) = start.split_first().filter(|_| !self.call_started) else {
+            return self.select_under_grammar(ctx, logits_at, choice);
+        };
+        let choice = match choice {
+            Some(choice) => choice,
+            None => self.chain_choice(ctx, logits_at)?,
+        };
+        if choice == *first {
+            self.call_started = true;
+            return self.select_under_grammar(ctx, logits_at, Some(choice));
+        }
+        // Many templates put a line break before a call.
+        let is_space_before_the_call = !self.space_written && is_white_space(ctx.model, choice)?;
+        if is_space_before_the_call || !self.grammar.accepts(*first)? {
+            self.space_written = true;
+            return self.select_under_grammar(ctx, logits_at, Some(choice));
+        }
+        self.call_started = true;
+        self.settled.extend(rest);
+        self.keep_under_grammar(*first)
+    }
+
+    fn keep_under_grammar(&mut self, token: LmToken) -> Result<SelectedToken, TokenSelectionError> {
         self.grammar.advance(token)?;
         self.counts.grammar_advances += 1;
         self.chain.accept(token);

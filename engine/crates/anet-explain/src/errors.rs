@@ -140,6 +140,9 @@ pub enum LoadModelError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum InitWorkerError {
+    #[error(transparent)]
+    ToolCalls(#[from] ToolCallError),
+
     #[error("The block drafter could not start: {0}")]
     Drafter(String),
     #[error("Context size must be greater than 0")]
@@ -217,6 +220,10 @@ pub enum Refusal {
         "Assistant message {message} of the history holds the model's reasoning markup in a form the engine cannot read; send its reasoning apart from its content"
     )]
     UnreadableReasoningInHistory { message: u32 },
+    #[error(
+        "A tool, a call or a result spells a token with which the model marks calls and results, which only its chat template may write, so the conversation was refused"
+    )]
+    ToolMarkerInToolText,
 }
 
 /// The kind of a medium, for refusals (specs/0026).
@@ -313,6 +320,11 @@ pub enum GenerationFailure {
     #[error("the model wrote a channel header the engine cannot read: {header:?}")]
     UnreadableChannelHeader { header: String },
 
+    /// The model wrote a tool call its own format does not allow, or an
+    /// answer the format's reader refuses (specs/0170, TCL-4 and TCL-10).
+    #[error("the model wrote a tool call the engine cannot read")]
+    UnreadableToolCall,
+
     /// Any other error after the prompt was read, with its cause, so the
     /// caller never takes a failed answer for a finished one (specs/0077,
     /// EFM-1).
@@ -333,6 +345,9 @@ pub enum EmitError {
 
     #[error("the answer could not be read into reasoning and answer")]
     Reasoning(#[source] GenerationFailure),
+
+    #[error("the answer's tool calls could not be read")]
+    ToolCall(#[source] GenerationFailure),
 }
 
 impl GenerationFailure {
@@ -367,6 +382,27 @@ pub enum TokenSelectionError {
 
     #[error("Could not look up the thinking markers in the vocabulary: {0}")]
     ThinkingMarkers(#[from] anet_lm::StringToTokenError),
+
+    #[error(transparent)]
+    ToolCalls(#[from] ToolCallError),
+}
+
+/// The step of a request with tools that failed in the model's own tool
+/// format (specs/0170, TCL-10). None carries text of the conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ToolCallError {
+    #[error("The model's chat template cannot render this conversation with its tools")]
+    Render,
+    #[error("The grammar of the tool calls cannot be built or cannot go on")]
+    Grammar,
+    #[error("What reads the model's tool calls cannot be built")]
+    Reader,
+    #[error("The answer does not follow the model's tool format")]
+    Answer,
+    #[error("The conversation holds text the chat library cannot take")]
+    Text,
+    #[error("The model's vocabulary could not be read for its tool format")]
+    Tokens,
 }
 
 /// Why a step over several sequences, or a change to what a sequence
@@ -431,6 +467,9 @@ pub(crate) enum EngineRequestError {
 
     #[error(transparent)]
     Sampler(#[from] SamplerError),
+
+    #[error(transparent)]
+    ToolCalls(#[from] ToolCallError),
 
     #[error(transparent)]
     Refused(Refusal),
@@ -534,6 +573,9 @@ pub enum ShiftError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
+    #[error(transparent)]
+    ToolCalls(#[from] ToolCallError),
+
     #[error("Template failed to render: {0}")]
     MiniJinja(#[from] minijinja::Error),
 

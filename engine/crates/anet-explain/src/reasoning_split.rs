@@ -20,6 +20,9 @@ const CHANNEL_CONSTRAIN_TEXT: &str = "<|constrain|>";
 /// The longest header a channel message may have before `<|message|>`.
 pub(crate) const MAX_CHANNEL_HEADER_BYTES: usize = 256;
 
+/// What names the recipient of a message in its header.
+const RECIPIENT_TEXT: &str = " to=";
+
 /// The role every generated channel message carries.
 const ASSISTANT_ROLE: &str = "assistant";
 
@@ -101,12 +104,27 @@ pub(crate) enum TokenPlace {
     /// A marker or a header: in neither part, still one of the answer's
     /// tokens.
     Hidden,
+    /// Part of a message to a tool.
+    Call,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChannelBody {
     Analysis,
     Answer,
+    /// A message to a tool (specs/0170, TCL-9).
+    Call,
+}
+
+/// What an answer may hold besides reasoning, which decides how its first
+/// token and its message headers are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnswerContent {
+    Text,
+    /// Text under the grammar of the request.
+    UnderGrammar,
+    /// Text and calls of the tools in effect.
+    TextAndCalls,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +150,7 @@ pub(crate) struct ReasoningReader {
     format: Option<ReasoningFormat>,
     state: ReaderState,
     reasoning_tokens: u32,
+    reads_calls: bool,
 }
 
 impl ReasoningReader {
@@ -142,12 +161,14 @@ impl ReasoningReader {
     pub(crate) fn for_prompt(
         model: &LmModel,
         format: Option<ReasoningFormat>,
-        has_grammar: bool,
+        content: AnswerContent,
         prompt_tail: &[LmToken],
     ) -> Self {
         let state = match format {
             None => ReaderState::Plain,
-            Some(ReasoningFormat::Channel(_)) if has_grammar => ReaderState::Plain,
+            Some(ReasoningFormat::Channel(_)) if content == AnswerContent::UnderGrammar => {
+                ReaderState::Plain
+            }
             Some(ReasoningFormat::Channel(_)) => ReaderState::ChannelHeader {
                 text: String::new(),
                 tokens: 0,
@@ -159,7 +180,15 @@ impl ReasoningReader {
                 }
             }
         };
-        Self::starting_in(format, state)
+        Self {
+            reads_calls: content == AnswerContent::TextAndCalls,
+            ..Self::starting_in(format, state)
+        }
+    }
+
+    /// Whether this answer's calls are messages of their own.
+    pub(crate) fn calls_are_messages(&self) -> bool {
+        self.reads_calls && matches!(self.format, Some(ReasoningFormat::Channel(_)))
     }
 
     fn starting_in(format: Option<ReasoningFormat>, state: ReaderState) -> Self {
@@ -167,6 +196,7 @@ impl ReasoningReader {
             format,
             state,
             reasoning_tokens: 0,
+            reads_calls: false,
         }
     }
 
@@ -256,6 +286,11 @@ impl ReasoningReader {
                 TokenPlace::Answer,
                 false,
             ),
+            (ReaderState::ChannelBody(ChannelBody::Call), _) => (
+                ReaderState::ChannelBody(ChannelBody::Call),
+                TokenPlace::Call,
+                false,
+            ),
         };
         self.state = next;
         if counts_as_reasoning {
@@ -276,12 +311,19 @@ impl ReasoningReader {
         let tokens = tokens.saturating_add(1);
         match kind {
             TokenKind::ChannelMessage => {
-                let body = read_channel_header(header)?;
+                let body = if self.reads_calls && names_a_tool(header) {
+                    ChannelBody::Call
+                } else {
+                    read_channel_header(header)?
+                };
                 if body == ChannelBody::Analysis {
                     self.reasoning_tokens = self.reasoning_tokens.saturating_add(tokens);
                 }
                 self.state = ReaderState::ChannelBody(body);
-                Ok(TokenPlace::Hidden)
+                Ok(match body {
+                    ChannelBody::Call => TokenPlace::Call,
+                    ChannelBody::Analysis | ChannelBody::Answer => TokenPlace::Hidden,
+                })
             }
             TokenKind::ChannelEnd => {
                 header.push_str(CHANNEL_END_TEXT);
@@ -315,6 +357,18 @@ impl ReasoningReader {
     pub(crate) fn reasoning_tokens(&self) -> u32 {
         self.reasoning_tokens
     }
+}
+
+/// Whether a header sends its message to a tool: it names a recipient other
+/// than the assistant itself (specs/0170, TCL-9).
+fn names_a_tool(header: &str) -> bool {
+    header.split(RECIPIENT_TEXT).skip(1).any(|after| {
+        let recipient: &str = after
+            .split(|character: char| character.is_whitespace() || character == '<')
+            .next()
+            .unwrap_or_default();
+        !recipient.is_empty() && recipient != ASSISTANT_ROLE
+    })
 }
 
 fn unreadable_header(header: &str) -> GenerationFailure {
@@ -449,7 +503,7 @@ fn read_earlier_answer(
         match reader.read(kind, piece)? {
             TokenPlace::Reasoning => reasoning.push_str(piece),
             TokenPlace::Answer => answer.push_str(piece),
-            TokenPlace::Hidden => {}
+            TokenPlace::Hidden | TokenPlace::Call => {}
         }
         rest = after;
     }

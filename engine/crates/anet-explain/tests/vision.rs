@@ -135,6 +135,7 @@ fn request(user_message: String, media: Vec<MediaItem>) -> CompletionRequest {
         system_prompt: None,
         history: Vec::new(),
         user_message,
+        tools: None,
         media,
         sampler_config: SamplerPresets::greedy(),
         max_response_tokens: Some(NonZeroU32::new(6).unwrap()),

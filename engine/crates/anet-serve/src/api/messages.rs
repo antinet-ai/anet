@@ -3,10 +3,10 @@
 //! the same path, and the answer, the stream and the errors take the
 //! Messages shape, with tools translated both ways.
 
-use super::stream::{
-    FinishReason, Generation, ToolOutcome, collect_tool_answer, collect_tool_answer_for, random_id,
-};
+use super::stream::{FinishReason, Generation, random_id};
+use super::tool_answer::{ToolAnswerPiece, ToolAnswerStream, arguments_of};
 use super::tools::ToolPlan;
+use super::types::ToolCallObject;
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
 use super::{AppState, count_chat, failed_status, parse_body, start_chat};
 use crate::errors::ServeError;
@@ -601,53 +601,50 @@ fn thinking_block(generation: &Generation) -> Option<Value> {
         .map(|reasoning| json!({ "type": "thinking", "thinking": reasoning }))
 }
 
-/// A tool answer's blocks (VEN-18): the reasoning's `thinking` block, a
-/// text block for the reply, a `tool_use` block per call with its input as
-/// an object.
-fn tool_blocks(
-    outcome: &ToolOutcome,
-    thinking: Option<Value>,
-) -> Result<(Vec<Value>, &'static str), ServeError> {
-    let mut blocks: Vec<Value> = thinking.into_iter().collect();
-    if let Some(content) = &outcome.content {
-        blocks.push(json!({ "type": "text", "text": content }));
-    }
-    for call in &outcome.tool_calls {
-        let input: Value = serde_json::from_str(&call.function.arguments).map_err(|error| {
-            ServeError::Engine(format!("a call's arguments are not JSON: {error}"))
-        })?;
-        blocks.push(json!({
-            "type": "tool_use",
-            "id": call.id,
-            "name": call.function.name,
-            "input": input
-        }));
-    }
-    let reason = match outcome.finish_reason {
+/// A `tool_use` block, with the call's input as an object (VEN-18).
+fn tool_use_block(call: &ToolCallObject) -> Result<Value, ServeError> {
+    Ok(json!({
+        "type": "tool_use",
+        "id": call.id,
+        "name": call.function.name,
+        "input": arguments_of(call)?
+    }))
+}
+
+fn tool_stop_reason(reason: FinishReason) -> &'static str {
+    match reason {
         FinishReason::ToolCalls => "tool_use",
         FinishReason::Length => "max_tokens",
         FinishReason::Stop => "end_turn",
-    };
-    Ok((blocks, reason))
+    }
 }
 
+/// A tool answer's blocks (VEN-18): the reasoning's `thinking` block, a
+/// text block for the reply, a `tool_use` block per call.
 async fn tool_collected(
-    mut generation: Generation,
+    generation: Generation,
     model: String,
     id: String,
     plan: ToolPlan,
 ) -> Result<Response, ServeError> {
-    let outcome = collect_tool_answer(&mut generation, &plan, "toolu_").await?;
-    let (content, reason) = tool_blocks(&outcome, thinking_block(&generation))?;
+    let mut answer = ToolAnswerStream::new(generation, plan, "toolu_");
+    let outcome = answer.collect().await?;
+    let mut content: Vec<Value> = thinking_block(answer.generation()).into_iter().collect();
+    if let Some(text) = outcome.content {
+        content.push(json!({ "type": "text", "text": text }));
+    }
+    for call in &outcome.tool_calls {
+        content.push(tool_use_block(call)?);
+    }
     Ok(Json(MessageObject {
         id,
         kind: "message",
         role: "assistant",
         model,
         content,
-        stop_reason: Some(reason),
+        stop_reason: Some(tool_stop_reason(outcome.finish_reason)),
         stop_sequence: None,
-        usage: MessagesUsage::of(&generation),
+        usage: MessagesUsage::of(answer.generation()),
     })
     .into_response())
 }
@@ -763,24 +760,70 @@ impl<'sender> StreamedBlocks<'sender> {
     /// Sends one piece, in a block of its kind. Returns whether the client
     /// is still reading.
     fn deliver(&mut self, piece: AnswerPiece) -> bool {
-        let (kind, delta) = match piece {
-            AnswerPiece::Answer(text) => (
-                StreamedBlock::Text,
-                json!({ "type": "text_delta", "text": text }),
-            ),
-            AnswerPiece::Reasoning(thinking) => (
-                StreamedBlock::Thinking,
-                json!({ "type": "thinking_delta", "thinking": thinking }),
-            ),
-        };
-        let index = match self.open_block_of(kind) {
-            Some(index) => index,
-            None => return false,
-        };
+        match piece {
+            AnswerPiece::Answer(text) | AnswerPiece::HeldAnswer(text) => self.deliver_text(text),
+            AnswerPiece::Reasoning(thinking) => self.deliver_thinking(thinking),
+            // Only a request with tools in effect gets calls.
+            AnswerPiece::ToolCall(_) => true,
+        }
+    }
+
+    fn deliver_text(&mut self, text: String) -> bool {
+        self.deliver_delta(
+            StreamedBlock::Text,
+            json!({ "type": "text_delta", "text": text }),
+        )
+    }
+
+    fn deliver_thinking(&mut self, thinking: String) -> bool {
+        self.deliver_delta(
+            StreamedBlock::Thinking,
+            json!({ "type": "thinking_delta", "thinking": thinking }),
+        )
+    }
+
+    fn deliver_delta(&mut self, kind: StreamedBlock, delta: Value) -> bool {
+        match self.open_block_of(kind) {
+            Some(index) => self.send_delta(index, delta),
+            None => false,
+        }
+    }
+
+    fn send_delta(&self, index: usize, delta: Value) -> bool {
         send_event(
             self.tx,
             "content_block_delta",
             json!({ "type": "content_block_delta", "index": index, "delta": delta }),
+        )
+    }
+
+    /// Sends one call whole, in a block of its own.
+    fn deliver_call(&mut self, call: &ToolCallObject) -> bool {
+        if !self.close_open_block() {
+            return false;
+        }
+        let index = self.next_index;
+        self.next_index += 1;
+        send_event(
+            self.tx,
+            "content_block_start",
+            json!({
+                "type": "content_block_start",
+                "index": index,
+                "content_block": {
+                    "type": "tool_use",
+                    "id": call.id,
+                    "name": call.function.name,
+                    "input": {}
+                }
+            }),
+        ) && self.send_delta(
+            index,
+            json!({ "type": "input_json_delta", "partial_json": call.function.arguments }),
+        ) && send_event(
+            self.tx,
+            "content_block_stop",
+            json!({ "type": "content_block_stop", "index": index }),
         )
     }
 
@@ -834,15 +877,10 @@ impl<'sender> StreamedBlocks<'sender> {
     }
 }
 
-/// The streamed form of a tool answer (VEN-18): one block per text or
-/// call, each opened, delivered whole and closed, once the answer is
-/// parsed.
-fn tool_streamed(
-    mut generation: Generation,
-    model: String,
-    id: String,
-    plan: ToolPlan,
-) -> Response {
+/// The streamed form of a tool answer (VEN-18; specs/0170, TCL-5): the
+/// reasoning and the text as they come, and each call as one block that is
+/// opened, delivered whole and closed.
+fn tool_streamed(generation: Generation, model: String, id: String, plan: ToolPlan) -> Response {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
     tokio::spawn(async move {
         let start_usage = MessagesUsage::of(&generation);
@@ -853,56 +891,37 @@ fn tool_streamed(
         ) {
             return;
         }
-        let outcome = match collect_tool_answer_for(&tx, &mut generation, &plan, "toolu_").await {
-            Some(Ok(outcome)) => outcome,
-            Some(Err(error)) => {
-                tracing::error!(%error, "a tool answer could not be parsed");
-                return;
-            }
-            None => return,
-        };
-        let (blocks, reason) = match tool_blocks(&outcome, thinking_block(&generation)) {
-            Ok(blocks) => blocks,
-            Err(error) => {
-                tracing::error!(%error, "a tool answer could not be shaped");
-                return;
-            }
-        };
-        for (index, block) in blocks.into_iter().enumerate() {
-            let (start, delta) = if block["type"] == "text" {
-                (
-                    json!({ "type": "text", "text": "" }),
-                    json!({ "type": "text_delta", "text": block["text"] }),
-                )
-            } else if block["type"] == "thinking" {
-                (
-                    json!({ "type": "thinking", "thinking": "" }),
-                    json!({ "type": "thinking_delta", "thinking": block["thinking"] }),
-                )
-            } else {
-                (
-                    json!({ "type": "tool_use", "id": block["id"], "name": block["name"], "input": {} }),
-                    json!({ "type": "input_json_delta", "partial_json": block["input"].to_string() }),
-                )
+        let mut answer = ToolAnswerStream::new(generation, plan, "toolu_");
+        let mut blocks = StreamedBlocks::new(&tx);
+        loop {
+            let piece = match answer.next_for(&tx).await {
+                Some(Ok(Some(piece))) => piece,
+                Some(Ok(None)) => break,
+                Some(Err(error)) => {
+                    tracing::error!(%error, "a tool answer did not complete");
+                    return;
+                }
+                None => return,
             };
-            let delivered = send_event(
-                &tx,
-                "content_block_start",
-                json!({ "type": "content_block_start", "index": index, "content_block": start }),
-            ) && send_event(
-                &tx,
-                "content_block_delta",
-                json!({ "type": "content_block_delta", "index": index, "delta": delta }),
-            ) && send_event(
-                &tx,
-                "content_block_stop",
-                json!({ "type": "content_block_stop", "index": index }),
-            );
+            let delivered = match piece {
+                ToolAnswerPiece::Reasoning(thinking) => blocks.deliver_thinking(thinking),
+                ToolAnswerPiece::Text(text) => blocks.deliver_text(text),
+                ToolAnswerPiece::Call(call) => blocks.deliver_call(&call),
+            };
             if !delivered {
                 return;
             }
         }
-        message_end(&tx, reason, None, generation.usage().completion_tokens);
+        let reason = answer.finish_reason();
+        let closed = if reason == FinishReason::ToolCalls {
+            blocks.close_open_block()
+        } else {
+            blocks.close_with_text_block()
+        };
+        if closed {
+            let output_tokens = answer.generation().usage().completion_tokens;
+            message_end(&tx, tool_stop_reason(reason), None, output_tokens);
+        }
     });
     Sse::new(UnboundedReceiverStream::new(rx))
         .keep_alive(KeepAlive::default())

@@ -31,6 +31,8 @@ mod signed_bundle;
 pub mod stream;
 pub mod tasks;
 pub mod thinking_budget;
+mod tool_answer;
+mod tool_references;
 pub mod tools;
 pub mod typed;
 pub mod types;
@@ -653,6 +655,7 @@ fn model_object(info: crate::engine::ModelInfo) -> ModelObject {
         estimated_bytes: info.estimated_bytes,
         loaded: info.loaded,
         media: info.media,
+        has_own_tool_format: info.has_own_tool_format,
         description: info.description.map(Into::into),
     }
 }

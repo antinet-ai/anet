@@ -22,6 +22,7 @@ use anet_explain::memory::ContextUse;
 use anet_explain::prefix_park::{ParkTag, PrefixPark};
 use anet_explain::rank::{RankRequest, RankedDocument};
 use anet_explain::sampler_config::SamplerConfig;
+use anet_explain::tool_conversation::ToolConversation;
 use anet_npu_card::compiled::CompiledKind;
 use anet_trust::{
     AccessControl, BundleSummary, ModelRole, ModelStore, SecurityEvent, SecurityEventKind,
@@ -65,6 +66,10 @@ pub struct ModelInfo {
     /// What the model's file says about itself (specs/0156, CMD-15);
     /// `None` for a model whose file is not GGUF.
     pub description: Option<anet_gguf::ModelDescription>,
+    /// Whether tools are written and calls read in the format the model
+    /// brings (specs/0170, TCL-1); `None` for a model that answers no chat
+    /// in this engine.
+    pub has_own_tool_format: Option<bool>,
 }
 
 /// The runtime a language model loads in.
@@ -105,20 +110,10 @@ pub struct Conversation {
     /// The media behind the markers in the messages, in marker order
     /// (specs/0026, VIS-3).
     pub media: Vec<MediaItem>,
-    /// With tools in effect, the conversation as the model's own chat
-    /// template takes it (specs/0095, CTC-1).
-    pub template_tools: Option<TemplateTools>,
-}
-
-/// A request with tools as a chat template reads it (specs/0095, CTC-1):
-/// every message in the OpenAI shape, with calls as `tool_calls` and their
-/// results as `tool` messages, and each tool's definition. A runtime that
-/// takes tools as a grammar has them already in the system prompt and the
-/// sampler, and does not read this.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TemplateTools {
-    pub messages: Vec<serde_json::Value>,
-    pub tools: Vec<serde_json::Value>,
+    /// Where tools are in effect, or the messages hold calls or results,
+    /// the conversation as the model's own chat template takes it
+    /// (specs/0095, CTC-1; specs/0170, TCL-2).
+    pub tools: Option<ToolConversation>,
 }
 
 #[derive(Clone, Debug)]
@@ -323,18 +318,6 @@ pub trait ChatModel: Send + Sync + 'static {
     fn ensure_ready(&self) -> Result<(), ServeError> {
         Ok(())
     }
-
-    /// A request with tools in effect (specs/0095, CTC-6): a runtime that
-    /// renders tools with the model's own template reads `tools`; one that
-    /// takes them as a grammar finds them in `request` already.
-    fn complete_with_tools(
-        &self,
-        request: CompletionRequest,
-        tools: TemplateTools,
-    ) -> Result<RunningCompletion, ServeError> {
-        drop(tools);
-        self.complete(request)
-    }
 }
 
 /// Why a rerank failed: one document itself, named by its place, the
@@ -531,6 +514,7 @@ fn completion_request(
         system_prompt: conversation.system_prompt,
         history: conversation.history,
         user_message: conversation.user_message,
+        tools: conversation.tools,
         media: conversation.media,
         sampler_config: options.sampler,
         max_response_tokens: Some(options.max_tokens),
@@ -886,6 +870,13 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         let header = merged_header(&summary.part_paths).map_err(unreadable)?;
         let description = anet_gguf::ModelDescription::of_header(&header)
             .map_err(|error| unreadable(anet_explain::errors::MemoryError::from(error)))?;
+        let has_own_tool_format = if pooled {
+            None
+        } else {
+            let answer = anet_explain::has_own_tool_format(&header)
+                .map_err(|error| unreadable(anet_explain::errors::MemoryError::from(error)))?;
+            Some(answer)
+        };
         let estimate = LoadSettings::of(&settings)
             .estimate(&header, pooled)
             .map_err(unreadable)?;
@@ -954,6 +945,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             prefix_store_megabytes,
             host: ModelHost::Engine,
             description: Some(description),
+            has_own_tool_format,
         })
     }
 
@@ -1180,6 +1172,7 @@ fn board_model_info(name: &str, summary: BundleSummary, loaded: bool) -> ModelIn
         prefix_store_megabytes: 0,
         host: ModelHost::Board,
         description: None,
+        has_own_tool_format: None,
     }
 }
 
@@ -1203,6 +1196,7 @@ pub(crate) fn card_listing(
         prefix_store_megabytes: 0,
         host: ModelHost::NpuCard,
         description: None,
+        has_own_tool_format: None,
     }
 }
 
@@ -1237,6 +1231,7 @@ fn language_model_info(
         prefix_store_megabytes: 0,
         host: ModelHost::LanguageWorker(runtime),
         description: None,
+        has_own_tool_format: None,
     })
 }
 
@@ -1423,18 +1418,13 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         &self,
         session: &Session,
         name: &str,
-        mut conversation: Conversation,
+        conversation: Conversation,
         options: CompletionOptions,
     ) -> Result<CompletionHandle, ServeError> {
         let (chat, in_flight) = self.chat_model(name, options.keep_alive_seconds)?;
         let owner = session.cache_owner();
         let owner_completion = self.cache_owners.begin_completion(&owner);
-        let template_tools = conversation.template_tools.take();
-        let request = completion_request(conversation, options, &owner);
-        let running = match template_tools {
-            Some(tools) => chat.complete_with_tools(request, tools)?,
-            None => chat.complete(request)?,
-        };
+        let running = chat.complete(completion_request(conversation, options, &owner))?;
         let handle = CompletionHandle::new(
             running.completion,
             running.stop,
@@ -1672,6 +1662,7 @@ mod tests {
             prefix_store_megabytes: 0,
             host: ModelHost::Engine,
             description: None,
+            has_own_tool_format: None,
         };
         table.insert(
             name.to_string(),

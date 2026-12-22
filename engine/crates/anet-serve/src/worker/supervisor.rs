@@ -572,6 +572,7 @@ impl Connection {
                 WorkerMessage::Started {
                     prompt_tokens,
                     cached_tokens,
+                    reads_tool_calls,
                 } => match pending.get_mut(&request) {
                     Some(Pending::Completion(route)) => {
                         if cached_tokens > prompt_tokens {
@@ -587,6 +588,7 @@ impl Connection {
                             .send(Ok(CompletionStart {
                                 prompt_tokens,
                                 cached_tokens,
+                                reads_tool_calls,
                             }))
                             .is_err();
                     }
@@ -625,6 +627,19 @@ impl Connection {
                         abandoned = route.tokens.send(WriteOutput::Reasoning(text)).is_err();
                     }
                     _ => return Err(unexpected("a reasoning token")),
+                },
+                WorkerMessage::HeldText { text } => match pending.get_mut(&request) {
+                    Some(Pending::Completion(route)) if route.started.is_none() => {
+                        route.text.push_str(&text);
+                        abandoned = route.tokens.send(WriteOutput::HeldText(text)).is_err();
+                    }
+                    _ => return Err(unexpected("held-back text")),
+                },
+                WorkerMessage::ToolCall { call } => match pending.get_mut(&request) {
+                    Some(Pending::Completion(route)) if route.started.is_none() => {
+                        abandoned = route.tokens.send(WriteOutput::ToolCall(call)).is_err();
+                    }
+                    _ => return Err(unexpected("a tool call")),
                 },
                 WorkerMessage::Finished {
                     at_context_limit,

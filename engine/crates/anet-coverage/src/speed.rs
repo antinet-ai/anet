@@ -373,6 +373,7 @@ fn request(user_message: String, grammar: Option<GrammarSource>) -> CompletionRe
         system_prompt: None,
         history: Vec::new(),
         user_message,
+        tools: None,
         media: Vec::new(),
         sampler_config: sampler_config.sample(SampleStep::Greedy),
         max_response_tokens: Some(NonZeroU32::new(DECODED_TOKENS).expect("non-zero")),

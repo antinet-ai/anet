@@ -1,11 +1,13 @@
 //! A Responses answer as numbered server-sent events (specs/0050, RSP-6).
 
 use super::answer::{
-    Answer, Ending, OutputItem, function_call_item, item_status, message_item, text_part,
-    tool_items, usage,
+    Answer, Ending, OutputItem, call_item, function_call_item, item_status, message_item,
+    text_part, usage,
 };
-use crate::api::stream::{Generation, collect_tool_answer_for, random_id};
+use crate::api::stream::{Generation, random_id};
+use crate::api::tool_answer::{ToolAnswerPiece, ToolAnswerStream};
 use crate::api::tools::ToolPlan;
+use crate::errors::ServeError;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
@@ -77,18 +79,50 @@ impl Events {
         }
     }
 
-    /// One message item delivered whole: added, its text, done.
-    fn whole_message(&mut self, output_index: usize, id: &str, text: &str, status: &str) -> bool {
+    fn message_opened(&mut self, output_index: usize, id: &str) -> bool {
         self.send(
             "response.output_item.added",
             json!({ "output_index": output_index, "item": message_item(id, "in_progress", Vec::new()) }),
         ) && self.send(
             "response.content_part.added",
             json!({ "item_id": id, "output_index": output_index, "content_index": 0, "part": text_part("") }),
-        ) && self.send(
+        )
+    }
+
+    fn message_text(&mut self, output_index: usize, id: &str, text: &str) -> bool {
+        self.send(
             "response.output_text.delta",
             json!({ "item_id": id, "output_index": output_index, "content_index": 0, "delta": text, "logprobs": [] }),
-        ) && self.message_done(output_index, id, text, status)
+        )
+    }
+
+    /// One call delivered whole: added, its arguments, done.
+    fn whole_call(&mut self, output_index: usize, item: &OutputItem) -> bool {
+        let OutputItem::FunctionCall {
+            id,
+            call_id,
+            name,
+            arguments,
+        } = item
+        else {
+            return true;
+        };
+        self.send(
+            "response.output_item.added",
+            json!({
+                "output_index": output_index,
+                "item": function_call_item(id, call_id, name, "", "in_progress"),
+            }),
+        ) && self.send(
+            "response.function_call_arguments.delta",
+            json!({ "item_id": id, "output_index": output_index, "delta": arguments }),
+        ) && self.send(
+            "response.function_call_arguments.done",
+            json!({ "item_id": id, "output_index": output_index, "arguments": arguments }),
+        ) && self.send(
+            "response.output_item.done",
+            json!({ "output_index": output_index, "item": item.to_json() }),
+        )
     }
 
     fn message_done(&mut self, output_index: usize, id: &str, text: &str, status: &str) -> bool {
@@ -127,25 +161,14 @@ pub(super) fn streamed(mut generation: Generation, answer: Answer) -> Response {
                 return;
             }
         };
-        let opened = events.opened(&answer)
-            && events.send(
-                "response.output_item.added",
-                json!({ "output_index": 0, "item": message_item(&item_id, "in_progress", Vec::new()) }),
-            )
-            && events.send(
-                "response.content_part.added",
-                json!({ "item_id": item_id, "output_index": 0, "content_index": 0, "part": text_part("") }),
-            );
+        let opened = events.opened(&answer) && events.message_opened(0, &item_id);
         if !opened {
             return;
         }
         let mut text = String::new();
         while let Some(piece) = generation.next_text().await {
             text.push_str(&piece);
-            if !events.send(
-                "response.output_text.delta",
-                json!({ "item_id": item_id, "output_index": 0, "content_index": 0, "delta": piece, "logprobs": [] }),
-            ) {
+            if !events.message_text(0, &item_id, &piece) {
                 return;
             }
         }
@@ -165,74 +188,135 @@ pub(super) fn streamed(mut generation: Generation, answer: Answer) -> Response {
     sse(rx)
 }
 
-/// A tool answer as events once it is parsed: each item added, its text or
-/// its arguments in one delta, and done (RSP-6).
-pub(super) fn tool_streamed(
-    mut generation: Generation,
-    answer: Answer,
-    plan: ToolPlan,
-) -> Response {
+/// The items of a streamed tool answer: those that are done, and the
+/// message whose text is still coming.
+struct StreamedItems {
+    events: Events,
+    done: Vec<Value>,
+    open_message: Option<OpenMessage>,
+}
+
+struct OpenMessage {
+    id: String,
+    text: String,
+}
+
+impl StreamedItems {
+    /// Sends one piece. Returns whether the client is still reading.
+    fn deliver(&mut self, piece: ToolAnswerPiece) -> Result<bool, ServeError> {
+        match piece {
+            // The route carries no reasoning items (specs/0050, RSP-6).
+            ToolAnswerPiece::Reasoning(_) => Ok(true),
+            ToolAnswerPiece::Text(text) => {
+                let output_index = self.done.len();
+                if self.open_message.is_none() && !self.open_message(output_index)? {
+                    return Ok(false);
+                }
+                let Some(message) = &mut self.open_message else {
+                    return Ok(false);
+                };
+                message.text.push_str(&text);
+                Ok(self.events.message_text(output_index, &message.id, &text))
+            }
+            ToolAnswerPiece::Call(call) => {
+                if !self.close_message("completed") {
+                    return Ok(false);
+                }
+                let item = call_item(&call)?;
+                let delivered = self.events.whole_call(self.done.len(), &item);
+                self.done.push(item.to_json());
+                Ok(delivered)
+            }
+        }
+    }
+
+    fn open_message(&mut self, output_index: usize) -> Result<bool, ServeError> {
+        let id = random_id("msg_")?;
+        let opened = self.events.message_opened(output_index, &id);
+        self.open_message = Some(OpenMessage {
+            id,
+            text: String::new(),
+        });
+        Ok(opened)
+    }
+
+    fn close_message(&mut self, status: &str) -> bool {
+        let Some(OpenMessage { id, text }) = self.open_message.take() else {
+            return true;
+        };
+        let closed = self
+            .events
+            .message_done(self.done.len(), &id, &text, status);
+        self.done
+            .push(message_item(&id, status, vec![text_part(&text)]));
+        closed
+    }
+
+    fn failed(mut self, answer: &Answer, error: &ServeError) {
+        tracing::error!(%error, "a tool answer did not complete");
+        if let Some(OpenMessage { id, text }) = self.open_message.take() {
+            self.done
+                .push(message_item(&id, "incomplete", vec![text_part(&text)]));
+        }
+        self.events.failed(answer, self.done, error.to_string());
+    }
+}
+
+/// A tool answer as events: its text as it comes, and each call added, its
+/// arguments in one delta, and done (RSP-6; specs/0170, TCL-5).
+pub(super) fn tool_streamed(generation: Generation, answer: Answer, plan: ToolPlan) -> Response {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
     tokio::spawn(async move {
-        let mut events = Events {
-            tx,
-            next_sequence: 0,
+        let client = tx.clone();
+        let mut items = StreamedItems {
+            events: Events {
+                tx,
+                next_sequence: 0,
+            },
+            done: Vec::new(),
+            open_message: None,
         };
-        if !events.opened(&answer) {
+        if !items.events.opened(&answer) {
             return;
         }
-        let collected = collect_tool_answer_for(&events.tx, &mut generation, &plan, "call_").await;
-        let outcome = match collected {
-            Some(Ok(outcome)) => outcome,
-            Some(Err(error)) => {
-                tracing::error!(%error, "a tool answer could not be parsed");
-                events.failed(&answer, Vec::new(), error.to_string());
-                return;
-            }
-            None => return,
-        };
-        let ending = Ending::of(outcome.finish_reason);
-        let items = match tool_items(&outcome, item_status(ending)) {
-            Ok(items) => items,
-            Err(error) => {
-                tracing::error!(%error, "a tool answer could not be shaped");
-                events.failed(&answer, Vec::new(), error.to_string());
-                return;
-            }
-        };
-        for (output_index, item) in items.iter().enumerate() {
-            let delivered = match item {
-                OutputItem::Message { id, text, status } => {
-                    events.whole_message(output_index, id, text, status)
+        let mut tool_answer = ToolAnswerStream::new(generation, plan, "call_");
+        loop {
+            let piece = match tool_answer.next_for(&client).await {
+                Some(Ok(Some(piece))) => piece,
+                Some(Ok(None)) => break,
+                Some(Err(error)) => {
+                    items.failed(&answer, &error);
+                    return;
                 }
-                OutputItem::FunctionCall {
-                    id,
-                    call_id,
-                    name,
-                    arguments,
-                } => events.send(
-                    "response.output_item.added",
-                    json!({
-                        "output_index": output_index,
-                        "item": function_call_item(id, call_id, name, "", "in_progress"),
-                    }),
-                ) && events.send(
-                    "response.function_call_arguments.delta",
-                    json!({ "item_id": id, "output_index": output_index, "delta": arguments }),
-                ) && events.send(
-                    "response.function_call_arguments.done",
-                    json!({ "item_id": id, "output_index": output_index, "arguments": arguments }),
-                ) && events.send(
-                    "response.output_item.done",
-                    json!({ "output_index": output_index, "item": item.to_json() }),
-                ),
+                None => return,
             };
-            if !delivered {
-                return;
+            match items.deliver(piece) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    items.failed(&answer, &error);
+                    return;
+                }
             }
         }
-        let output = items.iter().map(OutputItem::to_json).collect();
-        events.finished(&answer, ending, output, usage(&generation));
+        // An answer without a call always has a message, if an empty one.
+        if items.done.is_empty() && items.open_message.is_none() {
+            match items.open_message(0) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    items.failed(&answer, &error);
+                    return;
+                }
+            }
+        }
+        let ending = Ending::of(tool_answer.finish_reason());
+        if items.close_message(item_status(ending)) {
+            let StreamedItems {
+                mut events, done, ..
+            } = items;
+            events.finished(&answer, ending, done, usage(tool_answer.generation()));
+        }
     });
     sse(rx)
 }

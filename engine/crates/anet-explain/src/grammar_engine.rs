@@ -268,6 +268,11 @@ pub(crate) trait TokenConstraint {
     fn mask(&mut self, candidates: &mut LmTokenDataArray) -> Result<(), TokenSelectionError>;
     /// Moves past `token`, which the constraint accepted.
     fn advance(&mut self, token: LmToken) -> Result<(), TokenSelectionError>;
+    /// The tokens that start what the answer must hold; empty where it must
+    /// hold nothing in particular, or there is no one way to start it.
+    fn required_start(&self) -> &[LmToken] {
+        &[]
+    }
 }
 
 /// A grammar compiled by llguidance.

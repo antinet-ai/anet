@@ -2,20 +2,52 @@
 
 use std::cmp::min;
 
+use serde_json::Value;
+
 use crate::chat::{Message, Role};
 use crate::errors::{Refusal, RenderError, ShiftError};
+use crate::tool_conversation::{role_of, MessageRole};
+
+/// A message as the shift sees it, in either form a conversation comes in.
+pub(crate) trait ShiftedMessage: Clone {
+    fn is_from_the_system(&self) -> bool;
+    fn is_from_the_user(&self) -> bool;
+}
+
+impl ShiftedMessage for Message {
+    fn is_from_the_system(&self) -> bool {
+        *self.role() == Role::System
+    }
+
+    fn is_from_the_user(&self) -> bool {
+        *self.role() == Role::User
+    }
+}
+
+/// A message of a conversation with tools (specs/0170). Calls and their
+/// results are neither the system's nor the user's, so they are dropped
+/// with the turn they belong to.
+impl ShiftedMessage for Value {
+    fn is_from_the_system(&self) -> bool {
+        role_of(self) == MessageRole::System
+    }
+
+    fn is_from_the_user(&self) -> bool {
+        role_of(self) == MessageRole::User
+    }
+}
 
 /// Drops the oldest turns the shift may drop, measuring the shortened
 /// conversation with `rendered_tokens`, until it takes at most half the
 /// context (SFT-1). It keeps the system message, the first exchange and the
 /// last two user messages with what follows them. A conversation still
 /// longer than the context is refused (SFT-2).
-pub(crate) fn shifted_messages(
-    messages: &[Message],
+pub(crate) fn shifted_messages<M: ShiftedMessage>(
+    messages: &[M],
     context_tokens: u32,
     conversation_has_media: bool,
-    rendered_tokens: impl Fn(&[Message]) -> Result<usize, RenderError>,
-) -> Result<Vec<Message>, ShiftError> {
+    rendered_tokens: impl Fn(&[M]) -> Result<usize, RenderError>,
+) -> Result<Vec<M>, ShiftError> {
     if conversation_has_media {
         return Err(ShiftError::MediaInHistory);
     }
@@ -29,7 +61,7 @@ pub(crate) fn shifted_messages(
     };
 
     let system_end = match messages.first() {
-        Some(first) if matches!(first.role(), Role::System) => 1,
+        Some(first) if first.is_from_the_system() => 1,
         _ => 0,
     };
     let droppable = next_user_message(&messages, system_end).and_then(|first_user| {
@@ -72,18 +104,18 @@ pub(crate) fn shifted_messages(
     Ok(messages)
 }
 
-fn next_user_message(messages: &[Message], start_index: usize) -> Option<usize> {
+fn next_user_message<M: ShiftedMessage>(messages: &[M], start_index: usize) -> Option<usize> {
     messages[start_index..]
         .iter()
-        .position(|message| message.role() == &Role::User)
+        .position(ShiftedMessage::is_from_the_user)
         .map(|position| position + start_index)
 }
 
-fn start_of_last_user_messages(messages: &[Message], count: usize) -> Option<usize> {
+fn start_of_last_user_messages<M: ShiftedMessage>(messages: &[M], count: usize) -> Option<usize> {
     let user_indices: Vec<usize> = messages
         .iter()
         .enumerate()
-        .filter(|(_, message)| message.role() == &Role::User)
+        .filter(|(_, message)| message.is_from_the_user())
         .map(|(index, _)| index)
         .collect();
     (user_indices.len() >= count).then(|| user_indices[user_indices.len() - count])

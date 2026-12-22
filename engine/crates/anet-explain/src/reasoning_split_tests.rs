@@ -1,7 +1,7 @@
 use super::*;
 
 use TokenKind::{ChannelEnd, ChannelMessage, ChannelStart, Other, ThinkClose, ThinkOpen};
-use TokenPlace::{Answer, Hidden, Reasoning};
+use TokenPlace::{Answer, Call, Hidden, Reasoning};
 
 fn channel_reader() -> ReasoningReader {
     ReasoningReader::starting_in(
@@ -36,7 +36,7 @@ fn read_all(
         match place {
             Reasoning => reasoning.push_str(text),
             Answer => answer.push_str(text),
-            Hidden => {}
+            Hidden | Call => {}
         }
         places.push(place);
     }
@@ -221,4 +221,54 @@ fn a_reader_without_a_format_passes_marker_text_through_as_answer() {
     let mut reader = ReasoningReader::starting_in(None, ReaderState::Plain);
     let (_, answer, _) = read_all(&mut reader, MEASURED_ANSWER).unwrap();
     assert!(answer.starts_with("<|channel|>analysis<|message|>"));
+}
+
+/// A model that reads tools sends a call as a message to the tool, with its name on either side of
+/// the channel, constrained or not (specs/0170, TCL-9).
+#[test]
+fn a_message_to_a_tool_is_a_call_when_tools_are_in_effect() {
+    let on_channel = [
+        (Other, "<|channel|>"),
+        (Other, "commentary to=functions.lookup"),
+        (Other, " <|constrain|>json"),
+        (ChannelMessage, "<|message|>"),
+        (Other, "{\"item\":\"bike\"}"),
+    ];
+    let on_role = [
+        (Other, " to=functions.lookup"),
+        (Other, "<|channel|>"),
+        (Other, "commentary json"),
+        (ChannelMessage, "<|message|>"),
+        (Other, "{\"item\":\"bike\"}"),
+    ];
+    for tokens in [&on_channel[..], &on_role[..]] {
+        let mut reader = channel_reader();
+        reader.reads_calls = true;
+        let thinking = [
+            (Other, "<|channel|>"),
+            (Other, "analysis"),
+            (ChannelMessage, "<|message|>"),
+            (Other, "Look it up."),
+            (ChannelEnd, "<|end|>"),
+            (ChannelStart, "<|start|>"),
+            (Other, "assistant"),
+        ];
+        let (reasoning, _, _) = read_all(&mut reader, &thinking).unwrap();
+        assert_eq!(reasoning, "Look it up.");
+        let (reasoning, answer, places) = read_all(&mut reader, tokens).unwrap();
+        assert_eq!((reasoning.as_str(), answer.as_str()), ("", ""));
+        assert_eq!(places[places.len() - 2..], [Call, Call]);
+    }
+
+    // A message to no one, or to the assistant itself, is what it is without tools.
+    let mut reader = channel_reader();
+    reader.reads_calls = true;
+    let to_the_user = [
+        (Other, "<|channel|>"),
+        (Other, "commentary"),
+        (ChannelMessage, "<|message|>"),
+        (Other, "Looking it up."),
+    ];
+    let (_, answer, _) = read_all(&mut reader, &to_the_user).unwrap();
+    assert_eq!(answer, "Looking it up.");
 }

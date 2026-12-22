@@ -1,4 +1,6 @@
 pub mod budget;
+mod call_constraint;
+mod call_reader;
 pub mod chat;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod chunk_stream;
@@ -15,6 +17,8 @@ pub mod errors;
 pub mod grammar_engine;
 pub mod llm;
 pub mod memory;
+mod own_tool_format;
+pub use own_tool_format::has_own_tool_format;
 pub mod prefix_park;
 mod prefix_store;
 pub mod rank;
@@ -25,6 +29,8 @@ pub mod template;
 mod template_markers;
 mod token_selection;
 pub mod tokenizer;
+pub mod tool_conversation;
+mod tool_schema;
 
 pub use budget::{ComputePriority, EngineBudget, MemoryReservation};
 
@@ -86,6 +92,7 @@ pub mod test_utils {
             system_prompt: None,
             history: Vec::new(),
             user_message: user_message.to_string(),
+            tools: None,
             media: Vec::new(),
             sampler_config: crate::sampler_config::SamplerPresets::greedy(),
             max_response_tokens,

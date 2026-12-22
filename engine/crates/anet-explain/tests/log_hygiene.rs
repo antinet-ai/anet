@@ -8,8 +8,11 @@ use anet_explain::chat::{CompletionRequest, Message};
 use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::llm::{get_model, ComputeDevice};
 use anet_explain::sampler_config::SamplerPresets;
+use anet_explain::tool_conversation::{ToolChoice, ToolConversation};
 use anet_explain::EngineBudget;
+use anet_lm::tool_format::{ToolAnswerReader, ToolFormat};
 use anet_test_support::SignedModelSite;
+use serde_json::json;
 use std::io::Write;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
@@ -33,6 +36,111 @@ const HISTORY_MARKER: &str = "HISTORY-MARKER-9d02ab";
 const ASK_MARKER: &str = "ASK-MARKER-77be10";
 const COMPLETE_MARKER: &str = "COMPLETE-MARKER-c3a9f4";
 const TOKENIZE_MARKER: &str = "TOKENIZE-MARKER-5e61d8";
+const TOOL_MARKER: &str = "TOOL-MARKER-20f6cb";
+const RESULT_MARKER: &str = "RESULT-MARKER-8a4d13";
+/// Set in the process whose standard error is searched.
+const CHILD_VARIABLE: &str = "ANET_TEST_LOG_HYGIENE_CHILD";
+const MAIN_TEST: &str = "tracing_at_trace_level_holds_no_message_content";
+
+/// The chat library can write to standard error by itself, past the log it
+/// is given (specs/0170, TCL-13).
+#[test]
+fn standard_error_holds_no_message_content() {
+    if std::env::var_os(CHILD_VARIABLE).is_some() {
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", MAIN_TEST, "--nocapture"])
+        .env(CHILD_VARIABLE, "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "the test ran: {}", output.status);
+    let written = [output.stdout, output.stderr].concat();
+    let written = String::from_utf8_lossy(&written);
+    assert!(written.contains("1 passed"), "the test did not run");
+    assert!(!written.contains("-MARKER-"), "standard error holds a text");
+}
+
+/// A request with tools whose every field is marked, and its call and
+/// result.
+fn tool_conversation() -> ToolConversation {
+    ToolConversation {
+        messages: vec![
+            json!({ "role": "user", "content": format!("Look up {ASK_MARKER}.") }),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": { "name": "look_up", "arguments": { "word": TOOL_MARKER } }
+                }]
+            }),
+            json!({
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "content": RESULT_MARKER,
+                "is_error": true
+            }),
+        ],
+        tools: vec![json!({
+            "type": "function",
+            "function": {
+                "name": "look_up",
+                "description": format!("Looks up a word. {TOOL_MARKER}"),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "word": { "type": "string", "pattern": format!("^{TOOL_MARKER}(?=x)") },
+                        "shop": { "$ref": format!("#/$defs/{TOOL_MARKER}") }
+                    },
+                    "required": ["word"]
+                }
+            }
+        })],
+        choice: ToolChoice::Required,
+        several_calls: true,
+    }
+}
+
+/// An answer the format's reader refuses.
+fn refuse_an_answer() {
+    let template = "{% for tool in tools %}{{ tool | tojson }}{% endfor %}{% for message in messages %}{{ message.content }}{% for call in message.tool_calls or [] %}<tool_call>\n{\"name\": \"{{ call.function.name }}\", \"arguments\": {{ call.function.arguments | tojson }}}\n</tool_call>{% endfor %}{% endfor %}";
+    let format = ToolFormat::new(template, "", "").unwrap();
+    let mut conversation = tool_conversation();
+    conversation.tools[0]["function"]["parameters"] = json!({ "type": "object" });
+    let rendered = format
+        .render(
+            &json!({
+                "messages": [conversation.messages[0]],
+                "tools": conversation.tools,
+                "tool_choice": "auto",
+                "parallel_tool_calls": false,
+                "enable_thinking": true,
+                "template_variables": {}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let rendered: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+    let reader = ToolAnswerReader::new(
+        i32::try_from(rendered["format_id"].as_i64().unwrap()).unwrap(),
+        rendered["generation_prompt"].as_str().unwrap(),
+        rendered["parser"].as_str().unwrap(),
+    )
+    .unwrap();
+    let answers = [
+        format!("<tool_call>\n{{\"name\": \"{RESULT_MARKER}\", {RESULT_MARKER}"),
+        format!("<tool_call>\n{RESULT_MARKER}\n</tool_call> {RESULT_MARKER}"),
+    ];
+    for answer in answers {
+        for is_partial in [true, false] {
+            if let Err(error) = reader.read(&answer, is_partial) {
+                assert!(!error.to_string().contains(RESULT_MARKER));
+            }
+        }
+    }
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tracing_at_trace_level_holds_no_message_content() {
@@ -77,6 +185,7 @@ async fn tracing_at_trace_level_holds_no_message_content() {
         system_prompt: Some(format!("You are brief. {SYSTEM_MARKER}")),
         history,
         user_message,
+        tools: None,
         media: Vec::new(),
         sampler_config: SamplerPresets::greedy(),
         max_response_tokens: Some(NonZeroU32::new(12).unwrap()),
@@ -109,6 +218,11 @@ async fn tracing_at_trace_level_holds_no_message_content() {
         format!("Repeat this word exactly: {COMPLETE_MARKER}"),
     ))
     .await;
+    let mut with_tools = request(Vec::new(), String::new());
+    with_tools.tools = Some(tool_conversation());
+    with_tools.max_response_tokens = NonZeroU32::new(48);
+    answer(with_tools).await;
+    refuse_an_answer();
     engine
         .tokens(request(Vec::new(), format!("Tokenize. {TOKENIZE_MARKER}")))
         .await
@@ -129,6 +243,8 @@ async fn tracing_at_trace_level_holds_no_message_content() {
         ASK_MARKER,
         COMPLETE_MARKER,
         TOKENIZE_MARKER,
+        TOOL_MARKER,
+        RESULT_MARKER,
     ] {
         assert!(!logged.contains(marker), "tracing output holds {marker}");
     }

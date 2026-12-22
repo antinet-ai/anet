@@ -1450,6 +1450,12 @@ pub enum WriteOutput {
     Token(String),
     /// The reasoning text of one token (specs/0139, RSN-5).
     Reasoning(String),
+    /// A whole tool call of a model with its own tool format (specs/0170,
+    /// TCL-5).
+    ToolCall(crate::tool_conversation::ToolCall),
+    /// Text that was held back until the answer ended, which belongs to
+    /// tokens already sent (specs/0170, TCL-5).
+    HeldText(String),
     Done(String),
     /// The answer so far, ended because no context cell was left for its
     /// next token (specs/0063, SCH-10).

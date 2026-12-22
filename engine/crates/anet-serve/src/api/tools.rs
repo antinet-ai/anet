@@ -2,9 +2,13 @@
 //! VEN-13 to VEN-16): the tools are bounded, described to the model in the
 //! service's own text, the answer is one JSON object the grammar allows
 //! (`response` or `tool_calls`), and that object is parsed back into the
-//! OpenAI shapes. Tools are never passed to the chat template.
+//! OpenAI shapes. A model with a tool format of its own reads the tools
+//! through its chat template instead (specs/0170), and its calls are checked
+//! here.
 
+use crate::api::tool_references::with_references_from;
 use crate::errors::ServeError;
+use anet_explain::tool_conversation::ToolChoice;
 use anet_trust::ServeSettings;
 use serde_json::{Value, json};
 
@@ -261,18 +265,34 @@ fn json_depth(value: &Value) -> usize {
 /// The schema of a tool answer (VEN-15): `{"response": text}` or
 /// `{"tool_calls": [{"name", "arguments"}, ...]}` with the calls bounded.
 fn answer_schema(tools: &[Tool], mode: &ToolMode, max_calls: u32) -> Value {
-    let call_schemas: Vec<Value> = tools
+    let allowed: Vec<&Tool> = tools
         .iter()
         .filter(|tool| match mode {
             ToolMode::Named(name) => &tool.name == name,
             _ => true,
         })
-        .map(|tool| {
+        .collect();
+    let calls_place = match mode {
+        ToolMode::Auto => "#/anyOf/1",
+        ToolMode::Required | ToolMode::Named(_) => "#",
+    };
+    let call_schemas: Vec<Value> = allowed
+        .iter()
+        .enumerate()
+        .map(|(index, tool)| {
+            let one_of_several = if allowed.len() == 1 {
+                String::new()
+            } else {
+                format!("/anyOf/{index}")
+            };
+            let place = format!(
+                "{calls_place}/properties/tool_calls/items{one_of_several}/properties/arguments"
+            );
             json!({
                 "type": "object",
                 "properties": {
                     "name": { "const": tool.name },
-                    "arguments": tool.parameters
+                    "arguments": with_references_from(&tool.parameters, &place)
                 },
                 "required": ["name", "arguments"],
                 "additionalProperties": false
@@ -411,6 +431,16 @@ fn read_history_calls(index: usize, tool_calls: &Value) -> Result<Vec<HistoryCal
     Ok(read)
 }
 
+/// The tool each call of an assistant message names, by the call's id.
+pub fn called_tools(
+    index: usize,
+    tool_calls: &Value,
+) -> Result<impl Iterator<Item = (String, String)>, ServeError> {
+    Ok(read_history_calls(index, tool_calls)?
+        .into_iter()
+        .map(|call| (call.id, call.name)))
+}
+
 /// The content an assistant message with `tool_calls` is rendered as
 /// (VEN-14): the same JSON the model writes, so the history reads as its
 /// own earlier answers.
@@ -459,6 +489,16 @@ pub fn template_assistant_calls(
         })
         .collect();
     Ok(json!({ "role": "assistant", "content": content, "tool_calls": calls }))
+}
+
+/// Which tools the answer may call, as the engine takes it (specs/0170,
+/// TCL-3).
+pub fn tool_choice_of(plan: &ToolPlan) -> ToolChoice {
+    match &plan.mode {
+        ToolMode::Auto => ToolChoice::Auto,
+        ToolMode::Required => ToolChoice::Required,
+        ToolMode::Named(name) => ToolChoice::Named(name.clone()),
+    }
 }
 
 /// The tools as a chat template reads them (specs/0095, CTC-1).
@@ -522,8 +562,12 @@ pub fn parse_tool_answer(text: &str, plan: &ToolPlan) -> Result<ToolAnswer, Serv
         serde_json::from_str(text).map_err(|error| engine(format!("is not JSON: {error}")))?;
     let validator = jsonschema::validator_for(&plan.schema)
         .map_err(|error| engine(format!("schema does not compile: {error}")))?;
+    // Masked, since the error is logged and the value is the model's answer.
     if let Err(error) = validator.validate(&value) {
-        return Err(engine(format!("does not match its schema: {error}")));
+        return Err(engine(format!(
+            "does not match its schema: {}",
+            error.masked()
+        )));
     }
     let object = value
         .as_object()
@@ -554,6 +598,40 @@ pub fn parse_tool_answer(text: &str, plan: &ToolPlan) -> Result<ToolAnswer, Serv
         });
     }
     Ok(ToolAnswer::Calls(parsed))
+}
+
+/// Whether a call the model wrote in its own format may reach the caller:
+/// within the call limit, to an allowed tool, with the arguments that
+/// tool's schema asks for (specs/0170, TCL-4). The error is the engine's
+/// and quotes nothing of the call.
+pub fn check_call(
+    plan: &ToolPlan,
+    calls_before: u32,
+    name: &str,
+    arguments: &Value,
+) -> Result<(), ServeError> {
+    let engine = |reason: &str| ServeError::Engine(format!("the model's tool call {reason}"));
+    if calls_before >= plan.max_calls {
+        return Err(engine("is one more than the request allows"));
+    }
+    let tool = plan
+        .tools
+        .iter()
+        .find(|tool| tool.name == name)
+        .filter(|tool| match &plan.mode {
+            ToolMode::Named(only) => &tool.name == only,
+            ToolMode::Auto | ToolMode::Required => true,
+        })
+        .ok_or_else(|| engine("names a tool the request does not allow"))?;
+    if !arguments.is_object() {
+        return Err(engine("has arguments that are not an object"));
+    }
+    let validator = jsonschema::validator_for(&tool.parameters)
+        .map_err(|_| engine("is to a tool whose parameters cannot be checked"))?;
+    if !validator.is_valid(arguments) {
+        return Err(engine("has arguments its tool's parameters do not allow"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -814,5 +892,96 @@ mod tests {
         assert!(matches!(wrong, Err(ServeError::Engine(_))), "{wrong:?}");
         let text = tool_system_text(&plan);
         assert!(text.contains("get_weather") && text.contains("tool_responses"));
+    }
+
+    /// specs/0170 TCL-4: a reference holds wherever the tool's parameters
+    /// stand in the answer's schema.
+    #[test]
+    fn a_reference_holds_in_every_mode_and_beside_other_tools() {
+        let shop = json!({
+            "type": "function",
+            "function": {
+                "name": "find_shop",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "shop": { "$ref": "#/$defs/shop" } },
+                    "required": ["shop"],
+                    "$defs": { "shop": { "type": "string", "enum": ["corner"] } }
+                }
+            }
+        });
+        let alone = json!([shop]);
+        let mut beside = weather();
+        beside.as_array_mut().unwrap().push(shop);
+        let named = json!({ "type": "function", "function": { "name": "find_shop" } });
+        for tools in [alone, beside] {
+            for choice in [None, Some(json!("required")), Some(named.clone())] {
+                let plan = plan(tools.clone(), choice, None);
+                let answer = |shop: &str| {
+                    let call = json!({ "name": "find_shop", "arguments": { "shop": shop } });
+                    parse_tool_answer(&json!({ "tool_calls": [call] }).to_string(), &plan)
+                };
+                assert!(matches!(answer("corner"), Ok(ToolAnswer::Calls(_))));
+                assert!(answer("market").is_err());
+            }
+        }
+    }
+
+    /// specs/0170 TCL-4: what the chat library cannot bind while the model
+    /// writes is taken here and checked once the call is whole.
+    #[test]
+    fn a_call_is_checked_against_patterns_long_texts_and_references() {
+        let tools = json!([{
+            "type": "function",
+            "function": {
+                "name": "file_invoice",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "number": { "type": "string", "pattern": "[0-9]{4}" },
+                        "note": { "type": "string", "maxLength": 5000 },
+                        "shop": { "$ref": "#/$defs/shop" }
+                    },
+                    "required": ["number"],
+                    "$defs": {
+                        "shop": {
+                            "type": "object",
+                            "properties": { "town": { "type": "string" } },
+                            "required": ["town"]
+                        }
+                    }
+                }
+            }
+        }]);
+        let plan = plan(tools, None, None);
+        let check = |arguments: Value| check_call(&plan, 0, "file_invoice", &arguments);
+        check(json!({ "number": "INV-2041", "shop": { "town": "Leeds" } })).unwrap();
+        check(json!({ "number": "2041", "note": "a".repeat(5000) })).unwrap();
+        for (secret, arguments) in [
+            ("no-digits", json!({ "number": "no-digits" })),
+            (
+                "aaaa",
+                json!({ "number": "2041", "note": "a".repeat(5001) }),
+            ),
+            (
+                "Leeds",
+                json!({ "number": "2041", "shop": { "city": "Leeds" } }),
+            ),
+        ] {
+            let refusal = check(arguments).unwrap_err().to_string();
+            assert!(!refusal.contains(secret), "{refusal}");
+        }
+
+        check(json!({ "number": "2041" })).unwrap();
+        assert!(check_call(&plan, 0, "delete_invoice", &json!({})).is_err());
+        assert!(
+            check_call(
+                &plan,
+                plan.max_calls,
+                "file_invoice",
+                &json!({ "number": "2041" })
+            )
+            .is_err()
+        );
     }
 }

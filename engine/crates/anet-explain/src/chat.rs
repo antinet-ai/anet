@@ -7,6 +7,7 @@ use crate::errors::{CompletionError, GenerationFailure, Refusal, RequestError};
 use crate::llm;
 use crate::sampler_config::SamplerConfig;
 use crate::tokenizer::is_control_token;
+use crate::tool_conversation::{ToolCall, ToolConversation};
 
 pub use crate::tokenizer::{MediaItem, MediaKind, ProjectorCapabilities};
 use anet_lm::token::LmToken;
@@ -97,6 +98,11 @@ pub struct CompletionRequest {
     /// message; that comes from `system_prompt`.
     pub history: Vec<Message>,
     pub user_message: String,
+    /// The same conversation with its tools, calls and results as a chat
+    /// template reads them. A model with a tool format of its own reads
+    /// this in place of the messages above and of the sampler's grammar
+    /// (specs/0170, TCL-2).
+    pub tools: Option<ToolConversation>,
     /// The media of the whole conversation in the order their markers
     /// appear in the messages' contents (specs/0026, VIS-3); the engine
     /// writes the markers, a message may not spell one.
@@ -123,6 +129,9 @@ pub struct CompletionStart {
     /// The prompt's tokens kept from a stored prefix; the rest were read
     /// anew (specs/0050, RSP-5).
     pub cached_tokens: u32,
+    /// Whether the answer's tool calls come as [`AnswerPiece::ToolCall`],
+    /// read from the model's own format (specs/0170, TCL-1).
+    pub reads_tool_calls: bool,
 }
 
 /// A completion in progress: `started` resolves when the prompt has been
@@ -134,11 +143,17 @@ pub struct Completion {
 
 /// The text one token of an answer adds, and to which part (specs/0139,
 /// RSN-5). A marker or header adds empty answer text, so every token of the
-/// answer is still one piece.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// answer is still one piece. A tool call is a piece beside those of its
+/// tokens.
+#[derive(Debug, Clone, PartialEq)]
 pub enum AnswerPiece {
     Answer(String),
     Reasoning(String),
+    /// A call the model wrote in its own format, whole (specs/0170, TCL-5).
+    ToolCall(ToolCall),
+    /// Answer text of tokens already sent, held back until it was certain
+    /// that it is no call (specs/0170, TCL-5).
+    HeldAnswer(String),
 }
 
 /// The tokens of one answer as the engine sends them.
@@ -179,6 +194,8 @@ impl TokenStreamAsync {
                 self.reasoning.push_str(&text);
                 return Some(AnswerPiece::Reasoning(text));
             }
+            Some(llm::WriteOutput::ToolCall(call)) => return Some(AnswerPiece::ToolCall(call)),
+            Some(llm::WriteOutput::HeldText(text)) => return Some(AnswerPiece::HeldAnswer(text)),
             Some(llm::WriteOutput::Done(completed_response)) => {
                 self.completed_response = Some(completed_response);
             }

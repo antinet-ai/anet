@@ -8,11 +8,15 @@ use anet_lm::{
     token::LmToken,
     token_type::LmTokenAttr,
 };
+use serde_json::Value;
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
 use crate::chat::Message;
 use crate::errors::{MediaKindName, Refusal, RenderError, TokenizationError};
+use crate::own_tool_format::{tool_texts, with_placeholder_texts, OwnToolFormat, TemplateSettings};
 use crate::template::{ChatTemplate, ChatTemplateContext};
+use crate::tool_conversation::ToolConversation;
 use anet_lm::mtmd::{MtmdBitmap, MtmdContext, MtmdInputChunk, MtmdInputChunkType, MtmdInputText};
 use std::sync::Arc;
 
@@ -440,9 +444,50 @@ impl<'a> Tokenizer<'a> {
         media: &[MediaItem],
     ) -> Result<TokenizerChunks, RenderError> {
         let rendered = template.render(messages, context)?;
-        let tokens = self.tokenize_rendered(&rendered)?;
         let placeholders: Vec<Message> = messages.iter().map(with_placeholder_content).collect();
-        let skeleton = self.tokenize_rendered(&template.render(&placeholders, context)?)?;
+        let skeleton = template.render(&placeholders, context)?;
+        self.tokenize_beside_skeleton(&rendered, &skeleton, media)
+    }
+
+    /// As [`Self::tokenize_conversation`], for a conversation with tools in
+    /// the model's own format (specs/0170, TCL-2). Refused as well when a
+    /// text of a tool, a call or a result spells a control token or one of
+    /// `marker_tokens` (TCL-7).
+    pub(crate) fn tokenize_tool_conversation(
+        &self,
+        format: &OwnToolFormat,
+        marker_tokens: &HashSet<LmToken>,
+        conversation: &ToolConversation,
+        messages: &[Value],
+        settings: &TemplateSettings<'_>,
+        media: &[MediaItem],
+    ) -> Result<TokenizerChunks, RenderError> {
+        for text in tool_texts(&conversation.tools, messages) {
+            for token in self.model.str_to_token(text, AddBos::Never)? {
+                if is_control_token(self.model, token) {
+                    return Err(TokenizationError::Refused(Refusal::ControlTokenInContent).into());
+                }
+                if marker_tokens.contains(&token) {
+                    return Err(TokenizationError::Refused(Refusal::ToolMarkerInToolText).into());
+                }
+            }
+        }
+        let rendered = format.prompt(messages, &conversation.tools, settings)?;
+        let placeholders = with_placeholder_texts(messages, CONTENT_PLACEHOLDER);
+        let skeleton = format.prompt(&placeholders, &conversation.tools, settings)?;
+        self.tokenize_beside_skeleton(&rendered, &skeleton, media)
+    }
+
+    /// The tokens of `rendered`, whose control tokens must be those of
+    /// `skeleton`, the same conversation without its texts.
+    fn tokenize_beside_skeleton(
+        &self,
+        rendered: &str,
+        skeleton: &str,
+        media: &[MediaItem],
+    ) -> Result<TokenizerChunks, RenderError> {
+        let tokens = self.tokenize_rendered(rendered)?;
+        let skeleton = self.tokenize_rendered(skeleton)?;
         let is_control = |token| is_control_token(self.model, token);
         if control_tokens(&tokens, is_control) != control_tokens(&skeleton, is_control) {
             return Err(TokenizationError::Refused(Refusal::ControlTokenInContent).into());
@@ -457,7 +502,7 @@ impl<'a> Tokenizer<'a> {
                 .collect();
             return Ok(TokenizerChunks { chunks });
         }
-        Ok(self.tokenize_with_media(&rendered, media)?)
+        Ok(self.tokenize_with_media(rendered, media)?)
     }
 
     /// The render with its media, through the projector: text chunks as

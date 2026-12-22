@@ -10,6 +10,7 @@
 use anet_explain::chat::{CompletionRequest, MediaItem, MediaKind, Message};
 use anet_explain::errors::{MediaKindName, Refusal};
 use anet_explain::sampler_config::SamplerConfig;
+use anet_explain::tool_conversation::{ToolCall, ToolConversation};
 use anet_trust::Sha256Digest;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -27,8 +28,9 @@ pub use anet_worker_channel::framing::{
 /// (specs/0139, RSN-12); version 10 the kind of a loaded model and the
 /// rerank of a query against documents (specs/0149, RRK-10); version 11
 /// the further parts of a split model (specs/0154, SPL-5); version 12 the
-/// matrix library a load used (specs/0155, ACC-7).
-pub const PROTOCOL_VERSION: u32 = 12;
+/// matrix library a load used (specs/0155, ACC-7); version 13 a request's
+/// tools and the calls of its answer (specs/0170, TCL-2, TCL-5).
+pub const PROTOCOL_VERSION: u32 = 13;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -67,6 +69,9 @@ pub struct WireCompletion {
     pub system_prompt: Option<String>,
     pub history: Vec<Message>,
     pub user_message: String,
+    /// The same conversation as a chat template with tools reads it
+    /// (specs/0170, TCL-2).
+    pub tools: Option<ToolConversation>,
     pub media: Vec<WireMedia>,
     pub sampler: SamplerConfig,
     pub max_response_tokens: Option<NonZeroU32>,
@@ -186,6 +191,7 @@ pub enum WireRefusal {
     AudioNotSupported,
     AudioSampleRate { found: u32, required: u32 },
     MediaMarkerInContent,
+    ToolMarkerInToolText,
     ConversationTooLong { tokens: u64, context: u32 },
     UnreadableReasoningInHistory { message: u32 },
 }
@@ -205,6 +211,7 @@ impl From<Refusal> for WireRefusal {
                 Self::AudioSampleRate { found, required }
             }
             Refusal::MediaMarkerInContent => Self::MediaMarkerInContent,
+            Refusal::ToolMarkerInToolText => Self::ToolMarkerInToolText,
             Refusal::ConversationTooLong { tokens, context } => {
                 Self::ConversationTooLong { tokens, context }
             }
@@ -230,6 +237,7 @@ impl From<WireRefusal> for Refusal {
                 Self::AudioSampleRate { found, required }
             }
             WireRefusal::MediaMarkerInContent => Self::MediaMarkerInContent,
+            WireRefusal::ToolMarkerInToolText => Self::ToolMarkerInToolText,
             WireRefusal::ConversationTooLong { tokens, context } => {
                 Self::ConversationTooLong { tokens, context }
             }
@@ -418,6 +426,8 @@ pub enum WorkerMessage {
         prompt_tokens: u32,
         /// The prompt's tokens kept from the context (specs/0050, RSP-5).
         cached_tokens: u32,
+        /// The worker reads the answer's tool calls (specs/0170, TCL-1).
+        reads_tool_calls: bool,
     },
     Counted {
         input_tokens: u32,
@@ -441,6 +451,15 @@ pub enum WorkerMessage {
     /// (specs/0139, RSN-12).
     Reasoning {
         text: String,
+    },
+    /// Answer text that was held back as a possible tool call and is none;
+    /// its tokens were sent already (specs/0170, TCL-5).
+    HeldText {
+        text: String,
+    },
+    /// One whole tool call, beside the tokens that wrote it.
+    ToolCall {
+        call: ToolCall,
     },
     Finished {
         /// The answer ended because the context had no cell left for its
@@ -511,6 +530,7 @@ pub fn encode_completion(request: CompletionRequest) -> (WireCompletion, Vec<Vec
             system_prompt: request.system_prompt,
             history: request.history,
             user_message: request.user_message,
+            tools: request.tools,
             media,
             sampler: request.sampler_config,
             max_response_tokens: request.max_response_tokens,
@@ -575,6 +595,7 @@ pub fn decode_completion(
         system_prompt: wire.system_prompt,
         history: wire.history,
         user_message: wire.user_message,
+        tools: wire.tools,
         media,
         sampler_config: wire.sampler,
         max_response_tokens: wire.max_response_tokens,
@@ -773,6 +794,7 @@ mod tests {
             system_prompt: Some("system".to_string()),
             history: vec![Message::new_user("earlier".to_string())],
             user_message: "now".to_string(),
+            tools: None,
             media: vec![
                 MediaItem {
                     kind: MediaKind::Image {
@@ -828,6 +850,7 @@ mod tests {
             system_prompt: None,
             history: Vec::new(),
             user_message: "now".to_string(),
+            tools: None,
             media: Vec::new(),
             sampler_config: SamplerConfig::default().with_thinking_budget(64),
             max_response_tokens: NonZeroU32::new(9),
@@ -929,6 +952,7 @@ mod tests {
                 Some("Two and two.".to_string()),
             )],
             user_message: "now".to_string(),
+            tools: None,
             media: Vec::new(),
             sampler_config: SamplerConfig::default()
                 .with_reasoning_effort(anet_explain::sampler_config::ReasoningEffort::Low),

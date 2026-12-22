@@ -587,6 +587,7 @@ impl Worker {
             &WorkerMessage::Started {
                 prompt_tokens: started.prompt_tokens,
                 cached_tokens: started.cached_tokens,
+                reads_tool_calls: started.reads_tool_calls,
             },
             Vec::new(),
         );
@@ -594,6 +595,8 @@ impl Worker {
             let message = match piece {
                 AnswerPiece::Answer(text) => WorkerMessage::Token { text },
                 AnswerPiece::Reasoning(text) => WorkerMessage::Reasoning { text },
+                AnswerPiece::HeldAnswer(text) => WorkerMessage::HeldText { text },
+                AnswerPiece::ToolCall(call) => WorkerMessage::ToolCall { call },
             };
             self.reply(request, &message, Vec::new());
         }

@@ -37,6 +37,7 @@ fn request(user_message: &str, max_tokens: u32) -> CompletionRequest {
         system_prompt: None,
         history: Vec::new(),
         user_message: user_message.to_string(),
+        tools: None,
         media: Vec::new(),
         sampler_config: SamplerPresets::greedy(),
         max_response_tokens: NonZeroU32::new(max_tokens),

@@ -92,6 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 system_prompt: Some("You are a helpful assistant.".to_string()),
                 history: Vec::new(),
                 user_message: "Is a zebra black or white?".to_string(),
+                tools: None,
                 media: Vec::new(),
                 sampler_config: SamplerConfig::default(),
                 max_response_tokens: None,
@@ -105,8 +106,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     completion.started.blocking_recv()??;
     while let Some(piece) = completion.stream.blocking_next_token() {
         match piece {
-            AnswerPiece::Answer(text) => print!("{text}"),
-            AnswerPiece::Reasoning(_) => {}
+            AnswerPiece::Answer(text) | AnswerPiece::HeldAnswer(text) => print!("{text}"),
+            AnswerPiece::Reasoning(_) | AnswerPiece::ToolCall(_) => {}
         }
         std::io::stdout().flush()?;
     }

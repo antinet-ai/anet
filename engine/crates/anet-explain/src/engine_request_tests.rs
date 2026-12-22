@@ -1,6 +1,7 @@
 //! A request's end on the test model (specs/0144, LCF-27).
 
 use super::*;
+use crate::reasoning_split::AnswerContent;
 use crate::test_utils;
 use crate::tokenizer::TokenizerChunks;
 use anet_lm::sampling::LmSampler;
@@ -33,7 +34,10 @@ pub(crate) fn request_on(
         TokenizerChunks::new(),
         8,
         TokenSelector::unconstrained(LmSampler::greedy(), None),
-        ReasoningReader::for_prompt(language_model, None, false, &[]),
+        AnswerReaders {
+            reasoning: ReasoningReader::for_prompt(language_model, None, AnswerContent::Text, &[]),
+            calls: None,
+        },
         started_tx,
         output_tx,
     )

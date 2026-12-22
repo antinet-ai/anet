@@ -1,0 +1,251 @@
+//! Reads the tool calls out of an answer while it is written (specs/0170, TCL-4 and TCL-5): the
+//! text before a call goes out as it comes, text that may still turn out to be a call is held
+//! back, and each call comes out whole.
+
+use anet_lm::tool_format::{ToolAnswerReader, ToolFormatError};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::errors::GenerationFailure;
+use crate::own_tool_format::CallTrigger;
+use crate::tool_conversation::ToolCall;
+
+/// Reading an answer costs time in proportion to its length, so an answer is read again only once
+/// it has grown by this part of itself. The cost per token then stays the same however long the
+/// answer gets (TCL-14).
+const READ_AGAIN_AFTER_ONE_PART_IN: usize = 256;
+
+/// How the start of a call is told apart from text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CallStart {
+    /// The call starts with one of these words.
+    Words(Vec<String>),
+    /// The call is a message of its own, which the reasoning reader tells apart.
+    Message,
+    /// Only the format's own reader can tell.
+    Unmarked,
+}
+
+impl CallStart {
+    pub(crate) fn of(triggers: &[CallTrigger], calls_are_messages: bool) -> Self {
+        if calls_are_messages {
+            return Self::Message;
+        }
+        let words: Option<Vec<String>> = triggers
+            .iter()
+            .map(|trigger| {
+                let word = trigger.word.as_deref()?.trim();
+                (!word.is_empty()).then(|| word.to_string())
+            })
+            .collect();
+        match words {
+            Some(words) if !words.is_empty() => Self::Words(words),
+            _ => Self::Unmarked,
+        }
+    }
+}
+
+/// An answer as the format's reader returns it.
+#[derive(Debug, Deserialize)]
+struct ReadAnswer {
+    content: String,
+    tool_calls: Vec<ReadCall>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReadCall {
+    name: String,
+    arguments: String,
+}
+
+/// What became certain about the answer.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct NewlyRead {
+    pub(crate) text: String,
+    pub(crate) calls: Vec<ToolCall>,
+}
+
+pub(crate) struct CallReader {
+    reader: ToolAnswerReader,
+    start: CallStart,
+    /// Everything the model wrote, reasoning and markup included, as the format's reader takes it.
+    whole: String,
+    /// Answer text that may still belong to a call.
+    held: String,
+    call_has_begun: bool,
+    /// The answer text the format's reader returned and that was sent on, for a format only it
+    /// can read.
+    sent_text: String,
+    sent_calls: usize,
+    read_bytes: usize,
+}
+
+impl CallReader {
+    pub(crate) fn new(reader: ToolAnswerReader, start: CallStart) -> Self {
+        Self {
+            reader,
+            start,
+            whole: String::new(),
+            held: String::new(),
+            call_has_begun: false,
+            sent_text: String::new(),
+            sent_calls: 0,
+            read_bytes: 0,
+        }
+    }
+
+    /// Takes the text of one token as the model wrote it.
+    pub(crate) fn push_written(&mut self, text: &str) {
+        self.whole.push_str(text);
+    }
+
+    /// Takes the answer text of one token and returns the text that is certainly no part of a
+    /// call.
+    pub(crate) fn push_answer_text(&mut self, text: &str) -> String {
+        let words = match &self.start {
+            CallStart::Message => return text.to_string(),
+            CallStart::Unmarked => return String::new(),
+            CallStart::Words(words) => words,
+        };
+        self.held.push_str(text);
+        if self.call_has_begun {
+            return String::new();
+        }
+        let certain_end = match first_occurrence(&self.held, words) {
+            Some(call_at) => {
+                self.call_has_begun = true;
+                call_at
+            }
+            None => self.held.len() - longest_unfinished_word(&self.held, words),
+        };
+        // The space before a call is not text of the answer, so it waits as well.
+        let certain_end = self.held[..certain_end].trim_end().len();
+        self.held.drain(..certain_end).collect()
+    }
+
+    /// Notes that the model writes a call as a message of its own.
+    pub(crate) fn note_call_message(&mut self) {
+        self.call_has_begun = true;
+    }
+
+    /// The text and the calls that became certain with the last token. A call is certain once the
+    /// next one has begun; the last one waits for the answer's end.
+    pub(crate) fn newly_read(&mut self) -> Result<NewlyRead, GenerationFailure> {
+        let only_text_so_far = !self.call_has_begun && self.start != CallStart::Unmarked;
+        let grown_by = self.whole.len() - self.read_bytes;
+        let read_again_after = (self.whole.len() / READ_AGAIN_AFTER_ONE_PART_IN).max(1);
+        if only_text_so_far || grown_by < read_again_after {
+            return Ok(NewlyRead::default());
+        }
+        self.read_bytes = self.whole.len();
+        let answer = match self.read(true) {
+            Ok(answer) => answer,
+            // An answer cut at any token need not be readable yet. The whole one is read at the
+            // end, and what is wrong with it is reported then.
+            Err(ToolFormatError::Answer) => return Ok(NewlyRead::default()),
+            Err(_) => return Err(GenerationFailure::UnreadableToolCall),
+        };
+        let certain_calls = answer.tool_calls.len().saturating_sub(1);
+        Ok(NewlyRead {
+            text: self.take_new_text(&answer.content),
+            calls: self.take_new_calls(answer.tool_calls, certain_calls)?,
+        })
+    }
+
+    /// The rest of the text and the calls once the answer has ended. `was_cut` says a limit ended
+    /// it: the call it ended in is then left out with its markup (TCL-4).
+    pub(crate) fn finish(mut self, was_cut: bool) -> Result<NewlyRead, GenerationFailure> {
+        if !self.call_has_begun && self.start != CallStart::Unmarked {
+            return Ok(NewlyRead {
+                text: self.held,
+                calls: Vec::new(),
+            });
+        }
+        let answer = match self.read(was_cut) {
+            Ok(answer) => answer,
+            Err(ToolFormatError::Answer) if was_cut => return Ok(NewlyRead::default()),
+            Err(_) => return Err(GenerationFailure::UnreadableToolCall),
+        };
+        let whole_calls = if was_cut {
+            answer.tool_calls.len().saturating_sub(1)
+        } else {
+            answer.tool_calls.len()
+        };
+        let text = if self.start == CallStart::Unmarked {
+            self.take_new_text(&answer.content)
+        } else if answer.tool_calls.is_empty() && !was_cut {
+            std::mem::take(&mut self.held)
+        } else {
+            String::new()
+        };
+        Ok(NewlyRead {
+            text,
+            calls: self.take_new_calls(answer.tool_calls, whole_calls)?,
+        })
+    }
+
+    fn read(&self, is_partial: bool) -> Result<ReadAnswer, ToolFormatError> {
+        let read = self.reader.read(&self.whole, is_partial)?;
+        serde_json::from_str(&read).map_err(|_| ToolFormatError::NotUtf8)
+    }
+
+    fn take_new_text(&mut self, content: &str) -> String {
+        if self.start != CallStart::Unmarked {
+            return String::new();
+        }
+        let new_text = content
+            .strip_prefix(self.sent_text.as_str())
+            .unwrap_or_default()
+            .to_string();
+        self.sent_text.push_str(&new_text);
+        new_text
+    }
+
+    fn take_new_calls(
+        &mut self,
+        calls: Vec<ReadCall>,
+        certain_calls: usize,
+    ) -> Result<Vec<ToolCall>, GenerationFailure> {
+        let new_calls = calls
+            .into_iter()
+            .take(certain_calls)
+            .skip(self.sent_calls)
+            .map(|call| {
+                let arguments: Value = serde_json::from_str(&call.arguments)
+                    .map_err(|_| GenerationFailure::UnreadableToolCall)?;
+                Ok(ToolCall {
+                    name: call.name,
+                    arguments,
+                })
+            })
+            .collect::<Result<Vec<ToolCall>, GenerationFailure>>()?;
+        self.sent_calls += new_calls.len();
+        Ok(new_calls)
+    }
+}
+
+fn first_occurrence(text: &str, words: &[String]) -> Option<usize> {
+    words
+        .iter()
+        .filter_map(|word| text.find(word.as_str()))
+        .min()
+}
+
+/// The bytes at the end of `text` that are the beginning of one of `words`.
+fn longest_unfinished_word(text: &str, words: &[String]) -> usize {
+    words
+        .iter()
+        .map(|word| {
+            word.char_indices()
+                .map(|(end, _)| end)
+                .rev()
+                .find(|end| text.ends_with(&word[..*end]))
+                .unwrap_or(0)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+#[path = "call_reader_tests.rs"]
+mod tests;

@@ -1,0 +1,194 @@
+//! Reading calls out of answers in the formats models use, one character at a time
+//! (specs/0170, TCL-4 and TCL-5).
+
+use anet_lm::tool_format::ToolFormat;
+use serde_json::json;
+
+use super::*;
+
+const MARKED_TEMPLATE: &str = r#"{%- if tools %}
+{{- '<|im_start|>system\n<tools>' }}
+{%- for tool in tools %}{{- '\n' + (tool | tojson) }}{%- endfor %}
+{{- '\n</tools><|im_end|>\n' }}
+{%- endif %}
+{%- for message in messages %}
+{{- '<|im_start|>' + message.role + '\n' + (message.content or '') }}
+{%- for tool_call in message.tool_calls or [] %}
+{{- '\n<tool_call>\n{"name": "' + tool_call.function.name + '", "arguments": ' + (tool_call.function.arguments | tojson) + '}\n</tool_call>' }}
+{%- endfor %}
+{{- '<|im_end|>\n' }}
+{%- endfor %}
+{%- if add_generation_prompt %}{{- '<|im_start|>assistant\n' }}{%- endif %}"#;
+
+/// Calls are bare JSON objects, as some widely used models write them.
+const UNMARKED_TEMPLATE: &str = r#"{%- if tools %}
+{{- '<|system|>\n' }}
+{%- for tool in tools %}{{- (tool | tojson) + '\n' }}{%- endfor %}
+{%- endif %}
+{%- for message in messages %}
+{{- '<|' + message.role + '|>\n' + (message.content or '') }}
+{%- for tool_call in message.tool_calls or [] %}
+{{- '{"name": "' + tool_call.function.name + '", "parameters": ' + (tool_call.function.arguments | tojson) + '}' }}
+{%- endfor %}
+{{- '<|end|>\n' }}
+{%- endfor %}
+{%- if add_generation_prompt %}{{- '<|assistant|>\n' }}{%- endif %}"#;
+
+fn reader_of(template: &str) -> CallReader {
+    let format = ToolFormat::new(template, "", "<|end|>").expect("the template is read");
+    let rendered: Value = serde_json::from_str(
+        &format
+            .render(
+                &json!({
+                    "messages": [{ "role": "user", "content": "What did I pay for the bike?" }],
+                    "tools": [{
+                        "type": "function",
+                        "function": {
+                            "name": "find_invoice",
+                            "description": "Finds an invoice",
+                            "parameters": {
+                                "type": "object",
+                                "properties": { "item": { "type": "string" } },
+                                "required": ["item"]
+                            }
+                        }
+                    }],
+                    "tool_choice": "auto",
+                    "parallel_tool_calls": true,
+                    "enable_thinking": true,
+                    "template_variables": {}
+                })
+                .to_string(),
+            )
+            .expect("the conversation is rendered"),
+    )
+    .expect("the library returns JSON");
+    let triggers: Vec<CallTrigger> =
+        serde_json::from_value(rendered["triggers"].clone()).expect("the triggers");
+    let reader = ToolAnswerReader::new(
+        rendered["format_id"].as_i64().expect("a number") as i32,
+        rendered["generation_prompt"].as_str().expect("a text"),
+        rendered["parser"].as_str().expect("a text"),
+    )
+    .expect("the reader is built");
+    CallReader::new(reader, CallStart::of(&triggers, false))
+}
+
+struct Read {
+    sent_before_the_end: String,
+    calls_before_the_end: Vec<ToolCall>,
+    text: String,
+    calls: Vec<ToolCall>,
+}
+
+fn read(template: &str, answer: &str, was_cut: bool) -> Read {
+    let mut reader = reader_of(template);
+    let mut text = String::new();
+    let mut calls = Vec::new();
+    for character in answer.chars() {
+        let written = character.to_string();
+        reader.push_written(&written);
+        text.push_str(&reader.push_answer_text(&written));
+        let newly = reader.newly_read().expect("the answer so far is read");
+        text.push_str(&newly.text);
+        calls.extend(newly.calls);
+    }
+    let sent_before_the_end = text.clone();
+    let calls_before_the_end = calls.clone();
+    let rest = reader.finish(was_cut).expect("the answer is read");
+    text.push_str(&rest.text);
+    calls.extend(rest.calls);
+    Read {
+        sent_before_the_end,
+        calls_before_the_end,
+        text,
+        calls,
+    }
+}
+
+fn call(item: &str) -> ToolCall {
+    ToolCall {
+        name: "find_invoice".to_string(),
+        arguments: json!({ "item": item }),
+    }
+}
+
+const TWO_CALLS: &str = "Let me look.\n<tool_call>\n{\"name\": \"find_invoice\", \"arguments\": {\"item\": \"bike\"}}\n</tool_call>\n<tool_call>\n{\"name\": \"find_invoice\", \"arguments\": {\"item\": \"helmet\"}}\n</tool_call>";
+
+#[test]
+fn text_goes_out_at_once_and_each_call_whole() {
+    let read = read(MARKED_TEMPLATE, TWO_CALLS, false);
+    assert_eq!(read.sent_before_the_end, "Let me look.");
+    assert_eq!(read.calls_before_the_end, [call("bike")]);
+    assert_eq!(read.text, "Let me look.");
+    assert_eq!(read.calls, [call("bike"), call("helmet")]);
+}
+
+#[test]
+fn text_that_only_looks_like_a_call_is_text() {
+    for answer in [
+        "Use <tool as a prefix, and a < b.",
+        "It ends in <tool_ca",
+        "Trailing space  ",
+        "Prices in € and ₺ <",
+    ] {
+        let read = read(MARKED_TEMPLATE, answer, false);
+        assert_eq!(read.text, answer);
+        assert!(read.calls.is_empty());
+    }
+}
+
+#[test]
+fn an_answer_cut_inside_a_call_keeps_the_text_before_it_and_no_markup() {
+    let first_call_ends = TWO_CALLS
+        .find("</tool_call>")
+        .expect("the first call's end");
+    for cut_at in TWO_CALLS.find("<tool_call>").expect("the first call")..first_call_ends {
+        let read = read(MARKED_TEMPLATE, &TWO_CALLS[..cut_at + 11], true);
+        assert_eq!(read.text, "Let me look.", "cut at {cut_at}");
+        assert!(read.calls.is_empty(), "cut at {cut_at}");
+    }
+    let cut_in_the_second = read(MARKED_TEMPLATE, &TWO_CALLS[..TWO_CALLS.len() - 20], true);
+    assert_eq!(cut_in_the_second.text, "Let me look.");
+    assert_eq!(cut_in_the_second.calls, [call("bike")]);
+}
+
+#[test]
+fn a_format_without_a_marker_shows_no_part_of_a_call() {
+    let answer = "{\"name\": \"find_invoice\", \"parameters\": {\"item\": \"bike\"}}";
+    let as_call = read(UNMARKED_TEMPLATE, answer, false);
+    assert_eq!(as_call.sent_before_the_end, "");
+    assert_eq!(as_call.text, "");
+    assert_eq!(as_call.calls, [call("bike")]);
+
+    let prose = "The bike cost 420 euros, paid in March.";
+    let as_text = read(UNMARKED_TEMPLATE, prose, false);
+    assert_eq!(as_text.text, prose);
+    assert!(as_text.sent_before_the_end.len() > prose.len() / 2);
+    assert!(as_text.calls.is_empty());
+}
+
+#[test]
+fn a_call_the_format_does_not_allow_fails_the_answer() {
+    let mut reader = reader_of(MARKED_TEMPLATE);
+    let broken = "<tool_call>\n{\"name\": \"find_invoice\", \"arguments\": {\"item\": \"bi";
+    reader.push_written(broken);
+    assert_eq!(reader.push_answer_text(broken), "");
+    assert_eq!(
+        reader.finish(false).map(|_| ()),
+        Err(GenerationFailure::UnreadableToolCall)
+    );
+}
+
+/// specs/0170, TCL-14.
+#[test]
+fn text_is_not_read_again_while_no_call_has_begun() {
+    let mut reader = reader_of(MARKED_TEMPLATE);
+    for _ in 0..10_000 {
+        reader.push_written("word ");
+        reader.push_answer_text("word ");
+        reader.newly_read().expect("the answer so far is read");
+        assert!(reader.held.len() <= 1);
+    }
+    assert_eq!(reader.read_bytes, 0);
+}

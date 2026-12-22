@@ -2,11 +2,12 @@ use anet_lm::model::LmModel;
 use anet_lm::sampling::LmSampler;
 use serde::{Deserialize, Serialize};
 
+use crate::call_constraint::CallConstraint;
 use crate::errors::SamplerError;
 use crate::grammar_engine::{GrammarSource, TokenConstraint};
 use crate::llm::Model;
 use crate::token_selection::{
-    BudgetedThinking, GrammarOrder, ThinkingBudget, ThinkingGate, TokenSelector,
+    BudgetedThinking, GrammarOrder, GrammarScope, ThinkingBudget, ThinkingGate, TokenSelector,
 };
 
 /// Some simple presets, that can be useful for basic sampling.
@@ -282,9 +283,49 @@ impl SamplerConfig {
         let chain = self.sampling_chain(&model.language_model)?;
         let budget = self.thinking_budget.map(ThinkingBudget::new);
         Ok(match constraint {
-            Some(constraint) => {
-                TokenSelector::constrained(chain, constraint, grammar_order, thinking_gate, budget)
-            }
+            Some(constraint) => TokenSelector::constrained(
+                chain,
+                constraint,
+                GrammarScope::WholeAnswer,
+                grammar_order,
+                thinking_gate,
+                budget,
+            ),
+            None => TokenSelector::unconstrained(
+                chain,
+                budget.map(|budget| BudgetedThinking::new(thinking_gate, budget)),
+            ),
+        })
+    }
+
+    /// The selector of an answer that may or must hold tool calls in the
+    /// model's own format, whose grammar takes the place of the
+    /// configuration's (specs/0170, TCL-3). The grammar is asked about the
+    /// chain's choice first: before a call starts it accepts every token, so
+    /// text is chosen as without tools.
+    pub(crate) fn to_tool_call_selector(
+        &self,
+        model: &LmModel,
+        constraint: Option<CallConstraint>,
+        must_call: bool,
+        thinking_gate: ThinkingGate,
+    ) -> Result<TokenSelector, SamplerError> {
+        let chain = self.sampling_chain(model)?;
+        let budget = self.thinking_budget.map(ThinkingBudget::new);
+        let scope = if must_call {
+            GrammarScope::TurnWithCalls
+        } else {
+            GrammarScope::CallsAfterThinking
+        };
+        Ok(match constraint {
+            Some(constraint) => TokenSelector::constrained(
+                chain,
+                Box::new(constraint),
+                scope,
+                GrammarOrder::CheckFirst,
+                thinking_gate,
+                budget,
+            ),
             None => TokenSelector::unconstrained(
                 chain,
                 budget.map(|budget| BudgetedThinking::new(thinking_gate, budget)),

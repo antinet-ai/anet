@@ -3,15 +3,17 @@
 //! the finish reason is `length` when the cap stopped it, and the usage
 //! counts come from the runtime.
 
-use super::tools::{ToolAnswer, ToolPlan, parse_tool_answer};
+use super::tool_answer::{ToolAnswerPiece, ToolAnswerStream};
+use super::tools::ToolPlan;
 use super::types::{
     ChatCompletion, ChatCompletionChunk, Choice, ChunkChoice, CompletionTokensDetails, Delta,
-    FunctionCallObject, PromptTokensDetails, ResponseMessage, ToolCallDelta, ToolCallObject, Usage,
+    PromptTokensDetails, ResponseMessage, ToolCallDelta, Usage,
 };
 use crate::engine::CompletionHandle;
 use crate::errors::ServeError;
 use anet_explain::chat::AnswerPiece;
 use anet_explain::errors::RequestError;
+use anet_explain::tool_conversation::ToolCall;
 use aws_lc_rs::rand::SecureRandom;
 use axum::Json;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -43,6 +45,15 @@ pub struct Generation {
     completion_tokens: u32,
     finished: Option<FinishReason>,
     stopped_by: Option<String>,
+    /// The engine hands tool calls over as the model writes them, so the
+    /// answer's text is text alone (specs/0170, TCL-5).
+    reads_tool_calls: bool,
+    /// A stop string ends the answer's text and not the answer, which still
+    /// owes a tool call (TCL-3).
+    stops_only_text: bool,
+    text_has_ended: bool,
+    /// A call that came while text before it was still held back.
+    next_call: Option<ToolCall>,
     /// The request's place among its session's requests in flight, where
     /// the request came over the API. A streamed answer is still being
     /// written after its handler has returned, so the place is given up
@@ -101,6 +112,10 @@ impl Generation {
             completion_tokens: 0,
             finished: None,
             stopped_by: None,
+            reads_tool_calls: started.reads_tool_calls,
+            stops_only_text: false,
+            text_has_ended: false,
+            next_call: None,
             in_flight: None,
             counted: None,
         })
@@ -139,10 +154,49 @@ impl Generation {
         self
     }
 
-    /// The next piece to deliver, reasoning or answer text, or `None` once
-    /// the answer has ended. Stop strings apply to the answer text only
-    /// (specs/0139, RSN-5).
+    pub(super) fn reads_tool_calls(&self) -> bool {
+        self.reads_tool_calls
+    }
+
+    pub(super) fn stopping_only_text(mut self) -> Self {
+        self.stops_only_text = self.reads_tool_calls;
+        self
+    }
+
+    /// Takes the stop strings out, so the whole answer is delivered.
+    pub(super) fn take_stops(&mut self) -> Vec<String> {
+        self.stops.take_stops()
+    }
+
+    /// Answer text up to a stop string, or `None` where nothing of it is to
+    /// be delivered yet.
+    fn deliverable(&mut self, text: &str) -> Option<AnswerPiece> {
+        if self.text_has_ended {
+            return None;
+        }
+        let text = match self.stops.push(text) {
+            StopOutcome::Emit(text) => text,
+            StopOutcome::Stopped { text, .. } if self.stops_only_text => {
+                self.text_has_ended = true;
+                text
+            }
+            StopOutcome::Stopped { text, stop } => {
+                self.handle.stop();
+                self.finished = Some(FinishReason::Stop);
+                self.stopped_by = Some(stop);
+                text
+            }
+        };
+        (!text.is_empty()).then_some(AnswerPiece::Answer(text))
+    }
+
+    /// The next piece to deliver, reasoning, answer text or a tool call, or
+    /// `None` once the answer has ended. Stop strings apply to the answer
+    /// text only (specs/0139, RSN-5).
     pub async fn next_piece(&mut self) -> Option<AnswerPiece> {
+        if let Some(call) = self.next_call.take() {
+            return Some(AnswerPiece::ToolCall(call));
+        }
         while self.finished.is_none() {
             match self.handle.completion.stream.next_token().await {
                 Some(AnswerPiece::Reasoning(text)) => {
@@ -153,21 +207,22 @@ impl Generation {
                 }
                 Some(AnswerPiece::Answer(token)) => {
                     self.note_token();
-                    match self.stops.push(&token) {
-                        StopOutcome::Emit(text) => {
-                            if !text.is_empty() {
-                                return Some(AnswerPiece::Answer(text));
-                            }
-                        }
-                        StopOutcome::Stopped { text, stop } => {
-                            self.handle.stop();
-                            self.finished = Some(FinishReason::Stop);
-                            self.stopped_by = Some(stop);
-                            if !text.is_empty() {
-                                return Some(AnswerPiece::Answer(text));
-                            }
-                        }
+                    if let Some(piece) = self.deliverable(&token) {
+                        return Some(piece);
                     }
+                }
+                Some(AnswerPiece::HeldAnswer(text)) => {
+                    if let Some(piece) = self.deliverable(&text) {
+                        return Some(piece);
+                    }
+                }
+                Some(AnswerPiece::ToolCall(call)) => {
+                    let text_before_it = self.stops.flush();
+                    if text_before_it.is_empty() {
+                        return Some(AnswerPiece::ToolCall(call));
+                    }
+                    self.next_call = Some(call);
+                    return Some(AnswerPiece::Answer(text_before_it));
                 }
                 None => {
                     let out_of_room = self.completion_tokens >= self.max_tokens.get()
@@ -385,120 +440,16 @@ pub async fn collected_response(
     .into_response())
 }
 
-/// A tool answer once it is parsed (VEN-16): the reply text, or the
-/// calls with their identifiers, or the raw text of an answer the cap cut.
-pub struct ToolOutcome {
-    pub content: Option<String>,
-    pub tool_calls: Vec<ToolCallObject>,
-    pub finish_reason: FinishReason,
-}
-
-/// Collects the whole answer, since the JSON is only parseable whole, and
-/// turns it into the OpenAI shapes; `id_prefix` names the calls
-/// (`call_` on the chat route, `toolu_` on the Messages route).
-pub async fn collect_tool_answer(
-    generation: &mut Generation,
-    plan: &ToolPlan,
-    id_prefix: &str,
-) -> Result<ToolOutcome, ServeError> {
-    // A stop string applies to the reply, and the reply is a string inside
-    // the answer's JSON: matched against the JSON as it is generated, a stop
-    // string such as `}` cuts the JSON itself and the answer cannot be read
-    // (specs/0120, LCS-37). The answer is collected whole and the stop
-    // strings are applied to the reply once it is parsed.
-    let stops = generation.stops.take_stops();
-    let mut text = String::new();
-    while let Some(piece) = generation.next_text().await {
-        text.push_str(&piece);
-    }
-    if let Some(error) = generation.failure() {
-        return Err(error);
-    }
-    if generation.finish_reason() == FinishReason::Length {
-        return Ok(ToolOutcome {
-            content: Some(text),
-            tool_calls: Vec::new(),
-            finish_reason: FinishReason::Length,
-        });
-    }
-    match parse_tool_answer(&text, plan)? {
-        ToolAnswer::Response(content) => {
-            let (content, stopped_by) = cut_at_first_stop(content, &stops);
-            if stopped_by.is_some() {
-                generation.stopped_by = stopped_by;
-            }
-            Ok(ToolOutcome {
-                content: Some(content),
-                tool_calls: Vec::new(),
-                finish_reason: FinishReason::Stop,
-            })
-        }
-        ToolAnswer::Calls(calls) => {
-            let mut tool_calls = Vec::with_capacity(calls.len());
-            for call in calls {
-                tool_calls.push(ToolCallObject {
-                    id: random_id(id_prefix)?,
-                    kind: "function",
-                    function: FunctionCallObject {
-                        name: call.name,
-                        arguments: serde_json::to_string(&call.arguments)
-                            .map_err(|error| ServeError::Engine(error.to_string()))?,
-                    },
-                });
-            }
-            Ok(ToolOutcome {
-                content: None,
-                tool_calls,
-                finish_reason: FinishReason::ToolCalls,
-            })
-        }
-    }
-}
-
-/// `collect_tool_answer` for a streamed answer, whose client is the
-/// receiver of `client`. Nothing reaches the client while the answer is
-/// collected, so its leaving is watched here: the generation is stopped and
-/// `None` returned once it has left (specs/0144, LCF-19).
-pub async fn collect_tool_answer_for<T>(
-    client: &tokio::sync::mpsc::UnboundedSender<T>,
-    generation: &mut Generation,
-    plan: &ToolPlan,
-    id_prefix: &str,
-) -> Option<Result<ToolOutcome, ServeError>> {
-    let collected = tokio::select! {
-        outcome = collect_tool_answer(generation, plan, id_prefix) => Some(outcome),
-        () = client.closed() => None,
-    };
-    if collected.is_none() {
-        generation.stop();
-    }
-    collected
-}
-
-/// `text` up to the stop string that comes first in it, and that stop
-/// string; the whole text where none occurs.
-fn cut_at_first_stop(mut text: String, stops: &[String]) -> (String, Option<String>) {
-    let first = stops
-        .iter()
-        .filter_map(|stop| text.find(stop.as_str()).map(|index| (index, stop)))
-        .min_by_key(|(index, _)| *index);
-    match first {
-        Some((index, stop)) => {
-            text.truncate(index);
-            (text, Some(stop.clone()))
-        }
-        None => (text, None),
-    }
-}
-
 pub async fn tool_collected_response(
-    mut generation: Generation,
+    generation: Generation,
     model: String,
     plan: ToolPlan,
 ) -> Result<Response, ServeError> {
     let id = completion_id()?;
     let created = created_now();
-    let outcome = collect_tool_answer(&mut generation, &plan, "call_").await?;
+    let mut answer = ToolAnswerStream::new(generation, plan, "call_");
+    let outcome = answer.collect().await?;
+    let generation = answer.generation();
     Ok(Json(ChatCompletion {
         id,
         object: "chat.completion",
@@ -519,12 +470,12 @@ pub async fn tool_collected_response(
     .into_response())
 }
 
-/// The streamed form of a tool answer (VEN-17): the role chunk at once,
-/// then one chunk with the content or one chunk per call, then the
-/// finish chunk. The generation runs on its own task, so a client that
+/// The streamed form of a tool answer (VEN-17; specs/0170, TCL-5): the role
+/// chunk at once, then the text as it comes and one chunk per call, then
+/// the finish chunk. The generation runs on its own task, so a client that
 /// stops reading stops it.
 pub fn tool_sse_response(
-    mut generation: Generation,
+    generation: Generation,
     model: String,
     plan: ToolPlan,
 ) -> Result<Response, ServeError> {
@@ -562,59 +513,47 @@ pub fn tool_sse_response(
         )) {
             return;
         }
-        let outcome = match collect_tool_answer_for(&tx, &mut generation, &plan, "call_").await {
-            Some(Ok(outcome)) => outcome,
-            Some(Err(error)) => {
-                // The stream ends without `[DONE]`, which tells the client
-                // the answer did not complete; the cause is logged once.
-                tracing::error!(%error, "a tool answer could not be parsed");
-                return;
-            }
-            None => return,
-        };
-        if let Some(reasoning) = generation.reasoning()
-            && !send(chunk(
-                vec![ChunkChoice {
-                    index: 0,
-                    delta: Delta {
-                        reasoning_content: Some(reasoning),
-                        ..Delta::default()
-                    },
-                    finish_reason: None,
-                }],
-                None,
-            ))
-        {
-            return;
-        }
-        if let Some(content) = outcome.content
-            && !send(chunk(
-                vec![ChunkChoice {
-                    index: 0,
-                    delta: Delta {
-                        content: Some(content),
-                        ..Delta::default()
-                    },
-                    finish_reason: None,
-                }],
-                None,
-            ))
-        {
-            return;
-        }
-        for (index, call) in outcome.tool_calls.into_iter().enumerate() {
-            if !send(chunk(
-                vec![ChunkChoice {
-                    index: 0,
-                    delta: Delta {
+        let mut answer = ToolAnswerStream::new(generation, plan, "call_");
+        let mut call_count = 0;
+        loop {
+            let piece = match answer.next_for(&tx).await {
+                Some(Ok(Some(piece))) => piece,
+                Some(Ok(None)) => break,
+                Some(Err(error)) => {
+                    // The stream ends without `[DONE]`, which tells the client
+                    // the answer did not complete; the cause is logged once.
+                    tracing::error!(%error, "a tool answer did not complete");
+                    return;
+                }
+                None => return,
+            };
+            let delta = match piece {
+                ToolAnswerPiece::Reasoning(reasoning) => Delta {
+                    reasoning_content: Some(reasoning),
+                    ..Delta::default()
+                },
+                ToolAnswerPiece::Text(text) => Delta {
+                    content: Some(text),
+                    ..Delta::default()
+                },
+                ToolAnswerPiece::Call(call) => {
+                    let index = call_count;
+                    call_count += 1;
+                    Delta {
                         tool_calls: Some(vec![ToolCallDelta {
-                            index: index as u32,
+                            index,
                             id: call.id,
                             kind: call.kind,
                             function: call.function,
                         }]),
                         ..Delta::default()
-                    },
+                    }
+                }
+            };
+            if !send(chunk(
+                vec![ChunkChoice {
+                    index: 0,
+                    delta,
                     finish_reason: None,
                 }],
                 None,
@@ -626,9 +565,9 @@ pub fn tool_sse_response(
             vec![ChunkChoice {
                 index: 0,
                 delta: Delta::default(),
-                finish_reason: Some(outcome.finish_reason),
+                finish_reason: Some(answer.finish_reason()),
             }],
-            Some(generation.usage()),
+            Some(answer.generation().usage()),
         )) {
             return;
         }
@@ -678,10 +617,12 @@ pub fn sse_response(mut generation: Generation, model: String) -> Result<Respons
         }
         while let Some(piece) = generation.next_piece().await {
             let delta = match piece {
-                AnswerPiece::Answer(text) => Delta {
+                AnswerPiece::Answer(text) | AnswerPiece::HeldAnswer(text) => Delta {
                     content: Some(text),
                     ..Delta::default()
                 },
+                // Only a request with tools in effect gets calls.
+                AnswerPiece::ToolCall(_) => continue,
                 AnswerPiece::Reasoning(text) => Delta {
                     reasoning_content: Some(text),
                     ..Delta::default()
@@ -721,70 +662,52 @@ pub fn sse_response(mut generation: Generation, model: String) -> Result<Respons
         .into_response())
 }
 
+/// A generation whose runtime has not ended it: the sender is the runtime's
+/// side, kept by the caller.
+#[cfg(test)]
+pub(super) async fn generation_still_writing(
+    outputs: Vec<anet_explain::llm::WriteOutput>,
+    reads_tool_calls: bool,
+    stops: Vec<String>,
+) -> (
+    Generation,
+    tokio::sync::mpsc::UnboundedSender<anet_explain::llm::WriteOutput>,
+) {
+    use anet_explain::chat::{Completion, CompletionStart, TokenStreamAsync};
+    let (started, started_receiver) = tokio::sync::oneshot::channel();
+    started
+        .send(Ok(CompletionStart {
+            prompt_tokens: 3,
+            cached_tokens: 0,
+            reads_tool_calls,
+        }))
+        .unwrap();
+    let (tokens, token_receiver) = tokio::sync::mpsc::unbounded_channel();
+    for output in outputs {
+        tokens.send(output).unwrap();
+    }
+    let handle = CompletionHandle::new(
+        Completion {
+            started: started_receiver,
+            stream: TokenStreamAsync::new(token_receiver),
+        },
+        Box::new(|| {}),
+        Box::new(|| {}),
+    );
+    let generation = Generation::start(handle, "model", stops, NonZeroU32::new(16).unwrap())
+        .await
+        .unwrap();
+    (generation, tokens)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anet_explain::chat::{Completion, CompletionStart, TokenStreamAsync};
     use anet_explain::errors::Refusal;
     use anet_explain::llm::WriteOutput;
 
     async fn generation_of(outputs: Vec<WriteOutput>) -> Generation {
-        generation_still_writing(outputs).await.0
-    }
-
-    /// A generation whose runtime has not ended it: the sender is the
-    /// runtime's side, kept by the caller.
-    async fn generation_still_writing(
-        outputs: Vec<WriteOutput>,
-    ) -> (Generation, tokio::sync::mpsc::UnboundedSender<WriteOutput>) {
-        let (started, started_receiver) = tokio::sync::oneshot::channel();
-        started
-            .send(Ok(CompletionStart {
-                prompt_tokens: 3,
-                cached_tokens: 0,
-            }))
-            .unwrap();
-        let (tokens, token_receiver) = tokio::sync::mpsc::unbounded_channel();
-        for output in outputs {
-            tokens.send(output).unwrap();
-        }
-        let handle = CompletionHandle::new(
-            Completion {
-                started: started_receiver,
-                stream: TokenStreamAsync::new(token_receiver),
-            },
-            Box::new(|| {}),
-            Box::new(|| {}),
-        );
-        let generation =
-            Generation::start(handle, "model", Vec::new(), NonZeroU32::new(16).unwrap())
-                .await
-                .unwrap();
-        (generation, tokens)
-    }
-
-    #[tokio::test]
-    async fn a_tool_answer_stops_once_its_client_has_left() {
-        let (mut generation, _runtime) =
-            generation_still_writing(vec![WriteOutput::Token("{".to_string())]).await;
-        let plan = ToolPlan {
-            tools: Vec::new(),
-            mode: crate::api::tools::ToolMode::Auto,
-            max_calls: 1,
-            schema: serde_json::Value::Null,
-        };
-        let (client, client_reader) = tokio::sync::mpsc::unbounded_channel::<()>();
-        drop(client_reader);
-
-        let collected = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            collect_tool_answer_for(&client, &mut generation, &plan, "call_"),
-        )
-        .await
-        .expect("the collection ends once the client has left");
-
-        assert!(collected.is_none());
-        assert_eq!(generation.finish_reason(), FinishReason::Stop);
+        generation_still_writing(outputs, false, Vec::new()).await.0
     }
 
     #[tokio::test]
@@ -853,22 +776,5 @@ mod tests {
             matches!(matcher.push("{\"a\":1}"), StopOutcome::Emit(text) if text == "{\"a\":1}")
         );
         assert!(matches!(matcher.push("EN"), StopOutcome::Emit(text) if text == "EN"));
-    }
-
-    #[test]
-    fn a_reply_is_cut_at_the_stop_string_that_comes_first() {
-        let stops = ["b".to_string(), "zz".to_string()];
-        assert_eq!(
-            cut_at_first_stop("xzzab".to_string(), &stops),
-            ("x".to_string(), Some("zz".to_string()))
-        );
-        assert_eq!(
-            cut_at_first_stop("plain".to_string(), &stops),
-            ("plain".to_string(), None)
-        );
-        assert_eq!(
-            cut_at_first_stop("plain".to_string(), &[]),
-            ("plain".to_string(), None)
-        );
     }
 }

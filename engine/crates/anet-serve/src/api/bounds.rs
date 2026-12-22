@@ -9,13 +9,14 @@ use super::thinking_budget::{
 };
 use super::tools::{self, ToolPlan, ToolResponse};
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
-use crate::engine::{CompletionOptions, Conversation, TemplateTools};
+use crate::engine::{CompletionOptions, Conversation};
 use crate::errors::ServeError;
 use anet_explain::chat::Message;
 use anet_explain::chat::{MediaItem, MediaKind};
 use anet_explain::grammar_engine::{GrammarSource, check_json_schema};
 use anet_explain::sampler_config::{SampleStep, SamplerConfig, ShiftStep};
 use anet_explain::tokenizer::Tokenizer;
+use anet_explain::tool_conversation::{ToolChoice, ToolConversation};
 use anet_trust::ServeSettings;
 use anet_trust::Sha256Digest;
 use base64::Engine as _;
@@ -444,9 +445,15 @@ fn bound_messages(
     let mut system_prompt = None;
     let mut history: Vec<Message> = Vec::with_capacity(messages.len());
     let mut media = MediaCollector::new(settings);
-    // With tools, the same conversation as a chat template reads it (specs/0095, CTC-1).
+    // With tools offered, or calls or results among the messages, the same conversation as a
+    // chat template reads it (specs/0095, CTC-1; specs/0170, TCL-2).
+    let holds_calls = messages
+        .iter()
+        .any(|message| message.role == "tool" || message.tool_calls.is_some());
     let mut template: Option<Vec<serde_json::Value>> =
-        tool_plan.map(|_| Vec::with_capacity(messages.len()));
+        (tool_plan.is_some() || holds_calls).then(|| Vec::with_capacity(messages.len()));
+    // Some templates name the tool beside its result, which only the call says.
+    let mut called_tools: HashMap<String, String> = HashMap::new();
     let mut add_to_template = |message: serde_json::Value| {
         if let Some(template) = template.as_mut() {
             template.push(message);
@@ -490,23 +497,28 @@ fn bound_messages(
                     .transpose()?;
                 let content = match message.tool_calls {
                     Some(calls) => {
+                        called_tools.extend(tools::called_tools(index, &calls)?);
                         // Rendering checks the content is a string or null.
                         let rendered = without_nul(
                             index,
                             tools::render_tool_calls(index, &message.content, &calls)?,
                         )?;
-                        add_to_template(tools::template_assistant_calls(
-                            index,
-                            message.content.as_str(),
-                            &calls,
-                        )?);
+                        add_to_template(with_reasoning(
+                            tools::template_assistant_calls(
+                                index,
+                                message.content.as_str(),
+                                &calls,
+                            )?,
+                            reasoning.as_deref(),
+                        ));
                         rendered
                     }
                     None => {
                         let content = string_content(index, message.content)?;
-                        add_to_template(
+                        add_to_template(with_reasoning(
                             serde_json::json!({ "role": "assistant", "content": content }),
-                        );
+                            reasoning.as_deref(),
+                        ));
                         content
                     }
                 };
@@ -517,11 +529,18 @@ fn bound_messages(
                     bound("messages", format!("message {index} needs a tool_call_id"))
                 })?;
                 let content = string_content(index, message.content)?;
-                add_to_template(serde_json::json!({
+                let mut result = serde_json::json!({
                     "role": "tool",
                     "tool_call_id": tool_call_id,
                     "content": content
-                }));
+                });
+                if let Some(name) = called_tools.get(&tool_call_id) {
+                    result["name"] = serde_json::json!(name);
+                }
+                if message.is_error {
+                    result["is_error"] = serde_json::json!(true);
+                }
+                add_to_template(result);
                 tool_responses.push(ToolResponse {
                     tool_call_id,
                     content,
@@ -557,20 +576,26 @@ fn bound_messages(
             ));
         }
     };
-    let template_tools = match (template, tool_plan) {
-        (Some(messages), Some(plan)) => Some(TemplateTools {
-            messages,
-            tools: tools::template_tool_definitions(plan),
-        }),
-        _ => None,
-    };
+    let tools = template.map(|messages| ToolConversation {
+        messages,
+        tools: tool_plan.map_or_else(Vec::new, tools::template_tool_definitions),
+        choice: tool_plan.map_or(ToolChoice::Auto, tools::tool_choice_of),
+        several_calls: tool_plan.is_some_and(|plan| plan.max_calls > 1),
+    });
     Ok(Conversation {
         system_prompt,
         history,
         user_message,
         media: media.items,
-        template_tools,
+        tools,
     })
+}
+
+fn with_reasoning(mut message: serde_json::Value, reasoning: Option<&str>) -> serde_json::Value {
+    if let Some(reasoning) = reasoning {
+        message["reasoning_content"] = serde_json::json!(reasoning);
+    }
+    message
 }
 
 fn bound_stop(stop: Option<StopSpec>) -> Result<Vec<String>, ServeError> {
@@ -1087,7 +1112,7 @@ mod tests {
         assert!(bounded.tool_plan.is_some());
         assert!(format!("{:?}", bounded.options.sampler).contains("Grammar"));
         // specs/0095 CTC-1: the same conversation as a chat template reads it.
-        let template = bounded.conversation.template_tools.unwrap();
+        let template = bounded.conversation.tools.unwrap();
         assert_eq!(
             template.messages,
             [
@@ -1102,7 +1127,7 @@ mod tests {
                         "function": { "name": "get_weather", "arguments": { "city": "Paris" } }
                     }]
                 }),
-                serde_json::json!({ "role": "tool", "tool_call_id": "call_a", "content": "21 C" }),
+                serde_json::json!({ "role": "tool", "tool_call_id": "call_a", "content": "21 C", "name": "get_weather" }),
                 serde_json::json!({ "role": "tool", "tool_call_id": "call_b", "content": "sunny" }),
             ]
         );
@@ -1123,7 +1148,7 @@ mod tests {
             Some("be brief")
         );
         assert!(bounded.tool_plan.is_none());
-        assert!(bounded.conversation.template_tools.is_none());
+        assert!(bounded.conversation.tools.is_none());
         assert!(!format!("{:?}", bounded.options.sampler).contains("Grammar"));
     }
 }

@@ -343,6 +343,7 @@ mod tests {
             prefix_store_megabytes: 0,
             host: ModelHost::Board,
             description: None,
+            has_own_tool_format: None,
         }
     }
 

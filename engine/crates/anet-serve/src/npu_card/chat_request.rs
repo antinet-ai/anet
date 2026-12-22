@@ -4,11 +4,11 @@
 
 use super::chat::WorkerAbilities;
 use super::failed;
-use crate::engine::TemplateTools;
 use crate::errors::ServeError;
 use anet_decide::elsewhere::ElsewhereError;
 use anet_explain::chat::{CompletionRequest, Message, Role};
 use anet_explain::tokenizer::{MediaItem, MediaKind, Tokenizer};
+use anet_explain::tool_conversation::ToolConversation;
 use anet_worker_protocol::{Frame, GeneratedCall, GenerationSettings, ToWorker};
 use std::collections::BTreeMap;
 
@@ -73,6 +73,11 @@ fn chat_messages(request: &CompletionRequest, frame: Option<Frame>) -> Vec<Strin
     messages
 }
 
+/// The conversation with the tools the answer may call, where it may call any.
+pub(super) fn offered_tools(request: &CompletionRequest) -> Option<&ToolConversation> {
+    request.tools.as_ref().filter(|tools| tools.offers_tools())
+}
+
 fn template_settings_of(request: &CompletionRequest) -> BTreeMap<String, bool> {
     request
         .template_variables
@@ -104,12 +109,12 @@ pub(super) fn count_message(
 /// schema the grammar holds (CTC-3).
 pub(super) fn generate_message(
     request: &CompletionRequest,
-    tools: Option<&TemplateTools>,
     frame: Option<Frame>,
     host: &str,
     abilities: WorkerAbilities,
 ) -> Result<(ToWorker, Vec<Vec<u8>>), ServeError> {
     refuse_media_without_vision(request, frame, host)?;
+    let tools = offered_tools(request);
     let frames = match frame {
         None => Vec::new(),
         Some(_) if tools.is_some() => {
@@ -284,6 +289,7 @@ mod tests {
             system_prompt: None,
             history: Vec::new(),
             user_message: "Which valve?".to_string(),
+            tools: None,
             media: Vec::new(),
             sampler_config: sampler_config.sample(SampleStep::Greedy),
             max_response_tokens: std::num::NonZeroU32::new(16),
@@ -305,13 +311,13 @@ mod tests {
     fn a_response_format_reaches_a_worker_that_holds_schemas() {
         let schema = serde_json::json!({ "type": "object", "required": ["valve"] });
         let asked = request(SamplerPresets::json_schema(schema.clone()));
-        let (message, _) = generate_message(&asked, None, None, "the Intel worker", INTEL).unwrap();
+        let (message, _) = generate_message(&asked, None, "the Intel worker", INTEL).unwrap();
         let sent: serde_json::Value = serde_json::from_str(&schema_of(&message).unwrap()).unwrap();
         assert_eq!(sent, schema);
-        let refused = generate_message(&asked, None, None, "an NPU card", CARD).unwrap_err();
+        let refused = generate_message(&asked, None, "an NPU card", CARD).unwrap_err();
         assert!(refused.to_string().contains("grammar"), "{refused}");
         let (plain, _) =
-            generate_message(&request(SamplerPresets::greedy()), None, None, "x", INTEL).unwrap();
+            generate_message(&request(SamplerPresets::greedy()), None, "x", INTEL).unwrap();
         assert_eq!(schema_of(&plain), None);
     }
 
@@ -320,7 +326,7 @@ mod tests {
     fn a_grammar_without_a_schema_is_refused_naming_the_worker() {
         let asked = request(SamplerPresets::grammar("start: \"yes\"".to_string()));
         let refused =
-            generate_message(&asked, None, None, "the Intel language worker", INTEL).unwrap_err();
+            generate_message(&asked, None, "the Intel language worker", INTEL).unwrap_err();
         let message = refused.to_string();
         assert!(message.contains("the Intel language worker"), "{message}");
         assert!(message.contains("JSON schemas"), "{message}");
@@ -331,7 +337,7 @@ mod tests {
     #[test]
     fn a_thinking_budget_is_refused_naming_it() {
         let asked = request(SamplerPresets::greedy().with_thinking_budget(64));
-        let refused = generate_message(&asked, None, None, "an NPU card", CARD).unwrap_err();
+        let refused = generate_message(&asked, None, "an NPU card", CARD).unwrap_err();
         assert!(refused.to_string().contains("thinking_budget"), "{refused}");
     }
 
@@ -361,8 +367,7 @@ mod tests {
         });
         for refused in [
             count_message(&with_image, None, "the Intel language worker").unwrap_err(),
-            generate_message(&with_image, None, None, "the Intel language worker", INTEL)
-                .unwrap_err(),
+            generate_message(&with_image, None, "the Intel language worker", INTEL).unwrap_err(),
         ] {
             let message = refused.to_string();
             assert!(message.contains("no vision part"), "{message}");

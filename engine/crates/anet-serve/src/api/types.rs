@@ -221,6 +221,10 @@ pub struct ModelObject {
     /// for a text-only model (specs/0026, VIS-8).
     pub media: Vec<&'static str>,
     pub loaded: bool,
+    /// Whether the model writes its tool calls in its own format
+    /// (specs/0170, TCL-1); absent for a model without chat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_own_tool_format: Option<bool>,
     /// What the model's file says about itself (specs/0156, CMD-15);
     /// absent for a model whose file is not GGUF.
     #[serde(flatten)]

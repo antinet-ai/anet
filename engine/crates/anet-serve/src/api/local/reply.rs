@@ -1,10 +1,10 @@
 //! Answers in the local-model API's shapes: one JSON object, or one JSON
 //! object per line while the answer streams (specs/0147, TWI-7).
 
-use crate::api::stream::{
-    FinishReason, Generation, ToolOutcome, collect_tool_answer, collect_tool_answer_for,
-};
+use crate::api::stream::{FinishReason, Generation};
+use crate::api::tool_answer::{ToolAnswerPiece, ToolAnswerStream, arguments_of};
 use crate::api::tools::ToolPlan;
+use crate::api::types::ToolCallObject;
 use crate::errors::ServeError;
 use anet_explain::chat::AnswerPiece;
 use axum::body::Body;
@@ -81,23 +81,16 @@ fn finish(
     object
 }
 
-/// The calls in the local API's shape: arguments as an object.
-fn local_calls(outcome: &ToolOutcome) -> Result<Vec<Value>, ServeError> {
-    outcome
-        .tool_calls
-        .iter()
-        .enumerate()
-        .map(|(index, call)| {
-            let arguments: Value =
-                serde_json::from_str(&call.function.arguments).map_err(|error| {
-                    ServeError::Engine(format!("a call's arguments are not JSON: {error}"))
-                })?;
-            Ok(json!({
-                "id": call.id,
-                "function": { "index": index, "name": call.function.name, "arguments": arguments }
-            }))
-        })
-        .collect()
+/// A call in the local API's shape: arguments as an object.
+fn local_call(index: usize, call: &ToolCallObject) -> Result<Value, ServeError> {
+    Ok(json!({
+        "id": call.id,
+        "function": {
+            "index": index,
+            "name": call.function.name,
+            "arguments": arguments_of(call)?
+        }
+    }))
 }
 
 pub async fn collected(
@@ -107,29 +100,36 @@ pub async fn collected(
     plan: Option<ToolPlan>,
     started: Instant,
 ) -> Result<Response, ServeError> {
-    let (text, calls, reason) = match plan {
-        Some(plan) => {
-            let outcome = collect_tool_answer(&mut generation, &plan, "call_").await?;
-            let calls = local_calls(&outcome)?;
-            (
-                outcome.content.unwrap_or_default(),
-                Some(calls).filter(|calls| !calls.is_empty()),
-                outcome.finish_reason,
-            )
-        }
-        None => {
-            let mut text = String::new();
-            while let Some(piece) = generation.next_text().await {
-                text.push_str(&piece);
-            }
-            if let Some(error) = generation.failure() {
-                return Err(error);
-            }
-            (text, None, generation.finish_reason())
-        }
-    };
+    if let Some(plan) = plan {
+        let mut answer = ToolAnswerStream::new(generation, plan, "call_");
+        let outcome = answer.collect().await?;
+        let calls = outcome
+            .tool_calls
+            .iter()
+            .enumerate()
+            .map(|(index, call)| local_call(index, call))
+            .collect::<Result<Vec<Value>, ServeError>>()?;
+        let generation = answer.generation();
+        let object = piece(
+            shape,
+            &model,
+            &outcome.content.unwrap_or_default(),
+            generation.reasoning().as_deref(),
+            Some(calls).filter(|calls| !calls.is_empty()),
+        );
+        let object = finish(object, generation, outcome.finish_reason, started);
+        return Ok(axum::Json(object).into_response());
+    }
+    let mut text = String::new();
+    while let Some(piece) = generation.next_text().await {
+        text.push_str(&piece);
+    }
+    if let Some(error) = generation.failure() {
+        return Err(error);
+    }
     let reasoning = generation.reasoning();
-    let object = piece(shape, &model, &text, reasoning.as_deref(), calls);
+    let object = piece(shape, &model, &text, reasoning.as_deref(), None);
+    let reason = generation.finish_reason();
     Ok(axum::Json(finish(object, &generation, reason, started)).into_response())
 }
 
@@ -141,13 +141,16 @@ fn send_line(tx: &LineSender, object: &Value) -> bool {
     tx.send(Ok(Bytes::from(line))).is_ok()
 }
 
-/// Streams the answer as it is written; a tool answer is sent whole once
-/// it is read, since its JSON is only readable whole. An error after the
-/// answer started is the stream's last line, `{"error": ...}`, as the API
-/// has it. The generation runs on its own task, so a client that leaves
-/// stops it.
+fn send_error(tx: &LineSender, error: &ServeError) {
+    send_line(tx, &json!({ "error": error.to_string() }));
+}
+
+/// Streams the answer as it is written, each tool call whole on a line of
+/// its own (specs/0170, TCL-5). An error after the answer started is the
+/// stream's last line, `{"error": ...}`, as the API has it. The generation
+/// runs on its own task, so a client that leaves stops it.
 pub fn streamed(
-    mut generation: Generation,
+    generation: Generation,
     model: String,
     shape: Shape,
     plan: Option<ToolPlan>,
@@ -155,60 +158,13 @@ pub fn streamed(
 ) -> Response {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, Infallible>>();
     tokio::spawn(async move {
-        let reason = match plan {
+        match plan {
             Some(plan) => {
-                let outcome =
-                    match collect_tool_answer_for(&tx, &mut generation, &plan, "call_").await {
-                        None => return,
-                        Some(Err(error)) => {
-                            send_line(&tx, &json!({ "error": error.to_string() }));
-                            return;
-                        }
-                        Some(Ok(outcome)) => outcome,
-                    };
-                let calls = match local_calls(&outcome) {
-                    Ok(calls) => calls,
-                    Err(error) => {
-                        send_line(&tx, &json!({ "error": error.to_string() }));
-                        return;
-                    }
-                };
-                let text = outcome.content.clone().unwrap_or_default();
-                let calls = Some(calls).filter(|calls| !calls.is_empty());
-                let reasoning = generation.reasoning();
-                if !send_line(
-                    &tx,
-                    &piece(shape, &model, &text, reasoning.as_deref(), calls),
-                ) {
-                    return;
-                }
-                outcome.finish_reason
+                let answer = ToolAnswerStream::new(generation, plan, "call_");
+                stream_tool_answer(&tx, answer, &model, shape, started).await;
             }
-            None => {
-                while let Some(next) = generation.next_piece().await {
-                    let object = match next {
-                        AnswerPiece::Answer(text) => piece(shape, &model, &text, None, None),
-                        AnswerPiece::Reasoning(text) => piece(shape, &model, "", Some(&text), None),
-                    };
-                    if !send_line(&tx, &object) {
-                        generation.stop();
-                        return;
-                    }
-                }
-                if let Some(error) = generation.failure() {
-                    send_line(&tx, &json!({ "error": error.to_string() }));
-                    return;
-                }
-                generation.finish_reason()
-            }
-        };
-        let last = finish(
-            piece(shape, &model, "", None, None),
-            &generation,
-            reason,
-            started,
-        );
-        send_line(&tx, &last);
+            None => stream_answer(&tx, generation, &model, shape, started).await,
+        }
     });
     let mut response = Body::from_stream(UnboundedReceiverStream::new(rx)).into_response();
     response.headers_mut().insert(
@@ -216,6 +172,93 @@ pub fn streamed(
         HeaderValue::from_static("application/x-ndjson"),
     );
     response
+}
+
+async fn stream_answer(
+    tx: &LineSender,
+    mut generation: Generation,
+    model: &str,
+    shape: Shape,
+    started: Instant,
+) {
+    while let Some(next) = generation.next_piece().await {
+        let object = match next {
+            AnswerPiece::Answer(text) | AnswerPiece::HeldAnswer(text) => {
+                piece(shape, model, &text, None, None)
+            }
+            AnswerPiece::Reasoning(text) => piece(shape, model, "", Some(&text), None),
+            // Only a request with tools in effect gets calls.
+            AnswerPiece::ToolCall(_) => continue,
+        };
+        if !send_line(tx, &object) {
+            generation.stop();
+            return;
+        }
+    }
+    if let Some(error) = generation.failure() {
+        send_error(tx, &error);
+        return;
+    }
+    send_last_line(
+        tx,
+        &generation,
+        generation.finish_reason(),
+        model,
+        shape,
+        started,
+    );
+}
+
+async fn stream_tool_answer(
+    tx: &LineSender,
+    mut answer: ToolAnswerStream,
+    model: &str,
+    shape: Shape,
+    started: Instant,
+) {
+    let mut call_count = 0;
+    loop {
+        let next = match answer.next_for(tx).await {
+            Some(Ok(Some(next))) => next,
+            Some(Ok(None)) => break,
+            Some(Err(error)) => {
+                send_error(tx, &error);
+                return;
+            }
+            None => return,
+        };
+        let object = match next {
+            ToolAnswerPiece::Reasoning(text) => piece(shape, model, "", Some(&text), None),
+            ToolAnswerPiece::Text(text) => piece(shape, model, &text, None, None),
+            ToolAnswerPiece::Call(call) => match local_call(call_count, &call) {
+                Ok(call) => {
+                    call_count += 1;
+                    piece(shape, model, "", None, Some(vec![call]))
+                }
+                Err(error) => {
+                    send_error(tx, &error);
+                    return;
+                }
+            },
+        };
+        if !send_line(tx, &object) {
+            return;
+        }
+    }
+    let reason = answer.finish_reason();
+    send_last_line(tx, answer.generation(), reason, model, shape, started);
+}
+
+fn send_last_line(
+    tx: &LineSender,
+    generation: &Generation,
+    reason: FinishReason,
+    model: &str,
+    shape: Shape,
+    started: Instant,
+) {
+    let empty = piece(shape, model, "", None, None);
+    send_line(tx, &finish(empty, generation, reason, started));
 }
 
 #[cfg(test)]

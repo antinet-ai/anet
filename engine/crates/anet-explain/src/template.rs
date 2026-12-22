@@ -89,6 +89,14 @@ impl ChatTemplate {
         Ok(template)
     }
 
+    pub(crate) fn bos_token(&self) -> &str {
+        &self.bos_token
+    }
+
+    pub(crate) fn eos_token(&self) -> &str {
+        &self.eos_token
+    }
+
     /// The template's text as it is compiled.
     pub fn source(&self) -> &str {
         &self.template

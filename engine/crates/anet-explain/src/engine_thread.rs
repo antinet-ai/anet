@@ -10,20 +10,29 @@ use std::time::Instant;
 use anet_engine::{
     DraftTuner, NewRequest, RequestClass, RequestId, Scheduler, SchedulerSettings, SubmitError,
 };
+use anet_lm::token::LmToken;
+use serde_json::Value;
 use tracing::error;
 
+use crate::call_reader::{CallReader, CallStart};
 use crate::chat::{request_messages, CompletionRequest, Message, Role};
 use crate::context_shift::shifted_messages;
 use crate::engine_loop::{Command, EngineSettings, EngineStats};
-use crate::engine_request::{ActiveRequest, CacheUse};
-use crate::errors::{EngineRequestError, InitWorkerError, Refusal, SharedStepError};
+use crate::engine_request::{ActiveRequest, AnswerReaders, CacheUse};
+use crate::errors::{EngineRequestError, InitWorkerError, Refusal, SharedStepError, ToolCallError};
 use crate::llm::Model;
+use crate::own_tool_format::{OwnToolFormat, TemplateSettings};
 use crate::prefix_store::PrefixStore;
-use crate::reasoning_split::{split_earlier_answer, ReasoningFormat, ReasoningReader};
+use crate::reasoning_split::{
+    split_earlier_answer, AnswerContent, ReasoningFormat, ReasoningReader,
+};
 use crate::shared_steps::SharedStepContext;
 use crate::template::{select_template, ChatTemplate, ChatTemplateContext};
 use crate::token_selection::{ThinkingGate, ThinkingMarkers};
 use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
+use crate::tool_conversation::{
+    role_of, MessageRole, ToolConversation, CONTENT_KEY, REASONING_KEY,
+};
 
 const THINKING_TEMPLATE_VARIABLE: &str = "enable_thinking";
 
@@ -48,7 +57,46 @@ struct AcceptedRequest {
     answer_token_limit: u32,
     token_selector: crate::token_selection::TokenSelector,
     reasoning: ReasoningReader,
+    calls: Option<CallReader>,
     shared_head_end: Option<u32>,
+}
+
+/// The loaded model's own tool format, and the tokens only its template may
+/// write (specs/0170, TCL-1 and TCL-7).
+struct LoadedToolFormat {
+    format: OwnToolFormat,
+    marker_tokens: HashSet<LmToken>,
+}
+
+impl LoadedToolFormat {
+    fn of(
+        model: &Model,
+        chat_template: &ChatTemplate,
+        thinking_markers: Option<ThinkingMarkers>,
+    ) -> Result<Option<Self>, ToolCallError> {
+        let Ok(Ok(template_text)) = model
+            .language_model
+            .chat_template(None)
+            .map(|template| template.to_string())
+        else {
+            return Ok(None);
+        };
+        let Some(format) = OwnToolFormat::of(
+            &template_text,
+            chat_template.bos_token(),
+            chat_template.eos_token(),
+        ) else {
+            return Ok(None);
+        };
+        let reasoning_markers: Vec<LmToken> = thinking_markers
+            .map(|markers| vec![markers.open(), markers.close()])
+            .unwrap_or_default();
+        let marker_tokens = format.marker_tokens(&model.language_model, &reasoning_markers)?;
+        Ok(Some(Self {
+            format,
+            marker_tokens,
+        }))
+    }
 }
 
 pub(crate) struct EngineThread<'model> {
@@ -64,6 +112,7 @@ pub(crate) struct EngineThread<'model> {
     chat_template: ChatTemplate,
     thinking_markers: Option<ThinkingMarkers>,
     reasoning_format: Option<ReasoningFormat>,
+    tool_format: Option<LoadedToolFormat>,
     started_at: Instant,
     /// The model again, to hand to a thread that compiles a grammar, and
     /// the engine's own queue, where that thread puts the request back.
@@ -117,6 +166,7 @@ impl<'model> EngineThread<'model> {
             thinking_markers,
         )
         .map_err(|error| InitWorkerError::ThinkingMarkers(error.to_string()))?;
+        let tool_format = LoadedToolFormat::of(model, &chat_template, thinking_markers)?;
         Ok(Self {
             context,
             scheduler,
@@ -128,6 +178,7 @@ impl<'model> EngineThread<'model> {
             chat_template,
             thinking_markers,
             reasoning_format,
+            tool_format,
             started_at: Instant::now(),
             shared_model: Arc::clone(shared_model),
             commands,
@@ -198,6 +249,7 @@ impl<'model> EngineThread<'model> {
                         answer_token_limit,
                         token_selector,
                         reasoning,
+                        calls,
                         shared_head_end,
                     }) => {
                         self.active.insert(
@@ -211,7 +263,7 @@ impl<'model> EngineThread<'model> {
                                 prompt,
                                 answer_token_limit,
                                 token_selector,
-                                reasoning,
+                                AnswerReaders { reasoning, calls },
                                 started_tx,
                                 output_tx,
                             ),
@@ -272,6 +324,9 @@ impl<'model> EngineThread<'model> {
         let Command::Complete { request, .. } = &command else {
             return Some(command);
         };
+        if self.offered_tools(request).is_some() {
+            return Some(command);
+        }
         let Ok(Some(source)) = request.sampler_config.grammar_source() else {
             return Some(command);
         };
@@ -355,16 +410,38 @@ impl<'model> EngineThread<'model> {
             thinking_disabled,
             prompt_tail,
         );
-        let token_selector = request
-            .sampler_config
-            .to_token_selector(self.context.model(), thinking_gate)?;
-        let has_grammar = request.sampler_config.grammar_source()?.is_some();
-        let reasoning = ReasoningReader::for_prompt(
-            language_model,
-            self.reasoning_format,
-            has_grammar,
-            prompt_tail,
-        );
+        let read_answer_as = |content: AnswerContent| {
+            ReasoningReader::for_prompt(language_model, self.reasoning_format, content, prompt_tail)
+        };
+        let (token_selector, reasoning, calls) = match self.offered_tools(&request) {
+            Some((format, tools)) => {
+                let reading = format.format.call_reading(
+                    language_model,
+                    tools,
+                    &template_settings(&request),
+                )?;
+                let selector = request.sampler_config.to_tool_call_selector(
+                    language_model,
+                    reading.constraint,
+                    reading.must_call,
+                    thinking_gate,
+                )?;
+                let reasoning = read_answer_as(AnswerContent::TextAndCalls);
+                let start = CallStart::of(&reading.triggers, reasoning.calls_are_messages());
+                let calls = CallReader::new(reading.reader, start);
+                (selector, reasoning, Some(calls))
+            }
+            None => {
+                let selector = request
+                    .sampler_config
+                    .to_token_selector(self.context.model(), thinking_gate)?;
+                let content = match request.sampler_config.grammar_source()? {
+                    Some(_) => AnswerContent::UnderGrammar,
+                    None => AnswerContent::Text,
+                };
+                (selector, read_answer_as(content), None)
+            }
+        };
         let cells_after_prompt = self.context.context_cells().saturating_sub(prompt_cells);
         let output_limit = request
             .max_response_tokens
@@ -395,8 +472,28 @@ impl<'model> EngineThread<'model> {
             answer_token_limit: output_limit,
             token_selector,
             reasoning,
+            calls,
             shared_head_end,
         })
+    }
+
+    /// The conversation with tools the request is answered from, and the
+    /// model's format for it; `None` where the request has none or the model
+    /// has no format of its own (specs/0170, TCL-2 and TCL-8).
+    fn tool_conversation<'request>(
+        &self,
+        request: &'request CompletionRequest,
+    ) -> Option<(&LoadedToolFormat, &'request ToolConversation)> {
+        self.tool_format.as_ref().zip(request.tools.as_ref())
+    }
+
+    /// As [`Self::tool_conversation`], where the answer may call a tool.
+    fn offered_tools<'request>(
+        &self,
+        request: &'request CompletionRequest,
+    ) -> Option<(&LoadedToolFormat, &'request ToolConversation)> {
+        self.tool_conversation(request)
+            .filter(|(_, tools)| tools.offers_tools())
     }
 
     /// Where the rendered conversation stops being the same whatever the
@@ -410,10 +507,7 @@ impl<'model> EngineThread<'model> {
         prompt_tokens: u32,
     ) -> Result<Option<u32>, EngineRequestError> {
         let probe = |user_message: &str| -> Result<Vec<Option<i32>>, EngineRequestError> {
-            let probe_request = CompletionRequest {
-                user_message: user_message.to_string(),
-                ..request.clone()
-            };
+            let probe_request = with_last_user_message(request, user_message);
             Ok(self.render(&probe_request, false)?.token_ids())
         };
         let first = probe("A")?;
@@ -435,6 +529,9 @@ impl<'model> EngineThread<'model> {
         request: &CompletionRequest,
         shorten_to_fit: bool,
     ) -> Result<TokenizerChunks, EngineRequestError> {
+        if let Some((format, tools)) = self.tool_conversation(request) {
+            return self.render_with_tools(format, tools, request, shorten_to_fit);
+        }
         let template_context =
             ChatTemplateContext::new(request.template_variables.clone().unwrap_or_default())
                 .with_reasoning_effort(request.sampler_config.reasoning_effort());
@@ -465,6 +562,81 @@ impl<'model> EngineThread<'model> {
         Ok(render_messages(&shortened)?)
     }
 
+    /// As [`Self::render`], for a conversation with tools in the model's own
+    /// format (specs/0170, TCL-2).
+    fn render_with_tools(
+        &self,
+        format: &LoadedToolFormat,
+        conversation: &ToolConversation,
+        request: &CompletionRequest,
+        shorten_to_fit: bool,
+    ) -> Result<TokenizerChunks, EngineRequestError> {
+        let settings = template_settings(request);
+        let render_messages = |messages: &[Value]| {
+            self.tokenizer.tokenize_tool_conversation(
+                &format.format,
+                &format.marker_tokens,
+                conversation,
+                messages,
+                &settings,
+                &request.media,
+            )
+        };
+        let messages = conversation
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(index, message)| self.with_reasoning_apart(index, message))
+            .collect::<Result<Vec<Value>, EngineRequestError>>()?;
+        let prompt = render_messages(&messages)?;
+        let context_cells = self.context.context_cells();
+        if !shorten_to_fit || (prompt.n_cells() as u64) < u64::from(context_cells) {
+            return Ok(prompt);
+        }
+        let shortened = shifted_messages(
+            &messages,
+            context_cells,
+            !request.media.is_empty(),
+            |messages| Ok(render_messages(messages)?.n_cells()),
+        )?;
+        Ok(render_messages(&shortened)?)
+    }
+
+    /// As [`Self::history_with_reasoning_apart`], for one message of a
+    /// conversation with tools.
+    fn with_reasoning_apart(
+        &self,
+        index: usize,
+        message: &Value,
+    ) -> Result<Value, EngineRequestError> {
+        let mut message = message.clone();
+        if role_of(&message) != MessageRole::Assistant || message.get(REASONING_KEY).is_some() {
+            return Ok(message);
+        }
+        let Some(content) = message.get(CONTENT_KEY).and_then(Value::as_str) else {
+            return Ok(message);
+        };
+        if let Some((reasoning, content)) = self.split_earlier_answer(index, content)? {
+            message[CONTENT_KEY] = Value::String(content);
+            if !reasoning.is_empty() {
+                message[REASONING_KEY] = Value::String(reasoning);
+            }
+        }
+        Ok(message)
+    }
+
+    fn split_earlier_answer(
+        &self,
+        index: usize,
+        content: &str,
+    ) -> Result<Option<(String, String)>, EngineRequestError> {
+        split_earlier_answer(self.reasoning_format, content).map_err(|_| {
+            EngineRequestError::Refused(Refusal::UnreadableReasoningInHistory {
+                message: u32::try_from(index).unwrap_or(u32::MAX),
+            })
+        })
+    }
+
     /// The history with each earlier answer whose content still holds the
     /// model's reasoning markup given as reasoning and content apart, as
     /// the chat template expects (specs/0139, RSN-8).
@@ -478,13 +650,7 @@ impl<'model> EngineThread<'model> {
                 apart.push(message.clone());
                 continue;
             }
-            let split =
-                split_earlier_answer(self.reasoning_format, message.content()).map_err(|_| {
-                    EngineRequestError::Refused(Refusal::UnreadableReasoningInHistory {
-                        message: u32::try_from(index).unwrap_or(u32::MAX),
-                    })
-                })?;
-            apart.push(match split {
+            apart.push(match self.split_earlier_answer(index, message.content())? {
                 Some((reasoning, content)) => Message::new_assistant_with_reasoning(
                     content,
                     (!reasoning.is_empty()).then_some(reasoning),
@@ -514,6 +680,32 @@ impl<'model> EngineThread<'model> {
             self.fail_request(id, error);
         }
     }
+}
+
+fn template_settings(request: &CompletionRequest) -> TemplateSettings<'_> {
+    TemplateSettings {
+        variables: request.template_variables.as_ref(),
+        reasoning_effort: request.sampler_config.reasoning_effort(),
+    }
+}
+
+/// `request` with its last user message replaced, in both forms its
+/// conversation comes in.
+fn with_last_user_message(request: &CompletionRequest, user_message: &str) -> CompletionRequest {
+    let mut request = CompletionRequest {
+        user_message: user_message.to_string(),
+        ..request.clone()
+    };
+    let last_from_the_user = request.tools.as_mut().and_then(|conversation| {
+        conversation
+            .messages
+            .iter_mut()
+            .rfind(|message| role_of(message) == MessageRole::User)
+    });
+    if let Some(message) = last_from_the_user {
+        message[CONTENT_KEY] = Value::String(user_message.to_string());
+    }
+    request
 }
 
 #[cfg(test)]

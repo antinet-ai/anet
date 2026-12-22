@@ -1091,6 +1091,7 @@ async fn question_tokens(
         system_prompt: system_prompt.map(str::to_string),
         history,
         user_message: QUESTION.to_string(),
+        tools: None,
         media: Vec::new(),
         sampler_config: greedy(None),
         max_response_tokens: Some(NonZeroU32::new(ANSWER_CAP).expect("non-zero")),
@@ -1128,6 +1129,7 @@ async fn check_control_tokens(
                 system_prompt: system_prompt.map(str::to_string),
                 history: Vec::new(),
                 user_message: format!("Please repeat this: {text}"),
+                tools: None,
                 media: Vec::new(),
                 sampler_config: greedy(None),
                 max_response_tokens: Some(NonZeroU32::new(4).expect("non-zero")),
@@ -1161,6 +1163,7 @@ async fn check_answer(chat: &ModelEngine, system_prompt: Option<&str>, record: &
             system_prompt: system_prompt.map(str::to_string),
             history: Vec::new(),
             user_message: QUESTION.to_string(),
+            tools: None,
             media: Vec::new(),
             sampler_config: greedy(None),
             max_response_tokens: Some(NonZeroU32::new(ANSWER_CAP).expect("non-zero")),
@@ -1197,9 +1200,10 @@ async fn check_answer(chat: &ModelEngine, system_prompt: Option<&str>, record: &
         }
         tokens += 1;
         match piece {
-            AnswerPiece::Answer(piece_text) | AnswerPiece::Reasoning(piece_text) => {
-                text.push_str(&piece_text)
-            }
+            AnswerPiece::Answer(piece_text)
+            | AnswerPiece::HeldAnswer(piece_text)
+            | AnswerPiece::Reasoning(piece_text) => text.push_str(&piece_text),
+            AnswerPiece::ToolCall(_) => {}
         }
     }
     let total = started_at.elapsed();
@@ -1244,6 +1248,7 @@ async fn check_schema(chat: &ModelEngine, system_prompt: Option<&str>, record: &
             system_prompt: system_prompt.map(|_| "You answer with JSON only.".to_string()),
             history: Vec::new(),
             user_message: SCHEMA_QUESTION.to_string(),
+            tools: None,
             media: Vec::new(),
             sampler_config: greedy(Some(grammar)),
             max_response_tokens: Some(NonZeroU32::new(SCHEMA_CAP).expect("non-zero")),
@@ -1432,6 +1437,7 @@ async fn media_round_trip(
             system_prompt: system_prompt.map(str::to_string),
             history: Vec::new(),
             user_message: text_only,
+            tools: None,
             media: Vec::new(),
             sampler_config: greedy(None),
             max_response_tokens: Some(NonZeroU32::new(1).expect("non-zero")),
@@ -1453,6 +1459,7 @@ async fn media_round_trip(
             system_prompt: system_prompt.map(str::to_string),
             history: Vec::new(),
             user_message,
+            tools: None,
             media: vec![item],
             sampler_config: greedy(None),
             max_response_tokens: Some(NonZeroU32::new(MEDIA_CAP).expect("non-zero")),

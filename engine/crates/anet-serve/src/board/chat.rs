@@ -3,7 +3,7 @@
 //! writes it, and its record goes to `anet`'s records.
 
 use super::{BoardLink, BoardState, Boards, Talk, link_is_dead};
-use crate::engine::{ChatModel, ModelInfo, RunningCompletion, TemplateTools};
+use crate::engine::{ChatModel, ModelInfo, RunningCompletion};
 use crate::errors::ServeError;
 use anet_explain::chat::{Completion, CompletionRequest, CompletionStart, TokenStreamAsync};
 use anet_explain::errors::{GenerationFailure, RequestError};
@@ -136,6 +136,13 @@ impl BoardChatModel {
 
 impl ChatModel for BoardChatModel {
     fn complete(&self, request: CompletionRequest) -> Result<RunningCompletion, ServeError> {
+        if request
+            .tools
+            .as_ref()
+            .is_some_and(|tools| tools.offers_tools())
+        {
+            return Err(self.model.refused("it takes no tools"));
+        }
         if request.system_prompt.is_some() {
             return Err(self
                 .model
@@ -175,15 +182,6 @@ impl ChatModel for BoardChatModel {
             stop: Box::new(move || stopped.store(true, Ordering::SeqCst)),
             failure: None,
         })
-    }
-
-    fn complete_with_tools(
-        &self,
-        request: CompletionRequest,
-        tools: TemplateTools,
-    ) -> Result<RunningCompletion, ServeError> {
-        drop((request, tools));
-        Err(self.model.refused("it takes no tools"))
     }
 
     fn count(&self, request: CompletionRequest) -> Result<usize, ServeError> {
@@ -305,6 +303,7 @@ impl Reply {
                     let _ = started.send(Ok(CompletionStart {
                         prompt_tokens: read.prompt_tokens,
                         cached_tokens: 0,
+                        reads_tool_calls: false,
                     }));
                 }
             },

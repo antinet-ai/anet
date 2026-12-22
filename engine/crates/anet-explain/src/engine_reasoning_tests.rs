@@ -40,6 +40,7 @@ fn thinking_request(
         system_prompt: None,
         history,
         user_message: user_message.to_string(),
+        tools: None,
         media: Vec::new(),
         sampler_config,
         max_response_tokens: NonZeroU32::new(max_tokens),
@@ -80,13 +81,16 @@ fn read_pieces(mut completion: Completion) -> ReadAnswer {
     };
     read.completed = runtime.block_on(async {
         while let Some(piece) = completion.stream.next_token().await {
-            match piece {
+            match piece.clone() {
                 AnswerPiece::Reasoning(text) => {
                     read.reasoning_pieces += 1;
                     read.reasoning.push_str(&text);
                 }
                 AnswerPiece::Answer(text) if text.is_empty() => read.hidden_pieces += 1,
                 AnswerPiece::Answer(text) => read.answer.push_str(&text),
+                AnswerPiece::HeldAnswer(_) | AnswerPiece::ToolCall(_) => {
+                    panic!("a request without tools got {piece:?}")
+                }
             }
         }
         completion

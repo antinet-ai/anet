@@ -2,8 +2,10 @@
 //! output items, and the collected answers (specs/0050, RSP-4, RSP-5).
 
 use super::request::Echo;
-use crate::api::stream::{FinishReason, Generation, ToolOutcome, collect_tool_answer, random_id};
+use crate::api::stream::{FinishReason, Generation, random_id};
+use crate::api::tool_answer::{ToolAnswerStream, ToolOutcome};
 use crate::api::tools::ToolPlan;
+use crate::api::types::ToolCallObject;
 use crate::errors::ServeError;
 use axum::Json;
 use axum::response::{IntoResponse, Response};
@@ -184,7 +186,7 @@ impl OutputItem {
 
 /// The output items of a tool answer: a message for its text, a
 /// `function_call` per call.
-pub(super) fn tool_items(
+fn tool_items(
     outcome: &ToolOutcome,
     item_status: &'static str,
 ) -> Result<Vec<OutputItem>, ServeError> {
@@ -197,14 +199,18 @@ pub(super) fn tool_items(
         });
     }
     for call in &outcome.tool_calls {
-        items.push(OutputItem::FunctionCall {
-            id: random_id("fc_")?,
-            call_id: call.id.clone(),
-            name: call.function.name.clone(),
-            arguments: call.function.arguments.clone(),
-        });
+        items.push(call_item(call)?);
     }
     Ok(items)
+}
+
+pub(super) fn call_item(call: &ToolCallObject) -> Result<OutputItem, ServeError> {
+    Ok(OutputItem::FunctionCall {
+        id: random_id("fc_")?,
+        call_id: call.id.clone(),
+        name: call.function.name.clone(),
+        arguments: call.function.arguments.clone(),
+    })
 }
 
 pub(super) fn item_status(ending: Ending) -> &'static str {
@@ -236,16 +242,23 @@ pub(super) async fn collected(
 }
 
 pub(super) async fn tool_collected(
-    mut generation: Generation,
+    generation: Generation,
     answer: Answer,
     plan: ToolPlan,
 ) -> Result<Response, ServeError> {
-    let outcome = collect_tool_answer(&mut generation, &plan, "call_").await?;
+    let mut tool_answer = ToolAnswerStream::new(generation, plan, "call_");
+    let outcome = tool_answer.collect().await?;
     let ending = Ending::of(outcome.finish_reason);
     let output = tool_items(&outcome, item_status(ending))?
         .iter()
         .map(OutputItem::to_json)
         .collect();
-    let object = answer.object(ending, output, usage(&generation), Value::Null, false)?;
+    let object = answer.object(
+        ending,
+        output,
+        usage(tool_answer.generation()),
+        Value::Null,
+        false,
+    )?;
     Ok(Json(object).into_response())
 }

@@ -5,9 +5,11 @@
 //! counts once the worker reports them and then each piece of text. What the worker cannot do (a
 //! grammar it does not read, media without a vision part, a count) is refused before it is asked.
 
-use super::chat_request::{count_message, generate_message, not_on, tool_answer_text};
+use super::chat_request::{
+    count_message, generate_message, not_on, offered_tools, tool_answer_text,
+};
 use super::{CardWorker, CardWorkers};
-use crate::engine::{ChatModel, RunningCompletion, TemplateTools};
+use crate::engine::{ChatModel, RunningCompletion};
 use crate::errors::ServeError;
 use anet_decide::elsewhere::ElsewhereError;
 use anet_explain::MemoryReservation;
@@ -215,23 +217,13 @@ pub(crate) fn worker_error(refuser: &'static str, error: ElsewhereError) -> Serv
     }
 }
 
-impl CardChatModel {
-    fn answer(
-        &self,
-        request: CompletionRequest,
-        tools: Option<TemplateTools>,
-    ) -> Result<RunningCompletion, ServeError> {
-        if tools.is_some() && !(self.abilities.tools_in_model_format || self.abilities.json_schema)
-        {
+impl ChatModel for CardChatModel {
+    fn complete(&self, request: CompletionRequest) -> Result<RunningCompletion, ServeError> {
+        let with_tools = offered_tools(&request).is_some();
+        if with_tools && !(self.abilities.tools_in_model_format || self.abilities.json_schema) {
             return Err(not_on(self.host, "call tools"));
         }
-        let (message, frames) = generate_message(
-            &request,
-            tools.as_ref(),
-            self.frame,
-            self.host,
-            self.abilities,
-        )?;
+        let (message, frames) = generate_message(&request, self.frame, self.host, self.abilities)?;
         let (started_sender, started) = tokio::sync::oneshot::channel();
         let (tokens, stream) = tokio::sync::mpsc::unbounded_channel();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -240,8 +232,8 @@ impl CardChatModel {
             reload: Arc::clone(&self.reload),
             message,
             frames,
-            with_tools: tools.is_some(),
-            calls_to_answer: tools.is_some() && self.abilities.tools_in_model_format,
+            with_tools,
+            calls_to_answer: with_tools && self.abilities.tools_in_model_format,
             refuser: self.refuser,
             started: Some(started_sender),
             tokens,
@@ -261,20 +253,6 @@ impl CardChatModel {
             stop: Box::new(move || stopped.store(true, Ordering::SeqCst)),
             failure: None,
         })
-    }
-}
-
-impl ChatModel for CardChatModel {
-    fn complete(&self, request: CompletionRequest) -> Result<RunningCompletion, ServeError> {
-        self.answer(request, None)
-    }
-
-    fn complete_with_tools(
-        &self,
-        request: CompletionRequest,
-        tools: TemplateTools,
-    ) -> Result<RunningCompletion, ServeError> {
-        self.answer(request, Some(tools))
     }
 
     /// specs/0108 INP-4: a worker that counts is asked; any other refuses before it is asked.
@@ -412,6 +390,7 @@ impl Answer {
                         let _ = started.send(Ok(CompletionStart {
                             prompt_tokens,
                             cached_tokens,
+                            reads_tool_calls: false,
                         }));
                     }
                 }

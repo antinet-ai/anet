@@ -331,6 +331,9 @@ struct StubEngine {
     /// Whether the model's engine refuses every request because as many
     /// as may wait already do (specs/0063, SCH-8).
     queue_is_full: bool,
+    /// Whether the model has a tool format of its own (specs/0170), whose
+    /// calls stand among the tokens as `call:<name>:<arguments>`.
+    writes_calls: bool,
     ending: StubEnding,
     metrics: Arc<anet_serve::metrics::Metrics>,
 }
@@ -359,6 +362,7 @@ impl StubEngine {
             loaded: Mutex::new(false),
             loads: Mutex::new(()),
             queue_is_full: false,
+            writes_calls: false,
             ending: StubEnding::Done,
             metrics: Arc::default(),
         })
@@ -371,6 +375,20 @@ impl StubEngine {
             loaded: Mutex::new(false),
             loads: Mutex::new(()),
             queue_is_full: false,
+            writes_calls: false,
+            ending,
+            metrics: Arc::default(),
+        })
+    }
+
+    fn writing_calls(tokens: Vec<&'static str>, ending: StubEnding) -> Arc<Self> {
+        Arc::new(Self {
+            tokens,
+            calls: Mutex::new(Vec::new()),
+            loaded: Mutex::new(false),
+            loads: Mutex::new(()),
+            queue_is_full: false,
+            writes_calls: true,
             ending,
             metrics: Arc::default(),
         })
@@ -383,6 +401,7 @@ impl StubEngine {
             loaded: Mutex::new(false),
             loads: Mutex::new(()),
             queue_is_full: true,
+            writes_calls: false,
             ending: StubEnding::Done,
             metrics: Arc::default(),
         })
@@ -403,6 +422,7 @@ impl StubEngine {
             prefix_store_megabytes: 0,
             host: anet_serve::engine::ModelHost::Engine,
             description: None,
+            has_own_tool_format: None,
         }
     }
 }
@@ -467,6 +487,7 @@ impl Engine for StubEngine {
         let stop_flag = Arc::clone(&stopped);
         let tokens: Vec<&'static str> = self.tokens.clone();
         let queue_is_full = self.queue_is_full;
+        let writes_calls = self.writes_calls;
         let ending = self.ending;
         std::thread::spawn(move || {
             if queue_is_full {
@@ -478,11 +499,23 @@ impl Engine for StubEngine {
             let _ = started_tx.send(Ok(CompletionStart {
                 prompt_tokens: STUB_PROMPT_TOKENS,
                 cached_tokens: STUB_CACHED_TOKENS,
+                reads_tool_calls: writes_calls,
             }));
             let mut answer = String::new();
             for token in tokens {
                 if stop_flag.load(Ordering::SeqCst) {
                     break;
+                }
+                if let Some((name, arguments)) = token
+                    .strip_prefix("call:")
+                    .and_then(|call| call.split_once(':'))
+                {
+                    let call = anet_explain::tool_conversation::ToolCall {
+                        name: name.to_string(),
+                        arguments: serde_json::from_str(arguments).expect("a call's arguments"),
+                    };
+                    let _ = output_tx.send(WriteOutput::ToolCall(call));
+                    continue;
                 }
                 answer.push_str(token);
                 if output_tx
@@ -1781,6 +1814,184 @@ async fn a_stop_string_with_tools_cuts_the_reply_and_not_its_json() {
         answer["choices"][0]["message"]["content"],
         "It is 18 C in Lyon"
     );
+    running.stop().await;
+}
+
+/// The body of a request that offers the weather tool, for one route.
+fn tool_body(route: &str, stream: bool) -> serde_json::Value {
+    let parameters = weather_tools()[0]["function"]["parameters"].clone();
+    let messages = serde_json::json!([{ "role": "user", "content": "Weather in Paris?" }]);
+    let mut body = match route {
+        "/v1/messages" => serde_json::json!({
+            "max_tokens": 64,
+            "messages": messages,
+            "stop_sequences": ["}"],
+            "tools": [{ "name": "get_weather", "input_schema": parameters }],
+        }),
+        "/v1/responses" => serde_json::json!({
+            "input": "Weather in Paris?",
+            "tools": [{ "type": "function", "name": "get_weather", "parameters": parameters }],
+        }),
+        "/api/chat" => serde_json::json!({
+            "messages": messages,
+            "options": { "stop": ["}"] },
+            "tools": weather_tools(),
+        }),
+        _ => serde_json::json!({ "messages": messages, "stop": ["}"], "tools": weather_tools() }),
+    };
+    body["model"] = serde_json::json!(MODEL);
+    body["stream"] = serde_json::json!(stream);
+    body
+}
+
+/// Every string in `value` whose key is one of `keys`, joined.
+fn texts_under(value: &serde_json::Value, keys: &[&str]) -> String {
+    match value {
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .map(|(key, field)| match field.as_str() {
+                Some(text) if keys.contains(&key.as_str()) => text.to_string(),
+                _ => texts_under(field, keys),
+            })
+            .collect(),
+        serde_json::Value::Array(items) => {
+            items.iter().map(|item| texts_under(item, keys)).collect()
+        }
+        _ => String::new(),
+    }
+}
+
+/// The JSON objects of a streamed answer, from events or lines.
+fn streamed_objects(bytes: &[u8]) -> Vec<serde_json::Value> {
+    std::str::from_utf8(bytes)
+        .unwrap()
+        .lines()
+        .map(|line| line.trim_start_matches("data:").trim())
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+const TOOL_ROUTES: [&str; 4] = [
+    "/v1/chat/completions",
+    "/v1/messages",
+    "/v1/responses",
+    "/api/chat",
+];
+
+/// specs/0170 TCL-4 and TCL-5: a model that writes calls in its own format
+/// has its text sent as it comes and its call whole, on every route, with a
+/// stop string that stands in the call's arguments.
+#[tokio::test]
+async fn text_and_calls_of_a_models_own_format_reach_every_route() {
+    let site = Site::prepare(true, |_| {});
+    let answer = vec![
+        "Let me",
+        " look.",
+        "",
+        "call:get_weather:{\"city\":\"Paris\"}",
+    ];
+    let engine = StubEngine::writing_calls(answer, StubEnding::Done);
+    let running = Running::start(&site, engine).await;
+    for route in TOOL_ROUTES {
+        let mut client = running.connect().await;
+        let (status, whole) = client
+            .json("POST", route, None, Some(tool_body(route, false)))
+            .await;
+        assert_eq!(status, 200, "{route}: {whole}");
+        let text = texts_under(&whole["choices"], &["content"])
+            + &texts_under(&whole["content"], &["text"])
+            + &texts_under(&whole["output"], &["text"])
+            + &texts_under(&whole["message"], &["content"]);
+        assert_eq!(text, "Let me look.", "{route}: {whole}");
+        assert_eq!(
+            texts_under(&whole, &["name"])
+                .matches("get_weather")
+                .count(),
+            if route == "/v1/responses" { 2 } else { 1 },
+            "{route}: {whole}"
+        );
+        assert!(whole.to_string().contains("Paris"), "{route}: {whole}");
+        let reason = texts_under(
+            &whole,
+            &["finish_reason", "stop_reason", "done_reason", "status"],
+        );
+        let expected = match route {
+            "/v1/chat/completions" => "tool_calls",
+            "/v1/messages" => "tool_use",
+            "/v1/responses" => "completedcompletedcompleted",
+            _ => "stop",
+        };
+        assert_eq!(reason, expected, "{route}: {whole}");
+
+        let (status, _, bytes) = client
+            .send("POST", route, None, Some(tool_body(route, true)))
+            .await;
+        assert_eq!(status, 200, "{route}");
+        let objects = streamed_objects(&bytes);
+        let deltas: Vec<String> = objects
+            .iter()
+            .map(|object| match route {
+                "/v1/chat/completions" => texts_under(&object["choices"], &["content"]),
+                "/v1/messages" => texts_under(&object["delta"], &["text"]),
+                "/v1/responses" if object["type"] == "response.output_text.delta" => {
+                    texts_under(object, &["delta"])
+                }
+                "/v1/responses" => String::new(),
+                _ => texts_under(&object["message"], &["content"]),
+            })
+            .filter(|text| !text.is_empty())
+            .collect();
+        assert_eq!(deltas.concat(), "Let me look.", "{route}: {objects:?}");
+        assert!(deltas.len() > 1, "{route}: the text came in one piece");
+        let calls = objects
+            .iter()
+            .filter(|object| match route {
+                "/v1/chat/completions" => {
+                    object["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
+                        == "{\"city\":\"Paris\"}"
+                }
+                "/v1/messages" => object["delta"]["partial_json"] == "{\"city\":\"Paris\"}",
+                "/v1/responses" => {
+                    object["type"] == "response.function_call_arguments.done"
+                        && object["arguments"] == "{\"city\":\"Paris\"}"
+                }
+                _ => {
+                    object["message"]["tool_calls"][0]["function"]["arguments"]
+                        == serde_json::json!({ "city": "Paris" })
+                }
+            })
+            .count();
+        assert_eq!(calls, 1, "{route}: {objects:?}");
+    }
+    running.stop().await;
+}
+
+/// specs/0170 TCL-4: the call that fails its check reaches no route.
+#[tokio::test]
+async fn a_call_with_arguments_its_schema_refuses_reaches_no_route() {
+    let site = Site::prepare(true, |_| {});
+    let answer = vec![
+        "Let me look.",
+        "call:get_weather:{\"town\":\"MARKER-5b1c\"}",
+    ];
+    let engine = StubEngine::writing_calls(answer, StubEnding::Done);
+    let running = Running::start(&site, engine).await;
+    for route in TOOL_ROUTES {
+        let mut client = running.connect().await;
+        let (status, _, whole) = client
+            .send("POST", route, None, Some(tool_body(route, false)))
+            .await;
+        assert_eq!(status, 500, "{route}");
+        let (_, _, streamed) = client
+            .send("POST", route, None, Some(tool_body(route, true)))
+            .await;
+        for bytes in [whole, streamed] {
+            let text = String::from_utf8(bytes.to_vec()).unwrap();
+            assert!(!text.contains("MARKER-5b1c"), "{route}: {text}");
+            assert!(!text.contains("[DONE]"), "{route}: {text}");
+        }
+    }
     running.stop().await;
 }
 

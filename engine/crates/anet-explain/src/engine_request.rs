@@ -4,13 +4,15 @@
 use std::sync::Arc;
 
 use anet_lm::model::LmModel;
+use anet_lm::token::LmToken;
 
+use crate::call_reader::{CallReader, NewlyRead};
 use crate::chat::{generated_token_bytes, CompletionStart};
 use crate::errors::{EmitError, GenerationFailure, RequestError};
 use crate::llm::WriteOutput;
 use crate::reasoning_split::{ReasoningReader, TokenPlace};
 use crate::token_selection::{SelectedToken, TokenSelector};
-use crate::tokenizer::{MediaChunk, TokenizerChunk, TokenizerChunks};
+use crate::tokenizer::{is_control_token, MediaChunk, TokenizerChunk, TokenizerChunks};
 
 /// What a position of a medium holds in a request's token history.
 const NO_TOKEN: i32 = i32::MIN;
@@ -47,6 +49,14 @@ pub(crate) struct CacheUse {
     pub(crate) owner: String,
     pub(crate) reads_from_cache: bool,
     pub(crate) shared_head_end: Option<u32>,
+}
+
+/// What tells the tokens of an answer apart.
+pub(crate) struct AnswerReaders {
+    pub(crate) reasoning: ReasoningReader,
+    /// Where tools are in effect and the model has a format of its own for
+    /// them (specs/0170, TCL-5).
+    pub(crate) calls: Option<CallReader>,
 }
 
 pub(crate) struct ActiveRequest {
@@ -92,6 +102,12 @@ pub(crate) struct ActiveRequest {
     /// Tells each token of the answer apart as reasoning, answer or
     /// marker (specs/0139).
     reasoning: ReasoningReader,
+    /// Reads the tool calls out of the answer, where tools are in effect
+    /// and the model has a format of its own for them (specs/0170, TCL-5).
+    calls: Option<CallReader>,
+    /// The tokens the answer may have in all, and those it has so far.
+    answer_token_limit: u32,
+    answer_tokens: u32,
     /// Where the last token's text went, which is where bytes of a
     /// character it left unfinished go when the answer ends.
     last_token_place: Option<TokenPlace>,
@@ -103,7 +119,7 @@ impl ActiveRequest {
         prompt: TokenizerChunks,
         answer_token_limit: u32,
         token_selector: TokenSelector,
-        reasoning: ReasoningReader,
+        readers: AnswerReaders,
         started_tx: tokio::sync::oneshot::Sender<Result<CompletionStart, RequestError>>,
         output_tx: tokio::sync::mpsc::UnboundedSender<WriteOutput>,
     ) -> Self {
@@ -140,7 +156,10 @@ impl ActiveRequest {
             output_tx,
             text_decoder: encoding_rs::UTF_8.new_decoder(),
             response: String::new(),
-            reasoning,
+            reasoning: readers.reasoning,
+            calls: readers.calls,
+            answer_token_limit,
+            answer_tokens: 0,
             last_token_place: None,
         }
     }
@@ -250,6 +269,7 @@ impl ActiveRequest {
             let _ = started_tx.send(Ok(CompletionStart {
                 prompt_tokens: self.prompt_positions(),
                 cached_tokens,
+                reads_tool_calls: self.calls.is_some(),
             }));
         }
     }
@@ -279,15 +299,35 @@ impl ActiveRequest {
             .read(kind, &text)
             .map_err(EmitError::Reasoning)?;
         self.last_token_place = Some(place);
-        let output = match place {
-            TokenPlace::Answer => {
-                self.response.push_str(&text);
-                WriteOutput::Token(text)
+        self.answer_tokens = self.answer_tokens.saturating_add(1);
+        let NewlyRead { text, calls } = match &mut self.calls {
+            Some(reader) => {
+                let written = if is_control_token(model, selected.token) {
+                    control_token_text(model, selected.token)?
+                } else {
+                    text.clone()
+                };
+                read_with_calls(reader, place, &written, text)?
             }
-            TokenPlace::Reasoning => WriteOutput::Reasoning(text),
-            TokenPlace::Hidden => WriteOutput::Token(String::new()),
+            None => NewlyRead {
+                text: match place {
+                    TokenPlace::Answer | TokenPlace::Reasoning => text,
+                    TokenPlace::Hidden | TokenPlace::Call => String::new(),
+                },
+                calls: Vec::new(),
+            },
         };
-        Ok(self.output_tx.send(output).is_ok())
+        let output = if place == TokenPlace::Reasoning {
+            WriteOutput::Reasoning(text)
+        } else {
+            self.response.push_str(&text);
+            WriteOutput::Token(text)
+        };
+        let mut caller_listens = self.output_tx.send(output).is_ok();
+        for call in calls {
+            caller_listens &= self.output_tx.send(WriteOutput::ToolCall(call)).is_ok();
+        }
+        Ok(caller_listens)
     }
 
     /// The bytes of a character the answer's last token left unfinished,
@@ -298,20 +338,56 @@ impl ActiveRequest {
         if text.is_empty() {
             return None;
         }
-        match self.last_token_place? {
+        let place = self.last_token_place?;
+        let text = match &mut self.calls {
+            Some(reader) => {
+                reader.push_written(&text);
+                match place {
+                    TokenPlace::Answer => reader.push_answer_text(&text),
+                    _ => text,
+                }
+            }
+            None => text,
+        };
+        match place {
             TokenPlace::Answer => {
                 self.response.push_str(&text);
                 Some(WriteOutput::Token(text))
             }
             TokenPlace::Reasoning => Some(WriteOutput::Reasoning(text)),
-            TokenPlace::Hidden => None,
+            TokenPlace::Hidden | TokenPlace::Call => None,
         }
+    }
+
+    /// Sends what the end of the answer makes certain: the text that was
+    /// held back and turned out to be no call, and the last calls
+    /// (specs/0170, TCL-4 and TCL-5).
+    fn send_rest_of_calls(&mut self, at_context_limit: bool) -> Result<(), GenerationFailure> {
+        let Some(reader) = self.calls.take() else {
+            return Ok(());
+        };
+        let was_cut = at_context_limit || self.answer_tokens >= self.answer_token_limit;
+        let NewlyRead { text, calls } = reader.finish(was_cut)?;
+        if !text.is_empty() {
+            self.response.push_str(&text);
+            // The caller may have stopped listening.
+            let _ = self.output_tx.send(WriteOutput::HeldText(text));
+        }
+        for call in calls {
+            // The caller may have stopped listening.
+            let _ = self.output_tx.send(WriteOutput::ToolCall(call));
+        }
+        Ok(())
     }
 
     pub(crate) fn finish(mut self, at_context_limit: bool) {
         if let Some(flushed) = self.flush_unfinished_character() {
             // The caller may have stopped listening.
             let _ = self.output_tx.send(flushed);
+        }
+        if let Err(failure) = self.send_rest_of_calls(at_context_limit) {
+            self.fail(&failure);
+            return;
         }
         // The caller may have stopped listening.
         let _ = self.output_tx.send(WriteOutput::ReasoningTokens(
@@ -339,6 +415,43 @@ impl ActiveRequest {
         // The caller may have stopped listening.
         let _ = self.output_tx.send(WriteOutput::Failed(failure));
     }
+}
+
+/// The text of a control token, which the format's reader needs to find the
+/// calls by and which no other text of the answer holds.
+fn control_token_text(model: &LmModel, token: LmToken) -> Result<String, EmitError> {
+    let bytes = model.token_to_piece_bytes(token, 256, true, None)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Gives one token to the call reader and returns what became certain with
+/// it. Reasoning goes out as it comes.
+fn read_with_calls(
+    reader: &mut CallReader,
+    place: TokenPlace,
+    written: &str,
+    text: String,
+) -> Result<NewlyRead, EmitError> {
+    reader.push_written(written);
+    let certain_text = match place {
+        TokenPlace::Reasoning => {
+            return Ok(NewlyRead {
+                text,
+                calls: Vec::new(),
+            })
+        }
+        TokenPlace::Answer => reader.push_answer_text(&text),
+        TokenPlace::Hidden => String::new(),
+        TokenPlace::Call => {
+            reader.note_call_message();
+            String::new()
+        }
+    };
+    let NewlyRead { text, calls } = reader.newly_read().map_err(EmitError::ToolCall)?;
+    Ok(NewlyRead {
+        text: certain_text + &text,
+        calls,
+    })
 }
 
 /// Ends the decoder's input, so the bytes of an unfinished character come
