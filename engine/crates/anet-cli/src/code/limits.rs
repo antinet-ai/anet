@@ -5,7 +5,7 @@ use crate::CliError;
 use crate::output::memory_size;
 use crate::screen::printable;
 use anet_client::{AnetError, Client};
-use anet_trust::{ModelLimits, ServeSettings};
+use anet_trust::ModelLimits;
 use serde_json::Value;
 
 /// Tried in this order where the person names no context.
@@ -134,13 +134,6 @@ impl Memory {
 }
 
 async fn memory_of(client: &mut Client, name: &str, context: u32) -> Result<Memory, CliError> {
-    // A context beyond what any model may be served with is no estimate's.
-    if context > ServeSettings::MAX_CONTEXT_TOKENS {
-        return Err(CliError::Usage(format!(
-            "--context is at most {}",
-            ServeSettings::MAX_CONTEXT_TOKENS
-        )));
-    }
     let judged = client.judge_model_context(name, context).await?;
     match (
         judged["estimated_bytes"].as_u64(),

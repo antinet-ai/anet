@@ -244,12 +244,14 @@ async fn a_context_is_judged_without_being_stored() {
     assert_eq!(after["estimated_bytes"], judged["estimated_bytes"]);
     assert_ne!(after["estimated_bytes"], before["estimated_bytes"]);
 
-    for refused in [
-        "/v1/models/nobody/limits/16384",
-        "/v1/models/nobody/limits/many",
+    for (refused, expected) in [
+        ("/v1/models/nobody/limits/16384".to_string(), 404),
+        (format!("{path}/many"), 400),
+        (format!("{path}/0"), 400),
+        (format!("{path}/262145"), 400),
     ] {
-        let (status, _, _) = engineer.raw("GET", refused, None).await;
-        assert!((400..500).contains(&status), "{refused}: {status}");
+        let (status, _, _) = engineer.raw("GET", &refused, None).await;
+        assert_eq!(status, expected, "{refused}");
     }
     running.stop().await;
 }

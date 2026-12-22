@@ -5,7 +5,7 @@
 
 use super::types::{ChatCompletionRequest, LoginRequest, ModelRequest};
 use super::{bounds, parse_body};
-use anet_trust::{ServeSettings, Settings};
+use anet_trust::{ModelLimits, ServeSettings, Settings};
 use std::sync::LazyLock;
 
 static SETTINGS: LazyLock<ServeSettings> = LazyLock::new(ServeSettings::default);
@@ -60,10 +60,11 @@ pub fn import_descriptions(body: &[u8]) {
     super::model_import::fuzz_description(body, SETTINGS.model_max_import_bytes);
 }
 
-/// The login, model, settings and password bodies.
+/// The login, model, limits, settings and password bodies.
 pub fn administration_bodies(body: &[u8]) {
     let _ = parse_body::<LoginRequest>(body, &SETTINGS);
     let _ = parse_body::<ModelRequest>(body, &SETTINGS);
+    let _ = parse_body::<ModelLimits>(body, &SETTINGS);
     if let Ok(settings) = parse_body::<Settings>(body, &SETTINGS) {
         let _ = settings.validate();
     }

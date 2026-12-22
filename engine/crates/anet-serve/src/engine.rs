@@ -1377,6 +1377,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
     ) -> Result<ModelInfo, ServeError> {
         let mut settings = self.access.settings().serve.for_model(name);
         settings.context_tokens = context_tokens;
+        settings.validate()?;
         self.resolve(session, name, &settings)
     }
 
