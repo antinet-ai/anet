@@ -1,0 +1,7 @@
+<think>
+Look it up.
+</think>
+
+One moment.
+<tool_call>
+{"name": "find_invoice", "arguments": {"item": "bi

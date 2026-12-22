@@ -1,0 +1,3 @@
+<tool_call>
+{"name": "find_invoice", "arguments": {"item": "bike"}}
+</tool_call>

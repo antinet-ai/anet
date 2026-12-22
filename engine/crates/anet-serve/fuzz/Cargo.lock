@@ -78,14 +78,14 @@ dependencies = [
  "anet-engine",
  "anet-gguf",
  "anet-host",
+ "anet-lm",
+ "anet-lm-sys",
  "anet-media",
  "anet-trust",
  "chrono",
  "encoding_rs",
  "lazy_static",
  "libc",
- "anet-lm",
- "anet-lm-sys",
  "llguidance",
  "minijinja",
  "minijinja-contrib",
@@ -116,13 +116,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "anet-host-helper"
+name = "anet-lm"
 version = "0.1.0"
 dependencies = [
- "libc",
- "serde",
- "serde_json",
+ "anet-lm-sys",
+ "encoding_rs",
+ "enumflags2",
  "thiserror",
+ "tracing",
+ "tracing-core",
+]
+
+[[package]]
+name = "anet-lm-sys"
+version = "0.1.0"
+dependencies = [
+ "bindgen",
+ "cc",
+ "cmake",
+ "find_cuda_helper",
+ "glob",
+ "walkdir",
 ]
 
 [[package]]
@@ -169,6 +183,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "anet-opus"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "anet-pipeline"
 version = "0.1.0"
 dependencies = [
@@ -203,7 +224,6 @@ dependencies = [
  "anet-explain",
  "anet-gguf",
  "anet-host",
- "anet-host-helper",
  "anet-media",
  "anet-micro-link",
  "anet-npu-card",
@@ -242,6 +262,7 @@ name = "anet-serve-fuzz"
 version = "0.0.0"
 dependencies = [
  "anet-explain",
+ "anet-lm",
  "anet-serve",
  "libfuzzer-sys",
  "serde_json",
@@ -1856,30 +1877,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
-name = "anet-lm"
-version = "0.1.154"
-dependencies = [
- "encoding_rs",
- "enumflags2",
- "anet-lm-sys",
- "thiserror",
- "tracing",
- "tracing-core",
-]
-
-[[package]]
-name = "anet-lm-sys"
-version = "0.1.154"
-dependencies = [
- "bindgen",
- "cc",
- "cmake",
- "find_cuda_helper",
- "glob",
- "walkdir",
-]
-
-[[package]]
 name = "llguidance"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2247,15 +2244,6 @@ dependencies = [
  "env_logger",
  "libloading",
  "openvino-finder",
-]
-
-[[package]]
-name = "anet-opus"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15ae32c275dabb0cd2c863460bf349e9abc3568ba2abf0f9eb7b7d2edeeed07e"
-dependencies = [
- "thiserror",
 ]
 
 [[package]]

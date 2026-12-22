@@ -9,6 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 anet-explain = { path = "../../anet-explain" }
+anet-lm = { path = "../../../runtime/lm" }
 anet-serve = { path = ".." }
 libfuzzer-sys = "0.4.10"
 serde_json = "1.0.140"
@@ -42,6 +43,13 @@ bench = false
 [[bin]]
 name = "certificate_files"
 path = "fuzz_targets/certificate_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tool_answers"
+path = "fuzz_targets/tool_answers.rs"
 test = false
 doc = false
 bench = false
