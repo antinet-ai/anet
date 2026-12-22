@@ -1,5 +1,6 @@
 //! Sessions and their limits (ACC-13, ACC-14).
 
+use super::model_limits::ModelLimits;
 use super::roles::PrincipalKind;
 use crate::digest::{decode_hex, encode_hex};
 use crate::errors::AccessError;
@@ -384,6 +385,10 @@ pub struct ServeSettings {
     /// one by the settings a request sends (specs/0091, TPD-1).
     #[serde(default)]
     pub template_defaults: BTreeMap<String, BTreeMap<String, bool>>,
+    /// The models with limits of their own, by name; every other model has
+    /// the figures above (specs/0171, CDA-14).
+    #[serde(default)]
+    pub model_limits: BTreeMap<String, ModelLimits>,
 }
 
 fn draft_tokens_default() -> u32 {
@@ -506,6 +511,8 @@ impl ServeSettings {
     pub const MAX_DRAFT_TOKENS: u32 = 32;
     pub const MAX_TEMPLATE_DEFAULT_MODELS: usize = 64;
     pub const MAX_TEMPLATE_MODEL_NAME_BYTES: usize = 128;
+    pub const MAX_LIMITED_MODELS: usize = 64;
+    pub const MAX_LIMITED_MODEL_NAME_BYTES: usize = 128;
     pub const MAX_TEMPLATE_SETTINGS: usize = 16;
     pub const MAX_TEMPLATE_SETTING_NAME_BYTES: usize = 64;
     /// A week: parked prefixes hold the content of prompts, so they are
@@ -603,7 +610,10 @@ impl ServeSettings {
                 .is_some_and(|megabytes| megabytes > Self::MAX_PREFIX_STORE_MEGABYTES)
             {
                 "the prefix store must be at most 65536 megabytes"
-            } else if let Some(reason) = self.template_defaults_refusal() {
+            } else if let Some(reason) = self
+                .template_defaults_refusal()
+                .or_else(|| self.model_limits_refusal())
+            {
                 reason
             } else {
                 return Ok(());
@@ -698,6 +708,7 @@ impl Default for ServeSettings {
             prefix_store_megabytes: None,
             prefix_park_seconds: prefix_park_seconds_default(),
             template_defaults: BTreeMap::new(),
+            model_limits: BTreeMap::new(),
         }
     }
 }

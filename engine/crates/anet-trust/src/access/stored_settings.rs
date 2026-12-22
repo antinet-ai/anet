@@ -29,6 +29,12 @@ const ALWAYS_WRITTEN_SERVE: [&str; 11] = [
     "context_tokens",
     "device",
 ];
+const MODEL_LIMITS: [&str; 4] = [
+    "context_tokens",
+    "max_response_tokens",
+    "max_messages",
+    "max_tools",
+];
 const TASK_SETTINGS: [&str; 4] = ["threshold", "model_allowance_bytes", "device", "config"];
 
 pub struct StoredSettings {
@@ -79,19 +85,12 @@ pub fn from_bytes(bytes: &[u8]) -> Result<StoredSettings, serde_json::Error> {
             |name| known.contains_key(name),
             &mut ignored,
         );
-    }
-    if let Some(tasks) = object_in(&mut stored, "tasks") {
-        for (task, settings) in tasks {
-            if let Some(settings) = settings.as_object_mut() {
-                let place = format!("tasks.{task}.");
-                take_unknown(
-                    settings,
-                    &place,
-                    |name| TASK_SETTINGS.contains(&name),
-                    &mut ignored,
-                );
-            }
+        if let Some(models) = serve.get_mut("model_limits") {
+            take_unknown_of_each(models, "serve.model_limits", &MODEL_LIMITS, &mut ignored);
         }
+    }
+    if let Some(tasks) = stored.get_mut("tasks") {
+        take_unknown_of_each(tasks, "tasks", &TASK_SETTINGS, &mut ignored);
     }
     Ok(StoredSettings {
         settings: serde_json::from_value(stored)?,
@@ -101,6 +100,20 @@ pub fn from_bytes(bytes: &[u8]) -> Result<StoredSettings, serde_json::Error> {
 
 fn object_in<'a>(value: &'a mut Value, name: &str) -> Option<&'a mut Map<String, Value>> {
     value.get_mut(name).and_then(Value::as_object_mut)
+}
+
+/// The settings of each named thing in `named`, without those this release
+/// does not know.
+fn take_unknown_of_each(named: &mut Value, place: &str, known: &[&str], ignored: &mut Vec<String>) {
+    let Some(named) = named.as_object_mut() else {
+        return;
+    };
+    for (name, settings) in named {
+        if let Some(settings) = settings.as_object_mut() {
+            let place = format!("{place}.{name}.");
+            take_unknown(settings, &place, |name| known.contains(&name), ignored);
+        }
+    }
 }
 
 fn take_unknown(
@@ -140,6 +153,10 @@ mod tests {
 
     fn with_a_task() -> Settings {
         let mut settings = Settings::default();
+        settings
+            .serve
+            .model_limits
+            .insert("assistant".to_string(), settings.serve.limits());
         settings.tasks.insert(
             "vibration".to_string(),
             TaskSettings {
@@ -208,6 +225,7 @@ mod tests {
         newer["later_section"] = json!({ "a": 1 });
         newer["serve"]["later_setting"] = json!(true);
         newer["tasks"]["vibration"]["later_option"] = json!("x");
+        newer["serve"]["model_limits"]["assistant"]["later_limit"] = json!(1);
         let bytes = serde_json::to_vec(&newer).unwrap();
         let read = from_bytes(&bytes).unwrap();
         assert_eq!(read.settings, with_a_task());
@@ -216,6 +234,7 @@ mod tests {
             [
                 "later_section",
                 "serve.later_setting",
+                "serve.model_limits.assistant.later_limit",
                 "tasks.vibration.later_option"
             ]
         );

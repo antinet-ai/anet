@@ -20,8 +20,8 @@ mod windows_acl;
 pub mod windows_security;
 
 pub use access::{
-    AccessConfig, AccessControl, AccessLevel, Action, Binding, Clock, Password, PeerAccount,
-    PeerIdentity, Permit, PrincipalKind, ProgramPurpose, Resource, Role, ServeDevice,
+    AccessConfig, AccessControl, AccessLevel, Action, Binding, Clock, ModelLimits, Password,
+    PeerAccount, PeerIdentity, Permit, PrincipalKind, ProgramPurpose, Resource, Role, ServeDevice,
     ServePriority, ServeSettings, Session, SessionId, Settings, SiteProfile, SystemClock,
     TaskDevice, TaskSettings, client_authority_digest, role_words, roles_named,
 };

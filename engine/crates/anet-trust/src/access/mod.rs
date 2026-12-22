@@ -13,6 +13,7 @@ mod bindings;
 pub mod fuzzing;
 #[cfg(test)]
 mod lockout_tests;
+mod model_limits;
 mod passwords;
 mod policy;
 mod principals;
@@ -26,6 +27,7 @@ mod stored_settings;
 
 pub use actions::{Action, OwnedResource, Resource};
 pub use bindings::{Binding, PeerAccount, PeerIdentity, client_authority_digest};
+pub use model_limits::ModelLimits;
 pub use passwords::{MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, Password};
 pub use principals::PrincipalSummary;
 pub use program_login::{CHALLENGE_LIFETIME_SECONDS, Challenge, LOGIN_PAYLOAD_TYPE, LoginPayload};
