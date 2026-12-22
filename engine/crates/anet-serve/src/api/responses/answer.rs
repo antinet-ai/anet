@@ -2,6 +2,7 @@
 //! output items, and the collected answers (specs/0050, RSP-4, RSP-5).
 
 use super::request::Echo;
+use crate::api::connected::Evidence;
 use crate::api::stream::{FinishReason, Generation, random_id};
 use crate::api::tool_answer::{ToolAnswerStream, ToolOutcome};
 use crate::api::tools::ToolPlan;
@@ -130,6 +131,15 @@ pub(super) fn usage(generation: &Generation) -> Value {
     })
 }
 
+/// The answer object with what it was read from, where it used a connection
+/// (specs/0170, CNX-6).
+pub(super) fn with_evidence(mut object: Value, evidence: Option<Vec<Evidence>>) -> Value {
+    if let Some(evidence) = evidence {
+        object["evidence"] = json!(evidence);
+    }
+    object
+}
+
 pub(super) fn text_part(text: &str) -> Value {
     json!({ "type": "output_text", "text": text, "annotations": [], "logprobs": [] })
 }
@@ -238,7 +248,7 @@ pub(super) async fn collected(
         vec![text_part(&text)],
     )];
     let object = answer.object(ending, output, usage(&generation), Value::Null, false)?;
-    Ok(Json(object).into_response())
+    Ok(Json(with_evidence(object, generation.evidence())).into_response())
 }
 
 pub(super) async fn tool_collected(

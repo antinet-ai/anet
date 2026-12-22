@@ -3,16 +3,19 @@
 
 use crate::errors::ServeError;
 use anet_connections::{
-    CallError, ConnectedSource, ConnectedTool, Contents, DatabaseProcess, Folder, ReaderProgram,
-    StopSignal,
+    CallError, CallLimits, CallResult, ConnectedSource, ConnectedTool, Contents, DatabaseProcess,
+    Folder, ReaderProgram, StopSignal,
 };
 use anet_trust::{
-    AccessControl, Action, Connection, ConnectionSource, ConnectionUsers, Resource, Session,
+    AccessControl, Action, Connection, ConnectionSource, ConnectionUse, ConnectionUsers, Resource,
+    Session, Sha256Digest,
 };
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DATABASE_FILE_START: &[u8] = b"SQLite format 3\0";
 /// How long a look at a new connection's contents may take.
@@ -52,6 +55,31 @@ pub enum ConnectionProblem {
 impl ConnectionProblem {
     pub(crate) fn is_ours(&self) -> bool {
         matches!(self, Self::Unusable(CallError::ReaderFailed(_)))
+    }
+}
+
+/// Why a call to a connection gave nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadFailure {
+    #[error("this connection was removed, or is no longer for this caller")]
+    Gone,
+    #[error("the connection cannot be used now. {0}")]
+    Problem(ConnectionProblem),
+    #[error(transparent)]
+    Call(CallError),
+}
+
+impl ReadFailure {
+    /// The outcome as the security log names it, which says nothing of what
+    /// was asked or read (CNX-13).
+    fn outcome(&self) -> &'static str {
+        match self {
+            Self::Gone => "connection_gone",
+            Self::Problem(_) => "connection_unusable",
+            Self::Call(CallError::TimedOut) => "timed_out",
+            Self::Call(CallError::Stopped) => "stopped",
+            Self::Call(_) => "failed",
+        }
     }
 }
 
@@ -139,6 +167,61 @@ impl Connections {
 
     pub fn remove(&self, session: &Session, name: &str) -> Result<(), ServeError> {
         Ok(self.access.remove_connection(session, name)?)
+    }
+
+    /// The connections this caller may use, by name.
+    pub(crate) fn usable(
+        &self,
+        session: &Session,
+    ) -> Result<BTreeMap<String, ConnectedSource>, ServeError> {
+        Ok(self
+            .access
+            .usable_connections(session)?
+            .into_iter()
+            .map(|(name, connection)| (name, self.reader_of(&connection.source)))
+            .collect())
+    }
+
+    /// Runs one call and records it (CNX-13). Whether the caller may use the
+    /// connection, and whether it still is what was connected, is asked anew
+    /// for every call, since an answer can outlast either. The outer error is
+    /// the engine's own.
+    pub(crate) fn read(
+        &self,
+        session: &Session,
+        name: &str,
+        tool: &str,
+        arguments: &Value,
+        limits: &CallLimits,
+    ) -> Result<Result<CallResult, ReadFailure>, ServeError> {
+        let started = Instant::now();
+        let read = match self.access.usable_connections(session)?.remove(name) {
+            None => Err(ReadFailure::Gone),
+            Some(connection) => match self.problem_of(&connection.source) {
+                Some(problem) => Err(ReadFailure::Problem(problem)),
+                None => self
+                    .reader_of(&connection.source)
+                    .call(tool, arguments, limits)
+                    .map_err(ReadFailure::Call),
+            },
+        };
+        let (result, result_bytes, outcome) = match &read {
+            Ok(result) => (result.digest(), result.text.len(), "answered"),
+            Err(failure) => (Sha256Digest::of_bytes(&[]), 0, failure.outcome()),
+        };
+        self.access.record_connection_use(
+            session,
+            &ConnectionUse {
+                connection: name,
+                tool,
+                arguments: Sha256Digest::of_bytes(arguments.to_string().as_bytes()),
+                result,
+                result_bytes,
+                took: started.elapsed(),
+                outcome,
+            },
+        )?;
+        Ok(read)
     }
 
     fn problem_of(&self, source: &ConnectionSource) -> Option<ConnectionProblem> {

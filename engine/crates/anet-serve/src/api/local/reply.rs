@@ -78,6 +78,9 @@ fn finish(
     object["prompt_eval_count"] = json!(usage.prompt_tokens);
     object["prompt_eval_cached_count"] = json!(usage.prompt_tokens_details.cached_tokens);
     object["eval_count"] = json!(usage.completion_tokens);
+    if let Some(evidence) = generation.evidence() {
+        object["evidence"] = json!(evidence);
+    }
     object
 }
 

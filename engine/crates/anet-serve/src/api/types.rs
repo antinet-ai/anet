@@ -3,8 +3,10 @@
 //! reads and the objects it answers with. Unknown request fields are
 //! ignored, never passed on.
 
+use super::connected::Evidence;
 use super::stream::FinishReason;
 use super::thinking_budget::MessagesThinking;
+use super::tools::tool_choice_is_none;
 use anet_trust::ModelLimits;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -45,6 +47,22 @@ pub struct ChatCompletionRequest {
     /// a chat-completions request.
     #[serde(skip)]
     pub refuse_without_room_for: Option<std::num::NonZeroU32>,
+}
+
+impl ChatCompletionRequest {
+    /// Whether the request brings no tools, wants none and asks for no
+    /// answer shape, so that the engine may use its own (specs/0170, CNX-2,
+    /// CNX-3).
+    pub fn leaves_tools_to_the_engine(&self) -> bool {
+        let brings_tools = match &self.tools {
+            None | Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::Array(tools)) => !tools.is_empty(),
+            Some(_) => true,
+        };
+        !brings_tools
+            && !tool_choice_is_none(self.tool_choice.as_ref())
+            && self.response_format.is_none()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -162,6 +180,10 @@ pub struct ChatCompletion {
     pub model: String,
     pub choices: Vec<Choice>,
     pub usage: Usage,
+    /// What the answer was read from, where it used a connection (specs/0170,
+    /// CNX-6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Vec<Evidence>>,
 }
 
 /// One call's fragment in a stream (VEN-17); the service sends each call
@@ -204,6 +226,9 @@ pub struct ChatCompletionChunk {
     pub choices: Vec<ChunkChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// On the chunk with the finish reason (specs/0170, CNX-6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Vec<Evidence>>,
 }
 
 #[derive(Debug, Serialize)]

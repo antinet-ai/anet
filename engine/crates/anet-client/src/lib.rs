@@ -18,6 +18,7 @@ mod chat;
 mod connection;
 mod decisions;
 mod errors;
+mod evidence;
 mod import;
 #[cfg(all(test, unix))]
 mod lifecycle_tests;
@@ -36,6 +37,7 @@ pub use chat::{
 pub use connection::{ConnectOptions, DEFAULT_SOCKET, ServiceStream, open_service};
 pub use decisions::{Action, Decision, Explanation};
 pub use errors::AnetError;
+pub use evidence::{Evidence, EvidenceSource};
 pub use import::{ModelImport, ModelSource, ModelSourcePart};
 pub use rerank::{RerankDocument, RerankRequest, RerankResult, RerankUsage, Reranked};
 pub use site_home::{default_pulls_folder, default_site_home};

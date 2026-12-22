@@ -69,6 +69,25 @@ pub fn bound_request(
     request: ChatCompletionRequest,
     settings: &ServeSettings,
 ) -> Result<BoundedRequest, ServeError> {
+    bound_request_for(request, settings, KeptMessages::WhereToolsNeedThem)
+}
+
+/// When a conversation keeps its messages as a chat template reads them,
+/// beside the plain ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptMessages {
+    /// Where tools are in effect, or the messages hold calls or results.
+    WhereToolsNeedThem,
+    /// For a request that may yet be offered the site's connections
+    /// (specs/0170, CNX-2).
+    Always,
+}
+
+pub fn bound_request_for(
+    request: ChatCompletionRequest,
+    settings: &ServeSettings,
+    kept_messages: KeptMessages,
+) -> Result<BoundedRequest, ServeError> {
     let model = bound_model_name(request.model)?;
     let tool_plan = tools::bound_tools(
         request.tools.as_ref(),
@@ -82,7 +101,12 @@ pub fn bound_request(
             "cannot be given together with tools, whose answer shape is fixed",
         ));
     }
-    let conversation = bound_messages(request.messages, settings, tool_plan.as_ref())?;
+    let conversation = bound_messages(
+        request.messages,
+        settings,
+        tool_plan.as_ref(),
+        kept_messages,
+    )?;
     let (bound_field, requested) = match (request.max_tokens, request.max_completion_tokens) {
         (old, None) => ("max_tokens", old),
         (None, current) => ("max_completion_tokens", current),
@@ -433,6 +457,7 @@ fn bound_messages(
     messages: Vec<ApiMessage>,
     settings: &ServeSettings,
     tool_plan: Option<&ToolPlan>,
+    kept_messages: KeptMessages,
 ) -> Result<Conversation, ServeError> {
     if messages.is_empty() {
         return Err(bound("messages", "at least one message is required"));
@@ -448,11 +473,10 @@ fn bound_messages(
     let mut media = MediaCollector::new(settings);
     // With tools offered, or calls or results among the messages, the same conversation as a
     // chat template reads it (specs/0095, CTC-1; specs/0170, TCL-2).
-    let holds_calls = messages
-        .iter()
-        .any(|message| message.role == "tool" || message.tool_calls.is_some());
+    let is_kept =
+        tool_plan.is_some() || holds_calls(&messages) || kept_messages == KeptMessages::Always;
     let mut template: Option<Vec<serde_json::Value>> =
-        (tool_plan.is_some() || holds_calls).then(|| Vec::with_capacity(messages.len()));
+        is_kept.then(|| Vec::with_capacity(messages.len()));
     // Some templates name the tool beside its result, which only the call says.
     let mut called_tools: HashMap<String, String> = HashMap::new();
     let mut add_to_template = |message: serde_json::Value| {
@@ -590,6 +614,12 @@ fn bound_messages(
         media: media.items,
         tools,
     })
+}
+
+pub fn holds_calls(messages: &[ApiMessage]) -> bool {
+    messages
+        .iter()
+        .any(|message| message.role == "tool" || message.tool_calls.is_some())
 }
 
 fn with_reasoning(mut message: serde_json::Value, reasoning: Option<&str>) -> serde_json::Value {

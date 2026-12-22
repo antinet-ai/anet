@@ -1,0 +1,261 @@
+//! An engine whose answers a test writes out round by round, and which keeps every prompt it
+//! was given.
+
+use anet_explain::chat::{Completion, CompletionStart, TokenStreamAsync};
+use anet_explain::errors::{Refusal, RequestError};
+use anet_explain::llm::WriteOutput;
+use anet_explain::tool_conversation::{ToolCall, ToolConversation};
+use anet_serve::ServeError;
+use anet_serve::engine::{
+    CompletionHandle, CompletionOptions, Conversation, EmbeddingBatch, Engine, LoadedSummary,
+    ModelHost, ModelInfo, UnloadReason,
+};
+use anet_trust::{ModelLimits, ModelRole, Session, Sha256Digest};
+use serde_json::Value;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+pub const MODEL: &str = "scripted";
+/// Text no prompt may hold, as a real model refuses its own markers.
+pub const MARKER: &str = "<|marker|>";
+const BYTES_IN_A_TOKEN: usize = 4;
+
+#[derive(Clone)]
+pub enum Written {
+    Reasoning(&'static str),
+    Text(&'static str),
+    Call(&'static str, Value),
+}
+
+pub struct ScriptedEngine {
+    rounds: Mutex<VecDeque<Vec<Written>>>,
+    prompts: Mutex<Vec<(Conversation, CompletionOptions)>>,
+    has_own_tool_format: Option<bool>,
+    context_tokens: u32,
+    loads: Mutex<()>,
+    metrics: Arc<anet_serve::metrics::Metrics>,
+}
+
+impl ScriptedEngine {
+    pub fn new(
+        has_own_tool_format: Option<bool>,
+        context_tokens: u32,
+        rounds: Vec<Vec<Written>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            rounds: Mutex::new(rounds.into()),
+            prompts: Mutex::default(),
+            has_own_tool_format,
+            context_tokens,
+            loads: Mutex::default(),
+            metrics: Arc::default(),
+        })
+    }
+
+    /// The next requests are answered from these rounds.
+    pub fn answer_with(&self, rounds: Vec<Vec<Written>>) {
+        *self.rounds.lock().unwrap() = rounds.into();
+        self.prompts.lock().unwrap().clear();
+    }
+
+    /// The conversation of every completion since the script was set.
+    pub fn prompts(&self) -> Vec<Conversation> {
+        let prompts = self.prompts.lock().unwrap();
+        prompts.iter().map(|(prompt, _)| prompt.clone()).collect()
+    }
+
+    /// The same, as a chat template reads it.
+    pub fn tool_prompts(&self) -> Vec<ToolConversation> {
+        self.prompts()
+            .into_iter()
+            .map(|prompt| prompt.tools.expect("the prompt has tools"))
+            .collect()
+    }
+
+    fn info(&self) -> ModelInfo {
+        ModelInfo {
+            name: MODEL.to_string(),
+            role: ModelRole::explanation(),
+            digest: Sha256Digest::of_bytes(b"scripted"),
+            file_digests: Vec::new(),
+            version: 1,
+            signer: "vendor".to_string(),
+            bytes: 1,
+            estimated_bytes: 1,
+            loaded: true,
+            media: Vec::new(),
+            prefix_store_megabytes: 0,
+            host: ModelHost::Engine,
+            description: None,
+            has_own_tool_format: self.has_own_tool_format,
+            limits: Some(ModelLimits {
+                context_tokens: self.context_tokens,
+                max_response_tokens: 512,
+                max_messages: 64,
+                max_tools: 16,
+            }),
+        }
+    }
+}
+
+pub fn tokens_of(conversation: &Conversation) -> u32 {
+    let bytes = match &conversation.tools {
+        Some(tools) => serde_json::to_vec(tools).unwrap().len(),
+        None => conversation.user_message.len(),
+    };
+    u32::try_from(bytes / BYTES_IN_A_TOKEN).unwrap()
+}
+
+fn refuse_marker(conversation: &Conversation) -> Result<(), ServeError> {
+    let holds_marker = conversation
+        .tools
+        .iter()
+        .flat_map(|tools| &tools.messages)
+        .any(|message| {
+            message["role"] == "tool"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(MARKER))
+        });
+    if holds_marker {
+        return Err(ServeError::Refused(Refusal::ToolMarkerInToolText));
+    }
+    Ok(())
+}
+
+impl Engine for ScriptedEngine {
+    fn models(&self, _session: &Session) -> Result<Vec<ModelInfo>, ServeError> {
+        Ok(vec![self.info()])
+    }
+
+    fn load(&self, _session: &Session, name: &str) -> Result<ModelInfo, ServeError> {
+        if name != MODEL {
+            return Err(ServeError::UnknownModel(name.to_string()));
+        }
+        Ok(self.info())
+    }
+
+    fn with_context(
+        &self,
+        _session: &Session,
+        _name: &str,
+        _context_tokens: u32,
+    ) -> Result<ModelInfo, ServeError> {
+        Ok(self.info())
+    }
+
+    fn hold_loads(&self) -> MutexGuard<'_, ()> {
+        self.loads.lock().unwrap()
+    }
+
+    fn unload(
+        &self,
+        _session: Option<&Session>,
+        _name: &str,
+        _reason: UnloadReason,
+    ) -> Result<bool, ServeError> {
+        Ok(false)
+    }
+
+    fn unload_idle(&self, _default_keep_alive_seconds: i64) -> Result<Vec<String>, ServeError> {
+        Ok(Vec::new())
+    }
+
+    fn forget_owners(&self, _is_gone: &dyn Fn(&str) -> bool) -> Result<Vec<String>, ServeError> {
+        Ok(Vec::new())
+    }
+
+    fn complete(
+        &self,
+        _session: &Session,
+        _name: &str,
+        conversation: Conversation,
+        options: CompletionOptions,
+    ) -> Result<CompletionHandle, ServeError> {
+        refuse_marker(&conversation)?;
+        let prompt_tokens = tokens_of(&conversation);
+        self.prompts.lock().unwrap().push((conversation, options));
+        let round = self
+            .rounds
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("the script has a round for this prompt");
+        let (started, started_receiver) =
+            tokio::sync::oneshot::channel::<Result<CompletionStart, RequestError>>();
+        let (outputs, output_receiver) = tokio::sync::mpsc::unbounded_channel();
+        started
+            .send(Ok(CompletionStart {
+                prompt_tokens,
+                cached_tokens: 0,
+                reads_tool_calls: true,
+            }))
+            .unwrap();
+        for written in round {
+            outputs
+                .send(match written {
+                    Written::Reasoning(text) => WriteOutput::Reasoning(text.to_string()),
+                    Written::Text(text) => WriteOutput::Token(text.to_string()),
+                    Written::Call(name, arguments) => WriteOutput::ToolCall(ToolCall {
+                        name: name.to_string(),
+                        arguments,
+                    }),
+                })
+                .unwrap();
+        }
+        outputs.send(WriteOutput::Done(String::new())).unwrap();
+        Ok(CompletionHandle::new(
+            Completion {
+                started: started_receiver,
+                stream: TokenStreamAsync::new(output_receiver),
+            },
+            Box::new(|_| {}),
+            Box::new(|| {}),
+        ))
+    }
+
+    fn count(
+        &self,
+        _session: &Session,
+        _name: &str,
+        conversation: Conversation,
+        _options: CompletionOptions,
+    ) -> Result<u32, ServeError> {
+        refuse_marker(&conversation)?;
+        Ok(tokens_of(&conversation))
+    }
+
+    fn embed(
+        &self,
+        _session: &Session,
+        name: &str,
+        _inputs: &[String],
+    ) -> Result<EmbeddingBatch, ServeError> {
+        Err(ServeError::UnknownModel(name.to_string()))
+    }
+
+    fn rerank(
+        &self,
+        _session: &Session,
+        name: &str,
+        _request: anet_explain::rank::RankRequest,
+    ) -> Result<Vec<anet_explain::rank::RankedDocument>, ServeError> {
+        Err(ServeError::UnknownModel(name.to_string()))
+    }
+
+    fn pin(&self, _name: &str) -> Result<(), ServeError> {
+        Ok(())
+    }
+
+    fn unpin(&self, _name: &str) -> Result<(), ServeError> {
+        Ok(())
+    }
+
+    fn loaded(&self) -> Vec<LoadedSummary> {
+        Vec::new()
+    }
+
+    fn metrics(&self) -> Arc<anet_serve::metrics::Metrics> {
+        Arc::clone(&self.metrics)
+    }
+}

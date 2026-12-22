@@ -3,6 +3,7 @@
 //! the finish reason is `length` when the cap stopped it, and the usage
 //! counts come from the runtime.
 
+use super::connected::{ConnectedAnswer, EarlierRounds, Evidence, RoundFailure, WrittenRound};
 use super::tool_answer::{ToolAnswerPiece, ToolAnswerStream};
 use super::tools::ToolPlan;
 use super::types::{
@@ -11,7 +12,7 @@ use super::types::{
 };
 use crate::engine::{CompletionHandle, EarlyEnd};
 use crate::errors::ServeError;
-use anet_explain::chat::AnswerPiece;
+use anet_explain::chat::{AnswerPiece, CompletionStart};
 use anet_explain::errors::RequestError;
 use anet_explain::tool_conversation::ToolCall;
 use aws_lc_rs::rand::SecureRandom;
@@ -54,6 +55,11 @@ pub struct Generation {
     text_has_ended: bool,
     /// A call that came while text before it was still held back.
     next_call: Option<ToolCall>,
+    /// The rounds of an answer that may read the site's connections
+    /// (specs/0170, CNX-2). They run in here, so that every route delivers
+    /// such an answer as it delivers any other.
+    connected: Option<ConnectedAnswer>,
+    earlier_rounds: EarlierRounds,
     /// The request's place among its session's requests in flight, where
     /// the request came over the API. A streamed answer is still being
     /// written after its handler has returned, so the place is given up
@@ -91,18 +97,7 @@ impl Generation {
         stops: Vec<String>,
         max_tokens: NonZeroU32,
     ) -> Result<Self, ServeError> {
-        let started = (&mut handle.completion.started)
-            .await
-            .map_err(|_| {
-                handle
-                    .failure()
-                    .unwrap_or_else(|| ServeError::Engine("the model's worker is gone".to_string()))
-            })?
-            .map_err(|error| match error {
-                RequestError::Refused(refusal) => ServeError::Refused(refusal),
-                RequestError::Failed(text) => ServeError::Engine(text),
-                RequestError::QueueFull { .. } => ServeError::QueueFull(model_name.to_string()),
-            })?;
+        let started = start_of(&mut handle, model_name).await?;
         Ok(Self {
             handle,
             stops: StopMatcher::new(stops),
@@ -116,6 +111,8 @@ impl Generation {
             stops_only_text: false,
             text_has_ended: false,
             next_call: None,
+            connected: None,
+            earlier_rounds: EarlierRounds::default(),
             in_flight: None,
             counted: None,
         })
@@ -152,6 +149,22 @@ impl Generation {
     pub(super) fn holding(mut self, in_flight: super::InFlightSlot) -> Self {
         self.in_flight = Some(in_flight);
         self
+    }
+
+    /// The answer goes on in further rounds while the model reads the
+    /// site's connections.
+    pub(super) fn reading_connections(mut self, connected: Option<ConnectedAnswer>) -> Self {
+        self.connected = connected;
+        self
+    }
+
+    /// What the answer was read from, or `None` where it used no connection
+    /// (CNX-5, CNX-6).
+    pub(super) fn evidence(&self) -> Option<Vec<Evidence>> {
+        self.connected
+            .as_ref()
+            .map(|connected| connected.evidence().to_vec())
+            .filter(|evidence| !evidence.is_empty())
     }
 
     pub(super) fn reads_tool_calls(&self) -> bool {
@@ -194,6 +207,75 @@ impl Generation {
     /// `None` once the answer has ended. Stop strings apply to the answer
     /// text only (specs/0139, RSN-5).
     pub async fn next_piece(&mut self) -> Option<AnswerPiece> {
+        loop {
+            let piece = self.next_piece_of_round().await;
+            let Some(connected) = &mut self.connected else {
+                return piece;
+            };
+            match piece {
+                Some(AnswerPiece::ToolCall(call)) => connected.note_call(call),
+                Some(piece) => return Some(self.earlier_rounds.piece_after_them(piece)),
+                None => {
+                    if !self.start_next_round().await {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs the calls the round made and starts the next round. `false`
+    /// where the answer has ended.
+    async fn start_next_round(&mut self) -> bool {
+        if self.finished != Some(FinishReason::Stop)
+            || self.stopped_by.is_some()
+            || self.failure().is_some()
+        {
+            return false;
+        }
+        match self.next_round().await {
+            Ok(has_started) => has_started,
+            Err(error) => {
+                self.earlier_rounds.failure = Some(RoundFailure::of(error));
+                false
+            }
+        }
+    }
+
+    async fn next_round(&mut self) -> Result<bool, ServeError> {
+        let Some(connected) = self.connected.as_mut().filter(|rounds| rounds.has_calls()) else {
+            return Ok(false);
+        };
+        let earlier = &mut self.earlier_rounds;
+        if !connected.may_call() {
+            if earlier.have_text() {
+                return Ok(false);
+            }
+            return Err(ServeError::Engine(
+                "the model asked for more calls than one answer may make, and gave no answer"
+                    .to_string(),
+            ));
+        }
+        let stream = &self.handle.completion.stream;
+        let reasoning = stream.reasoning();
+        let written = WrittenRound {
+            text: earlier.take_text(),
+            reasoning: (!reasoning.is_empty()).then(|| reasoning.to_string()),
+        };
+        // The round that ended stays in use until the next one has begun, so
+        // the model is not unloaded while its calls run.
+        let mut handle = connected.next_round(written).await?;
+        let model = connected.model().to_string();
+        let started = start_of(&mut handle, &model).await?;
+        earlier.close_round(reasoning, stream.reasoning_tokens(), self.completion_tokens);
+        self.prompt_tokens += started.prompt_tokens;
+        self.cached_tokens += started.cached_tokens;
+        self.finished = None;
+        self.handle = handle;
+        Ok(true)
+    }
+
+    async fn next_piece_of_round(&mut self) -> Option<AnswerPiece> {
         if let Some(call) = self.next_call.take() {
             return Some(AnswerPiece::ToolCall(call));
         }
@@ -225,7 +307,9 @@ impl Generation {
                     return Some(AnswerPiece::Answer(text_before_it));
                 }
                 None => {
-                    let out_of_room = self.completion_tokens >= self.max_tokens.get()
+                    let written_in_round =
+                        self.completion_tokens - self.earlier_rounds.completion_tokens;
+                    let out_of_room = written_in_round >= self.max_tokens.get()
                         || self.handle.completion.stream.ended_at_context_limit();
                     self.finished = Some(if out_of_room {
                         FinishReason::Length
@@ -287,8 +371,10 @@ impl Generation {
     /// The reasoning read so far, or `None` when the answer had none
     /// (specs/0139, RSN-5).
     pub fn reasoning(&self) -> Option<String> {
-        let reasoning = self.handle.completion.stream.reasoning();
-        (!reasoning.is_empty()).then(|| reasoning.to_string())
+        let reasoning = self
+            .earlier_rounds
+            .reasoning_with(self.handle.completion.stream.reasoning());
+        (!reasoning.is_empty()).then_some(reasoning)
     }
 
     pub fn finish_reason(&self) -> FinishReason {
@@ -302,6 +388,12 @@ impl Generation {
         let stream = &self.handle.completion.stream;
         self.handle
             .failure()
+            .or_else(|| {
+                self.earlier_rounds
+                    .failure
+                    .as_ref()
+                    .map(RoundFailure::error)
+            })
             .or_else(|| stream.refusal().map(ServeError::Refused))
             .or_else(|| {
                 stream
@@ -316,6 +408,7 @@ impl Generation {
             self.handle.end(EarlyEnd::Abandoned);
             self.finished = Some(FinishReason::Stop);
         }
+        self.connected = None;
     }
 
     /// The stop string that ended the answer, if one did (specs/0020).
@@ -339,14 +432,32 @@ impl Generation {
             },
             completion_tokens_details: CompletionTokensDetails {
                 reasoning_tokens: self
-                    .handle
-                    .completion
-                    .stream
-                    .reasoning_tokens()
+                    .earlier_rounds
+                    .reasoning_tokens
+                    .saturating_add(self.handle.completion.stream.reasoning_tokens())
                     .min(self.completion_tokens),
             },
         }
     }
+}
+
+/// Waits until the prompt of a completion is in the context.
+async fn start_of(
+    handle: &mut CompletionHandle,
+    model_name: &str,
+) -> Result<CompletionStart, ServeError> {
+    (&mut handle.completion.started)
+        .await
+        .map_err(|_| {
+            handle
+                .failure()
+                .unwrap_or_else(|| ServeError::Engine("the model's worker is gone".to_string()))
+        })?
+        .map_err(|error| match error {
+            RequestError::Refused(refusal) => ServeError::Refused(refusal),
+            RequestError::Failed(text) => ServeError::Engine(text),
+            RequestError::QueueFull { .. } => ServeError::QueueFull(model_name.to_string()),
+        })
 }
 
 enum StopOutcome {
@@ -466,6 +577,7 @@ pub async fn collected_response(
             finish_reason: generation.finish_reason(),
         }],
         usage: generation.usage(),
+        evidence: generation.evidence(),
     })
     .into_response())
 }
@@ -496,6 +608,7 @@ pub async fn tool_collected_response(
             finish_reason: outcome.finish_reason,
         }],
         usage: generation.usage(),
+        evidence: None,
     })
     .into_response())
 }
@@ -520,6 +633,7 @@ pub fn tool_sse_response(
             model: model.clone(),
             choices,
             usage,
+            evidence: None,
         };
         let send = |event: ChatCompletionChunk| -> bool {
             match Event::default().json_data(event) {
@@ -622,6 +736,7 @@ pub fn sse_response(mut generation: Generation, model: String) -> Result<Respons
             model: model.clone(),
             choices,
             usage,
+            evidence: None,
         };
         let send = |event: ChatCompletionChunk| -> bool {
             match Event::default().json_data(event) {
@@ -675,14 +790,18 @@ pub fn sse_response(mut generation: Generation, model: String) -> Result<Respons
             tracing::error!(%error, "the answer did not complete");
             return;
         }
-        if !send(chunk(
+        let last = chunk(
             vec![ChunkChoice {
                 index: 0,
                 delta: Delta::default(),
                 finish_reason: Some(generation.finish_reason()),
             }],
             Some(generation.usage()),
-        )) {
+        );
+        if !send(ChatCompletionChunk {
+            evidence: generation.evidence(),
+            ..last
+        }) {
             return;
         }
         let _ = tx.send(Ok(Event::default().data("[DONE]")));

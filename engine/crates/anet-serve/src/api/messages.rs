@@ -3,6 +3,7 @@
 //! the same path, and the answer, the stream and the errors take the
 //! Messages shape, with tools translated both ways.
 
+use super::connected::Evidence;
 use super::stream::{FinishReason, Generation, random_id};
 use super::thinking_budget::MessagesThinking;
 use super::tool_answer::{ToolAnswerPiece, ToolAnswerStream, arguments_of};
@@ -91,6 +92,10 @@ struct MessageObject {
     stop_reason: Option<&'static str>,
     stop_sequence: Option<String>,
     usage: MessagesUsage,
+    /// What the answer was read from, where it used a connection (specs/0170,
+    /// CNX-6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evidence: Option<Vec<Evidence>>,
 }
 
 fn bound(field: &'static str, reason: impl Into<String>) -> ServeError {
@@ -633,6 +638,7 @@ async fn collected(
         stop_reason: Some(reason),
         stop_sequence,
         usage: MessagesUsage::of(&generation),
+        evidence: generation.evidence(),
     })
     .into_response())
 }
@@ -690,6 +696,7 @@ async fn tool_collected(
         stop_reason: Some(tool_stop_reason(outcome.finish_reason)),
         stop_sequence: None,
         usage: MessagesUsage::of(answer.generation()),
+        evidence: None,
     })
     .into_response())
 }
@@ -726,16 +733,24 @@ fn message_start(id: &str, model: &str, usage: &MessagesUsage) -> Value {
     })
 }
 
-fn message_end(tx: &EventSender, reason: &str, stop_sequence: Option<String>, output_tokens: u32) {
-    let ended = send_event(
-        tx,
-        "message_delta",
-        json!({
-            "type": "message_delta",
-            "delta": { "stop_reason": reason, "stop_sequence": stop_sequence },
-            "usage": { "output_tokens": output_tokens },
-        }),
-    );
+fn message_end(
+    tx: &EventSender,
+    reason: &str,
+    stop_sequence: Option<String>,
+    generation: &Generation,
+) {
+    let usage = MessagesUsage::of(generation);
+    let mut event = json!({
+        "type": "message_delta",
+        "delta": { "stop_reason": reason, "stop_sequence": stop_sequence },
+        "usage": { "output_tokens": usage.output_tokens },
+    });
+    if let Some(evidence) = generation.evidence() {
+        // `message_start` could only count the first round's prompt.
+        event["usage"] = json!(usage);
+        event["evidence"] = json!(evidence);
+    }
+    let ended = send_event(tx, "message_delta", event);
     if ended {
         send_event(tx, "message_stop", json!({ "type": "message_stop" }));
     }
@@ -755,7 +770,7 @@ fn streamed(mut generation: Generation, model: String, id: String) -> Response {
             return;
         }
         let mut blocks = StreamedBlocks::new(&tx);
-        while let Some(piece) = generation.next_piece().await {
+        while let Some(piece) = generation.next_piece_for(&tx).await {
             if !blocks.deliver(piece) {
                 return;
             }
@@ -765,9 +780,8 @@ fn streamed(mut generation: Generation, model: String, id: String) -> Response {
             return;
         }
         let (reason, stop_sequence) = stop_reason(&generation);
-        let output_tokens = generation.usage().completion_tokens;
         if blocks.close_with_text_block() {
-            message_end(&tx, reason, stop_sequence, output_tokens);
+            message_end(&tx, reason, stop_sequence, &generation);
         }
     });
     Sse::new(UnboundedReceiverStream::new(rx))
@@ -964,8 +978,7 @@ fn tool_streamed(generation: Generation, model: String, id: String, plan: ToolPl
             blocks.close_with_text_block()
         };
         if closed {
-            let output_tokens = answer.generation().usage().completion_tokens;
-            message_end(&tx, tool_stop_reason(reason), None, output_tokens);
+            message_end(&tx, tool_stop_reason(reason), None, answer.generation());
         }
     });
     Sse::new(UnboundedReceiverStream::new(rx))

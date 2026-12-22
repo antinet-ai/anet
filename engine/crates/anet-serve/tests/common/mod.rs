@@ -6,8 +6,10 @@
 
 #[cfg(target_os = "linux")]
 pub mod card;
+pub mod connected_site;
 pub mod embedding_site;
 pub mod rerank_site;
+pub mod scripted_engine;
 pub mod sdk;
 
 use anet_serve::{ServeConfig, Service, TaskRegistry, WorkerConfig};

@@ -5,6 +5,7 @@
 
 use crate::connection::Connection;
 use crate::errors::AnetError;
+use crate::evidence::Evidence;
 use hyper::body::Incoming;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -214,6 +215,9 @@ pub struct ChatCompletion {
     pub model: String,
     pub choices: Vec<Choice>,
     pub usage: Usage,
+    /// What the answer was read from, where it used the site's connections.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<Evidence>,
 }
 
 impl ChatCompletion {
@@ -257,6 +261,9 @@ pub struct ChatChunk {
     pub choices: Vec<ChunkChoice>,
     #[serde(default)]
     pub usage: Option<Usage>,
+    /// As in [`ChatCompletion`], on the chunk with the finish reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<Evidence>,
 }
 
 /// A streamed answer. It borrows its client, because the stream occupies

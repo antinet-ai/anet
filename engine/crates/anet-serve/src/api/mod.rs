@@ -9,6 +9,7 @@ mod board;
 mod body;
 pub mod bounds;
 mod bundles;
+mod connected;
 mod connections;
 mod console;
 pub mod embeddings;
@@ -60,7 +61,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use bounds::KeptMessages;
 use bytes::Bytes;
+use connected::{ConnectedAnswer, ConnectedRequest};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -175,6 +178,23 @@ impl AppState {
         Arc::clone(&self.model_import)
             .try_lock_owned()
             .map_err(|_| ServeError::ModelImportBusy)
+    }
+
+    /// The site's connections, where this request may be answered from them:
+    /// it brings no tools and no answer shape of its own, and its caller may
+    /// use one of them (specs/0170, CNX-2, CNX-3, CNX-14).
+    fn connections_for(
+        &self,
+        session: &Session,
+        request: &ChatCompletionRequest,
+    ) -> Result<Option<Arc<crate::connections::Connections>>, ServeError> {
+        let Some(connections) = &self.connections else {
+            return Ok(None);
+        };
+        if request.leaves_tools_to_the_engine() && !connections.usable(session)?.is_empty() {
+            return Ok(Some(Arc::clone(connections)));
+        }
+        Ok(None)
     }
 
     pub(crate) fn with_connections(
@@ -919,6 +939,9 @@ pub struct StartedChat {
 struct PreparedChat {
     bounded: bounds::BoundedRequest,
     slot: InFlightSlot,
+    /// Present where the model is offered the site's connections (specs/0170,
+    /// CNX-2).
+    connected: Option<ConnectedAnswer>,
 }
 
 /// The one path from a chat request to the engine, for every route that
@@ -930,7 +953,18 @@ async fn prepare_chat(
     request: ChatCompletionRequest,
 ) -> Result<PreparedChat, ServeError> {
     let settings = state.settings_for(request.model.as_deref());
-    let bounded = state.refuse_recorded(session, bounds::bound_request(request, &settings))?;
+    let connections = state
+        .connections_for(session, &request)
+        .map_err(|error| state.settle(connection, error))?;
+    let holds_calls = bounds::holds_calls(&request.messages);
+    let kept_messages = match &connections {
+        Some(_) => KeptMessages::Always,
+        None => KeptMessages::WhereToolsNeedThem,
+    };
+    let mut bounded = state.refuse_recorded(
+        session,
+        bounds::bound_request_for(request, &settings, kept_messages),
+    )?;
     let slot = state.take_slot(session, settings.max_requests_per_session)?;
     // The rules decide before any engine work (SRV-8), whatever engine
     // stands behind the trait.
@@ -938,10 +972,58 @@ async fn prepare_chat(
         .access
         .authorize(session, Action::Chat, Resource::Model(&bounded.model))
         .map_err(|error| state.settle(connection, error.into()))?;
-    load_blocking(state, session, &bounded.model)
+    let model = load_blocking(state, session, &bounded.model)
         .await
         .map_err(|error| state.settle(connection, error))?;
-    Ok(PreparedChat { bounded, slot })
+    let connected = match connections {
+        Some(connections) => {
+            let offered =
+                offer_connections(state, session, connections, &model, &bounded, &settings)
+                    .await
+                    .map_err(|error| state.settle(connection, error))?;
+            match offered.as_ref().and_then(ConnectedAnswer::conversation) {
+                Some(conversation) => bounded.conversation = conversation,
+                None if !holds_calls => bounded.conversation.tools = None,
+                None => {}
+            }
+            offered
+        }
+        None => None,
+    };
+    Ok(PreparedChat {
+        bounded,
+        slot,
+        connected,
+    })
+}
+
+/// Offers the connections to a model that has a tool format of its own, and
+/// room for their tools.
+async fn offer_connections(
+    state: &AppState,
+    session: &Session,
+    connections: Arc<crate::connections::Connections>,
+    model: &crate::engine::ModelInfo,
+    bounded: &bounds::BoundedRequest,
+    settings: &ServeSettings,
+) -> Result<Option<ConnectedAnswer>, ServeError> {
+    let (Some(true), Some(limits)) = (model.has_own_tool_format, &model.limits) else {
+        return Ok(None);
+    };
+    let request = ConnectedRequest {
+        engine: Arc::clone(&state.engine),
+        connections,
+        session: session.clone(),
+        model: bounded.model.clone(),
+        conversation: bounded.conversation.clone(),
+        options: bounded.options.clone(),
+        context_tokens: limits.context_tokens,
+        most_offered_tools: settings.max_offered_tools as usize,
+        most_calls_in_a_round: settings.max_tool_calls as usize,
+    };
+    tokio::task::spawn_blocking(move || ConnectedAnswer::offer(request))
+        .await
+        .map_err(|error| ServeError::Engine(format!("the offer task failed: {error}")))?
 }
 
 /// The request without its images where the model reads none (specs/0171,
@@ -993,7 +1075,11 @@ async fn start_chat(
     request: ChatCompletionRequest,
 ) -> Result<StartedChat, ServeError> {
     let taken_up = std::time::Instant::now();
-    let PreparedChat { bounded, slot } = prepare_chat(state, connection, session, request).await?;
+    let PreparedChat {
+        bounded,
+        slot,
+        connected,
+    } = prepare_chat(state, connection, session, request).await?;
     let model = bounded.model.clone();
     let max_tokens = bounded.options.max_tokens;
     let handle: CompletionHandle = state
@@ -1003,7 +1089,8 @@ async fn start_chat(
     let generation = stream::Generation::start(handle, &model, bounded.stop, max_tokens)
         .await?
         .holding(slot)
-        .counted(state.engine.metrics(), &model, taken_up);
+        .counted(state.engine.metrics(), &model, taken_up)
+        .reading_connections(connected);
     Ok(StartedChat {
         generation,
         model,
@@ -1024,6 +1111,7 @@ async fn count_chat(
     let PreparedChat {
         bounded,
         slot: _slot,
+        connected: _,
     } = prepare_chat(state, connection, session, request).await?;
     let engine = Arc::clone(&state.engine);
     let session_for_task = session.clone();

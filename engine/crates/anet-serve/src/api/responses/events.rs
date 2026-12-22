@@ -2,7 +2,7 @@
 
 use super::answer::{
     Answer, Ending, OutputItem, call_item, function_call_item, item_status, message_item,
-    text_part, usage,
+    text_part, usage, with_evidence,
 };
 use crate::api::stream::{Generation, random_id};
 use crate::api::tool_answer::{ToolAnswerPiece, ToolAnswerStream};
@@ -66,13 +66,20 @@ impl Events {
         }
     }
 
-    fn finished(&mut self, answer: &Answer, ending: Ending, output: Vec<Value>, usage: Value) {
+    fn finished(
+        &mut self,
+        answer: &Answer,
+        ending: Ending,
+        output: Vec<Value>,
+        generation: &Generation,
+    ) {
         let kind = match ending {
             Ending::Incomplete => "response.incomplete",
             _ => "response.completed",
         };
-        match answer.object(ending, output, usage, Value::Null, false) {
+        match answer.object(ending, output, usage(generation), Value::Null, false) {
             Ok(object) => {
+                let object = with_evidence(object, generation.evidence());
                 self.send(kind, json!({ "response": object }));
             }
             Err(error) => tracing::error!(%error, "could not shape the response"),
@@ -182,7 +189,7 @@ pub(super) fn streamed(mut generation: Generation, answer: Answer) -> Response {
         let status = item_status(ending);
         if events.message_done(0, &item_id, &text, status) {
             let output = vec![message_item(&item_id, status, vec![text_part(&text)])];
-            events.finished(&answer, ending, output, usage(&generation));
+            events.finished(&answer, ending, output, &generation);
         }
     });
     sse(rx)
@@ -315,7 +322,7 @@ pub(super) fn tool_streamed(generation: Generation, answer: Answer, plan: ToolPl
             let StreamedItems {
                 mut events, done, ..
             } = items;
-            events.finished(&answer, ending, done, usage(tool_answer.generation()));
+            events.finished(&answer, ending, done, tool_answer.generation());
         }
     });
     sse(rx)
