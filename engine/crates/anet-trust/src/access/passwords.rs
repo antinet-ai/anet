@@ -146,9 +146,16 @@ impl MappedBlocks {
 
 impl Drop for MappedBlocks {
     fn drop(&mut self) {
-        // Same mapping as above, seen as bytes so it can be wiped.
-        let bytes = unsafe { std::slice::from_raw_parts_mut(self.start.cast::<u8>(), self.bytes) };
-        bytes.zeroize();
+        // Same mapping as above, wiped as the 64-bit words its blocks are
+        // made of: a write cannot be merged with the next, so wiping byte
+        // by byte costs eight times as many, inside the login's lock.
+        let words = unsafe {
+            std::slice::from_raw_parts_mut(
+                self.start.cast::<u64>(),
+                self.bytes / std::mem::size_of::<u64>(),
+            )
+        };
+        words.zeroize();
         unmap_pages(self.start.cast::<std::ffi::c_void>(), self.bytes);
     }
 }
@@ -219,6 +226,13 @@ fn map_zeroed_pages(bytes: usize) -> Result<*mut std::ffi::c_void, AccessError> 
 #[cfg(not(any(unix, windows)))]
 fn unmap_pages(_start: *mut std::ffi::c_void, _bytes: usize) {}
 
+#[cfg(test)]
+thread_local! {
+    /// The hashes this thread computed, for the test that a locked login
+    /// computes none.
+    pub(super) static HASHES_COMPUTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// Runs Argon2id over a password in mapped memory and writes `output`.
 fn compute(
     pepper: &[u8],
@@ -232,6 +246,8 @@ fn compute(
     let argon2 = Argon2::new_with_secret(pepper, algorithm, version, params.clone())
         .map_err(hashing_error)?;
     let _one_at_a_time = HASHING.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg(test)]
+    HASHES_COMPUTED.set(HASHES_COMPUTED.get() + 1);
     let mut memory = MappedBlocks::map(params.block_count())?;
     argon2
         .hash_password_into_with_memory(normalised.as_bytes(), salt, output, memory.blocks())

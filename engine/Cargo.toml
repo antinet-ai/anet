@@ -61,3 +61,11 @@ let_unit_value = "deny"
 unnecessary_lazy_evaluations = "deny"
 needless_range_loop = "deny"
 manual_clamp = "deny"
+
+# Hashing a password fills and then wipes 19 MiB. Unoptimised, that is most
+# of what the test suites wait for (specs/0159). Releases are unaffected.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.zeroize]
+opt-level = 3
