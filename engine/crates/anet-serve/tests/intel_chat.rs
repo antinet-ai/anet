@@ -75,6 +75,7 @@ async fn ir_models_are_listed_and_refused_without_the_worker() {
 #[ignore = "needs TEST_MODEL and ANET_TEST_NPU_CARD_CGROUP"]
 async fn the_intel_worker_answers_on_the_chat_routes() {
     let site = intel_site(ServeDevice::Cpu);
+    let context = context_tokens(&site);
     let directory = common::site_directory(&site, "stub");
     let asked_path = directory.join("asked.jsonl");
     let running = start_intel(&site, Some(stub_executable(&directory, &asked_path))).await;
@@ -110,7 +111,7 @@ async fn the_intel_worker_answers_on_the_chat_routes() {
     assert_eq!(load["entry"], format!("{INTEL_MODEL}.xml"));
     assert_eq!(load["device"], "CPU");
     assert!(load["threads"].as_u64().unwrap() >= 1, "{load}");
-    assert_eq!(load["context_tokens"], context_tokens(&site), "{load}");
+    assert_eq!(load["context_tokens"], context, "{load}");
     let mut handed: Vec<String> = load["files"]
         .as_array()
         .unwrap()
