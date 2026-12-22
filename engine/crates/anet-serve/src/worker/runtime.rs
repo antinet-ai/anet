@@ -213,7 +213,7 @@ impl WorkerModel {
             parameters.context_tokens,
             context_use,
         )?;
-        let planned_bytes = planned.total().saturating_add(prefix_store_bytes);
+        let planned_bytes = planned.peak(prefix_store_bytes);
         let mut reservation = self
             .budget
             .reserve(planned_bytes, "The language model in the worker")
