@@ -96,7 +96,9 @@ pub enum AccessError {
         "The access store has no enabled person with the SecurityAdmin role, so it cannot be opened"
     )]
     NoSecurityAdmin,
-    #[error("The change would leave no enabled person with the SecurityAdmin role")]
+    #[error(
+        "The site would be left with nobody who can manage it; make another person admin first"
+    )]
     LastSecurityAdmin,
     #[error(
         "{0:?} is not a role; the roles are Observer, Operator, Engineer, Supervisor, ConfigureAdmin and SecurityAdmin"
@@ -134,8 +136,9 @@ pub enum AccessError {
     LoginRefused,
     #[error("The session has ended")]
     SessionEnded,
-    #[error("{principal:?} is not permitted {action} on {resource}")]
+    #[error("{message}")]
     Refused {
+        message: String,
         principal: String,
         action: crate::access::Action,
         resource: crate::access::OwnedResource,
@@ -166,7 +169,9 @@ pub enum AccessError {
     NotCreated(PathBuf),
     #[error("Access store at {0} is held open by another process or handle")]
     InUse(PathBuf),
-    #[error("No binding maps the connecting account {0} to a principal")]
+    #[error(
+        "This computer account ({0}) is not known to the site; sign in as a person with `--as <name>`, or have an administrator add a program that runs as it with `anet program add <name>`"
+    )]
     UnboundPeer(String),
     #[error("a network peer has no operating-system identity, so no binding may name it")]
     NetworkBinding,
@@ -176,6 +181,10 @@ pub enum AccessError {
     ProfileChange,
     #[error("No binding maps the client authority {0} to a program")]
     UnboundCertificate(String),
+    #[error(
+        "{account} already signs in as the program {program:?}; remove that program first, or run the new one as another account"
+    )]
+    AccountTaken { account: String, program: String },
     #[error("No binding exists for account {0}")]
     UnknownBinding(String),
     #[error("A site signing key already exists; it is created once")]

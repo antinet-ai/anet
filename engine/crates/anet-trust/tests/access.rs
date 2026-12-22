@@ -180,10 +180,10 @@ fn roles_are_the_six_well_known_ones() {
     }
 }
 
-/// ACC-2: a fresh store holds the one SecurityAdmin and nothing else, and
-/// nothing in the crate ships a credential.
+/// ACC-2 and specs/0165, OWN-3: a fresh store holds one administrator with
+/// every role and nothing else, and nothing in the crate ships a credential.
 #[test]
-fn create_makes_one_security_admin_and_nothing_else() {
+fn create_makes_one_administrator_and_nothing_else() {
     let workspace = anet_test_support::private_temp_dir();
     let access_directory = workspace.path().join("access");
     let log_directory = workspace.path().join("log");
@@ -205,7 +205,7 @@ fn create_makes_one_security_admin_and_nothing_else() {
     assert_eq!(principals[0].kind, PrincipalKind::Person);
     assert_eq!(
         principals[0].roles.iter().copied().collect::<Vec<_>>(),
-        [Role::SecurityAdmin]
+        Role::ALL
     );
 
     let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));

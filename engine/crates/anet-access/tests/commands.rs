@@ -258,7 +258,11 @@ fn people_and_programs_are_managed() {
         &["--name", OPERATOR, "--role", "Supervisor"],
         &[],
     ));
-    assert!(!installation.principals().contains("Supervisor"));
+    assert!(
+        installation
+            .principals()
+            .contains(&format!("{OPERATOR} (person) roles Operator\n"))
+    );
 
     succeeded(installation.admin(
         ["password", "set"],

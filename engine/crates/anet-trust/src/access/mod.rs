@@ -5,6 +5,7 @@
 //! change of account, role, rule or setting is recorded in the security
 //! log under pseudonyms.
 
+mod accounts;
 mod actions;
 mod bindings;
 #[cfg(fuzzing)]
@@ -16,6 +17,7 @@ mod passwords;
 mod policy;
 mod principals;
 mod program_login;
+mod refusal;
 mod roles;
 mod sessions;
 mod site_signing;
@@ -27,6 +29,7 @@ pub use bindings::{Binding, PeerAccount, PeerIdentity, client_authority_digest};
 pub use passwords::{MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, Password};
 pub use principals::PrincipalSummary;
 pub use program_login::{CHALLENGE_LIFETIME_SECONDS, Challenge, LOGIN_PAYLOAD_TYPE, LoginPayload};
+pub use refusal::{AccessLevel, role_words, roles_named};
 pub use roles::{PrincipalKind, ProgramPurpose, Role};
 pub use sessions::{
     ServeDevice, ServePriority, ServeSettings, Session, SessionEndReason, SessionId, Settings,
@@ -190,8 +193,8 @@ impl std::fmt::Debug for AccessControl {
 }
 
 impl AccessControl {
-    /// Creates the store with exactly one principal, a person holding
-    /// SecurityAdmin with the given password (ACC-2).
+    /// Creates the store with exactly one principal, a person holding every
+    /// role with the given password (specs/0165, OWN-3).
     pub fn create(
         config: AccessConfig,
         first_security_admin: &str,
@@ -206,7 +209,7 @@ impl AccessControl {
             name: first_security_admin.to_string(),
             kind: PrincipalKind::Person,
             purpose: None,
-            roles: BTreeSet::from([Role::SecurityAdmin]),
+            roles: BTreeSet::from(Role::ALL),
             enabled: true,
             credential: Credential::Password { phc },
             failed_logins: Vec::new(),
@@ -842,6 +845,7 @@ impl AccessControl {
             .principals
             .get(session.principal())
             .ok_or_else(|| AccessError::UnknownPrincipal(session.principal().to_string()))?;
+        let held_roles = (principal.kind == PrincipalKind::Person).then(|| principal.roles.clone());
         let (resource_entity, target) = match resource {
             Resource::Engine => (ResourceEntity::Engine, None),
             Resource::Task(name) => (ResourceEntity::Task(name.to_string()), None),
@@ -896,6 +900,12 @@ impl AccessControl {
                         .field("policies", policies.join(" ")),
                 )?;
                 Err(AccessError::Refused {
+                    message: refusal::message(
+                        session.principal(),
+                        held_roles.as_ref(),
+                        action,
+                        &owned,
+                    ),
                     principal: session.principal().to_string(),
                     action,
                     resource: owned,
@@ -911,6 +921,12 @@ impl AccessControl {
                         .field("errors", errors.join("; ")),
                 )?;
                 Err(AccessError::Refused {
+                    message: refusal::message(
+                        session.principal(),
+                        held_roles.as_ref(),
+                        action,
+                        &owned,
+                    ),
                     principal: session.principal().to_string(),
                     action,
                     resource: owned,
@@ -920,35 +936,6 @@ impl AccessControl {
     }
 
     // ----- principals (ACC-4, ACC-5) -----
-
-    pub fn create_person(
-        &self,
-        admin: &Session,
-        name: &str,
-        password: &Password,
-    ) -> Result<(), AccessError> {
-        self.authorize(admin, Action::ManagePrincipals, Resource::Engine)?;
-        principals::validate_name(name)?;
-        let normalised = passwords::normalise(password);
-        passwords::check_rules(name, &normalised)?;
-        let phc = passwords::hash(self.pepper.as_ref(), &normalised)?;
-        let mut state = self.lock_state();
-        self.change_principals(&mut state, |principals| {
-            principals.insert_new(PrincipalRecord {
-                name: name.to_string(),
-                kind: PrincipalKind::Person,
-                purpose: None,
-                roles: BTreeSet::new(),
-                enabled: true,
-                credential: Credential::Password { phc },
-                failed_logins: Vec::new(),
-                locked_until: None,
-            })
-        })?;
-        self.record_change(admin, name, SecurityEventKind::PrincipalCreated, |event| {
-            event.field("kind", PrincipalKind::Person.name())
-        })
-    }
 
     pub fn create_program(
         &self,
@@ -1025,8 +1012,9 @@ impl AccessControl {
     }
 
     /// Turns a personal site into an enterprise site (specs/0147, TWI-10):
-    /// `admin` becomes its SecurityAdmin with `password`, and the owner,
-    /// whose session this is, is removed with their binding. Models, logs
+    /// `admin` becomes its administrator, holding every role, with
+    /// `password`, and the owner, whose session this is, is removed with
+    /// their binding. Models, logs
     /// and records stay as they are.
     pub fn become_enterprise(
         &self,
@@ -1037,8 +1025,7 @@ impl AccessControl {
         if self.settings().profile != SiteProfile::Personal {
             return Err(AccessError::ProfileChange);
         }
-        self.create_person(owner, admin, password)?;
-        self.assign_role(owner, admin, Role::SecurityAdmin)?;
+        self.add_person(owner, admin, password, &BTreeSet::from(Role::ALL))?;
         {
             let mut state = self.lock_state();
             let mut settings = state.settings.clone();

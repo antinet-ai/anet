@@ -8,7 +8,7 @@ use anet_trust::access::{PrincipalKind, SiteProfile};
 use anet_trust::errors::AccessError;
 use anet_trust::{
     AccessConfig, AccessControl, Action, Password, PeerAccount, PeerIdentity, Resource, Role,
-    SecurityLog, SecurityLogConfig, SiteKey,
+    SecurityLog, SecurityLogConfig, Session, SiteKey,
 };
 use std::sync::Arc;
 
@@ -61,6 +61,80 @@ fn the_owner_signs_in_as_the_computer_account_with_every_role() {
 
     let someone_else = control.login_bound(&peer(PeerAccount::Unix { uid: 4243 }), None);
     assert!(matches!(someone_else, Err(AccessError::UnboundPeer(_))));
+}
+
+/// specs/0165, OWN-1 and OWN-3: nothing an action guards is refused to
+/// `session`. The match names every action, so a new one does not compile
+/// until it is tried here.
+fn assert_nothing_is_refused(control: &AccessControl, session: &Session) {
+    for action in Action::ALL {
+        let resource = match action {
+            Action::Decide
+            | Action::ReadExplanation
+            | Action::ActOnDecision
+            | Action::ChangeThreshold => Resource::Task("typed:largha:v1"),
+            Action::Chat | Action::Embed => Resource::Model("assistant"),
+            Action::EndSession | Action::ChangePassword => Resource::Principal(session.principal()),
+            Action::LoadModel
+            | Action::UnloadModel
+            | Action::ReadModels
+            | Action::ImportBundle
+            | Action::PromoteModel
+            | Action::RollBackModel
+            | Action::StartTraining
+            | Action::ExportTrainingData
+            | Action::ReadDecisionRecords
+            | Action::ShredRecords
+            | Action::ChangeSettings
+            | Action::ExportSecurityLog
+            | Action::ManagePrincipals
+            | Action::ManageRoles
+            | Action::ManageBindings
+            | Action::ChangePolicy => Resource::Engine,
+        };
+        if let Err(error) = control.authorize(session, action, resource) {
+            panic!("{action}: {error}");
+        }
+    }
+}
+
+#[test]
+fn nothing_is_refused_to_the_owner() {
+    let workspace = anet_test_support::private_temp_dir();
+    let mine = PeerAccount::Unix { uid: 4242 };
+    let control = personal_site(&workspace, mine.clone());
+    let owner = control.login_bound(&peer(mine), None).unwrap();
+    assert_nothing_is_refused(&control, &owner);
+}
+
+#[test]
+fn nothing_is_refused_to_the_first_administrator() {
+    let password = Password::new("factory floor seven lamps".to_string());
+
+    let converted = anet_test_support::private_temp_dir();
+    let mine = PeerAccount::Unix { uid: 4242 };
+    let control = personal_site(&converted, mine.clone());
+    let owner = control.login_bound(&peer(mine), None).unwrap();
+    control
+        .become_enterprise(&owner, "site-admin", &password)
+        .unwrap();
+    let admin = control.login_person("site-admin", &password).unwrap();
+    assert_nothing_is_refused(&control, &admin);
+
+    let new = anet_test_support::private_temp_dir();
+    let access_directory = new.path().join("access");
+    let log_directory = new.path().join("log");
+    private_directory(&access_directory);
+    private_directory(&log_directory);
+    let (log, _) = SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
+    let control = AccessControl::create(
+        AccessConfig::new(&access_directory, SiteKey::generate().unwrap(), log),
+        "site-admin",
+        &password,
+    )
+    .unwrap();
+    let admin = control.login_person("site-admin", &password).unwrap();
+    assert_nothing_is_refused(&control, &admin);
 }
 
 #[test]

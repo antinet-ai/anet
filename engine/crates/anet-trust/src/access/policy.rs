@@ -260,6 +260,7 @@ fn principal_entity(principal: &PrincipalRecord) -> Result<Entity, AccessError> 
 mod tests {
     use super::*;
     use crate::access::principals::Credential;
+    use crate::access::refusal::AccessLevel;
     use crate::access::roles::ProgramPurpose;
     use chrono::TimeZone;
 
@@ -354,11 +355,19 @@ mod tests {
             ),
             (
                 person("operator", &[Role::Operator]),
-                vec![ReadExplanation, ActOnDecision, Chat, Embed, ReadModels],
+                vec![
+                    Decide,
+                    ReadExplanation,
+                    ActOnDecision,
+                    Chat,
+                    Embed,
+                    ReadModels,
+                ],
             ),
             (
                 person("supervisor", &[Role::Supervisor]),
                 vec![
+                    Decide,
                     ReadExplanation,
                     ActOnDecision,
                     ReadDecisionRecords,
@@ -371,6 +380,7 @@ mod tests {
             (
                 person("engineer", &[Role::Engineer]),
                 vec![
+                    Decide,
                     ReadExplanation,
                     ChangeThreshold,
                     LoadModel,
@@ -389,6 +399,7 @@ mod tests {
             (
                 person("configure-admin", &[Role::ConfigureAdmin]),
                 vec![
+                    Decide,
                     ChangeThreshold,
                     LoadModel,
                     ReadDecisionRecords,
@@ -478,6 +489,45 @@ mod tests {
                     "{} and {action} on a model",
                     principal.name
                 );
+            }
+        }
+    }
+
+    /// specs/0165, OWN-7: the level a refusal names permits the action, and
+    /// no level below it does.
+    #[test]
+    fn a_refusal_names_the_least_level_that_permits_the_action() {
+        let engine = PolicyEngine::new().unwrap();
+        let policies = engine.combine("").unwrap();
+        let other = person("other", &[Role::Observer]);
+        for action in Action::ALL {
+            let resource = match action {
+                // Nobody changes another's password with this action, and
+                // everybody their own.
+                Action::ChangePassword => continue,
+                Action::EndSession => ResourceEntity::Principal {
+                    name: other.name.clone(),
+                    kind: other.kind,
+                },
+                Action::Chat | Action::Embed => ResourceEntity::Model("assistant".to_string()),
+                Action::Decide
+                | Action::ReadExplanation
+                | Action::ActOnDecision
+                | Action::ChangeThreshold => ResourceEntity::Task("quality-check".to_string()),
+                _ => ResourceEntity::Engine,
+            };
+            let named = AccessLevel::that_permits(action);
+            let permits = |level: AccessLevel| {
+                let roles: Vec<Role> = level.roles().into_iter().collect();
+                let holder = person("holder", &roles);
+                allowed(&engine, &policies, &holder, action, &resource, Some(&other))
+            };
+            assert!(permits(named), "{} may not {action}", named.name());
+            for lower in AccessLevel::ALL {
+                if lower == named {
+                    break;
+                }
+                assert!(!permits(lower), "{} may {action} too", lower.name());
             }
         }
     }

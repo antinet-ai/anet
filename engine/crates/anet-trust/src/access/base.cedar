@@ -2,6 +2,17 @@
 // the spec's Design, and the forbids no site policy can remove. Every
 // policy carries an id so a refusal names the rule that decided it.
 
+// A person who holds every role, as a personal site's owner and an
+// enterprise site's first administrator do, may do everything, actions
+// added later included (specs/0165, OWN-1).
+@id("every-role-everything")
+permit(principal is Person, action, resource)
+when {
+    principal in Role::"Observer" && principal in Role::"Operator" &&
+    principal in Role::"Engineer" && principal in Role::"Supervisor" &&
+    principal in Role::"ConfigureAdmin" && principal in Role::"SecurityAdmin"
+};
+
 // Observer: look, never touch.
 @id("observer-task")
 permit(principal in Role::"Observer", action == Action::"ReadExplanation", resource is Task);
@@ -35,6 +46,12 @@ permit(principal in Role::"ConfigureAdmin", action in [Action::"LoadModel", Acti
 permit(principal in Role::"SecurityAdmin", action in [Action::"ExportSecurityLog", Action::"ManagePrincipals", Action::"ManageRoles", Action::"ChangePolicy"], resource is Engine);
 @id("security-admin-sessions")
 permit(principal in Role::"SecurityAdmin", action == Action::"EndSession", resource);
+
+// Asking a decision model, for the roles that may chat with a model
+// (specs/0165, OWN-2).
+@id("person-decide")
+permit(principal is Person, action == Action::"Decide", resource is Task)
+when { principal in [Role::"Operator", Role::"Supervisor", Role::"Engineer", Role::"ConfigureAdmin"] };
 
 // Programs, by purpose.
 @id("product-program-engine")

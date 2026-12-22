@@ -8,6 +8,7 @@ use anet_trust::{
     SignerKeyPair, SiteKey,
 };
 use chrono::{DateTime, Duration, Utc};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 
@@ -142,6 +143,15 @@ impl AccessFixture {
         let (product, product_keys) = program("vendor-product", ProgramPurpose::Product);
         let (training, training_keys) = program("training-job", ProgramPurpose::Training);
         let (audit, audit_keys) = program("audit-tool", ProgramPurpose::Audit);
+        // One role each, so a test sees what each role alone may do; the
+        // first administrator starts with all of them (specs/0165, OWN-3).
+        control
+            .set_roles(
+                &security_admin,
+                SECURITY_ADMIN,
+                &BTreeSet::from([Role::SecurityAdmin]),
+            )
+            .expect("the first administrator keeps one role");
         Self {
             control,
             clock,
