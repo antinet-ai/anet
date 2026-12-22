@@ -30,6 +30,8 @@ pub enum ToolChoice {
     Required,
     /// The model must call this tool.
     Named(String),
+    /// The tools stay in the prompt and the model calls none of them (CNX-11).
+    NoCall,
 }
 
 /// One call the model wrote in its own format.
@@ -73,7 +75,7 @@ impl ToolConversation {
     /// The tools an answer may call: the named one alone, or all of them.
     pub(crate) fn callable_tools(&self) -> Vec<Value> {
         match &self.choice {
-            ToolChoice::Auto | ToolChoice::Required => self.tools.clone(),
+            ToolChoice::Auto | ToolChoice::Required | ToolChoice::NoCall => self.tools.clone(),
             ToolChoice::Named(name) => self
                 .tools
                 .iter()

@@ -218,6 +218,44 @@ fn an_answer_that_must_call_calls_even_where_it_would_not() {
     }
 }
 
+/// CNX-11: the results of a request that has no calls left, one of them still open. The tools stay
+/// in the prompt, so its tokens are those of a request that may call.
+#[test]
+fn an_answer_that_may_not_call_answers_the_same_prompt_in_text() {
+    let engine = engine();
+    let mut messages = asked("Tell me the weather in Paris and in Rome.");
+    messages.push(json!({
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [{
+            "id": "call_1",
+            "type": "function",
+            "function": { "name": "get_weather", "arguments": { "city": "Paris" } }
+        }]
+    }));
+    messages.push(json!({
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "content": "19 degrees, rain\n\n[No more calls can be made for this question. Answer \
+                    from the results above, and say what they leave open.]"
+    }));
+    for thinks in [true, false] {
+        let ask = |choice| {
+            let conversation = conversation(messages.clone(), choice);
+            answer(&engine, request(conversation, thinks, 768)).expect("the request is answered")
+        };
+        let may_call = ask(ToolChoice::Auto);
+        let read = ask(ToolChoice::NoCall);
+        assert_eq!(read.failure, None);
+        assert_eq!(read.prompt_tokens, may_call.prompt_tokens);
+        assert!(read.calls.is_empty(), "{read:?}");
+        assert!(read.text.contains("19"), "{read:?}");
+        for call_text in ["tool_call", "\"arguments\""] {
+            assert!(!read.text.contains(call_text), "{read:?}");
+        }
+    }
+}
+
 #[test]
 fn a_spent_thinking_budget_closes_the_block_of_an_answer_that_must_call() {
     let engine = engine();

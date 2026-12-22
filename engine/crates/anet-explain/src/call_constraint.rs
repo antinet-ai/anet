@@ -13,12 +13,37 @@ use crate::own_tool_format::{CallTrigger, RenderedCalls};
 const GRAMMAR_ROOT: &str = "root";
 
 pub(crate) struct CallConstraint {
-    grammar: LmSampler,
+    rule: CallRule,
     /// The tokens that start a call, where the answer must hold one.
     call_start: Vec<LmToken>,
 }
 
+enum CallRule {
+    Grammar(LmSampler),
+    /// None of these tokens, each of which starts a call, may come.
+    NoCall(Vec<LmToken>),
+}
+
 impl CallConstraint {
+    /// The constraint of an answer that may hold no call (CNX-11). It binds the formats that start
+    /// a call with one token; for any other, whoever reads the answer has to turn a call away.
+    pub(crate) fn without_calls(
+        model: &LmModel,
+        call_starts: &[CallTrigger],
+    ) -> Result<Self, ToolCallError> {
+        let mut start_tokens = Vec::new();
+        for word in call_starts
+            .iter()
+            .filter_map(|trigger| trigger.word.as_deref())
+        {
+            start_tokens.extend(single_token(model, word.trim())?);
+        }
+        Ok(Self {
+            rule: CallRule::NoCall(start_tokens),
+            call_start: Vec::new(),
+        })
+    }
+
     /// The constraint of an answer that may hold calls: it accepts everything until the model
     /// writes what starts a call.
     pub(crate) fn from_the_first_call(
@@ -46,7 +71,7 @@ impl CallConstraint {
         )
         .map_err(|_| ToolCallError::Grammar)?;
         Ok(Self {
-            grammar,
+            rule: CallRule::Grammar(grammar),
             call_start: Vec::new(),
         })
     }
@@ -66,19 +91,17 @@ impl CallConstraint {
                 .map_err(|_| ToolCallError::Tokens)?,
             _ => Vec::new(),
         };
-        let grammar = LmSampler::grammar(model, &rendered.grammar, GRAMMAR_ROOT)
+        let mut grammar = LmSampler::grammar(model, &rendered.grammar, GRAMMAR_ROOT)
             .map_err(|_| ToolCallError::Grammar)?;
-        let mut constraint = Self {
-            grammar,
-            call_start,
-        };
         for token in prompt_tokens_of_the_turn(model, &rendered.generation_prompt)? {
-            constraint
-                .grammar
+            grammar
                 .try_accept(token)
                 .map_err(|_| ToolCallError::Grammar)?;
         }
-        Ok(constraint)
+        Ok(Self {
+            rule: CallRule::Grammar(grammar),
+            call_start,
+        })
     }
 }
 
@@ -128,11 +151,24 @@ impl TokenConstraint for CallConstraint {
     }
 
     fn mask(&mut self, candidates: &mut LmTokenDataArray) -> Result<(), TokenSelectionError> {
-        self.grammar.try_apply(candidates).map_err(grammar_failed)
+        match &mut self.rule {
+            CallRule::Grammar(grammar) => grammar.try_apply(candidates).map_err(grammar_failed),
+            CallRule::NoCall(call_starts) => {
+                for candidate in &mut candidates.data {
+                    if call_starts.contains(&candidate.id()) {
+                        candidate.set_logit(f32::NEG_INFINITY);
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     fn advance(&mut self, token: LmToken) -> Result<(), TokenSelectionError> {
-        self.grammar.try_accept(token).map_err(grammar_failed)
+        match &mut self.rule {
+            CallRule::Grammar(grammar) => grammar.try_accept(token).map_err(grammar_failed),
+            CallRule::NoCall(_) => Ok(()),
+        }
     }
 
     fn required_start(&self) -> &[LmToken] {

@@ -206,7 +206,10 @@ impl OwnToolFormat {
     ) -> Result<CallReading, ToolCallError> {
         let several_calls = conversation.several_calls;
         let free = self.rendered(messages, tools, Choice::Free, several_calls, settings)?;
-        let must_call = conversation.choice != ToolChoice::Auto;
+        let must_call = match &conversation.choice {
+            ToolChoice::Auto | ToolChoice::NoCall => false,
+            ToolChoice::Required | ToolChoice::Named(_) => true,
+        };
         let triggers = free.triggers.clone();
         let rendered = if must_call {
             self.rendered(messages, tools, Choice::Required, several_calls, settings)?
@@ -223,7 +226,9 @@ impl OwnToolFormat {
             triggers: rendered.triggers,
             generation_prompt: rendered.generation_prompt,
         };
-        let constraint = if must_call {
+        let constraint = if conversation.choice == ToolChoice::NoCall {
+            Some(CallConstraint::without_calls(model, &calls.triggers)?)
+        } else if must_call {
             if calls.grammar.is_empty() || rendered.grammar_lazy {
                 return Err(ToolCallError::Grammar);
             }
