@@ -79,6 +79,17 @@ impl Site {
     }
 }
 
+fn file_named(folder: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(folder).unwrap().find_map(|entry| {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            file_named(&path, name)
+        } else {
+            (path.file_name() == Some(OsStr::new(name))).then_some(path)
+        }
+    })
+}
+
 /// A failed check must not leave the test's service running.
 impl Drop for Site {
     fn drop(&mut self) {
@@ -134,6 +145,11 @@ fn a_model_and_the_service_are_handled_with_short_commands() {
         "{}",
         answer.stderr
     );
+    // CMD-6: a stored model the list leaves out can be removed as well.
+    let stored = file_named(&site.home(), "copied.gguf").unwrap();
+    std::fs::remove_file(&stored).unwrap();
+    std::fs::write(&stored, b"not a model any more").unwrap();
+    assert!(!site.done(&["list"]).contains("copied"));
     assert_eq!(site.done(&["rm", "copied"]), "removed copied\n");
 
     assert_eq!(site.done(&["ps"]), "no model is loaded\n");

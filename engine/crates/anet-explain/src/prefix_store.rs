@@ -47,7 +47,7 @@ pub(crate) struct PrefixStore {
     /// head ends, for a model that continues a state at its end only
     /// (specs/0077, EFM-11).
     stores_shared_heads: bool,
-    _memory: Option<MemoryReservation>,
+    memory: Option<MemoryReservation>,
 }
 
 impl PrefixStore {
@@ -86,12 +86,16 @@ impl PrefixStore {
             spare_buffers: Vec::new(),
             byte_limit: if keeps_anything { byte_limit } else { 0 },
             stores_shared_heads: keeps_anything && continuation == Continuation::AtItsEndOnly,
-            _memory: memory,
+            memory,
         })
     }
 
     pub(crate) fn stores_shared_heads(&self) -> bool {
         self.stores_shared_heads
+    }
+
+    pub(crate) fn reserved_bytes(&self) -> u64 {
+        self.memory.as_ref().map_or(0, MemoryReservation::bytes)
     }
 
     /// The bytes the buffers of the stored states and of every rewind

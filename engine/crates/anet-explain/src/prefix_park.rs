@@ -94,6 +94,14 @@ impl PrefixPark {
         expired
     }
 
+    /// What the parked store holds of the engine's budget, which the load
+    /// that takes it does not reserve again.
+    pub fn reserved_bytes(&self) -> u64 {
+        self.slot()
+            .as_ref()
+            .map_or(0, |parked| parked.store.reserved_bytes())
+    }
+
     /// The prefixes parked now and the host memory their states hold.
     pub fn parked(&self) -> (usize, u64) {
         self.slot().as_ref().map_or((0, 0), |parked| {

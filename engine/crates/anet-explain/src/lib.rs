@@ -167,9 +167,10 @@ pub mod test_utils {
             std::fs::metadata(test_model_path())
                 .expect("Failed to read the test model's size")
                 .len()
-                + crate::memory::with_margin(estimate.held_once())
+                + estimate.kept_reservation()
+                + estimate.largest_repacked
         } else {
-            estimate.kept_reservation()
+            estimate.kept_reservation() + estimate.largest_repacked
         }
     }
 

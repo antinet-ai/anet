@@ -24,7 +24,7 @@ pub enum ServeError {
     #[error("The model could not be loaded: {0}")]
     Load(#[source] LoadModelError),
     #[error("The model's chat worker could not start: {0}")]
-    Worker(#[from] InitWorkerError),
+    Worker(InitWorkerError),
     #[error("Request field {field} is not allowed: {reason}")]
     Bound { field: &'static str, reason: String },
     #[error("The request is not valid JSON of the expected shape: {0}")]
@@ -200,6 +200,17 @@ impl From<StoreError> for ServeError {
         match error {
             StoreError::Access(refusal) => ServeError::Access(refusal),
             other => ServeError::Store(other),
+        }
+    }
+}
+
+/// A context the budget refuses is the budget's refusal, as the weights'
+/// is, so room is made for it (specs/0162, MST-2).
+impl From<InitWorkerError> for ServeError {
+    fn from(error: InitWorkerError) -> Self {
+        match error {
+            InitWorkerError::Budget(refusal) => Self::Load(LoadModelError::Budget(refusal)),
+            other => Self::Worker(other),
         }
     }
 }

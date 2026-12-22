@@ -461,27 +461,27 @@ fn plan_weights(
         ComputeDevice::Cpu { repack } => {
             let estimate = memory::model_memory(header, &memory::RepackCpu::of_build(), repack)?;
             let device = PlannedDevice::Cpu { repack };
+            let held_bytes = estimate.kept_reservation();
+            let reading_bytes = held_bytes.saturating_add(estimate.largest_repacked);
             // A chunk-verified entry is read once into the runtime's
             // buffers, never mapped, and nothing of it stays but one chunk
             // and the digest list while it loads (specs/0137, CVL-4).
             if let Some(stream_bytes) = verified_chunk_stream_bytes(files) {
-                let held_bytes = estimate.kept_reservation();
                 return Ok(WeightsPlan {
                     model_memory: estimate,
                     device,
                     use_mmap: false,
-                    loading_bytes: held_bytes.saturating_add(stream_bytes),
+                    loading_bytes: reading_bytes.saturating_add(stream_bytes),
                     held_bytes,
                 });
             }
-            let held_bytes = estimate.kept_reservation();
             if estimate.repack > 0 {
                 let sealed_copy_bytes = if sealed { model_bytes_of(files)? } else { 0 };
                 return Ok(WeightsPlan {
                     model_memory: estimate,
                     device,
                     use_mmap: false,
-                    loading_bytes: sealed_copy_bytes.saturating_add(held_bytes),
+                    loading_bytes: sealed_copy_bytes.saturating_add(reading_bytes),
                     held_bytes,
                 });
             }
@@ -513,6 +513,8 @@ fn plan_weights(
                 repack: 0,
                 repacked_tensors: 0,
                 repacked_source: 0,
+                largest_repacked: 0,
+                tied_output_copy: 0,
                 matrix_work: 0,
             };
             let device = PlannedDevice::Gpu {
@@ -759,12 +761,23 @@ pub fn verified_chunk_stream_bytes_for(_file_bytes: u64) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadReservation {
     pub model_bytes: u64,
+    /// What stays of `model_bytes` once the files are let go.
+    pub kept_model_bytes: u64,
     pub context_bytes: u64,
 }
 
 impl LoadReservation {
     pub fn total(&self) -> u64 {
         self.model_bytes.saturating_add(self.context_bytes)
+    }
+
+    /// The most a load holds at once when it lets the files go before it
+    /// opens the context, with `beside_context` bytes reserved after it.
+    pub fn peak(&self, beside_context: u64) -> u64 {
+        self.kept_model_bytes
+            .saturating_add(self.context_bytes)
+            .saturating_add(beside_context)
+            .max(self.model_bytes)
     }
 }
 
@@ -789,6 +802,7 @@ pub fn load_reservation(
     )?;
     Ok(LoadReservation {
         model_bytes: plan.reserved_bytes,
+        kept_model_bytes: plan.held_bytes,
         context_bytes: context.memory.reservation(),
     })
 }

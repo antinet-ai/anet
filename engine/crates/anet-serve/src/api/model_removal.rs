@@ -59,6 +59,7 @@ fn remove_every_version(
         return Err(ServeError::UnknownModel(name));
     }
     unload_if_idle(state, session, &name)?;
+    let _no_load_starts = state.engine.hold_loads();
     let in_use = bundles_in_use(state, session)?;
     if let Some(loaded) = versions
         .iter()

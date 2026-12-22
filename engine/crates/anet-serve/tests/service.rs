@@ -327,6 +327,7 @@ struct StubEngine {
     tokens: Vec<&'static str>,
     calls: Mutex<Vec<(Conversation, CompletionOptions)>>,
     loaded: Mutex<bool>,
+    loads: Mutex<()>,
     /// Whether the model's engine refuses every request because as many
     /// as may wait already do (specs/0063, SCH-8).
     queue_is_full: bool,
@@ -356,6 +357,7 @@ impl StubEngine {
             tokens,
             calls: Mutex::new(Vec::new()),
             loaded: Mutex::new(false),
+            loads: Mutex::new(()),
             queue_is_full: false,
             ending: StubEnding::Done,
             metrics: Arc::default(),
@@ -367,6 +369,7 @@ impl StubEngine {
             tokens,
             calls: Mutex::new(Vec::new()),
             loaded: Mutex::new(false),
+            loads: Mutex::new(()),
             queue_is_full: false,
             ending,
             metrics: Arc::default(),
@@ -378,6 +381,7 @@ impl StubEngine {
             tokens: Vec::new(),
             calls: Mutex::new(Vec::new()),
             loaded: Mutex::new(false),
+            loads: Mutex::new(()),
             queue_is_full: true,
             ending: StubEnding::Done,
             metrics: Arc::default(),
@@ -409,6 +413,10 @@ const STUB_PROMPT_TOKENS: u32 = 7;
 const STUB_CACHED_TOKENS: u32 = 3;
 
 impl Engine for StubEngine {
+    fn hold_loads(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.loads.lock().unwrap()
+    }
+
     fn metrics(&self) -> Arc<anet_serve::metrics::Metrics> {
         Arc::clone(&self.metrics)
     }

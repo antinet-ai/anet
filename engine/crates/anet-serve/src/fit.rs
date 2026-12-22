@@ -5,7 +5,7 @@
 
 use anet_explain::errors::MemoryError;
 use anet_explain::llm::FlashAttention;
-use anet_explain::memory::{ContextUse, LoadEstimate, RepackCpu, ServingContext};
+use anet_explain::memory::{ContextUse, LoadEstimate, RepackCpu, ServingContext, with_margin};
 use anet_gguf::GgufHeader;
 use anet_trust::{ServeDevice, ServeSettings};
 use serde::{Deserialize, Serialize};
@@ -67,7 +67,9 @@ impl LoadSettings {
 
     /// Refuses a model that needs more than `budget_bytes`, naming both
     /// figures. `further_bytes` are the files of a split model whose headers
-    /// are not in `header` yet; their weights are held at least once.
+    /// are not in `header` yet; their weights are held at least once, and
+    /// the output's own weight may be among them, so no copy of a tied
+    /// output is counted (specs/0163, WHO-4).
     pub fn check_fit(
         &self,
         header: &GgufHeader,
@@ -78,8 +80,14 @@ impl LoadSettings {
         let estimate = self
             .estimate(header, pooled)
             .map_err(|error| format!("the model's memory cannot be estimated: {error}"))?;
+        let uncertain_copy = if further_bytes > 0 {
+            with_margin(estimate.model.tied_output_copy)
+        } else {
+            0
+        };
         let needed = estimate
             .kept_reservation()
+            .saturating_sub(uncertain_copy)
             .saturating_add(further_bytes);
         if needed <= budget_bytes {
             return Ok(());

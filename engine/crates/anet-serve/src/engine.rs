@@ -15,16 +15,17 @@ use crate::worker::protocol::{WireEngineSettings, WirePriority, prefix_store_meg
 use anet_explain::EngineBudget;
 use anet_explain::chat::{Completion, CompletionRequest, MediaItem, Message};
 use anet_explain::embed::{Embedding, EmbeddingHandle};
-use anet_explain::engine_loop::{ModelEngine, RequestClass};
-use anet_explain::errors::{EmbedError, RequestError};
-use anet_explain::llm::{ComputeDevice, get_model};
+use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
+use anet_explain::errors::{EmbedError, LoadModelError, RequestError};
+use anet_explain::llm::{ComputeDevice, get_model, load_reservation};
+use anet_explain::memory::ContextUse;
 use anet_explain::prefix_park::{ParkTag, PrefixPark};
 use anet_explain::rank::{RankRequest, RankedDocument};
 use anet_explain::sampler_config::SamplerConfig;
 use anet_npu_card::compiled::CompiledKind;
 use anet_trust::{
     AccessControl, BundleSummary, ModelRole, ModelStore, SecurityEvent, SecurityEventKind,
-    SecurityLog, ServeDevice, ServeSettings, Session, Sha256Digest,
+    SecurityLog, ServeDevice, ServeSettings, Session, Sha256Digest, VerifiedBundle,
 };
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -228,6 +229,9 @@ pub trait Engine: Send + Sync {
     /// Loads a model by name, making room under the budget first (SRV-16).
     /// Blocking: a load takes seconds.
     fn load(&self, session: &Session, name: &str) -> Result<ModelInfo, ServeError>;
+    /// Keeps every load and unload waiting while the guard lives, so what
+    /// was found unloaded stays so (specs/0156, CMD-6).
+    fn hold_loads(&self) -> MutexGuard<'_, ()>;
     /// Returns whether a model was loaded. A pinned model is refused unless
     /// the service is stopping (VEN-29).
     fn unload(
@@ -564,6 +568,44 @@ impl RankingModel for EmbeddingHandle {
     }
 }
 
+impl InProcessRuntime {
+    /// Refuses a load whose weights, context and stored prefixes do not fit
+    /// together, before any weight is read. They are reserved one after the
+    /// other, so without this a context that does not fit would be refused
+    /// only once the weights were in memory (specs/0162, MST-2).
+    fn ensure_room(
+        &self,
+        bundle: &VerifiedBundle,
+        device: ComputeDevice,
+        info: &ModelInfo,
+        engine: &EngineSettings,
+    ) -> Result<(), ServeError> {
+        let (context_use, prefix_store_bytes) = if info.role.is_pooled() {
+            (ContextUse::Embedding, 0)
+        } else {
+            let still_to_reserve = engine
+                .prefix_store_bytes
+                .saturating_sub(self.prefix_park.reserved_bytes());
+            (
+                ContextUse::Chat {
+                    sequences: engine.sequence_count,
+                },
+                still_to_reserve,
+            )
+        };
+        let planned = load_reservation(bundle, device, engine.context_cells, context_use)?;
+        let whole_load = self
+            .budget
+            .reserve(
+                planned.peak(prefix_store_bytes),
+                "The model with its context",
+            )
+            .map_err(LoadModelError::from)?;
+        drop(whole_load);
+        Ok(())
+    }
+}
+
 impl ModelRuntime for InProcessRuntime {
     type Chat = ModelEngine;
     type Embedding = EmbeddingHandle;
@@ -604,6 +646,7 @@ impl ModelRuntime for InProcessRuntime {
         } else {
             self.store.verified_bundle(info.digest)?
         };
+        self.ensure_room(&bundle, device, info, &engine_settings)?;
         let model = Arc::new(get_model(
             session,
             bundle,
@@ -1296,6 +1339,10 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
 
     fn metrics(&self) -> Arc<crate::metrics::Metrics> {
         Arc::clone(&self.metrics)
+    }
+
+    fn hold_loads(&self) -> MutexGuard<'_, ()> {
+        self.lock_loading()
     }
 
     fn unload(

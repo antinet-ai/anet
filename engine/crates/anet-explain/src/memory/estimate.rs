@@ -271,6 +271,11 @@ pub struct ModelMemory {
     /// reads the file instead of mapping it never holds besides their
     /// copies (specs/0126, MOE-19).
     pub repacked_source: u64,
+    /// The stored bytes of the largest repacked tensor, which a load reads
+    /// into a buffer of its own before it is repacked (specs/0163, WHO-2).
+    pub largest_repacked: u64,
+    /// The part of `repack` that is a tied output's copy (MEM-3).
+    pub tied_output_copy: u64,
     /// The BLAS work buffer: the largest F16 or BF16 multiply weight as F32,
     /// which the backend converts into and keeps (specs/0155, ACC-3).
     pub matrix_work: u64,
@@ -322,6 +327,7 @@ pub fn model_memory(
     let mut repack = 0u64;
     let mut repacked_tensors = 0u32;
     let mut repacked_source = 0u64;
+    let mut largest_repacked = 0u64;
     let mut matrix_work = 0u64;
     for tensor in &header.tensors {
         weights = weights
@@ -338,6 +344,7 @@ pub fn model_memory(
         if let Some(bytes) = copy {
             repack = repack.checked_add(bytes).ok_or(MemoryError::SizeOverflow)?;
             repacked_source += tensor.bytes;
+            largest_repacked = largest_repacked.max(tensor.bytes);
             repacked_tensors += 1;
         }
     }
@@ -347,7 +354,11 @@ pub fn model_memory(
     let tied_output_copy = if repack_enabled && header.tensor("output.weight").is_none() {
         header
             .tensor("token_embd.weight")
-            .and_then(|embedding| repack_bytes(embedding, cpu, 2))
+            .and_then(|embedding| {
+                let copy = repack_bytes(embedding, cpu, 2)?;
+                largest_repacked = largest_repacked.max(embedding.bytes);
+                Some(copy)
+            })
     } else {
         None
     };
@@ -360,6 +371,8 @@ pub fn model_memory(
         repack,
         repacked_tensors,
         repacked_source,
+        largest_repacked,
+        tied_output_copy: tied_output_copy.unwrap_or(0),
         matrix_work,
     })
 }
@@ -717,6 +730,41 @@ mod tests {
         assert_eq!(with_margin(0), 0);
     }
 
+    /// specs/0163 WHO-2, WHO-4: the buffer the largest repacked tensor is
+    /// read through is known, and so is the copy a tied output gets, which
+    /// a model with an output weight of its own does not have.
+    #[test]
+    fn the_read_buffer_and_the_tied_output_s_copy_are_stated() {
+        let cpu = RepackCpu::of_build();
+        let tensor = |name: &str, rows: u64| TensorInfo {
+            name: name.to_string(),
+            dims: vec![1024, rows],
+            anet_type: TensorType::Q8_0,
+            offset: 0,
+            bytes: 1024 * rows * 34 / 32,
+        };
+        let header = |tensors: Vec<TensorInfo>| GgufHeader {
+            version: 3,
+            alignment: 32,
+            metadata: Default::default(),
+            data_offset: 0,
+            data_size: 0,
+            tensors,
+        };
+        assert!(cpu.repacks(TensorType::Q8_0, 1024), "no Q8_0 kernel here");
+        let embedding = tensor("token_embd.weight", 4096);
+        let layer = tensor("blk.0.ffn_up.weight", 1024);
+        let tied = header(vec![embedding.clone(), layer.clone()]);
+        let tied = model_memory(&tied, &cpu, true).unwrap();
+        assert_eq!(tied.largest_repacked, embedding.bytes);
+        assert_eq!(tied.tied_output_copy, embedding.bytes);
+        let output = tensor("output.weight", 2048);
+        let own = header(vec![embedding, layer, output.clone()]);
+        let own = model_memory(&own, &cpu, true).unwrap();
+        assert_eq!(own.largest_repacked, output.bytes);
+        assert_eq!(own.tied_output_copy, 0);
+    }
+
     /// specs/0163 WHO-2, WHO-3: a load that repacks keeps each weight
     /// once, and one that does not keeps the mapped file.
     #[test]
@@ -726,6 +774,8 @@ mod tests {
             repack: 700 * MIB,
             repacked_tensors: 100,
             repacked_source: 600 * MIB,
+            largest_repacked: 40 * MIB,
+            tied_output_copy: 0,
             matrix_work: 0,
         };
         assert_eq!(repacking.kept_reservation(), with_margin(1_100 * MIB));

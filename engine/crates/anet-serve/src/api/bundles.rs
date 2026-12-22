@@ -125,6 +125,7 @@ pub(super) async fn remove(
     let import_hold = state.hold_model_import()?;
     let state_for_removal = state.clone();
     super::import_blocking(Some(import_hold), move || {
+        let _no_load_starts = state_for_removal.engine.hold_loads();
         let in_use = bundles_in_use(&state_for_removal, &session)?;
         state_for_removal.store.remove(&session, bundle, &in_use)?;
         Ok::<_, ServeError>(())

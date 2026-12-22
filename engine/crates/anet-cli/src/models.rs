@@ -79,11 +79,13 @@ fn find<'a>(models: &'a [Value], name: &str) -> Result<&'a Value, CliError> {
     models
         .iter()
         .find(|model| model["id"] == name)
-        .ok_or_else(|| {
-            CliError::Failed(format!(
-                "{name} is not on this machine; `anet list` shows what is"
-            ))
-        })
+        .ok_or_else(|| not_here(name))
+}
+
+fn not_here(name: &str) -> CliError {
+    CliError::Failed(format!(
+        "{name} is not on this machine; `anet list` shows what is"
+    ))
 }
 
 pub async fn list(arguments: &[String]) -> Result<(), CliError> {
@@ -231,8 +233,9 @@ fn idle_time(running: &Value) -> String {
     ))
 }
 
-/// `anet rm <model>...`: every name is looked up before any is removed
-/// (CMD-6).
+/// `anet rm <model>...`: every name is looked up before any is removed. The
+/// list leaves out a model whose memory cannot be estimated, so names it
+/// lacks go to the service first, which knows them all (CMD-6).
 pub async fn rm(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
     if options.positional.is_empty() {
@@ -248,11 +251,13 @@ pub async fn rm(arguments: &[String]) -> Result<(), CliError> {
     ensure_own_service(&options).await?;
     let mut client = connect(&options).await?;
     let models = client.models().await?;
-    for name in &names {
-        find(&models, name)?;
-    }
-    for name in &names {
-        let answer = client.remove_model(name).await?;
+    let is_listed = |name: &String| models.iter().any(|model| model["id"] == name.as_str());
+    let (listed, unlisted): (Vec<String>, Vec<String>) = names.into_iter().partition(is_listed);
+    for name in unlisted.iter().chain(&listed) {
+        let answer = match client.remove_model(name).await {
+            Err(error) if error.status() == Some(404) => return Err(not_here(name)),
+            answer => answer?,
+        };
         let versions = answer["removed"].as_array().map(Vec::len).ok_or_else(|| {
             AnetError::Answer(format!("the removal names no removed versions: {answer}"))
         })?;

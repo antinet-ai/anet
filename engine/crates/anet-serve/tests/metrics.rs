@@ -10,7 +10,7 @@ mod common;
 
 use anet_test_support::{SIGNED_MODEL_NAME as CHAT_MODEL, SignedModelSite as Site};
 use anet_trust::sign::BundleSpec;
-use anet_trust::{BundleKind, ModelRole};
+use anet_trust::{BundleKind, ModelRole, ServeSettings};
 use common::{Connection, Running, config, events_named, import_bundle, site_directory};
 use serde_json::json;
 
@@ -46,7 +46,7 @@ fn import_model(site: &Site, variable: &str, name: &str, role: ModelRole) {
 
 /// The site with the chat model, an embedding model and a reranker, whose
 /// rules keep observers from `ReadModels`.
-fn site_with_three_models(max_loaded_models: Option<u32>) -> Site {
+fn site_with_three_models(change: impl FnOnce(&mut ServeSettings)) -> Site {
     let site = Site::prepare(|fixture| {
         let rule = format!(
             r#"@id("{RULE_KEEPING_OBSERVERS_FROM_MODELS}")
@@ -56,14 +56,12 @@ fn site_with_three_models(max_loaded_models: Option<u32>) -> Site {
             .control
             .set_site_policies(&fixture.security_admin, &rule)
             .unwrap();
-        if let Some(count) = max_loaded_models {
-            let mut settings = fixture.control.settings();
-            settings.serve.max_loaded_models = count;
-            fixture
-                .control
-                .set_settings(&fixture.configure_admin, settings)
-                .unwrap();
-        }
+        let mut settings = fixture.control.settings();
+        change(&mut settings.serve);
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
     });
     import_model(
         &site,
@@ -129,7 +127,7 @@ async fn load(client: &mut Connection, path: &str, model: &str) {
 /// time, so each model a request reaches unloads the idle one before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_metrics_page_on_signed_models() {
-    let site = site_with_three_models(Some(1));
+    let site = site_with_three_models(|serve| serve.max_loaded_models = 1);
     let running = Running::start(config(&site, 16 << 30)).await;
 
     // MET-2: an observer the site's rules keep from `ReadModels` is refused,
@@ -318,7 +316,7 @@ async fn the_metrics_page_on_signed_models() {
 /// that searches documents uses stay loaded together.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_site_keeps_three_models_loaded() {
-    let site = site_with_three_models(None);
+    let site = site_with_three_models(|_| {});
     let running = Running::start(config(&site, 16 << 30)).await;
     let mut client = running.connect().await;
     for model in [EMBEDDING_MODEL, RERANK_MODEL, CHAT_MODEL] {
@@ -335,4 +333,37 @@ async fn a_new_site_keeps_three_models_loaded() {
     assert_eq!(loaded, 3, "{body}");
     drop(client);
     running.stop().await;
+}
+
+/// The listing at `budget`: each model's name, what its load needs and
+/// whether it is loaded, once `models` were loaded in turn.
+async fn listing_after_loading(site: &Site, budget: u64, models: &[&str]) -> serde_json::Value {
+    let running = Running::start(config(site, budget)).await;
+    let mut client = running.connect().await;
+    for model in models {
+        load(&mut client, "/v1/models/load", model).await;
+    }
+    let (status, body) = client.request("GET", "/v1/models", None).await;
+    assert_eq!(status, 200, "{body}");
+    drop(client);
+    running.stop().await;
+    body["data"].clone()
+}
+
+/// specs/0162 MST-2: a model whose weights fit beside an idle one, but not
+/// together with its context, makes room as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn room_is_made_for_the_context_and_not_only_for_the_weights() {
+    let site = site_with_three_models(|serve| serve.prefix_store_megabytes = Some(16));
+    let listed = listing_after_loading(&site, 16 << 30, &[]).await;
+    let needs = |name: &str| {
+        let models = listed.as_array().unwrap();
+        let model = models.iter().find(|model| model["id"] == name).unwrap();
+        model["estimated_bytes"].as_u64().unwrap()
+    };
+    let one_byte_short = needs(CHAT_MODEL) + needs(RERANK_MODEL) - 1;
+    let listed = listing_after_loading(&site, one_byte_short, &[RERANK_MODEL, CHAT_MODEL]).await;
+    for model in listed.as_array().unwrap() {
+        assert_eq!(model["loaded"], model["id"] == CHAT_MODEL, "{listed}");
+    }
 }
