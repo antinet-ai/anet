@@ -10,13 +10,14 @@ mod interrupts;
 mod line;
 mod printer;
 mod session;
+mod sources;
 mod turn;
 
 use crate::output::stdout_error;
 use crate::screen::Output;
 use crate::service_control::ensure_site;
 use crate::{CliError, Options, connect, pull};
-use anet_client::Client;
+use anet_client::{Client, Evidence};
 use conversation::Conversation;
 pub use interrupts::Interrupts;
 use session::{Opening, Session};
@@ -124,12 +125,21 @@ async fn one_message(
             answer,
             cut,
             reasoned,
+            evidence,
         } => {
             session.say_notes(&answer, cut, reasoned);
-            Ok(())
+            say_sources(&evidence)
         }
         Reply::Stopped { .. } => Err(CliError::Interrupted),
         Reply::Failed(error) => Err(error),
+    }
+}
+
+/// The sources of an answer read from the site's connections, under it.
+fn say_sources(evidence: &[Evidence]) -> Result<(), CliError> {
+    match sources::sources_text(evidence) {
+        Some(text) => write_out(&format!("\n{text}")),
+        None => Ok(()),
     }
 }
 

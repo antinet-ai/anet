@@ -165,13 +165,13 @@ fn connected_text(connected: &Value, is_personal: bool) -> String {
             ""
         };
         lines.push(format!(
-            "{at_least}{} text files can be read",
-            count("text")
+            "{at_least}{} can be read",
+            files_of(count("text"), "text")
         ));
         if count("other") > 0 {
             lines.push(format!(
-                "{} other files are left out, since only text is read so far and not PDFs, Office files or images",
-                count("other")
+                "{} left out, since only text is read so far and not PDFs, Office files or images",
+                files_of(count("other"), "other")
             ));
         }
     }
@@ -183,6 +183,13 @@ fn connected_text(connected: &Value, is_personal: bool) -> String {
         users => format!("only {users} may use it; --for names others"),
     });
     lines.join("\n")
+}
+
+fn files_of(count: u64, kind: &str) -> String {
+    match count {
+        1 => format!("1 {kind} file"),
+        count => format!("{count} {kind} files"),
+    }
 }
 
 fn text_of(connection: &Value, field: &str) -> String {

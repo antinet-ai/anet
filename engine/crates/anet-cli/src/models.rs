@@ -170,7 +170,7 @@ fn description(model: &Value) -> String {
                 if is_own {
                     "in the model's own format"
                 } else {
-                    "in a format Antinet gives it"
+                    "in a format Antinet gives it, so it cannot look into connections"
                 }
                 .to_string()
             }),

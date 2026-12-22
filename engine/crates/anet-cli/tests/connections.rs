@@ -87,11 +87,11 @@ fn a_folder_and_a_database_are_connected_listed_and_disconnected() {
         "{connected}"
     );
     assert!(
-        connected.contains("1 text files can be read"),
+        connected.contains("1 text file can be read"),
         "{connected}"
     );
     assert!(
-        connected.contains("1 other files are left out"),
+        connected.contains("1 other file left out"),
         "{connected}"
     );
     assert!(

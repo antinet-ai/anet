@@ -3,10 +3,10 @@
 use super::interrupts::Interrupts;
 use super::printer::ReplyPrinter;
 use super::session::Session;
-use super::{stdout_error, terminal_error, write_out};
+use super::{say_sources, stdout_error, terminal_error, write_out};
 use crate::CliError;
 use crate::screen::LiveLine;
-use anet_client::{AnetError, ChatRequest, Client};
+use anet_client::{AnetError, ChatRequest, Client, Evidence};
 use std::io::Write;
 
 const LIVE_LINE_LABEL: &str = "Working";
@@ -18,6 +18,7 @@ pub(super) enum Reply {
         /// The model stopped at `max_tokens`, not by itself.
         cut: bool,
         reasoned: bool,
+        evidence: Vec<Evidence>,
     },
     /// Ctrl-C: what had been shown so far.
     Stopped {
@@ -35,8 +36,10 @@ impl Session<'_> {
                 answer,
                 cut,
                 reasoned,
+                evidence,
             } => {
                 self.say_notes(&answer, cut, reasoned);
+                say_sources(&evidence)?;
                 self.conversation.keep(message, answer);
             }
             Reply::Stopped { answer } => {
@@ -150,6 +153,7 @@ async fn stream_reply<W: Write, L: Write + Send + 'static>(
     let mut answer = String::new();
     let mut cut = false;
     let mut reasoned = false;
+    let mut evidence = Vec::new();
     loop {
         let chunk = tokio::select! {
             biased;
@@ -165,11 +169,13 @@ async fn stream_reply<W: Write, L: Write + Send + 'static>(
                     answer,
                     cut,
                     reasoned,
+                    evidence,
                 });
             }
             Some(Err(error)) => return Ok(Reply::Failed(error.into())),
             Some(Ok(chunk)) => chunk,
         };
+        evidence.extend(chunk.evidence);
         for choice in chunk.choices {
             if let Some(reasoning) = choice.delta.reasoning_content {
                 reasoned |= !reasoning.is_empty();
