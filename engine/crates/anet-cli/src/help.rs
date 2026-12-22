@@ -390,7 +390,10 @@ fn usage_lines(command: &CommandHelp) -> String {
 /// `anet help --all`.
 pub fn every_command_text() -> String {
     let mut text = String::from("usage:\n");
-    for command in COMMANDS {
+    let offered = COMMANDS
+        .iter()
+        .filter(|command| command.name != "code" || crate::code::is_offered());
+    for command in offered {
         for usage in command.usage {
             text.push_str("  anet ");
             text.push_str(usage);

@@ -13,6 +13,7 @@ pub const CLAUDE: Agent = Agent {
     installation_page: "https://code.claude.com/docs/en/setup",
     oldest_checked: [2, 1, 281],
     least_context_tokens: 32_768,
+    proven_with: None,
     routes: AgentRoutes {
         chat: "/v1/messages",
         others: &["/v1/messages/count_tokens"],

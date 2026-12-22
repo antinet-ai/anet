@@ -20,6 +20,9 @@ pub struct Agent {
     /// The oldest version this release was checked with.
     pub oldest_checked: Version,
     pub least_context_tokens: u32,
+    /// The local model that finished the recorded task with it, and the
+    /// machine; `None` keeps the agent out of signed releases (CDA-24).
+    pub proven_with: Option<&'static str>,
     pub routes: AgentRoutes,
     /// Variables of this shell that the agent must not see.
     pub not_inherited: &'static [&'static str],

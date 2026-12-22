@@ -10,6 +10,7 @@ mod run_file;
 
 use crate::models::table;
 use crate::output::print_line;
+use crate::release::is_release_build;
 use crate::screen::printable;
 use crate::service_control::{ensure_own_service, ensure_site};
 use crate::{CliError, Options, connect, local_name, parse_number, private_folders, pull};
@@ -80,6 +81,7 @@ pub async fn code(arguments: &[String]) -> Result<(), CliError> {
         (None, None, []) if request.context.is_none() => list_agents().await,
         (None, None, [agent, model @ ..]) if model.len() <= 1 => {
             let agent = agent_named(agent)?;
+            may_start(agent, is_release_build())?;
             if options.person.is_some() {
                 return Err(CliError::Usage(
                     "an agent asks the site as this computer account, so --as goes with --prepare and --reset only".to_string(),
@@ -105,16 +107,39 @@ fn agent_named(name: &str) -> Result<&'static Agent, CliError> {
         })
 }
 
+/// CDA-24: a release starts no agent that no local model has been shown to
+/// do its work with.
+fn may_start(agent: &Agent, in_a_release: bool) -> Result<(), CliError> {
+    if in_a_release && agent.proven_with.is_none() {
+        return Err(CliError::Failed(format!(
+            "this release does not start {} yet, because no local model has been recorded as finishing a coding task with it",
+            agent.title
+        )));
+    }
+    Ok(())
+}
+
+/// Whether help names the command.
+pub fn is_offered() -> bool {
+    AGENTS
+        .iter()
+        .any(|agent| may_start(agent, is_release_build()).is_ok())
+}
+
 async fn list_agents() -> Result<(), CliError> {
     let mut rows = Vec::new();
     for agent in AGENTS {
-        let state = match agent.find().await? {
-            Some(Installed {
-                version: Some(version),
-                ..
-            }) => format!("installed, {}", written(version)),
-            Some(_) => "installed".to_string(),
-            None => format!("not installed; see {}", agent.installation_page),
+        let state = if may_start(agent, is_release_build()).is_err() {
+            "not started by this release yet".to_string()
+        } else {
+            match agent.find().await? {
+                Some(Installed {
+                    version: Some(version),
+                    ..
+                }) => format!("installed, {}", written(version)),
+                Some(_) => "installed".to_string(),
+                None => format!("not installed; see {}", agent.installation_page),
+            }
         };
         rows.push(vec![
             format!("anet code {}", agent.command),
@@ -374,6 +399,22 @@ mod tests {
         assert_eq!(request.context, Some(49_152));
         assert_eq!(request.for_agent, ["-p", "--context", "--", "x"]);
         assert!(parsed(&["claude"]).unwrap().for_agent.is_empty());
+    }
+
+    #[test]
+    fn a_release_starts_only_agents_a_model_has_worked_with() {
+        let unproven = Agent {
+            proven_with: None,
+            ..claude::CLAUDE
+        };
+        assert!(may_start(&unproven, false).is_ok());
+        let refused = may_start(&unproven, true).unwrap_err().to_string();
+        assert!(refused.contains("Claude Code"), "{refused}");
+        let proven = Agent {
+            proven_with: Some("a model on a machine"),
+            ..claude::CLAUDE
+        };
+        assert!(may_start(&proven, true).is_ok());
     }
 
     #[test]

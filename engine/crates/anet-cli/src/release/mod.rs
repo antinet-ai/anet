@@ -128,6 +128,10 @@ fn anchors_from_keys(keys: &[u8]) -> Result<TrustAnchors, ReleaseError> {
     TrustAnchors::new(vec![anchor]).map_err(ReleaseError::EmbeddedKey)
 }
 
+pub const fn is_release_build() -> bool {
+    !EMBEDDED_RELEASE_KEYS.is_empty()
+}
+
 /// The key ids of the release anchor, or `None` for a development build.
 pub fn release_key_ids() -> Result<Option<(String, String)>, ReleaseError> {
     if EMBEDDED_RELEASE_KEYS.is_empty() {
