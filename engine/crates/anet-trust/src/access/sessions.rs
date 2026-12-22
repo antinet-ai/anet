@@ -702,50 +702,10 @@ impl Default for ServeSettings {
     }
 }
 
-/// The `serve` members only the vision tier read. A settings file written
-/// while that tier was in the engine carries them, so the stored file drops
-/// them when it is read; a request that names them is still refused
-/// (specs/0147, TWI-12).
-const RETIRED_VISION_SERVE_SETTINGS: [&str; 18] = [
-    "vision_max_body_bytes",
-    "vision_max_upload_bytes",
-    "vision_max_answer_bytes",
-    "vision_max_event_bytes",
-    "vision_request_seconds",
-    "vision_models",
-    "vision_max_import_bytes",
-    "vision_max_active_bytes",
-    "vision_piece_bytes",
-    "vision_stream_window",
-    "vision_max_streams",
-    "vision_max_file_bytes",
-    "vision_stream_idle_seconds",
-    "vision_egress",
-    "vision_discovery_interface",
-    "vision_gb28181",
-    "vision_responder_interface",
-    "vision_openvino_device",
-];
-
 impl Settings {
     pub const MAX_IDLE_MINUTES: u32 = 60;
     pub const MAX_LIFETIME_HOURS: u32 = 24;
     pub const MAX_PERSON_SESSIONS: u32 = 10;
-
-    /// The settings in the store's `settings.json`, as any earlier build
-    /// wrote them.
-    pub(crate) fn from_stored(bytes: &[u8]) -> Result<Self, serde_json::Error> {
-        let mut stored: serde_json::Value = serde_json::from_slice(bytes)?;
-        if let Some(serve) = stored
-            .get_mut("serve")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            for retired in RETIRED_VISION_SERVE_SETTINGS {
-                serve.remove(retired);
-            }
-        }
-        serde_json::from_value(stored)
-    }
 
     pub fn validate(&self) -> Result<(), AccessError> {
         let reason = if self.person_idle_minutes == 0 {
@@ -1115,36 +1075,6 @@ mod priority_and_store_tests {
         settings.validate().unwrap();
         settings.prefix_store_megabytes = Some(ServeSettings::MAX_PREFIX_STORE_MEGABYTES + 1);
         assert!(settings.validate().is_err());
-    }
-}
-
-#[cfg(test)]
-mod retired_vision_settings_tests {
-    use super::{RETIRED_VISION_SERVE_SETTINGS, Settings};
-
-    /// TWI-12: a settings file written while the vision tier was in the
-    /// engine still opens, and a request that names a vision setting is
-    /// refused.
-    #[test]
-    fn stored_vision_settings_are_dropped_and_requested_ones_refused() {
-        let mut written = serde_json::to_value(Settings::default()).unwrap();
-        let serve = written["serve"].as_object_mut().unwrap();
-        serve.insert("vision_max_body_bytes".into(), 1_048_576.into());
-        serve.insert("vision_models".into(), serde_json::json!([]));
-        serve.insert("vision_egress".into(), serde_json::json!(["ping"]));
-        serve.insert("vision_gb28181".into(), serde_json::Value::Null);
-        serve.insert("vision_openvino_device".into(), "cpu".into());
-        let bytes = serde_json::to_vec(&written).unwrap();
-        let opened = Settings::from_stored(&bytes).unwrap();
-        assert_eq!(opened, Settings::default());
-        assert!(serde_json::from_slice::<Settings>(&bytes).is_err());
-        let rewritten = serde_json::to_value(&opened).unwrap();
-        for retired in RETIRED_VISION_SERVE_SETTINGS {
-            assert!(rewritten["serve"].get(retired).is_none(), "{retired}");
-        }
-        let mut unknown = serde_json::to_value(Settings::default()).unwrap();
-        unknown["serve"]["vision_unknown"] = serde_json::json!(1);
-        assert!(Settings::from_stored(&serde_json::to_vec(&unknown).unwrap()).is_err());
     }
 }
 

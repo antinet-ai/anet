@@ -10,6 +10,8 @@ mod bindings;
 #[cfg(fuzzing)]
 #[doc(hidden)]
 pub mod fuzzing;
+#[cfg(test)]
+mod lockout_tests;
 mod passwords;
 mod policy;
 mod principals;
@@ -18,6 +20,7 @@ mod roles;
 mod sessions;
 mod site_signing;
 mod store;
+mod stored_settings;
 
 pub use actions::{Action, OwnedResource, Resource};
 pub use bindings::{Binding, PeerAccount, PeerIdentity, client_authority_digest};
@@ -217,6 +220,12 @@ impl AccessControl {
         )
     }
 
+    /// Whether a process, such as a service that is still stopping, holds
+    /// the access store in `directory` open (specs/0156, CMD-10).
+    pub fn is_in_use(directory: &Path) -> Result<bool, AccessError> {
+        store::is_in_use(directory)
+    }
+
     /// Creates a personal site's store (specs/0147, TWI-14): its one
     /// principal is `owner`, a person holding every role who signs in only
     /// as `account`, the computer account that created the site.
@@ -281,7 +290,7 @@ impl AccessControl {
         store.write(store::POLICIES_FILE, b"")?;
         store.write(
             store::SETTINGS_FILE,
-            &serde_json::to_vec_pretty(&settings).map_err(AccessError::Serialize)?,
+            &stored_settings::to_bytes(&settings).map_err(AccessError::Serialize)?,
         )?;
         store.write(
             store::BINDINGS_FILE,
@@ -323,11 +332,13 @@ impl AccessControl {
     pub fn open(config: AccessConfig) -> Result<Arc<Self>, AccessError> {
         let log = Arc::clone(&config.log);
         match Self::open_unrecorded(config) {
-            Ok(control) => {
-                control.record(
-                    SecurityEvent::new(SecurityEventKind::AccessStoreOpened, SOURCE)
-                        .display_field("directory", control.store.directory().display()),
-                )?;
+            Ok((control, ignored_settings)) => {
+                let mut event = SecurityEvent::new(SecurityEventKind::AccessStoreOpened, SOURCE)
+                    .display_field("directory", control.store.directory().display());
+                if !ignored_settings.is_empty() {
+                    event = event.field("ignored_settings", ignored_settings.join(", "));
+                }
+                control.record(event)?;
                 Ok(control)
             }
             Err(error) => {
@@ -344,7 +355,9 @@ impl AccessControl {
         }
     }
 
-    fn open_unrecorded(config: AccessConfig) -> Result<Arc<Self>, AccessError> {
+    /// The store and the stored settings this release does not know
+    /// (specs/0158, SRB-2).
+    fn open_unrecorded(config: AccessConfig) -> Result<(Arc<Self>, Vec<String>), AccessError> {
         let engine = PolicyEngine::new()?;
         let pepper = config.site_key.derive_bytes(PEPPER_INFO)?;
         let tag_key = config.site_key.derive_hmac_key(TAG_KEY_INFO)?;
@@ -367,8 +380,8 @@ impl AccessControl {
                 }
             })?;
         let policies = engine.combine(&site_policy_text)?;
-        let settings =
-            Settings::from_stored(&store.read(store::SETTINGS_FILE)?).map_err(|error| {
+        let stored_settings::StoredSettings { settings, ignored } =
+            stored_settings::from_bytes(&store.read(store::SETTINGS_FILE)?).map_err(|error| {
                 AccessError::MalformedStore {
                     file: store::SETTINGS_FILE,
                     reason: error.to_string(),
@@ -395,7 +408,7 @@ impl AccessControl {
             None
         };
         let decoy_phc = passwords::hash(pepper.as_ref(), DECOY_PASSWORD)?;
-        Ok(Arc::new(Self {
+        let control = Arc::new(Self {
             store,
             site_key: config.site_key,
             pepper,
@@ -413,7 +426,8 @@ impl AccessControl {
                 bindings,
                 site_signing_public_keys,
             }),
-        }))
+        });
+        Ok((control, ignored))
     }
 
     pub fn directory(&self) -> &Path {
@@ -1031,7 +1045,7 @@ impl AccessControl {
             settings.profile = SiteProfile::Enterprise;
             self.store.write(
                 store::SETTINGS_FILE,
-                &serde_json::to_vec_pretty(&settings).map_err(AccessError::Serialize)?,
+                &stored_settings::to_bytes(&settings).map_err(AccessError::Serialize)?,
             )?;
             state.settings = settings;
         }
@@ -1298,7 +1312,7 @@ impl AccessControl {
         }
         self.store.write(
             store::SETTINGS_FILE,
-            &serde_json::to_vec_pretty(&settings).map_err(AccessError::Serialize)?,
+            &stored_settings::to_bytes(&settings).map_err(AccessError::Serialize)?,
         )?;
         state.settings = settings.clone();
         let pseudonym = self.pseudonym(session.principal())?;

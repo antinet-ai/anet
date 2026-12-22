@@ -171,6 +171,15 @@ fn take_lock(directory: &Path) -> Result<fs::File, AccessError> {
     }
 }
 
+/// Whether a process holds the access store in `directory` open.
+pub(super) fn is_in_use(directory: &Path) -> Result<bool, AccessError> {
+    match take_lock(directory) {
+        Ok(_) => Ok(false),
+        Err(AccessError::InUse(_)) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 fn path_exists(path: &Path) -> Result<bool, AccessError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),

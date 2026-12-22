@@ -250,6 +250,8 @@ pub enum SecurityEventKind {
     AccessRefused,
     PolicyError,
     ServeStarted,
+    /// A personal site's service was asked to stop (specs/0156, CMD-11).
+    ServeStopRequested,
     ServeStopped,
     PeerRefused,
     BindingChanged,
@@ -324,6 +326,7 @@ impl SecurityEventKind {
             Self::AccessRefused => "access_refused",
             Self::PolicyError => "policy_error",
             Self::ServeStarted => "serve_started",
+            Self::ServeStopRequested => "serve_stop_requested",
             Self::ServeStopped => "serve_stopped",
             Self::PeerRefused => "peer_refused",
             Self::BindingChanged => "binding_changed",
@@ -395,6 +398,7 @@ impl SecurityEventKind {
             | Self::BindingChanged
             | Self::ProgramRequest => EventCategory::Access,
             Self::ServeStarted
+            | Self::ServeStopRequested
             | Self::ServeStopped
             | Self::PeerRefused
             | Self::RequestRefused
@@ -440,6 +444,7 @@ impl SecurityEventKind {
             | Self::SessionEnded
             | Self::AccessPermitted
             | Self::ServeStarted
+            | Self::ServeStopRequested
             | Self::ServeStopped
             | Self::BindingChanged
             | Self::ModelUnloaded
@@ -523,6 +528,7 @@ impl SecurityEventKind {
             Self::AccessRefused => "Refused an action",
             Self::PolicyError => "A policy failed to evaluate, so the action was refused",
             Self::ServeStarted => "The local service started listening",
+            Self::ServeStopRequested => "The local service was asked to stop",
             Self::ServeStopped => "The local service stopped",
             Self::PeerRefused => "Refused a connection whose peer could not be identified",
             Self::BindingChanged => "Changed a binding from a peer account to a principal",
@@ -712,6 +718,16 @@ impl fmt::Debug for SecurityLog {
 }
 
 impl SecurityLog {
+    /// Whether a process holds the log in `directory` open (specs/0156,
+    /// CMD-10).
+    pub fn is_in_use(directory: &Path) -> Result<bool, SecurityLogError> {
+        match take_lock(directory) {
+            Ok(_) => Ok(false),
+            Err(SecurityLogError::InUse(_)) => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Creates a log in an empty directory, writes its first record and
     /// returns the initial key, which is never stored again once the second
     /// record key has been derived from it (LOG-14).

@@ -6,8 +6,7 @@
 use super::bindings::BindingTable;
 use super::policy::PolicyEngine;
 use super::principals::PrincipalTable;
-use super::sessions::Settings;
-use super::{site_signing, store};
+use super::{site_signing, store, stored_settings};
 use crate::keys::SiteKey;
 use std::sync::LazyLock;
 
@@ -26,8 +25,8 @@ pub fn tagged_file(bytes: &[u8]) {
 pub fn store_contents(bytes: &[u8]) {
     let _ = PrincipalTable::from_bytes(bytes);
     let _ = BindingTable::from_bytes(bytes);
-    if let Ok(settings) = Settings::from_stored(bytes) {
-        let _ = settings.validate();
+    if let Ok(stored) = stored_settings::from_bytes(bytes) {
+        let _ = stored.settings.validate();
     }
     let _ = site_signing::unseal(&SITE_KEY, bytes);
 }
