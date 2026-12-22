@@ -709,8 +709,9 @@ bool lm_grammar_parser::parse(const char * src) {
                 }
             }
         }
-    } catch (const std::exception & err) {
-        fprintf(stderr, "%s: error parsing grammar: %s\n\n%s\n", __func__, err.what(), src);
+    } catch (const std::exception &) {
+        // The error quotes the grammar, which holds the caller's schema and is never logged (specs/0170, TCL-13).
+        LM_LOG_ERROR("%s: error parsing grammar\n", __func__);
         rules.clear();
         return false;
     }
@@ -928,7 +929,7 @@ static void lm_grammar_advance_stack(
             // end of alternate (LM_GRETYPE_END, LM_GRETYPE_ALT) or middle of char range
             // (LM_GRETYPE_CHAR_ALT, LM_GRETYPE_CHAR_RNG_UPPER); stack should never be left on
             // those
-            ANET_ABORT("fatal error");
+            throw std::runtime_error("the grammar is left inside a character range");
         }
     }
 }
@@ -937,7 +938,9 @@ static lm_grammar_candidates lm_grammar_reject_candidates(
         const lm_grammar_rules      & rules,
         const lm_grammar_stacks     & stacks,
         const lm_grammar_candidates & candidates) {
-    ANET_ASSERT(!stacks.empty()); // REVIEW
+    if (stacks.empty()) {
+        throw std::runtime_error("the grammar has no way to continue");
+    }
 
     if (candidates.empty()) {
         return {};
@@ -1330,6 +1333,7 @@ struct lm_grammar * lm_grammar_clone_impl(const struct lm_grammar & grammar) {
         grammar.trigger_buffer_positions,
         grammar.trigger_tokens,
         grammar.trigger_patterns,
+        grammar.trigger_buffer_trimmed,
     };
 
     // redirect elements in stacks to point to new rules
@@ -1391,6 +1395,34 @@ void lm_grammar_apply_impl(const struct lm_grammar & grammar, lm_token_data_arra
     }
 }
 
+// A trigger is a short marker or header, so only the end of the answer can hold one that is not
+// complete yet. Searching the whole answer again on every token would make each token slower than
+// the last (specs/0170, TCL-14). A pattern anchored to the start is no longer tried once the start
+// is dropped.
+static constexpr size_t LM_GRAMMAR_TRIGGER_WINDOW_BYTES = 512;
+
+static void lm_grammar_trim_trigger_buffer(struct lm_grammar & grammar) {
+    if (grammar.trigger_buffer.size() <= 2 * LM_GRAMMAR_TRIGGER_WINDOW_BYTES) {
+        return;
+    }
+    const size_t keep_from = grammar.trigger_buffer.size() - LM_GRAMMAR_TRIGGER_WINDOW_BYTES;
+    auto & positions = grammar.trigger_buffer_positions;
+    auto first_kept = std::find_if(positions.begin(), positions.end(), [&](const auto & token_pos) {
+        return token_pos.second.second > keep_from;
+    });
+    if (first_kept == positions.end()) {
+        return;
+    }
+    const size_t dropped_bytes = first_kept->second.first;
+    positions.erase(positions.begin(), first_kept);
+    for (auto & token_pos : positions) {
+        token_pos.second.first  -= dropped_bytes;
+        token_pos.second.second -= dropped_bytes;
+    }
+    grammar.trigger_buffer.erase(0, dropped_bytes);
+    grammar.trigger_buffer_trimmed = grammar.trigger_buffer_trimmed || dropped_bytes > 0;
+}
+
 void lm_grammar_accept_impl(struct lm_grammar & grammar, lm_token token) {
     ANET_ASSERT(grammar.vocab != nullptr);
 
@@ -1401,7 +1433,7 @@ void lm_grammar_accept_impl(struct lm_grammar & grammar, lm_token token) {
             grammar.awaiting_trigger = false;
             grammar.trigger_buffer.clear();
             lm_grammar_accept_token(grammar, token, piece);
-            LM_LOG_DEBUG("Grammar triggered on token %u (`%s`)", token, piece.c_str());
+            LM_LOG_DEBUG("Grammar triggered on a token\n");
             return;
         } else {
             auto position = std::make_pair(grammar.trigger_buffer.size(), grammar.trigger_buffer.size() + piece.size());
@@ -1409,6 +1441,9 @@ void lm_grammar_accept_impl(struct lm_grammar & grammar, lm_token token) {
             grammar.trigger_buffer += piece;
 
             for (const auto & trigger_pattern : grammar.trigger_patterns) {
+                if (grammar.trigger_buffer_trimmed && !trigger_pattern.pattern.empty() && trigger_pattern.pattern.front() == '^') {
+                    continue;
+                }
                 auto start = trigger_pattern.find(grammar.trigger_buffer);
                 if (start != std::string::npos) {
                     grammar.awaiting_trigger = false;
@@ -1426,14 +1461,13 @@ void lm_grammar_accept_impl(struct lm_grammar & grammar, lm_token token) {
                         lm_grammar_accept_token(grammar, tok, tok_piece);
                     }
 
-                    auto constrained_str = grammar.trigger_buffer.substr(start);
                     grammar.trigger_buffer.clear();
                     grammar.trigger_buffer_positions.clear();
-                    LM_LOG_DEBUG("Grammar triggered on regex: '%s'\n", constrained_str.c_str());
+                    LM_LOG_DEBUG("Grammar triggered on a pattern\n");
                     return;
                 }
             }
-            LM_LOG_DEBUG("Grammar still awaiting trigger after token %d (`%s`)\n", token, piece.c_str());
+            lm_grammar_trim_trigger_buffer(grammar);
             return;
         }
     }
@@ -1444,7 +1478,7 @@ void lm_grammar_accept_impl(struct lm_grammar & grammar, lm_token token) {
                 return;
             }
         }
-        ANET_ABORT("fatal error");
+        throw std::runtime_error("the answer ended where its grammar does not allow it");
     }
 
     lm_grammar_accept_token(grammar, token, piece);
@@ -1461,7 +1495,7 @@ void lm_grammar_accept_str(struct lm_grammar & grammar, const std::string & piec
 
     grammar.partial_utf8 = decoded.second;
     if (grammar.stacks.empty()) {
-        throw std::runtime_error("Unexpected empty grammar stack after accepting piece: " + piece);
+        throw std::runtime_error("Unexpected empty grammar stack after accepting a piece");
     }
 }
 
@@ -1516,7 +1550,7 @@ void lm_grammar_accept_token(struct lm_grammar & grammar, lm_token token, const 
     grammar.partial_utf8 = decoded.second;
 
     if (grammar.stacks.empty()) {
-        throw std::runtime_error("Unexpected empty grammar stack after accepting piece: " + piece + " (" + std::to_string(token) + ")");
+        throw std::runtime_error("Unexpected empty grammar stack after accepting token " + std::to_string(token));
     }
 }
 

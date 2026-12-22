@@ -787,6 +787,20 @@ common_peg_parse_result common_peg_arena::parse(common_peg_parse_context & ctx, 
 }
 
 common_peg_parse_result common_peg_arena::parse(common_peg_parser_id id, common_peg_parse_context & ctx, size_t start) const {
+    // Each nested value of an answer costs several of these calls, so a deeply nested one would
+    // overflow the caller's stack (specs/0170, TCL-10).
+    struct recursion_guard {
+        int & depth;
+        explicit recursion_guard(int & depth) : depth(depth) {
+            if (depth >= COMMON_PEG_MAX_RECURSION) {
+                throw std::runtime_error("the output is nested too deeply");
+            }
+            depth++;
+        }
+        ~recursion_guard() { depth--; }
+    };
+    const recursion_guard guard(ctx.recursion_depth);
+
     // Execute parser
     const auto & parser = parsers_.at(id);
     parser_executor exec(*this, ctx, start);

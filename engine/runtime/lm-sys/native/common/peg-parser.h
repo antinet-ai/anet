@@ -164,12 +164,16 @@ inline common_peg_parse_flags operator~(common_peg_parse_flags a) {
     return static_cast<common_peg_parse_flags>(~int(a));
 }
 
+// How many parsers may be inside one another while an answer is read.
+constexpr int COMMON_PEG_MAX_RECURSION = 1000;
+
 struct common_peg_parse_context {
     std::string input;
     common_peg_parse_flags flags;
     common_peg_ast_arena ast;
 
     int parse_depth;
+    int recursion_depth = 0;
 
     common_peg_parse_context(common_peg_parse_flags flags = COMMON_PEG_PARSE_FLAG_NONE)
         : flags(flags), parse_depth(0) {}

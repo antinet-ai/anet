@@ -147,7 +147,7 @@ struct lm_grammar {
     std::vector<lm_grammar_trigger_pattern>
                              trigger_patterns;         // Regular expressions that trigger a lazy grammar. Must be a full match of the entire generated
                                                        // string, and the grammar will be given the string from the first match group onwards.
-
+    bool                     trigger_buffer_trimmed = false; // The start of the answer is no longer in trigger_buffer.
 };
 
 //

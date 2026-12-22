@@ -606,6 +606,8 @@ fn main() {
         .expect("Failed to write bindings");
 
     println!("cargo:rerun-if-changed=wrapper.h");
+    println!("cargo:rerun-if-changed=wrapper_chat.h");
+    println!("cargo:rerun-if-changed=wrapper_chat.cpp");
     println!("cargo:rerun-if-changed=wrapper_common.h");
     println!("cargo:rerun-if-changed=wrapper_common.cpp");
     println!("cargo:rerun-if-changed=wrapper_utils.h");
@@ -616,6 +618,7 @@ fn main() {
     if cfg!(feature = "common") {
         let mut common_wrapper_build = cc::Build::new();
         common_wrapper_build
+            .file("wrapper_chat.cpp")
             .cpp(true)
             .file("wrapper_common.cpp")
             .include(&lm_src)

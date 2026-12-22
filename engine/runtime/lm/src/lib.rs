@@ -39,6 +39,8 @@ pub mod speculative;
 pub mod timing;
 pub mod token;
 pub mod token_type;
+#[cfg(feature = "common")]
+pub mod tool_format;
 
 pub use crate::context::session::{LmStateSeqFlags, SeqState};
 

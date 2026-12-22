@@ -1,5 +1,6 @@
 #include "json-schema-to-grammar.h"
 #include "common.h"
+#include "log.h"
 
 #include <nlohmann/json.hpp>
 
@@ -1014,7 +1015,8 @@ public:
             throw std::invalid_argument("JSON schema conversion failed:\n" + string_join(_errors, "\n"));
         }
         if (!_warnings.empty()) {
-            fprintf(stderr, "WARNING: JSON schema conversion was incomplete: %s\n", string_join(_warnings, "; ").c_str());
+            // The warnings quote the schema, which is the caller's text and is never logged (specs/0170, TCL-13).
+            LOG_WRN("%s: %zu parts of a JSON schema are not enforced by its grammar\n", __func__, _warnings.size());
         }
     }
 

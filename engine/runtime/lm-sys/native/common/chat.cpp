@@ -307,7 +307,7 @@ std::vector<common_chat_msg_diff> common_chat_msg_diff::compute_diffs(const comm
             // Check if one is a prefix of the other (for incremental parsing where names grow or shrink)
             bool is_prefix = (newf.name.rfind(pref.name, 0) == 0);
             if (!is_prefix) {
-                LOG_ERR("Tool call mismatch: prev='%s' new='%s'\n", pref.name.c_str(), newf.name.c_str());
+                LOG_ERR("%s: tool call mismatch\n", __func__);
                 throw std::runtime_error("Invalid diff: tool call mismatch!");
             }
         }
@@ -854,7 +854,7 @@ common_reasoning_format common_reasoning_format_from_name(const std::string & fo
 static void foreach_function(const json & tools, const std::function<void(const json &)> & fn) {
     for (const auto & tool : tools) {
         if (!tool.contains("type") || tool.at("type") != "function" || !tool.contains("function")) {
-            LOG_INF("Skipping tool without function: %s", tool.dump(2).c_str());
+            LOG_INF("%s: skipping a tool without a function\n", __func__);
             continue;
         }
         fn(tool);
@@ -3139,9 +3139,6 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
                 auto_params.thinking_end_tags = {std::move(end_tag)};
             }
         }
-        common_peg_arena arena;
-        arena.load(auto_params.parser);
-        LOG_DBG("%s: generated parser:\n%s\n\nparser generation prompt: %s\n", __func__, arena.dump(arena.root()).c_str(), auto_params.generation_prompt.c_str());
         return auto_params;
     } catch (const std::exception & e) {
         throw std::invalid_argument(std::string("Unable to generate parser for this template. Automatic parser generation failed: ") + e.what());
@@ -3276,8 +3273,7 @@ common_chat_msg common_chat_peg_parse(const common_peg_arena &          src_pars
             }
             return msg;
         }
-        LOG_WRN("%s: unparsed %s output: %s\n", __func__, common_chat_format_name(params.format), effective_input.substr(result.end).c_str());
-        LOG_DBG("%s: full %s output triggering error:\n=== BEGIN ===\n%s\n=== END ===\n", __func__, common_chat_format_name(params.format), effective_input.c_str());
+        LOG_WRN("%s: the output does not match the %s format from byte %zu of %zu\n", __func__, common_chat_format_name(params.format), result.end, effective_input.size());
         throw std::runtime_error(std::string("The model produced output that does not match the expected ") + common_chat_format_name(params.format) + " format");
     }
 
@@ -3299,9 +3295,6 @@ common_chat_msg common_chat_peg_parse(const common_peg_arena &          src_pars
         fflush(stderr);
     }
 
-    if (!is_partial) {
-        LOG_DBG("Parsed message: %s\n", common_chat_msgs_to_json_oaicompat({ msg }).at(0).dump().c_str());
-    }
     return msg;
 }
 

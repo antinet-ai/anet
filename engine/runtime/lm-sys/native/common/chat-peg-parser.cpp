@@ -215,7 +215,7 @@ tagged_parse_result tagged_peg_parser::parse_anywhere_and_extract(const std::str
             return { std::move(parse_result), std::move(mapper.tags) };
         }
     }
-    ANET_ABORT("Should not happen");
+    throw std::runtime_error("no position of the input was parsed");
 }
 
 tagged_peg_parser build_tagged_peg_parser(
