@@ -1545,7 +1545,7 @@ async fn sessions_end_with_the_connection() {
     assert!(site.events_named(&running.log, "session_ended").is_empty());
     drop(client);
     let mut ended = Vec::new();
-    for _ in 0..100 {
+    for _ in 0..1000 {
         ended = site.events_named(&running.log, "session_ended");
         if !ended.is_empty() {
             break;

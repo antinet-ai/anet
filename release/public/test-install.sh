@@ -112,9 +112,17 @@ printed="$("$work/home/.local/bin/anet" version)"
 printf '%s\n' "$printed" | grep -qx "release $number (.*)" || fail "the linked anet is not release $number"
 [ "$(readlink "$work/home/.local/share/anet/current")" = "$work/home/.local/share/anet/releases/$number" ] ||
     fail "current does not point at release $number"
+run "$work/home" "$work/install.sh" --archive "$archive" >"$work/out" 2>&1 ||
+    { cat "$work/out" >&2; fail "a second install of the same release failed"; }
+
+# An installed folder that no longer verifies is refused and stays current.
+mv "$work/home/.local/share/anet/releases/$number/anet" "$work/anet-aside"
+printf '#!/bin/sh\necho changed\n' >"$work/home/.local/share/anet/releases/$number/anet"
+chmod 755 "$work/home/.local/share/anet/releases/$number/anet"
 run "$work/home" "$work/install.sh" --archive "$archive" >"$work/out" 2>&1 &&
-    fail "a second install of the same release was not refused"
-grep -q "already exists" "$work/out" || fail "the second install's refusal does not say why"
+    fail "an installed folder that was changed was made current"
+grep -q "is not the release in" "$work/out" || fail "the changed folder's refusal does not say why"
+mv "$work/anet-aside" "$work/home/.local/share/anet/releases/$number/anet"
 
 # A newer release installed over the first becomes current, and the first
 # stays a release that verifies, to go back to.
@@ -132,5 +140,11 @@ if [ $# -eq 2 ]; then
         fail "current does not point at release $newer_number after the update"
     "$work/home/.local/share/anet/releases/$number/anet" version >"$work/out" 2>&1 ||
         { cat "$work/out" >&2; fail "release $number no longer verifies after the update"; }
+    run "$work/home" "$work/install.sh" --archive "$archive" >"$work/out" 2>&1 ||
+        { cat "$work/out" >&2; fail "going back to release $number failed"; }
+    "$work/home/.local/bin/anet" version | grep -qx "release $number (.*)" ||
+        fail "the linked anet is not release $number after going back"
+    "$work/home/.local/share/anet/releases/$newer_number/anet" version >"$work/out" 2>&1 ||
+        { cat "$work/out" >&2; fail "release $newer_number no longer verifies after going back"; }
 fi
 echo "install.sh: ALL CHECKS PASSED"

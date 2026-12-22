@@ -170,6 +170,7 @@ fn shared_memory_bytes() -> u64 {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn a_sealed_cpu_load_reads_the_copy_and_lets_it_go() {
+    use std::os::unix::fs::MetadataExt;
     let _one_at_a_time = crate::test_utils::EXPERT_MODEL_TESTS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -181,6 +182,13 @@ fn a_sealed_cpu_load_reads_the_copy_and_lets_it_go() {
         .verified_bundle(test_store.digest)
         .expect("the bundle verifies");
     assert!(bundle.is_sealed_in_memory());
+    // Tests running beside this one hold sealed copies of their own.
+    let copy_inode = bundle
+        .entry_file()
+        .metadata()
+        .expect("the copy's inode")
+        .ino()
+        .to_string();
     let file_bytes = std::fs::metadata(&path).expect("the model's size").len();
     let mut plan = plan_model(&bundle, ComputeDevice::Cpu { repack: true }).expect("a plan");
     if plan.model_memory.repack == 0 {
@@ -227,7 +235,10 @@ fn a_sealed_cpu_load_reads_the_copy_and_lets_it_go() {
     assert!(model.loaded_facts().files_released);
     let maps = std::fs::read_to_string("/proc/self/maps").expect("the process maps");
     assert!(
-        !maps.contains("anet-bundle-file"),
+        !maps.lines().any(|line| {
+            line.contains("anet-bundle-file")
+                && line.split_whitespace().any(|field| field == copy_inode)
+        }),
         "a sealed copy is still mapped:\n{maps}"
     );
     let shared_growth = shared_memory_bytes().saturating_sub(shared_before);

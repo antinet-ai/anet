@@ -207,8 +207,13 @@ if [ "$platform" = macos-aarch64 ] || [ "$enterprise" = no ]; then
     [ "$enterprise" = no ] || fail "--enterprise installs the system service, which exists on Linux only"
     releases="$HOME/.local/share/anet/releases"
     mkdir -p "$releases" "$HOME/.local/bin"
-    [ -e "$releases/$release" ] && fail "$releases/$release already exists"
-    mv "$folder" "$releases/$release"
+    if [ -e "$releases/$release" ]; then
+        # Already installed, so this goes back or forward to it (specs/0165).
+        installed="$("$releases/$release/anet" version 2>&1)" && [ "$installed" = "$printed" ] ||
+            fail "$releases/$release exists and is not the release in $file_name; remove that folder and run this again: $installed"
+    else
+        mv "$folder" "$releases/$release"
+    fi
     # `ln -n` replaces the link itself; `mv` onto a link to a folder would put
     # the new link inside the release it points at, and that release would
     # then fail its own check (found updating release 9 to 10, 2026-12-20).

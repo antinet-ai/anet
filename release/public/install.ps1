@@ -107,11 +107,22 @@ try {
     $Root = Join-Path $env:LOCALAPPDATA "Programs\anet"
     $Releases = Join-Path $Root "releases"
     $Target = Join-Path $Releases $Release
-    if (Test-Path $Target) { Fail "$Target already exists" }
-    New-Item -ItemType Directory -Force -Path $Releases | Out-Null
-    Move-Item $Unpacked $Target
+    if (Test-Path $Target) {
+        # Already installed, so this goes back or forward to it (specs/0165).
+        $InstalledProgram = Join-Path $Target "anet.exe"
+        if (-not (Test-Path $InstalledProgram)) { Fail "$Target exists and holds no anet.exe; remove that folder and run this again" }
+        $Installed = (& $InstalledProgram version) -join "`n"
+        if ($LASTEXITCODE -ne 0 -or $Installed -ne $Printed) {
+            Fail "$Target exists and is not the release in ${FileName}; remove that folder and run this again: $Installed"
+        }
+    } else {
+        New-Item -ItemType Directory -Force -Path $Releases | Out-Null
+        Move-Item $Unpacked $Target
+    }
     $Bin = Join-Path $Root "bin"
-    if (Test-Path $Bin) { Remove-Item $Bin -Recurse -Force }
+    # Removes the junction alone; a recursive removal can follow it into the
+    # release it points at.
+    if (Test-Path $Bin) { [System.IO.Directory]::Delete($Bin) }
     # A junction needs no administrator rights, unlike a symbolic link.
     New-Item -ItemType Junction -Path $Bin -Target $Target | Out-Null
 
