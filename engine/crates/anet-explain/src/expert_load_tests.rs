@@ -183,9 +183,7 @@ fn a_sealed_cpu_load_reads_the_copy_and_lets_it_go() {
         .expect("the bundle verifies");
     assert!(bundle.is_sealed_in_memory());
     // Tests running beside this one hold sealed copies of their own.
-    let copy_inode = bundle
-        .entry_file()
-        .metadata()
+    let copy_inode = std::fs::metadata(bundle.entry_path())
         .expect("the copy's inode")
         .ino()
         .to_string();

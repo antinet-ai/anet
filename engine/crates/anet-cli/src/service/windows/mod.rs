@@ -257,7 +257,7 @@ fn move_running_program_out_of(prefix: &Path) -> Result<(), ServiceError> {
     if !program.starts_with(&installed) {
         return Ok(());
     }
-    let aside = installed.with_file_name(format!("anet-uninstalled-{}.exe", std::process::id()));
+    let aside = prefix.with_file_name(format!("anet-uninstalled-{}.exe", std::process::id()));
     std::fs::rename(&program, &aside).map_err(io_error("move", &program))?;
     let wide: Vec<u16> = aside.as_os_str().encode_wide().chain([0]).collect();
     if unsafe { MoveFileExW(wide.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) } == 0 {
