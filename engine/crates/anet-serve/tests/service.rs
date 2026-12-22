@@ -620,6 +620,7 @@ impl Engine for StubEngine {
                 pinned: false,
                 keep_alive_seconds: None,
                 limits: None,
+                media: Vec::new(),
             }]
         } else {
             Vec::new()
@@ -629,7 +630,6 @@ impl Engine for StubEngine {
 
 #[tokio::test]
 async fn health_needs_no_login_and_unknown_routes_are_404() {
-                media: Vec::new(),
     let site = Site::prepare(true, |_| {});
     let running = Running::start(&site, StubEngine::new(vec!["hi"])).await;
     let mut client = running.connect().await;

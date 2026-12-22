@@ -233,6 +233,15 @@ pub trait Engine: Send + Sync {
     /// Loads a model by name, making room under the budget first (SRV-16).
     /// Blocking: a load takes seconds.
     fn load(&self, session: &Session, name: &str) -> Result<ModelInfo, ServeError>;
+    /// What the model would be with `context_tokens` in place of its own,
+    /// by the estimate a load is judged by (specs/0171, CDA-13). Loads and
+    /// stores nothing. Blocking.
+    fn with_context(
+        &self,
+        session: &Session,
+        name: &str,
+        context_tokens: u32,
+    ) -> Result<ModelInfo, ServeError>;
     /// Keeps every load and unload waiting while the guard lives, so what
     /// was found unloaded stays so (specs/0156, CMD-6).
     fn hold_loads(&self) -> MutexGuard<'_, ()>;
@@ -260,15 +269,6 @@ pub trait Engine: Send + Sync {
         session: &Session,
         name: &str,
         conversation: Conversation,
-    /// What the model would be with `context_tokens` in place of its own,
-    /// by the estimate a load is judged by (specs/0171, CDA-13). Loads and
-    /// stores nothing. Blocking.
-    fn with_context(
-        &self,
-        session: &Session,
-        name: &str,
-        context_tokens: u32,
-    ) -> Result<ModelInfo, ServeError>;
         options: CompletionOptions,
     ) -> Result<CompletionHandle, ServeError>;
     /// The number of tokens a loaded explanation model would read for the
@@ -1369,6 +1369,17 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         Ok(info)
     }
 
+    fn with_context(
+        &self,
+        session: &Session,
+        name: &str,
+        context_tokens: u32,
+    ) -> Result<ModelInfo, ServeError> {
+        let mut settings = self.access.settings().serve.for_model(name);
+        settings.context_tokens = context_tokens;
+        self.resolve(session, name, &settings)
+    }
+
     fn metrics(&self) -> Arc<crate::metrics::Metrics> {
         Arc::clone(&self.metrics)
     }
@@ -1410,17 +1421,6 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             .values()
             .filter_map(|model| match &model.runtime_model {
                 RuntimeModel::Chat(chat) => Some(Arc::clone(chat)),
-    fn with_context(
-        &self,
-        session: &Session,
-        name: &str,
-        context_tokens: u32,
-    ) -> Result<ModelInfo, ServeError> {
-        let mut settings = self.access.settings().serve.for_model(name);
-        settings.context_tokens = context_tokens;
-        self.resolve(session, name, &settings)
-    }
-
                 RuntimeModel::Embedding(_) | RuntimeModel::Ranking(_) => None,
             })
             .collect();
@@ -1605,6 +1605,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
                 pinned: model.pinned(),
                 keep_alive_seconds: model.keep_alive_override,
                 limits: model.info.limits,
+                media: model.info.media.clone(),
             })
             .collect();
         summaries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1666,7 +1667,6 @@ mod tests {
 
         fn reads_verified_chunks(&self) -> bool {
             false
-                media: model.info.media.clone(),
         }
 
         fn prefix_park(&self) -> Option<&PrefixPark> {
