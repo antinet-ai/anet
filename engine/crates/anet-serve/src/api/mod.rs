@@ -635,6 +635,7 @@ fn model_object(info: crate::engine::ModelInfo) -> ModelObject {
         owned_by: info.signer,
         role: info.role.to_string(),
         digest: info.digest.to_string(),
+        files: info.file_digests.iter().map(ToString::to_string).collect(),
         version: info.version,
         bytes: info.bytes,
         estimated_bytes: info.estimated_bytes,

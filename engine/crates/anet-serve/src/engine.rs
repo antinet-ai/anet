@@ -16,7 +16,7 @@ use anet_explain::EngineBudget;
 use anet_explain::chat::{Completion, CompletionRequest, MediaItem, Message};
 use anet_explain::embed::{Embedding, EmbeddingHandle};
 use anet_explain::engine_loop::{ModelEngine, RequestClass};
-use anet_explain::errors::{EmbedError, LoadModelError, RequestError};
+use anet_explain::errors::{EmbedError, RequestError};
 use anet_explain::llm::{ComputeDevice, get_model};
 use anet_explain::prefix_park::{ParkTag, PrefixPark};
 use anet_explain::rank::{RankRequest, RankedDocument};
@@ -42,6 +42,8 @@ pub struct ModelInfo {
     pub name: String,
     pub role: ModelRole,
     pub digest: Sha256Digest,
+    /// The SHA-256 of each weight file, in order (specs/0161, PFR-9).
+    pub file_digests: Vec<Sha256Digest>,
     pub version: u64,
     pub signer: String,
     pub bytes: u64,
@@ -897,6 +899,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             name: name.to_string(),
             role: summary.role,
             digest: summary.digest,
+            file_digests: summary.part_digests,
             version: summary.version,
             signer: summary.signer,
             bytes: summary.bytes,
@@ -1124,6 +1127,7 @@ fn board_model_info(name: &str, summary: BundleSummary, loaded: bool) -> ModelIn
         name: name.to_string(),
         role: summary.role,
         digest: summary.digest,
+        file_digests: summary.part_digests,
         version: summary.version,
         signer: summary.signer,
         bytes: summary.bytes,
@@ -1146,6 +1150,7 @@ pub(crate) fn card_listing(
         name: name.to_string(),
         role: summary.role,
         digest: summary.digest,
+        file_digests: summary.part_digests,
         version: summary.version,
         signer: summary.signer,
         bytes: summary.bytes,
@@ -1179,6 +1184,7 @@ fn language_model_info(
         name: name.to_string(),
         role: summary.role,
         digest: summary.digest,
+        file_digests: summary.part_digests,
         version: summary.version,
         signer: summary.signer,
         bytes: summary.bytes,
@@ -1609,6 +1615,7 @@ mod tests {
             name: name.to_string(),
             role: ModelRole::new(ModelRole::EXPLANATION).unwrap(),
             digest: digest_of(version),
+            file_digests: Vec::new(),
             version,
             signer: "test".to_string(),
             bytes: 0,

@@ -19,6 +19,9 @@ pub struct LoadSettings {
     pub sequences_per_model: u32,
     pub device: ServeDevice,
     pub repack: bool,
+    /// What the service's build and machine make of the weights, so a
+    /// caller judges for the service's machine and starts no runtime.
+    pub cpu: RepackCpu,
 }
 
 impl LoadSettings {
@@ -28,6 +31,7 @@ impl LoadSettings {
             sequences_per_model: settings.sequences_per_model,
             device: settings.device,
             repack: settings.repack,
+            cpu: RepackCpu::of_build(),
         }
     }
 
@@ -50,7 +54,7 @@ impl LoadSettings {
         let on_cpu = matches!(self.device, ServeDevice::Cpu);
         LoadEstimate::for_header(
             header,
-            &RepackCpu::of_build(),
+            &self.cpu,
             on_cpu && self.repack,
             self.serving_context(pooled),
             if on_cpu {

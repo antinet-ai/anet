@@ -333,6 +333,7 @@ mod tests {
             name: "codon".to_string(),
             role: ModelRole::new(ModelRole::MICRO_CHAT).unwrap(),
             digest,
+            file_digests: Vec::new(),
             version: 1,
             signer: "test".to_string(),
             bytes: 0,

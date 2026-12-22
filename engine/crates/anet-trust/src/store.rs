@@ -120,6 +120,8 @@ pub struct BundleSummary {
     /// Every weight file of the model in the store, in order: the entry
     /// alone, or each part of a split model (specs/0154, SPL-6).
     pub part_paths: Vec<PathBuf>,
+    /// The SHA-256 of each of those files, as the signed manifest states it.
+    pub part_digests: Vec<Sha256Digest>,
     pub bytes: u64,
 }
 
@@ -273,6 +275,18 @@ impl ModelStore {
                 }
             };
             let bytes = checked.manifest.files.iter().map(|file| file.size).sum();
+            let part_names = checked.manifest.model_part_names();
+            let part_digests = part_names
+                .iter()
+                .filter_map(|name| {
+                    let listed = checked
+                        .manifest
+                        .files
+                        .iter()
+                        .find(|file| file.name == *name)?;
+                    Some(listed.sha256)
+                })
+                .collect();
             summaries.push(BundleSummary {
                 digest: checked.digest,
                 role: checked.manifest.role.clone(),
@@ -286,9 +300,8 @@ impl ModelStore {
                     PROJECTOR_FILE_NAME,
                 ),
                 drafter_path: listed_file_path(&entry.path(), &checked.manifest, DRAFTER_FILE_NAME),
-                part_paths: checked
-                    .manifest
-                    .model_part_names()
+                part_digests,
+                part_paths: part_names
                     .into_iter()
                     .map(|name| entry.path().join(name))
                     .collect(),

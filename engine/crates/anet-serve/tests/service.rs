@@ -389,6 +389,7 @@ impl StubEngine {
             name: MODEL.to_string(),
             role: ModelRole::explanation(),
             digest: Sha256Digest::of_bytes(b"stub"),
+            file_digests: Vec::new(),
             version: 1,
             signer: "vendor".to_string(),
             bytes: 1234,

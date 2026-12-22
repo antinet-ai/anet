@@ -120,6 +120,20 @@ impl Fit {
     }
 }
 
+/// Whether the listed model is `name` made from exactly the files a pull
+/// would fetch (specs/0161, PFR-9).
+fn holds(model: &serde_json::Value, name: &str, pinned: &[PinnedFile]) -> bool {
+    model["id"] == name
+        && model["files"].as_array().is_some_and(|files| {
+            files.len() == pinned.len()
+                && files.iter().zip(pinned).all(|(stored, file)| {
+                    stored
+                        .as_str()
+                        .is_some_and(|digest| digest.eq_ignore_ascii_case(&file.sha256))
+                })
+        })
+}
+
 /// A private folder for downloads in progress: the site's own home for a
 /// personal site, else one under the account's temporary folder.
 fn staging_folder(options: &Options) -> Result<PathBuf, CliError> {
@@ -156,9 +170,14 @@ async fn pull_model_with(
     }
     let https = HttpsClient::new()?;
     let pinned = anet_pull::resolve(&reference, &https).await?;
+    let name = store_name(&reference, &pinned)?;
+    let stored = client.models().await?;
+    if stored.iter().any(|model| holds(model, &name, &pinned)) {
+        eprintln!("anet: {name} is up to date");
+        return Ok(name);
+    }
     let fit = Fit::of_service(&status)?;
     fit.check_files(&pinned)?;
-    let name = store_name(&reference, &pinned)?;
     let staging = staging_folder(options)?;
     let mut bar = Bar {
         progress: crate::screen::DownloadProgress::new(
@@ -389,12 +408,7 @@ mod tests {
     fn fit(budget_bytes: u64) -> Fit {
         Fit::of_service(&serde_json::json!({
             "budget_bytes": budget_bytes,
-            "load": {
-                "context_tokens": 4096,
-                "sequences_per_model": 1,
-                "device": "cpu",
-                "repack": true,
-            },
+            "load": LoadSettings::of(&anet_trust::ServeSettings::default()),
         }))
         .unwrap()
     }
@@ -436,6 +450,36 @@ mod tests {
         let error = fit(400 << 20).check_header(&header, 0).unwrap_err();
         assert!(error.contains("at a 4096-token context"), "{error}");
         assert!(fit(8 << 30).check_header(&header, 8 << 30).is_err());
+    }
+
+    /// PFR-9: the same name with other files is another build of the model.
+    #[test]
+    fn a_stored_model_is_told_by_name_and_files() {
+        let pinned = [file(1), file(2)];
+        let digest = "0".repeat(64);
+        let listed =
+            |id: &str, files: serde_json::Value| serde_json::json!({ "id": id, "files": files });
+        assert!(holds(
+            &listed("m", serde_json::json!([digest, digest])),
+            "m",
+            &pinned
+        ));
+        assert!(!holds(
+            &listed("n", serde_json::json!([digest, digest])),
+            "m",
+            &pinned
+        ));
+        assert!(!holds(
+            &listed("m", serde_json::json!([digest])),
+            "m",
+            &pinned
+        ));
+        assert!(!holds(
+            &listed("m", serde_json::json!([digest, "f".repeat(64)])),
+            "m",
+            &pinned
+        ));
+        assert!(!holds(&serde_json::json!({ "id": "m" }), "m", &pinned));
     }
 
     /// A service of an older release does not state its load settings.

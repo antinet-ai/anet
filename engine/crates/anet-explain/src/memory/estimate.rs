@@ -152,7 +152,7 @@ const MUL_MAT_WEIGHTS: &[&str] = &[
 /// build's instruction sets, not probes of the running CPU). The repack
 /// kernels are chosen by exactly these answers
 /// (`anet-cpu/repack.cpp`, `anet_repack_get_optimal_repack_type`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RepackCpu {
     pub avx2: bool,
     pub avx512: bool,

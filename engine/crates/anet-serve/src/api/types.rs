@@ -209,6 +209,9 @@ pub struct ModelObject {
     /// `explanation` or `embedding` (VEN-20).
     pub role: String,
     pub digest: String,
+    /// The SHA-256 of each weight file, in order, so a caller sees whether
+    /// a file it knows by digest is stored already (specs/0161, PFR-9).
+    pub files: Vec<String>,
     pub version: u64,
     pub bytes: u64,
     /// What loading the model at the site's context size reserves
