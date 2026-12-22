@@ -9,8 +9,8 @@ use anet_trust::ModelRole;
 use std::path::Path;
 
 /// The short name of the reranker the release's catalog carries, which a
-/// refusal points to (RRK-16).
-pub const CATALOG_RERANKER: &str = "bge-reranker-v2-m3";
+/// refusal points to (RRK-23).
+pub const CATALOG_RERANKER: &str = "reranker";
 
 fn refused(reason: impl Into<String>) -> ServeError {
     ServeError::ModelImportRefused(reason.into())
@@ -98,15 +98,16 @@ mod tests {
     /// The refusal's advice once named a reranker the catalog did not
     /// hold, so following it failed; the name must resolve alone.
     #[test]
-    fn the_advised_reranker_is_in_the_catalog_with_one_tag() {
+    fn the_advised_reranker_is_one_entrys_short_name() {
         let catalog: serde_json::Value =
             serde_json::from_str(include_str!("../../../anet-pull/catalog.json")).unwrap();
-        let tags = catalog["models"]
+        let holders = catalog["models"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|entry| entry["name"] == CATALOG_RERANKER)
+            .filter_map(|entry| entry["short_names"].as_array())
+            .filter(|names| names.iter().any(|name| name == CATALOG_RERANKER))
             .count();
-        assert_eq!(tags, 1, "{CATALOG_RERANKER} has {tags} catalog entries");
+        assert_eq!(holders, 1, "{CATALOG_RERANKER} names {holders} entries");
     }
 }

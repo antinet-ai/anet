@@ -1,5 +1,5 @@
 use crate::listing::MAX_SPLIT_PARTS;
-use crate::reference::is_hub_word;
+use crate::reference::{is_catalog_word, is_hub_word};
 use crate::{DigestSource, PinnedFile, PullError};
 use anet_gguf::split::split_part_name;
 use serde::Deserialize;
@@ -15,6 +15,11 @@ const EMBEDDED_CATALOG: &[u8] = include_bytes!("../catalog.json");
 pub struct CatalogEntry {
     pub name: String,
     pub tag: String,
+    /// Further names this entry alone is pulled by. The model is stored
+    /// under `name` and `tag` whichever name was asked for (specs/0149,
+    /// RRK-21).
+    #[serde(default)]
+    pub short_names: Vec<String>,
     pub repository: String,
     pub revision: String,
     pub file: String,
@@ -67,16 +72,61 @@ impl Catalog {
                 )));
             }
         }
+        catalog.check_short_names()?;
         Ok(catalog)
+    }
+
+    /// RRK-22: a short name means one entry and nothing else.
+    fn check_short_names(&self) -> Result<(), PullError> {
+        let mut taken: std::collections::HashSet<String> = self
+            .models
+            .iter()
+            .flat_map(|entry| [entry.name.clone(), entry.store_name()])
+            .collect();
+        for entry in &self.models {
+            for short_name in &entry.short_names {
+                if !is_catalog_word(short_name) {
+                    return Err(PullError::Catalog(format!(
+                        "{}:{}: the short name {short_name:?} is not a model name",
+                        entry.name, entry.tag
+                    )));
+                }
+                if !taken.insert(short_name.clone()) {
+                    return Err(PullError::Catalog(format!(
+                        "{}:{}: the short name {short_name} already names a model",
+                        entry.name, entry.tag
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn entries(&self) -> &[CatalogEntry] {
         &self.models
     }
 
-    /// A name alone resolves only when the catalog has one tag for it, so a
-    /// person is never handed a size they did not choose.
     pub fn resolve(&self, name: &str, tag: Option<&str>) -> Result<Vec<PinnedFile>, PullError> {
+        self.entry(name, tag).map(CatalogEntry::pinned_files)
+    }
+
+    /// A name alone resolves only when the catalog has one tag for it, so a
+    /// person is never handed a size they did not choose. A short name is
+    /// the exception: it stands for one size the release picked.
+    pub fn entry(&self, name: &str, tag: Option<&str>) -> Result<&CatalogEntry, PullError> {
+        if let Some(entry) = self
+            .models
+            .iter()
+            .find(|entry| entry.short_names.iter().any(|short| short == name))
+        {
+            return match tag {
+                None => Ok(entry),
+                Some(tag) => Err(PullError::NotInCatalog(format!(
+                    "{name} stands for {}:{} and takes no tag, but {tag} was given",
+                    entry.name, entry.tag
+                ))),
+            };
+        }
         let tags: Vec<&CatalogEntry> = self
             .models
             .iter()
@@ -89,46 +139,63 @@ impl Catalog {
                 .map(|entry| entry.name.as_str())
                 .collect();
             names.dedup();
+            names.extend(
+                self.models
+                    .iter()
+                    .flat_map(|entry| entry.short_names.iter().map(String::as_str)),
+            );
             return Err(PullError::NotInCatalog(format!(
                 "{name} is not in this release's catalog (it has {}); pull any other GGUF model with hf.co/<owner>/<repository>",
                 names.join(", ")
             )));
         }
-        let entry = match tag {
-            Some(tag) => tags.iter().find(|entry| entry.tag == tag).ok_or_else(|| {
-                PullError::NotInCatalog(format!(
-                    "{name} has no tag {tag}; its tags are {}",
-                    tag_list(&tags)
-                ))
-            })?,
-            None if tags.len() == 1 => &tags[0],
-            None => {
-                return Err(PullError::NotInCatalog(format!(
-                    "{name} comes in more than one size; name one of {}",
-                    tags.iter()
-                        .map(|entry| format!("{name}:{}", entry.tag))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )));
-            }
-        };
-        let first = (&entry.file, &entry.sha256, entry.size);
-        let further = entry
+        match tag {
+            Some(tag) => tags
+                .iter()
+                .copied()
+                .find(|entry| entry.tag == tag)
+                .ok_or_else(|| {
+                    PullError::NotInCatalog(format!(
+                        "{name} has no tag {tag}; its tags are {}",
+                        tag_list(&tags)
+                    ))
+                }),
+            None if tags.len() == 1 => Ok(tags[0]),
+            None => Err(PullError::NotInCatalog(format!(
+                "{name} comes in more than one size; name one of {}",
+                tags.iter()
+                    .map(|entry| format!("{name}:{}", entry.tag))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
+    }
+}
+
+impl CatalogEntry {
+    /// The name the store keeps a pulled model under.
+    pub fn store_name(&self) -> String {
+        format!("{}-{}", self.name, self.tag)
+    }
+
+    fn pinned_files(&self) -> Vec<PinnedFile> {
+        let first = (&self.file, &self.sha256, self.size);
+        let further = self
             .parts
             .iter()
             .map(|part| (&part.file, &part.sha256, part.size));
-        Ok(std::iter::once(first)
+        std::iter::once(first)
             .chain(further)
             .map(|(file, sha256, size)| PinnedFile {
-                repository: entry.repository.clone(),
-                revision: entry.revision.clone(),
+                repository: self.repository.clone(),
+                revision: self.revision.clone(),
                 file: file.clone(),
                 sha256: sha256.clone(),
                 size,
-                licence: Some(entry.licence.clone()),
+                licence: Some(self.licence.clone()),
                 digest_source: DigestSource::SignedCatalog,
             })
-            .collect())
+            .collect()
     }
 }
 
@@ -237,7 +304,7 @@ mod tests {
         assert_eq!(pinned[0].file, "Qwen3-4B-Q4_K_M.gguf");
     }
 
-    /// RRK-16: each reranker resolves by its name alone.
+    /// RRK-20: each reranker resolves by its name alone.
     #[test]
     fn the_rerankers_resolve_by_name() {
         let catalog = Catalog::embedded().unwrap();
@@ -246,6 +313,68 @@ mod tests {
             ("qwen3-reranker", "Qwen3-Reranker-0.6B.F16.gguf"),
         ] {
             assert_eq!(catalog.resolve(name, None).unwrap()[0].file, file);
+        }
+    }
+
+    /// RRK-21: the short name gives the very file the full name gives, and
+    /// the store keeps it under the full name.
+    #[test]
+    fn the_short_name_reranker_stands_for_one_entry() {
+        let catalog = Catalog::embedded().unwrap();
+        assert_eq!(
+            catalog.resolve("reranker", None).unwrap(),
+            catalog.resolve("qwen3-reranker", Some("0.6b")).unwrap()
+        );
+        let entry = catalog.entry("reranker", None).unwrap();
+        assert_eq!(entry.store_name(), "qwen3-reranker-0.6b");
+    }
+
+    /// RRK-22.
+    #[test]
+    fn a_short_name_takes_no_tag_and_is_listed_for_an_unknown_name() {
+        let catalog = Catalog::embedded().unwrap();
+        for tag in ["latest", "0.6b"] {
+            let error = catalog
+                .resolve("reranker", Some(tag))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("qwen3-reranker:0.6b"), "{error}");
+        }
+        let error = catalog.resolve("nope", None).unwrap_err().to_string();
+        assert!(error.contains(", reranker)"), "{error}");
+    }
+
+    /// RRK-22.
+    #[test]
+    fn malformed_short_names_are_refused() {
+        let with_short_names = |first: &[&str], second: &[&str]| {
+            let model = |name: &str, digit: &str, short_names: &[&str]| {
+                serde_json::json!({
+                    "name": name, "tag": "t", "short_names": short_names,
+                    "repository": "o/r", "revision": "0".repeat(40),
+                    "file": "m.gguf", "sha256": digit.repeat(64), "size": 1,
+                    "licence": "x"
+                })
+            };
+            let json = serde_json::json!({
+                "format_version": 1,
+                "models": [model("m", "a", first), model("n", "b", second)]
+            });
+            Catalog::from_bytes(json.to_string().as_bytes())
+        };
+        assert!(with_short_names(&["s"], &["z"]).is_ok());
+        for (first, second, expected) in [
+            (&["S"][..], &[][..], "is not a model name"),
+            (&["a:b"], &[], "is not a model name"),
+            (&[""], &[], "is not a model name"),
+            (&["m"], &[], "already names a model"),
+            (&["n"], &[], "already names a model"),
+            (&["n-t"], &[], "already names a model"),
+            (&["s", "s"], &[], "already names a model"),
+            (&["s"], &["s"], "already names a model"),
+        ] {
+            let error = with_short_names(first, second).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error} lacks {expected:?}");
         }
     }
 

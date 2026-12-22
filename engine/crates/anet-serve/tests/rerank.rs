@@ -269,10 +269,7 @@ async fn the_role_is_read_at_import_and_the_one_reranker_answers() {
     let none = product.rerank(&unnamed()).await.unwrap_err();
     assert_eq!(none.status(), Some(400), "{none}");
     assert!(none.to_string().contains("holds no reranker"), "{none}");
-    assert!(
-        none.to_string().contains("anet pull bge-reranker-v2-m3"),
-        "{none}"
-    );
+    assert!(none.to_string().contains("`anet pull reranker`"), "{none}");
 
     let first = engineer
         .import_model(&import(&rerank_model_path(), "first-reranker", None))
@@ -282,6 +279,12 @@ async fn the_role_is_read_at_import_and_the_one_reranker_answers() {
     let one = product.rerank(&unnamed()).await.unwrap();
     assert_eq!(one.model, "first-reranker");
     assert_eq!(one.results[0].index, 0, "{one:?}");
+    let short_name = RerankRequest {
+        model: Some("reranker".to_string()),
+        ..unnamed()
+    };
+    let unknown = product.rerank(&short_name).await.unwrap_err();
+    assert_eq!(unknown.status(), Some(404), "{unknown}");
 
     let embedding = engineer
         .import_model(&import(&embedding_model, "plain-embedding", None))

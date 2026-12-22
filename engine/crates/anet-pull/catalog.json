@@ -64,6 +64,7 @@
     {
       "name": "qwen3-reranker",
       "tag": "0.6b",
+      "short_names": ["reranker"],
       "repository": "giladgd/Qwen3-Reranker-0.6B-GGUF",
       "revision": "dfad7d6a83064e655eadb0c7f049d3f68a51d823",
       "file": "Qwen3-Reranker-0.6B.F16.gguf",

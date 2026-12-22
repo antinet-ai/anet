@@ -23,19 +23,9 @@ pub fn store_name(reference: &ModelReference, pinned: &[PinnedFile]) -> Result<S
         .first()
         .ok_or_else(|| CliError::Failed("the model resolved to no file".to_string()))?;
     match reference {
-        ModelReference::Catalog { name, .. } => {
-            let catalog = anet_pull::Catalog::embedded()?;
-            let entry = catalog
-                .entries()
-                .iter()
-                .find(|entry| entry.name == *name && entry.sha256 == first.sha256)
-                .ok_or_else(|| {
-                    CliError::Failed(format!(
-                        "{name} resolved to a file its catalog does not list"
-                    ))
-                })?;
-            Ok(format!("{name}-{}", entry.tag))
-        }
+        ModelReference::Catalog { name, tag } => Ok(anet_pull::Catalog::embedded()?
+            .entry(name, tag.as_deref())?
+            .store_name()),
         ModelReference::Hub { .. } => {
             let file_name = first
                 .file
@@ -444,6 +434,19 @@ mod tests {
             size,
             licence: None,
             digest_source: DigestSource::Publisher,
+        }
+    }
+
+    /// RRK-21 of specs/0149: a model pulled by a short name is stored under
+    /// its own.
+    #[test]
+    fn a_short_name_is_never_a_stored_name() {
+        for text in ["reranker", "qwen3-reranker", "qwen3-reranker:0.6b"] {
+            let reference = ModelReference::parse(text).unwrap();
+            assert_eq!(
+                store_name(&reference, &[file(1)]).unwrap(),
+                "qwen3-reranker-0.6b"
+            );
         }
     }
 

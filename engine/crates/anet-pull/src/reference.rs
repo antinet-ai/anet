@@ -88,7 +88,7 @@ fn split_tag(text: &str) -> (&str, Option<&str>) {
     }
 }
 
-fn is_catalog_word(word: &str) -> bool {
+pub(crate) fn is_catalog_word(word: &str) -> bool {
     !word.is_empty()
         && word.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-".contains(&byte)
