@@ -4,6 +4,7 @@ use crate::errors::{
 };
 use crate::grammar_engine::GrammarEngine;
 use crate::memory;
+use crate::shared_steps::recurrent_snapshot_bytes;
 pub use crate::memory::{ContextUse, ServingContext};
 use crate::tokenizer::ProjectorCapabilities;
 use anet_lm::backend::LmBackend;
@@ -764,9 +765,21 @@ pub struct LoadReservation {
     /// What stays of `model_bytes` once the files are let go.
     pub kept_model_bytes: u64,
     pub context_bytes: u64,
+    /// What the context keeps for each token a draft may take back.
+    pub rollback_token_bytes: u64,
 }
 
 impl LoadReservation {
+    /// With a context whose drafts take back up to `draft_tokens` tokens
+    /// (specs/0146, BDS-1).
+    pub fn with_drafts(mut self, draft_tokens: u32) -> Self {
+        let kept = self
+            .rollback_token_bytes
+            .saturating_mul(u64::from(draft_tokens));
+        self.context_bytes = self.context_bytes.saturating_add(kept);
+        self
+    }
+
     pub fn total(&self) -> u64 {
         self.model_bytes.saturating_add(self.context_bytes)
     }
@@ -792,6 +805,12 @@ pub fn load_reservation(
         ComputeDevice::Cpu { .. } => FlashAttention::On,
         ComputeDevice::Gpu { .. } => FlashAttention::ChosenByRuntime,
     };
+    let rollback_token_bytes = match context_use {
+        ContextUse::Chat { sequences } if plan.shape.recurrent_rollback_is_exact() => {
+            recurrent_snapshot_bytes(&plan.shape, sequences.get(), 1)
+        }
+        _ => 0,
+    };
     let context = memory::plan_serving_context(
         &plan.shape,
         ServingContext {
@@ -804,6 +823,7 @@ pub fn load_reservation(
         model_bytes: plan.reserved_bytes,
         kept_model_bytes: plan.held_bytes,
         context_bytes: context.memory.reservation(),
+        rollback_token_bytes,
     })
 }
 

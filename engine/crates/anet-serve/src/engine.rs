@@ -640,7 +640,8 @@ impl InProcessRuntime {
                 still_to_reserve,
             )
         };
-        let planned = load_reservation(bundle, device, engine.context_cells, context_use)?;
+        let planned = load_reservation(bundle, device, engine.context_cells, context_use)?
+            .with_drafts(engine.max_draft_tokens);
         let whole_load = self
             .budget
             .reserve(

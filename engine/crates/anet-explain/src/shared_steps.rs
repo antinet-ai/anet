@@ -455,7 +455,7 @@ impl<'model> SharedStepContext<'model> {
 
 /// The bytes the runtime keeps beside each recurrent layer's state for
 /// `rollback_tokens` snapshots of every sequence (specs/0146, BDS-1).
-fn recurrent_snapshot_bytes(
+pub(crate) fn recurrent_snapshot_bytes(
     shape: &memory::ModelShape,
     sequence_count: u32,
     rollback_tokens: u32,

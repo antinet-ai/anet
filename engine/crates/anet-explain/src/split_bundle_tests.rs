@@ -1,7 +1,7 @@
 //! specs/0154: a split model signed as one bundle loads through the verified
 //! path, plans its memory and answers as the same model in one file does.
 
-use super::{get_model, load_reservation, ComputeDevice, ContextUse, FlashAttention, Model, ServingContext};
+use super::{get_model, load_reservation, ComputeDevice, ContextUse, FlashAttention, LoadReservation, Model, ServingContext};
 use crate::engine_loop::ModelEngine;
 use crate::memory::LoadEstimate;
 use crate::test_utils::{
@@ -33,6 +33,18 @@ fn load(test_store: &TestStore) -> Model {
         &test_budget(),
     )
     .expect("the test model loads")
+}
+
+#[test]
+fn a_load_with_drafts_plans_what_the_context_keeps_to_take_them_back() {
+    let planned = LoadReservation {
+        model_bytes: 500,
+        kept_model_bytes: 400,
+        context_bytes: 200,
+        rollback_token_bytes: 10,
+    };
+    assert_eq!(planned.with_drafts(0).peak(0), 600);
+    assert_eq!(planned.with_drafts(8).peak(5), 685);
 }
 
 /// SPL-4: the split model answers as the one-file model, token for token.

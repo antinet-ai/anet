@@ -212,7 +212,8 @@ impl WorkerModel {
             parameters.device,
             parameters.context_tokens,
             context_use,
-        )?;
+        )?
+        .with_drafts(parameters.engine.draft_tokens);
         let planned_bytes = planned.peak(prefix_store_bytes);
         let mut reservation = self
             .budget
