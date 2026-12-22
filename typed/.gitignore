@@ -9,6 +9,7 @@ __pycache__/
 # Conversion outputs and downloaded weights never go in git
 /convert/out/
 *.onnx
+!crates/*/tests/fixtures/*.onnx
 *.onnx.data
 *.safetensors
 

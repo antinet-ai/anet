@@ -21,6 +21,7 @@ use ort::session::builder::{GraphOptimizationLevel, SessionBuilder};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::graph::GraphSource;
 use crate::net::{Batch, Head, Net};
 use crate::{Error, Output, QuestionOutput};
 
@@ -81,7 +82,7 @@ impl TokenEncoder for Tokenizer {
 /// An ONNX Runtime session on `device`. Every engine builds its sessions here, so all of them
 /// get the same execution-provider settings.
 pub fn session(
-    graph: &Path,
+    graph: &GraphSource,
     device: Device,
     intra_threads: Option<usize>,
 ) -> Result<Session, Error> {
@@ -91,7 +92,7 @@ pub fn session(
 /// [`session`], with `configure` applied to the builder just before the graph loads: session
 /// options that one family's graphs need.
 pub fn session_with(
-    graph: &Path,
+    graph: &GraphSource,
     device: Device,
     intra_threads: Option<usize>,
     configure: impl FnOnce(SessionBuilder) -> Result<SessionBuilder, Error>,
@@ -117,7 +118,7 @@ pub enum CudaArena {
 
 /// [`session_with`], with the CUDA arena growing as `arena` says.
 pub fn session_for(
-    graph: &Path,
+    graph: &GraphSource,
     device: Device,
     intra_threads: Option<usize>,
     arena: CudaArena,
@@ -136,7 +137,7 @@ pub fn session_for(
     if let Device::Cuda(id) = device {
         builder = with_cuda(builder, id, arena)?;
     }
-    Ok(configure(builder)?.commit_from_file(graph)?)
+    graph.commit(configure(builder)?)
 }
 
 #[cfg(feature = "cuda")]
@@ -189,9 +190,9 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Error> {
 /// development export they are the named files of one directory.
 #[derive(Debug, Clone)]
 pub struct ModelFiles {
-    pub graph: PathBuf,
+    pub graph: GraphSource,
     /// A vision model's image graph (`vision.onnx`).
-    pub vision: Option<PathBuf>,
+    pub vision: Option<GraphSource>,
     pub tokenizer: PathBuf,
     pub decision: PathBuf,
     pub calibration: Option<PathBuf>,
@@ -209,8 +210,8 @@ impl ModelFiles {
         let arch = dir.join("arch.json");
         let vision = dir.join("vision.onnx");
         ModelFiles {
-            graph: dir.join("model.onnx"),
-            vision: vision.is_file().then_some(vision),
+            graph: dir.join("model.onnx").into(),
+            vision: vision.is_file().then_some(vision.into()),
             tokenizer: dir.join("tokenizer.json"),
             decision: dir.join("decision.json"),
             calibration: Some(dir.join("calibration.json")),

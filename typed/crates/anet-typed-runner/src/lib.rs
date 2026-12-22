@@ -20,6 +20,7 @@ pub mod decision;
 pub mod engine;
 pub mod gliclass;
 pub mod gliclass_kv;
+pub mod graph;
 pub mod jeeves;
 pub mod kev;
 pub mod llama;
@@ -37,6 +38,7 @@ pub mod vision;
 pub mod von;
 
 pub use engine::Engine;
+pub use graph::{GraphInMemory, GraphSource};
 pub use onnx::{Device, Encoding, ModelFiles, OnnxModel};
 
 /// Process-wide settings the engines rely on, set before the process starts any thread. With the

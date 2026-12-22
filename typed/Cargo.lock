@@ -41,6 +41,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "anet-onnx"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "anet-typed"
 version = "0.18.0"
 dependencies = [
@@ -152,6 +159,7 @@ dependencies = [
 name = "anet-typed-runner"
 version = "0.18.0"
 dependencies = [
+ "anet-onnx",
  "anet-typed-decision",
  "anet-typed-mlx",
  "anet-typed-protocol",

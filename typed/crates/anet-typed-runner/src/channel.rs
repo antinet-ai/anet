@@ -2,10 +2,10 @@
 //! of the service's private channel, it opens no listener and no connection, and it loads the
 //! model from the verified files the service hands over.
 //!
-//! On Linux the files arrive as the service's sealed copies (descriptors). ONNX Runtime opens a
-//! graph by path and finds the graph's weight files next to it, so the runner links each copy into
-//! a private directory under its bundle name; every path there resolves to a descriptor this
-//! process holds. On Windows the service duplicates its pinned handles into the runner and names
+//! On Linux the files arrive as the service's sealed copies (descriptors). The runner maps the
+//! graph and its weight files and gives ONNX Runtime their bytes. The libraries, the tokenizer and
+//! the decision settings are opened by path, so the runner links each copy into a private
+//! directory under its bundle name; every path there resolves to a descriptor this process holds. On Windows the service duplicates its pinned handles into the runner and names
 //! the stored paths, and elsewhere it names the verified paths, as for its language-model worker.
 
 use std::collections::HashMap;
@@ -17,9 +17,14 @@ use anet_typed_protocol::{
     TOO_MANY_OPTIONS, ToRunner,
 };
 use anet_worker_channel::framing::{Packet, ProtocolError, WireFile};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use anet_worker_channel::sealed::map_sealed;
 use anet_worker_channel::transport::{ChannelReader, ChannelWriter, ReceivedDescriptor};
 
 use crate::engine::Engine;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use crate::graph::GraphInMemory;
+use crate::graph::GraphSource;
 use crate::server::{DeviceRequest, RunnerConfig, load, ordinal_unsupported, warm_up};
 use crate::{Error, QuestionOutput};
 
@@ -234,6 +239,56 @@ impl Files {
             .get(name)
             .map(|file| file.path.clone())
             .ok_or_else(|| format!("{name:?} was not handed over"))
+    }
+
+    /// The graph and every file it may name as weights: all but the runtime's own files and the
+    /// two the runner reads itself.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn graph(&self, request: &LoadRequest<'_>) -> Result<GraphSource, String> {
+        let not_weights = |name: &str| {
+            [
+                request.runtime,
+                request.graph,
+                request.tokenizer,
+                request.decision,
+            ]
+            .contains(&name)
+                || request.cuda_libraries.iter().any(|lib| lib == name)
+        };
+        let weights = self
+            .held
+            .keys()
+            .filter(|name| !not_weights(name))
+            .map(|name| Ok((name.clone(), self.sealed_bytes(name)?)))
+            .collect::<Result<_, String>>()?;
+        Ok(GraphSource::Memory(GraphInMemory {
+            graph: self.sealed_bytes(request.graph)?,
+            weights,
+        }))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn graph(&self, request: &LoadRequest<'_>) -> Result<GraphSource, String> {
+        Ok(self.path(request.graph)?.into())
+    }
+
+    /// The bytes of a sealed copy. The mapping is never undone: a runner loads one model and ends
+    /// with it, and the pages are the copy the service holds for as long as the runner lives.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn sealed_bytes(&self, name: &str) -> Result<&'static [u8], String> {
+        let failed = |error: &dyn std::fmt::Display| format!("{name:?} {error}");
+        let descriptor = self
+            .held
+            .get(name)
+            .and_then(|file| file._hold.as_ref())
+            .ok_or_else(|| format!("{name:?} was not handed over"))?;
+        let file = descriptor.try_clone().map_err(|error| failed(&error))?;
+        let length = std::fs::File::from(descriptor.try_clone().map_err(|error| failed(&error))?)
+            .metadata()
+            .map_err(|error| failed(&error))?
+            .len();
+        let mapping = map_sealed(file, length).map_err(|error| failed(&error))?;
+        Ok(Box::leak(Box::new(mapping)).bytes())
     }
 
     /// ONNX Runtime reads a graph's weight files from the graph's own directory, so every file of
@@ -542,7 +597,6 @@ fn load_from(
 ) -> Result<(Box<dyn Engine>, FromRunner), String> {
     let LoadRequest {
         runtime,
-        graph,
         tokenizer,
         decision,
         threads,
@@ -553,21 +607,23 @@ fn load_from(
         .ok()
         .filter(|threads| *threads > 0)
         .ok_or_else(|| format!("{threads} is not a thread count"))?;
+    let runtime_path = files.path(runtime)?;
     let config = RunnerConfig {
-        graph_fp32: Some(files.path(graph)?),
+        graph_fp32: Some(files.graph(request)?),
         graph_fp16: None,
         vision_graph: None,
         tokenizer: Some(files.path(tokenizer)?),
         gguf: None,
         mmproj: None,
         llama_dir: None,
+        ort_runtime_dir: runtime_path.parent().map(Path::to_path_buf),
         decision: files.path(decision)?,
         arch: None,
         weights: Vec::new(),
         device: device_for(files, request)?,
         threads: Some(threads),
     };
-    load_runtime(&files.path(runtime)?)?;
+    load_runtime(&runtime_path)?;
     let (model, loaded) = load(&config).map_err(|e| e.to_string())?;
     warm_up(model.as_ref()).map_err(|e| format!("the warm-up failed: {e}"))?;
     Ok((
@@ -619,6 +675,67 @@ mod tests {
                 .is_ok()
         );
         assert!(files.check_one_directory("libonnxruntime.so", &[]).is_err());
+    }
+
+    /// The sealed copies have no path ONNX Runtime can resolve, so the graph and its weights must
+    /// reach it as bytes; the runtime's and the tokenizer's files are not weights.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn sealed_copies_give_the_graph_and_its_weights_as_bytes() {
+        use std::io::Write;
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let sealed = |bytes: &[u8]| {
+            // SAFETY: memfd_create takes a NUL-terminated name and flags; the result is checked.
+            let raw =
+                unsafe { libc::memfd_create(c"runner-test".as_ptr(), libc::MFD_ALLOW_SEALING) };
+            assert!(raw >= 0, "{}", std::io::Error::last_os_error());
+            // SAFETY: a descriptor this process just received and owns nowhere else.
+            let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw) });
+            file.write_all(bytes).unwrap();
+            let seals =
+                libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE;
+            // SAFETY: seals a descriptor this process holds open.
+            assert_eq!(
+                unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seals) },
+                0
+            );
+            OwnedFd::from(file)
+        };
+        let mut files = Files::new();
+        for (name, bytes) in [
+            ("libonnxruntime.so", b"runtime".as_slice()),
+            ("model.onnx", b"graph"),
+            ("model.onnx.data", b"weights"),
+            ("tokenizer.json", b"tokenizer"),
+            ("decision.json", b"decision"),
+        ] {
+            files
+                .take(
+                    name.to_owned(),
+                    WireFile::Descriptor { index: 0 },
+                    vec![sealed(bytes)],
+                )
+                .unwrap();
+        }
+        let source = files
+            .graph(&LoadRequest {
+                runtime: "libonnxruntime.so",
+                graph: "model.onnx",
+                tokenizer: "tokenizer.json",
+                decision: "decision.json",
+                threads: 1,
+                device: RunnerDevice::Cpu,
+                cuda_libraries: &[],
+            })
+            .unwrap();
+        let GraphSource::Memory(source) = source else {
+            panic!("the graph was given by path");
+        };
+        assert_eq!(source.graph, b"graph");
+        assert_eq!(
+            source.weights,
+            [("model.onnx.data".to_owned(), b"weights".as_slice())]
+        );
     }
 
     #[test]

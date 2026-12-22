@@ -37,6 +37,7 @@ use crate::Error;
 #[cfg(feature = "http")]
 use crate::QuestionOutput;
 use crate::engine::{self, Engine};
+use crate::graph::GraphSource;
 use crate::llama::{Libraries, LlamaModel, Target};
 use crate::onnx::{Device, ModelFiles};
 
@@ -87,11 +88,11 @@ impl std::str::FromStr for DeviceRequest {
 #[derive(Debug, Clone)]
 pub struct RunnerConfig {
     /// fp32 graph: used on CPU, and on GPU when no fp16 graph exists.
-    pub graph_fp32: Option<PathBuf>,
+    pub graph_fp32: Option<GraphSource>,
     /// fp16 graph: preferred on GPU.
-    pub graph_fp16: Option<PathBuf>,
+    pub graph_fp16: Option<GraphSource>,
     /// A vision model's image graph.
-    pub vision_graph: Option<PathBuf>,
+    pub vision_graph: Option<GraphSource>,
     /// The tokenizer of an ONNX model.
     pub tokenizer: Option<PathBuf>,
     /// A GGUF model, which runs on the GGUF runtime instead of ONNX Runtime.
@@ -100,6 +101,8 @@ pub struct RunnerConfig {
     pub mmproj: Option<PathBuf>,
     /// Where the GGUF runtime's libraries are (`lib/anet-typed/llama`), for a GGUF model.
     pub llama_dir: Option<PathBuf>,
+    /// Where the handed ONNX Runtime bundle libraries live (specs/0111, GDR-5).
+    pub ort_runtime_dir: Option<PathBuf>,
     pub decision: PathBuf,
     /// The `arch` layer, for MLX.
     pub arch: Option<PathBuf>,
@@ -250,7 +253,7 @@ pub fn load(config: &RunnerConfig) -> Result<(Box<dyn Engine>, Loaded), Error> {
         .tokenizer
         .clone()
         .ok_or_else(|| Error::Model("no tokenizer given".into()))?;
-    let files = |graph: &PathBuf| ModelFiles {
+    let files = |graph: &GraphSource| ModelFiles {
         graph: graph.clone(),
         vision: config.vision_graph.clone(),
         tokenizer: tokenizer.clone(),
@@ -262,7 +265,10 @@ pub fn load(config: &RunnerConfig) -> Result<(Box<dyn Engine>, Loaded), Error> {
     if config.device == DeviceRequest::Metal
         || (cfg!(feature = "mlx") && config.device == DeviceRequest::Auto)
     {
-        let graph = config.graph_fp32.clone().unwrap_or_default();
+        let graph = config
+            .graph_fp32
+            .clone()
+            .unwrap_or_else(|| PathBuf::new().into());
         match metal(config, &files(&graph)) {
             // Warmed up here, as on CUDA: a failure on the first request moves `auto` on to the
             // next device instead of failing every request.
@@ -300,7 +306,7 @@ pub fn load(config: &RunnerConfig) -> Result<(Box<dyn Engine>, Loaded), Error> {
         DeviceRequest::Cuda(id) => Some(id),
     };
     if let Some(id) = gpu {
-        match cuda_providers_present() {
+        match cuda_providers_present(config.ort_runtime_dir.as_deref()) {
             Err(why) if device == DeviceRequest::Auto => {
                 tracing::info!("GPU runtime not installed, using CPU: {why}");
             }
@@ -392,13 +398,17 @@ fn metal(_config: &RunnerConfig, _files: &ModelFiles) -> Result<Box<dyn Engine>,
     ))
 }
 
-/// ONNX Runtime loads its CUDA provider from its runtime path (see [`ort_runtime_dir`]), which
-/// the daemon points at the CUDA runtime pack. Check before asking ORT, for a clear message.
-fn cuda_providers_present() -> Result<(), String> {
+/// ONNX Runtime loads its CUDA provider from its runtime path (`handed_dir` for a bundle handed
+/// over the service channel, else [`ort_runtime_dir`] beside the executable for the development
+/// daemon). Check before asking ORT, for a clear message.
+fn cuda_providers_present(handed_dir: Option<&Path>) -> Result<(), String> {
     if !cfg!(feature = "cuda") {
         return Err("this build of anet-typed has no CUDA support".into());
     }
-    let dir = ort_runtime_dir()?;
+    let dir = match handed_dir {
+        Some(dir) => dir.to_path_buf(),
+        None => ort_runtime_dir()?,
+    };
     if dir.join(PROVIDERS_SHARED).is_file() {
         Ok(())
     } else {
@@ -1043,5 +1053,25 @@ mod tests {
             let after = thread.run(|| std::thread::current().id()).await.unwrap();
             assert_eq!(after, before);
         });
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn cuda_providers_check_uses_handed_runtime_directory() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "anet-typed-cuda-dir-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let err = super::cuda_providers_present(Some(&dir)).unwrap_err();
+        assert!(err.contains(&dir.display().to_string()), "{err}");
+        std::fs::write(dir.join(super::PROVIDERS_SHARED), b"").unwrap();
+        let ok = super::cuda_providers_present(Some(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(ok.is_ok(), "{ok:?}");
     }
 }

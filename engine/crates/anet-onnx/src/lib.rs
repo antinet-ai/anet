@@ -8,6 +8,10 @@
 //! depth, so arbitrary bytes can neither make it allocate, panic nor read past
 //! the input.
 
+mod external;
+
+pub use external::{ExternalInitializer, external_initializers};
+
 /// Messages nested deeper than this below the top-level `ModelProto` are
 /// refused. A graph inside a node attribute costs three levels (graph, node,
 /// attribute), so this allows subgraphs about ten deep.

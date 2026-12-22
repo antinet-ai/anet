@@ -292,13 +292,14 @@ fn main() -> Result<()> {
             let decision = decision.context("the runner needs --decision")?;
             rt.block_on(anet_typed_runner::server::run(
                 anet_typed_runner::server::RunnerConfig {
-                    graph_fp32,
-                    graph_fp16,
-                    vision_graph,
+                    graph_fp32: graph_fp32.map(Into::into),
+                    graph_fp16: graph_fp16.map(Into::into),
+                    vision_graph: vision_graph.map(Into::into),
                     tokenizer,
                     gguf,
                     mmproj,
                     llama_dir,
+                    ort_runtime_dir: None,
                     decision,
                     arch,
                     weights,
