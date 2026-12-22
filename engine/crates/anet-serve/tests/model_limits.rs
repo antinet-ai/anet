@@ -217,3 +217,39 @@ async fn removing_a_model_removes_its_limits() {
     assert_eq!(last["model"], OTHER);
     running.stop().await;
 }
+
+/// CDA-13: a context is judged by the estimate its load would get, and
+/// judging it changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_context_is_judged_without_being_stored() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(config(&site, BUDGET)).await;
+    let mut engineer = as_person(&running, "engineer").await;
+    let before = details(&mut engineer, MODEL_NAME).await;
+    let path = limits_path(MODEL_NAME);
+    let (status, judged) = engineer
+        .request("GET", &format!("{path}/16384"), None)
+        .await;
+    assert_eq!(status, 200, "{judged}");
+    assert_eq!(judged["context_tokens"], 16384);
+    assert_eq!(judged["budget_bytes"], BUDGET);
+    assert_eq!(details(&mut engineer, MODEL_NAME).await, before);
+
+    let mut admin = as_person(&running, "configure-admin").await;
+    let (status, stored) = admin
+        .request("PUT", &path, Some(limits(16384, 1024, 64, 16)))
+        .await;
+    assert_eq!(status, 200, "{stored}");
+    let after = details(&mut engineer, MODEL_NAME).await;
+    assert_eq!(after["estimated_bytes"], judged["estimated_bytes"]);
+    assert_ne!(after["estimated_bytes"], before["estimated_bytes"]);
+
+    for refused in [
+        "/v1/models/nobody/limits/16384",
+        "/v1/models/nobody/limits/many",
+    ] {
+        let (status, _, _) = engineer.raw("GET", refused, None).await;
+        assert!((400..500).contains(&status), "{refused}: {status}");
+    }
+    running.stop().await;
+}

@@ -447,6 +447,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/models/{name}/limits",
             put(model_limits::set).delete(model_limits::reset),
         )
+        .route(
+            "/v1/models/{name}/limits/{context_tokens}",
+            get(model_limits::judge),
+        )
         .route("/v1/status", get(status))
         .route("/v1/service/stop", post(service_stop::stop))
         .route("/metrics", get(metrics_page))
@@ -914,10 +918,6 @@ async fn prepare_chat(
     Ok(PreparedChat { bounded, slot })
 }
 
-/// A chat request's generation, started once its prompt is in the context.
-async fn start_chat(
-    state: &AppState,
-    connection: &ConnectionInfo,
 /// The request without its images where the model reads none (specs/0171,
 /// CDA-21). Asking first keeps a request within the bounds on media the
 /// model would never have been shown.
@@ -959,6 +959,10 @@ async fn without_unread_images(
     Ok(request)
 }
 
+/// A chat request's generation, started once its prompt is in the context.
+async fn start_chat(
+    state: &AppState,
+    connection: &ConnectionInfo,
     session: &Session,
     request: ChatCompletionRequest,
 ) -> Result<StartedChat, ServeError> {

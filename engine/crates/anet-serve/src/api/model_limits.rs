@@ -1,7 +1,8 @@
 //! `PUT` and `DELETE /v1/models/{name}/limits` (specs/0171, CDA-14): the
 //! context, output, messages and tools of one model, apart from the rest of
 //! the site's settings, so a caller that changes them undoes nobody's
-//! other change.
+//! other change. `GET /v1/models/{name}/limits/{context_tokens}` says what
+//! a context would take of the site's memory (CDA-13).
 
 use super::{ApiError, AppState, parse_body};
 use crate::errors::ServeError;
@@ -12,6 +13,16 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::HeaderMap;
 use bytes::Bytes;
 use serde::Serialize;
+use std::sync::Arc;
+
+/// What a load with a context would take, which nothing here changes.
+#[derive(Debug, Serialize)]
+pub(super) struct Judged {
+    model: String,
+    context_tokens: u32,
+    estimated_bytes: u64,
+    budget_bytes: u64,
+}
 
 #[derive(Debug, Serialize)]
 pub(super) struct ChangedLimits {
@@ -20,6 +31,27 @@ pub(super) struct ChangedLimits {
     limits: Option<ModelLimits>,
     /// What it had before, for a caller that has to put it back.
     earlier: Option<ModelLimits>,
+}
+
+pub(super) async fn judge(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    Path((name, context_tokens)): Path<(String, u32)>,
+    headers: HeaderMap,
+) -> Result<Json<Judged>, ApiError> {
+    let session = state.authenticate(&connection, &headers)?;
+    let engine = Arc::clone(&state.engine);
+    let info =
+        tokio::task::spawn_blocking(move || engine.with_context(&session, &name, context_tokens))
+            .await
+            .map_err(|error| ServeError::Engine(format!("the estimate failed: {error}")))?
+            .map_err(|error| state.settle(&connection, error))?;
+    Ok(Json(Judged {
+        model: info.name,
+        context_tokens,
+        estimated_bytes: info.estimated_bytes,
+        budget_bytes: state.budget.memory_bytes(),
+    }))
 }
 
 pub(super) async fn set(

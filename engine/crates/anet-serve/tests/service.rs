@@ -454,6 +454,15 @@ impl Engine for StubEngine {
         Ok(self.info())
     }
 
+    fn with_context(
+        &self,
+        _session: &Session,
+        _name: &str,
+        _context_tokens: u32,
+    ) -> Result<ModelInfo, ServeError> {
+        Ok(self.info())
+    }
+
     fn unload(
         &self,
         _session: Option<&Session>,

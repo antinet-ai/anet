@@ -260,6 +260,15 @@ pub trait Engine: Send + Sync {
         session: &Session,
         name: &str,
         conversation: Conversation,
+    /// What the model would be with `context_tokens` in place of its own,
+    /// by the estimate a load is judged by (specs/0171, CDA-13). Loads and
+    /// stores nothing. Blocking.
+    fn with_context(
+        &self,
+        session: &Session,
+        name: &str,
+        context_tokens: u32,
+    ) -> Result<ModelInfo, ServeError>;
         options: CompletionOptions,
     ) -> Result<CompletionHandle, ServeError>;
     /// The number of tokens a loaded explanation model would read for the
@@ -1401,6 +1410,17 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             .values()
             .filter_map(|model| match &model.runtime_model {
                 RuntimeModel::Chat(chat) => Some(Arc::clone(chat)),
+    fn with_context(
+        &self,
+        session: &Session,
+        name: &str,
+        context_tokens: u32,
+    ) -> Result<ModelInfo, ServeError> {
+        let mut settings = self.access.settings().serve.for_model(name);
+        settings.context_tokens = context_tokens;
+        self.resolve(session, name, &settings)
+    }
+
                 RuntimeModel::Embedding(_) | RuntimeModel::Ranking(_) => None,
             })
             .collect();
