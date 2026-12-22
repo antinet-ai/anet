@@ -18,7 +18,7 @@ use crate::service_control::ensure_site;
 use crate::{CliError, Options, connect, pull};
 use anet_client::Client;
 use conversation::Conversation;
-use interrupts::Interrupts;
+pub use interrupts::Interrupts;
 use session::{Opening, Session};
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;

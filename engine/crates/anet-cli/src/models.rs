@@ -175,6 +175,21 @@ fn description(model: &Value) -> String {
                 .to_string()
             }),
         ),
+        (
+            "served with",
+            model["limits"]["context_tokens"].as_u64().map(|context| {
+                format!(
+                    "a context of {context} tokens and answers of at most {}",
+                    model["limits"]["max_response_tokens"]
+                )
+            }),
+        ),
+        (
+            "next load",
+            model["limits_when_loaded_again"]["context_tokens"]
+                .as_u64()
+                .map(|context| format!("a context of {context} tokens")),
+        ),
         ("size", Some(file_size(bytes(model, "bytes")))),
         (
             "memory",
@@ -360,7 +375,11 @@ mod tests {
             "owned_by": "site", "digest": "ab12", "media": [],
             "family": "qwen3", "parameters": 4_022_468_096u64, "parameter_size": "4B",
             "quantization": "Q4_K_M", "context_length": 40960,
-            "has_own_tool_format": true
+            "has_own_tool_format": true,
+            "limits": { "context_tokens": 4096, "max_response_tokens": 1024,
+                "max_messages": 64, "max_tools": 16 },
+            "limits_when_loaded_again": { "context_tokens": 32768,
+                "max_response_tokens": 4096, "max_messages": 4096, "max_tools": 128 }
         })
     }
 
@@ -389,6 +408,8 @@ mod tests {
              quantization Q4_K_M\n\
              context      40960 tokens\n\
              tool calls   in the model's own format\n\
+             served with  a context of 4096 tokens and answers of at most 1024\n\
+             next load    a context of 32768 tokens\n\
              size         2.4 GB\n\
              memory       3.6 GB when loaded\n\
              version      1\n\

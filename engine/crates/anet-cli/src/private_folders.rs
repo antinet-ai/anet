@@ -1,9 +1,23 @@
 //! The folders above a private one of this account, such as its personal
 //! site or its downloads (specs/0151, QIN-1; specs/0164).
 
-use crate::{CliError, io_error};
+use crate::{CliError, Options, io_error};
 use anet_trust::store::{create_private_folder, ensure_ancestors_protected};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// This account's own folder `name` for a command's work: in its personal
+/// site's home, or beside its other program data where it has no such site.
+/// It is the same at every run, and may not exist yet.
+pub fn own_folder(options: &Options, name: &str) -> Result<PathBuf, CliError> {
+    if let Some(home) = options.personal_home()? {
+        return Ok(home.root().join(name));
+    }
+    std::env::home_dir()
+        .filter(|home| !home.as_os_str().is_empty())
+        .and_then(|home| anet_client::default_pulls_folder(&home))
+        .map(|pulls| pulls.with_file_name(name))
+        .ok_or_else(|| CliError::Failed("this account has no folder for program data".to_string()))
+}
 
 /// Makes the folders above `private_folder` ready to hold it: the ones this
 /// account left open to others inside its home folder are closed, and the

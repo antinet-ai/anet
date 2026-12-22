@@ -5,7 +5,9 @@
 
 mod accounts;
 mod budget;
+mod caller_check;
 mod chat;
+mod code;
 mod help;
 mod home;
 mod local_store;
@@ -58,6 +60,10 @@ enum CliError {
     /// Ctrl-C ended the command; the shell's convention for it is exit 130.
     #[error("interrupted")]
     Interrupted,
+    /// A program this command ran for the person has ended, and this
+    /// command ends as it did (specs/0171, CDA-6).
+    #[error("the program ended")]
+    Ended(ExitCode),
     #[error(transparent)]
     PipedMessage(#[from] chat::PipedMessageError),
     #[error(transparent)]
@@ -146,6 +152,7 @@ fn main() -> ExitCode {
     match runtime.block_on(run(&arguments)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(CliError::Interrupted) => ExitCode::from(EXIT_INTERRUPTED),
+        Err(CliError::Ended(code)) => code,
         Err(CliError::OutputClosed) => ExitCode::from(EXIT_OUTPUT_CLOSED),
         Err(CliError::Usage(mistake)) => {
             let about = arguments
@@ -170,7 +177,9 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
             start_screen()
         };
     };
-    if rest.iter().any(|argument| is_help_option(argument)) {
+    // What follows `--` is another program's (specs/0171, CDA-1).
+    let mut own_arguments = rest.iter().take_while(|argument| *argument != "--");
+    if own_arguments.any(|argument| is_help_option(argument)) {
         return command_help(command);
     }
     match command.as_str() {
@@ -188,6 +197,7 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
         "rm" => models::rm(rest).await,
         "stop" => models::stop(rest).await,
         "status" => models::status(rest).await,
+        "code" => code::code(rest).await,
         "rerank" => rerank(rest).await,
         "board" => board(rest).await,
         "import" => import(rest).await,

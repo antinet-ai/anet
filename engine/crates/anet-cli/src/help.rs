@@ -53,6 +53,27 @@ message piped in, is sent once and its answer printed.
         in_prompt: false,
     },
     CommandHelp {
+        name: "code",
+        purpose: "work with a coding agent on a model of this site",
+        usage: &[
+            "code",
+            "code claude [model] [--context <n>] [-- <arguments for the agent>]",
+            "code --prepare <model> [--context <n>]",
+            "code --reset <model>",
+        ],
+        explanation: "\
+Starts Claude Code, which you install from its maker, in this folder and
+terminal. Its requests go to the model and none of its configuration files is
+changed. Without a model it takes the largest one here that the agent can work
+with; one that is not here is downloaded first. anet code alone lists the agents.
+  --context <n>       the context in tokens, instead of the largest of 65536,
+                      49152 and 32768 that fits the engine's memory
+  --prepare <model>   an administrator's step on an enterprise site: gives the
+                      model that context, so that others can start an agent
+  --reset <model>     gives the model the site's own limits again",
+        in_prompt: false,
+    },
+    CommandHelp {
         name: "list",
         purpose: "the models on this machine",
         usage: &["list"],

@@ -82,6 +82,25 @@ impl Fit {
         })
     }
 
+    /// A build that replaces a model takes over the limits that model has
+    /// of its own (specs/0171, CDA-14).
+    fn serve_as(&mut self, held: Option<&serde_json::Value>) -> Result<(), CliError> {
+        let limits = held.and_then(|model| {
+            [&model["limits_when_loaded_again"], &model["limits"]]
+                .into_iter()
+                .find(|limits| limits.is_object())
+        });
+        if let Some(limits) = limits {
+            self.load.context_tokens = limits["context_tokens"]
+                .as_u64()
+                .and_then(|tokens| u32::try_from(tokens).ok())
+                .ok_or_else(|| {
+                    AnetError::Answer("a model is listed without its context".to_string())
+                })?;
+        }
+        Ok(())
+    }
+
     /// PFR-1: weights that alone are over the budget need no header.
     fn check_files(&self, pinned: &[PinnedFile]) -> Result<(), CliError> {
         let bytes = pinned
@@ -128,15 +147,7 @@ fn holds(model: &serde_json::Value, name: &str, pinned: &[PinnedFile]) -> bool {
 /// personal site, else one in the account's data folder. Either is the same
 /// at every pull, so an unfinished download is found again (PFR-6).
 fn staging_folder(options: &Options) -> Result<PathBuf, CliError> {
-    let folder = match options.personal_home()? {
-        Some(home) => home.root().join("pulls"),
-        None => std::env::home_dir()
-            .filter(|home| !home.as_os_str().is_empty())
-            .and_then(|home| anet_client::default_pulls_folder(&home))
-            .ok_or_else(|| {
-                CliError::Failed("this account has no folder for program data".to_string())
-            })?,
-    };
+    let folder = crate::private_folders::own_folder(options, "pulls")?;
     crate::private_folders::prepare_folders_above(&folder)?;
     if std::fs::symlink_metadata(&folder).is_err() {
         anet_trust::store::create_private_folder(&folder)?;
@@ -173,7 +184,9 @@ async fn pull_model_with(
         eprintln!("anet: {name} is up to date");
         return Ok(name);
     }
-    let fit = Fit::of_service(&status)?;
+    let mut fit = Fit::of_service(&status)?;
+    let held = stored.iter().find(|model| model["id"] == name.as_str());
+    fit.serve_as(held)?;
     fit.check_files(&pinned)?;
     let staging = staging_folder(options)?;
     let mut bar = Bar {
@@ -475,6 +488,26 @@ mod tests {
         let error = fit(400 << 20).check_header(&header, 0).unwrap_err();
         assert!(error.contains("at a 4096-token context"), "{error}");
         assert!(fit(8 << 30).check_header(&header, 8 << 30).is_err());
+    }
+
+    /// specs/0171 CDA-14: a new build is judged with the limits the model has.
+    #[test]
+    fn a_replacement_is_judged_with_the_models_own_limits() {
+        let judged_at = |held: serde_json::Value| {
+            let mut fit = fit(8 << 30);
+            fit.serve_as(Some(&held)).unwrap();
+            fit.load.context_tokens
+        };
+        let (now, next) = (
+            serde_json::json!({ "context_tokens": 8192 }),
+            serde_json::json!({ "context_tokens": 65536 }),
+        );
+        assert_eq!(judged_at(serde_json::json!({ "limits": now })), 8192);
+        assert_eq!(
+            judged_at(serde_json::json!({ "limits": now, "limits_when_loaded_again": next })),
+            65536
+        );
+        assert_eq!(judged_at(serde_json::json!({ "limits": null })), 4096);
     }
 
     /// PFR-9: the same name with other files is another build of the model.
