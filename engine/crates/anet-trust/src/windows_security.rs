@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
@@ -22,7 +22,7 @@ use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
     DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, GetSecurityDescriptorControl,
     GetTokenInformation, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    RevertToSelf, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_APPEND_DATA,
@@ -32,12 +32,14 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileAttributeTagInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     GetVolumeInformationByHandleW, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
 };
+use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, ACCESS_DENIED_CALLBACK_ACE_TYPE,
     ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE, ACCESS_DENIED_OBJECT_ACE_TYPE, FILE_PERSISTENT_ACLS,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken, OpenThreadToken,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 /// Memory that a Win32 call allocated with `LocalAlloc` for the caller.
@@ -61,9 +63,32 @@ pub fn current_account_sid() -> io::Result<String> {
     token_user_sid(&token)
 }
 
-/// The SID of the account another process runs as, from its token's user
-/// (specs/0015, SRV-2): the client of a named pipe, named by the pid
-/// `GetNamedPipeClientProcessId` returns.
+/// The SID of the account at the client end of `pipe`, a connected server
+/// instance (specs/0168, WSC-1). It comes from the context Windows keeps
+/// with the pipe: the service's restricted account may not open the
+/// processes of other accounts, and a process id can be used again.
+pub fn pipe_client_account_sid(pipe: BorrowedHandle<'_>) -> io::Result<String> {
+    if unsafe { ImpersonateNamedPipeClient(pipe.as_raw_handle()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut token: HANDLE = null_mut();
+    // The token is opened with this process's own rights, because a client
+    // that allows identification alone lends none.
+    const AS_THIS_PROCESS: i32 = 1;
+    let opened = match unsafe {
+        OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, AS_THIS_PROCESS, &mut token)
+    } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(unsafe { OwnedHandle::from_raw_handle(token) }),
+    };
+    if unsafe { RevertToSelf() } == 0 {
+        // This thread would go on serving as the client's account (WSC-2).
+        std::process::abort();
+    }
+    token_user_sid(&opened?)
+}
+
+/// The SID of the account another process runs as, from its token's user.
 pub fn process_account_sid(pid: u32) -> io::Result<String> {
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {

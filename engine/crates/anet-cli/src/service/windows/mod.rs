@@ -235,10 +235,39 @@ pub fn uninstall() -> Result<(), ServiceError> {
         .delete()
         .map_err(manager_error("anet service uninstall"))?;
     let prefix = prefix()?;
+    move_running_program_out_of(&prefix)?;
     std::fs::remove_dir_all(&prefix).map_err(io_error("remove", &prefix))?;
     eprintln!(
         "anet: the service is removed. The site's data stays in {}.",
         site_home()?.display()
+    );
+    Ok(())
+}
+
+/// Windows does not delete a program that is running, but it renames one,
+/// so an uninstall run from the install folder first moves its own program
+/// beside that folder, to be removed when Windows starts next (WSC-3).
+fn move_running_program_out_of(prefix: &Path) -> Result<(), ServiceError> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
+    let program = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(io_error("find the running program for", prefix))?;
+    let installed = std::fs::canonicalize(prefix).map_err(io_error("resolve", prefix))?;
+    if !program.starts_with(&installed) {
+        return Ok(());
+    }
+    let aside = installed.with_file_name(format!("anet-uninstalled-{}.exe", std::process::id()));
+    std::fs::rename(&program, &aside).map_err(io_error("move", &program))?;
+    let wide: Vec<u16> = aside.as_os_str().encode_wide().chain([0]).collect();
+    if unsafe { MoveFileExW(wide.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) } == 0 {
+        return Err(io_error("have Windows remove", &aside)(
+            std::io::Error::last_os_error(),
+        ));
+    }
+    eprintln!(
+        "anet: the program that is still running, {}, is removed when Windows starts next",
+        aside.display()
     );
     Ok(())
 }

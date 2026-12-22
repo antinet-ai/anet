@@ -259,13 +259,13 @@ impl PeerListener {
     fn peer_of(
         server: &tokio::net::windows::named_pipe::NamedPipeServer,
     ) -> std::io::Result<anet_trust::PeerIdentity> {
-        use std::os::windows::io::AsRawHandle;
+        use std::os::windows::io::{AsHandle, AsRawHandle};
         use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
         let mut pid = 0u32;
         if unsafe { GetNamedPipeClientProcessId(server.as_raw_handle(), &mut pid) } == 0 {
             return Err(std::io::Error::last_os_error());
         }
-        let sid = anet_trust::windows_security::process_account_sid(pid)?;
+        let sid = anet_trust::windows_security::pipe_client_account_sid(server.as_handle())?;
         Ok(anet_trust::PeerIdentity {
             account: anet_trust::PeerAccount::Windows { sid },
             pid: Some(pid),
