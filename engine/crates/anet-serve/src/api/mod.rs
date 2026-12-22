@@ -20,6 +20,7 @@ pub use local::store_model_name;
 pub mod messages;
 mod model_import;
 pub mod model_kind;
+mod model_limits;
 mod model_removal;
 pub mod program_requests;
 mod pull_check;
@@ -195,6 +196,24 @@ impl AppState {
 
     fn settings(&self) -> ServeSettings {
         self.access.settings().serve
+    }
+
+    /// The settings a request to `model` is bounded by: a loaded model's are
+    /// those it was loaded with (specs/0171, CDA-14).
+    fn settings_for(&self, model: Option<&str>) -> ServeSettings {
+        let settings = self.settings();
+        let Some(name) = model else {
+            return settings;
+        };
+        let loaded = self
+            .engine
+            .loaded()
+            .into_iter()
+            .find(|loaded| loaded.name == name);
+        match loaded.and_then(|loaded| loaded.limits) {
+            Some(limits) => settings.with_limits(limits),
+            None => settings.for_model(name),
+        }
     }
 
     /// The request's session (SRV-4, SRV-6). A cached program session the
@@ -422,6 +441,10 @@ pub fn router(state: AppState) -> Router {
             post(model_import::import).layer(DefaultBodyLimit::disable()),
         )
         .route("/v1/models/{name}", delete(model_removal::remove))
+        .route(
+            "/v1/models/{name}/limits",
+            put(model_limits::set).delete(model_limits::reset),
+        )
         .route("/v1/status", get(status))
         .route("/v1/service/stop", post(service_stop::stop))
         .route("/metrics", get(metrics_page))
@@ -641,8 +664,14 @@ async fn logout(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-fn model_object(info: crate::engine::ModelInfo) -> ModelObject {
+fn model_object(info: crate::engine::ModelInfo, settings: &ServeSettings) -> ModelObject {
+    let stored = settings.clone().for_model(&info.name).limits();
     ModelObject {
+        limits_when_loaded_again: info
+            .limits
+            .filter(|served| *served != stored)
+            .map(|_| stored),
+        limits: info.limits,
         id: info.name,
         object: "model",
         created: 0,
@@ -676,9 +705,13 @@ async fn models(
             .models(&session)
             .map_err(|error| state.settle(&connection, error))?,
     );
+    let settings = state.settings();
     Ok(Json(ModelList {
         object: "list",
-        data: models.into_iter().map(model_object).collect(),
+        data: models
+            .into_iter()
+            .map(|info| model_object(info, &settings))
+            .collect(),
     }))
 }
 
@@ -694,7 +727,7 @@ async fn load_model(
     let info = load_blocking(&state, &session, &request.model)
         .await
         .map_err(|error| state.settle(&connection, error))?;
-    Ok(Json(model_object(info)))
+    Ok(Json(model_object(info, &state.settings())))
 }
 
 async fn load_blocking(
@@ -864,7 +897,7 @@ async fn prepare_chat(
     session: &Session,
     request: ChatCompletionRequest,
 ) -> Result<PreparedChat, ServeError> {
-    let settings = state.settings();
+    let settings = state.settings_for(request.model.as_deref());
     let bounded = state.refuse_recorded(session, bounds::bound_request(request, &settings))?;
     let slot = state.take_slot(session, settings.max_requests_per_session)?;
     // The rules decide before any engine work (SRV-8), whatever engine

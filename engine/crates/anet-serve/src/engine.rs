@@ -25,8 +25,9 @@ use anet_explain::sampler_config::SamplerConfig;
 use anet_explain::tool_conversation::ToolConversation;
 use anet_npu_card::compiled::CompiledKind;
 use anet_trust::{
-    AccessControl, BundleSummary, ModelRole, ModelStore, SecurityEvent, SecurityEventKind,
-    SecurityLog, ServeDevice, ServeSettings, Session, Sha256Digest, VerifiedBundle,
+    AccessControl, BundleSummary, ModelLimits, ModelRole, ModelStore, SecurityEvent,
+    SecurityEventKind, SecurityLog, ServeDevice, ServeSettings, Session, Sha256Digest,
+    VerifiedBundle,
 };
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -70,6 +71,10 @@ pub struct ModelInfo {
     /// brings (specs/0170, TCL-1); `None` for a model that answers no chat
     /// in this engine.
     pub has_own_tool_format: Option<bool>,
+    /// The context, output, messages and tools the model is served with: a
+    /// loaded model's are those it was loaded with (specs/0171, CDA-14).
+    /// `None` for a model whose limits its device sets.
+    pub limits: Option<ModelLimits>,
 }
 
 /// The runtime a language model loads in.
@@ -149,6 +154,8 @@ pub struct LoadedSummary {
     /// The keep-alive a request set for this model, which replaces the
     /// site's until the model unloads; `None` when no request set one.
     pub keep_alive_seconds: Option<i64>,
+    /// The limits it was loaded with, which hold until it is loaded again.
+    pub limits: Option<ModelLimits>,
 }
 
 /// Says why a completion ended without finishing, once it has; `None`
@@ -830,32 +837,39 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         Ok(entries)
     }
 
-    fn resolve(&self, session: &Session, name: &str) -> Result<ModelInfo, ServeError> {
+    fn resolve(
+        &self,
+        session: &Session,
+        name: &str,
+        settings: &ServeSettings,
+    ) -> Result<ModelInfo, ServeError> {
         let (_, summary) = self
             .catalogue(session)?
             .into_iter()
             .find(|(candidate, _)| candidate == name)
             .ok_or_else(|| ServeError::UnknownModel(name.to_string()))?;
-        self.info_of(name, summary, false)
+        self.info_of(name, summary, false, settings)
     }
 
     /// The listing's view of one bundle, with the estimate of what loading
-    /// it at the site's settings reserves (MEM-10).
+    /// it at `settings`, the model's own, reserves (MEM-10).
     fn info_of(
         &self,
         name: &str,
         summary: BundleSummary,
         loaded: bool,
+        settings: &ServeSettings,
     ) -> Result<ModelInfo, ServeError> {
         if summary.role.is_micro_chat() {
             return Ok(board_model_info(name, summary, loaded));
         }
         if runs_on_card(&summary.entry) {
-            return card_model_info(name, summary, loaded);
+            let mut info = card_model_info(name, summary, loaded)?;
+            info.limits = Some(settings.limits());
+            return Ok(info);
         }
-        let settings = self.access.settings().serve;
         if let Some(runtime) = crate::lm_worker::LanguageRuntime::of_entry(&summary.entry) {
-            return language_model_info(name, summary, loaded, runtime, settings.context_tokens);
+            return language_model_info(name, summary, loaded, runtime, settings.limits());
         }
         // A chat model's context has a sequence for every request it
         // computes at once (specs/0063), and its load reserves the store
@@ -877,7 +891,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
                 .map_err(|error| unreadable(anet_explain::errors::MemoryError::from(error)))?;
             Some(answer)
         };
-        let estimate = LoadSettings::of(&settings)
+        let estimate = LoadSettings::of(settings)
             .estimate(&header, pooled)
             .map_err(unreadable)?;
         let kept_bytes = estimate.kept_reservation();
@@ -919,7 +933,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
                 self.runtime.budget_bytes(),
                 kept_bytes,
             );
-            let engine = WireEngineSettings::of(&settings, megabytes);
+            let engine = WireEngineSettings::of(settings, megabytes);
             (megabytes, engine.prefix_store_bytes())
         };
         let media = match &summary.projector_path {
@@ -946,6 +960,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             host: ModelHost::Engine,
             description: Some(description),
             has_own_tool_format,
+            limits: Some(settings.limits()),
         })
     }
 
@@ -1173,6 +1188,7 @@ fn board_model_info(name: &str, summary: BundleSummary, loaded: bool) -> ModelIn
         host: ModelHost::Board,
         description: None,
         has_own_tool_format: None,
+        limits: None,
     }
 }
 
@@ -1197,6 +1213,7 @@ pub(crate) fn card_listing(
         host: ModelHost::NpuCard,
         description: None,
         has_own_tool_format: None,
+        limits: None,
     }
 }
 
@@ -1207,16 +1224,15 @@ fn language_model_info(
     summary: BundleSummary,
     loaded: bool,
     runtime: crate::lm_worker::LanguageRuntime,
-    context_tokens: u32,
+    limits: ModelLimits,
 ) -> Result<ModelInfo, ServeError> {
     let estimated_bytes =
-        crate::lm_worker::estimated_bytes(runtime, &summary.entry_path, context_tokens).map_err(
-            |reason| ServeError::WorkerModel {
+        crate::lm_worker::estimated_bytes(runtime, &summary.entry_path, limits.context_tokens)
+            .map_err(|reason| ServeError::WorkerModel {
                 model: name.to_string(),
                 worker: runtime.label(),
                 reason,
-            },
-        )?;
+            })?;
     Ok(ModelInfo {
         name: name.to_string(),
         role: summary.role,
@@ -1232,6 +1248,7 @@ fn language_model_info(
         host: ModelHost::LanguageWorker(runtime),
         description: None,
         has_own_tool_format: None,
+        limits: Some(limits),
     })
 }
 
@@ -1274,6 +1291,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
     /// still answers its error.
     fn models(&self, session: &Session) -> Result<Vec<ModelInfo>, ServeError> {
         let loaded = self.lock_loaded();
+        let site = self.access.settings().serve;
         let mut models = Vec::new();
         for (name, summary) in self.catalogue(session)? {
             let digest = summary.digest;
@@ -1282,7 +1300,15 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
                 &summary.role,
                 || self.runtime.board_serves(digest),
             );
-            match self.info_of(&name, summary, is_loaded) {
+            let loaded_limits = loaded
+                .get(&name)
+                .filter(|_| is_loaded)
+                .and_then(|model| model.info.limits);
+            let settings = match loaded_limits {
+                Some(limits) => site.clone().with_limits(limits),
+                None => site.clone().for_model(&name),
+            };
+            match self.info_of(&name, summary, is_loaded, &settings) {
                 Ok(info) => models.push(info),
                 Err(
                     error @ (ServeError::Estimate { .. }
@@ -1307,8 +1333,8 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             runtime_model.ensure_ready()?;
             return Ok(info);
         }
-        let mut info = self.resolve(session, name)?;
-        let settings = self.access.settings().serve;
+        let settings = self.access.settings().serve.for_model(name);
+        let mut info = self.resolve(session, name, &settings)?;
         let loaded = self
             .unload_down_to_room_for_one_more(session, &settings)
             .and_then(|()| self.load_making_room(session, &info, &settings));
@@ -1556,6 +1582,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
                 idle: model.idle().unwrap_or(Duration::ZERO),
                 pinned: model.pinned(),
                 keep_alive_seconds: model.keep_alive_override,
+                limits: model.info.limits,
             })
             .collect();
         summaries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1663,6 +1690,7 @@ mod tests {
             host: ModelHost::Engine,
             description: None,
             has_own_tool_format: None,
+            limits: None,
         };
         table.insert(
             name.to_string(),

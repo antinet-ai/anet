@@ -320,7 +320,7 @@ pub(super) async fn import(
         let staged_directory = staging.path().to_path_buf();
         let session_for_import = session.clone();
         let pulled = source.clone();
-        let check_settings = settings.clone();
+        let check_settings = settings.clone().for_model(&description.name);
         let budget_bytes = state.budget.memory_bytes();
         let store = Arc::clone(&state.store);
         let role = role.clone();

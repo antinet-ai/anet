@@ -344,6 +344,7 @@ mod tests {
             host: ModelHost::Board,
             description: None,
             has_own_tool_format: None,
+            limits: None,
         }
     }
 

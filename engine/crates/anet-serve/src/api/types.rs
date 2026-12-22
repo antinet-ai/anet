@@ -4,6 +4,7 @@
 //! ignored, never passed on.
 
 use super::stream::FinishReason;
+use anet_trust::ModelLimits;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -225,6 +226,14 @@ pub struct ModelObject {
     /// (specs/0170, TCL-1); absent for a model without chat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has_own_tool_format: Option<bool>,
+    /// What the model is served with: a loaded model's are those it was
+    /// loaded with (specs/0171, CDA-14).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<ModelLimits>,
+    /// What a loaded model is given when it is loaded again, where that
+    /// differs from `limits`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits_when_loaded_again: Option<ModelLimits>,
     /// What the model's file says about itself (specs/0156, CMD-15);
     /// absent for a model whose file is not GGUF.
     #[serde(flatten)]

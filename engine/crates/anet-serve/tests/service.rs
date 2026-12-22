@@ -423,6 +423,7 @@ impl StubEngine {
             host: anet_serve::engine::ModelHost::Engine,
             description: None,
             has_own_tool_format: None,
+            limits: None,
         }
     }
 }
@@ -609,6 +610,7 @@ impl Engine for StubEngine {
                 idle: Duration::ZERO,
                 pinned: false,
                 keep_alive_seconds: None,
+                limits: None,
             }]
         } else {
             Vec::new()

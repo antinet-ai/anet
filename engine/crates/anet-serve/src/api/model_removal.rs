@@ -78,6 +78,7 @@ fn remove_every_version(
             digest: bundle.digest.to_string(),
         });
     }
+    state.access.forget_removed_model_limits(session, &name)?;
     Ok(RemovedModel {
         model: name,
         removed,
