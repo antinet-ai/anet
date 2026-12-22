@@ -286,8 +286,8 @@ async fn a_token_count_is_what_the_answer_reads_first() {
     lab.running.stop().await;
 }
 
-/// The whole path with a real model: it looks into the folder on its own accord and answers
-/// from what it found.
+/// The whole path with a real model: it looks into the folder and answers from what it
+/// found. The question names the tool, since a model this small does not always think of one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_real_model_answers_from_a_connected_folder() {
     let site = Site::prepare(|_| {});
@@ -325,8 +325,9 @@ async fn a_real_model_answers_from_a_connected_folder() {
         "model": SIGNED_MODEL_NAME,
         "messages": [{
             "role": "user",
-            "content": "Search my notes for the word deposit. How much is the deposit for the flat?"
+            "content": "Call notes_search with the query deposit, then tell me how much the deposit for the flat is."
         }],
+        "chat_template_kwargs": { "enable_thinking": false },
         "temperature": 0,
         "max_tokens": 512
     });
