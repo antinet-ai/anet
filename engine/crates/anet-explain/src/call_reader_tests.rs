@@ -192,3 +192,47 @@ fn text_is_not_read_again_while_no_call_has_begun() {
     }
     assert_eq!(reader.read_bytes, 0);
 }
+
+/// Calls in the formats of published models, read with the templates in the folder
+/// `ANET_TEST_TOOL_TEMPLATES` names, so that no model's own text is copied into the repository.
+#[test]
+#[ignore = "needs a folder of chat templates"]
+fn calls_in_published_formats_are_read() {
+    let folder = std::env::var_os("ANET_TEST_TOOL_TEMPLATES")
+        .expect("Set ANET_TEST_TOOL_TEMPLATES to a folder of .jinja files");
+    let answers = [
+        (
+            "openai-gpt-oss-120b",
+            "<|channel|>analysis<|message|>Look it up.<|end|><|start|>assistant<|channel|>commentary to=functions.find_invoice <|constrain|>json<|message|>{\"item\":\"bike\"}",
+        ),
+        (
+            "openai-gpt-oss-120b",
+            "<|channel|>analysis<|message|>Look it up.<|end|><|start|>assistant to=functions.find_invoice<|channel|>commentary json<|message|>{\"item\":\"bike\"}",
+        ),
+        (
+            "LFM2.5-8B-A1B",
+            "<|tool_call_start|>[find_invoice(item=\"bike\")]<|tool_call_end|>",
+        ),
+        (
+            "Qwen-Qwen3-0.6B",
+            "<think>\nLook it up.\n</think>\n\n<tool_call>\n{\"name\": \"find_invoice\", \"arguments\": {\"item\": \"bike\"}}\n</tool_call>",
+        ),
+        (
+            "Qwen3-Coder",
+            "<tool_call>\n<function=find_invoice>\n<parameter=item>\nbike\n</parameter>\n</function>\n</tool_call>",
+        ),
+        (
+            "unsloth-mistral-Devstral-Small-2507",
+            "[TOOL_CALLS]find_invoice[ARGS]{\"item\": \"bike\"}",
+        ),
+        (
+            "meta-llama-Llama-3.1-8B-Instruct",
+            "{\"name\": \"find_invoice\", \"parameters\": {\"item\": \"bike\"}}",
+        ),
+    ];
+    for (model, answer) in answers {
+        let path = std::path::Path::new(&folder).join(format!("{model}.jinja"));
+        let template = std::fs::read_to_string(path).expect("the template");
+        assert_eq!(read(&template, answer, false).calls, [call("bike")], "{model}");
+    }
+}

@@ -65,6 +65,18 @@ A model stays loaded for two hours after its last request (`serve.keep_alive_sec
 
 `anet setup` chooses where a new site's language models run (`serve.device`): a CUDA build that finds a discrete NVIDIA card with a new enough driver starts the site on the GPU, and every other build starts it on the CPU. Setup says which it chose and why, and a ConfigureAdmin changes it with `PUT /v1/settings`.
 
+## Tool calls
+
+An app sends the tools it offers with a request, and the model answers in text or asks for one of them to be called. This works on `/v1/chat/completions`, `/v1/messages`, `/v1/responses` and `/api/chat`, whole or streamed.
+
+A model that was trained to call tools is given them, and is read, in its own format, which its file carries in the chat template. `anet show <model>` says so on the line `tool calls`, and `GET /v1/models` in `has_own_tool_format`. Any other language model is given the tools in one format the engine supplies.
+
+- While `tool_choice` is `auto`, the model writes freely until it starts a call, and from there it can only write a call to one of the offered tools. With `required` (`any` on `/v1/messages`) or a named tool, the call is started for it as soon as its thinking ends.
+- Every call is checked against the request's tools and the tool's own schema before it is sent. A call that does not pass ends the request with an error and is never passed on. References inside a tool's schema (`"$ref": "#/$defs/..."`) are followed.
+- In a stream, text and reasoning arrive as they are written and each call arrives whole. An answer that reaches `max_tokens` inside a call ends with `length` and carries the text before it, without the unfinished call.
+- A stop string ends the answer's text and never cuts a call's arguments.
+- Text in a tool, a call or a result that spells one of the model's own markers is refused with `tool_marker_in_tool_text`, because the model could not tell it from a real call.
+
 ## Reranking
 
 `POST /v1/rerank` (also `POST /rerank`) scores each document against a query with a reranker and answers best first, in the request and answer shape retrieval tools already use for reranking:
