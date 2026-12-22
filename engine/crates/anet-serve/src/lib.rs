@@ -19,6 +19,7 @@ pub mod loopback;
 pub mod metrics;
 pub mod npu_card;
 pub mod peer;
+pub mod process;
 pub mod scheduler;
 pub mod service;
 pub mod sessions;
@@ -35,5 +36,6 @@ pub use engine::{
 pub use errors::ServeError;
 pub use lm_worker::LmWorkerConfig;
 pub use npu_card::NpuCardConfig;
+pub use process::build_mark;
 pub use service::{EngineParts, Service};
 pub use worker::{WorkerConfig, WorkerEngine};

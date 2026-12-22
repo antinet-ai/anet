@@ -295,6 +295,12 @@ impl Client {
         .await
     }
 
+    /// Removes every stored version of the model `name` (specs/0156, CMD-7).
+    pub async fn remove_model(&mut self, name: &str) -> Result<serde_json::Value, AnetError> {
+        self.request_json("DELETE", &format!("/v1/models/{}", segment(name)), None)
+            .await
+    }
+
     pub async fn status(&mut self) -> Result<serde_json::Value, AnetError> {
         self.request_json("GET", "/v1/status", None).await
     }

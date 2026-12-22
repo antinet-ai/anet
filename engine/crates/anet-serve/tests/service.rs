@@ -397,6 +397,7 @@ impl StubEngine {
             media: Vec::new(),
             prefix_store_megabytes: 0,
             host: anet_serve::engine::ModelHost::Engine,
+            description: None,
         }
     }
 }

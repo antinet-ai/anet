@@ -341,6 +341,7 @@ mod tests {
             media: Vec::new(),
             prefix_store_megabytes: 0,
             host: ModelHost::Board,
+            description: None,
         }
     }
 

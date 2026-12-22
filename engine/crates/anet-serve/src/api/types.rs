@@ -218,6 +218,32 @@ pub struct ModelObject {
     /// for a text-only model (specs/0026, VIS-8).
     pub media: Vec<&'static str>,
     pub loaded: bool,
+    /// What the model's file says about itself (specs/0156, CMD-15);
+    /// absent for a model whose file is not GGUF.
+    #[serde(flatten)]
+    pub description: Option<ModelDescriptionFields>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ModelDescriptionFields {
+    pub family: String,
+    pub parameters: u64,
+    pub parameter_size: String,
+    pub quantization: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_length: Option<u32>,
+}
+
+impl From<anet_gguf::ModelDescription> for ModelDescriptionFields {
+    fn from(description: anet_gguf::ModelDescription) -> Self {
+        Self {
+            parameter_size: description.parameter_size(),
+            family: description.family,
+            parameters: description.parameters,
+            quantization: description.quantization,
+            context_length: description.context_length,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -306,6 +332,34 @@ pub struct StatusResponse {
     /// Whether `anet pull` may bring models in (specs/0147, TWI-6), so the
     /// command can say so before it downloads anything.
     pub allow_pull: bool,
+    /// The signed release the service runs from; `None` for a development
+    /// build (specs/0156, CMD-15).
+    pub release: Option<u64>,
+    /// `crate::build_mark` of the service's executable, by which a command
+    /// tells whether the service is its own build (CMD-14).
+    pub build: String,
+    /// Whether a command started the service in the background.
+    pub background: bool,
+    pub profile: &'static str,
+}
+
+/// `DELETE /v1/models/{name}` (specs/0156, CMD-7).
+#[derive(Debug, Serialize)]
+pub struct RemovedModel {
+    pub model: String,
+    pub removed: Vec<RemovedVersion>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RemovedVersion {
+    pub version: u64,
+    pub digest: String,
+}
+
+/// `POST /v1/service/stop` (specs/0156, CMD-11).
+#[derive(Debug, Serialize)]
+pub struct StoppingResponse {
+    pub stopping: bool,
 }
 
 /// `POST /v1/embeddings` (VEN-22): `input` is read as JSON so that a

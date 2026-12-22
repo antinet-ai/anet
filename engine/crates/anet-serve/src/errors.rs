@@ -14,7 +14,7 @@ pub enum ServeError {
     #[error(transparent)]
     Access(#[from] AccessError),
     #[error(transparent)]
-    Store(#[from] StoreError),
+    Store(StoreError),
     #[error(transparent)]
     Sign(#[from] SignError),
     #[error(transparent)]
@@ -22,7 +22,7 @@ pub enum ServeError {
     #[error(transparent)]
     Key(#[from] KeyError),
     #[error("The model could not be loaded: {0}")]
-    Load(#[from] LoadModelError),
+    Load(#[source] LoadModelError),
     #[error("The model's chat worker could not start: {0}")]
     Worker(#[from] InitWorkerError),
     #[error("Request field {field} is not allowed: {reason}")]
@@ -63,6 +63,12 @@ pub enum ServeError {
     },
     #[error("Model {0:?} is pinned by a loaded task and cannot be unloaded")]
     ModelPinned(String),
+    #[error("Model {0:?} is answering a request; remove it once the request ends")]
+    ModelAnswering(String),
+    #[error(
+        "Only a personal site's service stops when asked over its own socket; stop this one where it was started, or with the operating system's service manager"
+    )]
+    StopNotOffered,
     #[error("The embedding failed: {0}")]
     Embed(#[from] EmbedError),
     #[error("No task is named {0:?}")]
@@ -178,6 +184,26 @@ pub enum ServeError {
     CrossSiteRequest,
 }
 
+/// A caller without the permission is refused as such wherever the check
+/// stands, instead of being told that a load or the store failed.
+impl From<LoadModelError> for ServeError {
+    fn from(error: LoadModelError) -> Self {
+        match error {
+            LoadModelError::Access(refusal) => ServeError::Access(refusal),
+            other => ServeError::Load(other),
+        }
+    }
+}
+
+impl From<StoreError> for ServeError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::Access(refusal) => ServeError::Access(refusal),
+            other => ServeError::Store(other),
+        }
+    }
+}
+
 impl ServeError {
     pub fn io(
         action: &'static str,
@@ -198,6 +224,7 @@ impl ServeError {
             ServeError::Access(AccessError::Refused { .. })
             | ServeError::Pipeline(PipelineError::Access(AccessError::Refused { .. }))
             | ServeError::Records(RecordsError::Access(AccessError::Refused { .. }))
+            | ServeError::StopNotOffered
             | ServeError::CrossSiteRequest => 403,
             ServeError::Access(AccessError::Settings { .. }) => 400,
             ServeError::Access(
@@ -230,6 +257,7 @@ impl ServeError {
             ServeError::Store(StoreError::BundleNotFound(_)) => 404,
             ServeError::Store(StoreError::BundleLoaded(_) | StoreError::BundleIsBase { .. }) => 409,
             ServeError::ModelPinned(_)
+            | ServeError::ModelAnswering(_)
             | ServeError::TaskNotLoaded(_)
             | ServeError::TaskInUse(_)
             | ServeError::TypedModelNotLoaded(_)
@@ -329,6 +357,8 @@ impl ServeError {
             ServeError::Engine(_) => "engine",
             ServeError::ModelRole { .. } => "model_role",
             ServeError::ModelPinned(_) => "model_pinned",
+            ServeError::ModelAnswering(_) => "model_answering",
+            ServeError::StopNotOffered => "stop_not_offered",
             ServeError::Embed(_) => "embed",
             ServeError::UnknownTask(_) => "unknown_task",
             ServeError::TaskNotReady { .. } => "task_not_ready",

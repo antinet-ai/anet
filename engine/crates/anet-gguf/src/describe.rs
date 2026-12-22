@@ -161,7 +161,10 @@ mod tests {
     fn a_header_is_described_by_what_it_states() {
         let described = ModelDescription::of_header(&header(
             &[
-                ("general.architecture", MetadataValue::String("qwen3".into())),
+                (
+                    "general.architecture",
+                    MetadataValue::String("qwen3".into()),
+                ),
                 ("general.file_type", MetadataValue::U32(15)),
                 ("qwen3.context_length", MetadataValue::U32(40_960)),
             ],

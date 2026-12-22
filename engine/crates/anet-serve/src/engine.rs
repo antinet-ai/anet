@@ -17,7 +17,7 @@ use anet_explain::embed::{Embedding, EmbeddingHandle};
 use anet_explain::engine_loop::{ModelEngine, RequestClass};
 use anet_explain::errors::{EmbedError, LoadModelError, RequestError};
 use anet_explain::llm::{ComputeDevice, get_model};
-use anet_explain::memory::LoadEstimate;
+use anet_explain::memory::{LoadEstimate, RepackCpu};
 use anet_explain::prefix_park::{ParkTag, PrefixPark};
 use anet_explain::rank::{RankRequest, RankedDocument};
 use anet_explain::sampler_config::SamplerConfig;
@@ -59,6 +59,9 @@ pub struct ModelInfo {
     /// Where the model runs: the engine, the NPU card worker (specs/0094,
     /// CCR-1) or a language worker (specs/0100 ILM-4, specs/0107 NAB-6).
     pub host: ModelHost,
+    /// What the model's file says about itself (specs/0156, CMD-15);
+    /// `None` for a model whose file is not GGUF.
+    pub description: Option<anet_gguf::ModelDescription>,
 }
 
 /// The runtime a language model loads in.
@@ -849,17 +852,21 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         } else {
             NonZeroU32::new(settings.sequences_per_model).unwrap_or(NonZeroU32::MIN)
         };
-        let part_paths = summary
-            .part_paths
-            .iter()
-            .map(PathBuf::as_path)
-            .collect::<Vec<_>>();
-        let estimate =
-            LoadEstimate::for_files(&part_paths, repack, settings.context_tokens, sequences)
-                .map_err(|error| ServeError::Estimate {
-                    model: name.to_string(),
-                    error,
-                })?;
+        let unreadable = |error: anet_explain::errors::MemoryError| ServeError::Estimate {
+            model: name.to_string(),
+            error,
+        };
+        let header = merged_header(&summary.part_paths).map_err(unreadable)?;
+        let description = anet_gguf::ModelDescription::of_header(&header)
+            .map_err(|error| unreadable(anet_explain::errors::MemoryError::from(error)))?;
+        let estimate = LoadEstimate::for_header(
+            &header,
+            &RepackCpu::of_build(),
+            repack,
+            settings.context_tokens,
+            sequences,
+        )
+        .map_err(unreadable)?;
         let kept_bytes = estimate.kept_reservation(anet_trust::MODEL_FILES_ARE_SEALED_COPIES);
         // What the load holds at its peak beside what it keeps (specs/0137,
         // CVL-5): one chunk and the digest list where a CPU language model
@@ -923,6 +930,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             media,
             prefix_store_megabytes,
             host: ModelHost::Engine,
+            description: Some(description),
         })
     }
 
@@ -1164,6 +1172,7 @@ fn board_model_info(name: &str, summary: BundleSummary, loaded: bool) -> ModelIn
         media: Vec::new(),
         prefix_store_megabytes: 0,
         host: ModelHost::Board,
+        description: None,
     }
 }
 
@@ -1185,6 +1194,7 @@ pub(crate) fn card_listing(
         media,
         prefix_store_megabytes: 0,
         host: ModelHost::NpuCard,
+        description: None,
     }
 }
 
@@ -1217,7 +1227,19 @@ fn language_model_info(
         media: Vec::new(),
         prefix_store_megabytes: 0,
         host: ModelHost::LanguageWorker(runtime),
+        description: None,
     })
+}
+
+/// The header of a model whose tensors may be split over several files.
+fn merged_header(
+    parts: &[PathBuf],
+) -> Result<anet_gguf::GgufHeader, anet_explain::errors::MemoryError> {
+    let headers = parts
+        .iter()
+        .map(|part| anet_gguf::read(part))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(anet_gguf::split::merge_split_parts(headers)?)
 }
 
 /// The media a projector's header says it reads (specs/0026, VIS-8).
@@ -1635,6 +1657,7 @@ mod tests {
             media: Vec::new(),
             prefix_store_megabytes: 0,
             host: ModelHost::Engine,
+            description: None,
         };
         table.insert(
             name.to_string(),

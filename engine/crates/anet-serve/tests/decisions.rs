@@ -279,7 +279,14 @@ async fn tasks_are_listed_configured_loaded_and_unloaded(
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["error"]["type"], "model_pinned");
+    // specs/0156, CMD-7: nor is it removed by its name.
+    let (status, body) = engineer
+        .request("DELETE", &format!("/v1/models/{EXPLANATION_MODEL}"), None)
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["type"], "model_pinned");
     assert!(events_named(&site.site, &running.log, "model_unloaded").is_empty());
+    assert!(events_named(&site.site, &running.log, "bundle_removed").is_empty());
 
     // Settings that do not build the task are named at load (VEN-1).
     let unload_path = format!("/v1/tasks/{TASK_NAME}/unload");

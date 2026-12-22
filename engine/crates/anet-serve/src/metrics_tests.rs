@@ -150,10 +150,10 @@ fn a_large_page_is_written_quickly() {
         );
     }
     let gauges = gauges();
-    // The fastest of five writes is the writer's own cost: the test runs
-    // beside the crate's other tests, whose model loads can take the CPU
-    // away from any single write.
-    let fastest = (0..5)
+    // The fastest of fifty writes is the writer's own cost: the test runs
+    // beside other suites, whose model loads can take the CPU away from
+    // any single write.
+    let fastest = (0..50)
         .map(|_| {
             let started = std::time::Instant::now();
             let page = metrics.render(&gauges);

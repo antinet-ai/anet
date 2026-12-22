@@ -74,7 +74,7 @@ pub struct RemovedBundle {
 /// runners load, and the tasks' models and runtimes. A typed model's
 /// runtime is not told apart, so every typed runtime bundle counts as in
 /// use while any typed model is loaded.
-fn bundles_in_use(
+pub(super) fn bundles_in_use(
     state: &AppState,
     session: &Session,
 ) -> Result<BTreeSet<Sha256Digest>, ServeError> {

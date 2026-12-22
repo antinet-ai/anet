@@ -13,7 +13,7 @@ use anet_trust::access::{Action, Resource};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use bytes::Bytes;
 use reply::Shape;
@@ -100,6 +100,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/embed", post(embed))
         .route("/api/embeddings", post(embeddings_single))
         .route("/api/pull", post(pull_by_command))
+        .route("/api/delete", delete(remove))
 }
 
 /// The service never downloads (specs/0147, TWI-15), so an app that asks it
@@ -137,6 +138,36 @@ fn capabilities(info: &crate::engine::ModelInfo) -> Vec<&'static str> {
     capabilities
 }
 
+/// The details apps show beside a model's name (specs/0156, CMD-15).
+fn details(info: &crate::engine::ModelInfo) -> Value {
+    match &info.description {
+        Some(description) => json!({
+            "format": "gguf",
+            "family": description.family,
+            "families": [description.family],
+            "parameter_size": description.parameter_size(),
+            "quantization_level": description.quantization,
+        }),
+        None => json!({}),
+    }
+}
+
+fn model_info(info: &crate::engine::ModelInfo) -> Value {
+    let mut stated = json!({
+        "anet.digest": digest_of(info),
+        "anet.version": info.version,
+        "anet.signer": info.signer,
+    });
+    if let Some(description) = &info.description {
+        stated["general.architecture"] = json!(description.family);
+        stated["general.parameter_count"] = json!(description.parameters);
+        if let Some(context_length) = description.context_length {
+            stated[format!("{}.context_length", description.family)] = json!(context_length);
+        }
+    }
+    stated
+}
+
 async fn tags(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
@@ -156,7 +187,7 @@ async fn tags(
                 "modified_at": reply::now(),
                 "size": info.bytes,
                 "digest": digest_of(info),
-                "details": { "format": "gguf" },
+                "details": details(info),
                 "capabilities": capabilities(info),
             })
         })
@@ -164,12 +195,39 @@ async fn tags(
     Ok(Json(json!({ "models": listed })))
 }
 
+/// A request about one model, which older apps name in `name`.
 #[derive(Deserialize)]
-struct ShowRequest {
+struct NamedModelRequest {
     #[serde(default)]
     model: String,
     #[serde(default)]
     name: String,
+}
+
+impl NamedModelRequest {
+    fn requested(self) -> String {
+        if self.model.is_empty() {
+            self.name
+        } else {
+            self.model
+        }
+    }
+}
+
+/// `DELETE /api/delete` (specs/0156, CMD-7).
+async fn remove(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode, LocalError> {
+    let settings = state.settings();
+    let session = state.authenticate(&connection, &headers)?;
+    let request: NamedModelRequest =
+        state.refuse_recorded(&session, parse_body(&body, &settings))?;
+    let name = store_model_name(&request.requested());
+    super::model_removal::remove_model(&state, &connection, &headers, name).await?;
+    Ok(StatusCode::OK)
 }
 
 async fn show(
@@ -180,12 +238,9 @@ async fn show(
 ) -> Result<Json<Value>, LocalError> {
     let settings = state.settings();
     let session = state.authenticate(&connection, &headers)?;
-    let request: ShowRequest = state.refuse_recorded(&session, parse_body(&body, &settings))?;
-    let requested = if request.model.is_empty() {
-        request.name
-    } else {
-        request.model
-    };
+    let request: NamedModelRequest =
+        state.refuse_recorded(&session, parse_body(&body, &settings))?;
+    let requested = request.requested();
     let name = store_model_name(&requested);
     let models = state
         .engine
@@ -196,8 +251,8 @@ async fn show(
         .find(|info| info.name == name)
         .ok_or_else(|| ServeError::UnknownModel(requested.clone()))?;
     Ok(Json(json!({
-        "details": { "format": "gguf" },
-        "model_info": { "anet.digest": digest_of(info), "anet.version": info.version, "anet.signer": info.signer },
+        "details": details(info),
+        "model_info": model_info(info),
         "capabilities": capabilities(info),
         "modified_at": reply::now(),
     })))
@@ -241,7 +296,7 @@ async fn running_models(
                 "model": info.name,
                 "size": info.estimated_bytes,
                 "digest": digest_of(info),
-                "details": { "format": "gguf" },
+                "details": details(info),
                 "expires_at": expires_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             }))
         })

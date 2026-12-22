@@ -11,6 +11,7 @@ use crate::errors::ServeError;
 use crate::listener::{PeerListener, TlsListener};
 use crate::npu_card::CardWorkers;
 use crate::peer::ConnectionInfo;
+use crate::process::ServiceProcess;
 use crate::scheduler::ModelQueues;
 use crate::sessions::ConnectionSessions;
 use crate::worker::WorkerEngine;
@@ -217,7 +218,12 @@ impl Service {
             card_workers.clone(),
         ));
         let state = state.with_transcriptions(transcriptions);
-        let state = state.with_console(config.console);
+        let state =
+            state
+                .with_console(config.console)
+                .with_process(ServiceProcess::of_this_process(
+                    config.release.map(|release| release.number),
+                )?);
         Ok(Self {
             state,
             closed_rx,
@@ -228,6 +234,16 @@ impl Service {
             network,
             local_api: config.local_api,
         })
+    }
+
+    /// Reports the service as one a command started in the background for a
+    /// personal site (specs/0156, CMD-14).
+    pub fn in_background(self) -> Self {
+        let process = self.state.process.in_background();
+        Self {
+            state: self.state.with_process(process),
+            ..self
+        }
     }
 
     pub fn state(&self) -> &AppState {
@@ -452,8 +468,12 @@ async fn serve_until_stopped(
     running.keep_alive = Some(tokio::spawn(keep_alive_loop(state.clone())));
     let app = router(state.clone());
     let stop = running.stop.clone();
+    let process = Arc::clone(&state.process);
     running.stop_relay = Some(tokio::spawn(async move {
-        shutdown.await;
+        tokio::select! {
+            () = shutdown => {}
+            () = process.asked_to_stop() => {}
+        }
         stop.send_replace(true);
     }));
     if let Some(network) = network {

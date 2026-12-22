@@ -19,11 +19,13 @@ pub use local::store_model_name;
 pub mod messages;
 mod model_import;
 pub mod model_kind;
+mod model_removal;
 pub mod program_requests;
 mod pull_check;
 pub mod records;
 pub mod rerank;
 pub mod responses;
+mod service_stop;
 mod signed_bundle;
 pub mod stream;
 pub mod tasks;
@@ -36,6 +38,7 @@ use crate::decisions::Tasks;
 use crate::engine::{CompletionHandle, Engine, UnloadReason};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
+use crate::process::ServiceProcess;
 use crate::scheduler::ModelQueues;
 use crate::sessions::ConnectionSessions;
 use anet_explain::EngineBudget;
@@ -78,6 +81,9 @@ pub struct AppState {
     pub typed: Arc<crate::typed::TypedModels>,
     /// The speech-to-text models (specs/0097).
     pub transcriptions: Arc<crate::transcription::Transcriptions>,
+    /// The process this service runs in, and how it is asked to stop
+    /// (specs/0156, CMD-11, CMD-14).
+    pub(crate) process: Arc<ServiceProcess>,
     /// One language or embedding model import at a time (specs/0067, TMF-8).
     model_import: Arc<tokio::sync::Mutex<()>>,
     in_flight: Arc<Mutex<HashMap<SessionId, u32>>>,
@@ -143,6 +149,7 @@ impl AppState {
             started: Instant::now(),
             console: None,
             typed,
+            process: Arc::default(),
             model_import: Arc::new(tokio::sync::Mutex::new(())),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -160,6 +167,13 @@ impl AppState {
 
     pub(crate) fn with_console(self, console: Option<PathBuf>) -> Self {
         Self { console, ..self }
+    }
+
+    pub(crate) fn with_process(self, process: ServiceProcess) -> Self {
+        Self {
+            process: Arc::new(process),
+            ..self
+        }
     }
 
     pub(crate) fn with_typed(self, typed: Arc<crate::typed::TypedModels>) -> Self {
@@ -393,7 +407,9 @@ pub fn router(state: AppState) -> Router {
             "/v1/models/import",
             post(model_import::import).layer(DefaultBodyLimit::disable()),
         )
+        .route("/v1/models/{name}", delete(model_removal::remove))
         .route("/v1/status", get(status))
+        .route("/v1/service/stop", post(service_stop::stop))
         .route("/metrics", get(metrics_page))
         .route("/v1/board/key", get(board::device_key))
         .route(
@@ -624,6 +640,7 @@ fn model_object(info: crate::engine::ModelInfo) -> ModelObject {
         estimated_bytes: info.estimated_bytes,
         loaded: info.loaded,
         media: info.media,
+        description: info.description.map(Into::into),
     }
 }
 
@@ -734,6 +751,10 @@ async fn status(
         threads: state.budget.threads().get(),
         waiting: state.queues.waiting(),
         allow_pull: state.settings().allow_pull,
+        release: state.process.release,
+        build: state.process.build.clone(),
+        background: state.process.background,
+        profile: state.access.settings().profile.name(),
     }))
 }
 
