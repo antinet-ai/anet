@@ -616,7 +616,13 @@ impl<R: Read> Parser<R> {
             });
         }
 
-        let data_offset = pad(self.consumed, alignment)?;
+        // A split model's first part may hold no tensor and then ends without
+        // the padding that would lead to a data section; the runtime accepts it.
+        let data_offset = if tensors.is_empty() {
+            self.consumed
+        } else {
+            pad(self.consumed, alignment)?
+        };
         let data_size = tensors
             .last()
             .map(|tensor| tensor.offset + tensor.bytes)
@@ -871,6 +877,23 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// specs/0154: a split model's first part may hold the metadata alone
+    /// and end with it, as the published writer leaves it; a file with a
+    /// tensor still needs its data section.
+    #[test]
+    fn a_file_without_tensors_may_end_with_its_metadata() {
+        let mut key_values = Vec::new();
+        test_support::key_string(&mut key_values, "general.architecture", "llama");
+        let padded = test_support::file(&key_values, 1, &[]);
+        let metadata_end = 24 + key_values.len();
+        assert_ne!(metadata_end % 32, 0, "the test needs an unaligned end");
+        let header = parse(&padded[..metadata_end]).expect("Failed to parse the metadata alone");
+        assert!(header.tensors.is_empty());
+        assert_eq!(header.data_offset, metadata_end as u64);
+        assert_eq!(header.data_size, 0);
+        assert_eq!(parse(&padded).unwrap().metadata, header.metadata);
     }
 
     /// MEM-1: every refusal is typed, and a truncated or oversized header

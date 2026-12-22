@@ -5,7 +5,8 @@ use aws_lc_rs::digest::{SHA256, digest};
 
 /// A small GGUF file as a split writer makes one: `split.no`,
 /// `split.count`, and on the first part `split.tensors.count`, then
-/// tensors of four f32 values each, but no model metadata.
+/// tensors of four f32 values each, but no model metadata. One without
+/// tensors ends with its metadata, unpadded.
 pub(crate) fn gguf(split: Option<(u16, u16, i32)>, tensors: &[&str]) -> Vec<u8> {
     fn string(out: &mut Vec<u8>, text: &str) {
         out.extend_from_slice(&(text.len() as u64).to_le_bytes());
@@ -38,6 +39,9 @@ pub(crate) fn gguf(split: Option<(u16, u16, i32)>, tensors: &[&str]) -> Vec<u8> 
         out.extend_from_slice(&4u64.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&(index as u64 * 32).to_le_bytes());
+    }
+    if tensors.is_empty() {
+        return out;
     }
     let data_offset = out.len().div_ceil(32) * 32;
     out.resize(data_offset + tensors.len() * 32, 0);

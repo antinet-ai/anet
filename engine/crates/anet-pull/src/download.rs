@@ -206,6 +206,24 @@ mod tests {
         assert!(expected.iter().all(|path| path.exists()));
     }
 
+    /// SPL-12: published sets often hold the metadata alone in the first
+    /// part, which then ends without padding.
+    #[tokio::test]
+    async fn a_first_part_with_the_metadata_alone_passes_with_its_set() {
+        let metadata_only = gguf(Some((0, 3, 4)), &[]);
+        assert_ne!(metadata_only.len() % 32, 0);
+        let folder = tempfile::tempdir().unwrap();
+        let parts = downloaded(
+            folder.path(),
+            &[
+                metadata_only,
+                gguf(Some((1, 3, 4)), &["a", "b"]),
+                gguf(Some((2, 3, 4)), &["c", "d"]),
+            ],
+        );
+        assert_eq!(check_set(parts).await.unwrap().len(), 3);
+    }
+
     #[tokio::test]
     async fn a_whole_file_is_a_set_of_one() {
         let folder = tempfile::tempdir().unwrap();
