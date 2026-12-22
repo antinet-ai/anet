@@ -390,7 +390,9 @@ impl ServeError {
             ServeError::Refused(Refusal::AudioSampleRate { .. }) => "audio_sample_rate",
             ServeError::Refused(Refusal::MediaMarkerInContent) => "media_marker_in_content",
             ServeError::Refused(Refusal::ToolMarkerInToolText) => "tool_marker_in_tool_text",
-            ServeError::Refused(Refusal::ConversationTooLong { .. }) => "conversation_too_long",
+            ServeError::Refused(
+                Refusal::ConversationTooLong { .. } | Refusal::NoRoomForTheAnswer { .. },
+            ) => "conversation_too_long",
             ServeError::Refused(Refusal::UnreadableReasoningInHistory { .. }) => {
                 "unreadable_reasoning_in_history"
             }

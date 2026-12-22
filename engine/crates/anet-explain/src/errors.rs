@@ -216,6 +216,10 @@ pub enum Refusal {
         "The conversation takes {tokens} tokens, more than the model's context of {context} even after dropping the earlier turns it may drop; shorten or summarise it"
     )]
     ConversationTooLong { tokens: u64, context: u32 },
+    // The wording is what coding agents look for before they summarise a
+    // conversation and go on (specs/0171, CDA-22).
+    #[error("prompt is too long: {tokens} tokens > {context} maximum")]
+    NoRoomForTheAnswer { tokens: u64, context: u32 },
     #[error(
         "Assistant message {message} of the history holds the model's reasoning markup in a form the engine cannot read; send its reasoning apart from its content"
     )]

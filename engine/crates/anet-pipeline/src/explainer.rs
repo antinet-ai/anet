@@ -160,6 +160,7 @@ impl Explainer for ModelExplainer {
             max_response_tokens: Some(self.cap),
             template_variables: Some(HashMap::from([(THINKING_VARIABLE.to_string(), false)])),
             fresh_context: true,
+            refuse_without_room_for: None,
             owner: EXPLAINER_OWNER.to_string(),
         };
         let prompt_tokens = self

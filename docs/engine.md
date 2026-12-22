@@ -77,6 +77,21 @@ A model that was trained to call tools is given them, and is read, in its own fo
 - A stop string ends the answer's text and never cuts a call's arguments.
 - Text in a tool, a call or a result that spells one of the model's own markers is refused with `tool_marker_in_tool_text`, because the model could not tell it from a real call.
 
+## Coding agents
+
+`anet code claude [model]` starts the Claude Code you have installed, in the current folder and terminal, on a model this site serves. `anet code` alone lists the agents this release starts and whether each is on the `PATH`. What follows `--` goes to the agent as it is, as in `anet code claude qwen3:4b -- -p "Fix the failing test"`.
+
+- Without a model the command takes the largest one here that has a tool format of its own and fits. A named model that is not here is downloaded first, as `anet chat` does.
+- The model gets the largest context of 65,536, 49,152 and 32,768 tokens it was trained for and the engine's memory holds, or the one `--context` names, and answers of at most an eighth of it. These limits are the model's own (`serve.model_limits`) and stay until `anet code --reset <model>`; `anet show <model>` states them, and other models keep the site's.
+- On an enterprise site an administrator does this once for a model with `anet code --prepare <model> --as <administrator>`, and the account that runs the agent is added with `anet program add`.
+- None of the agent's configuration files is changed. Its settings for the run are in a private file that goes when it ends, so starting the agent without `anet code` works as before.
+- While it runs, the command listens on a port of `127.0.0.1` with a key made for that run, and passes on only chats and token counts for the one model, as your own account.
+- Where the site computes on the CPU or the context is below 49,152 tokens, the agent starts with its tools for running commands and reading, editing and finding files, which leaves the prompt short. Name others with `-- --tools <names>`.
+- The agent is another maker's program with its own network access, and `--settings` is refused because a second settings file would send its requests elsewhere.
+- A conversation that outgrows the context is refused instead of losing its oldest turns, and the agent then summarises it and goes on. Any caller of `POST /v1/messages` gets the same with the header `anet-long-conversation: refuse`: the answer is 400 with `prompt is too long: <tokens> tokens > <context> maximum`.
+- The command never cuts another caller's answer: a model that is answering and would have to be loaded again with a longer context is left as it is, and the command says so. `POST /v1/models/unload` takes `"only_when_idle": true` for the same.
+- A file that spells one of the model's control tokens, such as a chat template, ends the conversation with a refusal once the agent has read it.
+
 ## Reranking
 
 `POST /v1/rerank` (also `POST /rerank`) scores each document against a query with a reranker and answers best first, in the request and answer shape retrieval tools already use for reranking:

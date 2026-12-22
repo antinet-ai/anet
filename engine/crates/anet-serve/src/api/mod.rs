@@ -17,6 +17,7 @@ pub mod embeddings;
 pub mod fuzzing;
 pub mod generated_mark;
 mod left_out;
+mod long_conversation;
 mod local;
 pub use local::store_model_name;
 pub mod messages;

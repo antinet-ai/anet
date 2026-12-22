@@ -92,6 +92,7 @@ fn request(user_message: String, max_tokens: u32) -> CompletionRequest {
         max_response_tokens: NonZeroU32::new(max_tokens),
         template_variables: Some(HashMap::from([("enable_thinking".to_string(), false)])),
         fresh_context: false,
+        refuse_without_room_for: None,
         owner: OWNER.to_string(),
     }
 }

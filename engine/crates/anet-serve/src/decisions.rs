@@ -871,6 +871,7 @@ impl Explainer for EngineExplainer {
                     )])),
                     keep_alive_seconds: None,
                     fresh_context: true,
+                    refuse_without_room_for: None,
                 },
             )
             .map_err(failed)?;

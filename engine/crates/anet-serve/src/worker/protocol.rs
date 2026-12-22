@@ -30,8 +30,10 @@ pub use anet_worker_channel::framing::{
 /// the further parts of a split model (specs/0154, SPL-5); version 12 the
 /// matrix library a load used (specs/0155, ACC-7); version 13 a request's
 /// tools and the calls of its answer (specs/0170, TCL-2, TCL-5); version 14
-/// whether a stopped completion's answer is complete (specs/0172, FIM-27).
-pub const PROTOCOL_VERSION: u32 = 14;
+/// whether a stopped completion's answer is complete (specs/0172, FIM-27);
+/// version 15 the refusal of a conversation that keeps its turns
+/// (specs/0171, CDA-22).
+pub const PROTOCOL_VERSION: u32 = 15;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -76,6 +78,7 @@ pub struct WireCompletion {
     pub media: Vec<WireMedia>,
     pub sampler: SamplerConfig,
     pub max_response_tokens: Option<NonZeroU32>,
+    pub refuse_without_room_for: Option<NonZeroU32>,
     pub template_variables: Option<HashMap<String, bool>>,
     pub fresh_context: bool,
     /// The principal the request was authorised for (specs/0063, PCH-2).
@@ -194,6 +197,7 @@ pub enum WireRefusal {
     MediaMarkerInContent,
     ToolMarkerInToolText,
     ConversationTooLong { tokens: u64, context: u32 },
+    NoRoomForTheAnswer { tokens: u64, context: u32 },
     UnreadableReasoningInHistory { message: u32 },
 }
 
@@ -215,6 +219,9 @@ impl From<Refusal> for WireRefusal {
             Refusal::ToolMarkerInToolText => Self::ToolMarkerInToolText,
             Refusal::ConversationTooLong { tokens, context } => {
                 Self::ConversationTooLong { tokens, context }
+            }
+            Refusal::NoRoomForTheAnswer { tokens, context } => {
+                Self::NoRoomForTheAnswer { tokens, context }
             }
             Refusal::UnreadableReasoningInHistory { message } => {
                 Self::UnreadableReasoningInHistory { message }
@@ -241,6 +248,9 @@ impl From<WireRefusal> for Refusal {
             WireRefusal::ToolMarkerInToolText => Self::ToolMarkerInToolText,
             WireRefusal::ConversationTooLong { tokens, context } => {
                 Self::ConversationTooLong { tokens, context }
+            }
+            WireRefusal::NoRoomForTheAnswer { tokens, context } => {
+                Self::NoRoomForTheAnswer { tokens, context }
             }
             WireRefusal::UnreadableReasoningInHistory { message } => {
                 Self::UnreadableReasoningInHistory { message }
@@ -541,6 +551,7 @@ pub fn encode_completion(request: CompletionRequest) -> (WireCompletion, Vec<Vec
             media,
             sampler: request.sampler_config,
             max_response_tokens: request.max_response_tokens,
+            refuse_without_room_for: request.refuse_without_room_for,
             template_variables: request.template_variables,
             fresh_context: request.fresh_context,
             owner: request.owner,
@@ -606,6 +617,7 @@ pub fn decode_completion(
         media,
         sampler_config: wire.sampler,
         max_response_tokens: wire.max_response_tokens,
+        refuse_without_room_for: wire.refuse_without_room_for,
         template_variables: wire.template_variables,
         fresh_context: wire.fresh_context,
         owner: wire.owner,
@@ -823,6 +835,7 @@ mod tests {
             max_response_tokens: NonZeroU32::new(9),
             template_variables: Some(HashMap::from([("enable_thinking".to_string(), false)])),
             fresh_context: true,
+            refuse_without_room_for: None,
             owner: "application".to_string(),
         };
         let (wire, blobs) = encode_completion(request.clone());
@@ -863,6 +876,7 @@ mod tests {
             max_response_tokens: NonZeroU32::new(9),
             template_variables: None,
             fresh_context: false,
+            refuse_without_room_for: None,
             owner: "application".to_string(),
         };
         let (wire, blobs) = encode_completion(request);
@@ -966,6 +980,7 @@ mod tests {
             max_response_tokens: NonZeroU32::new(9),
             template_variables: None,
             fresh_context: false,
+            refuse_without_room_for: None,
             owner: "application".to_string(),
         };
         let (wire, blobs) = encode_completion(request);

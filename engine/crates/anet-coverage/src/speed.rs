@@ -379,6 +379,7 @@ fn request(user_message: String, grammar: Option<GrammarSource>) -> CompletionRe
         max_response_tokens: Some(NonZeroU32::new(DECODED_TOKENS).expect("non-zero")),
         template_variables: Some(HashMap::from([("enable_thinking".to_string(), false)])),
         fresh_context: true,
+        refuse_without_room_for: None,
         owner: "coverage".to_string(),
     }
 }

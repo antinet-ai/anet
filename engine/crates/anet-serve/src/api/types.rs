@@ -41,6 +41,10 @@ pub struct ChatCompletionRequest {
     /// `output_config`; never read from a chat-completions request.
     #[serde(skip)]
     pub messages_thinking: Option<MessagesThinking>,
+    /// Set from the header of [`super::long_conversation`]; never read from
+    /// a chat-completions request.
+    #[serde(skip)]
+    pub refuse_without_room_for: Option<std::num::NonZeroU32>,
 }
 
 #[derive(Debug, Deserialize)]

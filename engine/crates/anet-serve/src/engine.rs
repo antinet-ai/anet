@@ -135,6 +135,8 @@ pub struct CompletionOptions {
     /// Clears the model's context before the prompt, so the completion
     /// reads from an empty cache (specs/0023, VEN-8).
     pub fresh_context: bool,
+    /// As [`CompletionRequest::refuse_without_room_for`].
+    pub refuse_without_room_for: Option<NonZeroU32>,
 }
 
 /// The unit vectors of one embeddings request and the tokens they took
@@ -580,6 +582,7 @@ fn completion_request(
         max_response_tokens: Some(options.max_tokens),
         template_variables: options.template_variables,
         fresh_context: options.fresh_context,
+        refuse_without_room_for: options.refuse_without_room_for,
     }
 }
 

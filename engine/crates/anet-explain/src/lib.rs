@@ -101,6 +101,7 @@ pub mod test_utils {
                 false,
             )])),
             fresh_context: true,
+            refuse_without_room_for: None,
             owner: "test".to_string(),
         };
         let mut completion = engine

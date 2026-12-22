@@ -96,6 +96,7 @@ fn request(tools: ToolConversation, thinks: bool, max_tokens: u32) -> Completion
         max_response_tokens: NonZeroU32::new(max_tokens),
         template_variables: Some(HashMap::from([("enable_thinking".to_string(), thinks)])),
         fresh_context: true,
+        refuse_without_room_for: None,
         owner: OWNER.to_string(),
     }
 }

@@ -98,6 +98,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 max_response_tokens: None,
                 template_variables: None,
                 fresh_context: false,
+                refuse_without_room_for: None,
                 owner: program_name.clone(),
             },
             RequestClass::Standard,

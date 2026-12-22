@@ -1097,6 +1097,7 @@ async fn question_tokens(
         max_response_tokens: Some(NonZeroU32::new(ANSWER_CAP).expect("non-zero")),
         template_variables: no_thinking(),
         fresh_context: false,
+        refuse_without_room_for: None,
         owner: "coverage".to_string(),
     })
     .await
@@ -1135,6 +1136,7 @@ async fn check_control_tokens(
                 max_response_tokens: Some(NonZeroU32::new(4).expect("non-zero")),
                 template_variables: no_thinking(),
                 fresh_context: false,
+                refuse_without_room_for: None,
                 owner: "coverage".to_string(),
             },
         );
@@ -1169,6 +1171,7 @@ async fn check_answer(chat: &ModelEngine, system_prompt: Option<&str>, record: &
             max_response_tokens: Some(NonZeroU32::new(ANSWER_CAP).expect("non-zero")),
             template_variables: no_thinking(),
             fresh_context: false,
+            refuse_without_room_for: None,
             owner: "coverage".to_string(),
         },
     );
@@ -1254,6 +1257,7 @@ async fn check_schema(chat: &ModelEngine, system_prompt: Option<&str>, record: &
             max_response_tokens: Some(NonZeroU32::new(SCHEMA_CAP).expect("non-zero")),
             template_variables: no_thinking(),
             fresh_context: false,
+            refuse_without_room_for: None,
             owner: "coverage".to_string(),
         },
     );
@@ -1443,6 +1447,7 @@ async fn media_round_trip(
             max_response_tokens: Some(NonZeroU32::new(1).expect("non-zero")),
             template_variables: no_thinking(),
             fresh_context: true,
+            refuse_without_room_for: None,
             owner: "coverage".to_string(),
         },
     );
@@ -1465,6 +1470,7 @@ async fn media_round_trip(
             max_response_tokens: Some(NonZeroU32::new(MEDIA_CAP).expect("non-zero")),
             template_variables: no_thinking(),
             fresh_context: true,
+            refuse_without_room_for: None,
             owner: "coverage".to_string(),
         },
     );

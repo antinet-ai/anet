@@ -295,6 +295,7 @@ mod tests {
             max_response_tokens: std::num::NonZeroU32::new(16),
             template_variables: None,
             fresh_context: false,
+            refuse_without_room_for: None,
             owner: "operator".to_string(),
         }
     }

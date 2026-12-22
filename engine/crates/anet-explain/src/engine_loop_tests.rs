@@ -46,6 +46,7 @@ fn request(user_message: &str, max_tokens: u32) -> CompletionRequest {
             false,
         )])),
         fresh_context: false,
+        refuse_without_room_for: None,
         owner: OWNER.to_string(),
     }
 }
@@ -222,6 +223,68 @@ fn a_conversation_longer_than_the_context_is_refused() {
             }))
         ),
         "{refusal:?}"
+    );
+}
+
+/// specs/0171 CDA-22: the refusal counts the prompt as a count
+/// does and the room the answer needs, and the same conversation is
+/// shortened for a caller that did not ask for the refusal.
+#[test]
+fn a_conversation_that_keeps_its_turns_is_refused_at_the_first_token_too_many() {
+    const CONTEXT: u32 = 256;
+    let engine = engine(CONTEXT, 1);
+    let long = CompletionRequest {
+        history: (0..4)
+            .flat_map(|_| {
+                [
+                    Message::new_user("The meter reads four. ".repeat(5)),
+                    Message::new_assistant("Noted, it reads four. ".repeat(5)),
+                ]
+            })
+            .collect(),
+        ..request("And now?", 4)
+    };
+    let refusal_of = |request: CompletionRequest| {
+        engine
+            .complete(request, RequestClass::Standard)
+            .completion
+            .started
+            .blocking_recv()
+            .expect("the engine is up")
+            .err()
+    };
+    let count = |request: &CompletionRequest| {
+        let counted = engine.count(request.clone()).blocking_recv();
+        u32::try_from(counted.expect("the engine is up").expect("it counts")).expect("it fits")
+    };
+    let counted = count(&long);
+    assert!(counted > CONTEXT);
+    assert_eq!(refusal_of(long.clone()), None);
+    let kept = CompletionRequest {
+        refuse_without_room_for: NonZeroU32::new(1),
+        ..long
+    };
+    assert_eq!(
+        refusal_of(kept),
+        Some(RequestError::Refused(Refusal::NoRoomForTheAnswer {
+            tokens: u64::from(counted) + 1,
+            context: CONTEXT,
+        }))
+    );
+
+    let short = request("And now?", 4);
+    let room = CONTEXT - count(&short);
+    let with_room_for = |tokens| CompletionRequest {
+        refuse_without_room_for: NonZeroU32::new(tokens),
+        ..short.clone()
+    };
+    assert_eq!(refusal_of(with_room_for(room)), None);
+    assert_eq!(
+        refusal_of(with_room_for(room + 1)),
+        Some(RequestError::Refused(Refusal::NoRoomForTheAnswer {
+            tokens: u64::from(CONTEXT) + 1,
+            context: CONTEXT,
+        }))
     );
 }
 

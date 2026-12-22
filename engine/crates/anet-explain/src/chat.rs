@@ -111,6 +111,10 @@ pub struct CompletionRequest {
     /// The most tokens the answer may have; `None` runs to the end of the
     /// context.
     pub max_response_tokens: Option<std::num::NonZeroU32>,
+    /// Refuses a conversation that leaves less room than this for the
+    /// answer, for a caller that shortens its own (specs/0171, CDA-22);
+    /// `None` drops the turns specs/0052 lets go.
+    pub refuse_without_room_for: Option<std::num::NonZeroU32>,
     pub template_variables: Option<std::collections::HashMap<String, bool>>,
     /// Clears the context before the prompt, so the request reads from an
     /// empty cache and repeats exactly (specs/0012 EXP-8; specs/0023 VEN-8).

@@ -157,6 +157,7 @@ pub fn bound_request(
             template_variables,
             keep_alive_seconds,
             fresh_context: false,
+            refuse_without_room_for: request.refuse_without_room_for,
         },
         stream: request.stream.unwrap_or(false),
         stop,
@@ -794,6 +795,7 @@ mod tests {
             thinking_budget_tokens: None,
             reasoning_effort: None,
             messages_thinking: None,
+            refuse_without_room_for: None,
         }
     }
 

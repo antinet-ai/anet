@@ -11,7 +11,8 @@ use super::turns::Turns;
 use super::types::ToolCallObject;
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
 use super::{
-    AppState, count_chat, failed_status, left_out, parse_body, start_chat, without_unread_images,
+    AppState, count_chat, failed_status, left_out, long_conversation, parse_body, start_chat,
+    without_unread_images,
 };
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
@@ -26,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::num::NonZeroU32;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 #[derive(Debug, Deserialize)]
@@ -513,6 +515,7 @@ fn translate_conversation(request: MessagesRequest) -> Result<ChatCompletionRequ
                 effort,
             },
         ),
+        refuse_without_room_for: None,
     })
 }
 
@@ -571,7 +574,10 @@ pub async fn messages(
     let settings = state.settings();
     let session = state.authenticate(&connection, &headers)?;
     let request: MessagesRequest = state.refuse_recorded(&session, parse_body(&body, &settings))?;
-    let request = state.refuse_recorded(&session, translate(request))?;
+    let mut request = state.refuse_recorded(&session, translate(request))?;
+    if state.refuse_recorded(&session, long_conversation::keeps_its_turns(&headers))? {
+        request.refuse_without_room_for = Some(NonZeroU32::MIN);
+    }
     let request = without_unread_images(&state, &connection, &session, request).await?;
     let started = start_chat(&state, &connection, &session, request).await?;
     let id = random_id("msg_")?;

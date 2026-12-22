@@ -144,6 +144,7 @@ fn request(user_message: String, media: Vec<MediaItem>) -> CompletionRequest {
             false,
         )])),
         fresh_context: false,
+        refuse_without_room_for: None,
         owner: "test".to_string(),
     }
 }

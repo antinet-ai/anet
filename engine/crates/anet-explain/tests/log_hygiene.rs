@@ -194,6 +194,7 @@ async fn tracing_at_trace_level_holds_no_message_content() {
             false,
         )])),
         fresh_context: false,
+        refuse_without_room_for: None,
         owner: "test".to_string(),
     };
     let answer = |request: CompletionRequest| {

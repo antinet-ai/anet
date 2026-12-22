@@ -571,7 +571,7 @@ impl<'model> EngineThread<'model> {
         );
         let prompt = render_messages(&messages)?;
         let context_cells = self.context.context_cells();
-        if !shorten_to_fit || (prompt.n_cells() as u64) < u64::from(context_cells) {
+        if !shorten_to_fit || !must_be_shortened(&prompt, request, context_cells)? {
             return Ok(prompt);
         }
         let shortened = shifted_messages(
@@ -611,7 +611,7 @@ impl<'model> EngineThread<'model> {
             .collect::<Result<Vec<Value>, EngineRequestError>>()?;
         let prompt = render_messages(&messages)?;
         let context_cells = self.context.context_cells();
-        if !shorten_to_fit || (prompt.n_cells() as u64) < u64::from(context_cells) {
+        if !shorten_to_fit || !must_be_shortened(&prompt, request, context_cells)? {
             return Ok(prompt);
         }
         let shortened = shifted_messages(
@@ -709,6 +709,28 @@ fn template_settings(request: &CompletionRequest) -> TemplateSettings<'_> {
         variables: request.template_variables.as_ref(),
         reasoning_effort: request.sampler_config.reasoning_effort(),
     }
+}
+
+/// Whether turns have to go before the prompt can be answered. A request
+/// that keeps its turns is refused instead, with the tokens its prompt and
+/// the room it asks for take.
+fn must_be_shortened(
+    prompt: &TokenizerChunks,
+    request: &CompletionRequest,
+    context_cells: u32,
+) -> Result<bool, EngineRequestError> {
+    let prompt_cells = prompt.n_cells() as u64;
+    let Some(room) = request.refuse_without_room_for else {
+        return Ok(prompt_cells >= u64::from(context_cells));
+    };
+    let tokens = prompt_cells.saturating_add(u64::from(room.get()));
+    if tokens > u64::from(context_cells) {
+        return Err(EngineRequestError::Refused(Refusal::NoRoomForTheAnswer {
+            tokens,
+            context: context_cells,
+        }));
+    }
+    Ok(false)
 }
 
 /// `request` with its last user message replaced, in both forms its

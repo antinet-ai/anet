@@ -193,6 +193,7 @@ fn base_request(
         thinking_budget_tokens: None,
         reasoning_effort: None,
         messages_thinking: None,
+        refuse_without_room_for: None,
     }
 }
 
