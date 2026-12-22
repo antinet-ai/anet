@@ -15,6 +15,7 @@ anet is a Rust workspace in [`engine/`](../engine/), and its crates are in `engi
 | Crate | What it does |
 |---|---|
 | `anet-explain` | Local GGUF chat runtime: text, images and audio, grammars, JSON-schema answers and tool calls; embeddings and reranking |
+| `anet-connections` | Reads the folders and databases a site connects, for a model that looks things up |
 | `anet-engine` | Scheduling of requests onto a model's steps, the prefix cache and drafted tokens |
 | `anet-media` | Image and WAV decoding for the chat runtime |
 | `anet-gguf` | GGUF header reader behind the memory estimate |
@@ -76,6 +77,28 @@ A model that was trained to call tools is given them, and is read, in its own fo
 - In a stream, text and reasoning arrive as they are written and each call arrives whole. An answer that reaches `max_tokens` inside a call ends with `length` and carries the text before it, without the unfinished call.
 - A stop string ends the answer's text and never cuts a call's arguments.
 - Text in a tool, a call or a result that spells one of the model's own markers is refused with `tool_marker_in_tool_text`, because the model could not tell it from a real call.
+
+## Connections
+
+`anet connect ~/Documents/notes` lets a model answer from the text files in a folder, and `anet connect shop.db` from a SQLite database. After that, ask as you always do, with `anet run` or from any app: the model looks things up itself while it answers, and the app needs no change.
+
+```
+$ anet connect ~/Documents/notes
+$ anet run qwen3:4b "How much is the deposit for my flat?"
+The deposit is 2,280 euros, returned within 60 days of moving out.
+
+Sources:
+  notes: flat-lease.txt (lines 1 to 13)
+```
+
+- `anet connections` lists what is connected, who may use it and anything that is wrong with it. `anet disconnect <name>` ends one and changes nothing in it.
+- On a personal site a connection is for you and the apps that run under your computer account. On an enterprise site an administrator connects a folder and names who may use it with `--for`, or `--for everyone`; nobody else's answers read from it, an administrator's included.
+- A model only ever reads. In a folder it searches and reads text files, never hidden files and never through a link that leads out. In a database it lists the tables and runs one reading query at a time, in a process of its own that can reach nothing but that database.
+- An answer that read something carries `evidence`, which the engine writes from the calls it ran and never from what the model says: the connection, the call, the file and lines or the query and row count, and a SHA-256 of what the model was given. It is on the answer object, and in a stream on the chunk with the finish reason (`/v1/chat/completions`), on `message_delta` (`/v1/messages`), in `response.completed` (`/v1/responses`) or on the object with `done` (`/api/chat`).
+- A request that brings its own tools, sets `tool_choice` to `none` or asks for a response format is answered without connections, so an app that runs its own tools works as before.
+- Connections need a model with a tool format of its own, which `anet show <model>` states. An answer may take eight rounds of look-ups and two minutes for them together, and then the model answers from what it has.
+- With many connections a request offers the model eight tools at most, the ones that fit the question and one that searches the rest (`serve.max_offered_tools`).
+- The security log records every connection added, changed and removed, and every look-up with its caller, size, time and outcome, with digests in place of what was asked and read.
 
 ## Coding agents
 
