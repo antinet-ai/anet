@@ -170,28 +170,47 @@ async fn quarter_of_a_long_answer(running: &Running) -> Duration {
     started.elapsed() / u32::try_from(tokens).unwrap() * (LONG_ANSWER_TOKENS / 4)
 }
 
+/// How many callers may leave before one does so inside its prompt.
+const LEAVING_ATTEMPTS: usize = 8;
+
 /// FIM-25 and FIM-28: the engine stops inside the prompt, and the same
-/// prompt starts from what was read.
+/// prompt starts from what was read. How long a step takes depends on the
+/// machine's load, so callers leave sooner or later until one leaves after
+/// the first step and before the last. An engine that reads an abandoned
+/// prompt to its end never gives such a caller.
 #[tokio::test]
 async fn a_caller_that_leaves_while_its_prompt_is_read_stops_the_reading() {
     for runs_in in EVERY_ENGINE {
         let site = site_with_one_sequence();
         let running = Running::start(config(&site, runs_in)).await;
         asks_and_reads(&running, "Say yes.").await;
-        for (stream, first_words) in [(false, "The first list."), (true, "Another list.")] {
-            let prompt = long_prompt(first_words);
-            let caller = caller_of(&running, CHAT, &asking(CHAT, &prompt, 4, stream)).await;
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            caller.leaves();
+        for stream in [false, true] {
+            let mut leaves_after = Duration::from_secs(1);
+            let mut kept = Vec::new();
+            loop {
+                let attempt = kept.len();
+                let prompt = long_prompt(&format!("List {attempt}, streamed {stream}."));
+                let caller = caller_of(&running, CHAT, &asking(CHAT, &prompt, 4, stream)).await;
+                tokio::time::sleep(leaves_after).await;
+                caller.leaves();
 
-            let again = asks_and_reads(&running, &prompt).await;
+                let again = asks_and_reads(&running, &prompt).await;
 
-            assert!(
-                again.cached_tokens > 64 && again.cached_tokens < again.prompt_tokens - 1,
-                "{runs_in:?}, streamed {stream}: {} of {} prompt tokens were kept",
-                again.cached_tokens,
-                again.prompt_tokens
-            );
+                kept.push((leaves_after, again.cached_tokens));
+                if again.cached_tokens <= 64 {
+                    leaves_after *= 2;
+                } else if again.cached_tokens >= again.prompt_tokens - 1 {
+                    leaves_after = leaves_after * 2 / 3;
+                } else {
+                    break;
+                }
+                assert!(
+                    kept.len() < LEAVING_ATTEMPTS,
+                    "{runs_in:?}, streamed {stream}: no caller left inside its prompt of {} \
+                     tokens; after each delay these were kept: {kept:?}",
+                    again.prompt_tokens
+                );
+            }
         }
         running.stop().await;
     }
