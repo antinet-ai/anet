@@ -134,7 +134,8 @@ if [ $# -eq 2 ]; then
     sign "$work/carried/$newer_name.tar.gz"
     run "$work/home" "$work/install.sh" --archive "$work/carried/$newer_name.tar.gz" >"$work/out" 2>&1 ||
         { cat "$work/out" >&2; fail "the update to release $newer_number failed"; }
-    "$work/home/.local/bin/anet" version | grep -qx "release $newer_number (.*)" ||
+    printed="$("$work/home/.local/bin/anet" version)"
+    printf '%s\n' "$printed" | grep -qx "release $newer_number (.*)" ||
         fail "the linked anet is not release $newer_number after the update"
     [ "$(readlink "$work/home/.local/share/anet/current")" = "$work/home/.local/share/anet/releases/$newer_number" ] ||
         fail "current does not point at release $newer_number after the update"
@@ -142,7 +143,8 @@ if [ $# -eq 2 ]; then
         { cat "$work/out" >&2; fail "release $number no longer verifies after the update"; }
     run "$work/home" "$work/install.sh" --archive "$archive" >"$work/out" 2>&1 ||
         { cat "$work/out" >&2; fail "going back to release $number failed"; }
-    "$work/home/.local/bin/anet" version | grep -qx "release $number (.*)" ||
+    printed="$("$work/home/.local/bin/anet" version)"
+    printf '%s\n' "$printed" | grep -qx "release $number (.*)" ||
         fail "the linked anet is not release $number after going back"
     "$work/home/.local/share/anet/releases/$newer_number/anet" version >"$work/out" 2>&1 ||
         { cat "$work/out" >&2; fail "release $newer_number no longer verifies after going back"; }
