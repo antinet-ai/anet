@@ -843,9 +843,9 @@ async fn the_listing_estimates_what_a_load_reserves() {
     let one_context_state = load.context.kv >> 20 << 20;
     assert!(one_context_state > 0);
     // specs/0134 FLR-1 and specs/0137 CVL-5: the listing is the load's
-    // peak, what the loaded model keeps (each repacked weight once on
-    // Linux) plus what the load reads the file through beside it.
-    let kept = load.kept_reservation(anet_trust::MODEL_FILES_ARE_SEALED_COPIES);
+    // peak, what the loaded model keeps (each repacked weight
+    // once) plus what the load reads the file through beside it.
+    let kept = load.kept_reservation();
     let file_bytes = std::fs::metadata(std::env::var("TEST_MODEL").unwrap())
         .unwrap()
         .len();

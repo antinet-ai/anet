@@ -441,10 +441,10 @@ enum PlannedDevice {
 
 /// A CPU load holds the weights once plus the copies the runtime's CPU
 /// kernels repack, estimated from the header for the way the pinned
-/// The runtime was built (specs/0022, MEM-6). A sealed copy is memory, not a
-/// cache of a disk file, so mapping it beside repacked copies would hold
-/// those weights twice for the model's life: such a load reads the copy
-/// instead and lets it go once loaded (specs/0126, MOE-17, MOE-19). A GPU
+/// The runtime was built (specs/0022, MEM-6). Mapping the file beside
+/// repacked copies would hold those weights twice for the model's life, so
+/// such a load reads the file instead and lets it go once loaded, a sealed
+/// copy included (specs/0126, MOE-19; specs/0163, WHO-1). A GPU
 /// load is placed by `plan_gpu_placement`; a whole model holds the sealed
 /// copy while loading and whatever stays on the host afterwards, which the
 /// file bounds (specs/0004), and a split one holds the copy while loading
@@ -465,7 +465,7 @@ fn plan_weights(
             // buffers, never mapped, and nothing of it stays but one chunk
             // and the digest list while it loads (specs/0137, CVL-4).
             if let Some(stream_bytes) = verified_chunk_stream_bytes(files) {
-                let held_bytes = estimate.kept_reservation(true);
+                let held_bytes = estimate.kept_reservation();
                 return Ok(WeightsPlan {
                     model_memory: estimate,
                     device,
@@ -474,13 +474,14 @@ fn plan_weights(
                     held_bytes,
                 });
             }
-            let held_bytes = estimate.kept_reservation(sealed);
-            if sealed && estimate.repack > 0 {
+            let held_bytes = estimate.kept_reservation();
+            if estimate.repack > 0 {
+                let sealed_copy_bytes = if sealed { model_bytes_of(files)? } else { 0 };
                 return Ok(WeightsPlan {
                     model_memory: estimate,
                     device,
                     use_mmap: false,
-                    loading_bytes: model_bytes_of(files)?.saturating_add(held_bytes),
+                    loading_bytes: sealed_copy_bytes.saturating_add(held_bytes),
                     held_bytes,
                 });
             }
@@ -1522,6 +1523,10 @@ impl<'a> Worker<'a> {
 #[path = "blas_tests.rs"]
 mod blas_tests;
 #[cfg(test)]
+#[path = "held_once_tests.rs"]
+mod held_once_tests;
+
+#[cfg(test)]
 #[path = "expert_load_tests.rs"]
 mod expert_load_tests;
 
@@ -1649,9 +1654,9 @@ mod tests {
 
     /// specs/0022, MEM-6: a CPU load reserves the estimated weights and
     /// repack copies plus the margin, refuses a budget one byte short of
-    /// that, and returns the bytes on drop. Where it reads a sealed copy it
-    /// reserves the copy too while loading and keeps each weight once after
-    /// (specs/0126, MOE-19).
+    /// that, and returns the bytes on drop. It keeps each repacked weight
+    /// once (specs/0163), and where it reads a sealed copy it reserves the
+    /// copy too while loading (specs/0126, MOE-19).
     #[test]
     fn model_reservation_is_taken_refused_and_returned() {
         let test_store = crate::test_utils::signed_test_store();

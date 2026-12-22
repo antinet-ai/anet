@@ -79,7 +79,7 @@ impl LoadSettings {
             .estimate(header, pooled)
             .map_err(|error| format!("the model's memory cannot be estimated: {error}"))?;
         let needed = estimate
-            .kept_reservation(anet_trust::MODEL_FILES_ARE_SEALED_COPIES)
+            .kept_reservation()
             .saturating_add(further_bytes);
         if needed <= budget_bytes {
             return Ok(());

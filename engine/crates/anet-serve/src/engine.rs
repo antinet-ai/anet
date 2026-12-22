@@ -846,7 +846,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         let estimate = LoadSettings::of(&settings)
             .estimate(&header, pooled)
             .map_err(unreadable)?;
-        let kept_bytes = estimate.kept_reservation(anet_trust::MODEL_FILES_ARE_SEALED_COPIES);
+        let kept_bytes = estimate.kept_reservation();
         // What the load holds at its peak beside what it keeps (specs/0137,
         // CVL-5): one chunk and the digest list where a CPU language model
         // is read through verified chunks, the whole sealed copy where it is

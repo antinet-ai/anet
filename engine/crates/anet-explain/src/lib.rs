@@ -156,7 +156,7 @@ pub mod test_utils {
     /// What a CPU load of the test model keeps reserved once loaded
     /// (specs/0022, MEM-6; specs/0126, MOE-19).
     pub fn test_model_reservation(repack: bool) -> u64 {
-        test_model_estimate(repack).kept_reservation(anet_trust::MODEL_FILES_ARE_SEALED_COPIES)
+        test_model_estimate(repack).kept_reservation()
     }
 
     /// What a CPU load of the test model reserves while it loads: the
@@ -169,7 +169,7 @@ pub mod test_utils {
                 .len()
                 + crate::memory::with_margin(estimate.held_once())
         } else {
-            estimate.reservation()
+            estimate.kept_reservation()
         }
     }
 
