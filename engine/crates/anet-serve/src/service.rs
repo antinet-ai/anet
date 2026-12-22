@@ -763,13 +763,18 @@ fn bind(
     _socket_group: Option<u32>,
     state: &AppState,
 ) -> Result<PeerListener, ServeError> {
-    // The engine's account and every authenticated local user may open the
-    // pipe; who they are is decided by the login that follows (SRV-4, SRV-6).
+    // A personal site's one person is the service's own account, so no other
+    // account may open the pipe or serve its name (specs/0151, QIN-11). An
+    // enterprise site admits every authenticated local user; who they are is
+    // decided by the login that follows (SRV-4, SRV-6).
     let engine_sid =
         anet_trust::windows_security::current_account_sid().map_err(ServeError::Listener)?;
-    let security =
-        anet_trust::windows_security::PipeSecurity::for_accounts(&[engine_sid.as_str(), "AU"])
-            .map_err(ServeError::Listener)?;
+    let mut accounts = vec![engine_sid.as_str()];
+    if state.access.settings().profile != anet_trust::SiteProfile::Personal {
+        accounts.push("AU");
+    }
+    let security = anet_trust::windows_security::PipeSecurity::for_accounts(&accounts)
+        .map_err(ServeError::Listener)?;
     PeerListener::new(
         path.as_os_str().to_os_string(),
         security,
