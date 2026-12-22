@@ -1,0 +1,144 @@
+//! One call to a connected tool: its limits, its result and what the result came from.
+
+use anet_trust::Sha256Digest;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// A tool as a model is offered it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectedTool {
+    pub name: &'static str,
+    pub description: String,
+    /// The JSON schema of the call's arguments.
+    pub parameters: Value,
+}
+
+/// What a result was read from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Source {
+    FileLines {
+        file: String,
+        first_line: usize,
+        last_line: usize,
+    },
+    Query {
+        statement: String,
+        row_count: usize,
+    },
+}
+
+/// What a call gave: the text the model reads, and where it came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallResult {
+    pub text: String,
+    pub sources: Vec<Source>,
+    /// Whether the connection holds more than `text` says; `text` tells the
+    /// model so too.
+    pub was_cut: bool,
+}
+
+impl CallResult {
+    pub fn digest(&self) -> Sha256Digest {
+        Sha256Digest::of_bytes(self.text.as_bytes())
+    }
+}
+
+/// How much a call may return and how long it may take.
+#[derive(Debug, Clone)]
+pub struct CallLimits {
+    pub max_result_bytes: usize,
+    pub stop: StopSignal,
+}
+
+/// Ends a running call: at its deadline, or before it when the client has
+/// left. Clones share the signal.
+#[derive(Debug, Clone)]
+pub struct StopSignal {
+    is_stopped: Arc<AtomicBool>,
+    deadline: Instant,
+}
+
+impl StopSignal {
+    pub fn after(time_limit: Duration) -> Self {
+        Self {
+            is_stopped: Arc::new(AtomicBool::new(false)),
+            deadline: Instant::now() + time_limit,
+        }
+    }
+
+    pub fn stop(&self) {
+        self.is_stopped.store(true, Ordering::Relaxed);
+    }
+
+    /// Fails once the call has to end.
+    pub fn check(&self) -> Result<(), CallError> {
+        if self.is_stopped.load(Ordering::Relaxed) {
+            return Err(CallError::Stopped);
+        }
+        if Instant::now() >= self.deadline {
+            return Err(CallError::TimedOut);
+        }
+        Ok(())
+    }
+}
+
+/// Why a call gave no result. The model reads the message, so it says what
+/// to do differently and never quotes what was read.
+#[derive(Debug, thiserror::Error)]
+pub enum CallError {
+    #[error("this connection has no such tool")]
+    UnknownTool,
+    #[error("the arguments do not fit the tool: {0}")]
+    Arguments(String),
+    #[error("the call took too long and was stopped; ask for less")]
+    TimedOut,
+    #[error("the call was stopped")]
+    Stopped,
+    #[error("the connected folder cannot be opened: {0}")]
+    FolderUnavailable(std::io::ErrorKind),
+    #[error("the folder holds no readable file of that name; use a file name that search returned")]
+    NoSuchFile,
+    #[error("that file cannot be read: {0}")]
+    FileUnreadable(std::io::ErrorKind),
+    #[error("that file is larger than the {limit} bytes this connection reads")]
+    FileTooLarge { limit: u64 },
+    #[error("that file is not text")]
+    NotText,
+    #[error("the file has {line_count} lines, and the call asked for lines after them")]
+    PastTheEnd { line_count: usize },
+    #[error("that file is not a SQLite database")]
+    NotADatabase,
+    #[error(
+        "the connected database cannot be read without writing beside it, is damaged, or is gone"
+    )]
+    DatabaseUnavailable,
+    #[error("another program wrote to the database during the call; try again")]
+    DatabaseChangedWhileRead,
+    #[error("only one statement that reads, such as one SELECT, is run in a call")]
+    NotOneReadingStatement,
+    #[error(
+        "the statement uses something this connection does not allow; it may only read the tables \
+         that are listed, with common functions"
+    )]
+    StatementNotAllowed,
+    #[error("the statement takes too much work; ask for less, or for a count or a sum")]
+    TooMuchWork,
+    #[error("the database refused the statement: {0}")]
+    Database(String),
+}
+
+pub(crate) fn read_arguments<Arguments: DeserializeOwned>(
+    arguments: &Value,
+) -> Result<Arguments, CallError> {
+    Arguments::deserialize(arguments).map_err(|error| CallError::Arguments(error.to_string()))
+}
+
+/// `text` up to at most `max_bytes`, ending between two characters.
+pub(crate) fn cut_to(text: &str, max_bytes: usize) -> &str {
+    &text[..text.floor_char_boundary(max_bytes)]
+}
