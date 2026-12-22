@@ -13,6 +13,8 @@ mod models;
 mod output;
 mod personal;
 mod private_folders;
+#[cfg(any(windows, test))]
+mod published_pipe;
 mod pull;
 mod release;
 mod screen;
@@ -636,6 +638,17 @@ async fn serve_until(
     }
     let folders = SiteFolders::from_options(&options)?;
     #[cfg(windows)]
+    let listener = options.socket()?;
+    #[cfg(windows)]
+    let personal_pipe = match options.personal_home()? {
+        // `--access` and the other folder options can open another site
+        // than the account's personal one, whose file must then stay.
+        Some(home) if home.access() == folders.access => {
+            Some((home, published_pipe::checked_name(&listener)?))
+        }
+        _ => None,
+    };
+    #[cfg(windows)]
     if options.service {
         let memory_mib =
             budget::memory_mib(options.memory_mib, options.personal_home()?.is_some())?;
@@ -780,6 +793,12 @@ async fn serve_until(
     let mut service = Service::open(config)?;
     if options.started_by_command {
         service = service.in_background();
+    }
+    // The open site is this service's alone, and nothing answers on the
+    // pipe yet, so a client that finds the service finds the file.
+    #[cfg(windows)]
+    if let Some((home, name)) = &personal_pipe {
+        published_pipe::publish(home, name)?;
     }
     eprintln!("anet: serving on {}", options.socket()?.display());
     service.run_with_ready(shutdown, ready).await?;

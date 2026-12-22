@@ -21,6 +21,7 @@ mod errors;
 mod import;
 #[cfg(all(test, unix))]
 mod lifecycle_tests;
+pub mod personal_pipe;
 mod rerank;
 #[cfg(all(test, unix))]
 mod scripted_service;
@@ -524,7 +525,7 @@ mod tests {
             ..ConnectOptions::default()
         };
         assert_eq!(
-            given.resolved_socket(),
+            given.resolved_socket().unwrap(),
             std::path::PathBuf::from("/run/given.sock")
         );
         // The variable and the default are read from the environment, which

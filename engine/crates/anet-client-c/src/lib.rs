@@ -45,7 +45,8 @@ impl AnetError {
 pub type AnetChunkCallback =
     Option<unsafe extern "C" fn(chunk_json: *const c_char, context: *mut c_void)>;
 
-/// Connects to `socket`, else `ANET_SOCKET`, else the platform's default.
+/// Connects to `socket`, else `ANET_SOCKET`, else this account's personal
+/// site, else the platform's default.
 ///
 /// # Safety
 ///

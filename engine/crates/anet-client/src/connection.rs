@@ -21,8 +21,8 @@ pub const DEFAULT_SOCKET: &str = r"\\.\pipe\anet";
 /// Where the service is and how long a call may take.
 #[derive(Debug, Clone)]
 pub struct ConnectOptions {
-    /// The service's socket or pipe; `None` means `ANET_SOCKET`, else the
-    /// platform's default.
+    /// The service's socket or pipe; `None` means `ANET_SOCKET`, else this
+    /// account's personal site, else the platform's default.
     pub socket: Option<PathBuf>,
     /// How long opening the socket or pipe may take.
     pub connect_timeout: Duration,
@@ -44,34 +44,40 @@ impl Default for ConnectOptions {
 
 impl ConnectOptions {
     /// The options' socket, else `ANET_SOCKET`, else this account's
-    /// personal site's socket where it exists (specs/0151, QIN-4), else the
-    /// platform's default.
-    pub fn resolved_socket(&self) -> PathBuf {
+    /// personal site's socket or pipe where it has one (specs/0151, QIN-4,
+    /// QIN-9), else the platform's default.
+    pub fn resolved_socket(&self) -> Result<PathBuf, AnetError> {
         if let Some(socket) = &self.socket {
-            return socket.clone();
+            return Ok(socket.clone());
         }
         match std::env::var_os("ANET_SOCKET") {
             Some(from_environment) if !from_environment.is_empty() => {
-                PathBuf::from(from_environment)
+                Ok(PathBuf::from(from_environment))
             }
-            _ => personal_socket().unwrap_or_else(|| PathBuf::from(DEFAULT_SOCKET)),
+            _ => Ok(personal_socket()?.unwrap_or_else(|| PathBuf::from(DEFAULT_SOCKET))),
         }
     }
 }
 
-/// The socket of this account's personal site, where one is listening in
-/// its default home. Windows names a personal pipe for the account's SID,
-/// so there `ANET_SOCKET` names it (specs/0151).
-#[cfg(unix)]
-fn personal_socket() -> Option<PathBuf> {
-    let account_home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty())?;
-    let socket = crate::default_site_home(&account_home)?.join(PERSONAL_SOCKET);
-    socket.exists().then_some(socket)
-}
-
-#[cfg(windows)]
-fn personal_socket() -> Option<PathBuf> {
-    None
+/// Where this account's personal site listens, when its default home says
+/// so: with the socket itself on Unix, and on Windows, where a pipe is in no
+/// folder, with the file that names it (specs/0151).
+fn personal_socket() -> Result<Option<PathBuf>, AnetError> {
+    let Some(site_home) = std::env::home_dir()
+        .filter(|home| !home.as_os_str().is_empty())
+        .and_then(|account_home| crate::default_site_home(&account_home))
+    else {
+        return Ok(None);
+    };
+    #[cfg(unix)]
+    {
+        let socket = site_home.join(PERSONAL_SOCKET);
+        Ok(socket.exists().then_some(socket))
+    }
+    #[cfg(windows)]
+    {
+        crate::personal_pipe::read_pipe_name(&site_home)
+    }
 }
 
 /// A personal site's socket in its home (specs/0147).
@@ -114,7 +120,7 @@ async fn open(path: &Path) -> std::io::Result<tokio::net::windows::named_pipe::N
 
 impl Connection {
     pub async fn open(options: &ConnectOptions) -> Result<Self, AnetError> {
-        let socket = options.resolved_socket();
+        let socket = options.resolved_socket()?;
         let path = socket.display().to_string();
         let connect_error = |source| AnetError::Connect {
             path: path.clone(),
