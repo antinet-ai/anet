@@ -260,6 +260,34 @@ def check_responses(client: openai.OpenAI) -> None:
         raise AssertionError("previous_response_id was not refused")
 
 
+def check_responses_reasoning(client: openai.OpenAI) -> None:
+    """A streamed reasoning item, and the answer sent back with it
+    (specs/0171, CDA-29)."""
+    question = {"role": "user", "content": "Is 7 a prime number? Answer yes or no."}
+    with client.responses.stream(
+        model=MODEL,
+        input=[question],
+        reasoning={"effort": "high"},
+        include=["reasoning.encrypted_content"],
+        max_output_tokens=1024,
+        temperature=0,
+    ) as stream:
+        thought = "".join(
+            event.delta for event in stream if event.type == "response.reasoning_text.delta"
+        )
+        final = stream.get_final_response()
+    kinds = [item.type for item in final.output]
+    check(kinds == ["reasoning", "message"], f"items {kinds}, status {final.status}")
+    check(thought != "" and final.output[0].content[0].text == thought, "reasoning text")
+    check(final.output_text.strip() != "", "no text")
+    follow_up = {"role": "user", "content": "And 8?"}
+    returned = [item.model_dump(exclude_none=True) for item in final.output]
+    counted = client.responses.input_tokens.count(
+        model=MODEL, input=[question, *returned, follow_up]
+    )
+    print(f"reasoning: {len(thought)} characters, {counted.input_tokens} tokens sent back")
+
+
 def check_messages_count(client: anthropic.Anthropic) -> None:
     system = "You are a helpful assistant."
     messages = [{"role": "user", "content": "Name one valve type."}]
@@ -309,9 +337,11 @@ def check_messages_thinking(client: anthropic.Anthropic) -> None:
 
 def main() -> None:
     http, token = logged_in_client(httpx, httpcore)
-    check_responses(
-        openai.OpenAI(base_url="http://anet/v1", api_key=token, http_client=http, max_retries=0)
+    client = openai.OpenAI(
+        base_url="http://anet/v1", api_key=token, http_client=http, max_retries=0
     )
+    check_responses(client)
+    check_responses_reasoning(client)
     http, token = logged_in_client(httpx2, httpcore2)
     anthropic_client = anthropic.Anthropic(
         base_url="http://anet", api_key=token, http_client=http, max_retries=0
