@@ -285,4 +285,16 @@ public sealed class UnitTests
         Assert.Contains($"could not reach the service at {missing}", refused.Message, StringComparison.Ordinal);
         Assert.IsType<HttpRequestException>(refused.InnerException);
     }
+
+    [Fact]
+    public async Task AMissingPipeIsReportedWithTheConnectTimeout()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "named pipes are the Windows transport");
+        var missing = $@"\\.\pipe\anet-missing-{Guid.NewGuid():N}";
+        await using var client = AnetClient.Connect(new AnetClientOptions { Socket = missing, ConnectTimeout = TimeSpan.FromSeconds(1) });
+        var refused = await Assert.ThrowsAsync<AnetException>(() => client.StatusAsync(TestContext.Current.CancellationToken));
+        Assert.Null(refused.Status);
+        Assert.Contains($"could not reach the service at {missing}", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("00:00:01", refused.Message, StringComparison.Ordinal);
+    }
 }

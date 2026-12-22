@@ -187,6 +187,11 @@ public sealed class AnetClient : IDisposable, IAsyncDisposable
         {
             throw new AnetException(null, null, $"could not reach the service at {Socket}: {error.Message}", error);
         }
+        // The handler reports its connect timeout as a cancellation too.
+        catch (OperationCanceledException error) when (error.InnerException is TimeoutException && !cancellationToken.IsCancellationRequested)
+        {
+            throw new AnetException(null, null, $"could not reach the service at {Socket}: nothing accepted the connection within {Options.ConnectTimeout}", error);
+        }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
         {
             throw new AnetException(null, null, $"the service at {Socket} did not answer within {Options.RequestTimeout}", error);
