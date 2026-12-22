@@ -1,6 +1,7 @@
 //! The fields of a Responses request the service reads or refuses
 //! (specs/0050, RSP-2, RSP-3), and the values its answer echoes.
 
+use super::tool_names::ToolNames;
 use crate::errors::ServeError;
 use serde::Deserialize;
 use serde_json::Value;
@@ -49,8 +50,13 @@ pub(super) struct Echo {
     pub(super) parallel_tool_calls: bool,
     pub(super) text: Value,
     pub(super) metadata: Value,
+    /// As asked; `None` where the request carried none, and its answer then
+    /// holds no reasoning (specs/0171, CDA-29).
+    pub(super) reasoning: Option<Value>,
+    pub(super) tool_names: ToolNames,
 }
 
+const ENCRYPTED_REASONING: &str = "reasoning.encrypted_content";
 pub(super) const MAX_METADATA_PAIRS: usize = 16;
 pub(super) const MAX_METADATA_KEY_CHARS: usize = 64;
 pub(super) const MAX_METADATA_VALUE_CHARS: usize = 512;
@@ -91,19 +97,25 @@ pub(super) fn refuse_unsupported(request: &ResponsesRequest) -> Result<(), Serve
             "stored prompt templates are not supported; send instructions and input",
         ));
     }
-    if request.reasoning.is_some() {
+    if request
+        .reasoning
+        .as_ref()
+        .is_some_and(|reasoning| !reasoning.is_object())
+    {
         return Err(bound(
             "reasoning",
-            "reasoning settings are not supported; a model's thinking is switched with chat_template_kwargs",
+            "reasoning is an object with effort and summary",
         ));
     }
     match &request.include {
         None => {}
-        Some(Value::Array(items)) if items.is_empty() => {}
+        // Asked for by callers that send reasoning back; this service's is
+        // not encrypted, and is in the item's own text.
+        Some(Value::Array(items)) if items.iter().all(|item| item == ENCRYPTED_REASONING) => {}
         Some(_) => {
             return Err(bound(
                 "include",
-                "no additional output data is available; leave include out",
+                format!("only {ENCRYPTED_REASONING} is taken; no other output data is available"),
             ));
         }
     }

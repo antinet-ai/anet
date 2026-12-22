@@ -1,11 +1,13 @@
 //! The `Response` object of a finished or running answer, its usage and
-//! output items, and the collected answers (specs/0050, RSP-4, RSP-5).
+//! output items, and the collected answers (specs/0050, RSP-4, RSP-5;
+//! specs/0171, CDA-29, CDA-30).
 
+use super::pieces::Pieces;
 use super::request::Echo;
+use super::tool_names::ToolNames;
 use crate::api::connected::Evidence;
 use crate::api::stream::{FinishReason, Generation, random_id};
-use crate::api::tool_answer::{ToolAnswerStream, ToolOutcome};
-use crate::api::tools::ToolPlan;
+use crate::api::tool_answer::ToolAnswerPiece;
 use crate::api::types::ToolCallObject;
 use crate::errors::ServeError;
 use axum::Json;
@@ -64,6 +66,14 @@ impl Answer {
         })
     }
 
+    pub(super) fn shows_reasoning(&self) -> bool {
+        self.echo.reasoning.is_some()
+    }
+
+    pub(super) fn tool_names(&self) -> &ToolNames {
+        &self.echo.tool_names
+    }
+
     /// The `Response` object with every field the schema requires, null
     /// where empty (RSP-4).
     pub(super) fn object(
@@ -97,7 +107,7 @@ impl Answer {
             "output": output,
             "parallel_tool_calls": self.echo.parallel_tool_calls,
             "previous_response_id": null,
-            "reasoning": null,
+            "reasoning": self.echo.reasoning,
             "store": false,
             "temperature": self.echo.temperature,
             "text": self.echo.text,
@@ -131,96 +141,109 @@ pub(super) fn usage(generation: &Generation) -> Value {
     })
 }
 
-/// The answer object with what it was read from, where it used a connection
-/// (specs/0170, CNX-6).
-pub(super) fn with_evidence(mut object: Value, evidence: Option<Vec<Evidence>>) -> Value {
-    if let Some(evidence) = evidence {
-        object["evidence"] = json!(evidence);
+/// Which of the two kinds of text an item holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TextKind {
+    Message,
+    Reasoning,
+}
+
+impl TextKind {
+    pub(super) fn new_id(self) -> Result<String, ServeError> {
+        random_id(match self {
+            Self::Message => "msg_",
+            Self::Reasoning => "rs_",
+        })
     }
-    object
-}
 
-pub(super) fn text_part(text: &str) -> Value {
-    json!({ "type": "output_text", "text": text, "annotations": [], "logprobs": [] })
-}
-
-pub(super) fn message_item(id: &str, status: &str, content: Vec<Value>) -> Value {
-    json!({ "type": "message", "id": id, "status": status, "role": "assistant", "content": content })
-}
-
-pub(super) fn function_call_item(
-    id: &str,
-    call_id: &str,
-    name: &str,
-    arguments: &str,
-    status: &str,
-) -> Value {
-    json!({
-        "type": "function_call",
-        "id": id,
-        "call_id": call_id,
-        "name": name,
-        "arguments": arguments,
-        "status": status,
-    })
-}
-
-/// One output item of a tool answer.
-pub(super) enum OutputItem {
-    Message {
-        id: String,
-        text: String,
-        status: &'static str,
-    },
-    FunctionCall {
-        id: String,
-        call_id: String,
-        name: String,
-        arguments: String,
-    },
-}
-
-impl OutputItem {
-    pub(super) fn to_json(&self) -> Value {
+    pub(super) fn part(self, text: &str) -> Value {
         match self {
-            Self::Message { id, text, status } => message_item(id, status, vec![text_part(text)]),
-            Self::FunctionCall {
-                id,
-                call_id,
-                name,
-                arguments,
-            } => function_call_item(id, call_id, name, arguments, "completed"),
+            Self::Message => {
+                json!({ "type": "output_text", "text": text, "annotations": [], "logprobs": [] })
+            }
+            Self::Reasoning => json!({ "type": "reasoning_text", "text": text }),
+        }
+    }
+
+    pub(super) fn item(self, id: &str, status: &str, content: Vec<Value>) -> Value {
+        match self {
+            Self::Message => {
+                json!({ "type": "message", "id": id, "status": status, "role": "assistant", "content": content })
+            }
+            Self::Reasoning => {
+                json!({ "type": "reasoning", "id": id, "status": status, "summary": [], "content": content })
+            }
         }
     }
 }
 
-/// The output items of a tool answer: a message for its text, a
-/// `function_call` per call.
-fn tool_items(
-    outcome: &ToolOutcome,
-    item_status: &'static str,
-) -> Result<Vec<OutputItem>, ServeError> {
-    let mut items = Vec::with_capacity(outcome.tool_calls.len() + 1);
-    if let Some(content) = &outcome.content {
-        items.push(OutputItem::Message {
-            id: random_id("msg_")?,
-            text: content.clone(),
-            status: item_status,
-        });
-    }
-    for call in &outcome.tool_calls {
-        items.push(call_item(call)?);
-    }
-    Ok(items)
+/// One text the model wrote without a break, as an output item.
+pub(super) struct TextItem {
+    pub(super) kind: TextKind,
+    pub(super) id: String,
+    pub(super) text: String,
 }
 
-pub(super) fn call_item(call: &ToolCallObject) -> Result<OutputItem, ServeError> {
-    Ok(OutputItem::FunctionCall {
-        id: random_id("fc_")?,
-        call_id: call.id.clone(),
-        name: call.function.name.clone(),
-        arguments: call.function.arguments.clone(),
-    })
+impl TextItem {
+    pub(super) fn new(kind: TextKind) -> Result<Self, ServeError> {
+        Ok(Self {
+            kind,
+            id: kind.new_id()?,
+            text: String::new(),
+        })
+    }
+
+    pub(super) fn to_json(&self, status: &str) -> Value {
+        self.kind
+            .item(&self.id, status, vec![self.kind.part(&self.text)])
+    }
+}
+
+pub(super) struct CallItem {
+    pub(super) id: String,
+    namespace: Option<String>,
+    name: String,
+    call: ToolCallObject,
+}
+
+impl CallItem {
+    pub(super) fn new(call: ToolCallObject, names: &ToolNames) -> Result<Self, ServeError> {
+        let (namespace, name) = names.of(&call.function.name);
+        Ok(Self {
+            id: random_id("fc_")?,
+            namespace: namespace.map(str::to_string),
+            name: name.to_string(),
+            call,
+        })
+    }
+
+    pub(super) fn arguments(&self) -> &str {
+        &self.call.function.arguments
+    }
+
+    /// The item before its arguments have been sent.
+    pub(super) fn opened(&self) -> Value {
+        self.with("", "in_progress")
+    }
+
+    pub(super) fn to_json(&self) -> Value {
+        self.with(self.arguments(), "completed")
+    }
+
+    fn with(&self, arguments: &str, status: &str) -> Value {
+        let mut item = json!({
+            "type": "function_call",
+            "id": self.id,
+            "call_id": self.call.id,
+            "name": self.name,
+            "arguments": arguments,
+            "status": status,
+        });
+        if let Some(namespace) = &self.namespace {
+            item["namespace"] = json!(namespace);
+        }
+        item
+    }
 }
 
 pub(super) fn item_status(ending: Ending) -> &'static str {
@@ -230,45 +253,104 @@ pub(super) fn item_status(ending: Ending) -> &'static str {
     }
 }
 
-pub(super) async fn collected(
-    mut generation: Generation,
-    answer: Answer,
-) -> Result<Response, ServeError> {
-    let mut text = String::new();
-    while let Some(piece) = generation.next_text().await {
-        text.push_str(&piece);
-    }
-    if let Some(error) = generation.failure() {
-        return Err(error);
-    }
-    let ending = Ending::of(generation.finish_reason());
-    let output = vec![message_item(
-        &random_id("msg_")?,
-        item_status(ending),
-        vec![text_part(&text)],
-    )];
-    let object = answer.object(ending, output, usage(&generation), Value::Null, false)?;
-    Ok(Json(with_evidence(object, generation.evidence())).into_response())
+enum OutputItem {
+    Text(TextItem),
+    Call(CallItem),
 }
 
-pub(super) async fn tool_collected(
-    generation: Generation,
-    answer: Answer,
-    plan: ToolPlan,
-) -> Result<Response, ServeError> {
-    let mut tool_answer = ToolAnswerStream::new(generation, plan, "call_");
-    let outcome = tool_answer.collect().await?;
-    let ending = Ending::of(outcome.finish_reason);
-    let output = tool_items(&outcome, item_status(ending))?
-        .iter()
-        .map(OutputItem::to_json)
-        .collect();
+/// The items of an answer that is not streamed. With reasoning they stand
+/// in the order the model wrote them; without, its text is one message
+/// before its calls (RSP-4).
+struct CollectedItems {
+    items: Vec<OutputItem>,
+    in_order: bool,
+}
+
+impl CollectedItems {
+    fn add_text(&mut self, kind: TextKind, text: &str) -> Result<(), ServeError> {
+        let place = if self.in_order {
+            self.items.last_mut()
+        } else {
+            self.items.first_mut()
+        };
+        if let Some(OutputItem::Text(item)) = place
+            && item.kind == kind
+        {
+            item.text.push_str(text);
+            return Ok(());
+        }
+        let mut item = TextItem::new(kind)?;
+        item.text.push_str(text);
+        let index = if self.in_order { self.items.len() } else { 0 };
+        self.items.insert(index, OutputItem::Text(item));
+        Ok(())
+    }
+
+    fn answers(&self) -> bool {
+        self.items.iter().any(|item| match item {
+            OutputItem::Text(text) => text.kind == TextKind::Message,
+            OutputItem::Call(_) => true,
+        })
+    }
+
+    fn to_json(&self, ending: Ending) -> Vec<Value> {
+        let unfinished = if self.in_order {
+            self.items.len().checked_sub(1)
+        } else {
+            Some(0)
+        };
+        self.items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| match item {
+                OutputItem::Text(text) if Some(index) == unfinished => {
+                    text.to_json(item_status(ending))
+                }
+                OutputItem::Text(text) => text.to_json("completed"),
+                OutputItem::Call(call) => call.to_json(),
+            })
+            .collect()
+    }
+}
+
+/// The answer object with what it was read from, where it used a connection
+/// (specs/0170, CNX-6).
+pub(super) fn with_evidence(mut object: Value, evidence: Option<Vec<Evidence>>) -> Value {
+    if let Some(evidence) = evidence {
+        object["evidence"] = json!(evidence);
+    }
+    object
+}
+
+pub(super) async fn collected(mut pieces: Pieces, answer: Answer) -> Result<Response, ServeError> {
+    let mut collected = CollectedItems {
+        items: Vec::new(),
+        in_order: answer.shows_reasoning(),
+    };
+    while let Some(piece) = pieces.next().await? {
+        match piece {
+            ToolAnswerPiece::Reasoning(text) if answer.shows_reasoning() => {
+                collected.add_text(TextKind::Reasoning, &text)?;
+            }
+            ToolAnswerPiece::Reasoning(_) => {}
+            ToolAnswerPiece::Text(text) => collected.add_text(TextKind::Message, &text)?,
+            ToolAnswerPiece::Call(call) => {
+                let call = CallItem::new(call, answer.tool_names())?;
+                collected.items.push(OutputItem::Call(call));
+            }
+        }
+    }
+    // An answer without a call always has a message, if an empty one.
+    if !collected.answers() {
+        collected.add_text(TextKind::Message, "")?;
+    }
+    let ending = Ending::of(pieces.finish_reason());
     let object = answer.object(
         ending,
-        output,
-        usage(tool_answer.generation()),
+        collected.to_json(ending),
+        usage(pieces.generation()),
         Value::Null,
         false,
     )?;
-    Ok(Json(object).into_response())
+    Ok(Json(with_evidence(object, pieces.generation().evidence())).into_response())
 }

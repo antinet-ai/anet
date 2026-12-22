@@ -3,6 +3,24 @@
 
 use crate::errors::ServeError;
 use axum::http::HeaderMap;
+use std::num::NonZeroU32;
+
+/// How much of the context a conversation that keeps its turns has to leave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnswerRoom {
+    OneToken,
+    /// For a caller to whom an answer cut short is a failure (CDA-31).
+    WholeAnswer,
+}
+
+impl AnswerRoom {
+    pub(super) fn tokens(self, answer_limit: NonZeroU32) -> NonZeroU32 {
+        match self {
+            Self::OneToken => NonZeroU32::MIN,
+            Self::WholeAnswer => answer_limit,
+        }
+    }
+}
 
 const HEADER: &str = "anet-long-conversation";
 const REFUSE: &str = "refuse";

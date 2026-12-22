@@ -4,6 +4,7 @@
 //! ignored, never passed on.
 
 use super::connected::Evidence;
+use super::long_conversation::AnswerRoom;
 use super::stream::FinishReason;
 use super::thinking_budget::MessagesThinking;
 use super::tools::tool_choice_is_none;
@@ -46,7 +47,7 @@ pub struct ChatCompletionRequest {
     /// Set from the header of [`super::long_conversation`]; never read from
     /// a chat-completions request.
     #[serde(skip)]
-    pub refuse_without_room_for: Option<std::num::NonZeroU32>,
+    pub refuse_without_room_for: Option<AnswerRoom>,
 }
 
 impl ChatCompletionRequest {

@@ -181,7 +181,9 @@ pub fn bound_request_for(
             template_variables,
             keep_alive_seconds,
             fresh_context: false,
-            refuse_without_room_for: request.refuse_without_room_for,
+            refuse_without_room_for: request
+                .refuse_without_room_for
+                .map(|room| room.tokens(max_tokens)),
         },
         stream: request.stream.unwrap_or(false),
         stop,

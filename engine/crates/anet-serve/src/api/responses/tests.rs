@@ -177,7 +177,6 @@ fn what_the_service_cannot_honour_is_refused_naming_the_field() {
         (json!({ "store": true }), "store"),
         (json!({ "background": true }), "background"),
         (json!({ "prompt": { "id": "pmpt_1" } }), "prompt"),
-        (json!({ "reasoning": { "effort": "low" } }), "reasoning"),
         (
             json!({ "include": ["message.output_text.logprobs"] }),
             "include",
@@ -210,31 +209,11 @@ fn what_the_service_cannot_honour_is_refused_naming_the_field() {
             "input",
         ),
         (
-            json!({ "input": [{ "role": "user", "content": [{ "type": "input_file", "file_id": "file_1" }] }] }),
-            "input",
-        ),
-        (
-            json!({ "input": [{ "role": "user", "content": [{ "type": "input_image", "file_id": "file_1", "detail": "auto" }] }] }),
-            "input",
-        ),
-        (
-            json!({ "input": [{ "role": "user", "content": [{ "type": "input_image", "image_url": "https://example.com/a.png", "detail": "auto" }] }] }),
-            "input",
-        ),
-        (
-            json!({ "input": [{ "role": "user", "content": [{ "type": "input_image", "image_url": "data:image/png;base64,AA==", "detail": "high" }] }] }),
+            json!({ "input": [{ "role": "user", "content": [{ "type": "input_image", "detail": "auto" }] }] }),
             "input",
         ),
         (
             json!({ "input": [{ "type": "item_reference", "id": "msg_1" }] }),
-            "input",
-        ),
-        (
-            json!({ "input": [{ "type": "reasoning", "summary": [] }] }),
-            "input",
-        ),
-        (
-            json!({ "input": [{ "role": "user", "content": "a" }, { "role": "system", "content": "late" }] }),
             "input",
         ),
         (

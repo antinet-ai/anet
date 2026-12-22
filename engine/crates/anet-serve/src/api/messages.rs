@@ -12,8 +12,8 @@ use super::turns::Turns;
 use super::types::ToolCallObject;
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
 use super::{
-    AppState, count_chat, failed_status, left_out, long_conversation, parse_body, start_chat,
-    without_unread_images,
+    AppState, count_chat, failed_status, left_out, long_conversation,
+    long_conversation::AnswerRoom, parse_body, start_chat, without_unread_images,
 };
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
@@ -28,7 +28,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::num::NonZeroU32;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 #[derive(Debug, Deserialize)]
@@ -207,12 +206,7 @@ fn tool_result_text(content: Value) -> Result<String, ServeError> {
     let mut text = String::new();
     for block in blocks {
         match left_out::notice_for(&block) {
-            Some(notice) => {
-                if !text.is_empty() && !text.ends_with('\n') {
-                    text.push('\n');
-                }
-                text.push_str(&notice);
-            }
+            Some(notice) => left_out::append_notice(&mut text, &notice),
             None => text.push_str(&text_of(Value::Array(vec![block]), "messages")?),
         }
     }
@@ -581,7 +575,7 @@ pub async fn messages(
     let request: MessagesRequest = state.refuse_recorded(&session, parse_body(&body, &settings))?;
     let mut request = state.refuse_recorded(&session, translate(request))?;
     if state.refuse_recorded(&session, long_conversation::keeps_its_turns(&headers))? {
-        request.refuse_without_room_for = Some(NonZeroU32::MIN);
+        request.refuse_without_room_for = Some(AnswerRoom::OneToken);
     }
     let request = without_unread_images(&state, &connection, &session, request).await?;
     let started = start_chat(&state, &connection, &session, request).await?;

@@ -7,54 +7,104 @@ use super::request::{
     Echo, MAX_METADATA_KEY_CHARS, MAX_METADATA_PAIRS, MAX_METADATA_VALUE_CHARS, ResponsesRequest,
     bound, refuse_unsupported,
 };
+use super::tool_names::ToolNames;
 use crate::api::types::{ChatCompletionRequest, JsonSchemaSpec, ResponseFormat};
 use crate::errors::ServeError;
 use serde_json::{Map, Value, json};
 
-/// The flat Responses function tools as chat-completions tools, and their
-/// echo with every field the `FunctionTool` schema requires (RSP-2, RSP-4).
-pub(super) fn translate_tools(tools: Option<&Value>) -> Result<(Option<Value>, Value), ServeError> {
+/// The request's tools as the chat path takes them, as the answer repeats
+/// them, and what the names given to the model stand for.
+#[derive(Default)]
+pub(super) struct TranslatedTools {
+    functions: Option<Value>,
+    echo: Vec<Value>,
+    names: ToolNames,
+}
+
+/// The Responses function tools, alone or in namespaces, as
+/// chat-completions tools, and their echo with every field the
+/// `FunctionTool` schema requires (RSP-2, RSP-4; specs/0171, CDA-30).
+fn translate_tools(tools: Option<&Value>) -> Result<TranslatedTools, ServeError> {
     let Some(tools) = tools.filter(|tools| !tools.is_null()) else {
-        return Ok((None, json!([])));
+        return Ok(TranslatedTools::default());
     };
     let definitions = tools
         .as_array()
         .ok_or_else(|| bound("tools", "tools is an array"))?;
     let mut functions = Vec::with_capacity(definitions.len());
-    let mut echoed = Vec::with_capacity(definitions.len());
+    let mut echo = Vec::with_capacity(definitions.len());
+    let mut names = ToolNames::default();
     for (index, tool) in definitions.iter().enumerate() {
         match tool.get("type").and_then(Value::as_str) {
-            Some("function") => {}
-            other => {
-                return Err(bound(
-                    "tools",
-                    format!("tool {index} is of type {other:?}; only function tools are supported"),
-                ));
+            Some("function") => {
+                let name = tool_name(tool, index)?;
+                functions.push(function(tool, name));
+                echo.push(function_echo(tool, name));
             }
+            Some("namespace") => {
+                let namespace = tool_name(tool, index)?;
+                let members = tool.get("tools").and_then(Value::as_array).ok_or_else(|| {
+                    bound(
+                        "tools",
+                        format!("namespace {namespace:?} needs tools, an array"),
+                    )
+                })?;
+                for member in members {
+                    only_functions(member, index)?;
+                    let name = names.give(namespace, tool_name(member, index)?)?;
+                    functions.push(function(member, &name));
+                }
+                echo.push(tool.clone());
+            }
+            _ => only_functions(tool, index)?,
         }
-        let name = tool
-            .get("name")
-            .and_then(Value::as_str)
-            .ok_or_else(|| bound("tools", format!("tool {index} has no name")))?;
-        let parameters = tool.get("parameters").cloned().unwrap_or(Value::Null);
-        let mut function = json!({ "name": name });
-        let mut echo = json!({
-            "type": "function",
-            "name": name,
-            "parameters": parameters,
-            "strict": tool.get("strict").cloned().unwrap_or(Value::Null),
-        });
-        if let Some(description) = tool.get("description").filter(|value| !value.is_null()) {
-            function["description"] = description.clone();
-            echo["description"] = description.clone();
-        }
-        if !parameters.is_null() {
-            function["parameters"] = parameters;
-        }
-        functions.push(json!({ "type": "function", "function": function }));
-        echoed.push(echo);
     }
-    Ok((Some(Value::Array(functions)), Value::Array(echoed)))
+    Ok(TranslatedTools {
+        functions: Some(Value::Array(functions)),
+        echo,
+        names,
+    })
+}
+
+fn only_functions(tool: &Value, index: usize) -> Result<(), ServeError> {
+    match tool.get("type").and_then(Value::as_str) {
+        Some("function") => Ok(()),
+        other => Err(bound(
+            "tools",
+            format!(
+                "tool {index} is or holds one of type {other:?}; only functions, alone or in a namespace, are supported"
+            ),
+        )),
+    }
+}
+
+fn tool_name(tool: &Value, index: usize) -> Result<&str, ServeError> {
+    tool.get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bound("tools", format!("tool {index} has no name")))
+}
+
+fn function(tool: &Value, name: &str) -> Value {
+    let mut function = json!({ "name": name });
+    for field in ["description", "parameters"] {
+        if let Some(value) = tool.get(field).filter(|value| !value.is_null()) {
+            function[field] = value.clone();
+        }
+    }
+    json!({ "type": "function", "function": function })
+}
+
+fn function_echo(tool: &Value, name: &str) -> Value {
+    let mut echo = json!({
+        "type": "function",
+        "name": name,
+        "parameters": tool.get("parameters"),
+        "strict": tool.get("strict"),
+    });
+    if let Some(description) = tool.get("description").filter(|value| !value.is_null()) {
+        echo["description"] = description.clone();
+    }
+    echo
 }
 
 /// The Responses `tool_choice` as the chat-completions one.
@@ -175,7 +225,13 @@ pub(super) fn translate(
     request: ResponsesRequest,
 ) -> Result<(ChatCompletionRequest, Echo), ServeError> {
     refuse_unsupported(&request)?;
-    let (tools, echoed_tools) = translate_tools(request.tools.as_ref())?;
+    let tools = translate_tools(request.tools.as_ref())?;
+    let reasoning = request.reasoning.filter(|reasoning| !reasoning.is_null());
+    let reasoning_effort = reasoning
+        .as_ref()
+        .and_then(|reasoning| reasoning.get("effort"))
+        .filter(|effort| !effort.is_null())
+        .cloned();
     let tool_choice = translate_tool_choice(request.tool_choice.as_ref())?;
     let (response_format, echoed_text) = translate_text(request.text.as_ref())?;
     let metadata = checked_metadata(request.metadata.as_ref())?;
@@ -185,7 +241,7 @@ pub(super) fn translate(
         max_output_tokens: request.max_output_tokens,
         temperature: request.temperature,
         top_p: request.top_p,
-        tools: echoed_tools,
+        tools: Value::Array(tools.echo),
         tool_choice: request
             .tool_choice
             .clone()
@@ -195,6 +251,8 @@ pub(super) fn translate(
         parallel_tool_calls: request.parallel_tool_calls.unwrap_or(false),
         text: echoed_text,
         metadata,
+        reasoning,
+        tool_names: tools.names,
     };
     let chat = ChatCompletionRequest {
         model: request.model,
@@ -210,11 +268,11 @@ pub(super) fn translate(
         response_format,
         chat_template_kwargs: request.chat_template_kwargs,
         keep_alive: request.keep_alive,
-        tools,
+        tools: tools.functions,
         tool_choice,
         parallel_tool_calls: request.parallel_tool_calls,
         thinking_budget_tokens: None,
-        reasoning_effort: None,
+        reasoning_effort,
         messages_thinking: None,
         refuse_without_room_for: None,
     };

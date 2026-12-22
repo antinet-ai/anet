@@ -32,6 +32,22 @@ pub(super) fn notice_for(block: &Value) -> Option<String> {
     Some(notice(what, &media_type))
 }
 
+pub(super) fn image_notice() -> String {
+    notice("An image", "")
+}
+
+pub(super) fn document_notice() -> String {
+    notice("A document", "")
+}
+
+/// Puts a notice on a line of its own in a tool result's text.
+pub(super) fn append_notice(text: &mut String, notice: &str) {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(notice);
+}
+
 fn notice(what: &str, media_type: &str) -> String {
     format!("[{what}{media_type} was left out here, and you cannot see it.]\n")
 }
@@ -59,7 +75,7 @@ pub(super) fn leave_out_images(messages: &mut [ApiMessage]) {
             continue;
         };
         for part in parts.iter_mut().filter(|part| is_image(part)) {
-            *part = text_part(notice("An image", ""));
+            *part = text_part(image_notice());
         }
     }
 }
