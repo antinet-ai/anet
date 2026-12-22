@@ -5,6 +5,7 @@
 
 use crate::private_folders::prepare_folders_above;
 use crate::{CliError, io_error};
+use anet_trust::errors::StoreError;
 use anet_trust::store::{create_private_file, create_private_folder, open_private_directory};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
@@ -54,10 +55,6 @@ impl RunFile {
         &self.path
     }
 
-    pub fn remove(mut self) -> Result<(), CliError> {
-        self.remove_files()
-    }
-
     fn remove_files(&mut self) -> Result<(), CliError> {
         let Some(lock) = self.lock.take() else {
             return Ok(());
@@ -81,10 +78,12 @@ fn lock_folder(folder: &Path) -> Result<File, CliError> {
     let path = folder.join(FOLDER_LOCK);
     let file = match create_private_file(&path) {
         Ok(file) => file,
-        Err(_) if path.exists() => OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .map_err(io_error("open", &path))?,
+        Err(StoreError::Io { source, .. }) if source.kind() == ErrorKind::AlreadyExists => {
+            OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .map_err(io_error("open", &path))?
+        }
         Err(error) => return Err(error.into()),
     };
     file.lock().map_err(io_error("lock", &path))?;
@@ -109,6 +108,26 @@ fn remove_dead_runs(folder: &Path) -> Result<(), CliError> {
         remove_if_there(&lock_path)?;
     }
     Ok(())
+}
+
+/// Whether a run that uses `folder` is going on.
+pub fn another_run_lives(folder: &Path) -> Result<bool, CliError> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(source) => return Err(io_error("read", folder)(source)),
+    };
+    for entry in entries {
+        let path = entry.map_err(io_error("read", folder))?.path();
+        if path
+            .extension()
+            .is_some_and(|kind| kind == SETTINGS_EXTENSION)
+            && run_lives(&path.with_extension(LOCK_EXTENSION))?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn run_lives(lock_path: &Path) -> Result<bool, CliError> {
@@ -159,9 +178,7 @@ mod tests {
             let mode = std::fs::metadata(run.path()).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
-        run.remove().unwrap();
-        assert!(names(&folder).is_empty());
-        drop(RunFile::write(&folder, b"settings").unwrap());
+        drop(run);
         assert!(names(&folder).is_empty());
     }
 
@@ -169,7 +186,9 @@ mod tests {
     fn only_a_dead_runs_file_is_removed_by_the_next_run() {
         let place = private_temp_dir();
         let folder = place.path().join("runs");
+        assert!(!another_run_lives(&folder).unwrap());
         let living = RunFile::write(&folder, b"living").unwrap();
+        assert!(another_run_lives(&folder).unwrap());
         // A killed process leaves its files and frees its lock.
         for (name, with_lock) in [("run-killed", true), ("run-killed-early", false)] {
             let settings = folder.join(name).with_extension(SETTINGS_EXTENSION);
@@ -181,7 +200,9 @@ mod tests {
         let next = RunFile::write(&folder, b"next").unwrap();
         assert_eq!(names(&folder).len(), 4);
         assert!(living.path().exists() && next.path().exists());
-        next.remove().unwrap();
+        drop(next);
         assert!(living.path().exists());
+        drop(living);
+        assert!(!another_run_lives(&folder).unwrap());
     }
 }

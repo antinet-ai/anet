@@ -15,7 +15,7 @@ use crate::service_control::{ensure_own_service, ensure_site};
 use crate::{CliError, Options, connect, local_name, parse_number, private_folders, pull};
 use agent::{Agent, Installed, Launch, written};
 use anet_client::Client;
-use anet_trust::ModelLimits;
+use anet_trust::{ModelLimits, ServeSettings};
 use bridge::Bridge;
 use limits::{Judgement, LEAST_CONTEXT_TOKENS, Need, name_of};
 use run_file::RunFile;
@@ -145,7 +145,9 @@ async fn prepare(options: &Options, model: &str, context: Option<u32>) -> Result
 async fn reset(options: &Options, model: &str) -> Result<(), CliError> {
     ensure_own_service(options).await?;
     let name = local_name(model);
-    let answer = connect(options).await?.reset_model_limits(&name).await?;
+    let mut client = connect(options).await?;
+    listed_model(&mut client, &name).await?;
+    let answer = client.reset_model_limits(&name).await?;
     print_line(if answer["earlier"].is_null() {
         format!("{name} had no limits of its own")
     } else {
@@ -216,7 +218,14 @@ async fn run(
         printable(name),
         wanted.context_tokens
     );
-    let limits = limits::serve_with(&mut client, &model, wanted, &need).await?;
+    let folder = private_folders::own_folder(options, "agent-runs")?;
+    if limits::changes_a_running_context(&model, &wanted) && run_file::another_run_lives(&folder)? {
+        eprintln!(
+            "anet: another `anet code` is running; if it uses {} too, the model reads its conversation again and may hold less of it",
+            printable(name)
+        );
+    }
+    let limits = limits::serve_with(&mut client, options, &model, wanted, &need).await?;
     let on_cpu = client.status().await?["load"]["device"] == "cpu";
     drop(client);
 
@@ -231,7 +240,6 @@ async fn run(
         needs_a_short_prompt: on_cpu || limits.context_tokens < ROOM_FOR_EVERY_TOOL,
         arguments: &request.for_agent,
     })?;
-    let folder = private_folders::own_folder(options, "agent-runs")?;
     let settings = RunFile::write(&folder, &start.settings.contents)?;
 
     eprintln!(
@@ -253,8 +261,11 @@ async fn run(
         .arg(settings.path())
         .args(&start.arguments)
         .args(&request.for_agent);
+    for variable in agent.not_inherited {
+        command.env_remove(variable);
+    }
     let ended = agent::run_to_end(command, &installed.program).await;
-    settings.remove()?;
+    drop(settings);
     let code = ended?;
     if bridge.chat_requests() == 0 {
         eprintln!(
@@ -272,7 +283,19 @@ async fn named_model(
     model: &str,
     need: &Need<'_>,
 ) -> Result<(Value, ModelLimits), CliError> {
-    client.models().await.map_err(unknown_account)?;
+    let held = client.models().await.map_err(unknown_account)?;
+    let could_be_served = need.least_context_tokens..=ServeSettings::MAX_CONTEXT_TOKENS;
+    if let Some(asked) = need.asked
+        && !could_be_served.contains(&asked)
+        && !held.iter().any(|held| held["id"] == local_name(model))
+    {
+        return Err(CliError::Failed(format!(
+            "{} works with a context of {} to {} tokens, not {asked}; nothing was downloaded",
+            need.agent,
+            could_be_served.start(),
+            could_be_served.end()
+        )));
+    }
     let name = pull::model_for_run(client, options, model).await?;
     let model = listed_model(client, &name).await?;
     if !writes_own_tool_calls(&model) {

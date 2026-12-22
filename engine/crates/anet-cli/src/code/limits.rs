@@ -1,9 +1,9 @@
 //! The limits an agent's model is served with (specs/0171, CDA-13, CDA-15):
 //! which context the site can hold, and the model loaded with it.
 
-use crate::CliError;
 use crate::output::memory_size;
 use crate::screen::printable;
+use crate::{CliError, Options, connect};
 use anet_client::{AnetError, Client};
 use anet_trust::ModelLimits;
 use serde_json::Value;
@@ -24,6 +24,18 @@ pub struct Need<'a> {
     pub least_context_tokens: u32,
     /// The context the person named.
     pub asked: Option<u32>,
+}
+
+impl Need<'_> {
+    fn at_least(&self) -> u32 {
+        self.asked.unwrap_or(self.least_context_tokens)
+    }
+}
+
+/// Whether having the model run with `wanted` takes it from a context it
+/// is running with.
+pub fn changes_a_running_context(model: &Value, wanted: &ModelLimits) -> bool {
+    model["loaded"] == true && model["limits"]["context_tokens"] != wanted.context_tokens
 }
 
 pub enum Judgement {
@@ -76,50 +88,60 @@ pub async fn judge(
     let trained_for = model["context_length"]
         .as_u64()
         .ok_or_else(|| unreadable(&format!("{shown} without the context it was trained for")))?;
-    let (agent, least) = (need.agent, need.least_context_tokens);
-    let contexts: Vec<u32> = match need.asked {
-        Some(asked) => vec![asked],
+    let mut memories = Vec::new();
+    for context in contexts_to_judge(need, trained_for) {
+        memories.push((context, memory_of(client, name, context).await?));
+    }
+    Ok(judgement(&shown, trained_for, need, &memories))
+}
+
+/// The contexts that may do, largest first; the least one where the person
+/// named one that is too small, so that the refusal can say what it needs.
+fn contexts_to_judge(need: &Need<'_>, trained_for: u64) -> Vec<u32> {
+    let least = need.least_context_tokens;
+    let wanted = match need.asked {
+        Some(asked) => vec![asked.max(least)],
         None => CONTEXTS.to_vec(),
     };
-    let candidates: Vec<u32> = contexts
+    wanted
         .into_iter()
         .filter(|context| *context >= least && u64::from(*context) <= trained_for)
-        .collect();
-    for context in &candidates {
-        if memory_of(client, name, *context).await?.fits() {
-            return Ok(Judgement::Fits(limits_with(*context)));
-        }
-    }
-    let reason = match (need.asked, candidates.last()) {
-        (_, Some(smallest)) => {
-            let memory = memory_of(client, name, *smallest).await?;
-            format!(
-                "{shown} needs {} at a context of {smallest} tokens{}, and the engine's memory budget is {}",
-                memory_size(memory.needed),
-                if need.asked.is_none() {
-                    format!(", the least {agent} works in")
-                } else {
-                    String::new()
-                },
-                memory_size(memory.budget),
-            )
-        }
-        (Some(asked), None) if u64::from(asked) > trained_for => {
-            format!("{shown} was trained for a context of {trained_for} tokens, not {asked}")
-        }
-        (Some(asked), None) => {
-            let memory = memory_of(client, name, least).await?;
-            format!(
-                "a context of {asked} tokens is too small for {agent}, which needs at least {least}; at {least}, {shown} needs {} of the engine's memory budget of {}",
-                memory_size(memory.needed),
-                memory_size(memory.budget),
-            )
-        }
-        (None, None) => format!(
-            "{shown} was trained for a context of {trained_for} tokens, and {agent} needs at least {least}"
-        ),
+        .collect()
+}
+
+fn judgement(
+    shown: &str,
+    trained_for: u64,
+    need: &Need<'_>,
+    memories: &[(u32, Memory)],
+) -> Judgement {
+    let (agent, least) = (need.agent, need.least_context_tokens);
+    let Some((smallest, memory)) = memories.last() else {
+        return Judgement::Refused(match need.asked {
+            Some(asked) => {
+                format!("{shown} was trained for a context of {trained_for} tokens, not {asked}")
+            }
+            None => format!(
+                "{shown} was trained for a context of {trained_for} tokens, and {agent} needs at least {least}"
+            ),
+        });
     };
-    Ok(Judgement::Refused(reason))
+    let (needed, budget) = (memory_size(memory.needed), memory_size(memory.budget));
+    if let Some(asked) = need.asked.filter(|asked| *asked < least) {
+        return Judgement::Refused(format!(
+            "a context of {asked} tokens is too small for {agent}, which needs at least {least}; at {least}, {shown} needs {needed} of the engine's memory budget of {budget}"
+        ));
+    }
+    if let Some((context, _)) = memories.iter().find(|(_, memory)| memory.fits()) {
+        return Judgement::Fits(limits_with(*context));
+    }
+    let why_this_context = match need.asked {
+        Some(_) => String::new(),
+        None => format!(", the least {agent} works in"),
+    };
+    Judgement::Refused(format!(
+        "{shown} needs {needed} at a context of {smallest} tokens{why_this_context}, and the engine's memory budget is {budget}"
+    ))
 }
 
 struct Memory {
@@ -166,20 +188,21 @@ impl Listed {
     }
 }
 
-/// Loads the model with `wanted` and answers with the limits it then runs
-/// with (CDA-15). What it stored is put back when the load fails.
+/// Has the model run with `wanted` and answers with the limits it then runs
+/// with (CDA-15). A model that runs with them already is not loaded again,
+/// whatever is stored for its next load, and no answer in progress is cut.
+/// What was stored before is put back when the load fails.
 pub async fn serve_with(
     client: &mut Client,
+    options: &Options,
     model: &Value,
     wanted: ModelLimits,
     need: &Need<'_>,
 ) -> Result<ModelLimits, CliError> {
     let name = name_of(model)?;
     let listed = Listed::of(model)?;
-    if listed.loaded == Some(wanted) && listed.stored == wanted {
-        return Ok(wanted);
-    }
-    if listed.loaded.is_some_and(|loaded| loaded != wanted) {
+    let runs_as_wanted = listed.loaded == Some(wanted);
+    if listed.loaded.is_some() && !runs_as_wanted {
         refuse_while_answering(client, name).await?;
     }
     let mut change = None;
@@ -188,7 +211,7 @@ pub async fn serve_with(
             Ok(answer) => change = Some(answer),
             Err(error) if error.status() == Some(403) => {
                 let stored = listed.stored;
-                if stored.context_tokens < need.least_context_tokens {
+                if !runs_as_wanted && stored.context_tokens < need.at_least() {
                     return Err(needs_an_administrator(name, need));
                 }
                 if listed.loaded == Some(stored) {
@@ -198,10 +221,13 @@ pub async fn serve_with(
             Err(error) => return Err(error.into()),
         }
     }
+    if runs_as_wanted {
+        return Ok(wanted);
+    }
     let loaded = load_again(client, name, listed.loaded.is_some()).await;
     match (loaded, change) {
         (Err(failure), Some(change)) => {
-            put_back(client, name, &change["earlier"]).await.map_err(|error| {
+            put_back(options, name, &change["earlier"]).await.map_err(|error| {
                 CliError::Failed(format!(
                     "{failure}; and its earlier limits could not be put back: {error}. `anet code --reset {name}` removes the new ones"
                 ))
@@ -241,7 +267,7 @@ async fn load_again(
     is_loaded: bool,
 ) -> Result<ModelLimits, CliError> {
     if is_loaded {
-        client.unload_model(name).await?;
+        client.unload_idle_model(name).await?;
     }
     let loaded = client.load_model(name).await?;
     Listed::of(&loaded)?
@@ -249,7 +275,10 @@ async fn load_again(
         .ok_or_else(|| unreadable("a model as not loaded that it had just loaded"))
 }
 
-async fn put_back(client: &mut Client, name: &str, earlier: &Value) -> Result<(), AnetError> {
+/// On a connection of its own, since the failed load may have taken the
+/// other one with it.
+async fn put_back(options: &Options, name: &str, earlier: &Value) -> Result<(), CliError> {
+    let mut client = connect(options).await?;
     if earlier.is_null() {
         client.reset_model_limits(name).await?;
     } else {
@@ -264,7 +293,8 @@ fn needs_an_administrator(name: &str, need: &Need<'_>) -> CliError {
         .map_or(String::new(), |context| format!(" --context {context}"));
     CliError::Failed(format!(
         "{} needs a context of at least {} tokens, and your account may not change what {name} is served with. An administrator does it once with: anet code --prepare {name}{context} --as <administrator>",
-        need.agent, need.least_context_tokens
+        need.agent,
+        need.at_least()
     ))
 }
 
@@ -279,4 +309,108 @@ pub async fn prepare(
         .set_model_limits(name_of(model)?, &as_json(&wanted)?)
         .await?;
     Ok(wanted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model's need in tenths of a GiB at 32,768, 49,152 and 65,536.
+    struct Model {
+        trained_for: u64,
+        needs: [u64; 3],
+    }
+
+    const TRAINED_SHORT: Model = Model {
+        trained_for: 40_960,
+        needs: [96, 0, 0],
+    };
+    const MIDDLE: Model = Model {
+        trained_for: 128_000,
+        needs: [78, 90, 102],
+    };
+    const LARGE: Model = Model {
+        trained_for: 131_072,
+        needs: [179, 207, 235],
+    };
+    /// What the engine gets of 7,351 MiB, 16 GB and 32 GB.
+    const BUDGETS: [u64; 3] = [54, 120, 240];
+
+    fn tenths_of_a_gib(tenths: u64) -> u64 {
+        (tenths << 30) / 10
+    }
+
+    fn judged(model: &Model, budget: u64, asked: Option<u32>) -> Judgement {
+        let need = Need {
+            agent: "The agent",
+            least_context_tokens: LEAST_CONTEXT_TOKENS,
+            asked,
+        };
+        let memories: Vec<(u32, Memory)> = contexts_to_judge(&need, model.trained_for)
+            .into_iter()
+            .map(|context| {
+                let place = CONTEXTS.iter().rev().position(|known| *known == context);
+                let memory = Memory {
+                    needed: tenths_of_a_gib(model.needs[place.unwrap()]),
+                    budget: tenths_of_a_gib(budget),
+                };
+                (context, memory)
+            })
+            .collect();
+        judgement("small", model.trained_for, &need, &memories)
+    }
+
+    fn reason_of(judgement: Judgement) -> String {
+        judgement.into_limits().unwrap_err().to_string()
+    }
+
+    #[test]
+    fn each_machine_gets_the_largest_context_it_holds() {
+        for (model, chosen) in [
+            (&TRAINED_SHORT, [None, Some(32_768), Some(32_768)]),
+            (&MIDDLE, [None, Some(65_536), Some(65_536)]),
+            (&LARGE, [None, None, Some(65_536)]),
+        ] {
+            for (budget, context) in BUDGETS.into_iter().zip(chosen) {
+                let limits = judged(model, budget, None).into_limits().ok();
+                assert_eq!(limits, context.map(limits_with), "{budget}");
+            }
+        }
+        let between = judged(&MIDDLE, 100, None).into_limits().unwrap();
+        assert_eq!(between.context_tokens, 49_152);
+        assert_eq!(between.max_response_tokens, 6144);
+        let named = judged(&MIDDLE, 120, Some(49_152)).into_limits().unwrap();
+        assert_eq!(named.context_tokens, 49_152);
+    }
+
+    #[test]
+    fn a_refusal_says_what_is_missing() {
+        for (judgement, stated) in [
+            (
+                judged(&MIDDLE, 54, None),
+                ["7.8 GB at a context of 32768", "least The agent", "5.4 GB"],
+            ),
+            (
+                judged(&MIDDLE, 100, Some(65_536)),
+                [
+                    "10 GB",
+                    "at a context of 65536 tokens, and",
+                    "budget is 10 GB",
+                ],
+            ),
+            (
+                judged(&MIDDLE, 120, Some(16_384)),
+                ["16384 tokens is too small", "7.8 GB", "12 GB"],
+            ),
+            (
+                judged(&TRAINED_SHORT, 120, Some(65_536)),
+                ["trained for", "40960", "not 65536"],
+            ),
+        ] {
+            let reason = reason_of(judgement);
+            for part in stated {
+                assert!(reason.contains(part), "{part}: {reason}");
+            }
+        }
+    }
 }

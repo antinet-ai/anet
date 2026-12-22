@@ -36,8 +36,8 @@ fn notice(what: &str, media_type: &str) -> String {
     format!("[{what}{media_type} was left out here, and you cannot see it.]\n")
 }
 
-pub(super) fn text_part(notice: String) -> Value {
-    json!({ "type": "text", "text": notice })
+pub(super) fn text_part(text: String) -> Value {
+    json!({ "type": "text", "text": text })
 }
 
 fn is_image(part: &Value) -> bool {

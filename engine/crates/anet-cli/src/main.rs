@@ -66,7 +66,7 @@ enum CliError {
     /// A program this command ran for the person has ended, and this
     /// command ends as it did (specs/0171, CDA-6).
     #[error("the program ended")]
-    Ended(ExitCode),
+    Ended(i32),
     #[error(transparent)]
     PipedMessage(#[from] chat::PipedMessageError),
     #[error(transparent)]
@@ -168,7 +168,7 @@ fn main() -> ExitCode {
     match runtime.block_on(run(&arguments)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(CliError::Interrupted) => ExitCode::from(EXIT_INTERRUPTED),
-        Err(CliError::Ended(code)) => code,
+        Err(CliError::Ended(code)) => std::process::exit(code),
         Err(CliError::OutputClosed) => ExitCode::from(EXIT_OUTPUT_CLOSED),
         Err(CliError::Usage(mistake)) => {
             let about = arguments

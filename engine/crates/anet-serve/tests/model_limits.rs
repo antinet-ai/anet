@@ -255,3 +255,53 @@ async fn a_context_is_judged_without_being_stored() {
     }
     running.stop().await;
 }
+
+/// CDA-13: stored prefixes take what a budget leaves, so they never keep a
+/// context that fits it from being judged as fitting.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_context_that_just_fits_the_budget_is_judged_to_fit() {
+    const CONTEXT: u32 = 16_384;
+    let judge = format!("{}/{CONTEXT}", limits_path(MODEL_NAME));
+    let without_stored_prefixes = Site::prepare(|fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.prefix_store_megabytes = Some(0);
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    });
+    let running = Running::start(config(&without_stored_prefixes, BUDGET)).await;
+    let mut engineer = as_person(&running, "engineer").await;
+    let (status, judged) = engineer.request("GET", &judge, None).await;
+    assert_eq!(status, 200, "{judged}");
+    let just_enough = judged["estimated_bytes"].as_u64().unwrap();
+    running.stop().await;
+
+    let site = Site::prepare(|_| {});
+    let running = Running::start(config(&site, just_enough)).await;
+    let mut engineer = as_person(&running, "engineer").await;
+    let (status, judged) = engineer.request("GET", &judge, None).await;
+    assert_eq!(status, 200, "{judged}");
+    assert!(
+        judged["estimated_bytes"].as_u64().unwrap() <= just_enough,
+        "{judged}"
+    );
+    let mut admin = as_person(&running, "configure-admin").await;
+    let (status, stored) = admin
+        .request(
+            "PUT",
+            &limits_path(MODEL_NAME),
+            Some(limits(CONTEXT, 1024, 64, 16)),
+        )
+        .await;
+    assert_eq!(status, 200, "{stored}");
+    let (status, loaded) = engineer
+        .request(
+            "POST",
+            "/v1/models/load",
+            Some(json!({ "model": MODEL_NAME })),
+        )
+        .await;
+    assert_eq!(status, 200, "{loaded}");
+    running.stop().await;
+}

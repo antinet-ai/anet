@@ -3,7 +3,7 @@
 //! the same parse, translation and bound functions as its route, under the
 //! site's default settings, up to the point where the engine would start.
 
-use super::types::{ChatCompletionRequest, LoginRequest, ModelRequest};
+use super::types::{ChatCompletionRequest, LoginRequest, ModelRequest, UnloadRequest};
 use super::{bounds, parse_body};
 use anet_trust::{ModelLimits, ServeSettings, Settings};
 use std::sync::LazyLock;
@@ -64,6 +64,7 @@ pub fn import_descriptions(body: &[u8]) {
 pub fn administration_bodies(body: &[u8]) {
     let _ = parse_body::<LoginRequest>(body, &SETTINGS);
     let _ = parse_body::<ModelRequest>(body, &SETTINGS);
+    let _ = parse_body::<UnloadRequest>(body, &SETTINGS);
     let _ = parse_body::<ModelLimits>(body, &SETTINGS);
     if let Ok(settings) = parse_body::<Settings>(body, &SETTINGS) {
         let _ = settings.validate();

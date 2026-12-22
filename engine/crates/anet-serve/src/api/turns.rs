@@ -4,8 +4,9 @@
 //! change the start of the prompt, and it would let text that arrives later
 //! act as the site's own instructions.
 
+use super::left_out::text_part;
 use super::types::ApiMessage;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 const BETWEEN: &str = "\n\n";
 
@@ -100,13 +101,10 @@ fn put_before(message: &mut ApiMessage, text: String) {
     }
 }
 
-fn text_part(text: String) -> Value {
-    json!({ "type": "text", "text": text })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn tool_result(text: &str) -> ApiMessage {
         ApiMessage {

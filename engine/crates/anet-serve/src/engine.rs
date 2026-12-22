@@ -91,6 +91,9 @@ pub enum ModelHost {
 pub enum UnloadReason {
     Idle,
     Requested,
+    /// Asked for by a caller that must not end anyone's answer
+    /// (specs/0171, CDA-15).
+    RequestedWhenIdle,
     MakingRoom,
     Stopped,
 }
@@ -99,7 +102,7 @@ impl UnloadReason {
     pub fn name(self) -> &'static str {
         match self {
             UnloadReason::Idle => "idle",
-            UnloadReason::Requested => "requested",
+            UnloadReason::Requested | UnloadReason::RequestedWhenIdle => "requested",
             UnloadReason::MakingRoom => "making_room",
             UnloadReason::Stopped => "stopped",
         }
@@ -1001,9 +1004,8 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             version: summary.version,
             signer: summary.signer,
             bytes: summary.bytes,
-            estimated_bytes: kept_bytes
-                .saturating_add(load_peak_extra)
-                .saturating_add(prefix_store_bytes),
+            // A load lets go of the first before it reserves the second.
+            estimated_bytes: kept_bytes.saturating_add(load_peak_extra.max(prefix_store_bytes)),
             loaded,
             media,
             prefix_store_megabytes,
@@ -1445,6 +1447,11 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             };
             if model.pinned() && reason != UnloadReason::Stopped {
                 return Err(ServeError::ModelPinned(name.to_string()));
+            }
+            if reason == UnloadReason::RequestedWhenIdle
+                && model.in_flight.load(Ordering::SeqCst) > 0
+            {
+                return Err(ServeError::ModelAnswering(name.to_string()));
             }
             loaded
                 .remove(name)

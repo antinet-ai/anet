@@ -285,6 +285,14 @@ pub struct ModelRequest {
     pub model: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UnloadRequest {
+    pub model: String,
+    /// Refuse instead of ending an answer in progress.
+    #[serde(default)]
+    pub only_when_idle: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct UnloadResponse {
     pub model: String,

@@ -17,6 +17,9 @@ pub const CLAUDE: Agent = Agent {
         chat: "/v1/messages",
         others: &["/v1/messages/count_tokens"],
     },
+    // Set by a program that embeds Claude Code, it makes the settings file's
+    // address and key count for nothing.
+    not_inherited: &["CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"],
     check_arguments,
     start,
 };
@@ -27,6 +30,7 @@ const TOOLS_OPTION: &str = "--tools";
 /// their instructions fill a third of the smallest context.
 const FEW_TOOLS: &str = "Bash,Read,Edit,Write,Glob,Grep";
 const LEFT_OUT: &str = "its tools are Bash, Read, Edit, Write, Glob and Grep, and the others are left out to keep the prompt short; name your own with `-- --tools <names>`";
+const BRIDGE_HOST: &str = "127.0.0.1";
 /// A day: a long prompt takes many minutes to read on a CPU, and the site
 /// ends a request that hangs.
 const LONGEST_REQUEST_MILLISECONDS: u32 = 86_400_000;
@@ -47,7 +51,8 @@ fn start(launch: &Launch<'_>) -> Result<Start, CliError> {
         arguments.extend([TOOLS_OPTION.to_string(), FEW_TOOLS.to_string()]);
     }
     arguments.extend(["--model".to_string(), launch.model.to_string()]);
-    let contents = serde_json::to_vec_pretty(&json!({ "env": environment(launch) }))
+    let settings = json!({ "env": environment(launch), "autoCompactEnabled": true });
+    let contents = serde_json::to_vec_pretty(&settings)
         .map_err(|error| CliError::Failed(format!("the agent's settings: {error}")))?;
     Ok(Start {
         arguments,
@@ -59,8 +64,25 @@ fn start(launch: &Launch<'_>) -> Result<Start, CliError> {
     })
 }
 
+/// The hosts a proxy is not used for, with the bridge's among them: a proxy
+/// would be sent the key and the conversation, and could not reach it.
+fn hosts_without_a_proxy() -> String {
+    let already = ["NO_PROXY", "no_proxy"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|hosts| !hosts.trim().is_empty());
+    match already {
+        Some(hosts) if hosts.trim() == "*" => hosts,
+        Some(hosts) => format!("{hosts},{BRIDGE_HOST}"),
+        None => BRIDGE_HOST.to_string(),
+    }
+}
+
 fn environment(launch: &Launch<'_>) -> serde_json::Value {
+    let hosts_without_a_proxy = hosts_without_a_proxy();
     json!({
+        "NO_PROXY": hosts_without_a_proxy,
+        "no_proxy": hosts_without_a_proxy,
         "ANTHROPIC_BASE_URL": launch.url,
         "ANTHROPIC_AUTH_TOKEN": launch.key,
         "ANTHROPIC_MODEL": launch.model,
@@ -83,6 +105,8 @@ fn environment(launch: &Launch<'_>) -> serde_json::Value {
         // prompt's start.
         "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "DISABLE_COMPACT": "0",
+        "DISABLE_AUTO_COMPACT": "0",
         "CLAUDE_CODE_MAX_CONTEXT_TOKENS": launch.context_tokens.to_string(),
         "CLAUDE_CODE_MAX_OUTPUT_TOKENS": launch.max_response_tokens.to_string(),
         "CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS": (launch.context_tokens / 8).to_string(),
@@ -139,6 +163,9 @@ mod tests {
             ("CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS", "4096"),
         ] {
             assert_eq!(environment[name], value);
+        }
+        for name in ["NO_PROXY", "no_proxy"] {
+            assert!(environment[name].as_str().unwrap().contains("127.0.0.1"));
         }
     }
 

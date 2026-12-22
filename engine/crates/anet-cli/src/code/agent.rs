@@ -5,7 +5,7 @@ use super::bridge::AgentRoutes;
 use crate::chat::Interrupts;
 use crate::{CliError, io_error};
 use std::path::{Path, PathBuf};
-use std::process::{ExitCode, ExitStatus, Stdio};
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 use tokio::process::{Child, Command};
 
@@ -21,6 +21,8 @@ pub struct Agent {
     pub oldest_checked: Version,
     pub least_context_tokens: u32,
     pub routes: AgentRoutes,
+    /// Variables of this shell that the agent must not see.
+    pub not_inherited: &'static [&'static str],
     /// Refuses arguments that would take the agent away from the site.
     pub check_arguments: fn(&[String]) -> Result<(), CliError>,
     pub start: fn(&Launch<'_>) -> Result<Start, CliError>,
@@ -159,12 +161,15 @@ fn version_in(text: &str) -> Option<Version> {
 /// Runs the agent in this terminal and folder until it ends (CDA-6). An
 /// interrupt from the keyboard goes to every program of the terminal; this
 /// one only takes note, so that the agent decides what it means.
-pub async fn run_to_end(mut command: Command, program: &Path) -> Result<ExitCode, CliError> {
+pub async fn run_to_end(mut command: Command, program: &Path) -> Result<i32, CliError> {
     let terminal = Path::new("the terminal");
     let mut interrupts =
         Interrupts::listen().map_err(io_error("listen for Ctrl-C on", terminal))?;
     let mut endings = Endings::listen().map_err(io_error("listen for the end of", terminal))?;
-    let mut agent = command.spawn().map_err(io_error("start", program))?;
+    let mut agent = command
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(io_error("start", program))?;
     loop {
         tokio::select! {
             ended = agent.wait() => {
@@ -183,6 +188,8 @@ pub async fn run_to_end(mut command: Command, program: &Path) -> Result<ExitCode
 struct Endings {
     terminate: tokio::signal::unix::Signal,
     hang_up: tokio::signal::unix::Signal,
+    /// Ctrl-\ reaches the agent from the terminal, as Ctrl-C does.
+    quit: tokio::signal::unix::Signal,
 }
 
 #[cfg(unix)]
@@ -192,13 +199,17 @@ impl Endings {
         Ok(Self {
             terminate: signal(SignalKind::terminate())?,
             hang_up: signal(SignalKind::hangup())?,
+            quit: signal(SignalKind::quit())?,
         })
     }
 
     async fn next(&mut self) {
-        tokio::select! {
-            _ = self.terminate.recv() => {}
-            _ = self.hang_up.recv() => {}
+        loop {
+            tokio::select! {
+                _ = self.terminate.recv() => return,
+                _ = self.hang_up.recv() => return,
+                _ = self.quit.recv() => {}
+            }
         }
     }
 
@@ -236,24 +247,22 @@ impl Endings {
     }
 }
 
+const FAILED: i32 = 1;
+
 /// The agent's own code; for one a signal ended, what a shell would say.
 #[cfg(unix)]
-fn exit_code(status: ExitStatus) -> ExitCode {
+fn exit_code(status: ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     const ENDED_BY_SIGNAL: i32 = 128;
-    let code = status
+    status
         .code()
-        .or_else(|| status.signal().map(|signal| ENDED_BY_SIGNAL + signal));
-    code.and_then(|code| u8::try_from(code).ok())
-        .map_or(ExitCode::FAILURE, ExitCode::from)
+        .or_else(|| status.signal().map(|signal| ENDED_BY_SIGNAL + signal))
+        .unwrap_or(FAILED)
 }
 
 #[cfg(windows)]
-fn exit_code(status: ExitStatus) -> ExitCode {
-    use std::os::windows::process::ExitCodeExt;
-    status.code().map_or(ExitCode::FAILURE, |code| {
-        ExitCode::from_raw(code.cast_unsigned())
-    })
+fn exit_code(status: ExitStatus) -> i32 {
+    status.code().unwrap_or(FAILED)
 }
 
 #[cfg(test)]

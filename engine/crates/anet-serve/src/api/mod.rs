@@ -777,7 +777,7 @@ async fn unload_model(
 ) -> Result<Json<UnloadResponse>, ApiError> {
     let settings = state.settings();
     let session = state.authenticate(&connection, &headers)?;
-    let request: ModelRequest = parse_body(&body, &settings)?;
+    let request: UnloadRequest = parse_body(&body, &settings)?;
     state
         .access
         .authorize(&session, Action::UnloadModel, Resource::Engine)
@@ -787,8 +787,13 @@ async fn unload_model(
     // load does.
     let engine = Arc::clone(&state.engine);
     let model = request.model.clone();
+    let reason = if request.only_when_idle {
+        UnloadReason::RequestedWhenIdle
+    } else {
+        UnloadReason::Requested
+    };
     let unloaded = tokio::task::spawn_blocking(move || {
-        engine.unload(Some(&session), &model, UnloadReason::Requested)
+        engine.unload(Some(&session), &model, reason)
     })
     .await
     .map_err(|error| ServeError::Engine(format!("the unload task failed: {error}")))??;

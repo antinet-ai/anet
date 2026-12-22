@@ -296,6 +296,17 @@ impl Client {
         .await
     }
 
+    /// Unloads the model unless it is answering a request, which the
+    /// service then refuses with 409 `model_answering`.
+    pub async fn unload_idle_model(&mut self, name: &str) -> Result<serde_json::Value, AnetError> {
+        self.request_json(
+            "POST",
+            "/v1/models/unload",
+            Some(&serde_json::json!({ "model": name, "only_when_idle": true })),
+        )
+        .await
+    }
+
     /// Removes every stored version of the model `name` (specs/0156, CMD-7).
     pub async fn remove_model(&mut self, name: &str) -> Result<serde_json::Value, AnetError> {
         self.request_json("DELETE", &format!("/v1/models/{}", segment(name)), None)
