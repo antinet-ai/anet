@@ -10,7 +10,7 @@ use anet_serve::{ServeConfig, WorkerConfig};
 use anet_test_support::{SIGNED_MODEL_NAME as MODEL_NAME, SignedModelSite as Site};
 use common::Running;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const MEMORY_BYTES: u64 = 16 << 30;
@@ -18,11 +18,10 @@ const CHAT: &str = "/v1/chat/completions";
 const RESPONSES: &str = "/v1/responses";
 const MESSAGES: &str = "/v1/messages";
 const LONG_ANSWER: &str = "Write a very long story about a lighthouse keeper and the sea.";
-/// More than the test's two threads write in [`NEXT_REQUEST_LIMIT`].
 const LONG_ANSWER_TOKENS: u32 = 3000;
-const NEXT_REQUEST_LIMIT: Duration = Duration::from_secs(20);
-/// For a request that reads a prompt of several steps or loads the model.
-const LONG_PROMPT_LIMIT: Duration = Duration::from_secs(120);
+/// Ends a test whose request is never answered; no test proves anything by
+/// it, since a loaded machine can take minutes for one request.
+const HANG_LIMIT: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Copy, Debug)]
 enum RunsIn {
@@ -136,7 +135,7 @@ struct PromptUse {
 }
 
 async fn asks_and_reads(running: &Running, content: &str) -> PromptUse {
-    asks_and_reads_within(NEXT_REQUEST_LIMIT, running, content).await
+    asks_and_reads_within(HANG_LIMIT, running, content).await
 }
 
 async fn asks_and_reads_within(limit: Duration, running: &Running, content: &str) -> PromptUse {
@@ -155,6 +154,22 @@ async fn asks_and_reads_within(limit: Duration, running: &Running, content: &str
     }
 }
 
+/// A quarter of the time this machine needs now for an answer of
+/// [`LONG_ANSWER_TOKENS`], taken from the rate of a short one.
+async fn quarter_of_a_long_answer(running: &Running) -> Duration {
+    asks_and_reads(running, "Say yes.").await;
+    let body = asking(CHAT, "Write a story about a mill.", 48, false);
+    let started = Instant::now();
+    let (status, answer) = running
+        .connect()
+        .await
+        .request("POST", CHAT, Some(body))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    let tokens = answer["usage"]["completion_tokens"].as_u64().unwrap();
+    started.elapsed() / u32::try_from(tokens).unwrap() * (LONG_ANSWER_TOKENS / 4)
+}
+
 /// FIM-25 and FIM-28: the engine stops inside the prompt, and the same
 /// prompt starts from what was read.
 #[tokio::test]
@@ -169,7 +184,7 @@ async fn a_caller_that_leaves_while_its_prompt_is_read_stops_the_reading() {
             tokio::time::sleep(Duration::from_secs(1)).await;
             caller.leaves();
 
-            let again = asks_and_reads_within(LONG_PROMPT_LIMIT, &running, &prompt).await;
+            let again = asks_and_reads(&running, &prompt).await;
 
             assert!(
                 again.cached_tokens > 64 && again.cached_tokens < again.prompt_tokens - 1,
@@ -189,7 +204,7 @@ async fn a_caller_that_leaves_while_it_is_answered_stops_the_answer() {
     for runs_in in EVERY_ENGINE {
         let site = site_with_one_sequence();
         let running = Running::start(config(&site, runs_in)).await;
-        asks_and_reads(&running, "Say yes.").await;
+        let limit = quarter_of_a_long_answer(&running).await;
         for (path, stream) in [
             (CHAT, true),
             (CHAT, false),
@@ -208,7 +223,7 @@ async fn a_caller_that_leaves_while_it_is_answered_stops_the_answer() {
             }
             caller.leaves();
 
-            let again = asks_and_reads(&running, &prompt).await;
+            let again = asks_and_reads_within(limit, &running, &prompt).await;
 
             // The routes may write the prompt's last few tokens, where the
             // thinking block is closed, in their own way.
@@ -240,7 +255,7 @@ async fn a_caller_that_leaves_while_it_waits_is_never_read() {
         tokio::time::sleep(Duration::from_millis(400)).await;
         answered.leaves();
 
-        let again = asks_and_reads_within(LONG_PROMPT_LIMIT, &running, &prompt).await;
+        let again = asks_and_reads(&running, &prompt).await;
         assert!(
             again.cached_tokens < 64,
             "{runs_in:?}: {} prompt tokens of a request that only waited were kept",
@@ -324,7 +339,7 @@ async fn a_caller_that_leaves_an_unloading_model_leaves_nothing() {
         // it, which must come before the model is loaded again.
         tokio::time::sleep(Duration::from_secs(2)).await;
 
-        let again = asks_and_reads_within(LONG_PROMPT_LIMIT, &running, LONG_ANSWER).await;
+        let again = asks_and_reads(&running, LONG_ANSWER).await;
         assert_eq!(again.cached_tokens, 0, "{runs_in:?}");
         running.stop().await;
     }
