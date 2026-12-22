@@ -13,7 +13,7 @@ use anet_trust::ServeSettings;
 use serde_json::{Value, json};
 
 pub const MAX_TOOL_NAME_BYTES: usize = 64;
-pub const MAX_TOOL_DESCRIPTION_BYTES: usize = 1024;
+pub const MAX_TOOL_DESCRIPTION_BYTES: usize = 16_384;
 
 fn bound(field: &'static str, reason: impl Into<String>) -> ServeError {
     ServeError::Bound {

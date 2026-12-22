@@ -620,6 +620,7 @@ impl Engine for StubEngine {
 
 #[tokio::test]
 async fn health_needs_no_login_and_unknown_routes_are_404() {
+                media: Vec::new(),
     let site = Site::prepare(true, |_| {});
     let running = Running::start(&site, StubEngine::new(vec!["hi"])).await;
     let mut client = running.connect().await;
@@ -1391,9 +1392,9 @@ async fn messages_errors_use_the_anthropic_shape() {
     let mut client = running.connect().await;
     let operator = client.login("operator", PERSON_PASSWORD).await;
     let refused_before = site.events_named(&running.log, "request_refused").len();
-    let mut image = messages_body("hi");
-    image["messages"][0]["content"] =
-        serde_json::json!([{ "type": "image", "source": { "type": "base64" } }]);
+    let mut audio = messages_body("hi");
+    audio["messages"][0]["content"] =
+        serde_json::json!([{ "type": "audio", "source": { "type": "base64" } }]);
     let mut no_cap = messages_body("hi");
     no_cap.as_object_mut().unwrap().remove("max_tokens");
     // A tool without a name is refused naming the field; tools themselves
@@ -1401,7 +1402,7 @@ async fn messages_errors_use_the_anthropic_shape() {
     let mut tools = messages_body("hi");
     tools["tools"] = serde_json::json!([{ "description": "no name", "input_schema": {} }]);
     for (request, field) in [
-        (image, "messages"),
+        (audio, "messages"),
         (no_cap, "max_tokens"),
         (tools, "tools"),
     ] {

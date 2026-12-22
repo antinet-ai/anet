@@ -156,6 +156,8 @@ pub struct LoadedSummary {
     pub keep_alive_seconds: Option<i64>,
     /// The limits it was loaded with, which hold until it is loaded again.
     pub limits: Option<ModelLimits>,
+    /// What it reads besides text, as `ModelInfo::media` names it.
+    pub media: Vec<&'static str>,
 }
 
 /// Says why a completion ended without finishing, once it has; `None`
@@ -1644,6 +1646,7 @@ mod tests {
 
         fn reads_verified_chunks(&self) -> bool {
             false
+                media: model.info.media.clone(),
         }
 
         fn prefix_park(&self) -> Option<&PrefixPark> {

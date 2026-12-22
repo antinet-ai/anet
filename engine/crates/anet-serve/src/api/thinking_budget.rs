@@ -27,9 +27,21 @@ pub enum ThinkingRequest {
     Tokens(Value),
     /// Chat Completions `reasoning_effort`.
     Effort(Value),
-    /// Messages `thinking`.
-    Messages(Value),
+    /// Messages `thinking` and `output_config.effort`.
+    Messages(MessagesThinking),
 }
+
+/// What a Messages request says about thinking (specs/0171, CDA-19). The
+/// effort acts as `reasoning_effort` does, except that thinking of type
+/// `enabled` or `disabled` decides the budget.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MessagesThinking {
+    pub thinking: Option<Value>,
+    pub effort: Option<Value>,
+}
+
+const CHAT_EFFORT_FIELD: &str = "reasoning_effort";
+const MESSAGES_EFFORT_FIELD: &str = "output_config.effort";
 
 fn refuse(field: &'static str, reason: impl Into<String>) -> ServeError {
     ServeError::Bound {
@@ -67,19 +79,21 @@ pub fn bound_thinking_budget(
         ThinkingRequest::Tokens(value) => {
             token_count("thinking_budget_tokens", &value, max_tokens).map(Some)
         }
-        ThinkingRequest::Effort(value) => effort_budget(&value, max_tokens),
-        ThinkingRequest::Messages(value) => messages_budget(&value, max_tokens),
+        ThinkingRequest::Effort(value) => effort_budget(CHAT_EFFORT_FIELD, &value, max_tokens),
+        ThinkingRequest::Messages(asked) => messages_budget(&asked, max_tokens),
     }
 }
 
 /// The effort a chat template that reads `reasoning_effort` is given for
-/// a request's `reasoning_effort`: `low` for `none`, `minimal` and `low`,
+/// a request's `reasoning_effort` or `output_config.effort`: `low` for `none`, `minimal` and `low`,
 /// `medium`, and `high` for `high`, `xhigh` and `max` (specs/0139, RSN-9).
 /// Any other request gives none; an unknown name is refused by
 /// [`bound_thinking_budget`].
 pub fn template_effort(request: &ThinkingRequest) -> Option<ReasoningEffort> {
-    let ThinkingRequest::Effort(value) = request else {
-        return None;
+    let value = match request {
+        ThinkingRequest::Effort(value) => value,
+        ThinkingRequest::Messages(asked) => asked.effort.as_ref()?,
+        ThinkingRequest::Tokens(_) => return None,
     };
     match value.as_str()? {
         "none" | "minimal" | "low" => Some(ReasoningEffort::Low),
@@ -102,17 +116,21 @@ fn token_count(field: &'static str, value: &Value, max_tokens: u32) -> Result<u3
     u32::try_from(tokens).map_err(|_| refuse(field, "is too large"))
 }
 
-fn effort_budget(value: &Value, max_tokens: u32) -> Result<Option<u32>, ServeError> {
+fn effort_budget(
+    field: &'static str,
+    value: &Value,
+    max_tokens: u32,
+) -> Result<Option<u32>, ServeError> {
     let name = value
         .as_str()
-        .ok_or_else(|| refuse("reasoning_effort", "must be a string"))?;
+        .ok_or_else(|| refuse(field, "must be a string"))?;
     let budget = EFFORT_BUDGETS
         .iter()
         .find(|(effort, _)| *effort == name)
         .map(|(_, budget)| *budget)
         .ok_or_else(|| {
             refuse(
-                "reasoning_effort",
+                field,
                 format!(
                     "unknown effort {name:?}; none, minimal, low, medium, high, xhigh and max are allowed"
                 ),
@@ -121,32 +139,55 @@ fn effort_budget(value: &Value, max_tokens: u32) -> Result<Option<u32>, ServeErr
     Ok(budget.map(|tokens| tokens.min(max_tokens)))
 }
 
-fn messages_budget(value: &Value, max_tokens: u32) -> Result<Option<u32>, ServeError> {
-    let fields = value
+fn messages_budget(asked: &MessagesThinking, max_tokens: u32) -> Result<Option<u32>, ServeError> {
+    let by_effort = match &asked.effort {
+        Some(effort) => effort_budget(MESSAGES_EFFORT_FIELD, effort, max_tokens)?,
+        None => None,
+    };
+    let Some(thinking) = &asked.thinking else {
+        return Ok(by_effort);
+    };
+    let fields = thinking
         .as_object()
         .ok_or_else(|| refuse("thinking", "must be an object with a type"))?;
     let kind = fields
         .get("type")
         .and_then(Value::as_str)
-        .ok_or_else(|| refuse("thinking", "needs a type of enabled or disabled"))?;
+        .ok_or_else(|| refuse("thinking", "needs a type of adaptive, enabled or disabled"))?;
+    // How the caller wants the reasoning shown. It is always returned, since
+    // the model needs it back in the next request.
+    if fields
+        .get("display")
+        .is_some_and(|display| !display.is_string())
+    {
+        return Err(refuse("thinking.display", "must be a string"));
+    }
+    let only_takes_display = |kind: &str| {
+        if fields.keys().any(|key| key != "type" && key != "display") {
+            return Err(refuse(
+                "thinking",
+                format!("thinking of type {kind} takes no field but display"),
+            ));
+        }
+        Ok(())
+    };
     match kind {
+        "adaptive" => {
+            only_takes_display(kind)?;
+            Ok(by_effort)
+        }
         "disabled" => {
-            if fields.len() > 1 {
-                return Err(refuse(
-                    "thinking",
-                    "a disabled thinking takes no other field",
-                ));
-            }
+            only_takes_display(kind)?;
             Ok(Some(0))
         }
         "enabled" => {
             if fields
                 .keys()
-                .any(|key| key != "type" && key != "budget_tokens")
+                .any(|key| !matches!(key.as_str(), "type" | "budget_tokens" | "display"))
             {
                 return Err(refuse(
                     "thinking",
-                    "an enabled thinking takes only type and budget_tokens",
+                    "an enabled thinking takes only type, budget_tokens and display",
                 ));
             }
             let budget = fields.get("budget_tokens").ok_or_else(|| {
@@ -159,7 +200,7 @@ fn messages_budget(value: &Value, max_tokens: u32) -> Result<Option<u32>, ServeE
         }
         other => Err(refuse(
             "thinking",
-            format!("unknown type {other:?}; enabled and disabled are allowed"),
+            format!("unknown type {other:?}; adaptive, enabled and disabled are allowed"),
         )),
     }
 }
@@ -173,6 +214,51 @@ mod tests {
         match result {
             Err(ServeError::Bound { field, .. }) => field,
             other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    fn messages(thinking: Option<Value>, effort: Option<Value>) -> ThinkingRequest {
+        ThinkingRequest::Messages(MessagesThinking { thinking, effort })
+    }
+
+    /// specs/0171 CDA-19.
+    #[test]
+    fn a_messages_effort_acts_as_reasoning_effort_unless_thinking_decides_the_budget() {
+        for (name, by_name) in EFFORT_BUDGETS {
+            for (thinking, budget) in [
+                (None, by_name),
+                (Some(json!({"type": "adaptive"})), by_name),
+                (
+                    Some(json!({"type": "adaptive", "display": "omitted"})),
+                    by_name,
+                ),
+                (
+                    Some(json!({"type": "enabled", "budget_tokens": 9})),
+                    Some(9),
+                ),
+                (Some(json!({"type": "disabled"})), Some(0)),
+            ] {
+                let request = messages(thinking.clone(), Some(json!(name)));
+                assert_eq!(
+                    template_effort(&request),
+                    template_effort(&ThinkingRequest::Effort(json!(name)))
+                );
+                assert_eq!(
+                    bound_thinking_budget(Some(request), 4096).unwrap(),
+                    budget,
+                    "{name} {thinking:?}"
+                );
+            }
+        }
+        let adaptive = messages(Some(json!({"type": "adaptive"})), None);
+        assert_eq!(template_effort(&adaptive), None);
+        assert_eq!(bound_thinking_budget(Some(adaptive), 4096).unwrap(), None);
+        for wrong in [json!("fast"), json!(3)] {
+            let request = messages(Some(json!({"type": "disabled"})), Some(wrong));
+            assert_eq!(
+                refused_field(bound_thinking_budget(Some(request), 4096)),
+                "output_config.effort"
+            );
         }
     }
 
@@ -221,11 +307,12 @@ mod tests {
 
     #[test]
     fn the_two_messages_forms_are_read() {
-        let enabled = Some(ThinkingRequest::Messages(
-            json!({"type": "enabled", "budget_tokens": 128}),
+        let enabled = Some(messages(
+            Some(json!({"type": "enabled", "budget_tokens": 128})),
+            None,
         ));
         assert_eq!(bound_thinking_budget(enabled, 1024).unwrap(), Some(128));
-        let disabled = Some(ThinkingRequest::Messages(json!({"type": "disabled"})));
+        let disabled = Some(messages(Some(json!({"type": "disabled"})), None));
         assert_eq!(bound_thinking_budget(disabled, 1024).unwrap(), Some(0));
     }
 
@@ -266,7 +353,12 @@ mod tests {
         let cases = [
             (json!("enabled"), "thinking"),
             (json!({}), "thinking"),
-            (json!({"type": "adaptive"}), "thinking"),
+            (json!({"type": "adaptive", "budget_tokens": 5}), "thinking"),
+            (
+                json!({"type": "adaptive", "display": 1}),
+                "thinking.display",
+            ),
+            (json!({"type": "dynamic"}), "thinking"),
             (json!({"type": "disabled", "budget_tokens": 5}), "thinking"),
             (
                 json!({"type": "enabled", "budget_tokens": 5, "extra": 1}),
@@ -283,7 +375,7 @@ mod tests {
             ),
         ];
         for (value, field) in cases {
-            let request = Some(ThinkingRequest::Messages(value.clone()));
+            let request = Some(messages(Some(value.clone()), None));
             assert_eq!(
                 refused_field(bound_thinking_budget(request, 1024)),
                 field,

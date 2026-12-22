@@ -15,6 +15,7 @@ pub mod embeddings;
 #[doc(hidden)]
 pub mod fuzzing;
 pub mod generated_mark;
+mod left_out;
 mod local;
 pub use local::store_model_name;
 pub mod messages;
@@ -35,6 +36,7 @@ pub mod thinking_budget;
 mod tool_answer;
 mod tool_references;
 pub mod tools;
+mod turns;
 pub mod typed;
 pub mod types;
 
@@ -916,6 +918,47 @@ async fn prepare_chat(
 async fn start_chat(
     state: &AppState,
     connection: &ConnectionInfo,
+/// The request without its images where the model reads none (specs/0171,
+/// CDA-21). Asking first keeps a request within the bounds on media the
+/// model would never have been shown.
+async fn without_unread_images(
+    state: &AppState,
+    connection: &ConnectionInfo,
+    session: &Session,
+    mut request: ChatCompletionRequest,
+) -> Result<ChatCompletionRequest, ServeError> {
+    if !left_out::holds_images(&request.messages) {
+        return Ok(request);
+    }
+    let Some(name) = request.model.clone() else {
+        return Ok(request);
+    };
+    let engine = Arc::clone(&state.engine);
+    let session = session.clone();
+    let reads_images = tokio::task::spawn_blocking(move || {
+        let loaded = engine.loaded().into_iter().find(|model| model.name == name);
+        let media = match loaded {
+            Some(model) => model.media,
+            None => {
+                engine
+                    .models(&session)?
+                    .into_iter()
+                    .find(|model| model.name == name)
+                    .ok_or(ServeError::UnknownModel(name))?
+                    .media
+            }
+        };
+        Ok::<bool, ServeError>(media.contains(&"vision"))
+    })
+    .await
+    .map_err(|error| ServeError::Engine(format!("the listing task failed: {error}")))?
+    .map_err(|error| state.settle(connection, error))?;
+    if !reads_images {
+        left_out::leave_out_images(&mut request.messages);
+    }
+    Ok(request)
+}
+
     session: &Session,
     request: ChatCompletionRequest,
 ) -> Result<StartedChat, ServeError> {

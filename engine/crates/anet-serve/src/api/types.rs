@@ -4,6 +4,7 @@
 //! ignored, never passed on.
 
 use super::stream::FinishReason;
+use super::thinking_budget::MessagesThinking;
 use anet_trust::ModelLimits;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -36,10 +37,10 @@ pub struct ChatCompletionRequest {
     /// `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, each
     /// standing for a thinking budget (TBG-4).
     pub reasoning_effort: Option<serde_json::Value>,
-    /// Set by the Messages translation from its `thinking` field; never
-    /// read from a chat-completions request.
+    /// Set by the Messages translation from its `thinking` and
+    /// `output_config`; never read from a chat-completions request.
     #[serde(skip)]
-    pub messages_thinking: Option<serde_json::Value>,
+    pub messages_thinking: Option<MessagesThinking>,
 }
 
 #[derive(Debug, Deserialize)]

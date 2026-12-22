@@ -4,11 +4,15 @@
 //! Messages shape, with tools translated both ways.
 
 use super::stream::{FinishReason, Generation, random_id};
+use super::thinking_budget::MessagesThinking;
 use super::tool_answer::{ToolAnswerPiece, ToolAnswerStream, arguments_of};
 use super::tools::ToolPlan;
+use super::turns::Turns;
 use super::types::ToolCallObject;
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
-use super::{AppState, count_chat, failed_status, parse_body, start_chat};
+use super::{
+    AppState, count_chat, failed_status, left_out, parse_body, start_chat, without_unread_images,
+};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use anet_explain::chat::AnswerPiece;
@@ -39,9 +43,11 @@ pub struct MessagesRequest {
     pub keep_alive: Option<i64>,
     pub tools: Option<Value>,
     pub tool_choice: Option<Value>,
-    /// `{"type": "enabled", "budget_tokens": N}` or `{"type": "disabled"}`
-    /// (specs/0136, TBG-4).
+    /// `{"type": "adaptive"}`, `{"type": "enabled", "budget_tokens": N}` or
+    /// `{"type": "disabled"}` (specs/0136, TBG-4; specs/0171, CDA-19).
     pub thinking: Option<Value>,
+    /// Of its fields only `effort` is read (specs/0171, CDA-19).
+    pub output_config: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -185,18 +191,44 @@ fn translate_tool_choice(
     Ok((Some(translated), parallel))
 }
 
+/// A tool result's text, with a notice in the place of each image or
+/// document in it (specs/0171, CDA-21).
+fn tool_result_text(content: Value) -> Result<String, ServeError> {
+    let Value::Array(blocks) = content else {
+        return text_of(content, "messages");
+    };
+    let mut text = String::new();
+    for block in blocks {
+        match left_out::notice_for(&block) {
+            Some(notice) => {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(&notice);
+            }
+            None => text.push_str(&text_of(Value::Array(vec![block]), "messages")?),
+        }
+    }
+    Ok(text)
+}
+
+/// The effort `output_config` names (specs/0171, CDA-19).
+fn effort_of(output_config: Option<Value>) -> Result<Option<Value>, ServeError> {
+    match output_config {
+        None => Ok(None),
+        Some(Value::Object(mut fields)) => {
+            Ok(fields.remove("effort").filter(|effort| !effort.is_null()))
+        }
+        Some(_) => Err(bound("output_config", "must be an object")),
+    }
+}
+
 /// A user turn's blocks: tool results become tool messages and the text
 /// one user message after them.
-fn translate_user(
-    index: usize,
-    content: Value,
-    out: &mut Vec<ApiMessage>,
-) -> Result<(), ServeError> {
+fn translate_user(index: usize, content: Value) -> Result<Vec<ApiMessage>, ServeError> {
+    let mut out = Vec::new();
     let blocks = match content {
-        Value::String(text) => {
-            out.push(ApiMessage::text("user", text));
-            return Ok(());
-        }
+        Value::String(text) => return Ok(vec![ApiMessage::text("user", text)]),
         Value::Array(blocks) => blocks,
         _ => {
             return Err(bound(
@@ -220,8 +252,18 @@ fn translate_user(
                 })?;
                 parts.push(serde_json::json!({ "type": "text", "text": piece }));
             }
-            Some(kind @ ("image" | "audio")) => {
-                parts.push(media_block_as_part(index, kind, &block)?);
+            Some("image") => match image_as_part(&block) {
+                Some(part) => {
+                    parts.push(part);
+                    saw_media = true;
+                }
+                None => parts.extend(left_out::notice_for(&block).map(left_out::text_part)),
+            },
+            Some("document") => {
+                parts.extend(left_out::notice_for(&block).map(left_out::text_part));
+            }
+            Some("audio") => {
+                parts.push(audio_as_part(index, &block)?);
                 saw_media = true;
             }
             Some("tool_result") => {
@@ -236,7 +278,7 @@ fn translate_user(
                     })?;
                 let result_text = match block.get("content") {
                     None | Some(Value::Null) => String::new(),
-                    Some(content) => text_of(content.clone(), "messages")?,
+                    Some(content) => tool_result_text(content.clone())?,
                 };
                 let is_error = match block.get("is_error") {
                     None | Some(Value::Null) => false,
@@ -261,7 +303,7 @@ fn translate_user(
                 return Err(bound(
                     "messages",
                     format!(
-                        "message {index}: only text, image, audio and tool_result blocks are supported"
+                        "message {index}: only text, image, document, audio and tool_result blocks are supported"
                     ),
                 ));
             }
@@ -283,56 +325,43 @@ fn translate_user(
             .collect();
         out.push(ApiMessage::text("user", text));
     }
-    Ok(())
+    Ok(out)
 }
 
-/// An `image` or `audio` block with a base64 `source` as the
-/// chat-completions part the bounds read (specs/0026, VIS-5); a `url`
-/// source is refused, since nothing is fetched.
-fn media_block_as_part(index: usize, kind: &str, block: &Value) -> Result<Value, ServeError> {
-    let source = block.get("source").ok_or_else(|| {
-        bound(
-            "messages",
-            format!("message {index}: a {kind} block needs a source"),
-        )
-    })?;
-    if source.get("type").and_then(Value::as_str) != Some("base64") {
-        return Err(bound(
-            "messages",
-            format!("message {index}: a {kind} source must be base64; nothing is fetched"),
-        ));
-    }
-    let media_type = source
-        .get("media_type")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            bound(
-                "messages",
-                format!("message {index}: a {kind} source needs a media_type"),
-            )
-        })?;
-    let data = source.get("data").and_then(Value::as_str).ok_or_else(|| {
-        bound(
-            "messages",
-            format!("message {index}: a {kind} source needs base64 data"),
-        )
-    })?;
-    match (kind, media_type) {
-        ("image", "image/png" | "image/jpeg") => Ok(serde_json::json!({
+/// A PNG or JPEG image given in base64 as the chat-completions part the
+/// bounds read (specs/0026, VIS-5); `None` for any other format or source,
+/// since nothing is fetched or converted.
+fn image_as_part(block: &Value) -> Option<Value> {
+    let source = &block["source"];
+    let media_type = source["media_type"].as_str()?;
+    let data = source["data"].as_str()?;
+    let taken = source["type"] == "base64" && matches!(media_type, "image/png" | "image/jpeg");
+    taken.then(|| {
+        json!({
             "type": "image_url",
             "image_url": { "url": format!("data:{media_type};base64,{data}") }
-        })),
-        ("audio", "audio/wav") => Ok(serde_json::json!({
-            "type": "input_audio",
-            "input_audio": { "data": data, "format": "wav" }
-        })),
-        _ => Err(bound(
-            "messages",
-            format!(
-                "message {index}: a {kind} block of media type {media_type:?} is not supported (image/png, image/jpeg, audio/wav)"
-            ),
-        )),
+        })
+    })
+}
+
+/// A WAV clip given in base64 as the chat-completions part the bounds read
+/// (specs/0026, VIS-5).
+fn audio_as_part(index: usize, block: &Value) -> Result<Value, ServeError> {
+    let source = &block["source"];
+    let refuse = |what: &str| bound("messages", format!("message {index}: {what}"));
+    if source["type"] != "base64" {
+        return Err(refuse("an audio source must be base64; nothing is fetched"));
     }
+    if source["media_type"] != "audio/wav" {
+        return Err(refuse("an audio source needs the media_type audio/wav"));
+    }
+    let data = source["data"]
+        .as_str()
+        .ok_or_else(|| refuse("an audio source needs base64 data"))?;
+    Ok(json!({
+        "type": "input_audio",
+        "input_audio": { "data": data, "format": "wav" }
+    }))
 }
 
 /// An assistant turn's blocks: text and tool_use blocks become one
@@ -438,19 +467,22 @@ pub fn translate(request: MessagesRequest) -> Result<ChatCompletionRequest, Serv
 fn translate_conversation(request: MessagesRequest) -> Result<ChatCompletionRequest, ServeError> {
     let tools = translate_tools(request.tools)?;
     let (tool_choice, parallel_tool_calls) = translate_tool_choice(request.tool_choice)?;
-    let mut messages = Vec::with_capacity(request.messages.len() + 1);
-    if let Some(system) = request.system {
-        messages.push(ApiMessage::text("system", text_of(system, "system")?));
-    }
+    let effort = effort_of(request.output_config)?;
+    let instructions = request
+        .system
+        .map(|system| text_of(system, "system"))
+        .transpose()?;
+    let mut turns = Turns::starting_with(instructions);
     for (index, message) in request.messages.into_iter().enumerate() {
         match message.role.as_str() {
-            "user" => translate_user(index, message.content, &mut messages)?,
-            "assistant" => messages.push(translate_assistant(index, message.content)?),
+            "user" => turns.user(translate_user(index, message.content)?),
+            "assistant" => turns.assistant(translate_assistant(index, message.content)?),
+            "system" => turns.late_system(text_of(message.content, "messages")?),
             other => {
                 return Err(bound(
                     "messages",
                     format!(
-                        "message {index} has role {other:?}; only user and assistant are allowed"
+                        "message {index} has role {other:?}; only user, assistant and system are allowed"
                     ),
                 ));
             }
@@ -458,7 +490,7 @@ fn translate_conversation(request: MessagesRequest) -> Result<ChatCompletionRequ
     }
     Ok(ChatCompletionRequest {
         model: request.model,
-        messages,
+        messages: turns.into_messages(),
         max_tokens: request.max_tokens,
         max_completion_tokens: None,
         temperature: request.temperature,
@@ -475,7 +507,12 @@ fn translate_conversation(request: MessagesRequest) -> Result<ChatCompletionRequ
         parallel_tool_calls,
         thinking_budget_tokens: None,
         reasoning_effort: None,
-        messages_thinking: request.thinking,
+        messages_thinking: (request.thinking.is_some() || effort.is_some()).then_some(
+            MessagesThinking {
+                thinking: request.thinking,
+                effort,
+            },
+        ),
     })
 }
 
@@ -535,6 +572,7 @@ pub async fn messages(
     let session = state.authenticate(&connection, &headers)?;
     let request: MessagesRequest = state.refuse_recorded(&session, parse_body(&body, &settings))?;
     let request = state.refuse_recorded(&session, translate(request))?;
+    let request = without_unread_images(&state, &connection, &session, request).await?;
     let started = start_chat(&state, &connection, &session, request).await?;
     let id = random_id("msg_")?;
     match (started.tool_plan, started.stream) {
@@ -560,6 +598,7 @@ pub async fn count_tokens(
     let session = state.authenticate(&connection, &headers)?;
     let request: MessagesRequest = state.refuse_recorded(&session, parse_body(&body, &settings))?;
     let request = state.refuse_recorded(&session, translate_conversation(request))?;
+    let request = without_unread_images(&state, &connection, &session, request).await?;
     let input_tokens = count_chat(&state, &connection, &session, request).await?;
     Ok(Json(json!({ "input_tokens": input_tokens })).into_response())
 }
@@ -1005,14 +1044,14 @@ mod tests {
         assert_eq!(
             refused_field(json!({
                 "model": "a", "max_tokens": 8,
-                "messages": [{ "role": "system", "content": "x" }, { "role": "user", "content": "hi" }]
+                "messages": [{ "role": "developer", "content": "x" }, { "role": "user", "content": "hi" }]
             })),
             "messages"
         );
         assert_eq!(
             refused_field(json!({
                 "model": "a", "max_tokens": 8,
-                "messages": [{ "role": "user", "content": [{ "type": "image", "source": {} }] }]
+                "messages": [{ "role": "user", "content": [{ "type": "audio", "source": {} }] }]
             })),
             "messages"
         );
