@@ -227,7 +227,7 @@ impl OwnToolFormat {
             generation_prompt: rendered.generation_prompt,
         };
         let constraint = if conversation.choice == ToolChoice::NoCall {
-            Some(CallConstraint::without_calls(model, &calls.triggers)?)
+            Some(CallConstraint::without_calls(model, &calls)?)
         } else if must_call {
             if calls.grammar.is_empty() || rendered.grammar_lazy {
                 return Err(ToolCallError::Grammar);
