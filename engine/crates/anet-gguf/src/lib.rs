@@ -6,10 +6,12 @@
 //! way the runtime's own reader (`anet/src/gguf.cpp`) demands, so a header
 //! this crate accepts is one the runtime accepts too.
 
+pub mod describe;
 pub mod experts;
 pub mod split;
 pub mod types;
 
+pub use describe::ModelDescription;
 pub use types::{ALL_TYPES, TensorType};
 
 use std::collections::BTreeMap;
