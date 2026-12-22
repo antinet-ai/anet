@@ -20,6 +20,9 @@
 #
 # --archive installs from files carried in, for a site with no network.
 set -euo pipefail
+# Ubuntu's umask leaves new folders open to the account's group, and no site
+# opens under such a folder (specs/0164).
+umask 022
 
 # Written by the release workflow from the key compiled into the release.
 pinned_release_key=""

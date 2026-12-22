@@ -49,6 +49,11 @@ fn private_workspace() -> tempfile::TempDir {
     workspace
 }
 
+#[cfg(unix)]
+fn mode_of(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
 /// `<label> <log id>: <key>` for each of the two lines setup prints.
 fn printed_keys(stdout: &str) -> Vec<(String, String, InitialKey)> {
     stdout
@@ -255,16 +260,56 @@ fn setup_creates_a_whole_site_and_hands_over_both_keys_once() {
 fn a_personal_site_is_made_with_the_missing_folders_above_it() {
     let workspace = private_workspace();
     let data_folder = workspace.path().join("data");
-    fs::create_dir(&data_folder).unwrap();
+    private_folder(&data_folder);
     let home = data_folder.join("anet").join("site");
 
     let output = anet(&["setup", "--home", home.to_str().unwrap()], "");
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(home.join("personal").is_file());
     for created in [data_folder.join("anet"), home.clone()] {
-        let mode = fs::metadata(&created).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700, "{}", created.display());
+        assert_eq!(mode_of(&created), 0o700, "{}", created.display());
     }
+}
+
+/// specs/0164 FRU-2, FRU-3: the account's own group-writable folders above
+/// a new site are closed when they are inside its home folder, and refused
+/// untouched anywhere else.
+#[cfg(unix)]
+#[test]
+fn group_writable_folders_are_closed_inside_the_account_home_only() {
+    let workspace = private_workspace();
+    let account_home = workspace.path().canonicalize().unwrap();
+    let data_folder = account_home.join("data");
+    private_folder(&data_folder);
+    fs::set_permissions(&data_folder, fs::Permissions::from_mode(0o775)).unwrap();
+    let home = data_folder.join("anet").join("site");
+    let set_up_as = |account_home: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_anet"))
+            .args(["setup", "--home", home.to_str().unwrap()])
+            .env("HOME", account_home)
+            .env_remove("ANET_HOME")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    let elsewhere = account_home.join("elsewhere");
+    private_folder(&elsewhere);
+    let output = set_up_as(&elsewhere);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).contains("chmod go-w"));
+    assert_eq!(mode_of(&data_folder), 0o775);
+    assert!(!home.exists());
+
+    let output = set_up_as(&account_home);
+    let messages = text(&output.stderr);
+    assert!(output.status.success(), "{messages}");
+    assert!(
+        messages.contains(&format!("no longer write to {}", data_folder.display())),
+        "{messages}"
+    );
+    assert_eq!(mode_of(&data_folder), 0o755);
+    assert!(home.join("personal").is_file());
 }
 
 #[test]

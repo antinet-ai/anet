@@ -70,6 +70,8 @@ fn this_process() -> Result<PeerIdentity, CliError> {
 }
 
 pub fn create_personal_site(home: &SiteHome) -> Result<(), CliError> {
+    #[cfg(unix)]
+    close_own_folders_above(home)?;
     create_missing_parents(home)?;
     let home_exists = check_home_is_new(home)?;
     let account = current_account()?;
@@ -86,6 +88,51 @@ pub fn create_personal_site(home: &SiteHome) -> Result<(), CliError> {
         });
     }
     eprintln!("anet: {device_note}");
+    Ok(())
+}
+
+/// Takes the write access of group and others from this account's own
+/// folders between its home folder and the site (specs/0164, FRU-2): where
+/// the umask is 002, as on Ubuntu, other programs make `~/.local/share`
+/// group-writable, and no site opens under such a folder.
+#[cfg(unix)]
+fn close_own_folders_above(home: &SiteHome) -> Result<(), CliError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    const WRITABLE_BY_OTHERS: u32 = 0o022;
+    const STICKY_BIT: u32 = 0o1000;
+    let Some(account_home) = std::env::home_dir() else {
+        return Ok(());
+    };
+    let PeerAccount::Unix { uid: this_account } = current_account()? else {
+        return Ok(());
+    };
+    let inside_account_home = home
+        .root()
+        .ancestors()
+        .skip(1)
+        .take_while(|folder| *folder != account_home && folder.starts_with(&account_home));
+    for path in inside_account_home {
+        let folder = match std::fs::File::open(path) {
+            Ok(folder) => folder,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(io_error("open", path)(source)),
+        };
+        let metadata = folder.metadata().map_err(io_error("inspect", path))?;
+        let mode = metadata.mode() & 0o7777;
+        if metadata.uid() != this_account
+            || mode & WRITABLE_BY_OTHERS == 0
+            || mode & STICKY_BIT != 0
+        {
+            continue;
+        }
+        folder
+            .set_permissions(std::fs::Permissions::from_mode(mode & !WRITABLE_BY_OTHERS))
+            .map_err(io_error("close to other accounts", path))?;
+        eprintln!(
+            "anet: other accounts can no longer write to {}, which holds your site",
+            path.display()
+        );
+    }
     Ok(())
 }
 
