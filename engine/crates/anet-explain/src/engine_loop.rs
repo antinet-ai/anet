@@ -18,7 +18,7 @@ use crate::chat::{Completion, CompletionRequest, TokenStreamAsync};
 use crate::engine_thread::EngineThread;
 use crate::errors::{InitWorkerError, RequestError};
 use crate::llm::{Model, WriteOutput};
-use crate::prefix_park::{ParkTag, PrefixPark};
+use crate::prefix_park::{ParkPlace, ParkTag, PrefixPark};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineSettings {
@@ -132,11 +132,12 @@ impl ModelEngine {
 
     /// Starts the engine with the prefixes parked for `park`'s tag, where
     /// there are any, and parks its own there when it shuts down
-    /// (specs/0143, PRK-1, PRK-2).
+    /// (specs/0143, PRK-1, PRK-2). Without a tag it does neither and still
+    /// hears from the park which principals went (PCH-8).
     pub fn start_with_park(
         model: Arc<Model>,
         settings: EngineSettings,
-        park: Option<(Arc<PrefixPark>, ParkTag)>,
+        park: Option<(Arc<PrefixPark>, Option<ParkTag>)>,
     ) -> Result<Self, InitWorkerError> {
         let (commands, command_queue) = std::sync::mpsc::channel();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
@@ -257,12 +258,18 @@ impl ModelEngine {
 fn run_engine_thread(
     model: &Arc<Model>,
     settings: &EngineSettings,
-    park: Option<(Arc<PrefixPark>, ParkTag)>,
+    park: Option<(Arc<PrefixPark>, Option<ParkTag>)>,
     commands: Sender<Command>,
     command_queue: &Receiver<Command>,
     ready_tx: &std::sync::mpsc::SyncSender<Result<(), InitWorkerError>>,
 ) {
-    let parked = park.as_ref().and_then(|(park, tag)| park.take(tag));
+    let (place, parked) = match park {
+        Some((park, tag)) => {
+            let (place, parked) = ParkPlace::take(park, tag, commands.clone());
+            (Some(place), parked)
+        }
+        None => (None, None),
+    };
     let mut engine = match EngineThread::new(model, settings, commands, parked) {
         Ok(engine) => engine,
         Err(error) => {
@@ -289,8 +296,8 @@ fn run_engine_thread(
         };
         match command {
             Some(Command::Shutdown) => {
-                if let Some((park, tag)) = park {
-                    park.park(tag, engine.into_prefix_store());
+                if let Some(place) = place {
+                    place.park(engine.into_prefix_store(), command_queue);
                 }
                 return;
             }

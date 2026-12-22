@@ -332,6 +332,23 @@ async fn a_principal_dropped_in_the_middle_of_its_answer_leaves_nothing() {
     }
 }
 
+/// The engine parks what it stored once the last request lets go of it,
+/// which must come before the model is loaded again.
+const PARKING_TIME: Duration = Duration::from_secs(2);
+
+async fn unloads_the_model(running: &Running) {
+    let (status, answer) = running
+        .connect()
+        .await
+        .request(
+            "POST",
+            "/v1/models/unload",
+            Some(serde_json::json!({ "model": MODEL_NAME })),
+        )
+        .await;
+    assert_eq!(status, 200, "{answer}");
+}
+
 /// FIM-28 and PCH-8: a caller that leaves while its model is being
 /// unloaded leaves nothing for the model's next load.
 #[tokio::test]
@@ -343,23 +360,46 @@ async fn a_caller_that_leaves_an_unloading_model_leaves_nothing() {
         let mut caller = caller_of(&running, CHAT, &body).await;
         caller.reads_the_start_of_its_answer().await;
 
-        let (status, answer) = running
-            .connect()
-            .await
-            .request(
-                "POST",
-                "/v1/models/unload",
-                Some(serde_json::json!({ "model": MODEL_NAME })),
-            )
-            .await;
-        assert_eq!(status, 200, "{answer}");
+        unloads_the_model(&running).await;
         caller.leaves();
-        // The engine parks what it stored once the last request lets go of
-        // it, which must come before the model is loaded again.
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(PARKING_TIME).await;
 
         let again = asks_and_reads(&running, LONG_ANSWER).await;
         assert_eq!(again.cached_tokens, 0, "{runs_in:?}");
+        running.stop().await;
+    }
+}
+
+/// PCH-8: a principal that is dropped while another request still holds the
+/// unloaded model leaves nothing for the model's next load, where one that
+/// stays finds its prompt again (specs/0143, PRK-2; a worker parks nothing).
+#[tokio::test]
+async fn a_principal_dropped_after_the_unload_leaves_nothing() {
+    const EARLIER_QUESTION: &str = "Which day comes after Monday? Answer in one word.";
+    for (runs_in, is_dropped) in [
+        (RunsIn::TheService, false),
+        (RunsIn::TheService, true),
+        (RunsIn::AWorker, true),
+    ] {
+        let site = site_with_one_sequence();
+        let running = Running::start(config(&site, runs_in)).await;
+        asks_and_reads(&running, EARLIER_QUESTION).await;
+        let body = asking(CHAT, LONG_ANSWER, LONG_ANSWER_TOKENS, true);
+        let mut holder = caller_of(&running, CHAT, &body).await;
+        holder.reads_the_start_of_its_answer().await;
+        unloads_the_model(&running).await;
+
+        running.engine.forget_owners(&|_| is_dropped).unwrap();
+        holder.leaves();
+        tokio::time::sleep(PARKING_TIME).await;
+
+        let again = asks_and_reads(&running, EARLIER_QUESTION).await;
+        assert_eq!(
+            again.cached_tokens > 0,
+            !is_dropped,
+            "{runs_in:?}, dropped {is_dropped}: {} tokens were kept",
+            again.cached_tokens
+        );
         running.stop().await;
     }
 }

@@ -2,7 +2,7 @@
 //! HPS-1 to HPS-4, HPS-7 and HPS-10).
 
 use super::*;
-use crate::prefix_park::{ParkTag, PrefixPark};
+use crate::prefix_park::{ParkPlace, ParkTag, PrefixPark};
 
 const STORED_PREFIXES: u32 = 16;
 const STORE_BYTES: u64 = 256 << 20;
@@ -206,7 +206,7 @@ fn parked_engine(park: &Arc<PrefixPark>, tag: &ParkTag) -> ModelEngine {
     ModelEngine::start_with_park(
         test_utils::load_test_model(),
         tag.settings.clone(),
-        Some((Arc::clone(park), tag.clone())),
+        Some((Arc::clone(park), Some(tag.clone()))),
     )
     .expect("the engine starts")
 }
@@ -289,10 +289,11 @@ fn a_parked_store_goes_to_its_own_tag_only_and_leaves_when_told() {
     );
     park.release_unless(&wider);
     assert_eq!(park.parked(), (0, 0));
+    assert!(!park.release(), "nothing was left to free");
     drop(other_engine);
 
     assert_eq!(park.parked().0, 0, "the wider engine parked an empty store");
-    park.release();
+    assert!(park.release(), "an empty store keeps its reservation");
     let third_engine = parked_engine(&park, &tag);
     answered(
         &third_engine,
@@ -304,4 +305,91 @@ fn a_parked_store_goes_to_its_own_tag_only_and_leaves_when_told() {
     assert!(!park.expire(Duration::from_secs(3600)));
     assert!(park.expire(Duration::ZERO));
     assert_eq!(park.parked(), (0, 0));
+}
+
+/// PCH-8 and PRK-4: a principal that goes is forgotten by every engine
+/// that will park its store, also by one that is unloaded and still held by
+/// a request, and by one that has taken the parked store and is not serving
+/// yet. The service reaches neither through its loaded models.
+#[test]
+fn a_gone_principal_is_forgotten_by_engines_that_are_leaving_or_starting() {
+    let park = Arc::new(PrefixPark::new());
+    let tag = park_tag(2048);
+    let leaving = parked_engine(&park, &tag);
+    for (owner, system, prompt) in [
+        (OWNER, SYSTEM_ONE, PROMPTS[0]),
+        (OTHER_OWNER, SYSTEM_TWO, PROMPTS[1]),
+    ] {
+        answered(&leaving, request_with_system(system, prompt), owner);
+    }
+    leaving.begin_unload();
+
+    park.forget_owner(OWNER);
+    drop(leaving);
+    assert_eq!(park.parked().0, 1, "the engine parked what it had to drop");
+
+    let starting = parked_engine(&park, &tag);
+    park.forget_owner(OTHER_OWNER);
+    assert_eq!(stats_of(&starting).stored_prefixes, 0);
+}
+
+/// PCH-8: an engine that has read its last command and has not parked yet
+/// still drops a principal that goes at that moment.
+#[test]
+fn a_principal_that_goes_while_its_store_is_being_parked_is_dropped() {
+    let park = Arc::new(PrefixPark::new());
+    let tag = park_tag(2048);
+    let engine = parked_engine(&park, &tag);
+    for (owner, system, prompt) in [
+        (OWNER, SYSTEM_ONE, PROMPTS[0]),
+        (OTHER_OWNER, SYSTEM_TWO, PROMPTS[1]),
+    ] {
+        answered(&engine, request_with_system(system, prompt), owner);
+    }
+    drop(engine);
+    let (commands, unread_commands) = std::sync::mpsc::channel();
+    let (place, store) = ParkPlace::take(Arc::clone(&park), Some(tag), commands);
+    let store = store.expect("the engine parked its store");
+
+    park.forget_owner(OWNER);
+    place.park(store, &unread_commands);
+
+    assert_eq!(park.parked().0, 1);
+}
+
+/// PCH-8: where the site parks nothing, a principal that goes is still
+/// forgotten by an engine that only a request holds.
+#[test]
+fn a_gone_principal_is_forgotten_by_an_engine_that_parks_nothing() {
+    let park = Arc::new(PrefixPark::new());
+    let engine = ModelEngine::start_with_park(
+        test_utils::load_test_model(),
+        store_settings(2048, STORE_BYTES),
+        Some((Arc::clone(&park), None)),
+    )
+    .expect("the engine starts");
+    answered(&engine, request_with_system(SYSTEM_ONE, PROMPTS[0]), OWNER);
+    assert_eq!(stats_of(&engine).stored_prefixes, 1);
+
+    park.forget_owner(OWNER);
+
+    assert_eq!(stats_of(&engine).stored_prefixes, 0);
+    drop(engine);
+    assert!(!park.release(), "the engine parked its store");
+}
+
+/// An engine that never started, or ended without parking, is no longer
+/// told who went.
+#[test]
+fn a_place_given_up_hears_nothing_more() {
+    let park = Arc::new(PrefixPark::new());
+    let (commands, unread_commands) = std::sync::mpsc::channel();
+    let (place, store) = ParkPlace::take(Arc::clone(&park), Some(park_tag(2048)), commands);
+    assert!(store.is_none());
+
+    park.forget_owner(OWNER);
+    drop(place);
+    park.forget_owner(OWNER);
+
+    assert_eq!(unread_commands.try_iter().count(), 1);
 }

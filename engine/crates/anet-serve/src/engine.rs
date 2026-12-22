@@ -717,12 +717,11 @@ impl ModelRuntime for InProcessRuntime {
                 )?)))
             }
         } else {
-            let park = (settings.prefix_park_seconds > 0)
-                .then(|| (Arc::clone(&self.prefix_park), park_tag));
+            let park_tag = (settings.prefix_park_seconds > 0).then_some(park_tag);
             Ok(RuntimeModel::Chat(Arc::new(ModelEngine::start_with_park(
                 model,
                 engine_settings,
-                park,
+                Some((Arc::clone(&self.prefix_park), park_tag)),
             )?)))
         }
     }
@@ -1061,15 +1060,10 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         Ok(())
     }
 
-    /// Frees the prefixes parked for an unloaded model, and says whether
-    /// there were any.
+    /// Drops the store parked for an unloaded model, and says whether that
+    /// freed memory.
     fn release_parked_prefixes(&self) -> bool {
-        let Some(park) = self.runtime.prefix_park() else {
-            return false;
-        };
-        let had_parked = park.parked() != (0, 0);
-        park.release();
-        had_parked
+        self.runtime.prefix_park().is_some_and(PrefixPark::release)
     }
 
     /// The runtime's load of `info`, making room while the budget refuses

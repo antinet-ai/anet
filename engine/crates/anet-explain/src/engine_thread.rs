@@ -195,12 +195,9 @@ impl<'model> EngineThread<'model> {
         })
     }
 
-    /// The stored prefixes, ready to wait for the model's next load
-    /// (specs/0143, PRK-1). Requests still running end with the engine.
+    /// The stored prefixes. Requests still running end with the engine.
     pub(crate) fn into_prefix_store(self) -> PrefixStore {
-        let mut prefix_store = self.prefix_store;
-        prefix_store.prepare_to_park();
-        prefix_store
+        self.prefix_store
     }
 
     pub(crate) fn handle(&mut self, command: Command) {
