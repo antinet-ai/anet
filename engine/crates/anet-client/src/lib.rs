@@ -33,7 +33,7 @@ pub use chat::{
     CompletionTokensDetails, Delta, FunctionCall, IndexedToolCall, Message, PromptTokensDetails,
     Role, Tool, ToolCall, Usage,
 };
-pub use connection::{ConnectOptions, DEFAULT_SOCKET};
+pub use connection::{ConnectOptions, DEFAULT_SOCKET, ServiceStream, open_service};
 pub use decisions::{Action, Decision, Explanation};
 pub use errors::AnetError;
 pub use import::{ModelImport, ModelSource, ModelSourcePart};
@@ -300,6 +300,35 @@ impl Client {
     pub async fn remove_model(&mut self, name: &str) -> Result<serde_json::Value, AnetError> {
         self.request_json("DELETE", &format!("/v1/models/{}", segment(name)), None)
             .await
+    }
+
+    /// What the model would take of the site's memory with a context of
+    /// `context_tokens`: `estimated_bytes` beside `budget_bytes`
+    /// (specs/0171, CDA-13).
+    pub async fn judge_model_context(
+        &mut self,
+        name: &str,
+        context_tokens: u32,
+    ) -> Result<serde_json::Value, AnetError> {
+        let path = format!("/v1/models/{}/limits/{context_tokens}", segment(name));
+        self.request_json("GET", &path, None).await
+    }
+
+    /// Gives the model limits of its own from its next load on; the answer
+    /// holds the `earlier` ones (specs/0171, CDA-14).
+    pub async fn set_model_limits(
+        &mut self,
+        name: &str,
+        limits: &serde_json::Value,
+    ) -> Result<serde_json::Value, AnetError> {
+        let path = format!("/v1/models/{}/limits", segment(name));
+        self.request_json("PUT", &path, Some(limits)).await
+    }
+
+    /// Goes back to the site's limits for the model.
+    pub async fn reset_model_limits(&mut self, name: &str) -> Result<serde_json::Value, AnetError> {
+        let path = format!("/v1/models/{}/limits", segment(name));
+        self.request_json("DELETE", &path, None).await
     }
 
     pub async fn status(&mut self) -> Result<serde_json::Value, AnetError> {

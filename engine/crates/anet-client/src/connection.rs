@@ -97,8 +97,30 @@ pub(crate) struct Connection {
     ended: Arc<Mutex<Option<String>>>,
 }
 
+/// An open socket or pipe of the service.
 #[cfg(unix)]
-async fn open(path: &Path) -> std::io::Result<tokio::net::UnixStream> {
+pub type ServiceStream = tokio::net::UnixStream;
+#[cfg(windows)]
+pub type ServiceStream = tokio::net::windows::named_pipe::NamedPipeClient;
+
+/// Opens the options' socket or pipe within their connect bound, for a
+/// caller that speaks HTTP on it itself.
+pub async fn open_service(options: &ConnectOptions) -> Result<ServiceStream, AnetError> {
+    let socket = options.resolved_socket()?;
+    tokio::time::timeout(options.connect_timeout, open(&socket))
+        .await
+        .map_err(|_| AnetError::Timeout {
+            path: socket.display().to_string(),
+            bound: options.connect_timeout,
+        })?
+        .map_err(|source| AnetError::Connect {
+            path: socket.display().to_string(),
+            source,
+        })
+}
+
+#[cfg(unix)]
+async fn open(path: &Path) -> std::io::Result<ServiceStream> {
     tokio::net::UnixStream::connect(path).await
 }
 
@@ -106,7 +128,7 @@ async fn open(path: &Path) -> std::io::Result<tokio::net::UnixStream> {
 /// server makes the next one, so that is retried until the connect bound
 /// (the same wait as `anet-test-support::connect_local`).
 #[cfg(windows)]
-async fn open(path: &Path) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+async fn open(path: &Path) -> std::io::Result<ServiceStream> {
     const ERROR_PIPE_BUSY: i32 = 231;
     loop {
         match tokio::net::windows::named_pipe::ClientOptions::new().open(path) {
@@ -120,19 +142,8 @@ async fn open(path: &Path) -> std::io::Result<tokio::net::windows::named_pipe::N
 
 impl Connection {
     pub async fn open(options: &ConnectOptions) -> Result<Self, AnetError> {
-        let socket = options.resolved_socket()?;
-        let path = socket.display().to_string();
-        let connect_error = |source| AnetError::Connect {
-            path: path.clone(),
-            source,
-        };
-        let stream = tokio::time::timeout(options.connect_timeout, open(&socket))
-            .await
-            .map_err(|_| AnetError::Timeout {
-                path: path.clone(),
-                bound: options.connect_timeout,
-            })?
-            .map_err(connect_error)?;
+        let path = options.resolved_socket()?.display().to_string();
+        let stream = open_service(options).await?;
         let (sender, connection) =
             http1::handshake(TokioIo::new(stream))
                 .await
