@@ -1,6 +1,6 @@
-//! The private file that hands an agent its settings, the bridge's key
-//! among them (specs/0171, CDA-9). It goes when the run ends. A killed run
-//! leaves its file, which a later run removes once the lock beside it is
+//! What shows other runs that this one lives, and the private file that hands
+//! an agent its settings, the bridge's key among them (specs/0171, CDA-9).
+//! Both go when the run ends. A killed run leaves them, which a later run removes once the lock beside it is
 //! free, and the system frees that lock only when the run's process is gone.
 
 use crate::private_folders::prepare_folders_above;
@@ -25,9 +25,10 @@ pub struct RunFile {
 }
 
 impl RunFile {
-    /// Writes `contents` for this run in `folder`, which is made if it is
-    /// missing, after removing what dead runs left there.
-    pub fn write(folder: &Path, contents: &[u8]) -> Result<Self, CliError> {
+    /// Writes `contents`, where the agent takes a file, for this run in
+    /// `folder`, which is made if it is missing, after removing what dead
+    /// runs left there.
+    pub fn write(folder: &Path, contents: Option<&[u8]>) -> Result<Self, CliError> {
         prepare_folders_above(folder)?;
         if std::fs::symlink_metadata(folder).is_err() {
             create_private_folder(folder)?;
@@ -45,9 +46,11 @@ impl RunFile {
             lock_path,
             lock: Some(lock),
         };
-        create_private_file(&run_file.path)?
-            .write_all(contents)
-            .map_err(io_error("write", &run_file.path))?;
+        if let Some(contents) = contents {
+            create_private_file(&run_file.path)?
+                .write_all(contents)
+                .map_err(io_error("write", &run_file.path))?;
+        }
         Ok(run_file)
     }
 
@@ -119,10 +122,9 @@ pub fn another_run_lives(folder: &Path) -> Result<bool, CliError> {
     };
     for entry in entries {
         let path = entry.map_err(io_error("read", folder))?.path();
-        if path
-            .extension()
-            .is_some_and(|kind| kind == SETTINGS_EXTENSION)
-            && run_lives(&path.with_extension(LOCK_EXTENSION))?
+        if path.extension().is_some_and(|kind| kind == LOCK_EXTENSION)
+            && !path.ends_with(FOLDER_LOCK)
+            && run_lives(&path)?
         {
             return Ok(true);
         }
@@ -170,7 +172,7 @@ mod tests {
     fn a_runs_file_is_private_and_goes_with_the_run() {
         let place = private_temp_dir();
         let folder = place.path().join("runs");
-        let run = RunFile::write(&folder, b"settings").unwrap();
+        let run = RunFile::write(&folder, Some(b"settings")).unwrap();
         assert_eq!(std::fs::read(run.path()).unwrap(), b"settings");
         #[cfg(unix)]
         {
@@ -187,7 +189,7 @@ mod tests {
         let place = private_temp_dir();
         let folder = place.path().join("runs");
         assert!(!another_run_lives(&folder).unwrap());
-        let living = RunFile::write(&folder, b"living").unwrap();
+        let living = RunFile::write(&folder, Some(b"living")).unwrap();
         assert!(another_run_lives(&folder).unwrap());
         // A killed process leaves its files and frees its lock.
         for (name, with_lock) in [("run-killed", true), ("run-killed-early", false)] {
@@ -197,12 +199,18 @@ mod tests {
                 std::fs::write(settings.with_extension(LOCK_EXTENSION), b"").unwrap();
             }
         }
-        let next = RunFile::write(&folder, b"next").unwrap();
+        let next = RunFile::write(&folder, Some(b"next")).unwrap();
         assert_eq!(names(&folder).len(), 4);
         assert!(living.path().exists() && next.path().exists());
         drop(next);
         assert!(living.path().exists());
         drop(living);
         assert!(!another_run_lives(&folder).unwrap());
+
+        let without_settings = RunFile::write(&folder, None).unwrap();
+        assert!(!without_settings.path().exists());
+        assert!(another_run_lives(&folder).unwrap());
+        drop(without_settings);
+        assert!(names(&folder).is_empty());
     }
 }

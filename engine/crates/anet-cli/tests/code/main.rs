@@ -4,6 +4,7 @@
 //! `curl`. Needs `TEST_MODEL`, a chat model trained for 32,768 tokens.
 #![cfg(unix)]
 
+mod codex;
 mod limits;
 mod place;
 

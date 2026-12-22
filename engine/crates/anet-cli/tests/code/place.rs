@@ -6,7 +6,7 @@ use anet_test_support::{PERSON_PASSWORD, TEST_MODEL_VARIABLE, private_temp_dir};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -40,27 +40,43 @@ impl Place {
     /// Installs the stand-in. `$KEEP` is the folder it keeps things in, and
     /// `ask <curl options>` sends a request with the key it was given.
     pub fn install(&self, version: &str, task: &str) {
-        let script = format!(
-            r#"#!/bin/sh
-KEEP='{keep}'
-if [ "$1" = --version ]; then echo '{version} (Claude Code)'; exit 0; fi
-printf '%s\n' "$@" > "$KEEP/arguments"
-pwd > "$KEEP/working-folder"
-cp "$2" "$KEEP/settings"
+        let start = format!(
+            r#"cp "$2" "$KEEP/settings"
 setting() {{ sed -n "s/^ *\"$1\": \"\(.*\)\",*$/\1/p" "$2"; }}
 URL=$(setting ANTHROPIC_BASE_URL "$2")
 KEY=$(setting ANTHROPIC_AUTH_TOKEN "$2")
+CHAT='{{"model":"{MODEL}","max_tokens":8,"messages":[{{"role":"user","content":"Hello"}}]}}'"#
+        );
+        self.write_stand_in(&self.path("bin/claude"), version, &start, task);
+    }
+
+    /// The stand-in for Codex, as [`Self::install`], at `program`.
+    pub fn install_codex(&self, program: &Path, version: &str, task: &str) {
+        let start = r#"for argument; do
+  case "$argument" in
+    model_providers.anet_code.base_url=*) URL=$(printf %s "${argument#*=}" | tr -d '"');;
+  esac
+done
+KEY=$ANET_CODE_KEY"#;
+        self.write_stand_in(program, version, start, task);
+    }
+
+    fn write_stand_in(&self, program: &Path, version: &str, start: &str, task: &str) {
+        let script = format!(
+            r#"#!/bin/sh
+KEEP='{keep}'
+if [ "$1" = --version ]; then echo '{version} (stand-in)'; exit 0; fi
+printf '%s\n' "$@" > "$KEEP/arguments"
+pwd > "$KEEP/working-folder"
 ask() {{ curl -s -m 600 -H "Authorization: Bearer $KEY" "$@"; }}
-CHAT='{{"model":"{MODEL}","max_tokens":8,"messages":[{{"role":"user","content":"Hello"}}]}}'
+{start}
 {task}
 "#,
             keep = self.folder.path().display(),
         );
-        let bin = self.path("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let program = bin.join("claude");
-        std::fs::write(&program, script).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(program, script).unwrap();
+        std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     pub fn command(&self, arguments: &[&str]) -> Command {
@@ -101,6 +117,24 @@ CHAT='{{"model":"{MODEL}","max_tokens":8,"messages":[{{"role":"user","content":"
 
     pub fn import(&self, name: &str) {
         self.done(&["import", &test_model(), "--name", name]);
+    }
+
+    /// Imports a copy of the test model that states `tokens` as the context
+    /// it was trained for, for an agent that needs more than it has.
+    pub fn import_trained_for(&self, name: &str, tokens: u32) {
+        const KEY: &[u8] = b".context_length";
+        const TYPE_BYTES: usize = 4;
+        let mut model = std::fs::read(test_model()).unwrap();
+        let key = model
+            .windows(KEY.len())
+            .position(|bytes| bytes == KEY)
+            .unwrap();
+        let value = key + KEY.len() + TYPE_BYTES;
+        model[value..value + 4].copy_from_slice(&tokens.to_le_bytes());
+        let copy = self.path("trained-for-more.gguf");
+        std::fs::write(&copy, model).unwrap();
+        self.done(&["import", copy.to_str().unwrap(), "--name", name]);
+        std::fs::remove_file(copy).unwrap();
     }
 
     /// `anet` for the person who signs in with their password.

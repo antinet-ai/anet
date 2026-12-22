@@ -4,10 +4,10 @@
 use super::bridge::AgentRoutes;
 use crate::chat::Interrupts;
 use crate::{CliError, io_error};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
-use tokio::process::{Child, Command};
 
 /// Major, minor and patch.
 pub type Version = [u32; 3];
@@ -17,18 +17,29 @@ pub struct Agent {
     pub command: &'static str,
     pub title: &'static str,
     pub installation_page: &'static str,
+    /// Where another program of its maker holds a copy, below a Mac's folder
+    /// of applications.
+    pub in_mac_app: Option<&'static str>,
     /// The oldest version this release was checked with.
     pub oldest_checked: Version,
     pub least_context_tokens: u32,
-    /// The local model that finished the recorded task with it, and the
-    /// machine; `None` keeps the agent out of signed releases (CDA-24).
-    pub proven_with: Option<&'static str>,
+    /// `None` keeps the agent out of signed releases (CDA-24).
+    pub proven_with: Option<ProvenModel>,
     pub routes: AgentRoutes,
     /// Variables of this shell that the agent must not see.
     pub not_inherited: &'static [&'static str],
     /// Refuses arguments that would take the agent away from the site.
     pub check_arguments: fn(&[String]) -> Result<(), CliError>,
     pub start: fn(&Launch<'_>) -> Result<Start, CliError>,
+}
+
+/// A local model that finished the recorded coding task with an agent, in at
+/// least three of five runs (specs/0171, CDA-23, CDA-24).
+#[derive(Clone, Copy)]
+pub struct ProvenModel {
+    pub catalog_name: &'static str,
+    /// What it takes of the engine's memory with the agent's least context.
+    pub engine_bytes: u64,
 }
 
 /// What an agent is told about the model and where it finds it.
@@ -49,9 +60,11 @@ pub struct Launch<'a> {
 pub struct Start {
     /// Given before the person's own arguments.
     pub arguments: Vec<String>,
-    /// Settings that hold the key, for a private file, and the option that
-    /// names the file to the agent.
-    pub settings: SettingsFile,
+    /// Settings for a private file, and the option that names the file to
+    /// the agent.
+    pub settings: Option<SettingsFile>,
+    /// Given to the started process alone.
+    pub variables: Vec<(&'static str, String)>,
     /// What of the agent is left out, for the person.
     pub left_out: Option<&'static str>,
 }
@@ -64,17 +77,33 @@ pub struct SettingsFile {
 /// The agent's program on this machine.
 pub struct Installed {
     pub program: PathBuf,
+    /// Not on the `PATH`, but inside another program.
+    pub in_an_app: bool,
     /// `None` when the program does not state one that can be read.
     pub version: Option<Version>,
 }
 
 impl Agent {
     pub async fn find(&self) -> Result<Option<Installed>, CliError> {
-        let Some(program) = on_path(self.command) else {
+        let on_path = on_path(self.command);
+        let in_an_app = on_path.is_none();
+        let Some(program) = on_path.or_else(|| self.in_an_app(&folders_of_applications())) else {
             return Ok(None);
         };
         let version = stated_version(&program).await?;
-        Ok(Some(Installed { program, version }))
+        Ok(Some(Installed {
+            program,
+            in_an_app,
+            version,
+        }))
+    }
+
+    fn in_an_app(&self, folders: &[PathBuf]) -> Option<PathBuf> {
+        let place = self.in_mac_app?;
+        folders
+            .iter()
+            .map(|folder| folder.join(place))
+            .find(|program| can_be_run(program))
     }
 
     pub fn missing(&self) -> CliError {
@@ -106,6 +135,21 @@ pub fn written([major, minor, patch]: Version) -> String {
     format!("{major}.{minor}.{patch}")
 }
 
+/// The person's own comes first, as on a `PATH`.
+#[cfg(target_os = "macos")]
+fn folders_of_applications() -> Vec<PathBuf> {
+    let own = std::env::var_os("HOME").map(|home| Path::new(&home).join("Applications"));
+    own.into_iter()
+        .filter(|folder| folder.is_absolute())
+        .chain([PathBuf::from("/Applications")])
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn folders_of_applications() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 fn on_path(command: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
@@ -115,14 +159,22 @@ fn on_path(command: &str) -> Option<PathBuf> {
 
 #[cfg(unix)]
 fn program_in(folder: &Path, command: &str) -> Option<PathBuf> {
+    let program = folder.join(command);
+    can_be_run(&program).then_some(program)
+}
+
+#[cfg(unix)]
+fn can_be_run(program: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     const EXECUTABLE_BY_ANYONE: u32 = 0o111;
-    let program = folder.join(command);
-    std::fs::metadata(&program)
-        .is_ok_and(|found| {
-            found.is_file() && found.permissions().mode() & EXECUTABLE_BY_ANYONE != 0
-        })
-        .then_some(program)
+    std::fs::metadata(program).is_ok_and(|found| {
+        found.is_file() && found.permissions().mode() & EXECUTABLE_BY_ANYONE != 0
+    })
+}
+
+#[cfg(windows)]
+fn can_be_run(program: &Path) -> bool {
+    program.is_file()
 }
 
 /// Package managers install an agent as a `.cmd` file.
@@ -131,22 +183,64 @@ fn program_in(folder: &Path, command: &str) -> Option<PathBuf> {
     ["exe", "cmd", "bat"]
         .into_iter()
         .map(|kind| folder.join(command).with_extension(kind))
-        .find(|program| program.is_file())
+        .find(|program| can_be_run(program))
+}
+
+const BRIDGE_HOST: &str = "127.0.0.1";
+
+/// The hosts a proxy is not used for, with the bridge's among them: a proxy
+/// would be sent the key and the conversation, and could not reach it.
+pub fn hosts_without_a_proxy() -> String {
+    let already = ["NO_PROXY", "no_proxy"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|hosts| !hosts.trim().is_empty());
+    match already {
+        Some(hosts) if hosts.trim() == "*" => hosts,
+        Some(hosts) => format!("{hosts},{BRIDGE_HOST}"),
+        None => BRIDGE_HOST.to_string(),
+    }
 }
 
 async fn stated_version(program: &Path) -> Result<Option<Version>, CliError> {
     const LONGEST_WAIT: Duration = Duration::from_secs(30);
+    const MOST_BYTES: u64 = 4096;
     let asked = Command::new(program)
         .arg("--version")
         .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    match tokio::time::timeout(LONGEST_WAIT, asked).await {
-        Ok(answer) => {
-            let answer = answer.map_err(io_error("run", program))?;
-            Ok(version_in(&String::from_utf8_lossy(&answer.stdout)))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(io_error("run", program))?;
+    let mut asked = Running(asked);
+    let Some(output) = asked.0.stdout.take() else {
+        return Ok(None);
+    };
+    let (sender, answer) = tokio::sync::oneshot::channel();
+    // Not one of the runtime's threads, whose end this command would await:
+    // a program the agent left behind can hold the output open.
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let read = output.take(MOST_BYTES).read_to_end(&mut text);
+        let _ = sender.send(read.map(|_| text));
+    });
+    match tokio::time::timeout(LONGEST_WAIT, answer).await {
+        Ok(Ok(text)) => {
+            let text = text.map_err(io_error("read the version of", program))?;
+            Ok(version_in(&String::from_utf8_lossy(&text)))
         }
-        Err(_no_answer) => Ok(None),
+        Ok(Err(_)) | Err(_) => Ok(None),
+    }
+}
+
+/// A started program, which does not outlive this command's interest in it.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.kill().and_then(|()| self.0.wait()) {
+            tracing::warn!(%error, "a started program could not be ended");
+        }
     }
 }
 
@@ -165,23 +259,26 @@ fn version_in(text: &str) -> Option<Version> {
 /// interrupt from the keyboard goes to every program of the terminal; this
 /// one only takes note, so that the agent decides what it means.
 pub async fn run_to_end(mut command: Command, program: &Path) -> Result<i32, CliError> {
+    const BETWEEN_LOOKS: Duration = Duration::from_millis(50);
     let terminal = Path::new("the terminal");
     let mut interrupts =
         Interrupts::listen().map_err(io_error("listen for Ctrl-C on", terminal))?;
     let mut endings = Endings::listen().map_err(io_error("listen for the end of", terminal))?;
-    let mut agent = command
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(io_error("start", program))?;
+    let mut agent = Running(command.spawn().map_err(io_error("start", program))?);
+    // A thread that waits would free the agent's process id for another
+    // program, which could then be sent what is passed on here.
+    let mut looks = tokio::time::interval(BETWEEN_LOOKS);
     loop {
         tokio::select! {
-            ended = agent.wait() => {
-                return ended.map(exit_code).map_err(io_error("wait for", program));
+            _ = looks.tick() => {
+                if let Some(ended) = agent.0.try_wait().map_err(io_error("wait for", program))? {
+                    return Ok(exit_code(ended));
+                }
             }
             interrupted = interrupts.next() => {
                 interrupted.map_err(io_error("listen for Ctrl-C on", terminal))?;
             }
-            () = endings.next() => endings.pass_on(&agent).map_err(io_error("end", program))?,
+            () = endings.next() => endings.pass_on(&agent.0).map_err(io_error("end", program))?,
         }
     }
 }
@@ -217,17 +314,11 @@ impl Endings {
     }
 
     fn pass_on(&self, agent: &Child) -> std::io::Result<()> {
-        let running = agent
-            .id()
-            .and_then(|id| i32::try_from(id).ok())
-            .and_then(rustix::process::Pid::from_raw);
-        match running {
-            Some(process) => Ok(rustix::process::kill_process(
-                process,
-                rustix::process::Signal::TERM,
-            )?),
-            None => Ok(()),
-        }
+        let process = rustix::process::Pid::from_child(agent);
+        Ok(rustix::process::kill_process(
+            process,
+            rustix::process::Signal::TERM,
+        )?)
     }
 }
 
@@ -300,5 +391,37 @@ mod tests {
         assert_eq!(program_in(folder.path(), "agent"), Some(program));
         std::fs::create_dir(folder.path().join("folder")).unwrap();
         assert_eq!(program_in(folder.path(), "folder"), None);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_inside_an_app_is_found_in_the_first_folder_that_has_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let place = anet_test_support::private_temp_dir();
+        let folders = [place.path().join("own"), place.path().join("shared")];
+        let codex = super::super::codex::CODEX;
+        assert_eq!(codex.in_an_app(&folders), None);
+        for folder in folders.iter().rev() {
+            let program = folder.join(codex.in_mac_app.unwrap());
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            std::fs::write(&program, "").unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(codex.in_an_app(&folders), Some(program));
+        }
+        assert_eq!(super::super::claude::CLAUDE.in_an_app(&folders), None);
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_is_asked_for_its_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = anet_test_support::private_temp_dir();
+        let program = folder.path().join("agent");
+        for (script, version) in [
+            ("echo 1.2.3; echo noise >&2; exit 0", Some([1, 2, 3])),
+            ("exit 1", None),
+        ] {
+            std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(stated_version(&program).await.unwrap(), version, "{script}");
+        }
     }
 }

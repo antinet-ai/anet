@@ -2,7 +2,7 @@
 //! run, which beats the person's and the project's own (specs/0171, CDA-4,
 //! CDA-16, CDA-17).
 
-use super::agent::{Agent, Launch, SettingsFile, Start};
+use super::agent::{Agent, Launch, ProvenModel, SettingsFile, Start, hosts_without_a_proxy};
 use super::bridge::AgentRoutes;
 use crate::CliError;
 use serde_json::json;
@@ -11,9 +11,14 @@ pub const CLAUDE: Agent = Agent {
     command: "claude",
     title: "Claude Code",
     installation_page: "https://code.claude.com/docs/en/setup",
+    in_mac_app: None,
     oldest_checked: [2, 1, 281],
     least_context_tokens: 32_768,
-    proven_with: None,
+    // On an Apple M4 with 16 GB, computing on its GPU, 2026-12-23.
+    proven_with: Some(ProvenModel {
+        catalog_name: "qwen3:4b",
+        engine_bytes: 10_307_921_510,
+    }),
     routes: AgentRoutes {
         chat: "/v1/messages",
         others: &["/v1/messages/count_tokens"],
@@ -31,7 +36,6 @@ const TOOLS_OPTION: &str = "--tools";
 /// their instructions fill a third of the smallest context.
 const FEW_TOOLS: &str = "Bash,Read,Edit,Write,Glob,Grep";
 const LEFT_OUT: &str = "its tools are Bash, Read, Edit, Write, Glob and Grep, and the others are left out to keep the prompt short; name your own with `-- --tools <names>`";
-const BRIDGE_HOST: &str = "127.0.0.1";
 /// A day: a long prompt takes many minutes to read on a CPU, and the site
 /// ends a request that hangs.
 const LONGEST_REQUEST_MILLISECONDS: u32 = 86_400_000;
@@ -57,26 +61,13 @@ fn start(launch: &Launch<'_>) -> Result<Start, CliError> {
         .map_err(|error| CliError::Failed(format!("the agent's settings: {error}")))?;
     Ok(Start {
         arguments,
-        settings: SettingsFile {
+        settings: Some(SettingsFile {
             option: SETTINGS_OPTION,
             contents,
-        },
+        }),
+        variables: Vec::new(),
         left_out: few_tools.then_some(LEFT_OUT),
     })
-}
-
-/// The hosts a proxy is not used for, with the bridge's among them: a proxy
-/// would be sent the key and the conversation, and could not reach it.
-fn hosts_without_a_proxy() -> String {
-    let already = ["NO_PROXY", "no_proxy"]
-        .into_iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .find(|hosts| !hosts.trim().is_empty());
-    match already {
-        Some(hosts) if hosts.trim() == "*" => hosts,
-        Some(hosts) => format!("{hosts},{BRIDGE_HOST}"),
-        None => BRIDGE_HOST.to_string(),
-    }
 }
 
 fn environment(launch: &Launch<'_>) -> serde_json::Value {
@@ -153,7 +144,8 @@ mod tests {
     fn the_key_and_the_limits_are_in_the_settings_and_not_in_the_arguments() {
         let start = started(false, &["-p", "Fix it"]);
         assert_eq!(start.arguments, ["--model", "m"]);
-        let settings: serde_json::Value = serde_json::from_slice(&start.settings.contents).unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_slice(&start.settings.unwrap().contents).unwrap();
         let environment = settings["env"].as_object().unwrap();
         assert!(environment.values().all(serde_json::Value::is_string));
         for (name, value) in [

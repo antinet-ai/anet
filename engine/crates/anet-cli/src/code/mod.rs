@@ -5,16 +5,17 @@
 mod agent;
 mod bridge;
 mod claude;
+mod codex;
 mod limits;
 mod run_file;
 
 use crate::models::table;
-use crate::output::print_line;
+use crate::output::{memory_size, print_line};
 use crate::release::is_release_build;
 use crate::screen::printable;
 use crate::service_control::{ensure_own_service, ensure_site};
 use crate::{CliError, Options, connect, local_name, parse_number, private_folders, pull};
-use agent::{Agent, Installed, Launch, written};
+use agent::{Agent, Installed, Launch, ProvenModel, written};
 use anet_client::Client;
 use anet_trust::{ModelLimits, ServeSettings};
 use bridge::Bridge;
@@ -22,7 +23,7 @@ use limits::{Judgement, LEAST_CONTEXT_TOKENS, Need, name_of};
 use run_file::RunFile;
 use serde_json::Value;
 
-const AGENTS: [&Agent; 1] = [&claude::CLAUDE];
+const AGENTS: [&Agent; 2] = [&claude::CLAUDE, &codex::CODEX];
 
 const USAGE: &str = "anet code takes an agent and at most one model, as in `anet code claude qwen3:4b`; what comes after `--` goes to the agent";
 
@@ -223,6 +224,13 @@ async fn run(
     request: &Request,
 ) -> Result<(), CliError> {
     let installed = agent.find().await?.ok_or_else(|| agent.missing())?;
+    if installed.in_an_app {
+        eprintln!(
+            "anet: there is no `{}` on the PATH; taking {}",
+            agent.command,
+            installed.program.display()
+        );
+    }
     if let Some(warning) = agent.version_warning(installed.version) {
         eprintln!("anet: {warning}");
     }
@@ -235,7 +243,7 @@ async fn run(
     };
     let (model, wanted) = match model {
         Some(model) => named_model(&mut client, options, model, &need).await?,
-        None => largest_model(&mut client, &need).await?,
+        None => largest_model(&mut client, &need, agent).await?,
     };
     let name = name_of(&model)?;
     eprintln!(
@@ -265,7 +273,11 @@ async fn run(
         needs_a_short_prompt: on_cpu || limits.context_tokens < ROOM_FOR_EVERY_TOOL,
         arguments: &request.for_agent,
     })?;
-    let settings = RunFile::write(&folder, &start.settings.contents)?;
+    let contents = start
+        .settings
+        .as_ref()
+        .map(|settings| &settings.contents[..]);
+    let run_file = RunFile::write(&folder, contents)?;
 
     eprintln!(
         "anet: {} on {} with {}",
@@ -280,17 +292,19 @@ async fn run(
         "anet: {} is another maker's program with its own network access; anet answers what it asks its model",
         agent.title
     );
-    let mut command = tokio::process::Command::new(&installed.program);
+    let mut command = std::process::Command::new(&installed.program);
+    if let Some(settings) = &start.settings {
+        command.arg(settings.option).arg(run_file.path());
+    }
     command
-        .arg(start.settings.option)
-        .arg(settings.path())
         .args(&start.arguments)
-        .args(&request.for_agent);
+        .args(&request.for_agent)
+        .envs(start.variables);
     for variable in agent.not_inherited {
         command.env_remove(variable);
     }
     let ended = agent::run_to_end(command, &installed.program).await;
-    drop(settings);
+    drop(run_file);
     let code = ended?;
     if bridge.chat_requests() == 0 {
         eprintln!(
@@ -341,10 +355,15 @@ fn writes_own_tool_calls(model: &Value) -> bool {
 async fn largest_model(
     client: &mut Client,
     need: &Need<'_>,
+    agent: &Agent,
 ) -> Result<(Value, ModelLimits), CliError> {
     let mut models = client.models().await.map_err(unknown_account)?;
     models.retain(writes_own_tool_calls);
     models.sort_by_key(|model| std::cmp::Reverse(model["parameters"].as_u64()));
+    let holds_the_proven = agent.proven_with.is_some_and(|proven| {
+        let name = local_name(proven.catalog_name);
+        models.iter().any(|model| model["id"] == name)
+    });
     let mut reasons = Vec::new();
     for model in models {
         match limits::judge(client, &model, need).await? {
@@ -364,10 +383,35 @@ async fn largest_model(
     } else {
         reasons.join("; ")
     };
+    let budget = client.status().await?["budget_bytes"]
+        .as_u64()
+        .ok_or_else(|| CliError::Failed("the service did not state its memory".to_string()))?;
+    let advice = match agent.proven_with.filter(|_| !holds_the_proven) {
+        Some(proven) => advice_to_get(agent, &proven, budget),
+        None => format!(
+            "No other model has been recorded as doing its work yet; name one to try it, as in `anet code {} <model>`",
+            agent.command
+        ),
+    };
     Err(CliError::Failed(format!(
-        "no model on this site fits {}: {because}. No model that fits this machine has been recorded as doing its work yet; name one to try it, as in `anet code claude <model>`",
+        "no model on this site fits {}: {because}. {advice}",
         need.agent
     )))
+}
+
+fn advice_to_get(agent: &Agent, proven: &ProvenModel, budget: u64) -> String {
+    let name = proven.catalog_name;
+    if proven.engine_bytes <= budget {
+        return format!(
+            "{name} has been recorded as doing its work; `anet code {} {name}` downloads it and starts",
+            agent.command
+        );
+    }
+    format!(
+        "{name} has been recorded as doing its work, but takes {} of memory where this site's engine has {}",
+        memory_size(proven.engine_bytes),
+        memory_size(budget)
+    )
 }
 
 #[cfg(test)]
@@ -411,10 +455,28 @@ mod tests {
         let refused = may_start(&unproven, true).unwrap_err().to_string();
         assert!(refused.contains("Claude Code"), "{refused}");
         let proven = Agent {
-            proven_with: Some("a model on a machine"),
+            proven_with: Some(ProvenModel {
+                catalog_name: "a:b",
+                engine_bytes: 10 << 30,
+            }),
             ..claude::CLAUDE
         };
         assert!(may_start(&proven, true).is_ok());
+    }
+
+    #[test]
+    fn the_model_that_did_the_work_is_named_where_it_fits() {
+        let proven = ProvenModel {
+            catalog_name: "a:b",
+            engine_bytes: 10 << 30,
+        };
+        let fits = advice_to_get(&claude::CLAUDE, &proven, 10 << 30);
+        assert!(fits.contains("`anet code claude a:b`"), "{fits}");
+        let too_large = advice_to_get(&claude::CLAUDE, &proven, 2 << 30);
+        assert!(
+            too_large.contains("takes 10 GB of memory") && too_large.contains("has 2 GB"),
+            "{too_large}"
+        );
     }
 
     #[test]
