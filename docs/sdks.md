@@ -49,6 +49,12 @@ auto client = anet::Client::connect();
 std::string reply = client.chat(R"({"model":"qwen3","messages":[{"role":"user","content":"Hello"}]})");
 ```
 
+## Which service a client reaches
+
+With no setting, every SDK connects to your personal site when its service is running (see [install.md](install.md#install-for-yourself)), and otherwise to the machine's system service. To reach another one, give `connect` its socket or pipe, or set `ANET_SOCKET`; `anet serve` prints where it listens. A site you keep in a folder of your own, with `--home` or `ANET_HOME`, is reached the same way.
+
+On Windows, an SDK keeps to your personal site while its service is stopped and reports that nothing answers there; set `ANET_SOCKET` to `\\.\pipe\anet` to reach a system service instead.
+
 ## Reranking
 
 Each SDK scores documents against a query with the site's reranker (see [engine.md](engine.md#reranking)); only the query and the documents are needed.

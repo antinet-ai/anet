@@ -40,6 +40,16 @@ The rest of a day with a model is one short command each, in a shell or in the p
 
 `anet help <command>` explains any of them.
 
+A personal site, with its models, records and logs, is one folder in the place your system keeps program data:
+
+| System | Folder |
+|---|---|
+| Linux | `~/.local/share/anet/site`, or `anet/site` under `$XDG_DATA_HOME` when that is set |
+| macOS | `~/Library/Application Support/anet/site` |
+| Windows | `%LOCALAPPDATA%\anet\site` |
+
+A site an earlier release made in `~/.anet` stays there and keeps working. `--home <folder>` or `ANET_HOME` names another place. Programs written with an [SDK](sdks.md) find the site with no setting. Nothing starts when you log in: the service starts with the first command that needs it. anet never updates itself or looks for a new release; run the install command again to get one.
+
 Apps built for a local model service reach the personal site at `http://127.0.0.1:11434` on Linux and Windows, with the same API they already speak, and need no key: the engine asks the kernel which account opened each connection and answers only yours. A request naming another host, or sent from a web page of another site, is refused. A personal site uses three quarters of the installed memory and computes at normal priority, since the machine is yours. Any other site uses half, so other software on the machine keeps its share. `--memory-mib <n>` on `anet serve` or `anet service install` sets the amount yourself, for example to hold the engine to 2 GB on a small shared machine. `anet audit keys` shows the two logs' initial keys that `anet-audit verify` needs.
 
 To turn a personal site into a site for an enterprise, with an administrator, a password and the auditor keys handed out once:
