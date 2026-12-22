@@ -17,6 +17,9 @@ import httpcore
 
 ERROR_PIPE_BUSY = 231
 _BUSY_WAIT_MILLISECONDS = 10_000
+# SECURITY_SQOS_PRESENT with SECURITY_IDENTIFICATION: whoever serves the pipe
+# learns which account called and cannot act as it (specs/0151, QIN-12).
+_IDENTIFICATION_ONLY = 0x0010_0000 | 0x0001_0000
 
 
 def _open_pipe(path: str) -> typing.BinaryIO:
@@ -38,7 +41,7 @@ def _open_pipe(path: str) -> typing.BinaryIO:
                 0,
                 _winapi.NULL,
                 _winapi.OPEN_EXISTING,
-                0,
+                _IDENTIFICATION_ONLY,
                 _winapi.NULL,
             )
             break

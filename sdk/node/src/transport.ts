@@ -11,11 +11,12 @@
  * `session_ended` (specs/0144, LCF-17), rather than carry a dead token or run
  * as the program.
  */
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { Agent, Headers, buildConnector, fetch as undiciFetch } from "undici";
 import { AnetError } from "./errors.ts";
+import { isFolder, personalPipe } from "./personal-pipe.ts";
 
 export const UNIX_SOCKET = "/var/run/anet/anet.sock";
 export const WINDOWS_PIPE = "\\\\.\\pipe\\anet";
@@ -43,10 +44,9 @@ export const PERSONAL_SOCKET = "anet.sock";
 const OLDER_SITE_FOLDER = ".anet";
 
 /**
- * `socket`, else `$ANET_SOCKET`, else the personal site's socket where one
- * exists in its default home, else the platform's default (specs/0151,
- * QIN-4). Windows names a personal pipe for the account's SID, so there
- * `$ANET_SOCKET` names it.
+ * `socket`, else `$ANET_SOCKET`, else the personal site's socket or pipe
+ * where its default home has one, else the platform's default (specs/0151,
+ * QIN-4, QIN-9).
  */
 export function resolveSocket(socket?: string): string {
   if (socket) {
@@ -57,7 +57,7 @@ export function resolveSocket(socket?: string): string {
     return fromEnvironment;
   }
   if (process.platform === "win32") {
-    return WINDOWS_PIPE;
+    return personalPipe(process.env["LOCALAPPDATA"], process.env["USERPROFILE"]) ?? WINDOWS_PIPE;
   }
   return personalSocket() ?? UNIX_SOCKET;
 }
@@ -123,10 +123,6 @@ export function xdgDataFolder(variable: string | undefined, accountHome: string)
     return variable;
   }
   return join(accountHome, ".local", "share");
-}
-
-function isFolder(path: string): boolean {
-  return statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
 }
 
 /** The token of the person logged in on this client's connection. */

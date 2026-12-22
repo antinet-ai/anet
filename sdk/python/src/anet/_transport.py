@@ -20,6 +20,7 @@ import httpcore
 import httpx
 
 from ._errors import AnetError
+from ._personal_pipe import personal_pipe
 
 UNIX_SOCKET = "/var/run/anet/anet.sock"
 WINDOWS_PIPE = r"\\.\pipe\anet"
@@ -40,16 +41,16 @@ OLDER_SITE_FOLDER = ".anet"
 
 def resolve_socket(socket: str | None) -> str:
     """``socket``, else ``$ANET_SOCKET``, else the personal site's socket
-    where one exists in its default home, else the platform's default
-    (specs/0151, QIN-4). Windows names a personal pipe for the account's SID,
-    so there ``$ANET_SOCKET`` names it."""
+    or pipe where its default home has one, else the platform's default
+    (specs/0151, QIN-4, QIN-9)."""
     if socket:
         return socket
     from_environment = os.environ.get("ANET_SOCKET")
     if from_environment:
         return from_environment
     if sys.platform == "win32":
-        return WINDOWS_PIPE
+        pipe = personal_pipe(os.environ.get("LOCALAPPDATA"), os.environ.get("USERPROFILE"))
+        return pipe if pipe is not None else WINDOWS_PIPE
     personal = _personal_socket()
     return personal if personal is not None else UNIX_SOCKET
 

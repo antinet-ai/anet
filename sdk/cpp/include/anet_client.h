@@ -32,8 +32,8 @@ typedef struct AnetError AnetError;
  * JSON, which is valid only during the call. It must not unwind (throw). */
 typedef void (*AnetChunkCallback)(const char *chunk_json, void *context);
 
-/* Connects to `socket` (nullable), else ANET_SOCKET, else the platform's
- * default socket or pipe. */
+/* Connects to `socket` (nullable), else ANET_SOCKET, else this account's
+ * personal site, else the platform's default socket or pipe. */
 AnetClient *anet_client_connect(const char *socket, AnetError **error);
 void anet_client_free(AnetClient *client);
 

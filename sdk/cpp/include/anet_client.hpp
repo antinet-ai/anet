@@ -89,7 +89,8 @@ inline const char *nullable(const std::string &text) { return text.empty() ? nul
 // person's. Movable, not copyable; the connection closes with the object.
 class Client {
 public:
-    // Connects to `socket`, else ANET_SOCKET, else the platform's default.
+    // Connects to `socket`, else ANET_SOCKET, else this account's personal
+    // site, else the platform's default.
     static Client connect(const std::string &socket = "") {
         AnetError *error = nullptr;
         AnetClient *client = anet_client_connect(detail::nullable(socket), &error);

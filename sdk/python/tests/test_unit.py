@@ -1,5 +1,6 @@
 """The parts of the SDK that need no service (specs/0055, PY-1, PY-5, PY-7,
-PY-8; specs/0149, RRK-15; specs/0151, QIN-4): the error shapes, as the
+PY-8; specs/0149, RRK-15; specs/0151, QIN-4, QIN-9,
+QIN-10): the error shapes, as the
 service's own tests record them, the action checks, the question builders,
 the rerank request and answer, and where the socket is found."""
 
@@ -13,6 +14,7 @@ import pytest
 import anet
 from anet import _routes as routes
 from anet._errors import error_from_response
+from anet._personal_pipe import personal_pipe
 from anet._transport import Credentials, _authorise, _xdg_data_folder, resolve_socket
 
 
@@ -157,6 +159,8 @@ def personal_site_home(account_home: Path, monkeypatch) -> Path:
 
 def test_the_socket_is_the_argument_then_the_variable_then_the_default(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     personal_site_home(tmp_path, monkeypatch)
     monkeypatch.setenv("ANET_SOCKET", "/run/from-variable.sock")
     assert resolve_socket("/run/given.sock") == "/run/given.sock"
@@ -166,7 +170,7 @@ def test_the_socket_is_the_argument_then_the_variable_then_the_default(monkeypat
     assert resolve_socket(None) == default
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="a personal pipe is named for the account's SID")
+@pytest.mark.skipif(sys.platform == "win32", reason="a pipe is in no folder; its tests are below")
 def test_a_personal_sites_socket_comes_after_the_argument_and_the_variable(monkeypatch, tmp_path):
     monkeypatch.delenv("ANET_SOCKET", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -192,6 +196,48 @@ def test_the_xdg_variable_counts_only_when_absolute():
     assert _xdg_data_folder("/data", "/home/person") == "/data"
     assert _xdg_data_folder("relative", "/home/person") == os.path.join("/home/person", ".local", "share")
     assert _xdg_data_folder(None, "/home/person") == os.path.join("/home/person", ".local", "share")
+
+
+def test_a_personal_sites_pipe_is_named_by_the_file_in_its_home(tmp_path):
+    data, profile = tmp_path / "local", tmp_path / "person"
+    older_site, site = profile / ".anet", data / "anet" / "site"
+    assert personal_pipe(str(data), str(profile)) is None
+    assert personal_pipe(None, None) is None
+    assert personal_pipe("relative", "relative") is None
+
+    older_site.mkdir(parents=True)
+    (older_site / "anet.pipe").write_bytes(rb"\\.\pipe\anet-older")
+    assert personal_pipe(str(data), str(profile)) == r"\\.\pipe\anet-older"
+    assert personal_pipe(None, str(profile)) == r"\\.\pipe\anet-older"
+
+    site.mkdir(parents=True)
+    assert personal_pipe(str(data), str(profile)) is None
+    (site / "anet.pipe").write_bytes(rb"\\.\PIPE\anet-S-1-5-21-7")
+    assert personal_pipe(str(data), str(profile)) == r"\\.\PIPE\anet-S-1-5-21-7"
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        b"",
+        b"anet",
+        b"\\\\server\\pipe\\anet",
+        b"\\\\.\\pipe\\",
+        b"\\\\.\\pipe\\..",
+        b"\\\\.\\pipe\\..\\UNC\\server\\pipe\\anet",
+        b"\\\\.\\pipe\\a/../b",
+        b"\\\\.\\pipe\\anet\n",
+        b"\\\\.\\pipe\\\xff",
+        b"\xef\xbb\xbf\\\\.\\pipe\\anet",
+        b"\\\\.\\pipe\\" + b"a" * 1024,
+    ],
+)
+def test_a_file_that_names_no_local_pipe_is_an_error_naming_it(tmp_path, contents):
+    site = tmp_path / "anet" / "site"
+    site.mkdir(parents=True)
+    (site / "anet.pipe").write_bytes(contents)
+    with pytest.raises(anet.AnetError, match="anet.pipe"):
+        personal_pipe(str(tmp_path), None)
 
 
 def test_the_transport_sends_only_the_logged_in_persons_token():

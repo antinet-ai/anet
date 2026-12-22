@@ -1,7 +1,7 @@
 /**
  * The parts of the SDK that need no service (specs/0056, NODE-1, NODE-2,
- * NODE-5 to NODE-8; specs/0149, RRK-15; specs/0151, QIN-4): the error
- * shapes, as the service's own tests record them, the strict readers, the
+ * NODE-5 to NODE-8; specs/0149, RRK-15; specs/0151, QIN-4, QIN-9, QIN-10): the
+ * error shapes, as the service's own tests record them, the strict readers, the
  * action checks, the question builders, the rerank request and answer, and
  * where the socket is found.
  */
@@ -13,6 +13,7 @@ import { test } from "node:test";
 import { Headers } from "undici";
 import { AnetError, type Reranked, choice, connect, score, yesOrNo } from "../src/index.ts";
 import { errorFromBody } from "../src/errors.ts";
+import { personalPipe } from "../src/personal-pipe.ts";
 import * as routes from "../src/routes.ts";
 import { authorise, resolveSocket, xdgDataFolder } from "../src/transport.ts";
 import { readDecision, readExplanation, readTypedDecision } from "../src/types.ts";
@@ -154,16 +155,18 @@ test("a rerank request sends what was set and reads the answer", async () => {
 });
 
 /**
- * Runs `check` with `HOME` set to a new empty folder, `ANET_SOCKET` unset and,
- * where the platform reads it, `XDG_DATA_HOME` inside that folder; hands it
+ * Runs `check` with `HOME` and `USERPROFILE` set to a new empty folder,
+ * `ANET_SOCKET` unset and the platform's data folder inside that folder; hands it
  * the folder and the default site home there, and restores the variables.
  */
 function inEmptyAccountHome(check: (accountHome: string, siteHome: string) => void): void {
-  const names = ["HOME", "XDG_DATA_HOME", "ANET_SOCKET"] as const;
+  const names = ["HOME", "USERPROFILE", "XDG_DATA_HOME", "LOCALAPPDATA", "ANET_SOCKET"] as const;
   const saved = names.map((name) => process.env[name]);
   const accountHome = mkdtempSync(join(tmpdir(), "anet-home-"));
   try {
     process.env["HOME"] = accountHome;
+    process.env["USERPROFILE"] = accountHome;
+    process.env["LOCALAPPDATA"] = join(accountHome, "local");
     delete process.env["ANET_SOCKET"];
     let siteHome: string;
     if (process.platform === "darwin") {
@@ -218,6 +221,56 @@ test("the XDG variable counts only when absolute", { skip: process.platform === 
   assert.equal(xdgDataFolder("/data", "/home/person"), "/data");
   assert.equal(xdgDataFolder("relative", "/home/person"), "/home/person/.local/share");
   assert.equal(xdgDataFolder(undefined, "/home/person"), "/home/person/.local/share");
+});
+
+test("a personal site's pipe is named by the file in its home", () => {
+  inEmptyAccountHome((accountHome) => {
+    const data = join(accountHome, "local");
+    const olderSite = join(accountHome, ".anet");
+    const site = join(data, "anet", "site");
+    assert.equal(personalPipe(data, accountHome), null);
+    assert.equal(personalPipe(undefined, undefined), null);
+    assert.equal(personalPipe("relative", "relative"), null);
+
+    mkdirSync(olderSite);
+    writeFileSync(join(olderSite, "anet.pipe"), "\\\\.\\pipe\\anet-older");
+    assert.equal(personalPipe(data, accountHome), "\\\\.\\pipe\\anet-older");
+    assert.equal(personalPipe(undefined, accountHome), "\\\\.\\pipe\\anet-older");
+
+    mkdirSync(site, { recursive: true });
+    assert.equal(personalPipe(data, accountHome), null);
+    writeFileSync(join(site, "anet.pipe"), "\\\\.\\PIPE\\anet-S-1-5-21-7");
+    assert.equal(personalPipe(data, accountHome), "\\\\.\\PIPE\\anet-S-1-5-21-7");
+  });
+});
+
+test("a file that names no local pipe is an error naming it", () => {
+  inEmptyAccountHome((accountHome) => {
+    const site = join(accountHome, "anet", "site");
+    mkdirSync(site, { recursive: true });
+    const prefix = "\\\\.\\pipe\\";
+    const damaged = [
+      "",
+      "anet",
+      "\\\\server\\pipe\\anet",
+      prefix,
+      `${prefix}..`,
+      `${prefix}..\\UNC\\server\\pipe\\anet`,
+      `${prefix}a/../b`,
+      `${prefix}anet\n`,
+      `\ufeff${prefix}anet`,
+      `${prefix}${"a".repeat(1024)}`,
+      Buffer.concat([Buffer.from(prefix), Buffer.from([0xff])]),
+    ];
+    for (const contents of damaged) {
+      writeFileSync(join(site, "anet.pipe"), contents);
+      assert.throws(
+        () => personalPipe(accountHome, undefined),
+        (error) => error instanceof AnetError && error.message.includes("anet.pipe"),
+        `${contents} was accepted`,
+      );
+    }
+  });
 });
 
 test("the fetch sends only the logged-in person's token", () => {

@@ -8,7 +8,8 @@ namespace Anet.Tests;
 /// The parts of the SDK that need no service (specs/0057, CS-1, CS-2, CS-6
 /// to CS-9, CS-11, CS-15): the error shapes, as the service's own tests
 /// record them, the strict readers, the action checks, the question builders,
-/// the credentials and where the socket is found (and specs/0151, QIN-4);
+/// the credentials and where the socket is found (and specs/0151, QIN-4,
+/// QIN-9, QIN-10);
 /// and the rerank request and answer (specs/0149, RRK-15).
 /// </summary>
 [Trait("Category", "unit")]
@@ -118,19 +119,21 @@ public sealed class UnitTests
     }
 
     /// <summary>
-    /// Runs <paramref name="check"/> with <c>HOME</c> set to a new empty
-    /// folder, <c>ANET_SOCKET</c> unset and, where the platform reads it,
-    /// <c>XDG_DATA_HOME</c> inside that folder; hands it the folder and the
+    /// Runs <paramref name="check"/> with <c>HOME</c> and
+    /// <c>USERPROFILE</c> set to a new empty folder, <c>ANET_SOCKET</c> unset
+    /// and the platform's data folder inside that folder; hands it the folder and the
     /// default site home there, and restores the variables.
     /// </summary>
     private static void InEmptyAccountHome(Action<string, string> check)
     {
-        string[] names = ["HOME", "XDG_DATA_HOME", "ANET_SOCKET"];
+        string[] names = ["HOME", "USERPROFILE", "XDG_DATA_HOME", "LOCALAPPDATA", "ANET_SOCKET"];
         var saved = names.Select(Environment.GetEnvironmentVariable).ToArray();
         var accountHome = Directory.CreateTempSubdirectory("anet-home-").FullName;
         try
         {
             Environment.SetEnvironmentVariable("HOME", accountHome);
+            Environment.SetEnvironmentVariable("USERPROFILE", accountHome);
+            Environment.SetEnvironmentVariable("LOCALAPPDATA", Path.Combine(accountHome, "local"));
             Environment.SetEnvironmentVariable("ANET_SOCKET", null);
             string siteHome;
             if (OperatingSystem.IsMacOS())
@@ -170,7 +173,7 @@ public sealed class UnitTests
     [Fact]
     public void APersonalSitesSocketComesAfterTheArgumentAndTheVariable()
     {
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "a personal pipe is named for the account's SID");
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "a pipe is in no folder; its tests are below");
         InEmptyAccountHome((accountHome, siteHome) =>
         {
             var olderSite = Directory.CreateDirectory(Path.Combine(accountHome, ".anet")).FullName;
@@ -185,6 +188,58 @@ public sealed class UnitTests
             Assert.Equal("/run/given.sock", Transport.ResolveSocket("/run/given.sock"));
             Environment.SetEnvironmentVariable("ANET_SOCKET", "/run/from-variable.sock");
             Assert.Equal("/run/from-variable.sock", Transport.ResolveSocket(null));
+        });
+    }
+
+    [Fact]
+    public void APersonalSitesPipeIsNamedByTheFileInItsHome()
+    {
+        InEmptyAccountHome((accountHome, _) =>
+        {
+            var data = Path.Combine(accountHome, "local");
+            var olderSite = Path.Combine(accountHome, ".anet");
+            var site = Path.Combine(data, "anet", "site");
+            Assert.Null(PersonalPipe.Find(data, accountHome));
+            Assert.Null(PersonalPipe.Find(null, null));
+            Assert.Null(PersonalPipe.Find("relative", "relative"));
+
+            Directory.CreateDirectory(olderSite);
+            File.WriteAllText(Path.Combine(olderSite, "anet.pipe"), @"\\.\pipe\anet-older");
+            Assert.Equal(@"\\.\pipe\anet-older", PersonalPipe.Find(data, accountHome));
+            Assert.Equal(@"\\.\pipe\anet-older", PersonalPipe.Find(null, accountHome));
+
+            Directory.CreateDirectory(site);
+            Assert.Null(PersonalPipe.Find(data, accountHome));
+            File.WriteAllText(Path.Combine(site, "anet.pipe"), @"\\.\PIPE\anet-S-1-5-21-7");
+            Assert.Equal(@"\\.\PIPE\anet-S-1-5-21-7", PersonalPipe.Find(data, accountHome));
+        });
+    }
+
+    [Fact]
+    public void AFileThatNamesNoLocalPipeIsAnErrorNamingIt()
+    {
+        InEmptyAccountHome((accountHome, _) =>
+        {
+            var site = Directory.CreateDirectory(Path.Combine(accountHome, "anet", "site")).FullName;
+            byte[][] damaged =
+            [
+                [],
+                "anet"u8.ToArray(),
+                @"\\server\pipe\anet"u8.ToArray(),
+                @"\\.\pipe\"u8.ToArray(),
+                @"\\.\pipe\.."u8.ToArray(),
+                @"\\.\pipe\..\UNC\server\pipe\anet"u8.ToArray(),
+                @"\\.\pipe\a/../b"u8.ToArray(),
+                "\\\\.\\pipe\\anet\n"u8.ToArray(),
+                "\ufeff\\\\.\\pipe\\anet"u8.ToArray(),
+                [.. @"\\.\pipe\"u8, 0xff],
+                [.. @"\\.\pipe\"u8, .. Enumerable.Repeat((byte)'a', 1024)],
+            ];
+            foreach (var contents in damaged)
+            {
+                File.WriteAllBytes(Path.Combine(site, "anet.pipe"), contents);
+                Assert.Contains("anet.pipe", Assert.Throws<AnetException>(() => PersonalPipe.Find(accountHome, null)).Message);
+            }
         });
     }
 

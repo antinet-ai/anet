@@ -1,6 +1,7 @@
 using System.IO.Pipes;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Security.Principal;
 
 namespace Anet;
 
@@ -65,7 +66,6 @@ internal static class Transport
 {
     internal const string UnixSocket = "/var/run/anet/anet.sock";
     internal const string WindowsPipe = @"\\.\pipe\anet";
-    private const string PipePrefix = @"\\.\pipe\";
 
     internal static readonly Uri BaseAddress = new("http://anet/");
 
@@ -80,9 +80,8 @@ internal static class Transport
 
     /// <summary>
     /// <paramref name="socket"/>, else <c>ANET_SOCKET</c>, else the personal
-    /// site's socket where one exists in its default home, else the
-    /// platform's default (specs/0151, QIN-4). Windows names a personal pipe
-    /// for the account's SID, so there <c>ANET_SOCKET</c> names it.
+    /// site's socket or pipe where its default home has one, else the
+    /// platform's default (specs/0151, QIN-4, QIN-9).
     /// </summary>
     internal static string ResolveSocket(string? socket)
     {
@@ -97,7 +96,9 @@ internal static class Transport
         }
         if (OperatingSystem.IsWindows())
         {
-            return WindowsPipe;
+            return PersonalPipe.Find(
+                Environment.GetEnvironmentVariable("LOCALAPPDATA"),
+                Environment.GetEnvironmentVariable("USERPROFILE")) ?? WindowsPipe;
         }
         return FindPersonalSocket() ?? UnixSocket;
     }
@@ -175,11 +176,18 @@ internal static class Transport
     {
         if (OperatingSystem.IsWindows())
         {
-            if (!socket.StartsWith(PipePrefix, StringComparison.OrdinalIgnoreCase))
+            if (!socket.StartsWith(PersonalPipe.LocalPrefix, StringComparison.OrdinalIgnoreCase))
             {
-                throw new ArgumentException($"a Windows service address is a local pipe ({PipePrefix}name), not {socket}");
+                throw new ArgumentException($"a Windows service address is a local pipe ({PersonalPipe.LocalPrefix}name), not {socket}");
             }
-            var pipe = new NamedPipeClientStream(".", socket[PipePrefix.Length..], PipeDirection.InOut, PipeOptions.Asynchronous);
+            // Whoever serves the pipe learns which account called and cannot
+            // act as it (specs/0151, QIN-12).
+            var pipe = new NamedPipeClientStream(
+                ".",
+                socket[PersonalPipe.LocalPrefix.Length..],
+                PipeDirection.InOut,
+                PipeOptions.Asynchronous,
+                TokenImpersonationLevel.Identification);
             try
             {
                 // Waits while every instance of the pipe is busy, until the
