@@ -90,6 +90,7 @@ version = "0.1.0"
 dependencies = [
  "anet-access",
  "anet-client",
+ "anet-connections",
  "anet-gguf",
  "anet-host",
  "anet-host-helper",
@@ -476,6 +477,7 @@ name = "anet-serve"
 version = "0.1.0"
 dependencies = [
  "anet-client",
+ "anet-connections",
  "anet-decide",
  "anet-explain",
  "anet-gguf",

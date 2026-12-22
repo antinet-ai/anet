@@ -190,6 +190,14 @@ pub enum ServeError {
         "This is a personal site, so everything on it is already yours; to give other people and programs access, turn it into an enterprise site with `anet stop` and `anet setup --enterprise`"
     )]
     AccountsOnPersonalSite,
+    #[error(
+        "Connections are managed on the machine that runs the service, with `anet connect`, `anet connections` and `anet disconnect`"
+    )]
+    ConnectionsOverNetwork,
+    #[error("This service was started without connections")]
+    ConnectionsNotConfigured,
+    #[error(transparent)]
+    Connection(#[from] crate::connections::ConnectionProblem),
 }
 
 /// A caller without the permission is refused as such wherever the check
@@ -245,7 +253,8 @@ impl ServeError {
             | ServeError::Records(RecordsError::Access(AccessError::Refused { .. }))
             | ServeError::StopNotOffered
             | ServeError::CrossSiteRequest
-            | ServeError::AccountsOverNetwork => 403,
+            | ServeError::AccountsOverNetwork
+            | ServeError::ConnectionsOverNetwork => 403,
             ServeError::Access(
                 AccessError::Settings { .. }
                 | AccessError::UnknownRole(_)
@@ -254,15 +263,27 @@ impl ServeError {
                 | AccessError::NotAProgram(_)
                 | AccessError::PasswordLength { .. }
                 | AccessError::PasswordBlocked { .. }
-                | AccessError::NetworkBinding,
+                | AccessError::NetworkBinding
+                | AccessError::InvalidConnectionName(_),
             ) => 400,
-            ServeError::Access(AccessError::UnknownPrincipal(_)) => 404,
+            ServeError::Access(
+                AccessError::UnknownPrincipal(_) | AccessError::UnknownConnection(_),
+            ) => 404,
             ServeError::Access(
                 AccessError::PrincipalExists(_)
                 | AccessError::AccountTaken { .. }
-                | AccessError::LastSecurityAdmin,
+                | AccessError::LastSecurityAdmin
+                | AccessError::ConnectionExists(_)
+                | AccessError::TooManyConnections(_),
             )
             | ServeError::AccountsOnPersonalSite => 409,
+            ServeError::Connection(problem) => {
+                if problem.is_ours() {
+                    500
+                } else {
+                    400
+                }
+            }
             ServeError::Access(
                 AccessError::LoginRefused
                 | AccessError::SessionEnded
@@ -315,6 +336,7 @@ impl ServeError {
             | ServeError::WorkerExited(_)
             | ServeError::CardRefused { .. }
             | ServeError::TypedNotConfigured
+            | ServeError::ConnectionsNotConfigured
             | ServeError::TypedRunnerFailed { .. }
             | ServeError::TypedRuntimeMissing
             | ServeError::TypedRunnerOverBudget { .. } => 503,
@@ -382,7 +404,14 @@ impl ServeError {
             ServeError::Access(AccessError::PrincipalExists(_)) => "name_taken",
             ServeError::Access(AccessError::AccountTaken { .. }) => "account_taken",
             ServeError::Access(AccessError::LastSecurityAdmin) => "last_administrator",
+            ServeError::Access(AccessError::InvalidConnectionName(_)) => "invalid_connection_name",
+            ServeError::Access(AccessError::UnknownConnection(_)) => "unknown_connection",
+            ServeError::Access(AccessError::ConnectionExists(_)) => "connection_name_taken",
+            ServeError::Access(AccessError::TooManyConnections(_)) => "too_many_connections",
             ServeError::Access(_) => "access",
+            ServeError::ConnectionsOverNetwork => "connections_over_network",
+            ServeError::ConnectionsNotConfigured => "connections_not_configured",
+            ServeError::Connection(_) => "connection_unusable",
             ServeError::AccountsOverNetwork => "accounts_over_network",
             ServeError::AccountsOnPersonalSite => "accounts_on_personal_site",
             ServeError::Store(StoreError::BundleNotFound(_)) => "bundle_not_found",

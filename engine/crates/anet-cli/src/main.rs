@@ -8,6 +8,7 @@ mod budget;
 mod caller_check;
 mod chat;
 mod code;
+mod connections;
 mod help;
 mod home;
 mod local_store;
@@ -27,7 +28,9 @@ mod setup;
 
 use anet_access::terminal;
 use anet_client::{AnetError, Client, ConnectOptions, RerankRequest};
-use anet_serve::{NetworkConfig, ServeConfig, Service, TaskRegistration, WorkerConfig};
+use anet_serve::{
+    ConnectionsConfig, NetworkConfig, ServeConfig, Service, TaskRegistration, WorkerConfig,
+};
 use anet_trust::{BundleKind, RolePatterns, SignerPublicKeys, TrustAnchor};
 use home::SiteHome;
 use output::print_line;
@@ -139,6 +142,19 @@ fn main() -> ExitCode {
             }
         };
     }
+    // Before anything starts a thread: the process confines itself first
+    // (specs/0170, CNX-10).
+    if let [command] = arguments.as_slice()
+        && command == connections::READ_DATABASE_COMMAND
+    {
+        return match anet_connections::run_database_reader() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("anet: could not read the database: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -198,6 +214,9 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
         "stop" => models::stop(rest).await,
         "status" => models::status(rest).await,
         "code" => code::code(rest).await,
+        "connect" => connections::connect(rest).await,
+        "connections" => connections::connections(rest).await,
+        "disconnect" => connections::disconnect(rest).await,
         "rerank" => rerank(rest).await,
         "board" => board(rest).await,
         "import" => import(rest).await,
@@ -304,6 +323,8 @@ struct Options {
     admin: Option<String>,
     /// `anet program add --account`: the computer account the program runs as.
     account: Option<String>,
+    /// `anet connect --for`: who may use the connection.
+    users: Vec<String>,
     socket_group: Option<String>,
     board_port: Option<String>,
     service: bool,
@@ -403,6 +424,7 @@ impl Options {
                 "--description" => options.description = Some(value("--description")?),
                 "--home" => options.home = Some(PathBuf::from(value("--home")?)),
                 "--admin" => options.admin = Some(value("--admin")?),
+                "--for" => options.users.push(value("--for")?),
                 "--account" => options.account = Some(value("--account")?),
                 "--socket-group" => options.socket_group = Some(value("--socket-group")?),
                 "--board-port" => options.board_port = Some(value("--board-port")?),
@@ -485,6 +507,8 @@ fn parse_number<T: std::str::FromStr>(name: &str, text: &str) -> Result<T, CliEr
 /// is given, the folders one by one otherwise (specs/0049, SET-8).
 #[derive(Debug, PartialEq, Eq)]
 struct SiteFolders {
+    /// The folder that holds all the others, when one does.
+    home: Option<PathBuf>,
     store: PathBuf,
     access: PathBuf,
     security_log: PathBuf,
@@ -510,6 +534,7 @@ impl SiteFolders {
                 )));
             }
             return Ok(Self {
+                home: None,
                 store: options.required(&options.store, "--store")?.clone(),
                 access: options.required(&options.access, "--access")?.clone(),
                 security_log: options.required(&options.log_dir, "--log-dir")?.clone(),
@@ -534,6 +559,7 @@ impl SiteFolders {
             }
         }
         Ok(Self {
+            home: Some(home.root().to_path_buf()),
             store: home.models(),
             access: home.access(),
             security_log: home.security_log(),
@@ -754,6 +780,12 @@ async fn serve_until(
             cgroup_directory,
         },
     );
+    let site_files = folders
+        .home
+        .iter()
+        .chain([&folders.site_key_file])
+        .cloned()
+        .collect();
     let config = ServeConfig {
         listener_path: options.socket()?,
         store_root: folders.store,
@@ -800,7 +832,10 @@ async fn serve_until(
     // Without a vendor key the site signing key is the only anchor, which
     // `Service::open` adds from the access store; a site with neither has
     // nothing it could ever load, and the trust anchors say so.
-    let mut service = Service::open(config)?;
+    let mut service = Service::open(config)?.with_connections(ConnectionsConfig {
+        database_reader: connections::database_reader()?,
+        site_files,
+    })?;
     if options.started_by_command {
         service = service.in_background();
     }
@@ -1526,6 +1561,7 @@ mod tests {
         assert_eq!(
             folders,
             SiteFolders {
+                home: Some(home.clone()),
                 store: home.join("models"),
                 access: home.join("access"),
                 security_log: home.join("log"),

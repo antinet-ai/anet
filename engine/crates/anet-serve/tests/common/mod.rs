@@ -75,7 +75,10 @@ pub struct Running {
 impl Running {
     pub async fn start(config: ServeConfig) -> Self {
         let socket_path = config.listener_path.clone();
-        let service = Service::open(config).unwrap();
+        Self::run(Service::open(config).unwrap(), socket_path).await
+    }
+
+    pub async fn run(service: Service, socket_path: PathBuf) -> Self {
         let log = Arc::clone(&service.state().log);
         let engine = Arc::clone(&service.state().engine);
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();

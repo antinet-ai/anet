@@ -5,6 +5,7 @@
 
 mod call;
 mod confinement;
+mod connected_source;
 mod database;
 mod database_file;
 mod database_process;
@@ -15,6 +16,7 @@ mod passages;
 mod words;
 
 pub use call::{CallError, CallLimits, CallResult, ConnectedTool, Source, StopSignal};
+pub use connected_source::{ConnectedSource, Contents};
 pub use database::Database;
 pub use database_process::{DatabaseProcess, ReaderProgram, run_database_reader};
-pub use folder::Folder;
+pub use folder::{Folder, FolderContents};

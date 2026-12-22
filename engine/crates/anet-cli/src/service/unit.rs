@@ -58,7 +58,8 @@ LockPersonality=yes
 RestrictRealtime=yes
 RestrictNamespaces=yes
 SystemCallArchitectures=native
-SystemCallFilter=@system-service
+# @sandbox lets the process that reads a connected database give up its own rights.
+SystemCallFilter=@system-service @sandbox
 SystemCallErrorNumber=EPERM
 RemoveIPC=yes
 

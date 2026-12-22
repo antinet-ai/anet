@@ -40,6 +40,7 @@ pub struct Service {
     memory_bytes: u64,
     network: Option<Network>,
     local_api: Option<std::net::SocketAddrV4>,
+    site_folders: Vec<PathBuf>,
 }
 
 /// The network listener, checked and not yet bound.
@@ -97,6 +98,15 @@ impl Service {
             Some(name) => Some(socket_group_id(name)?),
             None => None,
         };
+        let site_folders = [
+            &config.store_root,
+            &config.access_directory,
+            &config.security_log_directory,
+        ]
+        .into_iter()
+        .chain(&config.records_directory)
+        .cloned()
+        .collect();
         let log = SecurityLog::open(SecurityLogConfig::new(&config.security_log_directory))?;
         let access = AccessControl::open(AccessConfig::new(
             &config.access_directory,
@@ -233,6 +243,22 @@ impl Service {
             memory_bytes: config.memory_bytes,
             network,
             local_api: config.local_api,
+            site_folders,
+        })
+    }
+
+    /// Lets the site's models answer from folders and databases
+    /// (specs/0170, CNX-1).
+    pub fn with_connections(
+        self,
+        mut config: crate::connections::ConnectionsConfig,
+    ) -> Result<Self, ServeError> {
+        config.site_files.extend(self.site_folders.iter().cloned());
+        let connections =
+            crate::connections::Connections::new(Arc::clone(&self.state.access), config)?;
+        Ok(Self {
+            state: self.state.with_connections(Arc::new(connections)),
+            ..self
         })
     }
 
@@ -275,6 +301,7 @@ impl Service {
             memory_bytes,
             network,
             local_api,
+            site_folders: _,
         } = self;
         let listener = bind(&listener_path, socket_group, &state)?;
         let settings = state.access.settings().serve;

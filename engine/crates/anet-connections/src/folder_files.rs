@@ -13,6 +13,8 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 pub(crate) const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// How much of a file says whether it is text.
+const CHECKED_START_BYTES: u64 = 4096;
 const MAX_FOLDER_DEPTH: usize = 32;
 const MAX_LISTED_FILES: usize = 20_000;
 
@@ -51,6 +53,24 @@ impl FolderFiles {
 
     /// The text of the file at `path`, without a byte order mark.
     pub(crate) fn read_text(&self, path: &str) -> Result<String, CallError> {
+        let (folder, file_name) = self.folder_of(path)?;
+        read_text_of(&folder, file_name)
+    }
+
+    /// Whether the file at `path` can be opened and begins as text does.
+    pub(crate) fn starts_as_text(&self, path: &str) -> bool {
+        let start = self
+            .folder_of(path)
+            .and_then(|(folder, file_name)| read_up_to(&folder, file_name, CHECKED_START_BYTES));
+        start.is_ok_and(|bytes| {
+            let is_cut_character = |error: std::str::Utf8Error| error.error_len().is_none();
+            !bytes.contains(&0)
+                && std::str::from_utf8(&bytes).map_or_else(is_cut_character, |_| true)
+        })
+    }
+
+    /// The open folder that holds the file at `path`, and the file's name.
+    fn folder_of<'path>(&self, path: &'path str) -> Result<(Dir, &'path str), CallError> {
         let names: Vec<&str> = path.strip_prefix("./").unwrap_or(path).split('/').collect();
         let Some((file_name, folder_names)) = names.split_last() else {
             return Err(CallError::NoSuchFile);
@@ -67,7 +87,7 @@ impl FolderFiles {
                 .open_dir_nofollow(name)
                 .map_err(|error| unreadable(&error))?;
         }
-        read_text_of(&folder, file_name)
+        Ok((folder, file_name))
     }
 }
 
@@ -129,7 +149,8 @@ fn add_files_of(
     Ok(())
 }
 
-fn read_text_of(folder: &Dir, file_name: &str) -> Result<String, CallError> {
+/// The first `max_bytes` of a regular file.
+fn read_up_to(folder: &Dir, file_name: &str, max_bytes: u64) -> Result<Vec<u8>, CallError> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     #[cfg(unix)]
@@ -146,9 +167,14 @@ fn read_text_of(folder: &Dir, file_name: &str) -> Result<String, CallError> {
         return Err(CallError::NoSuchFile);
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1)
+    file.take(max_bytes)
         .read_to_end(&mut bytes)
         .map_err(|error| unreadable(&error))?;
+    Ok(bytes)
+}
+
+fn read_text_of(folder: &Dir, file_name: &str) -> Result<String, CallError> {
+    let bytes = read_up_to(folder, file_name, MAX_FILE_BYTES + 1)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(CallError::FileTooLarge {
             limit: MAX_FILE_BYTES,

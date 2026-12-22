@@ -367,6 +367,36 @@ impl Client {
         Ok(())
     }
 
+    /// The folders and databases the site's models answer from.
+    pub async fn connections(&mut self) -> Result<Vec<serde_json::Value>, AnetError> {
+        self.listed("/v1/connections").await
+    }
+
+    /// Connects the folder or database file at `path`, a whole path on the
+    /// service's machine. `users` is `"everyone"` or a list of names; left
+    /// out, a new connection is the caller's alone and an earlier one keeps
+    /// its users.
+    pub async fn set_connection(
+        &mut self,
+        name: &str,
+        path: &std::path::Path,
+        users: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, AnetError> {
+        let connection = serde_json::json!({ "path": path, "users": users });
+        let route = format!("/v1/connections/{}", segment(name));
+        self.request_json("PUT", &route, Some(&connection)).await
+    }
+
+    pub async fn remove_connection(&mut self, name: &str) -> Result<(), AnetError> {
+        self.request_json(
+            "DELETE",
+            &format!("/v1/connections/{}", segment(name)),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn programs(&mut self) -> Result<Vec<serde_json::Value>, AnetError> {
         self.listed("/v1/programs").await
     }

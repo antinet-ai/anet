@@ -1,0 +1,246 @@
+//! `anet connect`, `anet connections` and `anet disconnect` (specs/0170, CNX-1): the folders and
+//! databases the site's models answer from.
+
+use crate::models::table;
+use crate::output::print_line;
+use crate::screen::printable;
+use crate::service_control::ensure_own_service;
+use crate::{CliError, Options, connect as connect_to_service};
+use anet_connections::ReaderProgram;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+const CONNECT_USAGE: &str = "anet connect takes one folder or database file: `anet connect <path> [--name <name>] [--for <who>]...`";
+const EVERYONE: &str = "everyone";
+/// The role this executable starts itself in to read a connected database.
+/// It is not for people, so no help names it.
+pub const READ_DATABASE_COMMAND: &str = "read-database";
+
+pub fn database_reader() -> Result<ReaderProgram, CliError> {
+    let executable = std::env::current_exe().map_err(|error| {
+        CliError::Failed(format!("could not find this program's own file: {error}"))
+    })?;
+    Ok(ReaderProgram {
+        executable,
+        arguments: vec![READ_DATABASE_COMMAND.into()],
+    })
+}
+
+pub async fn connect(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    let [path] = options.positional.as_slice() else {
+        return Err(CliError::Usage(CONNECT_USAGE.to_string()));
+    };
+    let users = wanted_users(&options.users)?;
+    let path = whole_path(Path::new(path))?;
+    let name = match &options.name {
+        Some(name) => name.clone(),
+        None => name_for(&path).ok_or_else(|| {
+            CliError::Usage(format!(
+                "{} gives no name for the connection; add --name <name>",
+                path.display()
+            ))
+        })?,
+    };
+    ensure_own_service(&options).await?;
+    let connected = connect_to_service(&options)
+        .await?
+        .set_connection(&name, &path, users.as_ref())
+        .await?;
+    print_line(connected_text(
+        &connected,
+        options.personal_home()?.is_some(),
+    ))
+}
+
+pub async fn connections(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    if !options.positional.is_empty() {
+        return Err(CliError::Usage(
+            "anet connections takes no name".to_string(),
+        ));
+    }
+    ensure_own_service(&options).await?;
+    let connections = connect_to_service(&options).await?.connections().await?;
+    if connections.is_empty() {
+        return print_line("no connections yet; `anet connect <folder or database file>` adds one");
+    }
+    let rows: Vec<Vec<String>> = connections
+        .iter()
+        .map(|connection| {
+            vec![
+                text_of(connection, "name"),
+                text_of(connection, "kind"),
+                users_of(connection),
+                tools_of(connection),
+                text_of(connection, "path"),
+            ]
+        })
+        .collect();
+    print_line(table(&["NAME", "KIND", "FOR", "TOOLS", "PATH"], &rows))?;
+    for connection in &connections {
+        if connection["problem"].is_string() {
+            print_line(format!(
+                "{} cannot be used now. {}",
+                text_of(connection, "name"),
+                text_of(connection, "problem")
+            ))?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn disconnect(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    let [name] = options.positional.as_slice() else {
+        return Err(CliError::Usage(
+            "anet disconnect takes the name of one connection; `anet connections` lists them"
+                .to_string(),
+        ));
+    };
+    ensure_own_service(&options).await?;
+    connect_to_service(&options)
+        .await?
+        .remove_connection(name)
+        .await?;
+    print_line(format!(
+        "disconnected {}; nothing in it was changed",
+        printable(name)
+    ))
+}
+
+/// What `--for` asks for: `"everyone"`, or the names given.
+fn wanted_users(names: &[String]) -> Result<Option<Value>, CliError> {
+    match names {
+        [] => Ok(None),
+        [name] if name == EVERYONE => Ok(Some(json!(EVERYONE))),
+        names if names.iter().any(|name| name == EVERYONE) => Err(CliError::Usage(
+            "--for everyone already includes every other name; give it alone".to_string(),
+        )),
+        names => Ok(Some(json!(names))),
+    }
+}
+
+/// The path from the root, since the service has a working folder of its own.
+fn whole_path(path: &Path) -> Result<PathBuf, CliError> {
+    if let Ok(false) = path.try_exists() {
+        return Err(CliError::Failed(format!(
+            "there is no folder or file at {}",
+            path.display()
+        )));
+    }
+    std::path::absolute(path)
+        .map_err(|error| CliError::Failed(format!("could not read {}: {error}", path.display())))
+}
+
+/// `My Notes` gives `my-notes`, and `shop.db` gives `shop`.
+fn name_for(path: &Path) -> Option<String> {
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let own_name = if resolved.is_dir() {
+        resolved.file_name()?
+    } else {
+        resolved.file_stem()?
+    };
+    let words: Vec<String> = own_name
+        .to_str()?
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    (!words.is_empty()).then(|| words.join("-"))
+}
+
+fn connected_text(connected: &Value, is_personal: bool) -> String {
+    let name = text_of(connected, "name");
+    let mut lines = vec![format!(
+        "connected {name}, the {} {}",
+        text_of(connected, "kind"),
+        text_of(connected, "path")
+    )];
+    if let Some(files) = connected["files"].as_object() {
+        let count = |kind: &str| files.get(kind).and_then(Value::as_u64).unwrap_or(0);
+        let at_least = if files.get("all_counted") == Some(&Value::Bool(false)) {
+            "at least "
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "{at_least}{} text files can be read",
+            count("text")
+        ));
+        if count("other") > 0 {
+            lines.push(format!(
+                "{} other files are left out, since only text is read so far and not PDFs, Office files or images",
+                count("other")
+            ));
+        }
+    }
+    lines.push(match users_of(connected).as_str() {
+        EVERYONE => "everyone on this site may use it".to_string(),
+        _ if is_personal => {
+            "you may use it, and so may every app that runs under your computer account".to_string()
+        }
+        users => format!("only {users} may use it; --for names others"),
+    });
+    lines.join("\n")
+}
+
+fn text_of(connection: &Value, field: &str) -> String {
+    printable(connection[field].as_str().unwrap_or("?")).into_owned()
+}
+
+fn users_of(connection: &Value) -> String {
+    match &connection["users"] {
+        Value::Array(names) => {
+            let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
+            if names.is_empty() {
+                "nobody".to_string()
+            } else {
+                printable(&names.join(", ")).into_owned()
+            }
+        }
+        _ => EVERYONE.to_string(),
+    }
+}
+
+fn tools_of(connection: &Value) -> String {
+    let names: Vec<&str> = connection["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    printable(&names.join(", ")).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_takes_its_name_from_the_folder_or_file() {
+        let place = tempfile::tempdir().unwrap();
+        let folder = place.path().join("My Notes (2026)");
+        std::fs::create_dir(&folder).unwrap();
+        let file = place.path().join("Shop.Orders.db");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(name_for(&folder).as_deref(), Some("my-notes-2026"));
+        assert_eq!(name_for(&file).as_deref(), Some("shop-orders"));
+        assert_eq!(name_for(Path::new("/")), None);
+    }
+
+    #[test]
+    fn everyone_is_asked_for_alone() {
+        let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(wanted_users(&[]).unwrap(), None);
+        assert_eq!(
+            wanted_users(&names(&["everyone"])).unwrap(),
+            Some(json!("everyone"))
+        );
+        assert_eq!(
+            wanted_users(&names(&["mira", "tablet"])).unwrap(),
+            Some(json!(["mira", "tablet"]))
+        );
+        assert!(wanted_users(&names(&["mira", "everyone"])).is_err());
+    }
+}

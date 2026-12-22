@@ -173,6 +173,34 @@ site key.",
         in_prompt: true,
     },
     CommandHelp {
+        name: "connect",
+        purpose: "let models answer from a folder or a database",
+        usage: &["connect <folder or database file> [--name <name>] [--for <who>]..."],
+        explanation: "\
+Connects a folder of text files or a SQLite database file, to read and never to
+change. A model that can call tools then looks things up in it when a question
+needs it, from every app that uses this site, and nothing leaves this machine.
+The connection is named after the folder or file unless --name gives a name.
+It is yours alone unless --for names a person, a program or everyone; connecting
+the same folder again with --for changes who may use it. Hidden files, links and
+files that are not text are left out.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "connections",
+        purpose: "the folders and databases models answer from",
+        usage: &["connections"],
+        explanation: "Lists each connection, who may use it and whether it can be read now.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "disconnect",
+        purpose: "stop models answering from a folder or a database",
+        usage: &["disconnect <name>"],
+        explanation: "Forgets the connection. The folder or database itself stays as it is.",
+        in_prompt: true,
+    },
+    CommandHelp {
         name: "person",
         purpose: "the people of an enterprise site",
         usage: &[

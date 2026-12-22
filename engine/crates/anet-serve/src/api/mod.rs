@@ -9,6 +9,7 @@ mod board;
 mod body;
 pub mod bounds;
 mod bundles;
+mod connections;
 mod console;
 pub mod embeddings;
 #[cfg(fuzzing)]
@@ -87,6 +88,9 @@ pub struct AppState {
     pub typed: Arc<crate::typed::TypedModels>,
     /// The speech-to-text models (specs/0097).
     pub transcriptions: Arc<crate::transcription::Transcriptions>,
+    /// The folders and databases models may answer from (specs/0170);
+    /// `None` in a product that offers none.
+    connections: Option<Arc<crate::connections::Connections>>,
     /// The process this service runs in, and how it is asked to stop
     /// (specs/0156, CMD-11, CMD-14).
     pub(crate) process: Arc<ServiceProcess>,
@@ -154,6 +158,7 @@ impl AppState {
             import_directory,
             started: Instant::now(),
             console: None,
+            connections: None,
             typed,
             process: Arc::default(),
             model_import: Arc::new(tokio::sync::Mutex::new(())),
@@ -169,6 +174,16 @@ impl AppState {
         Arc::clone(&self.model_import)
             .try_lock_owned()
             .map_err(|_| ServeError::ModelImportBusy)
+    }
+
+    pub(crate) fn with_connections(
+        self,
+        connections: Arc<crate::connections::Connections>,
+    ) -> Self {
+        Self {
+            connections: Some(connections),
+            ..self
+        }
     }
 
     pub(crate) fn with_console(self, console: Option<PathBuf>) -> Self {
@@ -433,6 +448,11 @@ pub fn router(state: AppState) -> Router {
             get(accounts::programs).post(accounts::add_program),
         )
         .route("/v1/programs/{name}", delete(accounts::remove_program))
+        .route("/v1/connections", get(connections::list))
+        .route(
+            "/v1/connections/{name}",
+            put(connections::set).delete(connections::remove),
+        )
         .route("/console/", get(console::index))
         .route("/console/{*path}", get(console::file))
         .route("/v1/models", get(models))

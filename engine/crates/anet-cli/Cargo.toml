@@ -20,6 +20,7 @@ path = "src/main.rs"
 anet-host = { path = "../anet-host" }
 anet-host-helper = { path = "../anet-host-helper" }
 anet-access = { path = "../anet-access" }
+anet-connections = { path = "../anet-connections" }
 anet-client = { path = "../anet-client" }
 anet-gguf = { path = "../anet-gguf" }
 anet-pull = { path = "../anet-pull" }

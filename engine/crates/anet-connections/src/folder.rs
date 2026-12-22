@@ -1,7 +1,7 @@
 //! A connected folder of text files: a model searches it and reads from it (specs/0170, CNX-10).
 
 use crate::call::{
-    CallError, CallLimits, CallResult, ConnectedTool, Source, cut_to, read_arguments,
+    CallError, CallLimits, CallResult, ConnectedTool, Source, StopSignal, cut_to, read_arguments,
 };
 use crate::folder_files::{FileList, FolderFiles};
 use crate::passages::{FoundPassage, PassageSearch};
@@ -21,6 +21,15 @@ const NOTICE_BYTES: usize = 320;
 #[derive(Debug, Clone)]
 pub struct Folder {
     path: PathBuf,
+}
+
+/// The files of a folder, by whether a model can read them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FolderContents {
+    pub text_files: usize,
+    pub other_files: usize,
+    /// Whether every file was looked at in the time given.
+    pub is_whole: bool,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +114,29 @@ impl Folder {
                 }),
             },
         ]
+    }
+
+    /// Counts the files by the start of each, until `stop`.
+    pub fn contents(&self, stop: &StopSignal) -> Result<FolderContents, CallError> {
+        let files = FolderFiles::open(&self.path)?;
+        let list = files.list(stop)?;
+        let mut contents = FolderContents {
+            text_files: 0,
+            other_files: 0,
+            is_whole: list.is_whole,
+        };
+        for path in &list.paths {
+            if stop.check().is_err() {
+                contents.is_whole = false;
+                break;
+            }
+            if files.starts_as_text(path) {
+                contents.text_files += 1;
+            } else {
+                contents.other_files += 1;
+            }
+        }
+        Ok(contents)
     }
 
     pub fn call(

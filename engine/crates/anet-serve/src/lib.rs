@@ -9,6 +9,7 @@ pub mod board;
 mod cache_owners;
 pub mod certificate_reload;
 pub mod config;
+pub mod connections;
 pub mod decisions;
 pub mod engine;
 pub mod errors;
@@ -33,6 +34,7 @@ pub mod worker;
 
 pub use certificate_reload::{CERTIFICATE_CHECK_INTERVAL, CertificateFiles};
 pub use config::{NetworkConfig, RunningRelease, ServeConfig};
+pub use connections::ConnectionsConfig;
 pub use decisions::{TaskRegistration, TaskRegistry};
 pub use engine::{
     EmbeddingBatch, Engine, InProcessEngine, ModelInfo, UnloadReason, new_site_device,

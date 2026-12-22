@@ -153,3 +153,15 @@ fn a_folder_that_is_gone_is_an_error() {
         Err(CallError::FolderUnavailable(_))
     ));
 }
+
+#[test]
+fn the_contents_are_counted_by_what_can_be_read() {
+    let long = "ş".repeat(4000);
+    let (place, folder) = folder_with(&[("a.txt", "one"), ("empty.md", ""), ("long.txt", &long)]);
+    fs::write(place.path().join("photo.jpg"), b"\xff\xd8\0").unwrap();
+    fs::write(place.path().join("old.txt"), b"caf\xe9 au lait").unwrap();
+    fs::write(place.path().join(".secret"), "hidden").unwrap();
+    let contents = folder.contents(&limits(1).stop).unwrap();
+    assert_eq!((contents.text_files, contents.other_files), (3, 2));
+    assert!(contents.is_whole);
+}
