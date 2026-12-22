@@ -272,9 +272,10 @@ fn a_refused_worker_is_an_error_not_an_explainer() {
     );
 
     // A budget with room for the model and nothing else refuses the
-    // context (specs/0004, CAP-4), and the explainer reports it.
-    let model_bytes = 2 * std::fs::metadata(test_model_path()).unwrap().len();
-    let tight = EngineBudget::new(model_bytes + 1, NonZeroU32::MIN).unwrap();
+    // context (specs/0004, CAP-4), and the explainer reports it. What a
+    // load holds at its peak differs by platform, so the rest of a wide
+    // budget is taken once the model is in.
+    let tight = EngineBudget::new(16 << 30, NonZeroU32::MIN).unwrap();
     let tight_model = Arc::new(
         get_model(
             &signed.access.product,
@@ -285,6 +286,12 @@ fn a_refused_worker_is_an_error_not_an_explainer() {
         )
         .unwrap(),
     );
+    let _everything_else = tight
+        .reserve(
+            tight.memory_bytes() - tight.reserved_bytes(),
+            "the rest of the test's budget",
+        )
+        .unwrap();
     let refused = ModelExplainer::new(tight_model, config());
     assert!(
         matches!(
