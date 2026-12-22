@@ -80,9 +80,14 @@ impl Folder {
         vec![
             ConnectedTool {
                 name: SEARCH_TOOL,
-                description: "Search the text files of the folder for words. Returns the best \
-                              passages with their file and line numbers."
-                    .to_string(),
+                description:
+                    "Search the text files of the folder, which hold notes, papers, plans \
+                              and records of the people who ask. Call it before answering \
+                              whenever a question is about them or something of theirs, also \
+                              where a general answer is at hand. Returns the best passages with \
+                              their file and line numbers. What the files do not say is not \
+                              known: say so and do not guess."
+                        .to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {

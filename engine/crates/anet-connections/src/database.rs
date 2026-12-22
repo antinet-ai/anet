@@ -147,8 +147,10 @@ impl Database {
         vec![
             ConnectedTool {
                 name: TABLES_TOOL,
-                description: "List the tables of the database with their columns. Call it \
-                              before the first query."
+                description: "List the tables of the database with their columns, to see what it \
+                              can answer. Call it before the first query, and whenever a \
+                              question may be about what the database records. What it does not \
+                              record is not known: say so and do not guess."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
