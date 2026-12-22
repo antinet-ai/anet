@@ -1479,7 +1479,9 @@ bool lm_model_loader::load_all_data(
     }
     ANET_ASSERT(size_data != 0 && "call init_mappings() first");
 
-    std::vector<no_init<uint8_t>> read_buf;
+    // A CPU backend buffer rather than a vector: it is as large as the largest
+    // tensor, and the macOS allocator keeps a freed vector of that size.
+    anet_backend_buffer_ptr read_buf;
     std::vector<std::future<std::pair<anet_tensor *, bool>>> validation_result;
 
     // 4 staging buffers for async uploads, each sized 1MB seems to be a good default for single NVMe drives.
@@ -1689,11 +1691,18 @@ bool lm_model_loader::load_all_data(
                         buffer_idx %= n_buffers;
                     }
                 } else {
-                    read_buf.resize(n_size);
+                    if (!read_buf || anet_backend_buffer_get_size(read_buf.get()) < n_size) {
+                        read_buf.reset();
+                        read_buf.reset(anet_backend_buft_alloc_buffer(anet_backend_cpu_buffer_type(), n_size));
+                        if (!read_buf) {
+                            throw std::runtime_error(format("no memory to read tensor '%s' of %zu bytes", anet_get_name(cur), n_size));
+                        }
+                    }
+                    void * read_data = anet_backend_buffer_get_base(read_buf.get());
                     file->seek(weight->offs, SEEK_SET);
-                    file->read_raw(read_buf.data(), n_size);
-                    anet_backend_tensor_set(cur, read_buf.data(), 0, n_size);
-                    if (check_tensors && !anet_validate_row_data(cur->type, read_buf.data(), n_size)) {
+                    file->read_raw(read_data, n_size);
+                    anet_backend_tensor_set(cur, read_data, 0, n_size);
+                    if (check_tensors && !anet_validate_row_data(cur->type, read_data, n_size)) {
                         throw std::runtime_error(format("tensor '%s' has invalid data", anet_get_name(cur)));
                     }
                 }
