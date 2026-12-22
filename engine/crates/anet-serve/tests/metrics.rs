@@ -46,7 +46,7 @@ fn import_model(site: &Site, variable: &str, name: &str, role: ModelRole) {
 
 /// The site with the chat model, an embedding model and a reranker, whose
 /// rules keep observers from `ReadModels`.
-fn site_with_three_models() -> Site {
+fn site_with_three_models(max_loaded_models: Option<u32>) -> Site {
     let site = Site::prepare(|fixture| {
         let rule = format!(
             r#"@id("{RULE_KEEPING_OBSERVERS_FROM_MODELS}")
@@ -56,6 +56,14 @@ fn site_with_three_models() -> Site {
             .control
             .set_site_policies(&fixture.security_admin, &rule)
             .unwrap();
+        if let Some(count) = max_loaded_models {
+            let mut settings = fixture.control.settings();
+            settings.serve.max_loaded_models = count;
+            fixture
+                .control
+                .set_settings(&fixture.configure_admin, settings)
+                .unwrap();
+        }
     });
     import_model(
         &site,
@@ -121,7 +129,7 @@ async fn load(client: &mut Connection, path: &str, model: &str) {
 /// time, so each model a request reaches unloads the idle one before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_metrics_page_on_signed_models() {
-    let site = site_with_three_models();
+    let site = site_with_three_models(Some(1));
     let running = Running::start(config(&site, 16 << 30)).await;
 
     // MET-2: an observer the site's rules keep from `ReadModels` is refused,
@@ -303,5 +311,28 @@ async fn the_metrics_page_on_signed_models() {
         Some(1),
         "{shown}"
     );
+    running.stop().await;
+}
+
+/// specs/0162 MST-1: at a new site's settings, the models an application
+/// that searches documents uses stay loaded together.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_site_keeps_three_models_loaded() {
+    let site = site_with_three_models(None);
+    let running = Running::start(config(&site, 16 << 30)).await;
+    let mut client = running.connect().await;
+    for model in [EMBEDDING_MODEL, RERANK_MODEL, CHAT_MODEL] {
+        load(&mut client, "/v1/models/load", model).await;
+    }
+    let (status, body) = client.request("GET", "/v1/models", None).await;
+    assert_eq!(status, 200, "{body}");
+    let loaded = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|model| model["loaded"] == true)
+        .count();
+    assert_eq!(loaded, 3, "{body}");
+    drop(client);
     running.stop().await;
 }

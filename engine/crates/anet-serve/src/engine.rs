@@ -395,7 +395,7 @@ pub trait ModelRuntime: Send + Sync + 'static {
 
     /// Loads the bundle `info` names for `session` under the budget. A
     /// refusal of the budget is `ServeError::Load(LoadModelError::Budget)`,
-    /// which the engine answers by making room once (SRV-16).
+    /// which the engine answers by making room (specs/0162, MST-2).
     fn load(
         &self,
         session: &Session,
@@ -960,46 +960,29 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         had_parked
     }
 
-    /// The runtime's load of `info`, making room once when the budget
-    /// refuses it (SRV-16, specs/0143 PRK-3).
+    /// The runtime's load of `info`, making room while the budget refuses
+    /// it: first the prefixes parked for a model that is not loaded, which
+    /// nothing uses (specs/0143, PRK-3), then idle models, longest idle
+    /// first (specs/0162, MST-2).
     fn load_making_room(
         &self,
         session: &Session,
         info: &ModelInfo,
         settings: &ServeSettings,
     ) -> Result<RuntimeModel<R>, ServeError> {
-        let load = || self.runtime.load(session, info, settings);
-        let runtime_model = match load() {
-            Ok(runtime_model) => runtime_model,
-            Err(ServeError::Load(LoadModelError::Budget(first_refusal))) => {
-                // Room is made first from prefixes parked for a model that is
-                // not loaded, which nothing uses (specs/0143, PRK-3), then by
-                // unloading the longest idle model once (SRV-16); a refusal
-                // after that is the answer.
-                let parked_released = self.release_parked_prefixes();
-                let after_park = if parked_released {
-                    load()
-                } else {
-                    Err(ServeError::Load(LoadModelError::Budget(first_refusal)))
-                };
-                match after_park {
-                    Ok(runtime_model) => runtime_model,
-                    Err(ServeError::Load(LoadModelError::Budget(refusal))) => {
-                        self.unload_one_idle(session)
-                            .map_err(|_| ServeError::Budget(refusal.to_string()))?;
-                        load().map_err(|error| match error {
-                            ServeError::Load(LoadModelError::Budget(refusal)) => {
-                                ServeError::Budget(refusal.to_string())
-                            }
-                            other => other,
-                        })?
-                    }
-                    Err(error) => return Err(error),
+        crate::room::load_making_room(
+            || self.runtime.load(session, info, settings),
+            || {
+                if self.release_parked_prefixes() {
+                    return Ok(true);
                 }
-            }
-            Err(error) => return Err(error),
-        };
-        Ok(runtime_model)
+                match self.unload_one_idle(session) {
+                    Ok(()) => Ok(true),
+                    Err(ServeError::NoIdleModel) => Ok(false),
+                    Err(error) => Err(error),
+                }
+            },
+        )
     }
 
     fn lock_loading(&self) -> MutexGuard<'_, ()> {

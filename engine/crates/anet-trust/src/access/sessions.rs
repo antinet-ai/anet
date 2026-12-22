@@ -661,7 +661,7 @@ impl Default for ServeSettings {
             max_schema_depth: 16,
             max_schema_bytes: 64 << 10,
             max_requests_per_session: 2,
-            max_loaded_models: 1,
+            max_loaded_models: 3,
             keep_alive_seconds: 7200,
             allow_pull: false,
             max_queue: 16,

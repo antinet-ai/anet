@@ -21,6 +21,7 @@ pub mod metrics;
 pub mod npu_card;
 pub mod peer;
 pub mod process;
+mod room;
 pub mod scheduler;
 pub mod service;
 pub mod sessions;
