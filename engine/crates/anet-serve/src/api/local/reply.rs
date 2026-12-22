@@ -181,7 +181,7 @@ async fn stream_answer(
     shape: Shape,
     started: Instant,
 ) {
-    while let Some(next) = generation.next_piece().await {
+    while let Some(next) = generation.next_piece_for(tx).await {
         let object = match next {
             AnswerPiece::Answer(text) | AnswerPiece::HeldAnswer(text) => {
                 piece(shape, model, &text, None, None)

@@ -29,8 +29,9 @@ pub use anet_worker_channel::framing::{
 /// rerank of a query against documents (specs/0149, RRK-10); version 11
 /// the further parts of a split model (specs/0154, SPL-5); version 12 the
 /// matrix library a load used (specs/0155, ACC-7); version 13 a request's
-/// tools and the calls of its answer (specs/0170, TCL-2, TCL-5).
-pub const PROTOCOL_VERSION: u32 = 13;
+/// tools and the calls of its answer (specs/0170, TCL-2, TCL-5); version 14
+/// whether a stopped completion's answer is complete (specs/0172, FIM-27).
+pub const PROTOCOL_VERSION: u32 = 14;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -370,10 +371,13 @@ pub enum ServiceMessage {
         name: String,
         request: Box<WireCompletion>,
     },
-    /// Ends the completion that carries the same request number. Empty
-    /// struct variants, not unit ones, so unknown fields are refused
-    /// (serde ignores `deny_unknown_fields` on unit variants; specs/0067).
-    Stop {},
+    /// Ends the completion that carries the same request number.
+    Stop {
+        /// The caller has the whole answer, as at a stop string, so it is
+        /// kept as one the model ended (specs/0172, FIM-27); otherwise the
+        /// caller left (FIM-28).
+        answer_is_complete: bool,
+    },
     Embed {
         name: String,
         inputs: Vec<String>,
@@ -391,6 +395,9 @@ pub enum ServiceMessage {
         name: String,
         owner: String,
     },
+    /// An empty struct variant, not a unit one, so unknown fields are
+    /// refused (serde ignores `deny_unknown_fields` on unit variants;
+    /// specs/0067).
     Shutdown {},
 }
 
@@ -1000,10 +1007,6 @@ mod tests {
     #[test]
     fn messages_without_fields_refuse_unknown_fields_and_keep_their_wire_form() {
         assert_eq!(
-            serde_json::to_string(&ServiceMessage::Stop {}).unwrap(),
-            r#"{"type":"stop"}"#
-        );
-        assert_eq!(
             serde_json::to_string(&ServiceMessage::Shutdown {}).unwrap(),
             r#"{"type":"shutdown"}"#
         );
@@ -1011,23 +1014,40 @@ mod tests {
             serde_json::to_string(&WorkerMessage::Unloaded {}).unwrap(),
             r#"{"type":"unloaded"}"#
         );
-        for kind in ["stop", "shutdown"] {
-            let plain = format!(r#"{{"type":"{kind}"}}"#);
-            let extended = format!(r#"{{"type":"{kind}","x":1}}"#);
-            assert!(
-                serde_json::from_str::<ServiceMessage>(&plain).is_ok(),
-                "{plain}"
-            );
-            assert!(
-                serde_json::from_str::<ServiceMessage>(&extended).is_err(),
-                "{extended}"
-            );
-        }
+        assert!(serde_json::from_str::<ServiceMessage>(r#"{"type":"shutdown"}"#).is_ok());
+        assert!(serde_json::from_str::<ServiceMessage>(r#"{"type":"shutdown","x":1}"#).is_err());
         assert_eq!(
             serde_json::from_str::<WorkerMessage>(r#"{"type":"unloaded"}"#).unwrap(),
             WorkerMessage::Unloaded {}
         );
         assert!(serde_json::from_str::<WorkerMessage>(r#"{"type":"unloaded","x":1}"#).is_err());
+    }
+
+    /// specs/0172, FIM-27 and FIM-28: a stop says whether the answer is
+    /// complete, and one that does not say is refused.
+    #[test]
+    fn a_stop_says_whether_the_answer_is_complete() {
+        for answer_is_complete in [true, false] {
+            let written =
+                serde_json::to_string(&ServiceMessage::Stop { answer_is_complete }).unwrap();
+            assert_eq!(
+                written,
+                format!(r#"{{"type":"stop","answer_is_complete":{answer_is_complete}}}"#)
+            );
+            assert!(matches!(
+                serde_json::from_str::<ServiceMessage>(&written),
+                Ok(ServiceMessage::Stop { answer_is_complete: read }) if read == answer_is_complete
+            ));
+        }
+        for refused in [
+            r#"{"type":"stop"}"#,
+            r#"{"type":"stop","answer_is_complete":true,"x":1}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ServiceMessage>(refused).is_err(),
+                "{refused}"
+            );
+        }
     }
 }
 

@@ -561,7 +561,7 @@ impl Engine for StubEngine {
                 started: started_rx,
                 stream: TokenStreamAsync::new(output_rx),
             },
-            Box::new(move || stopped.store(true, Ordering::SeqCst)),
+            Box::new(move |_| stopped.store(true, Ordering::SeqCst)),
             Box::new(|| {}),
         ))
     }

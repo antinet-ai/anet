@@ -164,11 +164,26 @@ pub struct LoadedSummary {
 /// while it runs and after it finished in order (specs/0028, WRK-10).
 pub type FailureSource = Box<dyn Fn() -> Option<ServeError> + Send + Sync>;
 
-/// A generation in progress. Dropping it runs the engine's release (the
-/// in-flight count); `stop` ends the generation early (for stop strings).
+/// Why a generation is ended before the model ended its answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EarlyEnd {
+    /// The caller has the whole answer it asked for, as at a stop string
+    /// (specs/0172, FIM-27).
+    AnswerComplete,
+    /// The caller left, or cannot use the answer (specs/0172, FIM-28).
+    Abandoned,
+}
+
+pub type EndCompletion = Box<dyn Fn(EarlyEnd) + Send + Sync>;
+
+/// A generation in progress. Dropping it before its answer has ended
+/// abandons it, wherever the request is by then: waiting, reading its
+/// prompt or writing (specs/0172, FIM-25). Dropping it then runs the
+/// engine's release (the in-flight count).
 pub struct CompletionHandle {
     pub completion: Completion,
-    stop: Box<dyn Fn() + Send + Sync>,
+    end: Option<EndCompletion>,
+    ended_early: bool,
     release: Option<Box<dyn FnOnce() + Send>>,
     failure: Option<FailureSource>,
 }
@@ -176,12 +191,13 @@ pub struct CompletionHandle {
 impl CompletionHandle {
     pub fn new(
         completion: Completion,
-        stop: Box<dyn Fn() + Send + Sync>,
+        end: EndCompletion,
         release: Box<dyn FnOnce() + Send>,
     ) -> Self {
         Self {
             completion,
-            stop,
+            end: Some(end),
+            ended_early: false,
             release: Some(release),
             failure: None,
         }
@@ -192,8 +208,11 @@ impl CompletionHandle {
         self
     }
 
-    pub fn stop(&self) {
-        (self.stop)();
+    pub fn end(&mut self, why: EarlyEnd) {
+        self.ended_early = true;
+        if let Some(end) = &self.end {
+            end(why);
+        }
     }
 
     /// Why the completion's stream ended early, if its runtime can tell.
@@ -205,6 +224,14 @@ impl CompletionHandle {
 
 impl Drop for CompletionHandle {
     fn drop(&mut self) {
+        if !self.ended_early && !self.completion.stream.has_ended() {
+            self.end(EarlyEnd::Abandoned);
+        }
+        // The ending may hold the last handle to an unloaded model's
+        // engine, which parks what it stored as it goes. The release lets
+        // the owner's stored prefixes be dropped for good, so it comes last
+        // (specs/0063, PCH-8).
+        drop(self.end.take());
         if let Some(release) = self.release.take() {
             release();
         }
@@ -309,7 +336,7 @@ pub trait Engine: Send + Sync {
 /// A completion a runtime has started.
 pub struct RunningCompletion {
     pub completion: Completion,
-    pub stop: Box<dyn Fn() + Send + Sync>,
+    pub end: EndCompletion,
     pub failure: Option<FailureSource>,
 }
 
@@ -330,6 +357,11 @@ pub trait ChatModel: Send + Sync + 'static {
     /// Drops every cached prefix of the principal `owner` (specs/0063,
     /// PCH-8).
     fn forget_owner(&self, owner: &str) -> Result<(), ServeError>;
+
+    /// Says that the model is being unloaded while a request may still
+    /// hold it, so nothing of a caller that leaves now is kept (specs/0172,
+    /// FIM-28).
+    fn begin_unload(&self);
 
     /// Makes a loaded model servable again where its runtime can lose it
     /// (specs/0028, WRK-10). Blocking, like a load.
@@ -496,7 +528,10 @@ impl ChatModel for ModelEngine {
         let request_id = running.request;
         Ok(RunningCompletion {
             completion: running.completion,
-            stop: Box::new(move || engine.cancel(request_id)),
+            end: Box::new(move |why| match why {
+                EarlyEnd::AnswerComplete => engine.finish(request_id),
+                EarlyEnd::Abandoned => engine.cancel(request_id),
+            }),
             failure: None,
         })
     }
@@ -517,6 +552,10 @@ impl ChatModel for ModelEngine {
                     ServeError::Engine(queue_full.to_string())
                 }
             })
+    }
+
+    fn begin_unload(&self) {
+        ModelEngine::begin_unload(self);
     }
 }
 
@@ -1008,6 +1047,9 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         model: LoadedModel<R>,
         reason: UnloadReason,
     ) -> Result<(), ServeError> {
+        if let RuntimeModel::Chat(chat) = &model.runtime_model {
+            chat.begin_unload();
+        }
         self.record_unloaded(session, &model, reason)?;
         drop(model);
         Ok(())
@@ -1476,7 +1518,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         let running = chat.complete(completion_request(conversation, options, &owner))?;
         let handle = CompletionHandle::new(
             running.completion,
-            running.stop,
+            running.end,
             Box::new(move || {
                 drop(in_flight);
                 drop(owner_completion);
@@ -1634,6 +1676,8 @@ mod tests {
         fn forget_owner(&self, _owner: &str) -> Result<(), ServeError> {
             Ok(())
         }
+
+        fn begin_unload(&self) {}
     }
 
     impl EmbeddingModel for StubEmbedding {

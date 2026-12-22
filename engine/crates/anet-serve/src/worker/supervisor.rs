@@ -10,7 +10,7 @@ use super::protocol::{
     WireRankFault, WireRefusal, WorkerMessage, encode_completion, samples_from_bytes,
 };
 use super::transport::{ChannelReader, ChannelWriter, SentDescriptor};
-use crate::engine::{EmbedFailure, RankFailure, RunningCompletion};
+use crate::engine::{EarlyEnd, EmbedFailure, RankFailure, RunningCompletion};
 use crate::errors::ServeError;
 use anet_explain::EngineBudget;
 use anet_explain::chat::{Completion, CompletionRequest, CompletionStart, TokenStreamAsync};
@@ -285,9 +285,9 @@ impl Connection {
                 started: started_rx,
                 stream: TokenStreamAsync::new(tokens_rx),
             },
-            stop: Box::new(move || {
+            end: Box::new(move |why| {
                 if let Some(connection) = stopping.upgrade() {
-                    connection.stop_completion(request_number);
+                    connection.stop_completion(request_number, why);
                 }
             }),
             failure: Some(Box::new(move || {
@@ -299,10 +299,13 @@ impl Connection {
         })
     }
 
-    fn stop_completion(self: &Arc<Self>, request: u64) {
+    fn stop_completion(self: &Arc<Self>, request: u64, why: EarlyEnd) {
         // A worker that is gone has nothing left to stop, and `send` has
         // already ended a worker whose channel failed.
-        let _ = self.send(request, &ServiceMessage::Stop {}, Vec::new(), &[], None);
+        let stop = ServiceMessage::Stop {
+            answer_is_complete: why == EarlyEnd::AnswerComplete,
+        };
+        let _ = self.send(request, &stop, Vec::new(), &[], None);
     }
 
     pub(crate) fn forget_owner(
@@ -756,7 +759,7 @@ impl Connection {
         if abandoned {
             // Nobody reads the answer any more, so the worker stops writing
             // it; its remaining frames are still routed and dropped.
-            self.stop_completion(request);
+            self.stop_completion(request, EarlyEnd::Abandoned);
         }
         Ok(())
     }

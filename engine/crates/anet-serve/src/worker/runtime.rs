@@ -381,6 +381,10 @@ impl ChatModel for WorkerModel {
             .forget_owner(&self.parameters.name, owner)
     }
 
+    /// The worker ends every request of a model it unloads and keeps
+    /// nothing of them.
+    fn begin_unload(&self) {}
+
     fn ensure_ready(&self) -> Result<(), ServeError> {
         self.connection().map(|_| ())
     }

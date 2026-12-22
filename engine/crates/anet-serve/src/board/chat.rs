@@ -179,7 +179,7 @@ impl ChatModel for BoardChatModel {
                 started: started_rx,
                 stream: TokenStreamAsync::new(tokens_rx),
             },
-            stop: Box::new(move || stopped.store(true, Ordering::SeqCst)),
+            end: Box::new(move |_| stopped.store(true, Ordering::SeqCst)),
             failure: None,
         })
     }
@@ -199,6 +199,9 @@ impl ChatModel for BoardChatModel {
         }
         Ok(())
     }
+
+    /// A board holds one conversation and stores none for its model's next load.
+    fn begin_unload(&self) {}
 
     /// A model the engine holds loaded while the board serves another since is served again, so
     /// a load never reports a model the board does not serve (specs/0144, LCF-7).
@@ -226,6 +229,11 @@ impl Reply {
     fn run(mut self) {
         let state_handle = Arc::clone(self.model.state());
         let mut state = state_handle.lock().unwrap_or_else(PoisonError::into_inner);
+        // The caller may have left while this reply waited for the link, and starting it could
+        // end another conversation for nobody (specs/0172, FIM-25).
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
         if let Err(reason) = self.converse(&mut state) {
             self.fail(reason);
         }

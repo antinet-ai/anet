@@ -166,7 +166,7 @@ pub(super) fn streamed(mut generation: Generation, answer: Answer) -> Response {
             return;
         }
         let mut text = String::new();
-        while let Some(piece) = generation.next_text().await {
+        while let Some(piece) = generation.next_text_for(&events.tx).await {
             text.push_str(&piece);
             if !events.message_text(0, &item_id, &piece) {
                 return;

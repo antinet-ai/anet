@@ -273,9 +273,13 @@ impl Worker {
                     return Err(WorkerError::Unexpected("a second hello"));
                 }
                 ServiceMessage::Shutdown {} => return Ok(()),
-                ServiceMessage::Stop {} => {
+                ServiceMessage::Stop { answer_is_complete } => {
                     if let Some((engine, completion)) = lock(&self.generating).get(&request) {
-                        engine.cancel(*completion);
+                        if answer_is_complete {
+                            engine.finish(*completion);
+                        } else {
+                            engine.cancel(*completion);
+                        }
                     }
                 }
                 ServiceMessage::Load {

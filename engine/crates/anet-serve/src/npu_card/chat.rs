@@ -250,7 +250,7 @@ impl ChatModel for CardChatModel {
                 started,
                 stream: TokenStreamAsync::new(stream),
             },
-            stop: Box::new(move || stopped.store(true, Ordering::SeqCst)),
+            end: Box::new(move |_| stopped.store(true, Ordering::SeqCst)),
             failure: None,
         })
     }
@@ -298,6 +298,9 @@ impl ChatModel for CardChatModel {
     fn forget_owner(&self, _owner: &str) -> Result<(), ServeError> {
         Ok(())
     }
+
+    /// The card's worker keeps nothing of a request for its model's next load.
+    fn begin_unload(&self) {}
 
     fn ensure_ready(&self) -> Result<(), ServeError> {
         start_worker_unless_busy(&self.worker, || (self.reload)())

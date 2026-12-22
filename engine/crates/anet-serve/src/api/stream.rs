@@ -9,7 +9,7 @@ use super::types::{
     ChatCompletion, ChatCompletionChunk, Choice, ChunkChoice, CompletionTokensDetails, Delta,
     PromptTokensDetails, ResponseMessage, ToolCallDelta, Usage,
 };
-use crate::engine::CompletionHandle;
+use crate::engine::{CompletionHandle, EarlyEnd};
 use crate::errors::ServeError;
 use anet_explain::chat::AnswerPiece;
 use anet_explain::errors::RequestError;
@@ -181,7 +181,7 @@ impl Generation {
                 text
             }
             StopOutcome::Stopped { text, stop } => {
-                self.handle.stop();
+                self.handle.end(EarlyEnd::AnswerComplete);
                 self.finished = Some(FinishReason::Stop);
                 self.stopped_by = Some(stop);
                 text
@@ -242,10 +242,41 @@ impl Generation {
         None
     }
 
+    /// As [`Self::next_piece`], for a streamed answer whose client is the
+    /// receiver of `client`. A client can leave while nothing is sent to
+    /// it, so its leaving is watched here and ends the generation
+    /// (specs/0172, FIM-25).
+    pub async fn next_piece_for<T>(
+        &mut self,
+        client: &tokio::sync::mpsc::UnboundedSender<T>,
+    ) -> Option<AnswerPiece> {
+        let read = tokio::select! {
+            piece = self.next_piece() => Some(piece),
+            () = client.closed() => None,
+        };
+        read.unwrap_or_else(|| {
+            self.stop();
+            None
+        })
+    }
+
     /// The next answer text to deliver, or `None` once the answer has
     /// ended; reasoning is passed over and kept for [`Self::reasoning`].
     pub async fn next_text(&mut self) -> Option<String> {
         while let Some(piece) = self.next_piece().await {
+            if let AnswerPiece::Answer(text) = piece {
+                return Some(text);
+            }
+        }
+        None
+    }
+
+    /// As [`Self::next_text`], for a client as in [`Self::next_piece_for`].
+    pub async fn next_text_for<T>(
+        &mut self,
+        client: &tokio::sync::mpsc::UnboundedSender<T>,
+    ) -> Option<String> {
+        while let Some(piece) = self.next_piece_for(client).await {
             if let AnswerPiece::Answer(text) = piece {
                 return Some(text);
             }
@@ -279,11 +310,10 @@ impl Generation {
             })
     }
 
-    /// Ends the generation before its answer is read, as a stop string
-    /// would (specs/0023, VEN-7).
+    /// Ends a generation whose answer nobody will use (specs/0023, VEN-7).
     pub fn stop(&mut self) {
         if self.finished.is_none() {
-            self.handle.stop();
+            self.handle.end(EarlyEnd::Abandoned);
             self.finished = Some(FinishReason::Stop);
         }
     }
@@ -615,7 +645,7 @@ pub fn sse_response(mut generation: Generation, model: String) -> Result<Respons
         )) {
             return;
         }
-        while let Some(piece) = generation.next_piece().await {
+        while let Some(piece) = generation.next_piece_for(&tx).await {
             let delta = match piece {
                 AnswerPiece::Answer(text) | AnswerPiece::HeldAnswer(text) => Delta {
                     content: Some(text),
@@ -691,7 +721,7 @@ pub(super) async fn generation_still_writing(
             started: started_receiver,
             stream: TokenStreamAsync::new(token_receiver),
         },
-        Box::new(|| {}),
+        Box::new(|_| {}),
         Box::new(|| {}),
     );
     let generation = Generation::start(handle, "model", stops, NonZeroU32::new(16).unwrap())
@@ -703,8 +733,10 @@ pub(super) async fn generation_still_writing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anet_explain::chat::{Completion, CompletionStart, TokenStreamAsync};
     use anet_explain::errors::Refusal;
     use anet_explain::llm::WriteOutput;
+    use std::sync::{Arc, Mutex};
 
     async fn generation_of(outputs: Vec<WriteOutput>) -> Generation {
         generation_still_writing(outputs, false, Vec::new()).await.0
@@ -746,6 +778,110 @@ mod tests {
             serde_json::to_value(FinishReason::ToolCalls).unwrap(),
             "tool_calls"
         );
+    }
+
+    type Ends = Arc<Mutex<Vec<EarlyEnd>>>;
+
+    /// A handle that records how it is ended early, and what feeds it.
+    fn recorded_handle(
+        outputs: Vec<WriteOutput>,
+    ) -> (
+        CompletionHandle,
+        tokio::sync::oneshot::Sender<Result<CompletionStart, anet_explain::errors::RequestError>>,
+        tokio::sync::mpsc::UnboundedSender<WriteOutput>,
+        Ends,
+    ) {
+        let (started, started_receiver) = tokio::sync::oneshot::channel();
+        let (tokens, token_receiver) = tokio::sync::mpsc::unbounded_channel();
+        for output in outputs {
+            tokens.send(output).unwrap();
+        }
+        let ends = Ends::default();
+        let recorded = Arc::clone(&ends);
+        let handle = CompletionHandle::new(
+            Completion {
+                started: started_receiver,
+                stream: TokenStreamAsync::new(token_receiver),
+            },
+            Box::new(move |why| recorded.lock().unwrap().push(why)),
+            Box::new(|| {}),
+        );
+        (handle, started, tokens, ends)
+    }
+
+    async fn recorded_generation(
+        outputs: Vec<WriteOutput>,
+        stops: Vec<String>,
+    ) -> (
+        Generation,
+        tokio::sync::mpsc::UnboundedSender<WriteOutput>,
+        Ends,
+    ) {
+        let (handle, started, tokens, ends) = recorded_handle(outputs);
+        started
+            .send(Ok(CompletionStart {
+                prompt_tokens: 3,
+                cached_tokens: 0,
+                reads_tool_calls: false,
+            }))
+            .unwrap();
+        let generation = Generation::start(handle, "model", stops, NonZeroU32::new(16).unwrap())
+            .await
+            .unwrap();
+        (generation, tokens, ends)
+    }
+
+    /// specs/0172, FIM-25: a caller that leaves while its request waits or
+    /// its prompt is read drops what waits for the answer's start.
+    #[tokio::test]
+    async fn a_generation_dropped_before_its_answer_starts_is_abandoned() {
+        let (handle, _started, _tokens, ends) = recorded_handle(Vec::new());
+        let starting = Generation::start(handle, "model", Vec::new(), NonZeroU32::MIN);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), starting)
+                .await
+                .is_err()
+        );
+        assert_eq!(*ends.lock().unwrap(), [EarlyEnd::Abandoned]);
+    }
+
+    /// specs/0172, FIM-25: the client leaves while nothing is sent to it.
+    #[tokio::test]
+    async fn a_client_that_leaves_between_two_tokens_abandons_the_generation_once() {
+        let (mut generation, _tokens, ends) = recorded_generation(Vec::new(), Vec::new()).await;
+        let (client, client_receiver) = tokio::sync::mpsc::unbounded_channel::<()>();
+        drop(client_receiver);
+
+        assert!(generation.next_piece_for(&client).await.is_none());
+        drop(generation);
+
+        assert_eq!(*ends.lock().unwrap(), [EarlyEnd::Abandoned]);
+    }
+
+    /// specs/0172, FIM-27.
+    #[tokio::test]
+    async fn an_answer_that_reaches_a_stop_string_ends_as_complete() {
+        let (mut generation, _tokens, ends) = recorded_generation(
+            vec![WriteOutput::Token("whole END more".to_string())],
+            vec!["END".to_string()],
+        )
+        .await;
+
+        while generation.next_text().await.is_some() {}
+        drop(generation);
+
+        assert_eq!(*ends.lock().unwrap(), [EarlyEnd::AnswerComplete]);
+    }
+
+    #[tokio::test]
+    async fn an_answer_the_model_ended_is_not_ended_again() {
+        let (mut generation, _tokens, ends) =
+            recorded_generation(vec![WriteOutput::Done(String::new())], Vec::new()).await;
+
+        while generation.next_text().await.is_some() {}
+        drop(generation);
+
+        assert!(ends.lock().unwrap().is_empty());
     }
 
     #[test]

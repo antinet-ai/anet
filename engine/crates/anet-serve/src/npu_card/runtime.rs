@@ -97,6 +97,15 @@ impl<C: ChatModel> ChatModel for MixedChat<C> {
         }
     }
 
+    fn begin_unload(&self) {
+        match self {
+            Self::Base(chat) => chat.begin_unload(),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Self::Card(chat) => chat.begin_unload(),
+            Self::Board(chat) => chat.begin_unload(),
+        }
+    }
+
     fn ensure_ready(&self) -> Result<(), ServeError> {
         match self {
             Self::Base(chat) => chat.ensure_ready(),
