@@ -3,69 +3,107 @@
 use crate::screen;
 use anet_client::{Evidence, EvidenceSource};
 
-/// The lines to print, or `None` where the answer used no connection.
+/// The lines to print, or `None` where the answer used no connection. Each
+/// place is named once, in the order the answer first read it.
 pub(super) fn sources_text(evidence: &[Evidence]) -> Option<String> {
-    let mut entries: Vec<(String, Vec<String>)> = Vec::new();
-    let mut note = |place: String, detail: Option<String>| {
-        let entry = match entries.iter_mut().find(|(known, _)| *known == place) {
-            Some((_, details)) => details,
-            None => {
-                entries.push((place, Vec::new()));
-                &mut entries.last_mut().expect("it was just added").1
-            }
-        };
-        entry.extend(detail.filter(|detail| !entry.contains(detail)));
-    };
+    let mut places: Vec<(String, Found)> = Vec::new();
     for call in evidence {
-        let connection = &call.connection;
+        let name = &call.connection;
         if let Some(error) = &call.error {
-            note(format!("{connection}, {}: {error}", call.tool), None);
-            continue;
+            add(
+                &mut places,
+                format!("{name}, {}: {error}", call.tool),
+                Found::Nothing,
+            );
+        } else if call.sources.is_empty() {
+            add(
+                &mut places,
+                format!("{name}, {}", call.tool),
+                Found::Nothing,
+            );
         }
         for source in &call.sources {
-            match source {
+            let (place, found) = match source {
                 EvidenceSource::FileLines {
                     file,
                     first_line,
                     last_line,
-                } => {
-                    let lines = if first_line == last_line {
-                        format!("line {first_line}")
-                    } else {
-                        format!("lines {first_line} to {last_line}")
-                    };
-                    note(format!("{connection}: {file}"), Some(lines));
-                }
+                } => (
+                    format!("{name}: {file}"),
+                    Found::Lines(vec![(*first_line, *last_line)]),
+                ),
                 EvidenceSource::Query {
                     statement,
                     row_count,
-                } => note(
-                    format!("{connection}: {statement}"),
-                    Some(match row_count {
-                        1 => "1 row".to_string(),
-                        count => format!("{count} rows"),
-                    }),
-                ),
-                EvidenceSource::Unknown => note(format!("{connection}, {}", call.tool), None),
-            }
-        }
-        if call.sources.is_empty() {
-            note(format!("{connection}, {}: nothing found", call.tool), None);
+                } => (format!("{name}: {statement}"), Found::Rows(*row_count)),
+                EvidenceSource::Unknown => (format!("{name}, {}", call.tool), Found::Nothing),
+            };
+            add(&mut places, place, found);
         }
     }
-    if entries.is_empty() {
+    if places.is_empty() {
         return None;
     }
     let mut text = "Sources:\n".to_string();
-    for (place, details) in entries {
-        text.push_str("  ");
-        text.push_str(&on_one_line(&place));
-        if !details.is_empty() {
-            text.push_str(&format!(" ({})", details.join(", ")));
-        }
-        text.push('\n');
+    for (place, found) in places {
+        text.push_str(&format!("  {}{}\n", on_one_line(&place), found.text()));
     }
     Some(text)
+}
+
+/// What an answer read at one place.
+enum Found {
+    Nothing,
+    /// The first and last lines of each part.
+    Lines(Vec<(usize, usize)>),
+    Rows(usize),
+}
+
+fn add(places: &mut Vec<(String, Found)>, place: String, found: Found) {
+    match places.iter_mut().find(|(known, _)| *known == place) {
+        None => places.push((place, found)),
+        Some((_, earlier)) => {
+            if let (Found::Lines(parts), Found::Lines(more)) = (earlier, found) {
+                parts.extend(more);
+            }
+        }
+    }
+}
+
+impl Found {
+    fn text(self) -> String {
+        match self {
+            Self::Nothing => String::new(),
+            Self::Rows(1) => " (1 row)".to_string(),
+            Self::Rows(count) => format!(" ({count} rows)"),
+            Self::Lines(parts) => {
+                let parts: Vec<String> = joined(parts)
+                    .into_iter()
+                    .map(|(first, last)| {
+                        if first == last {
+                            format!("line {first}")
+                        } else {
+                            format!("lines {first} to {last}")
+                        }
+                    })
+                    .collect();
+                format!(" ({})", parts.join(", "))
+            }
+        }
+    }
+}
+
+/// The parts in the file's order, those that touch or overlap as one.
+fn joined(mut parts: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    parts.sort_unstable();
+    let mut joined: Vec<(usize, usize)> = Vec::new();
+    for (first, last) in parts {
+        match joined.last_mut() {
+            Some((_, end)) if first <= end.saturating_add(1) => *end = last.max(*end),
+            _ => joined.push((first, last)),
+        }
+    }
+    joined
 }
 
 /// A file name or a statement may hold line breaks and terminal codes, which
@@ -106,20 +144,27 @@ mod tests {
     }
 
     #[test]
-    fn each_file_is_named_once_with_all_its_lines() {
-        let read = call(vec![lines("flat.txt", 1, 4), lines("bike.txt", 2, 2)], None);
+    fn each_file_is_named_once_with_all_its_lines_in_order() {
+        let read = call(
+            vec![lines("flat.txt", 9, 12), lines("bike.txt", 2, 2)],
+            None,
+        );
         let again = call(
-            vec![lines("flat.txt", 1, 4), lines("flat.txt", 9, 12)],
+            vec![
+                lines("flat.txt", 1, 4),
+                lines("flat.txt", 12, 13),
+                lines("flat.txt", 5, 5),
+            ],
             None,
         );
         assert_eq!(
             sources_text(&[read, again]).unwrap(),
-            "Sources:\n  notes: flat.txt (lines 1 to 4, lines 9 to 12)\n  notes: bike.txt (line 2)\n"
+            "Sources:\n  notes: flat.txt (lines 1 to 5, lines 9 to 13)\n  notes: bike.txt (line 2)\n"
         );
     }
 
     #[test]
-    fn queries_failures_and_empty_results_are_named_and_no_terminal_code_gets_through() {
+    fn queries_and_failures_are_named_and_no_terminal_code_gets_through() {
         let query = EvidenceSource::Query {
             statement: "SELECT name\nFROM bills\u{1b}[2J".to_string(),
             row_count: 3,
@@ -134,7 +179,7 @@ mod tests {
             text,
             "Sources:\n  notes: SELECT name FROM bills[2J (3 rows)\n  \
              notes, read: The call failed: that file is not text\n  \
-             notes, read: nothing found\n"
+             notes, read\n"
         );
     }
 }
