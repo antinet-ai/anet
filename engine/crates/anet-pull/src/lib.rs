@@ -11,6 +11,7 @@ mod fetch;
 mod https;
 mod hub;
 mod listing;
+mod published_name;
 mod reference;
 #[cfg(test)]
 mod test_files;

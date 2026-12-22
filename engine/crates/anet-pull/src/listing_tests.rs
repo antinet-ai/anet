@@ -5,7 +5,7 @@
 
 use super::*;
 
-fn file(path: &str) -> ListingEntry {
+pub(super) fn file(path: &str) -> ListingEntry {
     ListingEntry {
         path: path.to_string(),
         kind: "file".to_string(),
@@ -16,7 +16,7 @@ fn file(path: &str) -> ListingEntry {
     }
 }
 
-fn folder(path: &str) -> ListingEntry {
+pub(super) fn folder(path: &str) -> ListingEntry {
     ListingEntry {
         path: path.to_string(),
         kind: "directory".to_string(),
@@ -205,7 +205,7 @@ fn two_matching_sets_are_refused_naming_both() {
         "N-Q4_K_M-00002-of-00002.gguf",
     ]);
     let error = top_level_error(&other_prefix, Some("Q4_K_M"));
-    assert!(error.contains("more than one split"), "{error}");
+    assert!(error.contains("more than one Q4_K_M model"), "{error}");
 }
 
 #[test]

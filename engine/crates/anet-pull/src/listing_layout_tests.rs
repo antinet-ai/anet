@@ -1,0 +1,204 @@
+//! The layouts published repositories use (specs/0154, amendment 1), each
+//! with the file names of one that does, cut to the files that matter.
+
+use super::tests::{file, folder};
+use super::*;
+
+/// The files a reference resolves to, looking into a folder as `resolve_hub`
+/// does; every entry of `paths` with a slash is that folder's file.
+fn resolved(repository: &str, paths: &[&str], quantisation: Option<&str>) -> Vec<String> {
+    try_resolve(repository, paths, quantisation).unwrap()
+}
+
+fn refusal(repository: &str, paths: &[&str], quantisation: Option<&str>) -> String {
+    try_resolve(repository, paths, quantisation)
+        .unwrap_err()
+        .to_string()
+}
+
+fn try_resolve(
+    repository: &str,
+    paths: &[&str],
+    quantisation: Option<&str>,
+) -> Result<Vec<String>, PullError> {
+    let mut top = Vec::new();
+    let folders: BTreeSet<&str> = paths
+        .iter()
+        .filter_map(|path| path.rsplit_once('/').map(|(folder, _)| folder))
+        .collect();
+    top.extend(folders.into_iter().map(folder));
+    top.extend(
+        paths
+            .iter()
+            .filter(|path| !path.contains('/'))
+            .map(|path| file(path)),
+    );
+    let in_folder: Vec<ListingEntry>;
+    let chosen = match choose_top_level(repository, &top, quantisation)? {
+        Choice::Files(chosen) => chosen,
+        Choice::Folder(name) => {
+            in_folder = paths
+                .iter()
+                .filter(|path| name_in_folder(path, name).is_some())
+                .map(|path| file(path))
+                .collect();
+            choose_in_folder(repository, name, &in_folder, quantisation)?
+        }
+    };
+    Ok(chosen.iter().map(|entry| entry.path.clone()).collect())
+}
+
+#[test]
+fn a_folder_with_the_models_whole_name_is_taken_by_its_ending() {
+    let paths = [
+        "Llama-3.3-70B-Instruct-Q4_K_M.gguf",
+        "Llama-3.3-70B-Instruct-Q5_K_L/Llama-3.3-70B-Instruct-Q5_K_L-00001-of-00002.gguf",
+        "Llama-3.3-70B-Instruct-Q5_K_L/Llama-3.3-70B-Instruct-Q5_K_L-00002-of-00002.gguf",
+    ];
+    for reference in ["Q5_K_L", "q5_k_l", "Llama-3.3-70B-Instruct-Q5_K_L"] {
+        assert_eq!(
+            resolved("o/r", &paths, Some(reference)),
+            &paths[1..],
+            "{reference}"
+        );
+    }
+}
+
+/// The folder named exactly as the reference is taken before one that only
+/// ends with it, which stays reachable by its whole name.
+#[test]
+fn an_exact_folder_comes_before_an_ending() {
+    let paths = [
+        "Llama-3.3-70B-Instruct-Q6_K/Llama-3.3-70B-Instruct-Q6_K.gguf",
+        "Q6_K/Llama-3.3-70B-Instruct-Q6_K.gguf",
+    ];
+    assert_eq!(resolved("o/r", &paths, Some("Q6_K")), &paths[1..]);
+    assert_eq!(
+        resolved("o/r", &paths, Some("Llama-3.3-70B-Instruct-Q6_K")),
+        &paths[..1]
+    );
+    let two_endings = ["A-Q6_K/m.gguf", "B-Q6_K/m.gguf"];
+    let error = refusal("o/r", &two_endings, Some("Q6_K"));
+    assert!(
+        error.contains("more than one Q6_K folder: A-Q6_K, B-Q6_K"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_marked_quantisation_is_its_own_file() {
+    let paths = ["M-Q2_K.gguf", "M-UD-IQ1_M.gguf", "M-UD-Q2_K.gguf"];
+    assert_eq!(resolved("o/r", &paths, Some("Q2_K")), ["M-Q2_K.gguf"]);
+    assert_eq!(resolved("o/r", &paths, Some("UD-Q2_K")), ["M-UD-Q2_K.gguf"]);
+    assert_eq!(resolved("o/r", &paths, Some("IQ1_M")), ["M-UD-IQ1_M.gguf"]);
+
+    let folders = ["Q8_0/M-Q8_0.gguf", "UD-Q4_K_M/M-UD-Q4_K_M.gguf"];
+    assert_eq!(resolved("o/r", &folders, None), &folders[1..]);
+}
+
+/// The draft has the wanted quantisation in one whole file, and the model
+/// has it as a split set, at the top level or in a folder.
+#[test]
+fn a_draft_is_never_taken_for_the_model() {
+    let beside = [
+        "Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+        "Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
+        "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+        "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+    ];
+    assert_eq!(resolved("o/r", &beside, Some("Q8_0")), &beside[..2]);
+    let above = [
+        "Q8_0/M-Q8_0-00001-of-00002.gguf",
+        "Q8_0/M-Q8_0-00002-of-00002.gguf",
+        "dspark-M-Q8_0.gguf",
+    ];
+    assert_eq!(resolved("o/r", &above, Some("Q8_0")), &above[..2]);
+
+    let model_lacks_it = ["M-IQ4_NL.gguf", "M-DFlash2-BF16.gguf"];
+    let error = refusal("o/r", &model_lacks_it, Some("BF16"));
+    assert!(error.contains("hf.co/o/r:IQ4_NL"), "{error}");
+    assert!(error.contains("whole name"), "{error}");
+    assert_eq!(
+        resolved("o/r", &model_lacks_it, Some("M-DFlash2-BF16")),
+        ["M-DFlash2-BF16.gguf"]
+    );
+    assert_eq!(
+        resolved("o/r", &["imatrix.gguf", "M-BF16.gguf"], None),
+        ["M-BF16.gguf"]
+    );
+}
+
+#[test]
+fn a_repository_of_drafts_gives_its_draft() {
+    let named_for_it = [
+        "Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "Qwen3.8-27B-DFlash2-Q8_0.gguf",
+        "assets/figure.png",
+    ];
+    let repository = "o/Qwen3.8-27B-DFlash2-GGUF";
+    assert_eq!(
+        resolved(repository, &named_for_it, None),
+        &named_for_it[..1]
+    );
+    assert_eq!(
+        resolved(repository, &named_for_it, Some("Q8_0")),
+        &named_for_it[1..2]
+    );
+    let nothing_else = ["mmproj-F16.gguf", "mtp-M-Q8_0.gguf"];
+    assert_eq!(
+        resolved("o/r", &nothing_else, Some("Q8_0")),
+        &nothing_else[1..]
+    );
+    let beside_folders = ["BF16/M-BF16.gguf", "mtp-M-Q8_0.gguf"];
+    assert!(refusal("o/r", &beside_folders, Some("Q8_0")).contains("hf.co/o/r:BF16"));
+}
+
+/// A full model that keeps its multi-token-prediction head says so in
+/// capitals.
+#[test]
+fn a_full_model_named_mtp_is_a_model() {
+    let paths = ["Qwopus3.6-27B-v2-MTP-Q4_K_M.gguf", "mmproj-F32.gguf"];
+    assert_eq!(resolved("o/r", &paths, Some("Q4_K_M")), &paths[..1]);
+}
+
+#[test]
+fn a_whole_file_and_a_set_of_another_name_are_refused() {
+    let paths = [
+        "Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+        "Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
+        "ple-Qwen4-35B-A3B-Q8_0.gguf",
+    ];
+    let error = refusal("o/r", &paths, Some("Q8_0"));
+    assert!(
+        error.contains("ple-Qwen4-35B-A3B-Q8_0.gguf")
+            && error.contains("Qwen4-35B-A3B-Q8_0-*-of-00002.gguf"),
+        "{error}"
+    );
+    assert_eq!(
+        resolved("o/r", &paths, Some("Qwen4-35B-A3B-Q8_0")),
+        &paths[..2]
+    );
+}
+
+#[test]
+fn a_refusal_names_folders_and_only_plain_names() {
+    let mut paths: Vec<String> = (0..30).map(|bits| format!("IQ{bits}_X/m.gguf")).collect();
+    paths.push("bad name/m.gguf".to_string());
+    paths.push("M-\u{1b}[2J.gguf".to_string());
+    paths.push("M-Q8_0.gguf".to_string());
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let error = refusal("o/r", &paths, None);
+    assert!(error.contains("name one of: hf.co/o/r:Q8_0;"), "{error}");
+    assert!(error.contains("hf.co/o/r:IQ0_X"), "{error}");
+    assert_eq!(error.matches("_X").count(), MAX_NAMED_CHOICES, "{error}");
+    assert!(!error.contains("bad name") && !error.contains('\u{1b}'));
+}
+
+#[test]
+fn a_matching_folder_that_could_change_the_url_is_refused() {
+    for name in ["..-Q4_K_M", "a%2f-Q4_K_M", "a?b=-Q4_K_M"] {
+        let top = [folder(name)];
+        let error = choose_top_level("o/r", &top, None).unwrap_err().to_string();
+        assert!(error.contains("not a plain folder name"), "{name}: {error}");
+    }
+}

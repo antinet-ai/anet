@@ -5,15 +5,21 @@
 //! so every name that reaches a URL is checked here (SPL-11).
 
 use crate::PullError;
+use crate::published_name::{
+    MATCH_ORDER, NameMatch, file_name, is_companion, is_projector, name_in_folder, name_match,
+    names_a_draft, quantisation_of,
+};
 use crate::reference::is_hub_word;
 use anet_gguf::split::split_part_name;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The size taken when a repository holds several and none is named.
 const DEFAULT_QUANTISATION: &str = "Q4_K_M";
 /// The most parts a split model may have (SPL-8).
 pub(crate) const MAX_SPLIT_PARTS: u32 = 64;
+/// The most quantisations, and the most folders, a refusal names (SPL-15).
+const MAX_NAMED_CHOICES: usize = 20;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ListingEntry {
@@ -49,10 +55,6 @@ struct SplitSet<'listing> {
 }
 
 impl SplitSet<'_> {
-    fn quantisation(&self) -> Option<String> {
-        quantisation_of(&format!("{}.gguf", self.prefix))
-    }
-
     fn label(&self) -> String {
         format!("{}-*-of-{:05}.gguf", self.prefix, self.count)
     }
@@ -71,37 +73,48 @@ struct Candidates<'listing> {
     sets: Vec<SplitSet<'listing>>,
 }
 
-/// The model a reference means at the top level: the whole file or split
-/// set named after the wanted quantisation, else a folder named after it,
-/// else, when no quantisation was named, the repository's only model.
+impl Candidates<'_> {
+    fn is_empty(&self) -> bool {
+        self.wholes.is_empty() && self.sets.is_empty()
+    }
+}
+
+/// The GGUF files of a listing: the models, and the drafts and importance
+/// matrices that go beside one (SPL-14).
+struct Listed<'listing> {
+    models: Candidates<'listing>,
+    companions: Candidates<'listing>,
+}
+
+/// The model a reference means at the top level: a file, split set or folder
+/// by its name (SPL-13), else, when no quantisation was named, the
+/// repository's only model.
 pub(crate) fn choose_top_level<'listing>(
     repository: &str,
     listing: &'listing [ListingEntry],
     quantisation: Option<&str>,
 ) -> Result<Choice<'listing>, PullError> {
-    let candidates = candidates(repository, listing, Level::Top)?;
-    let wanted = wanted(quantisation);
-    if let Some(chosen) = choose_matching(repository, &candidates, &wanted, Level::Top)? {
-        return Ok(Choice::Files(chosen));
-    }
-    if let Some(folder) = quantisation_folder(repository, listing, &wanted)? {
-        return Ok(Choice::Folder(folder));
-    }
-    if quantisation.is_none()
-        && let Some(chosen) = choose_lone(repository, &candidates, Level::Top)?
-    {
-        return Ok(Choice::Files(chosen));
-    }
-    Err(nothing_matches(
+    let listed = listed_files(repository, listing, Level::Top)?;
+    let folders: Vec<&str> = listing
+        .iter()
+        .filter(|entry| entry.kind == "directory")
+        .map(|entry| entry.path.as_str())
+        .collect();
+    let companions_alone = listed.models.is_empty() && folders.is_empty();
+    let search = Search {
         repository,
-        quantisation,
-        &candidates,
-        Level::Top,
-    ))
+        wanted: wanted(quantisation),
+        level: Level::Top,
+        takes_only_model: quantisation.is_none(),
+        takes_companions: companions_alone || names_a_draft(repository),
+    };
+    search
+        .choose(&listed, &folders)?
+        .ok_or_else(|| nothing_matches(repository, quantisation, &listed, &folders, Level::Top))
 }
 
-/// The model in a folder named after the quantisation: the files that name
-/// the quantisation themselves, else the folder's only model.
+/// The model in a folder that matched the reference: the files that match it
+/// themselves, else the folder's only model.
 pub(crate) fn choose_in_folder<'listing>(
     repository: &str,
     folder: &str,
@@ -109,26 +122,27 @@ pub(crate) fn choose_in_folder<'listing>(
     quantisation: Option<&str>,
 ) -> Result<Vec<&'listing ListingEntry>, PullError> {
     if !is_hub_word(folder) {
-        return Err(listing_error(
-            repository,
-            &format!("the folder {folder:?} is not a plain folder name"),
-        ));
+        return Err(not_a_plain_folder(repository, folder));
     }
     let level = Level::Folder(folder);
-    let candidates = candidates(repository, listing, level)?;
-    let wanted = wanted(quantisation);
-    if let Some(chosen) = choose_matching(repository, &candidates, &wanted, level)? {
-        return Ok(chosen);
-    }
-    if let Some(chosen) = choose_lone(repository, &candidates, level)? {
-        return Ok(chosen);
-    }
-    Err(nothing_matches(
+    let listed = listed_files(repository, listing, level)?;
+    let search = Search {
         repository,
-        quantisation,
-        &candidates,
+        wanted: wanted(quantisation),
         level,
-    ))
+        takes_only_model: true,
+        takes_companions: names_a_draft(repository),
+    };
+    match search.choose(&listed, &[])? {
+        Some(Choice::Files(chosen)) => Ok(chosen),
+        Some(Choice::Folder(_)) | None => Err(nothing_matches(
+            repository,
+            quantisation,
+            &listed,
+            &[],
+            level,
+        )),
+    }
 }
 
 fn wanted(quantisation: Option<&str>) -> String {
@@ -137,17 +151,16 @@ fn wanted(quantisation: Option<&str>) -> String {
         .to_ascii_lowercase()
 }
 
-/// The language-model files of a listing, whole and split. Projector files
-/// are never candidates: a projector is not a model. In a folder's listing
-/// every GGUF file must lie directly in that folder, or the listing is not
-/// the folder's.
-fn candidates<'listing>(
+/// The GGUF files of a listing, whole and split. Projector files are left
+/// out: a projector is never the model. In a folder's listing every GGUF
+/// file must lie directly in that folder, or the listing is not the folder's.
+fn listed_files<'listing>(
     repository: &str,
     listing: &'listing [ListingEntry],
     level: Level<'_>,
-) -> Result<Candidates<'listing>, PullError> {
-    let mut wholes = Vec::new();
-    let mut sets: BTreeMap<(&str, u32), Vec<(u32, &ListingEntry)>> = BTreeMap::new();
+) -> Result<Listed<'listing>, PullError> {
+    let mut models = Vec::new();
+    let mut companions = Vec::new();
     for entry in listing {
         if entry.kind != "file" || !entry.path.ends_with(".gguf") {
             continue;
@@ -161,10 +174,27 @@ fn candidates<'listing>(
             ));
         }
         let name = file_name(&entry.path);
-        if name.to_ascii_lowercase().contains("mmproj") {
+        if is_projector(name) {
             continue;
         }
-        match split_part_name(name) {
+        if is_companion(name) {
+            companions.push(entry);
+        } else {
+            models.push(entry);
+        }
+    }
+    Ok(Listed {
+        models: grouped(models),
+        companions: grouped(companions),
+    })
+}
+
+/// The files with the parts of each split set put together.
+fn grouped(files: Vec<&ListingEntry>) -> Candidates<'_> {
+    let mut wholes = Vec::new();
+    let mut sets: BTreeMap<(&str, u32), Vec<(u32, &ListingEntry)>> = BTreeMap::new();
+    for entry in files {
+        match split_part_name(file_name(&entry.path)) {
             Some(part) => sets
                 .entry((part.prefix, part.count))
                 .or_default()
@@ -180,96 +210,152 @@ fn candidates<'listing>(
             parts,
         })
         .collect();
-    Ok(Candidates { wholes, sets })
+    Candidates { wholes, sets }
 }
 
-/// The whole file that names the wanted quantisation, else the one split
-/// set that does. A whole file is taken before a set, as it was before split
-/// models could be pulled.
-fn choose_matching<'listing>(
-    repository: &str,
-    candidates: &Candidates<'listing>,
-    wanted: &str,
-    level: Level<'_>,
-) -> Result<Option<Vec<&'listing ListingEntry>>, PullError> {
-    let matching_wholes: Vec<&ListingEntry> = candidates
-        .wholes
-        .iter()
-        .copied()
-        .filter(|entry| quantisation_of(file_name(&entry.path)).as_deref() == Some(wanted))
-        .collect();
-    match matching_wholes.as_slice() {
-        [one] => return Ok(Some(vec![checked_name(repository, one, level)?])),
-        [] => {}
-        several => {
-            return Err(PullError::NoSuchFile(format!(
-                "{repository} has more than one {} file: {}",
-                wanted.to_ascii_uppercase(),
-                several
+/// One look through a listing for the model a reference means.
+struct Search<'search> {
+    repository: &'search str,
+    /// The quantisation asked for, in lower case.
+    wanted: String,
+    level: Level<'search>,
+    /// Whether a listing's only model is taken when no name matches.
+    takes_only_model: bool,
+    /// Whether a draft or importance matrix is taken when no model matches.
+    takes_companions: bool,
+}
+
+impl Search<'_> {
+    fn choose<'listing>(
+        &self,
+        listed: &Listed<'listing>,
+        folders: &[&'listing str],
+    ) -> Result<Option<Choice<'listing>>, PullError> {
+        // Whoever gives a companion's whole name means that file.
+        if let Some(chosen) = self.files_matching(&listed.companions, NameMatch::Whole)? {
+            return Ok(Some(Choice::Files(chosen)));
+        }
+        if let Some(choice) = self.choose_among(&listed.models, folders)? {
+            return Ok(Some(choice));
+        }
+        if self.takes_companions {
+            return self.choose_among(&listed.companions, &[]);
+        }
+        Ok(None)
+    }
+
+    fn choose_among<'listing>(
+        &self,
+        candidates: &Candidates<'listing>,
+        folders: &[&'listing str],
+    ) -> Result<Option<Choice<'listing>>, PullError> {
+        for matches in MATCH_ORDER {
+            for expected in matches {
+                if let Some(chosen) = self.files_matching(candidates, *expected)? {
+                    return Ok(Some(Choice::Files(chosen)));
+                }
+            }
+            for expected in matches {
+                if let Some(folder) = self.folder_matching(folders, *expected)? {
+                    return Ok(Some(Choice::Folder(folder)));
+                }
+            }
+        }
+        if self.takes_only_model {
+            return Ok(self.only_model(candidates)?.map(Choice::Files));
+        }
+        Ok(None)
+    }
+
+    /// The one whole file or split set whose name matches as `expected`. A
+    /// whole file and a set of one name are the same model, and the file is
+    /// taken; any other two are refused by name.
+    fn files_matching<'listing>(
+        &self,
+        candidates: &Candidates<'listing>,
+        expected: NameMatch,
+    ) -> Result<Option<Vec<&'listing ListingEntry>>, PullError> {
+        let matches = |name: &str| name_match(name, &self.wanted) == Some(expected);
+        let wholes: Vec<&ListingEntry> = candidates
+            .wholes
+            .iter()
+            .copied()
+            .filter(|entry| matches(whole_name(entry)))
+            .collect();
+        let sets: Vec<&SplitSet> = candidates
+            .sets
+            .iter()
+            .filter(|set| matches(set.prefix))
+            .collect();
+        match (wholes.as_slice(), sets.as_slice()) {
+            ([], []) => Ok(None),
+            ([], [set]) => every_part(self.repository, set, self.level).map(Some),
+            ([whole], sets)
+                if sets
                     .iter()
-                    .map(|entry| entry.path.as_str())
+                    .all(|set| set.prefix.eq_ignore_ascii_case(whole_name(whole))) =>
+            {
+                Ok(Some(vec![checked_name(
+                    self.repository,
+                    whole,
+                    self.level,
+                )?]))
+            }
+            (wholes, sets) => Err(PullError::NoSuchFile(format!(
+                "{} has more than one {} model: {}",
+                self.repository,
+                self.wanted.to_ascii_uppercase(),
+                wholes
+                    .iter()
+                    .map(|entry| entry.path.clone())
+                    .chain(sets.iter().map(|set| set.label()))
                     .collect::<Vec<_>>()
                     .join(", ")
-            )));
+            ))),
         }
     }
-    let matching_sets: Vec<&SplitSet> = candidates
-        .sets
-        .iter()
-        .filter(|set| set.quantisation().as_deref() == Some(wanted))
-        .collect();
-    match matching_sets.as_slice() {
-        [] => Ok(None),
-        [one] => Ok(Some(every_part(repository, one, level)?)),
-        several => Err(PullError::NoSuchFile(format!(
-            "{repository} has more than one split {} model: {}",
-            wanted.to_ascii_uppercase(),
-            several
-                .iter()
-                .map(|set| set.label())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))),
+
+    fn folder_matching<'listing>(
+        &self,
+        folders: &[&'listing str],
+        expected: NameMatch,
+    ) -> Result<Option<&'listing str>, PullError> {
+        let matching: Vec<&str> = folders
+            .iter()
+            .copied()
+            .filter(|folder| name_match(folder, &self.wanted) == Some(expected))
+            .collect();
+        match matching.as_slice() {
+            [] => Ok(None),
+            [one] if is_hub_word(one) => Ok(Some(one)),
+            [one] => Err(not_a_plain_folder(self.repository, one)),
+            several => Err(PullError::NoSuchFile(format!(
+                "{} has more than one {} folder: {}",
+                self.repository,
+                self.wanted.to_ascii_uppercase(),
+                several.join(", ")
+            ))),
+        }
+    }
+
+    /// The only model of a listing: its one whole file, else its one split set.
+    fn only_model<'listing>(
+        &self,
+        candidates: &Candidates<'listing>,
+    ) -> Result<Option<Vec<&'listing ListingEntry>>, PullError> {
+        match (candidates.wholes.as_slice(), candidates.sets.as_slice()) {
+            ([only], _) => Ok(Some(vec![checked_name(self.repository, only, self.level)?])),
+            ([], [only]) => every_part(self.repository, only, self.level).map(Some),
+            _ => Ok(None),
+        }
     }
 }
 
-/// The only model of a listing: its one whole file, else its one split set.
-fn choose_lone<'listing>(
-    repository: &str,
-    candidates: &Candidates<'listing>,
-    level: Level<'_>,
-) -> Result<Option<Vec<&'listing ListingEntry>>, PullError> {
-    match (candidates.wholes.as_slice(), candidates.sets.as_slice()) {
-        ([only], _) => Ok(Some(vec![checked_name(repository, only, level)?])),
-        ([], [only]) => Ok(Some(every_part(repository, only, level)?)),
-        _ => Ok(None),
-    }
-}
-
-/// A top-level folder whose name is the wanted quantisation, in any case.
-fn quantisation_folder<'listing>(
-    repository: &str,
-    listing: &'listing [ListingEntry],
-    wanted: &str,
-) -> Result<Option<&'listing str>, PullError> {
-    let folders: Vec<&str> = listing
-        .iter()
-        .filter(|entry| entry.kind == "directory" && entry.path.eq_ignore_ascii_case(wanted))
-        .map(|entry| entry.path.as_str())
-        .collect();
-    match folders.as_slice() {
-        [] => Ok(None),
-        [one] if is_hub_word(one) => Ok(Some(one)),
-        [one] => Err(listing_error(
-            repository,
-            &format!("the folder {one:?} is not a plain folder name"),
-        )),
-        several => Err(PullError::NoSuchFile(format!(
-            "{repository} has more than one {} folder: {}",
-            wanted.to_ascii_uppercase(),
-            several.join(", ")
-        ))),
-    }
+fn not_a_plain_folder(repository: &str, folder: &str) -> PullError {
+    listing_error(
+        repository,
+        &format!("the folder {folder:?} is not a plain folder name"),
+    )
 }
 
 /// Every part of `set` in order, refused if the set is too large, a part is
@@ -336,42 +422,60 @@ fn checked_name<'listing>(
     Ok(entry)
 }
 
-fn name_in_folder<'path>(path: &'path str, folder: &str) -> Option<&'path str> {
-    path.strip_prefix(folder)?
-        .strip_prefix('/')
-        .filter(|name| !name.contains('/'))
-}
-
+/// SPL-15: says what a reference can name instead.
 fn nothing_matches(
     repository: &str,
     quantisation: Option<&str>,
-    candidates: &Candidates<'_>,
+    listed: &Listed<'_>,
+    folders: &[&str],
     level: Level<'_>,
 ) -> PullError {
     let place = match level {
         Level::Top => repository.to_string(),
         Level::Folder(folder) => format!("{repository}'s folder {folder}"),
     };
-    let mut found: Vec<String> = candidates
-        .wholes
-        .iter()
-        .filter_map(|entry| quantisation_of(file_name(&entry.path)))
-        .chain(candidates.sets.iter().filter_map(SplitSet::quantisation))
-        .collect();
-    found.sort();
-    found.dedup();
-    if found.is_empty() {
-        return PullError::NoSuchFile(format!("{place} holds no GGUF model file"));
-    }
-    PullError::NoSuchFile(format!(
-        "{place} has no single {} model; name one of: {}",
-        quantisation.unwrap_or(DEFAULT_QUANTISATION),
-        found
+    let models = &listed.models;
+    let quantisations = named_choices(
+        repository,
+        models
+            .wholes
             .iter()
-            .map(|quantisation| format!("hf.co/{repository}:{}", quantisation.to_ascii_uppercase()))
-            .collect::<Vec<_>>()
-            .join(", ")
-    ))
+            .map(|entry| whole_name(entry))
+            .chain(models.sets.iter().map(|set| set.prefix))
+            .filter_map(quantisation_of),
+    );
+    let folders = named_choices(repository, folders.iter().map(|folder| folder.to_string()));
+    let mut reason = if models.is_empty() && folders.is_empty() {
+        format!("{place} holds no GGUF model file")
+    } else {
+        format!(
+            "{place} has no single {} model",
+            quantisation.unwrap_or(DEFAULT_QUANTISATION)
+        )
+    };
+    if !quantisations.is_empty() {
+        reason.push_str(&format!("; name one of: {quantisations}"));
+    }
+    if !folders.is_empty() {
+        reason.push_str(&format!("; a model in a folder is named by it: {folders}"));
+    }
+    if !listed.companions.is_empty() {
+        reason.push_str("; its draft and importance-matrix files are pulled by their whole name");
+    }
+    PullError::NoSuchFile(reason)
+}
+
+/// The first names as references to give, without those a reference cannot
+/// hold, since the names are the publisher's text.
+fn named_choices(repository: &str, names: impl Iterator<Item = String>) -> String {
+    names
+        .filter(|name| is_hub_word(name))
+        .collect::<BTreeSet<_>>()
+        .iter()
+        .take(MAX_NAMED_CHOICES)
+        .map(|name| format!("hf.co/{repository}:{name}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub(crate) fn listing_error(repository: &str, reason: &str) -> PullError {
@@ -381,19 +485,16 @@ pub(crate) fn listing_error(repository: &str, reason: &str) -> PullError {
     }
 }
 
-fn file_name(path: &str) -> &str {
-    path.rsplit_once('/').map_or(path, |(_, name)| name)
-}
-
-/// The quantisation a file name ends with, such as `q4_k_m` from
-/// `Model-Q4_K_M.gguf`: the text after the last '-' or '.' before `.gguf`.
-fn quantisation_of(path: &str) -> Option<String> {
-    let stem = path.strip_suffix(".gguf")?;
-    let start = stem.rfind(['-', '.']).map_or(0, |index| index + 1);
-    let found = &stem[start..];
-    (!found.is_empty()).then(|| found.to_ascii_lowercase())
+/// A whole file's name without `.gguf`.
+fn whole_name(entry: &ListingEntry) -> &str {
+    let name = file_name(&entry.path);
+    name.strip_suffix(".gguf").unwrap_or(name)
 }
 
 #[cfg(test)]
 #[path = "listing_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "listing_layout_tests.rs"]
+mod layout_tests;

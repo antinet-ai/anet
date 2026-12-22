@@ -87,3 +87,45 @@ async fn a_real_model_is_pulled_and_checked() {
         assert!(!path.exists(), "{} was left after a failed pull", file.file);
     }
 }
+
+/// specs/0154, SPL-13, SPL-14: references to published repositories, one for
+/// each layout, resolve to the model's files. Reads the hub's listings and
+/// downloads no model.
+#[tokio::test]
+#[ignore = "needs the network"]
+async fn published_layouts_resolve_to_the_model() {
+    let client = HttpsClient::new().unwrap();
+    for (text, first_file, parts) in [
+        (
+            "hf.co/ngxson/tinyllama_split_test",
+            "stories15M-q8_0-00001-of-00003.gguf",
+            3,
+        ),
+        (
+            "hf.co/bartowski/Llama-3.3-70B-Instruct-GGUF:Q5_K_L",
+            "Llama-3.3-70B-Instruct-Q5_K_L/Llama-3.3-70B-Instruct-Q5_K_L-00001-of-00002.gguf",
+            2,
+        ),
+        (
+            "hf.co/ggml-org/Qwen4-35B-A3B-GGUF:Q8_0",
+            "Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf",
+            3,
+        ),
+        (
+            "hf.co/unsloth/Qwen3.8-Flash-Next-GGUF:Q8_0",
+            "Q8_0/Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf",
+            6,
+        ),
+        (
+            "hf.co/unsloth/Inkling-2-Mini-GGUF:UD-IQ1_M",
+            "Inkling-2-Mini-UD-IQ1_M.gguf",
+            1,
+        ),
+    ] {
+        let reference = ModelReference::parse(text).unwrap();
+        let pinned = resolve(&reference, &client).await.unwrap();
+        eprintln!("{text}: {} file(s), first {}", pinned.len(), pinned[0].file);
+        assert_eq!(pinned[0].file, first_file, "{text}");
+        assert_eq!(pinned.len(), parts, "{text}");
+    }
+}
