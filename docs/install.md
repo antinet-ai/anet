@@ -26,7 +26,21 @@ anet chat qwen3:4b
 anet import --from-ollama
 ```
 
-Apps built for a local model service reach the personal site at `http://127.0.0.1:11434` on Linux and Windows, with the same API they already speak, and need no key: the engine asks the kernel which account opened each connection and answers only yours. A request naming another host, or sent from a web page of another site, is refused. A personal site uses three quarters of the installed memory and computes at normal priority, since the machine is yours. `anet audit keys` shows the two logs' initial keys that `anet-audit verify` needs.
+The rest of a day with a model is one short command each, in a shell or in the prompt as `/<command>`:
+
+| Command | What it does |
+|---|---|
+| `anet list` | The models on this machine, with their size and the memory each takes |
+| `anet show <model>` | One model's family, size, quantization, context length and signer |
+| `anet ps` | What is loaded now |
+| `anet stop <model>` | Frees a model's memory; the next message loads it again |
+| `anet rm <model>...` | Removes models |
+| `anet status` | The service, its memory and what it is answering |
+| `anet stop` | Stops the service; the next command that needs it starts it again |
+
+`anet help <command>` explains any of them.
+
+Apps built for a local model service reach the personal site at `http://127.0.0.1:11434` on Linux and Windows, with the same API they already speak, and need no key: the engine asks the kernel which account opened each connection and answers only yours. A request naming another host, or sent from a web page of another site, is refused. A personal site uses three quarters of the installed memory and computes at normal priority, since the machine is yours. Any other site uses half, so other software on the machine keeps its share. `--memory-mib <n>` on `anet serve` or `anet service install` sets the amount yourself, for example to hold the engine to 2 GB on a small shared machine. `anet audit keys` shows the two logs' initial keys that `anet-audit verify` needs.
 
 To turn a personal site into a site for an enterprise, with an administrator, a password and the auditor keys handed out once:
 
