@@ -20,6 +20,8 @@ pub mod loopback;
 pub mod metrics;
 pub mod npu_card;
 pub mod peer;
+#[cfg(windows)]
+mod pipe_client;
 pub mod process;
 mod room;
 pub mod scheduler;

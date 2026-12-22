@@ -1,6 +1,6 @@
 //! The local listener (specs/0015, SRV-1, SRV-2): a Unix domain socket or a
 //! Windows named pipe whose every accepted connection carries the peer's
-//! operating-system identity, read before any byte, and whose streams end
+//! operating-system identity, known before any byte is interpreted, and whose streams end
 //! their connection's sessions when they close (SRV-7).
 
 use crate::certificate_reload::ServerIdentity;
@@ -213,6 +213,9 @@ pub struct PeerListener {
     pipe_name: std::ffi::OsString,
     security: anet_trust::windows_security::PipeSecurity,
     pending: Option<tokio::net::windows::named_pipe::NamedPipeServer>,
+    identifying: tokio::task::JoinSet<
+        std::io::Result<(crate::pipe_client::ClientPipe, anet_trust::PeerIdentity)>,
+    >,
     accepting: Accepting,
 }
 
@@ -230,6 +233,7 @@ impl PeerListener {
             pipe_name,
             security,
             pending: None,
+            identifying: tokio::task::JoinSet::new(),
             accepting: Accepting {
                 log,
                 sessions,
@@ -255,28 +259,11 @@ impl PeerListener {
                 .create_with_security_attributes_raw(&self.pipe_name, (&raw mut attributes).cast())
         }
     }
-
-    fn peer_of(
-        server: &tokio::net::windows::named_pipe::NamedPipeServer,
-    ) -> std::io::Result<anet_trust::PeerIdentity> {
-        use std::os::windows::io::{AsHandle, AsRawHandle};
-        use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
-        let mut pid = 0u32;
-        if unsafe { GetNamedPipeClientProcessId(server.as_raw_handle(), &mut pid) } == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let sid = anet_trust::windows_security::pipe_client_account_sid(server.as_handle())?;
-        Ok(anet_trust::PeerIdentity {
-            account: anet_trust::PeerAccount::Windows { sid },
-            pid: Some(pid),
-            network_address: None,
-        })
-    }
 }
 
 #[cfg(windows)]
 impl Listener for PeerListener {
-    type Io = TrackedStream<tokio::net::windows::named_pipe::NamedPipeServer>;
+    type Io = TrackedStream<crate::pipe_client::ClientPipe>;
     type Addr = ConnectionInfo;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
@@ -291,21 +278,32 @@ impl Listener for PeerListener {
                     }
                 },
             };
-            if let Err(error) = server.connect().await {
-                accept_backoff(error).await;
-                continue;
-            }
-            // The next instance is created before this one is handed out,
-            // so a client arriving now finds a pipe to open.
-            match self.create_instance(false) {
-                Ok(next) => self.pending = Some(next),
-                Err(error) => tracing::error!(%error, "could not create the next pipe instance"),
-            }
-            match Self::peer_of(&server) {
-                Ok(peer) => return self.accepting.track(server, peer),
-                Err(error) => {
-                    self.accepting.refuse(&error);
-                    drop(server);
+            tokio::select! {
+                connected = server.connect() => {
+                    if let Err(error) = connected {
+                        accept_backoff(error).await;
+                        continue;
+                    }
+                    // The next instance is created before this one is handed
+                    // out, so a client arriving now finds a pipe to open.
+                    match self.create_instance(false) {
+                        Ok(next) => self.pending = Some(next),
+                        Err(error) => {
+                            tracing::error!(%error, "could not create the next pipe instance");
+                        }
+                    }
+                    self.identifying.spawn(crate::pipe_client::identify(
+                        server,
+                        crate::pipe_client::FIRST_BYTES_DEADLINE,
+                    ));
+                }
+                Some(identified) = self.identifying.join_next() => {
+                    self.pending = Some(server);
+                    match identified {
+                        Ok(Ok((pipe, peer))) => return self.accepting.track(pipe, peer),
+                        Ok(Err(error)) => self.accepting.refuse(&error),
+                        Err(error) => self.accepting.refuse(&error),
+                    }
                 }
             }
         }

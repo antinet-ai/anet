@@ -10,6 +10,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+mod detached;
+
+/// The options before the site's home.
+const SERVE_IN_BACKGROUND: [&str; 3] = ["serve", "--started-by-command", "--home"];
 const SERVICE_LOG: &str = "service.log";
 const SERVICE_START_LIMIT: Duration = Duration::from_secs(60);
 /// A service finishes the answers in progress before it ends.
@@ -249,35 +254,9 @@ fn open_service_log(path: &Path) -> Result<std::fs::File, CliError> {
 async fn start(home: &SiteHome, socket: &Path) -> Result<(), CliError> {
     let log_path: PathBuf = home.root().join(SERVICE_LOG);
     let log = open_service_log(&log_path)?;
-    let errors = log.try_clone().map_err(io_error("open", &log_path))?;
     let executable =
         std::env::current_exe().map_err(io_error("find", Path::new("the anet executable")))?;
-    let mut command = std::process::Command::new(executable);
-    command
-        .arg("serve")
-        .arg("--started-by-command")
-        .arg("--home")
-        .arg(home.root())
-        .stdin(std::process::Stdio::null())
-        .stdout(log)
-        .stderr(errors);
-    // The service outlives this command and the terminal it ran in.
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-        keep_standard_handles_from_children()?;
-    }
-    let mut child = command
-        .spawn()
-        .map_err(io_error("start", Path::new("anet serve")))?;
+    let mut child = spawn_service(&executable, home.root(), log)?;
     eprintln!("anet: starting the service for {}", home.root().display());
     let started = Instant::now();
     while started.elapsed() < SERVICE_START_LIMIT {
@@ -302,35 +281,37 @@ async fn start(home: &SiteHome, socket: &Path) -> Result<(), CliError> {
     )))
 }
 
-/// Windows gives a new process every inheritable handle its parent holds,
-/// so the detached service would keep this command's standard output open,
-/// and a program reading `anet run` through a pipe would wait until the
-/// service ends (found on Windows 11, 2026-12-20). The command still uses
-/// the handles itself; only their inheritance is switched off.
+/// The service outlives this command and the terminal it ran in.
+#[cfg(unix)]
+fn spawn_service(
+    executable: &Path,
+    home: &Path,
+    log: std::fs::File,
+) -> Result<std::process::Child, CliError> {
+    use std::os::unix::process::CommandExt;
+    let errors = log
+        .try_clone()
+        .map_err(io_error("open", Path::new("the service's log")))?;
+    std::process::Command::new(executable)
+        .args(SERVE_IN_BACKGROUND)
+        .arg(home)
+        .stdin(std::process::Stdio::null())
+        .stdout(log)
+        .stderr(errors)
+        .process_group(0)
+        .spawn()
+        .map_err(io_error("start", Path::new("anet serve")))
+}
+
+/// The service outlives this command and the terminal it ran in.
 #[cfg(windows)]
-fn keep_standard_handles_from_children() -> Result<(), CliError> {
-    use windows_sys::Win32::Foundation::{
-        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
-    };
-    use windows_sys::Win32::System::Console::{
-        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-    };
-    for (which, name) in [
-        (STD_INPUT_HANDLE, "standard input"),
-        (STD_OUTPUT_HANDLE, "standard output"),
-        (STD_ERROR_HANDLE, "standard error"),
-    ] {
-        // SAFETY: GetStdHandle only reads the process's own handle table.
-        let handle = unsafe { GetStdHandle(which) };
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            continue;
-        }
-        // SAFETY: the handle is this process's own standard handle, open for its lifetime.
-        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
-            return Err(io_error("keep from the service", Path::new(name))(
-                std::io::Error::last_os_error(),
-            ));
-        }
-    }
-    Ok(())
+fn spawn_service(
+    executable: &Path,
+    home: &Path,
+    log: std::fs::File,
+) -> Result<detached::DetachedProcess, CliError> {
+    let mut arguments = SERVE_IN_BACKGROUND.map(std::ffi::OsStr::new).to_vec();
+    arguments.push(home.as_os_str());
+    detached::start(executable, &arguments, &log)
+        .map_err(io_error("start", Path::new("anet serve")))
 }
