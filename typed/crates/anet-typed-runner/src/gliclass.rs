@@ -159,7 +159,9 @@ impl GliclassModel {
         let qtypes: Vec<i64> = questions.values().map(|q| q.qtype.index() as i64).collect();
         let mut outputs = Vec::with_capacity(encoding.rows.len());
         let lens: Vec<usize> = encoding.rows.iter().map(|r| r.ids.len()).collect();
-        for range in crate::engine::batches(&lens, crate::engine::TOKEN_BUDGET, MAX_ROWS) {
+        for range in
+            crate::engine::batches(&lens, crate::engine::token_budget(self.device), MAX_ROWS)
+        {
             outputs.extend(self.run_batch(&encoding.rows[range.clone()], &qtypes[range])?);
         }
         Ok(Output {

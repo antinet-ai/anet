@@ -38,17 +38,29 @@ pub mod vision;
 pub mod von;
 
 pub use engine::Engine;
-pub use graph::{GraphInMemory, GraphSource};
+pub use graph::{FileBytes, GraphInMemory, GraphSource};
 pub use onnx::{Device, Encoding, ModelFiles, OnnxModel};
 
 /// Process-wide settings the engines rely on, set before the process starts any thread. With the
 /// `mlx` feature: `MLX_ENABLE_TF32=0`, which MLX reads once (see `anet_typed_mlx::disable_tf32`);
-/// runner processes inherit it. Otherwise it does nothing.
+/// runner processes inherit it. With glibc: a freed block of 128 KiB or more goes back to the
+/// system at once. glibc otherwise raises that size with every large block freed, and keeps
+/// hundreds of megabytes that ONNX Runtime has finished with (specs/0169, TPM-2).
 ///
 /// # Safety
 ///
 /// Changes the process environment: call it first thing in `main`, while only one thread runs.
 pub unsafe fn prepare_process() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        const RETURNED_AT_ONCE_BYTES: libc::c_int = 128 << 10;
+        // SAFETY: sets one number of the C library's allocator, before any other thread runs.
+        let set = unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, RETURNED_AT_ONCE_BYTES) };
+        assert_eq!(
+            set, 1,
+            "glibc refused the size of the blocks it returns at once"
+        );
+    }
     #[cfg(feature = "mlx")]
     // SAFETY: the caller guarantees the process is single-threaded.
     unsafe {

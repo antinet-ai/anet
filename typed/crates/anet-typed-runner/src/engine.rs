@@ -64,7 +64,18 @@ impl Engine for OnnxModel {
 
 /// Padded tokens per `session.run`. Rows are independent, so splitting a request only bounds
 /// peak memory: 64 rows of 512 tokens fit comfortably even for large encoders on the GPU.
-pub const TOKEN_BUDGET: usize = 32_768;
+const TOKEN_BUDGET: usize = 32_768;
+/// On the CPU a larger batch is no faster and holds memory the service has not reserved: twenty
+/// questions of 1,024 tokens took Laya multilingual to 4.6 GB in one batch (specs/0169, TPM-3).
+const CPU_TOKEN_BUDGET: usize = 4_096;
+
+/// The batch budget of the layouts that have none of their own.
+pub fn token_budget(device: Device) -> usize {
+    match device {
+        Device::Cpu => CPU_TOKEN_BUDGET,
+        Device::Cuda(_) | Device::Metal => TOKEN_BUDGET,
+    }
+}
 
 /// Options for one `session.run` of `tokens` padded tokens. A batch over `budget` (one row longer
 /// than the engine's batch budget) gives the CUDA arena back when the run ends: the arena otherwise
@@ -216,7 +227,8 @@ pub fn load(
 
 #[cfg(test)]
 mod tests {
-    use super::batches;
+    use super::{batches, token_budget};
+    use crate::onnx::Device;
 
     #[test]
     fn batches_respect_the_token_budget() {
@@ -232,5 +244,13 @@ mod tests {
         );
         assert_eq!(batches(&[10; 5], 1_000_000, 2), vec![0..2, 2..4, 4..5]);
         assert!(batches(&[], 10, 10).is_empty());
+    }
+
+    #[test]
+    fn the_cpu_takes_smaller_batches_than_a_graphics_card() {
+        let rows = [1024; 20];
+        let on = |device| batches(&rows, token_budget(device), usize::MAX);
+        assert_eq!(on(Device::Cpu), [0..4, 4..8, 8..12, 12..16, 16..20]);
+        assert_eq!(on(Device::Cuda(0)).len(), 1);
     }
 }

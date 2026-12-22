@@ -58,9 +58,11 @@ pub(crate) struct RunnerProcess {
     writer: ChannelWriter,
     next_request: u64,
     _cap: AppliedCap,
-    /// Keep the sealed copies (Linux) or pinned handles (Windows) the runner reads: the model's
-    /// files and the ONNX Runtime library (specs/0048, TRF-4).
-    bundle: VerifiedBundle,
+    /// The model's files, as sealed copies (Linux) or pinned handles (Windows). On Linux they are
+    /// let go once the model is loaded: nothing reads them any more, and they hold as much memory
+    /// as the files are large (specs/0169, TPM-1).
+    bundle: Option<VerifiedBundle>,
+    /// Keeps the ONNX Runtime library the runner reads (specs/0048, TRF-4).
     runtime: VerifiedBundle,
 }
 
@@ -149,11 +151,16 @@ impl RunnerProcess {
             writer,
             next_request: 1,
             _cap: applied_cap,
-            bundle,
+            bundle: Some(bundle),
             runtime,
         };
         match runner.set_up(entry, runtime_entry, threads, device) {
-            Ok(peak_resident_bytes) => Ok((runner, peak_resident_bytes)),
+            Ok(peak_resident_bytes) => {
+                if cfg!(any(target_os = "linux", target_os = "android")) {
+                    runner.bundle = None;
+                }
+                Ok((runner, peak_resident_bytes))
+            }
             Err(error) => {
                 end(&mut runner.child);
                 Err(error)
@@ -225,7 +232,7 @@ impl RunnerProcess {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn hand_over(&mut self, which: HandedBundle, name: &str) -> Result<(), ServeError> {
         use std::os::fd::AsFd;
-        let bundle = self.bundle_of(which);
+        let bundle = self.bundle_of(which)?;
         if !bundle.is_sealed_in_memory() {
             return Err(ServeError::WorkerLoad(
                 "the bundle's files are not sealed copies, so they cannot be handed to the runner"
@@ -250,7 +257,7 @@ impl RunnerProcess {
     /// it, and the stored path its loader opens.
     #[cfg(windows)]
     fn hand_over(&mut self, which: HandedBundle, name: &str) -> Result<(), ServeError> {
-        let bundle = self.bundle_of(which);
+        let bundle = self.bundle_of(which)?;
         let (Some(file), Some(path)) = (bundle.file_handle(name), bundle.file_path(name)) else {
             return Err(missing_file(name));
         };
@@ -276,7 +283,7 @@ impl RunnerProcess {
     #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
     fn hand_over(&mut self, which: HandedBundle, name: &str) -> Result<(), ServeError> {
         let path = self
-            .bundle_of(which)
+            .bundle_of(which)?
             .file_path(name)
             .ok_or_else(|| missing_file(name))?;
         let path = path
@@ -295,10 +302,12 @@ impl RunnerProcess {
         self.send(&message, &[])
     }
 
-    fn bundle_of(&self, which: HandedBundle) -> &VerifiedBundle {
+    fn bundle_of(&self, which: HandedBundle) -> Result<&VerifiedBundle, ServeError> {
         match which {
-            HandedBundle::Model => &self.bundle,
-            HandedBundle::Runtime => &self.runtime,
+            HandedBundle::Model => self.bundle.as_ref().ok_or_else(|| {
+                ServeError::WorkerLoad("the model's files were already let go".to_string())
+            }),
+            HandedBundle::Runtime => Ok(&self.runtime),
         }
     }
 

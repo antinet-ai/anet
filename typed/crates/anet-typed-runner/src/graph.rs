@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 use anet_onnx::{ExternalInitializer, external_initializers};
 use ort::AsPointer;
@@ -23,11 +24,31 @@ pub enum GraphSource {
     Memory(GraphInMemory),
 }
 
+/// The bytes of one file, given back when nothing reads them any more.
+#[derive(Clone)]
+pub struct FileBytes(Arc<dyn AsRef<[u8]> + Send + Sync>);
+
+impl FileBytes {
+    pub fn new(owner: impl AsRef<[u8]> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(owner))
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        (*self.0).as_ref()
+    }
+}
+
+impl std::fmt::Debug for FileBytes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "FileBytes({} bytes)", self.bytes().len())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GraphInMemory {
-    pub graph: &'static [u8],
+    pub graph: FileBytes,
     /// Each file the graph may name as the location of its weights, by that name.
-    pub weights: Vec<(String, &'static [u8])>,
+    pub weights: Vec<(String, FileBytes)>,
 }
 
 impl From<PathBuf> for GraphSource {
@@ -56,16 +77,17 @@ impl GraphSource {
 
 impl GraphInMemory {
     fn commit(&self, mut builder: SessionBuilder) -> Result<Session, Error> {
-        let initializers = external_initializers(self.graph)
+        let graph = self.graph.bytes();
+        let initializers = external_initializers(graph)
             .map_err(|error| Error::Model(format!("the graph: {error}")))?;
         for initializer in &initializers {
             let value = borrowed_tensor(initializer, self.bytes_of(initializer)?)?;
             builder = builder.with_external_initializer(&initializer.name, value)?;
         }
-        Ok(builder.commit_from_memory(self.graph)?)
+        Ok(builder.commit_from_memory(graph)?)
     }
 
-    fn bytes_of(&self, initializer: &ExternalInitializer) -> Result<&'static [u8], Error> {
+    fn bytes_of(&self, initializer: &ExternalInitializer) -> Result<&[u8], Error> {
         let ExternalInitializer {
             name,
             location,
@@ -85,11 +107,11 @@ impl GraphInMemory {
         let outside = || {
             Error::Model(format!(
                 "the weights of {name:?} lie outside {location:?}, which holds {} bytes",
-                file.len()
+                file.bytes().len()
             ))
         };
         let start = usize::try_from(*offset).map_err(|_| outside())?;
-        let rest = file.get(start..).ok_or_else(outside)?;
+        let rest = file.bytes().get(start..).ok_or_else(outside)?;
         match length {
             Some(length) => usize::try_from(*length)
                 .ok()
@@ -117,13 +139,11 @@ const ELEMENT_TYPES: [ElementType; 14] = [
     ElementType::ONNX_TENSOR_ELEMENT_DATA_TYPE_INT4,
 ];
 
-/// A tensor over `bytes`, which ONNX Runtime copies once, when it puts it into the graph. Handing
-/// it the weight files whole (`with_external_initializer_file_in_memory`) copies every weight
-/// twice: Largha then peaked at 2,075 MiB (measured 2026-12-22).
-fn borrowed_tensor(
-    initializer: &ExternalInitializer,
-    bytes: &'static [u8],
-) -> Result<DynValue, Error> {
+/// A tensor over `bytes`, which ONNX Runtime copies once, when it puts it into the graph; the
+/// bytes may be given back once the model is loaded (`AddExternalInitializers` in its C API).
+/// Handing it the weight files whole (`with_external_initializer_file_in_memory`) copies every
+/// weight twice: Largha then peaked at 2,075 MiB (measured 2026-12-22).
+fn borrowed_tensor(initializer: &ExternalInitializer, bytes: &[u8]) -> Result<DynValue, Error> {
     let element_type = ELEMENT_TYPES
         .into_iter()
         .find(|element_type| *element_type as i64 == initializer.data_type)
@@ -140,8 +160,9 @@ fn borrowed_tensor(
         MemoryType::Default,
     )?;
     let mut value = std::ptr::null_mut();
-    // SAFETY: the memory description and the shape are valid for the call and the bytes for the
-    // life of the process; ONNX Runtime checks that they hold the shape, and only reads them.
+    // SAFETY: the memory description and the shape are valid for the call. ONNX Runtime checks that
+    // the bytes hold the shape and only reads them, and only until the model is loaded; `commit`
+    // borrows the files they lie in for that long.
     unsafe {
         let status = (ort::api().CreateTensorWithDataAsOrtValue)(
             memory.ptr(),
@@ -168,22 +189,37 @@ mod tests {
 
     const GRAPH: &[u8] = include_bytes!("../tests/fixtures/external_weights.onnx");
 
-    fn in_memory(location: &str, weights: &'static [u8]) -> GraphSource {
+    fn in_memory(location: &str, weights: impl AsRef<[u8]> + Send + Sync + 'static) -> GraphSource {
         GraphSource::Memory(GraphInMemory {
-            graph: GRAPH,
-            weights: vec![(location.to_owned(), weights)],
+            graph: FileBytes::new(GRAPH),
+            weights: vec![(location.to_owned(), FileBytes::new(weights))],
         })
+    }
+
+    /// Weights that say when they are given back.
+    struct Watched(Vec<u8>, Arc<std::sync::atomic::AtomicBool>);
+
+    impl AsRef<[u8]> for Watched {
+        fn as_ref(&self) -> &[u8] {
+            &self.0
+        }
+    }
+
+    impl Drop for Watched {
+        fn drop(&mut self) {
+            self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     #[test]
     fn a_graph_in_memory_uses_the_weights_it_is_given() {
-        let weights: &'static [u8] = Box::leak(
-            [10.0f32.to_le_bytes(), 20.0f32.to_le_bytes()]
-                .concat()
-                .into_boxed_slice(),
-        );
-        let source = in_memory("model.onnx.data", weights);
+        let given_back = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let weights = [10.0f32.to_le_bytes(), 20.0f32.to_le_bytes()].concat();
+        let source = in_memory("model.onnx.data", Watched(weights, Arc::clone(&given_back)));
         let mut session = session(&source, Device::Cpu, Some(1)).unwrap();
+        assert!(!given_back.load(std::sync::atomic::Ordering::SeqCst));
+        drop(source);
+        assert!(given_back.load(std::sync::atomic::Ordering::SeqCst));
         let x = Tensor::from_array(([2usize], vec![1.0f32, 2.0])).unwrap();
         let outputs = session.run(ort::inputs!["x" => x]).unwrap();
         let (_, sum) = outputs["y"].try_extract_tensor::<f32>().unwrap();
@@ -193,8 +229,8 @@ mod tests {
     #[test]
     fn missing_or_short_weights_are_refused() {
         for source in [
-            in_memory("other.data", &[0; 8]),
-            in_memory("model.onnx.data", &[0; 4]),
+            in_memory("other.data", [0; 8]),
+            in_memory("model.onnx.data", [0; 4]),
         ] {
             assert!(session(&source, Device::Cpu, Some(1)).is_err());
         }

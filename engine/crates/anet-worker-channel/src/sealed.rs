@@ -59,6 +59,12 @@ impl SealedMapping {
     }
 }
 
+impl AsRef<[u8]> for SealedMapping {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes()
+    }
+}
+
 impl Drop for SealedMapping {
     fn drop(&mut self) {
         // SAFETY: the address and length are those mmap returned, unmapped once, here.

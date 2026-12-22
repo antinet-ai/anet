@@ -156,7 +156,9 @@ impl NliModel {
 
         let mut scores = Vec::with_capacity(rows.len());
         let lens: Vec<usize> = rows.iter().map(|r| r.len()).collect();
-        for range in crate::engine::batches(&lens, crate::engine::TOKEN_BUDGET, MAX_ROWS) {
+        for range in
+            crate::engine::batches(&lens, crate::engine::token_budget(self.device), MAX_ROWS)
+        {
             let chunk = &rows[range];
             let seq = chunk
                 .iter()

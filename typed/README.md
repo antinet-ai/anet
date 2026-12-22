@@ -34,12 +34,17 @@ The default build (`downloaded-runtime`) links ONNX Runtime in, for the developm
 
 ## Models on an 8 GB machine
 
-Measured through the service on an Apple M4 with three threads and ONNX Runtime 1.28.0:
+Measured through the service with three threads and ONNX Runtime 1.28.0:
 
-| Model | Weights | Peak memory | Five questions, median |
-|---|---|---|---|
-| Largha v1 (mmBERT-small, 144M) | 264 MiB | 1,481 MiB | 112 ms |
-| Laya multilingual (mmBERT-base, 322M) | 614 MiB | 2,500 MiB | 155 ms |
+| Model | Weights | Machine | Peak memory | Five questions, median |
+|---|---|---|---|---|
+| Largha v1 (mmBERT-small, 144M) | 264 MiB | Apple M4, macOS | 1,481 MiB | 112 ms |
+| Largha v1 | 264 MiB | 6-core x86-64, Linux | 1,408 MiB | 215 ms |
+| Laya multilingual (mmBERT-base, 322M) | 614 MiB | Apple M4, macOS | 2,500 MiB | 155 ms |
+| Laya multilingual | 614 MiB | 6-core x86-64, Linux | 3,061 MiB | 429 ms |
+
+The peak is reached while the model loads. On Linux requests stayed below it, twenty questions about
+a long text included.
 
 The service reserves four times a model's graph and weight bytes plus 768 MiB. **Largha is the
 default on an 8 GB machine**, where the engine has about 2 GB: its reservation of about 1.8 GB leaves

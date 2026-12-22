@@ -292,7 +292,9 @@ impl OnnxModel {
         let qtypes: Vec<i64> = questions.values().map(|q| q.qtype.index() as i64).collect();
         let lens: Vec<usize> = encoded.iter().map(|e| e.ids.len()).collect();
         let mut outputs = Vec::with_capacity(encoded.len());
-        for range in crate::engine::batches(&lens, crate::engine::TOKEN_BUDGET, usize::MAX) {
+        for range in
+            crate::engine::batches(&lens, crate::engine::token_budget(self.device), usize::MAX)
+        {
             outputs.extend(self.run_batch(&encoded[range.clone()], &qtypes[range])?);
         }
         Ok(Output {

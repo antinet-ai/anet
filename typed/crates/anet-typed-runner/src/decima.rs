@@ -20,7 +20,7 @@ use ort::session::Session;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::engine::{Engine, TOKEN_BUDGET};
+use crate::engine::{Engine, token_budget};
 use crate::onnx::{Device, ModelFiles, load_tokenizer, session};
 use crate::{Error, Output, QuestionOutput};
 
@@ -210,7 +210,7 @@ impl DecimaModel {
     /// The graph's outputs for every question, in the author's option order.
     pub fn scores(&self, questions: &[DecimaQuestion]) -> Result<Vec<Scores>, Error> {
         let mut out = Vec::with_capacity(questions.len());
-        for range in batches(questions, TOKEN_BUDGET) {
+        for range in batches(questions, token_budget(self.device)) {
             out.extend(self.run_batch(&questions[range])?);
         }
         Ok(out)

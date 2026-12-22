@@ -22,9 +22,9 @@ use anet_worker_channel::sealed::map_sealed;
 use anet_worker_channel::transport::{ChannelReader, ChannelWriter, ReceivedDescriptor};
 
 use crate::engine::Engine;
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use crate::graph::GraphInMemory;
 use crate::graph::GraphSource;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use crate::graph::{FileBytes, GraphInMemory};
 use crate::server::{DeviceRequest, RunnerConfig, load, ordinal_unsupported, warm_up};
 use crate::{Error, QuestionOutput};
 
@@ -259,10 +259,10 @@ impl Files {
             .held
             .keys()
             .filter(|name| !not_weights(name))
-            .map(|name| Ok((name.clone(), self.sealed_bytes(name)?)))
+            .map(|name| Ok((name.clone(), self.map_file(name)?)))
             .collect::<Result<_, String>>()?;
         Ok(GraphSource::Memory(GraphInMemory {
-            graph: self.sealed_bytes(request.graph)?,
+            graph: self.map_file(request.graph)?,
             weights,
         }))
     }
@@ -272,10 +272,30 @@ impl Files {
         Ok(self.path(request.graph)?.into())
     }
 
-    /// The bytes of a sealed copy. The mapping is never undone: a runner loads one model and ends
-    /// with it, and the pages are the copy the service holds for as long as the runner lives.
+    /// Lets go of the sealed copies the load has read, all but the runtime libraries. The service
+    /// lets go of its own once the model is loaded, and only then is their memory free
+    /// (specs/0169, TPM-1).
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn sealed_bytes(&self, name: &str) -> Result<&'static [u8], String> {
+    fn release_model_files(
+        &mut self,
+        runtime: &str,
+        cuda_libraries: &[String],
+    ) -> Result<(), String> {
+        let released: Vec<HeldFile> = self
+            .held
+            .extract_if(|name, _| name != runtime && !cuda_libraries.contains(name))
+            .map(|(_, file)| file)
+            .collect();
+        for file in released {
+            std::fs::remove_file(&file.path)
+                .map_err(|error| format!("removing {}: {error}", file.path.display()))?;
+        }
+        Ok(())
+    }
+
+    /// A sealed copy, mapped until nothing reads it.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn map_file(&self, name: &str) -> Result<FileBytes, String> {
         let failed = |error: &dyn std::fmt::Display| format!("{name:?} {error}");
         let descriptor = self
             .held
@@ -288,7 +308,7 @@ impl Files {
             .map_err(|error| failed(&error))?
             .len();
         let mapping = map_sealed(file, length).map_err(|error| failed(&error))?;
-        Ok(Box::leak(Box::new(mapping)).bytes())
+        Ok(FileBytes::new(mapping))
     }
 
     /// ONNX Runtime reads a graph's weight files from the graph's own directory, so every file of
@@ -500,6 +520,10 @@ pub fn run_channel() -> Result<(), Error> {
                 },
             ) {
                 Ok((loaded, reply)) => {
+                    #[cfg(any(target_os = "linux", target_os = "android"))]
+                    files
+                        .release_model_files(&runtime, &cuda_libraries)
+                        .map_err(Error::Model)?;
                     model = Some(loaded);
                     reply
                 }
@@ -717,7 +741,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let source = files
+        let GraphSource::Memory(source) = files
             .graph(&LoadRequest {
                 runtime: "libonnxruntime.so",
                 graph: "model.onnx",
@@ -727,15 +751,21 @@ mod tests {
                 device: RunnerDevice::Cpu,
                 cuda_libraries: &[],
             })
-            .unwrap();
-        let GraphSource::Memory(source) = source else {
+            .unwrap()
+        else {
             panic!("the graph was given by path");
         };
-        assert_eq!(source.graph, b"graph");
-        assert_eq!(
-            source.weights,
-            [("model.onnx.data".to_owned(), b"weights".as_slice())]
-        );
+        let [(name, weights)] = source.weights.as_slice() else {
+            panic!("not one weight file: {:?}", source.weights);
+        };
+        assert_eq!(name, "model.onnx.data");
+
+        let released = files.path("model.onnx.data").unwrap();
+        files.release_model_files("libonnxruntime.so", &[]).unwrap();
+        assert_eq!(files.held.keys().collect::<Vec<_>>(), ["libonnxruntime.so"]);
+        assert!(released.symlink_metadata().is_err());
+        assert_eq!(source.graph.bytes(), b"graph");
+        assert_eq!(weights.bytes(), b"weights");
     }
 
     #[test]

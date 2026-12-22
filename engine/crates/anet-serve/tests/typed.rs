@@ -485,9 +485,10 @@ async fn set_typed_settings(admin: &mut Connection, allowance: u64) {
 }
 
 /// TRF-7: each model named in `ANET_TEST_TYPED_MEASURE` (`<name>=<directory>` pairs, comma
-/// separated) is loaded with three threads under an allowance large enough to load it, decided on
-/// a short and a long state, then timed over ten five-question decisions; one JSON line per model
-/// is appended to the file named by `ANET_TEST_TYPED_RESULTS`. Run by hand for the floor's figures.
+/// separated) is loaded with three threads under its ordinary reservation, decided on a short and
+/// a long state, timed over ten five-question decisions, then asked twenty questions about the long
+/// state (specs/0169, TPM-4); one JSON line per model is appended to the file named by
+/// `ANET_TEST_TYPED_RESULTS`. Run by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "measures the models named in ANET_TEST_TYPED_MEASURE; run by hand"]
 async fn measure_typed_models_on_the_cpu() {
@@ -516,7 +517,13 @@ async fn measure_typed_models_on_the_cpu() {
             import_model(&mut engineer, Path::new(directory), name, index as u64 + 1).await;
         imported.push((name.to_string(), digest));
     }
-    set_typed_settings(&mut admin, 8 << 30).await;
+    set_typed_settings(&mut admin, 0).await;
+    let twenty_questions: serde_json::Map<String, serde_json::Value> = (0..20)
+        .map(|index| {
+            let question = json!({ "type": "noul", "instructions": "Is this urgent?" });
+            (format!("question_{index}"), question)
+        })
+        .collect();
     for (name, digest) in &imported {
         let started = std::time::Instant::now();
         let (status, body) = engineer
@@ -524,7 +531,7 @@ async fn measure_typed_models_on_the_cpu() {
             .await;
         assert_eq!(status, 200, "{body}");
         let load_ms = started.elapsed().as_millis();
-        let (_, peak_after_load) = reserved_and_peak(&mut engineer, name).await;
+        let (reserved, peak_after_load) = reserved_and_peak(&mut engineer, name).await;
         for state in [short.to_string(), long.clone()] {
             let request = json!({ "model": name, "state": state, "questions": five_questions() });
             let (status, body) = product
@@ -545,6 +552,12 @@ async fn measure_typed_models_on_the_cpu() {
         }
         timings.sort_by(f64::total_cmp);
         let median_ms = (timings[4] + timings[5]) / 2.0;
+        let request = json!({ "model": name, "state": long, "questions": twenty_questions });
+        let (status, body) = product
+            .request("POST", "/v1/typed/decide", Some(request))
+            .await;
+        assert_eq!(status, 200, "{body}");
+        let (_, peak_after_twenty) = reserved_and_peak(&mut engineer, name).await;
         let line = json!({
             "model": name,
             "bundle": digest,
@@ -553,8 +566,10 @@ async fn measure_typed_models_on_the_cpu() {
             "machine": format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
             "threads": 3,
             "load_ms": load_ms,
+            "reserved_bytes": reserved,
             "peak_bytes_after_load": peak_after_load,
             "peak_bytes_after_long_state": peak_after_long,
+            "peak_bytes_after_twenty_questions": peak_after_twenty,
             "median_ms_five_questions_short_state": median_ms,
             "timings_ms": timings,
         });

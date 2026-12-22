@@ -28,10 +28,10 @@ const SOURCE: &str = env!("CARGO_PKG_NAME");
 /// The task name of a typed model in access rules and records (TSV-7, TSV-9).
 pub const TYPED_TASK_PREFIX: &str = "typed:";
 /// A runner's reservation is its graph and weight bytes times this, plus the overhead below
-/// (specs/0048, TRF-7). Measured on Largha and Laya multilingual: a peak of about 2.9 times the
-/// files plus 717 MiB, since ONNX Runtime holds the 16-bit weights, their 32-bit casts and the
-/// transposed copies at once while it folds the graph; the factor and the overhead keep at least
-/// 15% above both.
+/// (specs/0048, TRF-7). ONNX Runtime holds the 16-bit weights, their 32-bit casts and the
+/// transposed copies at once while it folds the graph, and on Linux the sealed copy of the files
+/// stays beside them until the load ends. The highest peak measured is that load of Laya
+/// multilingual: 3.8 times the files plus 717 MiB, 5% under the reservation (specs/0169).
 const RUNNER_FILE_FACTOR: u64 = 4;
 /// What a runner holds beyond its weights: ONNX Runtime, the tokenizer and one request's buffers.
 const RUNNER_OVERHEAD_BYTES: u64 = 768 << 20;
