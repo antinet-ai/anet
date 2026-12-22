@@ -414,7 +414,7 @@ fn serve_runs_the_site_in_the_home_with_its_decision_records() {
     );
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(
-        text(&output.stdout).contains("uptime:"),
+        text(&output.stdout).contains("service: anet"),
         "{}",
         text(&output.stdout)
     );

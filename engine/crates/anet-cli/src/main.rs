@@ -3,15 +3,20 @@
 //! client of the socket or pipe, so the service's rules apply to the
 //! person at the keyboard exactly as to a program.
 
+mod budget;
 mod chat;
+mod help;
 mod home;
 mod local_store;
+mod models;
+mod output;
 mod personal;
 mod pull;
 mod release;
 mod screen;
 #[cfg(any(target_os = "linux", windows))]
 mod service;
+mod service_control;
 mod setup;
 
 use anet_access::terminal;
@@ -19,100 +24,33 @@ use anet_client::{AnetError, Client, ConnectOptions, RerankRequest};
 use anet_serve::{NetworkConfig, ServeConfig, Service, TaskRegistration, WorkerConfig};
 use anet_trust::{BundleKind, RolePatterns, SignerPublicKeys, TrustAnchor};
 use home::SiteHome;
-use std::io::{IsTerminal, Write};
+use output::print_line;
+use std::io::IsTerminal;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage:
-  anet setup [--home <dir>] [--admin <name>]
-  anet service install [--admin <name>] [--memory-mib <n>] [--threads <n>]
-              [--with-host-helper [--host-network nmcli|netplan --host-interface <name>...]
-               [--host-time] [--host-reboot] [--host-output <pin>...]]
-  anet service uninstall
-  anet update <release folder>
-  anet update rollback
-  anet version
-  anet serve [--home <dir> | --store <dir> --access <dir> --log-dir <dir> --site-key-file <file> [--records <dir>]]
-             [--vendor-keys <public key file>=<roles>]... [--socket <path>] [--socket-group <group>]
-             [--memory-mib <n>] [--threads <n>] [--worker <anet-worker file> [--worker-cgroup <dir>]]
-             [--listen <ip:port> --tls-certificate <pem chain> --tls-key <pem key> [--tls-client-authority <pem>] [--console <dir>]]
-             [--typed-runner <anet-typed file>] [--npu-card-worker <anet-npu-card file> --npu-card-cgroup <dir>]
-             [--lm-worker <anet-lm-worker file> --lm-cgroup <dir>]
-             [--npu-lm-worker <anet-npu-lm-worker file> --npu-lm-cgroup <dir>]
-             [--board-port <serial port>]
-  anet help [--all]
-  anet chat <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
-  anet run  <model> [prompt] (the same as anet chat)
-  anet board key <file> [--as <person>] [--socket <path>]
-  anet list [--as <person>] [--socket <path>]
-  anet rerank <query> <document>... [--model <reranker>] [--as <person>] [--socket <path>]
-  anet status [--as <person>] [--socket <path>]
-  anet import <model file> --name <name> --version <n> [--role explanation|embedding|reranking|micro-chat] [--projector <mmproj gguf>]
-             [--drafter <draft gguf>] [--as <person>] [--socket <path>]
-  anet import <model.tflite|model.micro-trees> --for-board --ports <ports.json> --role <task> --name <name> --version <n>
-             [--as <person>] [--socket <path>]
-  anet import <signed bundle directory> [--as <person>] [--socket <path>]
-  anet typed import <model directory> --name <name> --version <n> [--description <text>]
-             [--as <person>] [--socket <path>]
-  anet typed list|load <name>|unload <name> [--as <person>] [--socket <path>]
-
-`service install`, run as root (Administrator on Windows) from an unpacked
-signed release, installs that release, creates the account anet, sets up the
-site in /var/lib/anet (%ProgramData%\\anet) and starts the capped service;
-`service uninstall` removes the service and keeps the site. `update` installs
-a newer signed release and returns to the old one if the new one does not
-start; `update rollback` goes back one release. `--socket-group` lets the
-members of one group open the socket (Unix).
-`setup` creates a site in its home folder: the security log, the site key,
-the access store with its first SecurityAdmin (the password is typed twice),
-the site signing key, the model store and the decision records. It prints the
-initial keys of the security log and of the decision records once, for the
-site's auditor. The home is --home, else $ANET_HOME, else anet/site in the
-platform's data folder (~/.local/share, ~/Library/Application Support or
-%LOCALAPPDATA%), or ~/.anet where an older site already is. `serve` without folder options serves the site in the
-home, decision records included; with them, it takes the four required ones.
-`--worker` runs the language models in a worker process started from that
-executable, and `--worker-cgroup` caps it under a cgroup directory the site
-delegated to the engine's account (Linux).
-`--typed-runner` runs each loaded typed-decision model in a runner process
-started from that executable. `--npu-card-worker` runs each task model compiled
-for an NPU card (Linux) in a card worker started from that executable, capped
-under a group of its own in the delegated cgroup directory `--npu-card-cgroup`;
-the task's settings name the device `npu-card`. `--lm-worker` runs each language
-model whose bundle holds OpenVINO IR (Linux) in a worker started from that
-executable, on the site's `serve.device` (cpu, gpu, or npu for a model whose
-bundle holds an NPU blob), capped under a group of its own in `--lm-cgroup`.
-`--npu-lm-worker` runs each language model whose bundle holds weights in the AMD
-NPU format (.q4nx, Linux) in a worker started from that executable, on the NPU,
-capped under a group of its own in `--npu-lm-cgroup`. `anet typed import` sends a directory holding one
-.onnx graph, its weight files, tokenizer.json, decision.json and, optionally,
-calibration.json; the service signs it with the site key. `anet import` given
-a directory sends a bundle already signed by a key the site trusts, such as a
-model from the release page, as it is.
-`--vendor-keys` trusts a vendor's public key for the roles after `=`: role
-names, prefixes such as `detector-*`, or `*` for every role, comma-separated.
-`--records` names the decision records stream when the folders are given one
-by one; without it the service serves chat, tools and embeddings but no
-decision loop. `chat` (or `run`) without a prompt opens a conversation in
-the terminal; a prompt, or a message piped on stdin, is sent once and its answer
-printed. `--think`
-lets a model that supports it think before answering; by default the chat
-template is asked not to. The socket defaults to $ANET_SOCKET, then /var/run/anet/anet.sock (Unix) or
-\\\\.\\pipe\\anet (Windows). Without --as, a command runs as the program the
-service has bound this account to; with --as, the person's password is read
-from the terminal and the session lasts for the command.";
-
-/// The engine's memory budget when none is given (specs/0004).
-const DEFAULT_MEMORY_MIB: u64 = 2048;
 /// A vendor public key file holds two public keys in JSON; anything far
 /// larger is not one.
 const MAX_VENDOR_KEY_FILE_BYTES: u64 = 64 << 10;
 
+/// The shell's own statuses for a command that was used wrongly, ended by
+/// Ctrl-C, or left writing to a closed pipe (specs/0156, CMD-3, CMD-5).
+const EXIT_USAGE: u8 = 2;
+const EXIT_INTERRUPTED: u8 = 130;
+const EXIT_OUTPUT_CLOSED: u8 = 141;
+
 #[derive(Debug, thiserror::Error)]
 enum CliError {
-    #[error("{0}\n\n{USAGE}")]
+    /// The arguments are wrong; `main` adds where the command's help is.
+    #[error("{0}")]
     Usage(String),
+    /// The command was understood and could not be done.
+    #[error("{0}")]
+    Failed(String),
+    /// The reader of standard output closed it, as `head` does (CMD-5).
+    #[error("standard output was closed")]
+    OutputClosed,
     /// Ctrl-C ended the command; the shell's convention for it is exit 130.
     #[error("interrupted")]
     Interrupted,
@@ -203,7 +141,16 @@ fn main() -> ExitCode {
     };
     match runtime.block_on(run(&arguments)) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(CliError::Interrupted) => ExitCode::from(130),
+        Err(CliError::Interrupted) => ExitCode::from(EXIT_INTERRUPTED),
+        Err(CliError::OutputClosed) => ExitCode::from(EXIT_OUTPUT_CLOSED),
+        Err(CliError::Usage(mistake)) => {
+            let about = arguments
+                .first()
+                .and_then(|name| help::command(name))
+                .map_or(String::new(), |command| format!(" {}", command.name));
+            eprintln!("anet: {mistake}\nSee `anet help{about}`.");
+            ExitCode::from(EXIT_USAGE)
+        }
         Err(error) => {
             eprintln!("anet: {error}");
             ExitCode::FAILURE
@@ -212,28 +159,43 @@ fn main() -> ExitCode {
 }
 
 async fn run(arguments: &[String]) -> Result<(), CliError> {
-    match arguments.split_first() {
-        Some((command, rest)) if command == "setup" => setup::setup(rest),
-        Some((command, rest)) if command == "service" => service_command(rest).await,
-        Some((command, rest)) if command == "update" => update_command(rest).await,
-        Some((command, rest)) if command == "version" && rest.is_empty() => version(),
-        Some((command, rest)) if command == "serve" => serve(rest).await,
-        Some((command, rest)) if command == "run" || command == "chat" => chat::chat(rest).await,
-        Some((command, rest)) if command == "help" => help(rest),
-        Some((command, rest)) if command == "list" => list(rest).await,
-        Some((command, rest)) if command == "rerank" => rerank(rest).await,
-        Some((command, rest)) if command == "status" => status(rest).await,
-        Some((command, rest)) if command == "board" => board(rest).await,
-        Some((command, rest)) if command == "import" => import(rest).await,
-        Some((command, rest)) if command == "pull" => pull::pull(rest).await,
-        Some((command, rest)) if command == "audit" => audit(rest),
-        Some((command, rest)) if command == "typed" => typed(rest).await,
-        Some((command, _)) => Err(CliError::Usage(format!("unknown command {command}"))),
-        None if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() => {
+    let Some((command, rest)) = arguments.split_first() else {
+        return if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
             chat::prompt().await
-        }
-        None => start_screen(),
+        } else {
+            start_screen()
+        };
+    };
+    if rest.iter().any(|argument| is_help_option(argument)) {
+        return command_help(command);
     }
+    match command.as_str() {
+        "setup" => setup::setup(rest),
+        "service" => service_command(rest).await,
+        "update" => update_command(rest).await,
+        "version" | "--version" | "-V" => version(rest),
+        "serve" => serve(rest).await,
+        "run" | "chat" => chat::chat(rest).await,
+        "help" => help(rest),
+        option if is_help_option(option) => help(rest),
+        "list" => models::list(rest).await,
+        "show" => models::show(rest).await,
+        "ps" => models::ps(rest).await,
+        "rm" => models::rm(rest).await,
+        "stop" => models::stop(rest).await,
+        "status" => models::status(rest).await,
+        "rerank" => rerank(rest).await,
+        "board" => board(rest).await,
+        "import" => import(rest).await,
+        "pull" => pull::pull(rest).await,
+        "audit" => audit(rest),
+        "typed" => typed(rest).await,
+        unknown => Err(CliError::Usage(help::unknown_command(unknown))),
+    }
+}
+
+fn is_help_option(argument: &str) -> bool {
+    matches!(argument, "--help" | "-h")
 }
 
 /// `anet help`, and a bare `anet` through a pipe (specs/0153, TCH-1, TCH-18).
@@ -250,23 +212,26 @@ fn start_screen() -> Result<(), CliError> {
         columns,
         output.styled,
     )
-    .map_err(io_error("write to", Path::new("stdout")))
+    .map_err(output::stdout_error)
 }
 
-/// `anet help` shows the start screen; `anet help --all` every command.
+/// `anet help` shows the start screen, `anet help <command>` one command
+/// and `anet help --all` every command (specs/0156, CMD-1).
 fn help(arguments: &[String]) -> Result<(), CliError> {
     match arguments {
         [] => start_screen(),
-        [all] if all == "--all" => {
-            let mut stdout = std::io::stdout().lock();
-            writeln!(stdout, "{USAGE}")
-                .and_then(|()| stdout.flush())
-                .map_err(io_error("write to", Path::new("stdout")))
-        }
+        [all] if all == "--all" => output::print_line(help::every_command_text().trim_end()),
+        [command] => command_help(command),
         _ => Err(CliError::Usage(
-            "anet help takes nothing, or --all for every command".to_string(),
+            "anet help takes one command, or --all".to_string(),
         )),
     }
+}
+
+fn command_help(name: &str) -> Result<(), CliError> {
+    let command =
+        help::command(name).ok_or_else(|| CliError::Usage(help::unknown_command(name)))?;
+    output::print_line(help::command_text(command).trim_end())
 }
 
 /// The options every command shares, with the positional arguments left
@@ -324,6 +289,10 @@ struct Options {
     socket_group: Option<String>,
     board_port: Option<String>,
     service: bool,
+    /// Given by a command that starts a personal site's service in the
+    /// background, which another build may then replace (specs/0156,
+    /// CMD-14).
+    started_by_command: bool,
     /// `anet setup --enterprise`: today's site with an administrator and
     /// password, or the step from a personal site to one (specs/0147).
     enterprise: bool,
@@ -419,6 +388,7 @@ impl Options {
                 "--socket-group" => options.socket_group = Some(value("--socket-group")?),
                 "--board-port" => options.board_port = Some(value("--board-port")?),
                 "--service" => options.service = true,
+                "--started-by-command" => options.started_by_command = true,
                 "--enterprise" => options.enterprise = true,
                 "--from-ollama" => options.from_local_store = true,
                 "--with-host-helper" => options.with_host_helper = true,
@@ -565,11 +535,20 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) ->
 
 /// A connected client, logged in as a person when `--as` was given.
 async fn connect(options: &Options) -> Result<Client, CliError> {
-    let mut client = Client::connect(&ConnectOptions {
+    let connected = Client::connect(&ConnectOptions {
         socket: Some(options.socket()?),
         ..ConnectOptions::default()
     })
-    .await?;
+    .await;
+    let mut client = match connected {
+        Ok(client) => client,
+        Err(AnetError::Connect { .. }) if service_control::no_site_here(options)? => {
+            return Err(CliError::Failed(
+                "no site is set up for this account and no system service answers; `anet pull <model>` sets up a personal site and downloads a model into it".to_string(),
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    };
     if let Some(person) = &options.person {
         let password = terminal::read_password(&format!("Password of {person}"))?;
         client.login(person, password.as_str()).await?;
@@ -591,7 +570,7 @@ fn network_config(options: &Options) -> Result<Option<NetworkConfig>, CliError> 
         }
         Some(path) => {
             anet_trust::store::ensure_private_path(path).map_err(|error| {
-                CliError::Usage(format!(
+                CliError::Failed(format!(
                     "{} must belong to this account and be readable by it alone: {error}",
                     path.display()
                 ))
@@ -603,7 +582,7 @@ fn network_config(options: &Options) -> Result<Option<NetworkConfig>, CliError> 
         (None, None, None) => Ok(None),
         (Some(address), Some(certificate), Some(key)) => {
             anet_trust::store::ensure_private_path(key).map_err(|error| {
-                CliError::Usage(format!(
+                CliError::Failed(format!(
                     "{} must belong to this account and be readable by it alone: {error}",
                     key.display()
                 ))
@@ -651,10 +630,11 @@ async fn serve_until(
     let folders = SiteFolders::from_options(&options)?;
     #[cfg(windows)]
     if options.service {
-        let memory_mib = options.memory_mib.unwrap_or(DEFAULT_MEMORY_MIB);
+        let memory_mib =
+            budget::memory_mib(options.memory_mib, options.personal_home()?.is_some())?;
         let threads = match options.threads {
             Some(threads) => threads,
-            None => default_threads()?.get(),
+            None => budget::default_threads()?.get(),
         };
         service::windows::cap_this_process(
             (memory_mib + service::MEMORY_ALLOWANCE_MIB) << 20,
@@ -694,7 +674,7 @@ async fn serve_until(
     let threads = match options.threads {
         Some(threads) => NonZeroU32::new(threads)
             .ok_or_else(|| CliError::Usage("--threads must be at least 1".to_string()))?,
-        None => default_threads()?,
+        None => budget::default_threads()?,
     };
     let worker = match (&options.worker, &options.worker_cgroup) {
         (Some(executable), cgroup_directory) => Some(WorkerConfig {
@@ -752,13 +732,8 @@ async fn serve_until(
         records_directory: folders.records,
         site_key,
         vendor_anchors,
-        memory_bytes: match options.memory_mib {
-            Some(memory_mib) => memory_mib,
-            None if options.personal_home()?.is_some() => {
-                personal::personal_memory_mib(DEFAULT_MEMORY_MIB)?
-            }
-            None => DEFAULT_MEMORY_MIB,
-        } << 20,
+        memory_bytes: budget::memory_mib(options.memory_mib, options.personal_home()?.is_some())?
+            << 20,
         threads,
         // The product's assembly names the application tasks it serves
         // (specs/0023, VEN-1, VEN-10).
@@ -795,7 +770,10 @@ async fn serve_until(
     // Without a vendor key the site signing key is the only anchor, which
     // `Service::open` adds from the access store; a site with neither has
     // nothing it could ever load, and the trust anchors say so.
-    let service = Service::open(config)?;
+    let mut service = Service::open(config)?;
+    if options.started_by_command {
+        service = service.in_background();
+    }
     eprintln!("anet: serving on {}", options.socket()?.display());
     service.run_with_ready(shutdown, ready).await?;
     eprintln!("anet: stopped");
@@ -844,7 +822,7 @@ async fn update_command(_arguments: &[String]) -> Result<(), CliError> {
 
 #[cfg(not(any(target_os = "linux", windows)))]
 fn no_service_here() -> CliError {
-    CliError::Usage(format!(
+    CliError::Failed(format!(
         "anet service and anet update exist on Linux and Windows; on {} run `anet serve` by hand",
         std::env::consts::OS
     ))
@@ -857,10 +835,10 @@ async fn service_command(arguments: &[String]) -> Result<(), CliError> {
             let options = Options::parse(rest)?;
             let threads = match options.threads {
                 Some(threads) => threads,
-                None => default_threads()?.get(),
+                None => budget::default_threads()?.get(),
             };
             let budget = service::Budget {
-                memory_mib: options.memory_mib.unwrap_or(DEFAULT_MEMORY_MIB),
+                memory_mib: budget::memory_mib(options.memory_mib, false)?,
                 threads,
             };
             let named = options.host_network.is_some()
@@ -935,57 +913,26 @@ async fn update_command(arguments: &[String]) -> Result<(), CliError> {
 
 /// The package version, the release this runs from and the release key
 /// it trusts (specs/0054, REL-10).
-fn version() -> Result<(), CliError> {
-    println!("anet {}", env!("CARGO_PKG_VERSION"));
+fn version(arguments: &[String]) -> Result<(), CliError> {
+    if let Some(extra) = arguments.first() {
+        return Err(CliError::Usage(format!(
+            "anet version takes no argument {extra:?}"
+        )));
+    }
+    print_line(format!("anet {}", env!("CARGO_PKG_VERSION")))?;
     match release::running_release() {
-        Ok(Some(running)) => println!("release {} ({})", running.number, running.digest),
-        Ok(None) | Err(release::ReleaseError::DevelopmentBuild) => println!("release development"),
+        Ok(Some(running)) => {
+            print_line(format!("release {} ({})", running.number, running.digest))?
+        }
+        Ok(None) | Err(release::ReleaseError::DevelopmentBuild) => {
+            print_line("release development")?
+        }
         Err(error) => return Err(error.into()),
     }
     match release::release_key_ids()? {
-        Some((ed25519, ml_dsa_65)) => println!("release key {ed25519} {ml_dsa_65}"),
-        None => println!("release key none (development build)"),
+        Some((ed25519, ml_dsa_65)) => print_line(format!("release key {ed25519} {ml_dsa_65}")),
+        None => print_line("release key none (development build)"),
     }
-    Ok(())
-}
-
-/// One thread fewer than the cores, never fewer than one, as the engine's
-/// own tests choose (specs/0004).
-fn default_threads() -> Result<NonZeroU32, CliError> {
-    let cores = std::thread::available_parallelism().map_err(|source| CliError::Io {
-        action: "read the core count of",
-        path: PathBuf::from("this machine"),
-        source,
-    })?;
-    let threads = u32::try_from(cores.get().saturating_sub(1).max(1)).unwrap_or(1);
-    Ok(NonZeroU32::new(threads).unwrap_or(NonZeroU32::MIN))
-}
-
-async fn list(arguments: &[String]) -> Result<(), CliError> {
-    let options = Options::parse(arguments)?;
-    let mut client = connect(&options).await?;
-    let body = client.request_json("GET", "/v1/models", None).await?;
-    let empty = Vec::new();
-    let models = body["data"].as_array().unwrap_or(&empty);
-    if models.is_empty() {
-        println!("no models; import one with `anet import <file> --name <name> --version 1`");
-    }
-    for model in models {
-        println!(
-            "{:<32} v{:<4} {:<10} {:>8} MB  {:>8} MB reserved  {}",
-            model["id"].as_str().unwrap_or("?"),
-            model["version"],
-            model["owned_by"].as_str().unwrap_or("?"),
-            model["bytes"].as_u64().unwrap_or(0) / 1_000_000,
-            model["estimated_bytes"].as_u64().unwrap_or(0) / 1_000_000,
-            if model["loaded"] == true {
-                "loaded"
-            } else {
-                ""
-            }
-        );
-    }
-    Ok(())
 }
 
 /// `anet rerank` (specs/0149, RRK-14): each document's score against the
@@ -1007,6 +954,7 @@ async fn rerank(arguments: &[String]) -> Result<(), CliError> {
     if let Some(model) = &options.model {
         request = request.model(model.clone());
     }
+    service_control::ensure_own_service(&options).await?;
     let mut client = connect(&options).await?;
     let reranked = client.rerank(&request).await?;
     for result in &reranked.results {
@@ -1016,7 +964,7 @@ async fn rerank(arguments: &[String]) -> Result<(), CliError> {
                 result.index
             ))
         })?;
-        println!(
+        print_line(format!(
             "{:.4}  [{}]{}  {}",
             result.relevance_score,
             result.index,
@@ -1026,31 +974,7 @@ async fn rerank(arguments: &[String]) -> Result<(), CliError> {
                 ""
             },
             document
-        );
-    }
-    Ok(())
-}
-
-async fn status(arguments: &[String]) -> Result<(), CliError> {
-    let options = Options::parse(arguments)?;
-    let mut client = connect(&options).await?;
-    let body = client.request_json("GET", "/v1/status", None).await?;
-    println!("uptime: {} s", body["uptime_seconds"]);
-    println!(
-        "budget: {} MB reserved of {} MB, {} threads",
-        body["reserved_bytes"].as_u64().unwrap_or(0) >> 20,
-        body["budget_bytes"].as_u64().unwrap_or(0) >> 20,
-        body["threads"]
-    );
-    println!("waiting requests: {}", body["waiting"]);
-    let empty = Vec::new();
-    for model in body["loaded"].as_array().unwrap_or(&empty) {
-        println!(
-            "loaded: {} ({} in flight, idle {} s)",
-            model["name"].as_str().unwrap_or("?"),
-            model["in_flight"],
-            model["idle_seconds"]
-        );
+        ))?;
     }
     Ok(())
 }
@@ -1060,11 +984,11 @@ async fn status(arguments: &[String]) -> Result<(), CliError> {
 async fn board(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
     let [command, file] = options.positional.as_slice() else {
-        return Err(CliError::Usage("usage: anet board key <file>".to_string()));
+        return Err(CliError::Usage("anet board takes `key <file>`".to_string()));
     };
     if command != "key" {
         return Err(CliError::Usage(format!(
-            "unknown board command {command}; usage: anet board key <file>"
+            "anet board takes `key <file>`, not {command:?}"
         )));
     }
     let mut client = connect(&options).await?;
@@ -1088,7 +1012,7 @@ async fn board(arguments: &[String]) -> Result<(), CliError> {
         path: PathBuf::from(file),
         source,
     })?;
-    println!("wrote the site's device key to {file}");
+    print_line(format!("wrote the site's device key to {file}"))?;
     Ok(())
 }
 
@@ -1102,7 +1026,7 @@ async fn send_signed_bundle(
     let envelope_path = directory.join(anet_trust::ENVELOPE_FILE_NAME);
     let envelope = std::fs::read(&envelope_path).map_err(io_error("read", &envelope_path))?;
     let manifest = anet_trust::envelope::unverified_manifest(&envelope).map_err(|error| {
-        CliError::Usage(format!(
+        CliError::Failed(format!(
             "{} is not a bundle envelope: {error}",
             envelope_path.display()
         ))
@@ -1112,7 +1036,7 @@ async fn send_signed_bundle(
         let path = directory.join(&file.name);
         let bytes = std::fs::read(&path).map_err(io_error("read", &path))?;
         if bytes.len() as u64 != file.size {
-            return Err(CliError::Usage(format!(
+            return Err(CliError::Failed(format!(
                 "{} holds {} bytes; its manifest lists {}",
                 path.display(),
                 bytes.len(),
@@ -1139,13 +1063,13 @@ async fn send_signed_bundle(
     } else {
         "imported"
     };
-    println!(
+    print_line(format!(
         "{} {} v{} from {} {outcome}",
         answer["digest"].as_str().unwrap_or("?"),
         answer["role"].as_str().unwrap_or("?"),
         answer["version"],
         answer["signer"].as_str().unwrap_or("?"),
-    );
+    ))?;
     Ok(())
 }
 
@@ -1157,7 +1081,7 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
                 "--from-ollama copies every model of that store under its own name; it takes no file, --name or --version".to_string(),
             ));
         }
-        pull::ensure_ready(&options)?;
+        service_control::ensure_site(&options).await?;
         return pull::import_local_store(&options).await;
     }
     let file = options.positional.first().ok_or_else(|| {
@@ -1178,10 +1102,10 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
                 "a signed bundle carries its own name, version and role; --name, --version, --role, --projector, --drafter, --for-board and --ports are for a model file".to_string(),
             ));
         }
+        service_control::ensure_site(&options).await?;
         return send_signed_bundle(&options, Path::new(file), "/v1/bundles").await;
     }
     let split = split_parts_of(Path::new(file))?;
-    let mut client = connect(&options).await?;
     // Without --name the file's own name is used, a split model's without
     // its part number, and without --version the service takes the store's
     // next free one (specs/0147, TWI-13); both are said below.
@@ -1220,6 +1144,8 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
             import.parts.len()
         );
     }
+    service_control::ensure_site(&options).await?;
+    let mut client = connect(&options).await?;
     let imported = client.import_model(&import).await?;
     let (Some(version), Some(role), Some(digest)) = (
         imported["version"].as_u64(),
@@ -1231,13 +1157,16 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
         ))
         .into());
     };
-    println!("imported {name} v{version} ({role}) as {digest}");
+    print_line(format!("imported {name} v{version} ({role}) as {digest}"))?;
     Ok(())
 }
 
 async fn typed(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
     let positional: Vec<&str> = options.positional.iter().map(String::as_str).collect();
+    if !positional.is_empty() {
+        service_control::ensure_own_service(&options).await?;
+    }
     match positional.as_slice() {
         ["import", directory] => typed_import(&options, Path::new(directory)).await,
         ["list"] => typed_list(&options).await,
@@ -1261,13 +1190,13 @@ async fn typed_import(options: &Options, directory: &Path) -> Result<(), CliErro
         let path = entry.path();
         let metadata = std::fs::symlink_metadata(&path).map_err(io_error("inspect", &path))?;
         if !metadata.is_file() {
-            return Err(CliError::Usage(format!(
+            return Err(CliError::Failed(format!(
                 "{} is not a regular file; a model directory holds only its files",
                 path.display()
             )));
         }
         let file_name = entry.file_name().into_string().map_err(|_| {
-            CliError::Usage(format!("{} has a name that is not Unicode", path.display()))
+            CliError::Failed(format!("{} has a name that is not Unicode", path.display()))
         })?;
         entries.push((file_name, path, metadata.len()));
     }
@@ -1282,7 +1211,7 @@ async fn typed_import(options: &Options, directory: &Path) -> Result<(), CliErro
             .collect::<Vec<_>>(),
     });
     let mut body =
-        serde_json::to_vec(&header).map_err(|error| CliError::Usage(error.to_string()))?;
+        serde_json::to_vec(&header).map_err(|error| CliError::Failed(error.to_string()))?;
     let header_length = body.len();
     for (_, path, size) in &entries {
         let bytes = std::fs::read(path).map_err(io_error("read", path))?;
@@ -1308,12 +1237,12 @@ async fn typed_import(options: &Options, directory: &Path) -> Result<(), CliErro
             body,
         )
         .await?;
-    println!(
+    print_line(format!(
         "{} v{} imported as {}",
         answer["name"].as_str().unwrap_or("?"),
         answer["version"],
         answer["digest"].as_str().unwrap_or("?")
-    );
+    ))?;
     Ok(())
 }
 
@@ -1322,13 +1251,13 @@ async fn typed_list(options: &Options) -> Result<(), CliError> {
     let listed = client.request_json("GET", "/v1/typed/models", None).await?;
     let empty = Vec::new();
     for model in listed["data"].as_array().unwrap_or(&empty) {
-        println!(
+        print_line(format!(
             "{} {:<32} v{:<4} {}",
             if model["loaded"] == true { "*" } else { " " },
             model["name"].as_str().unwrap_or("?"),
             model["version"],
             model["digest"].as_str().unwrap_or("?"),
-        );
+        ))?;
     }
     Ok(())
 }
@@ -1338,7 +1267,7 @@ async fn typed_load(options: &Options, name: &str, action: &str) -> Result<(), C
     client
         .request_json("POST", &format!("/v1/typed/models/{name}/{action}"), None)
         .await?;
-    println!("{name}: {action} done");
+    print_line(format!("{name}: {action} done"))?;
     Ok(())
 }
 
@@ -1685,7 +1614,7 @@ mod tests {
         std::fs::set_permissions(&authority, std::fs::Permissions::from_mode(0o644)).unwrap();
         let readable = network_config(&options(&all)).err();
         assert!(
-            matches!(&readable, Some(CliError::Usage(message)) if message.contains("readable by it alone")),
+            matches!(&readable, Some(CliError::Failed(message)) if message.contains("readable by it alone")),
             "{readable:?}"
         );
     }

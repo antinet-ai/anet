@@ -1,0 +1,421 @@
+//! Every command's name, usage and explanation (specs/0156, CMD-1, CMD-4).
+//! `anet help`, `--help`, the suggestion for a mistyped command and the
+//! prompt read this one table, so no command exists without its help.
+
+use std::fmt::Write;
+
+pub struct CommandHelp {
+    pub name: &'static str,
+    pub purpose: &'static str,
+    /// Each way to write the command, after `anet`.
+    pub usage: &'static [&'static str],
+    pub explanation: &'static str,
+    /// Whether it runs in the prompt as it does in a shell (specs/0153,
+    /// TCH-21). `serve`, `chat` and `help` have a form of their own there.
+    pub in_prompt: bool,
+}
+
+const SITE_OPTIONS: &str = "\
+Options of every command that asks the service:
+  --as <person>     run as this person; the password is read from the terminal
+  --home <dir>      the site's folder, instead of $ANET_HOME or your account's own
+  --socket <path>   the service's socket or pipe, instead of the site's or $ANET_SOCKET";
+
+pub const COMMANDS: &[CommandHelp] = &[
+    CommandHelp {
+        name: "pull",
+        purpose: "download a model",
+        usage: &["pull <model>"],
+        explanation: "\
+<model> is a name from the release's catalog, such as qwen3:4b, or
+hf.co/<owner>/<repository> for any other GGUF model. The file is checked
+against its publisher's digest, then checked again and signed by the service.
+On a machine with no site, a personal one is set up first.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "chat",
+        purpose: "chat with a model, downloading it first if needed",
+        usage: &["chat <model> [prompt] [--system <text>] [--max-tokens <n>] [--think]"],
+        explanation: "\
+Without a prompt it opens a conversation in the terminal. A prompt, or a
+message piped in, is sent once and its answer printed.
+  --system <text>    the system prompt
+  --max-tokens <n>   the longest answer
+  --think            let a model that can think do so before it answers",
+        in_prompt: false,
+    },
+    CommandHelp {
+        name: "run",
+        purpose: "the same as anet chat",
+        usage: &["run <model> [prompt]"],
+        explanation: "See anet help chat.",
+        in_prompt: false,
+    },
+    CommandHelp {
+        name: "list",
+        purpose: "the models on this machine",
+        usage: &["list"],
+        explanation: "\
+MEMORY is what a model takes when it is loaded with the site's settings.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "show",
+        purpose: "what one model is",
+        usage: &["show <model>"],
+        explanation: "Its kind, family, size, quantization, context length and who signed it.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "ps",
+        purpose: "the models loaded now",
+        usage: &["ps"],
+        explanation: "\
+With the memory each takes, how long it has been idle and how many requests it
+is answering.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "rm",
+        purpose: "remove models from this machine",
+        usage: &["rm <model>..."],
+        explanation: "\
+Removes every stored version of each model, unloading it first. A model that is
+answering a request is refused.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "stop",
+        purpose: "unload a model, or stop the service",
+        usage: &["stop <model>", "stop"],
+        explanation: "\
+With a model, frees its memory; the next message loads it again. Alone, stops a
+personal site's service once the requests in progress are answered; the next
+command that needs it starts it again. A system service is stopped with the
+operating system's service manager.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "status",
+        purpose: "the service, its memory and what is loaded",
+        usage: &["status"],
+        explanation: "It does not start a service that is not running.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "rerank",
+        purpose: "score documents against a query",
+        usage: &["rerank <query> <document>... [--model <reranker>]"],
+        explanation: "\
+Prints the documents best first. --model is needed only when the site holds
+several rerankers.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "import",
+        purpose: "add a model file you already have",
+        usage: &[
+            "import <model file> [--name <name>] [--version <n>] [--role explanation|embedding|reranking|micro-chat]\n              [--projector <mmproj gguf>] [--drafter <draft gguf>]",
+            "import <signed bundle directory>",
+            "import --from-ollama",
+            "import <model.tflite|model.micro-trees> --for-board --ports <ports.json> --role <task> [--name <name>] [--version <n>]",
+        ],
+        explanation: "\
+A GGUF file is checked and signed by the service. It takes the file's own name
+and the next free version unless told otherwise, and a split model is named by
+its first part. A directory is a bundle already signed by a key the site
+trusts, and is sent as it is. --from-ollama copies every model of an Ollama
+store on this machine. --for-board imports a task's model for a board.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "typed",
+        purpose: "typed-decision models: import, list, load, unload",
+        usage: &[
+            "typed import <model directory> --name <name> --version <n> [--description <text>]",
+            "typed list",
+            "typed load <name>",
+            "typed unload <name>",
+        ],
+        explanation: "\
+The directory holds one .onnx graph, its weight files, tokenizer.json,
+decision.json and, optionally, calibration.json; the service signs it with the
+site key.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "board",
+        purpose: "the device key a board's firmware is built with",
+        usage: &["board key <file>"],
+        explanation: "Writes the site's 32-byte device key to <file>.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "setup",
+        purpose: "set up a site",
+        usage: &[
+            "setup [--home <dir>]",
+            "setup --enterprise [--admin <name>] [--home <dir>]",
+        ],
+        explanation: "\
+A personal site needs no name or password: you sign in as your computer
+account. anet pull and anet chat set one up on their own.
+With --enterprise, the site has people with passwords and roles. It creates the
+first SecurityAdmin, or turns a personal site into an enterprise one and keeps
+its models, and prints once the two keys the site's auditor needs.
+The home is --home, else $ANET_HOME, else anet/site in the platform's data
+folder, or ~/.anet where an older site already is.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "serve",
+        purpose: "run the service in this terminal",
+        usage: &[
+            "serve [--home <dir> | --store <dir> --access <dir> --log-dir <dir> --site-key-file <file> [--records <dir>]]\n             [--vendor-keys <public key file>=<roles>]... [--socket <path>] [--socket-group <group>]\n             [--memory-mib <n>] [--threads <n>] [--worker <anet-worker file> [--worker-cgroup <dir>]]\n             [--listen <ip:port> --tls-certificate <pem chain> --tls-key <pem key> [--tls-client-authority <pem>] [--console <dir>]]\n             [--typed-runner <anet-typed file>] [--npu-card-worker <anet-npu-card file> --npu-card-cgroup <dir>]\n             [--lm-worker <anet-lm-worker file> --lm-cgroup <dir>]\n             [--npu-lm-worker <anet-npu-lm-worker file> --npu-lm-cgroup <dir>]\n             [--board-port <serial port>]",
+        ],
+        explanation: "\
+Serves the site in the home until Ctrl-C or anet stop.
+  --memory-mib              hold the models to this much memory, instead of a share
+                            of the machine's (three quarters on a personal site,
+                            half on any other)
+  --threads                 the threads models may use, instead of all cores but one
+  --vendor-keys             trust a vendor's key for the roles after `=`: role
+                            names, prefixes such as detector-*, or * for all
+  --socket-group            let one group's members open the socket (Unix)
+  --worker, --worker-cgroup run language models in a worker process, capped under
+                            a cgroup directory the site delegated (Linux)
+  --listen, --tls-...       serve other machines over TLS, with the console
+  --typed-runner            run typed-decision models with that executable
+  --npu-card-worker         run models compiled for an NPU card (Linux)
+  --lm-worker               run language models in OpenVINO IR on the site's
+                            device setting: cpu, gpu or npu (Linux)
+  --npu-lm-worker           run language models in the AMD NPU format (Linux)
+  --board-port              the serial port of a board
+With the folders given one by one, --records names the decision records;
+without it the service holds no decision loop.",
+        in_prompt: false,
+    },
+    CommandHelp {
+        name: "service",
+        purpose: "install or remove the system service",
+        usage: &[
+            "service install [--admin <name>] [--memory-mib <n>] [--threads <n>]\n              [--with-host-helper [--host-network nmcli|netplan --host-interface <name>...]\n               [--host-time] [--host-reboot] [--host-output <pin>...]]",
+            "service uninstall",
+        ],
+        explanation: "\
+Run as root (Administrator on Windows) from an unpacked signed release. It
+installs that release, creates the account anet, sets up an enterprise site in
+/var/lib/anet (%ProgramData%\\anet) and starts the service with its memory and
+threads capped, at half the machine's memory unless --memory-mib says otherwise.
+Uninstalling keeps the site.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "update",
+        purpose: "install a newer release, or go back one",
+        usage: &["update <release folder>", "update rollback"],
+        explanation: "\
+The new release is checked against the release key. If it does not start, the
+old one is put back.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "audit",
+        purpose: "a personal site's auditor keys",
+        usage: &["audit keys"],
+        explanation: "Prints the two logs' initial keys, which anet-audit verify needs.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "version",
+        purpose: "this build and its release key",
+        usage: &["version"],
+        explanation: "anet --version answers the same.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "help",
+        purpose: "help on a command",
+        usage: &["help", "help <command>", "help --all"],
+        explanation: "anet <command> --help answers the same as anet help <command>.",
+        in_prompt: false,
+    },
+];
+
+/// The commands that ask no service, whose help leaves out its options.
+const WITHOUT_SERVICE: [&str; 7] = [
+    "setup", "serve", "service", "update", "audit", "version", "help",
+];
+
+/// Words people type for a command that has another name here.
+const OTHER_WORDS: [(&str, &str); 10] = [
+    ("ls", "list"),
+    ("models", "list"),
+    ("remove", "rm"),
+    ("delete", "rm"),
+    ("uninstall", "service"),
+    ("download", "pull"),
+    ("install", "pull"),
+    ("unload", "stop"),
+    ("info", "show"),
+    ("start", "serve"),
+];
+
+pub fn command(name: &str) -> Option<&'static CommandHelp> {
+    COMMANDS.iter().find(|command| command.name == name)
+}
+
+/// The names of the commands that run in the prompt.
+pub fn prompt_commands() -> impl Iterator<Item = &'static str> {
+    COMMANDS
+        .iter()
+        .filter(|command| command.in_prompt)
+        .map(|command| command.name)
+}
+
+/// `anet help <command>`.
+pub fn command_text(command: &CommandHelp) -> String {
+    let mut text = usage_lines(command);
+    let mut purpose = command.purpose.chars();
+    if let Some(first) = purpose.next() {
+        // Writing into a String cannot fail.
+        let _ = write!(text, "\n{}{}.\n", first.to_uppercase(), purpose.as_str());
+    }
+    text.push_str(command.explanation);
+    text.push('\n');
+    if !WITHOUT_SERVICE.contains(&command.name) {
+        text.push('\n');
+        text.push_str(SITE_OPTIONS);
+        text.push('\n');
+    }
+    text
+}
+
+fn usage_lines(command: &CommandHelp) -> String {
+    let mut text = String::from("usage:\n");
+    for usage in command.usage {
+        text.push_str("  anet ");
+        text.push_str(usage);
+        text.push('\n');
+    }
+    text
+}
+
+/// `anet help --all`.
+pub fn every_command_text() -> String {
+    let mut text = String::from("usage:\n");
+    for command in COMMANDS {
+        for usage in command.usage {
+            text.push_str("  anet ");
+            text.push_str(usage);
+            text.push('\n');
+        }
+    }
+    text.push_str("\nanet help <command> explains one command.\n\n");
+    text.push_str(SITE_OPTIONS);
+    text.push('\n');
+    text
+}
+
+/// What is said of a word that names no command (CMD-4).
+pub fn unknown_command(word: &str) -> String {
+    match closest_command(word) {
+        Some(close) => format!("there is no command {word:?}; did you mean `anet {close}`?"),
+        None => format!("there is no command {word:?}"),
+    }
+}
+
+fn closest_command(word: &str) -> Option<&'static str> {
+    let word = word.to_ascii_lowercase();
+    if let Some((_, meant)) = OTHER_WORDS.iter().find(|(other, _)| *other == word) {
+        return Some(meant);
+    }
+    COMMANDS
+        .iter()
+        .map(|command| (edits_between(&word, command.name), command.name))
+        .filter(|(edits, name)| *edits <= 2 && *edits < name.len().min(word.len()))
+        .min_by_key(|(edits, _)| *edits)
+        .map(|(_, name)| name)
+}
+
+/// The single-character edits between two words, a swap of neighbours
+/// counting as one, since that is how most words are mistyped.
+fn edits_between(from: &str, to: &str) -> usize {
+    let from: Vec<char> = from.chars().collect();
+    let to: Vec<char> = to.chars().collect();
+    let mut table = vec![vec![0usize; to.len() + 1]; from.len() + 1];
+    for (index, row) in table.iter_mut().enumerate() {
+        row[0] = index;
+    }
+    for (index, cell) in table[0].iter_mut().enumerate() {
+        *cell = index;
+    }
+    for i in 1..=from.len() {
+        for j in 1..=to.len() {
+            let substituted = table[i - 1][j - 1] + usize::from(from[i - 1] != to[j - 1]);
+            let mut edits = substituted
+                .min(table[i - 1][j] + 1)
+                .min(table[i][j - 1] + 1);
+            let swapped = i > 1 && j > 1 && from[i - 1] == to[j - 2] && from[i - 2] == to[j - 1];
+            if swapped {
+                edits = edits.min(table[i - 2][j - 2] + 1);
+            }
+            table[i][j] = edits;
+        }
+    }
+    table[from.len()][to.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mistyped_command_is_answered_with_the_one_meant() {
+        for (typed, meant) in [
+            ("lst", "list"),
+            ("ls", "list"),
+            ("pul", "pull"),
+            ("chta", "chat"),
+            ("stauts", "status"),
+            ("delete", "rm"),
+            ("RM", "rm"),
+        ] {
+            assert_eq!(closest_command(typed), Some(meant), "{typed}");
+        }
+        for typed in ["quantise", "xx", ""] {
+            assert_eq!(closest_command(typed), None, "{typed}");
+        }
+        assert_eq!(
+            unknown_command("lst"),
+            "there is no command \"lst\"; did you mean `anet list`?"
+        );
+    }
+
+    #[test]
+    fn every_command_is_named_once_and_explained() {
+        for (index, command) in COMMANDS.iter().enumerate() {
+            assert!(
+                COMMANDS[index + 1..]
+                    .iter()
+                    .all(|other| other.name != command.name),
+                "{}",
+                command.name
+            );
+            let text = command_text(command);
+            assert!(
+                text.starts_with(&format!("usage:\n  anet {}", command.name)),
+                "{text}"
+            );
+            assert!(!command.explanation.is_empty(), "{}", command.name);
+            assert!(every_command_text().contains(command.usage[0]));
+        }
+        for name in WITHOUT_SERVICE {
+            assert!(command(name).is_some(), "{name}");
+        }
+        for (_, meant) in OTHER_WORDS {
+            assert!(command(meant).is_some(), "{meant}");
+        }
+    }
+}

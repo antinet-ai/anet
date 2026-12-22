@@ -1,7 +1,8 @@
 //! What a typed line asks for (TCH-11, TCH-12, TCH-21, TCH-23, TCH-24): a
 //! message, a chat command, or an `anet` command run in place.
 
-use super::commands::{RUNNABLE, split_command_line};
+use super::commands::split_command_line;
+use crate::help::prompt_commands;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command<'line> {
@@ -70,14 +71,16 @@ fn named_command<'line>(word: &str, rest: &'line str) -> Option<Command<'line>> 
     match word {
         "model" | "chat" => Some(Command::Model(rest)),
         "serve" => Some(Command::Serve(rest)),
-        runnable if RUNNABLE.contains(&runnable) => Some(match split_command_line(rest) {
-            Ok(arguments) => Command::Run(
-                std::iter::once(runnable.to_string())
-                    .chain(arguments)
-                    .collect(),
-            ),
-            Err(why) => Command::Invalid(why),
-        }),
+        runnable if prompt_commands().any(|name| name == runnable) => {
+            Some(match split_command_line(rest) {
+                Ok(arguments) => Command::Run(
+                    std::iter::once(runnable.to_string())
+                        .chain(arguments)
+                        .collect(),
+                ),
+                Err(why) => Command::Invalid(why),
+            })
+        }
         _ => None,
     }
 }
@@ -101,7 +104,7 @@ pub fn help_text() -> String {
          Every anet command runs here too, as /<command> or anet <command>:\n\
          {}.\n\
          Ctrl-C stops a reply or a command. A line that starts with a space is sent as a message.\n",
-        RUNNABLE.join(", ")
+        prompt_commands().collect::<Vec<_>>().join(", ")
     )
 }
 

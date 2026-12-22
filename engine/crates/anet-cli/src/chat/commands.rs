@@ -2,16 +2,10 @@
 //! and which model a message goes to when none was named (TCH-20).
 
 use super::interrupts::Interrupts;
-use crate::{CliError, Options, pull};
+use crate::service_control::ensure_site;
+use crate::{CliError, Options};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-
-/// The commands that run in the prompt as they do in a shell. `serve` and
-/// `chat` are read apart, since both would hold the prompt.
-pub const RUNNABLE: [&str; 12] = [
-    "pull", "list", "status", "import", "rerank", "typed", "board", "audit", "setup", "service",
-    "update", "version",
-];
 
 /// The roles a model answers a conversation in.
 const CHAT_ROLES: [&str; 2] = ["explanation", "micro-chat"];
@@ -145,7 +139,7 @@ pub async fn run_anet_command(
 /// `/serve` with no options: the personal site's service is started if it
 /// is not running, and where it answers is said once it does (TCH-24).
 pub async fn serve_in_background(options: &Options) -> Result<String, CliError> {
-    tokio::task::block_in_place(|| pull::ensure_ready(options))?;
+    ensure_site(options).await?;
     let socket = options.socket()?;
     anet_client::Client::connect(&anet_client::ConnectOptions {
         socket: Some(socket.clone()),
@@ -153,7 +147,7 @@ pub async fn serve_in_background(options: &Options) -> Result<String, CliError> 
     })
     .await
     .map_err(|error| {
-        CliError::Usage(format!(
+        CliError::Failed(format!(
             "no service answers on {} ({error}); a site's system service starts with `anet service install`",
             socket.display()
         ))

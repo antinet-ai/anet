@@ -121,7 +121,9 @@ impl Session<'_> {
 pub(super) fn keeps_the_connection(error: &CliError) -> bool {
     matches!(
         error,
-        CliError::Client(AnetError::Refused { .. } | AnetError::Request(_)) | CliError::Usage(_)
+        CliError::Client(AnetError::Refused { .. } | AnetError::Request(_))
+            | CliError::Usage(_)
+            | CliError::Failed(_)
     )
 }
 

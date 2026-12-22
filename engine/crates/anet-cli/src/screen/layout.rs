@@ -61,11 +61,12 @@ enum Line {
     Command(&'static str, &'static str),
 }
 
-const START_COMMANDS: [(&str, &str); 4] = [
+const START_COMMANDS: [(&str, &str); 5] = [
     ("anet pull <model>", "download a model"),
     ("anet chat <model>", "chat in the terminal"),
-    ("anet serve", "run the service and its APIs"),
     ("anet list", "the models on this machine"),
+    ("anet rm <model>", "remove a model"),
+    ("anet serve", "run the service and its APIs"),
 ];
 
 #[cfg(not(windows))]
@@ -98,6 +99,7 @@ pub fn write_start_screen(
     ];
     lines.extend(START_COMMANDS.map(|(command, note)| Line::Command(command, note)));
     lines.push(Line::Blank);
+    lines.push(Line::Command("anet help <command>", "how one is used"));
     lines.push(Line::Command("anet help --all", "every command"));
     write_beside_mark(out, &lines, columns, styled)
 }

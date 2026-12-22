@@ -12,7 +12,9 @@ mod printer;
 mod session;
 mod turn;
 
+use crate::output::stdout_error;
 use crate::screen::Output;
+use crate::service_control::ensure_site;
 use crate::{CliError, Options, connect, pull};
 use anet_client::Client;
 use conversation::Conversation;
@@ -36,7 +38,11 @@ enum Asking {
 pub async fn chat(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
     let (model_text, asking) = match options.positional.as_slice() {
-        [] => return Err(CliError::Usage("the model name is required".to_string())),
+        [] => {
+            return Err(CliError::Usage(
+                "anet chat needs a model, such as qwen3:4b".to_string(),
+            ));
+        }
         [model] if std::io::stdin().is_terminal() => (model.clone(), Asking::Conversation),
         [model] => {
             // Read before any site, service or model is touched, so an empty
@@ -57,7 +63,7 @@ pub async fn chat(arguments: &[String]) -> Result<(), CliError> {
             ));
         }
     };
-    pull::ensure_ready(&options)?;
+    ensure_site(&options).await?;
     let mut client = connect(&options).await?;
     // From here Ctrl-C belongs to the chat; before, it ends the command as
     // it always has, while a password may be read with echo off.
@@ -150,14 +156,6 @@ fn write_out(text: &str) -> Result<(), CliError> {
         .write_all(text.as_bytes())
         .and_then(|()| stdout.flush())
         .map_err(stdout_error)
-}
-
-fn stdout_error(source: std::io::Error) -> CliError {
-    CliError::Io {
-        action: "write to",
-        path: PathBuf::from("stdout"),
-        source,
-    }
 }
 
 fn terminal_error(action: &'static str) -> impl FnOnce(std::io::Error) -> CliError {

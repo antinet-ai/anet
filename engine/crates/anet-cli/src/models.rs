@@ -1,0 +1,409 @@
+//! The everyday commands on the store's models and the service (specs/0156,
+//! CMD-6 to CMD-10, CMD-16): `list`, `show`, `ps`, `rm`, `stop` and
+//! `status`.
+
+use crate::output::{file_size, memory_size, print_line, time_span};
+use crate::screen::printable;
+use crate::service_control::{
+    ensure_own_service, own_service_is_stopped, requests_in_progress, stop_service,
+};
+use crate::{CliError, Options, connect, local_name};
+use anet_client::AnetError;
+use serde_json::Value;
+use std::time::Duration;
+
+const GAP: &str = "   ";
+
+/// What `anet ps` and `anet status` say of a personal site whose service is
+/// not running, which they do not start (CMD-12).
+const NOT_RUNNING: &str = "the service is not running; it starts with the next command that needs it, such as `anet chat <model>`";
+
+/// A model's role in the words of the person who uses it.
+fn kind(model: &Value) -> &str {
+    match model["role"].as_str() {
+        Some("explanation") => "chat",
+        Some("reranking") => "reranker",
+        Some("micro-chat") => "board chat",
+        Some("transcription") => "speech",
+        Some(role) => role,
+        None => "",
+    }
+}
+
+fn bytes(model: &Value, field: &str) -> u64 {
+    model[field].as_u64().unwrap_or(0)
+}
+
+/// Rows under a heading, each column as wide as its widest cell.
+fn table(heading: &[&str], rows: &[Vec<String>]) -> String {
+    let mut widths: Vec<usize> = heading.iter().map(|title| title.chars().count()).collect();
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    let titles: Vec<String> = heading.iter().map(|title| title.to_string()).collect();
+    std::iter::once(&titles)
+        .chain(rows)
+        .map(|row| {
+            let cells: Vec<String> = row
+                .iter()
+                .zip(&widths)
+                .map(|(cell, width)| format!("{cell:<width$}"))
+                .collect();
+            cells.join(GAP).trim_end().to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The one model a command was given, by the name the store holds it under.
+fn one_model(options: &Options, command: &str) -> Result<String, CliError> {
+    match options.positional.as_slice() {
+        [model] => Ok(local_name(model)),
+        [] => Err(CliError::Usage(format!("anet {command} needs a model"))),
+        _ => Err(CliError::Usage(format!("anet {command} takes one model"))),
+    }
+}
+
+fn takes_no_arguments(options: &Options, command: &str) -> Result<(), CliError> {
+    match options.positional.first() {
+        None => Ok(()),
+        Some(extra) => Err(CliError::Usage(format!(
+            "anet {command} takes no argument {extra:?}"
+        ))),
+    }
+}
+
+fn find<'a>(models: &'a [Value], name: &str) -> Result<&'a Value, CliError> {
+    models
+        .iter()
+        .find(|model| model["id"] == name)
+        .ok_or_else(|| {
+            CliError::Failed(format!(
+                "{name} is not on this machine; `anet list` shows what is"
+            ))
+        })
+}
+
+pub async fn list(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    takes_no_arguments(&options, "list")?;
+    ensure_own_service(&options).await?;
+    let models = connect(&options).await?.models().await?;
+    if models.is_empty() {
+        return print_line(
+            "no models on this machine yet; `anet pull qwen3:4b` downloads one, and `anet import <file>` adds one you have",
+        );
+    }
+    print_line(listing(&models))
+}
+
+fn listing(models: &[Value]) -> String {
+    let rows: Vec<Vec<String>> = models
+        .iter()
+        .map(|model| {
+            vec![
+                printable(model["id"].as_str().unwrap_or("?")).into_owned(),
+                kind(model).to_string(),
+                file_size(bytes(model, "bytes")),
+                match bytes(model, "estimated_bytes") {
+                    // A model on a board takes none of this machine's memory.
+                    0 => "-".to_string(),
+                    reserved => memory_size(reserved),
+                },
+                if model["loaded"] == true {
+                    "loaded".to_string()
+                } else {
+                    String::new()
+                },
+            ]
+        })
+        .collect();
+    table(&["NAME", "KIND", "SIZE", "MEMORY", ""], &rows)
+}
+
+pub async fn show(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    let name = one_model(&options, "show")?;
+    ensure_own_service(&options).await?;
+    let models = connect(&options).await?.models().await?;
+    print_line(description(find(&models, &name)?))
+}
+
+/// Everything the service states about one model, leaving out what its file
+/// does not say (CMD-8).
+fn description(model: &Value) -> String {
+    let text = |field: &str| {
+        model[field]
+            .as_str()
+            .map(|value| printable(value).into_owned())
+    };
+    let media = model["media"]
+        .as_array()
+        .filter(|media| !media.is_empty())
+        .map(|media| {
+            media
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        });
+    let facts = [
+        ("name", text("id")),
+        ("kind", Some(kind(model).to_string())),
+        ("also reads", media),
+        ("family", text("family")),
+        ("parameters", text("parameter_size")),
+        ("quantization", text("quantization")),
+        (
+            "context",
+            model["context_length"]
+                .as_u64()
+                .map(|tokens| format!("{tokens} tokens")),
+        ),
+        ("size", Some(file_size(bytes(model, "bytes")))),
+        (
+            "memory",
+            Some(bytes(model, "estimated_bytes"))
+                .filter(|reserved| *reserved > 0)
+                .map(|reserved| format!("{} when loaded", memory_size(reserved))),
+        ),
+        (
+            "version",
+            model["version"].as_u64().map(|version| version.to_string()),
+        ),
+        ("signed by", text("owned_by")),
+        ("digest", text("digest")),
+    ];
+    let stated: Vec<String> = facts
+        .into_iter()
+        .filter_map(|(fact, value)| value.map(|value| format!("{fact:<12} {value}")))
+        .collect();
+    stated.join("\n")
+}
+
+pub async fn ps(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    takes_no_arguments(&options, "ps")?;
+    if own_service_is_stopped(&options)? {
+        return Err(CliError::Failed(NOT_RUNNING.to_string()));
+    }
+    let mut client = connect(&options).await?;
+    let status = client.status().await?;
+    let models = client.models().await?;
+    match status["loaded"].as_array() {
+        Some(loaded) if !loaded.is_empty() => print_line(loaded_listing(loaded, &models)),
+        _ => print_line("no model is loaded"),
+    }
+}
+
+fn loaded_listing(loaded: &[Value], models: &[Value]) -> String {
+    let rows: Vec<Vec<String>> = loaded
+        .iter()
+        .map(|running| {
+            let reserved = models
+                .iter()
+                .find(|model| model["id"] == running["name"])
+                .map_or(0, |model| bytes(model, "estimated_bytes"));
+            let answering = running["in_flight"].as_u64().unwrap_or(0);
+            vec![
+                printable(running["name"].as_str().unwrap_or("?")).into_owned(),
+                match reserved {
+                    0 => "-".to_string(),
+                    reserved => memory_size(reserved),
+                },
+                if answering > 0 {
+                    "-".to_string()
+                } else {
+                    idle_time(running)
+                },
+                answering.to_string(),
+            ]
+        })
+        .collect();
+    table(&["NAME", "MEMORY", "IDLE", "REQUESTS"], &rows)
+}
+
+fn idle_time(running: &Value) -> String {
+    time_span(Duration::from_secs(
+        running["idle_seconds"].as_u64().unwrap_or(0),
+    ))
+}
+
+/// `anet rm <model>...`: every name is looked up before any is removed
+/// (CMD-6).
+pub async fn rm(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    if options.positional.is_empty() {
+        return Err(CliError::Usage("anet rm needs a model".to_string()));
+    }
+    let mut names: Vec<String> = Vec::new();
+    for model in &options.positional {
+        let name = local_name(model);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    ensure_own_service(&options).await?;
+    let mut client = connect(&options).await?;
+    let models = client.models().await?;
+    for name in &names {
+        find(&models, name)?;
+    }
+    for name in &names {
+        let answer = client.remove_model(name).await?;
+        let versions = answer["removed"].as_array().map(Vec::len).ok_or_else(|| {
+            AnetError::Answer(format!("the removal names no removed versions: {answer}"))
+        })?;
+        print_line(match versions {
+            1 => format!("removed {name}"),
+            several => format!("removed {name}, {several} versions"),
+        })?;
+    }
+    Ok(())
+}
+
+/// `anet stop <model>` unloads it; `anet stop` ends a personal site's
+/// service (CMD-10).
+pub async fn stop(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    if options.positional.is_empty() {
+        return if stop_service(&options).await? {
+            print_line("the service is stopped")
+        } else {
+            print_line("the service is not running")
+        };
+    }
+    let name = one_model(&options, "stop")?;
+    if own_service_is_stopped(&options)? {
+        return print_line(format!("{name} is not loaded"));
+    }
+    let mut client = connect(&options).await?;
+    find(&client.models().await?, &name)?;
+    let answer = client.unload_model(&name).await?;
+    if answer["unloaded"] == true {
+        print_line(format!("unloaded {name}"))
+    } else {
+        print_line(format!("{name} is not loaded"))
+    }
+}
+
+pub async fn status(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    takes_no_arguments(&options, "status")?;
+    if own_service_is_stopped(&options)? {
+        return Err(CliError::Failed(NOT_RUNNING.to_string()));
+    }
+    let status = connect(&options).await?.status().await?;
+    print_line(service_status(&status))
+}
+
+fn service_status(status: &Value) -> String {
+    let release = match (status["release"].as_u64(), status["build"].as_str()) {
+        (Some(release), _) => format!("release {release}"),
+        (None, Some(_)) => "development build".to_string(),
+        (None, None) => "older release".to_string(),
+    };
+    let up = Duration::from_secs(status["uptime_seconds"].as_u64().unwrap_or(0));
+    let mut lines = vec![format!("service: anet {release}, up {}", time_span(up))];
+    if let Some(profile) = status["profile"].as_str() {
+        lines.push(format!("site: {profile}"));
+    }
+    lines.extend([
+        format!(
+            "memory: {} of {} reserved",
+            memory_size(bytes(status, "reserved_bytes")),
+            memory_size(bytes(status, "budget_bytes"))
+        ),
+        format!("threads: {}", status["threads"]),
+        format!(
+            "requests: {} in progress or waiting",
+            requests_in_progress(status)
+        ),
+    ]);
+    for running in status["loaded"].as_array().into_iter().flatten() {
+        let name = printable(running["name"].as_str().unwrap_or("?")).into_owned();
+        lines.push(match running["in_flight"].as_u64().unwrap_or(0) {
+            0 => format!("loaded: {name}, idle {}", idle_time(running)),
+            answering => format!("loaded: {name}, answering {answering}"),
+        });
+    }
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn model() -> Value {
+        json!({
+            "id": "qwen3-4b", "role": "explanation", "bytes": 2_497_280_960u64,
+            "estimated_bytes": 3_865_470_566u64, "loaded": true, "version": 1,
+            "owned_by": "site", "digest": "ab12", "media": [],
+            "family": "qwen3", "parameters": 4_022_468_096u64, "parameter_size": "4B",
+            "quantization": "Q4_K_M", "context_length": 40960
+        })
+    }
+
+    #[test]
+    fn the_list_lines_up_under_its_heading() {
+        let board = json!({
+            "id": "codon", "role": "micro-chat", "bytes": 14_000_000,
+            "estimated_bytes": 0, "loaded": false
+        });
+        assert_eq!(
+            listing(&[model(), board]),
+            "NAME       KIND         SIZE     MEMORY\n\
+             qwen3-4b   chat         2.4 GB   3.6 GB   loaded\n\
+             codon      board chat   14 MB    -"
+        );
+    }
+
+    #[test]
+    fn a_model_is_shown_by_what_its_file_states() {
+        assert_eq!(
+            description(&model()),
+            "name         qwen3-4b\n\
+             kind         chat\n\
+             family       qwen3\n\
+             parameters   4B\n\
+             quantization Q4_K_M\n\
+             context      40960 tokens\n\
+             size         2.4 GB\n\
+             memory       3.6 GB when loaded\n\
+             version      1\n\
+             signed by    site\n\
+             digest       ab12"
+        );
+        let bare = json!({ "id": "m", "role": "transcription", "bytes": 10, "media": ["audio"] });
+        assert_eq!(
+            description(&bare),
+            "name         m\nkind         speech\nalso reads   audio\nsize         10 B"
+        );
+    }
+
+    #[test]
+    fn what_is_loaded_shows_its_memory_and_what_it_does() {
+        let loaded = [json!({ "name": "qwen3-4b", "in_flight": 0, "idle_seconds": 190 })];
+        assert_eq!(
+            loaded_listing(&loaded, &[model()]),
+            "NAME       MEMORY   IDLE    REQUESTS\nqwen3-4b   3.6 GB   3 min   0"
+        );
+        let status = json!({
+            "release": 14, "profile": "personal", "uptime_seconds": 7300,
+            "reserved_bytes": 3u64 << 30, "budget_bytes": 12u64 << 30, "threads": 9,
+            "waiting": 1, "loaded": [{ "name": "qwen3-4b", "in_flight": 2, "idle_seconds": 0 }]
+        });
+        assert_eq!(
+            service_status(&status),
+            "service: anet release 14, up 2 h\n\
+             site: personal\n\
+             memory: 3 GB of 12 GB reserved\n\
+             threads: 9\n\
+             requests: 3 in progress or waiting\n\
+             loaded: qwen3-4b, answering 2"
+        );
+    }
+}

@@ -10,6 +10,7 @@ use super::line::{self, Command};
 use super::turn::keeps_the_connection;
 use super::{dim, stdout_error, terminal_error, write_out};
 use crate::screen::{self, Output, ScreenFacts};
+use crate::service_control::ensure_site;
 use crate::{CliError, Options, connect, pull};
 use anet_client::Client;
 
@@ -133,7 +134,7 @@ impl Session<'_> {
             return Ok(client);
         }
         if !self.site_ready {
-            tokio::task::block_in_place(|| pull::ensure_ready(self.options))?;
+            ensure_site(self.options).await?;
             self.site_ready = true;
         }
         connect(self.options).await

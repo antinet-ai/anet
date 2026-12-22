@@ -4,6 +4,7 @@
 //! into an enterprise site with `anet setup --enterprise`.
 
 use crate::home::SiteHome;
+use crate::service_control::service_answers;
 use crate::setup::{
     check_home_is_new, move_into_place, read_admin_name, remove_created, remove_cut_off_staging,
     staging_home,
@@ -21,7 +22,6 @@ use anet_trust::{
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 const SOURCE: &str = "anet-cli";
 /// The site's one person, who holds every role.
@@ -32,20 +32,6 @@ const PERSONAL_MARKER: &str = "personal";
 /// The two logs' initial keys, readable by the owner's account only
 /// (TWI-3); an enterprise site hands them to its auditor instead.
 const AUDITOR_KEYS: &str = "auditor-keys";
-const SERVICE_LOG: &str = "service.log";
-const SERVICE_START_LIMIT: Duration = Duration::from_secs(60);
-/// A personal site's engine may use this share of the installed memory;
-/// the rest stays for the operating system and the person's other work.
-const PERSONAL_MEMORY_PERCENT: u64 = 75;
-
-/// The memory budget of a personal site's service, in MiB: three quarters
-/// of what is installed, and never less than the enterprise floor's share.
-pub fn personal_memory_mib(floor_mib: u64) -> Result<u64, CliError> {
-    let installed = anet_host::installed_memory_bytes()
-        .map_err(io_error("read", Path::new("the installed memory")))?;
-    Ok(((installed >> 20) * PERSONAL_MEMORY_PERCENT / 100).max(floor_mib))
-}
-
 pub fn is_personal(home: &SiteHome) -> bool {
     std::fs::symlink_metadata(home.root().join(PERSONAL_MARKER))
         .is_ok_and(|metadata| metadata.is_file())
@@ -64,7 +50,9 @@ pub fn socket_path(home: &SiteHome) -> Result<PathBuf, CliError> {
         let _ = home;
         match current_account()? {
             PeerAccount::Windows { sid } => Ok(PathBuf::from(format!(r"\\.\pipe\anet-{sid}"))),
-            other => Err(CliError::Usage(format!("{other} is not a Windows account"))),
+            other => Err(CliError::Failed(format!(
+                "{other} is not a Windows account"
+            ))),
         }
     }
 }
@@ -211,7 +199,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
 /// `anet-audit verify` needs (TWI-3).
 pub fn audit_keys(home: &SiteHome) -> Result<(), CliError> {
     if !is_personal(home) {
-        return Err(CliError::Usage(
+        return Err(CliError::Failed(
             "an enterprise site's auditor keys were handed to its auditor at setup and are not kept on the machine".to_string(),
         ));
     }
@@ -227,8 +215,8 @@ pub fn audit_keys(home: &SiteHome) -> Result<(), CliError> {
 /// taken off the machine, and the models, logs and records stay.
 pub fn become_enterprise(home: &SiteHome, admin: Option<&str>) -> Result<(), CliError> {
     if service_answers(&socket_path(home)?) {
-        return Err(CliError::Usage(
-            "stop the running anet service first; the site changes while nothing uses it"
+        return Err(CliError::Failed(
+            "stop the running service first with `anet stop`; the site changes while nothing uses it"
                 .to_string(),
         ));
     }
@@ -263,136 +251,4 @@ pub fn become_enterprise(home: &SiteHome, admin: Option<&str>) -> Result<(), Cli
         socket_path(home)?.display()
     );
     Ok(())
-}
-
-/// Whether a service answers on `socket`: a whole health request is sent,
-/// so the service can identify the caller and logs no refused peer.
-fn service_answers(socket: &Path) -> bool {
-    const HEALTH: &[u8] = b"GET /health HTTP/1.1\r\nHost: anet\r\nConnection: close\r\n\r\n";
-    let answer = |stream: &mut dyn ReadWrite| -> bool {
-        let mut status = [0u8; 12];
-        stream.write_all(HEALTH).is_ok()
-            && stream.read_exact(&mut status).is_ok()
-            && status.starts_with(b"HTTP/1.1 200")
-    };
-    #[cfg(unix)]
-    {
-        match std::os::unix::net::UnixStream::connect(socket) {
-            Ok(mut stream) => answer(&mut stream),
-            Err(_) => false,
-        }
-    }
-    #[cfg(windows)]
-    {
-        match std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(socket)
-        {
-            Ok(mut pipe) => answer(&mut pipe),
-            Err(_) => false,
-        }
-    }
-}
-
-trait ReadWrite: std::io::Read + Write {}
-impl<T: std::io::Read + Write> ReadWrite for T {}
-
-/// Windows gives a new process every inheritable handle its parent holds,
-/// so the detached service would keep this command's standard output open,
-/// and a program reading `anet run` through a pipe would wait until the
-/// service ends (found on Windows 11, 2026-12-20). The command still uses
-/// the handles itself; only their inheritance is switched off.
-#[cfg(windows)]
-fn keep_standard_handles_from_children() -> Result<(), CliError> {
-    use windows_sys::Win32::Foundation::{
-        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
-    };
-    use windows_sys::Win32::System::Console::{
-        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-    };
-    for (which, name) in [
-        (STD_INPUT_HANDLE, "standard input"),
-        (STD_OUTPUT_HANDLE, "standard output"),
-        (STD_ERROR_HANDLE, "standard error"),
-    ] {
-        // SAFETY: GetStdHandle only reads the process's own handle table.
-        let handle = unsafe { GetStdHandle(which) };
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            continue;
-        }
-        // SAFETY: the handle is this process's own standard handle, open for its lifetime.
-        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
-            return Err(io_error("keep from the service", Path::new(name))(
-                std::io::Error::last_os_error(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Starts the personal site's service in the background when nothing
-/// answers on its socket, and waits until it does (TWI-1). Its output goes
-/// to `service.log` in the home.
-pub fn ensure_service(home: &SiteHome) -> Result<(), CliError> {
-    let socket = socket_path(home)?;
-    if service_answers(&socket) {
-        return Ok(());
-    }
-    let log_path = home.root().join(SERVICE_LOG);
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-        .map_err(io_error("open", &log_path))?;
-    let errors = log.try_clone().map_err(io_error("open", &log_path))?;
-    let executable =
-        std::env::current_exe().map_err(io_error("find", Path::new("the anet executable")))?;
-    let mut command = std::process::Command::new(executable);
-    command
-        .arg("serve")
-        .arg("--home")
-        .arg(home.root())
-        .stdin(std::process::Stdio::null())
-        .stdout(log)
-        .stderr(errors);
-    // The service outlives this command and the terminal it ran in.
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-        keep_standard_handles_from_children()?;
-    }
-    let mut child = command
-        .spawn()
-        .map_err(io_error("start", Path::new("anet serve")))?;
-    eprintln!("anet: starting the service for {}", home.root().display());
-    let started = std::time::Instant::now();
-    while started.elapsed() < SERVICE_START_LIMIT {
-        if service_answers(&socket) {
-            return Ok(());
-        }
-        if let Some(status) = child
-            .try_wait()
-            .map_err(io_error("watch", Path::new("anet serve")))?
-        {
-            return Err(CliError::Usage(format!(
-                "the service stopped ({status}) before it answered; see {}",
-                log_path.display()
-            )));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    Err(CliError::Usage(format!(
-        "the service did not answer within {} s; see {}",
-        SERVICE_START_LIMIT.as_secs(),
-        log_path.display()
-    )))
 }

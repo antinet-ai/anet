@@ -4,7 +4,9 @@
 //! this machine (TWI-11). The download happens here, in the command; the
 //! service checks the file again, signs it and logs it.
 
-use crate::{CliError, Options, connect, io_error, personal};
+use crate::output::print_line;
+use crate::service_control::ensure_site;
+use crate::{CliError, Options, connect, io_error};
 use anet_client::{AnetError, Client, ModelImport, ModelSource, ModelSourcePart};
 use anet_pull::{DigestSource, HttpsClient, ModelReference, PinnedFile, Progress};
 use std::path::{Path, PathBuf};
@@ -16,7 +18,7 @@ use std::path::{Path, PathBuf};
 pub fn store_name(reference: &ModelReference, pinned: &[PinnedFile]) -> Result<String, CliError> {
     let first = pinned
         .first()
-        .ok_or_else(|| CliError::Usage("the model resolved to no file".to_string()))?;
+        .ok_or_else(|| CliError::Failed("the model resolved to no file".to_string()))?;
     match reference {
         ModelReference::Catalog { name, .. } => {
             let catalog = anet_pull::Catalog::embedded()?;
@@ -25,7 +27,7 @@ pub fn store_name(reference: &ModelReference, pinned: &[PinnedFile]) -> Result<S
                 .iter()
                 .find(|entry| entry.name == *name && entry.sha256 == first.sha256)
                 .ok_or_else(|| {
-                    CliError::Usage(format!(
+                    CliError::Failed(format!(
                         "{name} resolved to a file its catalog does not list"
                     ))
                 })?;
@@ -88,7 +90,7 @@ async fn pull_model_with(
     let reference = ModelReference::parse(text)?;
     let status = client.status().await?;
     if status["allow_pull"] != true {
-        return Err(CliError::Usage(
+        return Err(CliError::Failed(
             "pulling models is off on this site; a ConfigureAdmin turns it on with serve.allow_pull".to_string(),
         ));
     }
@@ -131,7 +133,9 @@ async fn import_pulled(
     let (Some((first, further)), Some((first_path, further_paths))) =
         (pinned.split_first(), paths.split_first())
     else {
-        return Err(CliError::Usage("the model resolved to no file".to_string()));
+        return Err(CliError::Failed(
+            "the model resolved to no file".to_string(),
+        ));
     };
     let source = ModelSource {
         url: first.download_url(),
@@ -223,31 +227,9 @@ pub async fn pull(arguments: &[String]) -> Result<(), CliError> {
     let text = options.positional.first().ok_or_else(|| {
         CliError::Usage("name a model, such as qwen3:4b or hf.co/<owner>/<repository>".to_string())
     })?;
-    ensure_ready(&options)?;
+    ensure_site(&options).await?;
     let name = pull_model(&options, text).await?;
-    println!("{name}");
-    Ok(())
-}
-
-/// A personal site exists and its service answers, when the account has
-/// no other site to use (TWI-1). A site the person named or the system
-/// service is used as it is.
-pub fn ensure_ready(options: &Options) -> Result<(), CliError> {
-    if options.socket.is_some() || std::env::var_os("ANET_SOCKET").is_some() {
-        return Ok(());
-    }
-    let home = crate::home::SiteHome::find(options.home.as_deref())?;
-    if std::fs::symlink_metadata(home.root()).is_err() {
-        if Path::new(anet_client::DEFAULT_SOCKET).exists() {
-            return Ok(());
-        }
-        personal::create_personal_site(&home)?;
-        eprintln!("anet: set up a personal site in {}", home.root().display());
-    }
-    if personal::is_personal(&home) {
-        personal::ensure_service(&home)?;
-    }
-    Ok(())
+    print_line(name)
 }
 
 /// The stored name `anet run` uses for `text`, pulling the model first when
@@ -300,10 +282,10 @@ pub async fn import_local_store(options: &Options) -> Result<(), CliError> {
             source,
         )
         .await?;
-        println!(
+        print_line(format!(
             "imported {} v{} ({})",
             model.name, imported.version, imported.role
-        );
+        ))?;
     }
     Ok(())
 }
@@ -313,6 +295,6 @@ fn local_store_root() -> Result<PathBuf, CliError> {
         return Ok(PathBuf::from(folder));
     }
     let home = std::env::home_dir()
-        .ok_or_else(|| CliError::Usage("this account has no home folder".to_string()))?;
+        .ok_or_else(|| CliError::Failed("this account has no home folder".to_string()))?;
     Ok(home.join(".ollama").join("models"))
 }

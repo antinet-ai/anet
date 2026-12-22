@@ -50,7 +50,7 @@ pub fn models(root: &Path) -> Result<Vec<LocalModel>, CliError> {
         }
         for manifest in manifest_files(&manifests)? {
             let relative = manifest.strip_prefix(&manifests).map_err(|_| {
-                CliError::Usage(format!("{} is outside its store", manifest.display()))
+                CliError::Failed(format!("{} is outside its store", manifest.display()))
             })?;
             let parts: Vec<String> = relative
                 .components()
