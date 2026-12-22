@@ -41,6 +41,22 @@ fail() {
     exit 1
 }
 
+# Says how `anet` is found: this terminal needs it once, and later ones read
+# it from the shell's own start-up file.
+explain_path() {
+    local line="export PATH=\"\$HOME/.local/bin:\$PATH\"" profile
+    case "${SHELL:-}" in
+        */zsh) profile=.zprofile ;;
+        */bash) [ -e "$HOME/.bash_profile" ] && profile=.bash_profile || profile=.profile ;;
+        *) profile=.profile ;;
+    esac
+    if grep -qs '\.local/bin' "$HOME/$profile"; then
+        echo "install.sh: ~/$profile adds anet's folder to PATH from your next login on; to use anet in this terminal, run: $line" >&2
+    else
+        echo "install.sh: to use anet, add its folder to PATH by running: echo '$line' >> ~/$profile && . ~/$profile" >&2
+    fi
+}
+
 release="" archive="" bundle="" trusted_root="" check_provenance=yes variant="" enterprise=no
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -198,7 +214,7 @@ if [ "$platform" = macos-aarch64 ] || [ "$enterprise" = no ]; then
     "$HOME/.local/bin/anet" version
     case ":$PATH:" in
         *":$HOME/.local/bin:"*) ;;
-        *) echo "install.sh: add ~/.local/bin to PATH, for example in ~/.profile: export PATH=\"\$HOME/.local/bin:\$PATH\"" >&2 ;;
+        *) explain_path ;;
     esac
     echo "install.sh: anet release $release is installed for this account; chat with a model with: anet run qwen3:4b" >&2
     exit 0
