@@ -1550,6 +1550,47 @@ async fn unknown_fields_are_ignored_banned_fields_never_reach_the_engine_and_sto
     running.stop().await;
 }
 
+/// JSON that hides its depth inside a name the JSON library keeps for itself
+/// is refused like any other that is nested too deeply, and the service goes
+/// on. Read without a bound, it overflowed the stack and ended the process.
+#[tokio::test]
+async fn json_that_hides_its_depth_does_not_end_the_service() {
+    const KEPT_NAME: &str = "$serde_json::private::RawValue";
+    const HIDDEN_LAYERS: usize = 150;
+    const DEPTH_OF_LAYER: usize = 120;
+    let site = Site::prepare(true, |_| {});
+    let running = Running::start(&site, StubEngine::new(vec!["Hello"])).await;
+    let mut hidden = "1".to_string();
+    for _ in 0..HIDDEN_LAYERS {
+        // Written as numbers, the escapes of an inner layer do not double in
+        // each layer around it.
+        let escaped = hidden.replace('\\', "\\u005c").replace('"', "\\u0022");
+        hidden = format!(
+            "{}{{\"{KEPT_NAME}\":\"{escaped}\"}}{}",
+            "[".repeat(DEPTH_OF_LAYER),
+            "]".repeat(DEPTH_OF_LAYER)
+        );
+    }
+    let mut body = chat_body("hi");
+    body["tools"] = serde_json::json!([{
+        "type": "function",
+        "function": { "name": "a", "parameters": { KEPT_NAME: hidden } }
+    }]);
+    let mut client = running.connect().await;
+    let (status, answer) = client
+        .json("POST", "/v1/chat/completions", None, Some(body))
+        .await;
+    assert_eq!(status, 400, "{answer}");
+    assert_ne!(answer["error"]["type"], "bound", "{answer}");
+    let (status, answer) = running
+        .connect()
+        .await
+        .json("POST", "/v1/chat/completions", None, Some(chat_body("hi")))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    running.stop().await;
+}
+
 /// A language model's engine orders its requests and refuses one more
 /// than may wait (specs/0063, SCH-8); the service answers that refusal as
 /// 429 `queue_full`. The queue itself is tested on the engine.
