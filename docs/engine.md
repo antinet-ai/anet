@@ -109,7 +109,25 @@ Labels hold only route templates, statuses and the names of models in the store:
 
 ## Personal and enterprise sites
 
-A site is personal or enterprise. `anet setup`, or the first `anet chat` (also `anet run`) or `anet pull` on a machine with no site, creates a personal site: its one person, the owner, holds every role and signs in only as the computer account that created it, through a binding with no password behind it, and its service listens on a socket in the site's home, uses three quarters of the installed memory, computes at normal priority and may pull models (`serve.allow_pull`). `anet setup --enterprise` creates a site with a first SecurityAdmin and a password, the auditor keys handed out once, half of the installed memory, the idle compute class and pulling turned off. Run on a personal site, it turns that site into an enterprise one and keeps its models, logs and records, and it is the only step that changes a site's profile. `--memory-mib` replaces the share on either kind of site.
+A site is personal or enterprise. `anet setup`, or the first `anet chat` (also `anet run`) or `anet pull` on a machine with no site, creates a personal site: its one person, the owner, may do everything and is never refused a permission. The owner signs in only as the computer account that created it, through a binding with no password behind it, and its service listens on a socket in the site's home, uses three quarters of the installed memory, computes at normal priority and may pull models (`serve.allow_pull`). `anet setup --enterprise` creates a site with a first administrator, who may do everything, and a password, the auditor keys handed out once, half of the installed memory, the idle compute class and pulling turned off. Run on a personal site, it turns that site into an enterprise one and keeps its models, logs and records, and it is the only step that changes a site's profile. `--memory-mib` replaces the share on either kind of site.
+
+On an enterprise site, everyone else is added while the service runs, with one command each:
+
+```bash
+anet person add maria engineer --as admin
+```
+
+```bash
+anet program add line-monitor --account monitor --as admin
+```
+
+| Role | May |
+|---|---|
+| `operator` | chat, embed, ask for decisions, read their explanations and act on them |
+| `engineer` | add, load and replace models, change thresholds, read the records, chat and ask for decisions, but not act on them |
+| `admin` | everything, people, programs and settings included |
+
+`anet person role <name> <role>...` replaces the roles a person has. A program is known by the computer account it runs as, so it needs no key and no password. A refusal names the role that is missing and the command that gives it. A site that must separate duties gives the standard roles by name (Observer, Operator, Engineer, Supervisor, ConfigureAdmin, SecurityAdmin) in the same commands. The routes behind them, `/v1/people` and `/v1/programs`, answer on the site's own socket or pipe only. An administrator of a site created by an earlier release holds SecurityAdmin alone, and gets the rest with `anet person role <name> admin`.
 
 A command that needs a personal site's service starts it in the background. When a newer build of `anet` finds an older one still running that way with nothing in progress, it stops it and starts its own. `anet stop` ends the service after the requests in progress; `POST /v1/service/stop` does the same over the site's own socket or pipe, never over the loopback port or the network, and only on a personal site.
 
@@ -152,7 +170,7 @@ An earlier answer's reasoning sent back in a request's history (`reasoning_conte
 | `anet-sign` | Signs model bundles on the release build machine |
 | `anet-sbom` | Writes and verifies the signed CycloneDX bill of materials of a release |
 | `anet-audit` | Creates, exports and verifies the security log |
-| `anet-access` | Administers the access store: the first SecurityAdmin, principals, roles, passwords, program keys and site policies |
+| `anet-access` | Administers the access store while the service is stopped: passwords, programs that sign in with a key or from another machine, pinned executables and site policies |
 
 ## Development crates
 

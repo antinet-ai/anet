@@ -96,7 +96,21 @@ From an unpacked signed release, on Linux with systemd:
 sudo ./anet service install
 ```
 
-It creates the account `anet`, sets up the site in `/var/lib/anet` (asking for the first administrator's name and password, and printing the two keys for the auditor), and starts the capped, sandboxed service. A program reaches it once its account is in the group `anet` and bound with `anet-access`.
+It creates the account `anet`, sets up the site in `/var/lib/anet` (asking for the first administrator's name and password, and printing the two keys for the auditor), and starts the capped, sandboxed service. The first administrator may do everything on the site. Add the people who use it, as `operator`, `engineer` or `admin`:
+
+```bash
+anet person add maria engineer --as <administrator>
+```
+
+A program signs in as the computer account it runs under. Put that account in the group `anet`, then name the program:
+
+```bash
+sudo usermod -aG anet monitor
+```
+
+```bash
+anet program add line-monitor --account monitor --as <administrator>
+```
 
 The release also carries the C library and its headers, and install links them into `/usr/local` through the current release, so a C or C++ product on that machine builds with:
 
