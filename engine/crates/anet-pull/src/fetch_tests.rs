@@ -278,3 +278,27 @@ async fn a_model_that_does_not_fit_stops_after_its_header() {
     assert!(told.last < 2 << 20, "{} bytes were fetched", told.last);
     assert!(!partial_of(&line, staging.path()).exists());
 }
+
+/// PFR-6: a finished file that was not handed on is used as it is, and one
+/// that changed since is fetched again.
+#[tokio::test]
+async fn a_finished_file_is_hashed_and_used_again() {
+    let staging = tempfile::tempdir().unwrap();
+    let line = Line::new(model_file(), [Connection::Whole, Connection::Whole]);
+    let path = fetch(&line, staging.path(), &mut Told::default())
+        .await
+        .unwrap();
+    let mut told = Told::default();
+    assert_eq!(fetch(&line, staging.path(), &mut told).await.unwrap(), path);
+    assert_eq!(told.last, line.file.len() as u64);
+    assert_eq!(line.asked_from(), [0]);
+
+    let mut changed = line.file.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    std::fs::write(&path, changed).unwrap();
+    fetch(&line, staging.path(), &mut Told::default())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), line.file);
+    assert_eq!(line.asked_from(), [0, 0]);
+}

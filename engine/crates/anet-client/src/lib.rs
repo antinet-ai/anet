@@ -37,7 +37,7 @@ pub use decisions::{Action, Decision, Explanation};
 pub use errors::AnetError;
 pub use import::{ModelImport, ModelSource, ModelSourcePart};
 pub use rerank::{RerankDocument, RerankRequest, RerankResult, RerankUsage, Reranked};
-pub use site_home::default_site_home;
+pub use site_home::{default_pulls_folder, default_site_home};
 pub use typed::{Question, TypedAnswer, TypedDecision, TypedValue};
 
 use bytes::Bytes;

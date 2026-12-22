@@ -135,12 +135,21 @@ fn holds(model: &serde_json::Value, name: &str, pinned: &[PinnedFile]) -> bool {
 }
 
 /// A private folder for downloads in progress: the site's own home for a
-/// personal site, else one under the account's temporary folder.
+/// personal site, else one in the account's data folder. Either is the same
+/// at every pull, so an unfinished download is found again (PFR-6).
 fn staging_folder(options: &Options) -> Result<PathBuf, CliError> {
     let folder = match options.personal_home()? {
         Some(home) => home.root().join("pulls"),
-        None => std::env::temp_dir().join(format!("anet-pull-{}", std::process::id())),
+        None => std::env::home_dir()
+            .filter(|home| !home.as_os_str().is_empty())
+            .and_then(|home| anet_client::default_pulls_folder(&home))
+            .ok_or_else(|| {
+                CliError::Failed("this account has no folder for program data".to_string())
+            })?,
     };
+    if let Some(parent) = folder.parent() {
+        std::fs::create_dir_all(parent).map_err(io_error("create", parent))?;
+    }
     if std::fs::symlink_metadata(&folder).is_err() {
         anet_trust::store::create_private_folder(&folder)?;
     }
@@ -200,7 +209,9 @@ async fn pull_model_with(
         .map_err(io_error("write to", Path::new("stderr")))?;
     let paths = downloaded?;
     let imported = import_pulled(client, &pinned, &paths, &name).await;
-    remove_downloads(&paths)?;
+    if imported.as_ref().map_or_else(was_judged, |_| true) {
+        remove_downloads(&paths)?;
+    }
     let imported = imported?;
     eprintln!(
         "anet: pulled {name} v{} ({}) from {}",
@@ -255,6 +266,19 @@ async fn import_pulled(
 
 /// Removes every downloaded file, trying each even when one fails, and
 /// answers with the first failure.
+/// Whether the service looked at the model and refused it. One that was
+/// busy, failed, went away or did not permit the import did not, and the next pull hands it the same
+/// files (PFR-6).
+fn was_judged(error: &CliError) -> bool {
+    const NOT_JUDGED: [u16; 5] = [401, 403, 408, 409, 429];
+    match error {
+        CliError::Client(refusal) => refusal
+            .status()
+            .is_some_and(|status| (400..500).contains(&status) && !NOT_JUDGED.contains(&status)),
+        _ => false,
+    }
+}
+
 fn remove_downloads(paths: &[PathBuf]) -> Result<(), CliError> {
     let mut first_failure = None;
     for path in paths {

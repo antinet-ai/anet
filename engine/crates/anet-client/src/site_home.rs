@@ -21,6 +21,13 @@ pub fn default_site_home(account_home: &Path) -> Option<PathBuf> {
     )
 }
 
+/// Where this account's own downloads for a site it only connects to wait
+/// until they are handed over (specs/0161, PFR-6); `None` when the platform
+/// names no data folder.
+pub fn default_pulls_folder(account_home: &Path) -> Option<PathBuf> {
+    platform_data_folder(account_home).map(|folder| folder.join(SITE_FOLDER[0]).join("pulls"))
+}
+
 /// The place of QIN-1, unless only `~/.anet` holds a site (QIN-2).
 fn site_home_in(
     account_home: &Path,

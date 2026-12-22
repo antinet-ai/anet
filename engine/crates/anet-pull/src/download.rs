@@ -1,4 +1,4 @@
-use crate::fetch::{Admission, fetch_file};
+use crate::fetch::{Admission, RangeSource, fetch_file, is_about_the_file};
 use crate::https::HttpsClient;
 use crate::{PinnedFile, PullError};
 use anet_gguf::GgufHeader;
@@ -17,11 +17,23 @@ pub trait Progress {
 /// order. `progress` is told of the bytes of every file together. Each file
 /// is checked as it arrives; once all have, their headers are checked as one
 /// model's parts (specs/0154, SPL-9). When any check fails, the files this
-/// call already checked are removed, so nothing of the model is handed on.
+/// call already checked are removed, so nothing of the model is handed on;
+/// when the line, the disk or the hub fails, they stay for the next pull
+/// (specs/0161, PFR-6).
 /// `admission` decides on the first file's header, which names the model,
 /// whether the rest is downloaded (specs/0161, PFR-2).
 pub async fn download(
     client: &HttpsClient,
+    files: &[PinnedFile],
+    staging: &Path,
+    admission: &Admission<'_>,
+    progress: &mut dyn Progress,
+) -> Result<Vec<PathBuf>, PullError> {
+    download_from(client, files, staging, admission, progress).await
+}
+
+async fn download_from<Source: RangeSource>(
+    source: &Source,
     files: &[PinnedFile],
     staging: &Path,
     admission: &Admission<'_>,
@@ -38,12 +50,13 @@ pub async fn download(
             before,
             total,
         };
-        match fetch_file(client, pinned, staging, asks, &mut across).await {
+        match fetch_file(source, pinned, staging, asks, &mut across).await {
             Ok(file) => downloaded.push(file),
-            Err(error) => {
+            Err(error) if is_about_the_file(&error) => {
                 let checked = downloaded.into_iter().map(|(path, _)| path).collect();
                 return Err(remove_after_failure(error, checked).await);
             }
+            Err(error) => return Err(error),
         }
         before += pinned.size;
     }
@@ -130,8 +143,12 @@ async fn remove_after_failure(cause: PullError, checked: Vec<PathBuf>) -> PullEr
 mod tests {
     use super::*;
     use crate::DigestSource;
-    use crate::test_files::gguf;
+    use crate::https::RangeAnswer;
+    use crate::test_files::{gguf, pinned_as};
     use anet_gguf::split::SplitError;
+    use bytes::Bytes;
+    use http_body_util::Full;
+    use std::sync::Mutex;
 
     /// Writes each file and reads its header as the download does.
     fn downloaded(folder: &Path, files: &[Vec<u8>]) -> Vec<(PathBuf, GgufHeader)> {
@@ -295,6 +312,97 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("2^64"), "{error}");
+    }
+
+    /// The parts of a model, of which the last answers with `failure` as
+    /// long as one is set.
+    struct Hub {
+        parts: Vec<Vec<u8>>,
+        failure: Mutex<Option<fn() -> PullError>>,
+        served: Mutex<Vec<String>>,
+    }
+
+    impl RangeSource for Hub {
+        type Body = Full<Bytes>;
+
+        async fn open(
+            &self,
+            pinned: &PinnedFile,
+            from: u64,
+        ) -> Result<RangeAnswer<Full<Bytes>>, PullError> {
+            let part = self
+                .parts
+                .iter()
+                .position(|part| pinned_as(part).sha256 == pinned.sha256)
+                .unwrap();
+            if let Some(failure) = *self.failure.lock().unwrap()
+                && part + 1 == self.parts.len()
+            {
+                return Err(failure());
+            }
+            self.served.lock().unwrap().push(pinned.sha256.clone());
+            Ok(RangeAnswer {
+                starts_at: from,
+                body: Full::new(Bytes::copy_from_slice(
+                    &self.parts[part][usize::try_from(from).unwrap()..],
+                )),
+            })
+        }
+    }
+
+    /// specs/0161 PFR-6: a line, a disk or a hub that fails at a later part
+    /// costs none of the finished ones, and a wrong part costs them all.
+    #[tokio::test]
+    async fn finished_parts_wait_for_the_next_pull_unless_a_part_is_wrong() {
+        let hub = Hub {
+            parts: three_parts(),
+            failure: Mutex::new(None),
+            served: Mutex::new(Vec::new()),
+        };
+        let files: Vec<PinnedFile> = hub.parts.iter().map(|part| pinned_as(part)).collect();
+        let staging = tempfile::tempdir().unwrap();
+        let pull = || async {
+            let mut told = Recorded(Vec::new());
+            download_from(&hub, &files, staging.path(), &|_, _| Ok(()), &mut told).await
+        };
+        let finished = || std::fs::read_dir(staging.path()).unwrap().count();
+        let harmless: [fn() -> PullError; 3] = [
+            || PullError::Connection {
+                host: "o".to_string(),
+                reason: "gone".to_string(),
+            },
+            || PullError::Io {
+                path: PathBuf::from("full"),
+                source: std::io::ErrorKind::StorageFull.into(),
+            },
+            || PullError::Status {
+                url: "o".to_string(),
+                status: 403,
+            },
+        ];
+        for failure in harmless {
+            *hub.failure.lock().unwrap() = Some(failure);
+            pull().await.unwrap_err();
+            let checked = files[..2].iter().all(|file| {
+                staging
+                    .path()
+                    .join(format!("{}.gguf", file.sha256))
+                    .exists()
+            });
+            assert!(checked);
+        }
+        *hub.failure.lock().unwrap() = None;
+        assert_eq!(pull().await.unwrap().len(), 3);
+        let each_once: Vec<String> = files.iter().map(|file| file.sha256.clone()).collect();
+        assert_eq!(*hub.served.lock().unwrap(), each_once);
+
+        std::fs::remove_file(staging.path().join(format!("{}.gguf", files[2].sha256))).unwrap();
+        *hub.failure.lock().unwrap() = Some(|| PullError::Size {
+            expected: 2,
+            actual: 1,
+        });
+        pull().await.unwrap_err();
+        assert_eq!(finished(), 0);
     }
 
     struct Recorded(Vec<(u64, u64)>);

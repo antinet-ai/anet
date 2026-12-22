@@ -68,13 +68,22 @@ pub(crate) async fn fetch_file<Source: RangeSource>(
     admission: Option<(&Admission<'_>, u64)>,
     progress: &mut dyn Progress,
 ) -> Result<(PathBuf, GgufHeader), PullError> {
+    let checked = staging.join(format!("{}.gguf", pinned.sha256));
+    if let Some(header) = finished_earlier(&checked, pinned).await? {
+        progress.advanced(pinned.size, pinned.size);
+        if let Some((admits, further_bytes)) = admission
+            && let Err(reason) = admits(&header, further_bytes)
+        {
+            return Err(remove_file(PullError::DoesNotFit(reason), checked).await);
+        }
+        return Ok((checked, header));
+    }
     let mut unfinished = Unfinished::open(staging, pinned).await?;
     match unfinished
         .complete(source, pinned, admission, progress)
         .await
     {
         Ok(header) => {
-            let checked = staging.join(format!("{}.gguf", pinned.sha256));
             let partial = unfinished.path.clone();
             drop(unfinished);
             tokio::fs::rename(&partial, &checked)
@@ -85,22 +94,66 @@ pub(crate) async fn fetch_file<Source: RangeSource>(
                 })?;
             Ok((checked, header))
         }
-        // What arrived is good as far as it goes, so the next pull goes on
-        // from it.
-        Err(error) if is_interruption(&error) => Err(error),
-        Err(error) => {
+        Err(error) if is_about_the_file(&error) => {
             let path = unfinished.path.clone();
             drop(unfinished);
-            Err(match tokio::fs::remove_file(&path).await {
-                Ok(()) => error,
-                Err(source) => PullError::Cleanup {
-                    cause: Box::new(error),
-                    path,
-                    source,
-                },
-            })
+            Err(remove_file(error, path).await)
         }
+        // What arrived is good as far as it goes, so the next pull goes on
+        // from it.
+        Err(error) => Err(error),
     }
+}
+
+/// The header of a file an earlier pull finished and did not hand on, once
+/// it is hashed again; `None` where there is none or it changed since, in
+/// which case it is removed.
+async fn finished_earlier(
+    checked: &Path,
+    pinned: &PinnedFile,
+) -> Result<Option<GgufHeader>, PullError> {
+    let failed = |source| PullError::Io {
+        path: checked.to_path_buf(),
+        source,
+    };
+    let file = match tokio::fs::File::open(checked).await {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    };
+    let mut finished = Unfinished::of(checked.to_path_buf(), file);
+    finished.hash_what_is_there().await?;
+    if finished.received == pinned.size && finished.digest() == pinned.sha256 {
+        return finished.read_header(pinned.size).await.map(Some);
+    }
+    drop(finished);
+    tokio::fs::remove_file(checked).await.map_err(failed)?;
+    Ok(None)
+}
+
+/// Removes `path` because of `cause` and answers with it, naming a file
+/// that could not be removed beside it.
+pub(crate) async fn remove_file(cause: PullError, path: PathBuf) -> PullError {
+    match tokio::fs::remove_file(&path).await {
+        Ok(()) => cause,
+        Err(source) => PullError::Cleanup {
+            cause: Box::new(cause),
+            path,
+            source,
+        },
+    }
+}
+
+/// Whether the file itself is wrong or unwanted, so that keeping it for the
+/// next pull would be of no use (PFR-6).
+pub(crate) fn is_about_the_file(error: &PullError) -> bool {
+    matches!(
+        error,
+        PullError::Size { .. }
+            | PullError::Digest { .. }
+            | PullError::Header(_)
+            | PullError::DoesNotFit(_)
+    )
 }
 
 /// Whether the connection is at fault rather than the file.
@@ -142,18 +195,27 @@ impl Unfinished {
         file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
             .map_err(failed)?;
         let length = file.metadata().map_err(failed)?.len();
-        let mut unfinished = Self {
-            path: path.clone(),
-            file: tokio::fs::File::from_std(file),
-            hasher: Context::new(&SHA256),
-            received: 0,
-        };
+        let mut unfinished = Self::of(path.clone(), tokio::fs::File::from_std(file));
         if length > pinned.size {
             unfinished.start_over().await?;
         } else {
             unfinished.hash_what_is_there().await?;
         }
         Ok(unfinished)
+    }
+
+    fn of(path: PathBuf, file: tokio::fs::File) -> Self {
+        Self {
+            path,
+            file,
+            hasher: Context::new(&SHA256),
+            received: 0,
+        }
+    }
+
+    /// The SHA-256 of what is there, in hexadecimal.
+    fn digest(&self) -> String {
+        to_lower_hex(self.hasher.clone().finish().as_ref())
     }
 
     fn io_error(&self, source: std::io::Error) -> PullError {
@@ -213,7 +275,7 @@ impl Unfinished {
             .sync_all()
             .await
             .map_err(|source| self.io_error(source))?;
-        let actual = to_lower_hex(self.hasher.clone().finish().as_ref());
+        let actual = self.digest();
         if actual != pinned.sha256 {
             return Err(PullError::Digest {
                 expected: pinned.sha256.clone(),
