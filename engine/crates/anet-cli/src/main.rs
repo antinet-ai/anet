@@ -8,6 +8,7 @@ mod budget;
 mod chat;
 mod code;
 mod connections;
+mod editor;
 mod help;
 mod home;
 mod local_store;
@@ -218,6 +219,7 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
         "connect" => connections::connect(rest).await,
         "connections" => connections::connections(rest).await,
         "disconnect" => connections::disconnect(rest).await,
+        "editor" => editor::editor(rest).await,
         "rerank" => rerank(rest).await,
         "board" => board(rest).await,
         "import" => import(rest).await,
@@ -326,6 +328,12 @@ struct Options {
     account: Option<String>,
     /// `anet connect --for`: who may use the connection.
     users: Vec<String>,
+    /// `anet editor --port`: where on this machine editors are answered.
+    port: Option<u16>,
+    /// `anet editor --new-key`
+    new_key: bool,
+    /// `anet editor --off`
+    off: bool,
     socket_group: Option<String>,
     board_port: Option<String>,
     service: bool,
@@ -426,6 +434,9 @@ impl Options {
                 "--home" => options.home = Some(PathBuf::from(value("--home")?)),
                 "--admin" => options.admin = Some(value("--admin")?),
                 "--for" => options.users.push(value("--for")?),
+                "--port" => options.port = Some(parse_number("--port", &value("--port")?)?),
+                "--new-key" => options.new_key = true,
+                "--off" => options.off = true,
                 "--account" => options.account = Some(value("--account")?),
                 "--socket-group" => options.socket_group = Some(value("--socket-group")?),
                 "--board-port" => options.board_port = Some(value("--board-port")?),

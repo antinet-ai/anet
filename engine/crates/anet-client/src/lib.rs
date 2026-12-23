@@ -410,6 +410,24 @@ impl Client {
         Ok(())
     }
 
+    /// Opens the address for editors on the service's machine, moves it to
+    /// `port`, or replaces its key; the answer holds the `key` when one was
+    /// made (specs/0172, FIM-36, FIM-38).
+    pub async fn open_editor_address(
+        &mut self,
+        port: Option<u16>,
+        new_key: bool,
+    ) -> Result<serde_json::Value, AnetError> {
+        let wanted = serde_json::json!({ "port": port, "new_key": new_key });
+        self.request_json("PUT", "/v1/editor", Some(&wanted)).await
+    }
+
+    /// Closes the address and forgets its key. Answers whether it was open.
+    pub async fn close_editor_address(&mut self) -> Result<bool, AnetError> {
+        let answer = self.request_json("DELETE", "/v1/editor", None).await?;
+        Ok(answer["closed"] == true)
+    }
+
     pub async fn programs(&mut self) -> Result<Vec<serde_json::Value>, AnetError> {
         self.listed("/v1/programs").await
     }
