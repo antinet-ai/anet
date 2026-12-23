@@ -33,8 +33,9 @@ pub use anet_worker_channel::framing::{
 /// whether a stopped completion's answer is complete (specs/0172, FIM-27);
 /// version 15 the refusal of a conversation that keeps its turns
 /// (specs/0171, CDA-22); version 16 an answer that may hold no call
-/// (specs/0170, CNX-11).
-pub const PROTOCOL_VERSION: u32 = 16;
+/// (specs/0170, CNX-11); version 17 the precision of a chat model's cache
+/// (specs/0173, KVC-9 and KVC-11).
+pub const PROTOCOL_VERSION: u32 = 17;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
