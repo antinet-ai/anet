@@ -246,6 +246,47 @@ pub enum ServePriority {
     Normal,
 }
 
+/// How the attention cells of a chat model's cache are stored (specs/0173,
+/// KVC-7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CachePrecision {
+    Full,
+    EightBit,
+}
+
+impl CachePrecision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::EightBit => "eight_bit",
+        }
+    }
+}
+
+/// Which of them a site's chat models are given (specs/0173, KVC-6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CachePrecisionSetting {
+    /// In eight bits only where the model would be refused for memory in
+    /// full precision and a measurement allows it for its kind.
+    #[default]
+    Automatic,
+    Full,
+    /// In eight bits wherever that is known to be sound.
+    EightBit,
+}
+
+impl CachePrecisionSetting {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::Full => "full",
+            Self::EightBit => "eight_bit",
+        }
+    }
+}
+
 /// The request bounds, memory limits and scheduling limits of the local
 /// service (specs/0015, SRV-11, SRV-16, SRV-17, SRV-18). A ConfigureAdmin
 /// changes them through `set_settings`.
@@ -277,6 +318,8 @@ pub struct ServeSettings {
     /// opens.
     #[serde(default = "repack_default")]
     pub repack: bool,
+    #[serde(default)]
+    pub cache_precision: CachePrecisionSetting,
     /// The explanation model a loaded task explains with (specs/0023,
     /// VEN-3); none means no task can be loaded.
     #[serde(default)]
@@ -690,6 +733,7 @@ impl Default for ServeSettings {
             context_tokens: 4096,
             device: ServeDevice::Cpu,
             repack: true,
+            cache_precision: CachePrecisionSetting::default(),
             explanation_model: None,
             explanation_language: explanation_language_default(),
             explanation_context_tokens: explanation_context_tokens_default(),

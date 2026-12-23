@@ -38,8 +38,8 @@ pub use program_login::{CHALLENGE_LIFETIME_SECONDS, Challenge, LOGIN_PAYLOAD_TYP
 pub use refusal::{AccessLevel, role_words, roles_named};
 pub use roles::{PrincipalKind, ProgramPurpose, Role};
 pub use sessions::{
-    ServeDevice, ServePriority, ServeSettings, Session, SessionEndReason, SessionId, Settings,
-    SiteProfile, TaskDevice, TaskSettings,
+    CachePrecision, CachePrecisionSetting, ServeDevice, ServePriority, ServeSettings, Session,
+    SessionEndReason, SessionId, Settings, SiteProfile, TaskDevice, TaskSettings,
 };
 
 use crate::digest::Sha256Digest;
@@ -1382,7 +1382,11 @@ impl AccessControl {
                     "serve_max_response_tokens",
                     u64::from(settings.serve.max_response_tokens),
                 )
-                .field("serve_repack", settings.serve.repack),
+                .field("serve_repack", settings.serve.repack)
+                .field(
+                    "serve_cache_precision",
+                    settings.serve.cache_precision.as_str(),
+                ),
         )
     }
 
