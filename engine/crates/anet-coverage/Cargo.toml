@@ -34,6 +34,9 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"
 tracing = "0.1.41"
 tracing-subscriber = "0.3.19"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.4", default-features = false, features = ["process", "std"] }
+
 [package.metadata.anet]
 release = false
 

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const MEMORY_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
+#[cfg(unix)]
 const TIME_TO_STOP: Duration = Duration::from_secs(30);
 
 pub struct EngineProcess {
@@ -56,9 +57,15 @@ impl EngineProcess {
             .is_some())
     }
 
+    #[cfg(not(unix))]
+    pub fn stop(self) -> Result<(), CompareError> {
+        Err(CompareError::UnsupportedHere)
+    }
+
     /// Ends the whole process group and waits for the start command.
+    #[cfg(unix)]
     pub fn stop(mut self) -> Result<(), CompareError> {
-        signal_group(self.child.id(), "TERM")?;
+        signal_group(&self.child, rustix::process::Signal::TERM)?;
         let deadline = Instant::now() + TIME_TO_STOP;
         while Instant::now() < deadline {
             if self.has_ended()? {
@@ -66,22 +73,23 @@ impl EngineProcess {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        signal_group(self.child.id(), "KILL")?;
+        signal_group(&self.child, rustix::process::Signal::KILL)?;
         self.child.wait().map_err(CompareError::EngineStart)?;
         Ok(())
     }
 }
 
-fn signal_group(process_group: u32, signal: &str) -> Result<(), CompareError> {
-    // The group may already be gone, which `kill` reports as a failure
-    // that needs no handling here.
-    let _ = Command::new("kill")
-        .arg(format!("-{signal}"))
-        .arg(format!("-{process_group}"))
-        .stderr(Stdio::null())
-        .status()
-        .map_err(CompareError::EngineStart)?;
-    Ok(())
+/// Signals the group `leader` was started in. The system call is used and
+/// not the `kill` program: procps 4.0.4, which Ubuntu 24.04 ships, reads
+/// `kill -TERM -1744031` as process -1 and stops every process of the user.
+#[cfg(unix)]
+fn signal_group(leader: &Child, signal: rustix::process::Signal) -> Result<(), CompareError> {
+    let group = rustix::process::Pid::from_child(leader);
+    match rustix::process::kill_process_group(group, signal) {
+        // The group may already be gone.
+        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(error) => Err(CompareError::EngineStart(error.into())),
+    }
 }
 
 /// The private memory of one process of the tree: what it has allocated
@@ -188,12 +196,26 @@ mod tests {
     #[test]
     fn a_started_command_is_counted_with_its_children_and_stopped_as_a_group() {
         let directory = anet_test_support::private_temp_dir();
+        let mut outsider = Command::new("sleep").arg("60").spawn().expect("it starts");
         let mut engine = EngineProcess::start("sleep 60 & sleep 60", &directory.path().join("log"))
             .expect("the command starts");
+        let group = rustix::process::Pid::from_child(&engine.child);
         std::thread::sleep(Duration::from_millis(300));
         assert!(!engine.has_ended().expect("asked"));
         let bytes = tree_memory_bytes(engine.process_id()).expect("the processes are listed");
         assert!(bytes > 0);
         engine.stop().expect("the group is stopped");
+
+        let deadline = Instant::now() + TIME_TO_STOP;
+        while rustix::process::test_kill_process_group(group).is_ok() {
+            assert!(Instant::now() < deadline, "a process of the group is left");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            outsider.try_wait().expect("asked").is_none(),
+            "a process outside the group goes on"
+        );
+        outsider.kill().expect("it is stopped");
+        outsider.wait().expect("it ends");
     }
 }
