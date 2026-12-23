@@ -18,7 +18,7 @@ use hyper::server::conn::http1;
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -30,7 +30,8 @@ const FIRST_CONNECTION_ID: u64 = 1 << 61;
 const MOST_CONNECTIONS: usize = 256;
 
 pub(super) struct OpenPort {
-    pub(super) listener: Arc<TcpListener>,
+    /// The task alone owns it, so a stop gives the port back at once.
+    listener: Weak<TcpListener>,
     pub(super) port: u16,
     close: oneshot::Sender<()>,
     serving: JoinHandle<()>,
@@ -65,13 +66,18 @@ impl OpenPort {
             open: JoinSet::new(),
         };
         let (close, closed) = oneshot::channel();
-        let serving = tokio::spawn(connections.serve(Arc::clone(&listener), closed, stop));
+        let still_listening = Arc::downgrade(&listener);
+        let serving = tokio::spawn(connections.serve(listener, closed, stop));
         Ok(Self {
-            listener,
+            listener: still_listening,
             port: address.port(),
             close,
             serving,
         })
+    }
+
+    pub(super) fn listener(&self) -> Option<Arc<TcpListener>> {
+        self.listener.upgrade()
     }
 
     /// Ends every connection, requests in progress included, and returns
@@ -141,11 +147,15 @@ impl Connections {
 
     /// A connection over the bound is closed at once.
     fn take(&mut self, stream: TcpStream, remote: SocketAddr, stop: &watch::Receiver<bool>) {
-        if self.open.len() >= MOST_CONNECTIONS {
-            return;
-        }
-        if loopback::SUPPORTED && !self.is_from_the_owner(remote) {
-            self.refused.note(TurnedAway::OtherAccount);
+        let turned_away = if self.open.len() >= MOST_CONNECTIONS {
+            Some(TurnedAway::TooManyConnections)
+        } else if loopback::SUPPORTED {
+            self.wrong_account(remote)
+        } else {
+            None
+        };
+        if let Some(turned_away) = turned_away {
+            self.refused.note(turned_away);
             return;
         }
         let connection = ConnectionInfo {
@@ -166,15 +176,19 @@ impl Connections {
             .spawn(serve_connection(stream, router, stop.clone()));
     }
 
-    fn is_from_the_owner(&self, remote: SocketAddr) -> bool {
+    fn wrong_account(&self, remote: SocketAddr) -> Option<TurnedAway> {
         match loopback::connection_owner(remote, self.address) {
-            Ok(account) => account == self.owner,
+            Ok(account) => account_other_than(&self.owner, &account),
             Err(error) => {
                 tracing::debug!(%error, "a connection to the editors' address has no known account");
-                false
+                Some(TurnedAway::UnknownAccount)
             }
         }
     }
+}
+
+fn account_other_than(owner: &PeerAccount, account: &PeerAccount) -> Option<TurnedAway> {
+    (account != owner).then_some(TurnedAway::OtherAccount)
 }
 
 async fn serve_connection(stream: TcpStream, router: Router, stop: watch::Receiver<bool>) {
@@ -190,5 +204,20 @@ async fn serve_connection(stream: TcpStream, router: Router, stop: watch::Receiv
     };
     if let Err(error) = served {
         tracing::debug!(%error, "a connection to the editors' address ended early");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_owners_account_is_let_in() {
+        let [owner, other] = [4242, 4243].map(|uid| PeerAccount::Unix { uid });
+        assert_eq!(account_other_than(&owner, &owner.clone()), None);
+        assert_eq!(
+            account_other_than(&owner, &other),
+            Some(TurnedAway::OtherAccount)
+        );
     }
 }

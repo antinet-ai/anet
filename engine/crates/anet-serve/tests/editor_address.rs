@@ -138,8 +138,15 @@ async fn without_the_key_from_a_page_or_under_another_name_a_request_is_refused(
         .iter()
         .filter(|record| record["event"] == "editor_requests_refused")
         .flat_map(|record| {
-            ["without_key", "foreign_host", "web_page", "other_account"]
-                .map(|reason| record["fields"][reason].as_u64().unwrap())
+            [
+                "without_key",
+                "foreign_host",
+                "web_page",
+                "other_account",
+                "unknown_account",
+                "too_many_connections",
+            ]
+            .map(|reason| record["fields"][reason].as_u64().unwrap())
         })
         .sum();
     assert_eq!(refused, cases.len() as u64 * 3 + 1);
@@ -308,5 +315,36 @@ async fn a_thousand_connections_write_one_login_and_one_record_of_refusals() {
     // One login, and one record of refusals for each minute this took.
     assert_eq!(written, 1 + refusals as u64);
     assert!((1..=2).contains(&refusals), "{refusals}");
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_on_every_address_of_the_port_keeps_it() {
+    let site = Site::personal();
+    let running = site.start().await;
+    let mut owner = running.connect().await;
+    for everywhere in ["0.0.0.0:0", "[::]:0"] {
+        let other_program = std::net::TcpListener::bind(everywhere).unwrap();
+        let taken = other_program.local_addr().unwrap().port();
+        let wanted = Some(json!({ "port": taken }));
+        let (status, answer) = owner.request("PUT", EDITOR, wanted).await;
+        assert_eq!(status, 409, "{everywhere}: {answer}");
+    }
+    assert_eq!(site.count(&running.log, "editor_address_opened"), 0);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_body_larger_than_a_models_name_is_refused() {
+    let site = Site::personal();
+    let running = site.start().await;
+    let mut owner = running.connect().await;
+    let (port, key) = opened(&mut owner, json!({ "port": free_port() })).await;
+    let bearer = format!("Bearer {}", key.unwrap());
+    let headers = [("authorization", bearer.as_str())];
+    let mut editor = Editor::connect(port).await;
+    let body = Some(json!({ "model": "a".repeat(70_000) }));
+    let (status, _) = editor.send("POST", "/api/show", &headers, body).await;
+    assert_eq!(status, 413);
     running.stop().await;
 }

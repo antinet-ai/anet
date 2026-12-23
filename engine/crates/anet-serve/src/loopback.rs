@@ -108,35 +108,55 @@ mod platform {
         remote: SocketAddrV4,
         local: SocketAddrV4,
     ) -> std::io::Result<PeerAccount> {
-        let table = std::fs::read_to_string("/proc/net/tcp")?;
-        owner_in_table(&table, remote, local)
-            .map(|uid| PeerAccount::Unix { uid })
-            .ok_or_else(|| {
-                std::io::Error::other(format!(
-                    "no connection from {remote} is in the kernel's table"
-                ))
-            })
+        let owner = match owner_in_table(&std::fs::read_to_string("/proc/net/tcp")?, remote, local)
+        {
+            Some(uid) => Some(uid),
+            None => owner_in_table(&table_of_ipv6_sockets()?, remote, local),
+        };
+        owner.map(|uid| PeerAccount::Unix { uid }).ok_or_else(|| {
+            std::io::Error::other(format!(
+                "no connection from {remote} is in the kernel's table"
+            ))
+        })
     }
 
-    /// The kernel prints each address as its 32 bits in the machine's byte
-    /// order and each port in hex; the client's row has the client's address
-    /// as its own and the listener's as its remote.
+    /// A program that opened a socket for both versions of IP is listed
+    /// here, with the address it connects to written as `::ffff:127.0.0.1`.
+    fn table_of_ipv6_sockets() -> std::io::Result<String> {
+        match std::fs::read_to_string("/proc/net/tcp6") {
+            // The kernel runs without IPv6.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            table => table,
+        }
+    }
+
+    pub(super) fn as_ipv4(address: SocketAddrV4) -> String {
+        format!(
+            "{:08X}:{:04X}",
+            u32::from_ne_bytes(address.ip().octets()),
+            address.port()
+        )
+    }
+
+    pub(super) fn as_ipv6(address: SocketAddrV4) -> String {
+        let marker = u32::from_ne_bytes([0, 0, 0xff, 0xff]);
+        format!("{:016X}{marker:08X}{}", 0, as_ipv4(address))
+    }
+
+    /// The kernel prints each address as words of 32 bits in the machine's
+    /// byte order and each port in hex; the client's row has the client's
+    /// address as its own and the listener's as its remote.
     pub(super) fn owner_in_table(
         table: &str,
         remote: SocketAddrV4,
         local: SocketAddrV4,
     ) -> Option<u32> {
-        let encode = |address: SocketAddrV4| {
-            format!(
-                "{:08X}:{:04X}",
-                u32::from_ne_bytes(address.ip().octets()),
-                address.port()
-            )
-        };
-        let (own, other) = (encode(remote), encode(local));
+        let ends = [as_ipv4, as_ipv6].map(|encode| [encode(remote), encode(local)]);
         table.lines().skip(1).find_map(|line| {
             let fields: Vec<&str> = line.split_whitespace().collect();
-            (fields.get(1) == Some(&own.as_str()) && fields.get(2) == Some(&other.as_str()))
+            let row = [*fields.get(1)?, *fields.get(2)?];
+            ends.iter()
+                .any(|ends| row == [ends[0].as_str(), ends[1].as_str()])
                 .then(|| fields.get(7)?.parse().ok())
                 .flatten()
         })
@@ -297,20 +317,20 @@ mod tests {
     fn the_clients_row_names_its_owner() {
         let remote: SocketAddrV4 = "127.0.0.1:51000".parse().unwrap();
         let local: SocketAddrV4 = "127.0.0.1:11434".parse().unwrap();
-        let encode = |address: SocketAddrV4| {
-            format!(
-                "{:08X}:{:04X}",
-                u32::from_ne_bytes(address.ip().octets()),
-                address.port()
-            )
-        };
-        let table = format!(
-            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: {} {} 01 00000000:00000000 00:00000000 00000000  1001        0 1 1\n   1: {} {} 01 00000000:00000000 00:00000000 00000000   999        0 2 1\n",
-            encode(local),
-            encode(remote),
-            encode(remote),
-            encode(local),
+        for encode in [platform::as_ipv4, platform::as_ipv6] {
+            let table = format!(
+                "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: {} {} 01 00000000:00000000 00:00000000 00000000  1001        0 1 1\n   1: {} {} 01 00000000:00000000 00:00000000 00000000   999        0 2 1\n",
+                encode(local),
+                encode(remote),
+                encode(remote),
+                encode(local),
+            );
+            assert_eq!(platform::owner_in_table(&table, remote, local), Some(999));
+        }
+        #[cfg(target_endian = "little")]
+        assert_eq!(
+            platform::as_ipv6(local),
+            "0000000000000000FFFF00000100007F:2CAA"
         );
-        assert_eq!(platform::owner_in_table(&table, remote, local), Some(999));
     }
 }

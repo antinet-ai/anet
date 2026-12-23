@@ -8,10 +8,11 @@ use crate::caller_check::CallerCheck;
 use crate::editor::{RefusedRequests, TurnedAway, WantedAddress};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
-use anet_trust::{ServeSettings, Session};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
+use anet_trust::Session;
+use axum::body::{Body, to_bytes};
+use axum::extract::{ConnectInfo, State};
 use axum::http::header::{AUTHORIZATION, CONNECTION, HeaderName, HeaderValue};
-use axum::http::{HeaderMap, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -19,6 +20,12 @@ use axum::{Json, Router};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::time::Duration;
+
+/// The one body this address takes names a model.
+const MOST_BODY_BYTES: usize = 64 * 1024;
+/// A body that never ends would otherwise hold up the service's stop.
+const BODY_DEADLINE: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -118,9 +125,6 @@ pub(crate) fn router(state: AppState, check: CallerCheck, refused: Arc<RefusedRe
         .route("/api/show", post(local::show))
         .fallback(no_such_route)
         .method_not_allowed_fallback(no_such_route)
-        .layer(DefaultBodyLimit::max(
-            ServeSettings::MAX_REQUEST_BYTES as usize,
-        ))
         .layer(from_fn_with_state(door, admit))
         .layer(from_fn_with_state(state.clone(), count_request))
         .with_state(state)
@@ -149,7 +153,19 @@ async fn admit(
     for credential in [AUTHORIZATION, HeaderName::from_static("x-api-key")] {
         request.headers_mut().remove(credential);
     }
-    next.run(request).await
+    let (head, body) = request.into_parts();
+    let body = match tokio::time::timeout(BODY_DEADLINE, to_bytes(body, MOST_BODY_BYTES)).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(_) => {
+            return in_the_shape_of(
+                &head.uri,
+                ServeError::EditorBodyLate(BODY_DEADLINE.as_secs()),
+            );
+        }
+    };
+    next.run(axum::extract::Request::from_parts(head, Body::from(body)))
+        .await
 }
 
 async fn no_such_route(uri: Uri) -> Response {

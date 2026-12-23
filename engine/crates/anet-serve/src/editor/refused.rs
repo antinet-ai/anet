@@ -14,6 +14,9 @@ const BETWEEN_RECORDS: Duration = Duration::from_secs(60);
 pub(crate) enum TurnedAway {
     Caller(CallerRefusal),
     OtherAccount,
+    /// The system does not say whose connection it is.
+    UnknownAccount,
+    TooManyConnections,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,6 +25,8 @@ struct Counts {
     foreign_host: u64,
     web_page: u64,
     other_account: u64,
+    unknown_account: u64,
+    too_many_connections: u64,
 }
 
 #[derive(Default)]
@@ -41,6 +46,8 @@ impl RefusedRequests {
             TurnedAway::Caller(CallerRefusal::ForeignHost) => &mut counted.counts.foreign_host,
             TurnedAway::Caller(CallerRefusal::WebPage) => &mut counted.counts.web_page,
             TurnedAway::OtherAccount => &mut counted.counts.other_account,
+            TurnedAway::UnknownAccount => &mut counted.counts.unknown_account,
+            TurnedAway::TooManyConnections => &mut counted.counts.too_many_connections,
         };
         *count = count.saturating_add(1);
     }
@@ -64,7 +71,9 @@ impl RefusedRequests {
             .field("without_key", counts.without_key)
             .field("foreign_host", counts.foreign_host)
             .field("web_page", counts.web_page)
-            .field("other_account", counts.other_account);
+            .field("other_account", counts.other_account)
+            .field("unknown_account", counts.unknown_account)
+            .field("too_many_connections", counts.too_many_connections);
         if let Err(error) = log.record(event) {
             tracing::error!(%error, ?counts, "could not record the refused requests of the editors' address");
         }
@@ -113,6 +122,8 @@ mod tests {
             TurnedAway::Caller(CallerRefusal::WebPage),
             TurnedAway::Caller(CallerRefusal::WebPage),
             TurnedAway::OtherAccount,
+            TurnedAway::UnknownAccount,
+            TurnedAway::TooManyConnections,
         ] {
             refused.note(turned_away);
         }
@@ -123,6 +134,8 @@ mod tests {
                 foreign_host: 1,
                 web_page: 2,
                 other_account: 1,
+                unknown_account: 1,
+                too_many_connections: 1,
             })
         );
     }

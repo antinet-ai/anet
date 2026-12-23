@@ -102,9 +102,14 @@ impl EditorPort {
             .port
             .or(stored.map(|address| address.port))
             .unwrap_or(DEFAULT_EDITOR_PORT);
-        let listener = match &place.open {
-            Some(open) if open.port == port => Arc::clone(&open.listener),
-            _ => listen(port).await?,
+        let in_use = place
+            .open
+            .as_ref()
+            .filter(|open| open.port == port)
+            .and_then(OpenPort::listener);
+        let listener = match in_use {
+            Some(listener) => listener,
+            None => listen(port).await?,
         };
         let (key, key_sha256) = match stored {
             Some(stored) if !wanted.new_key => (None, stored.key_sha256),
@@ -163,12 +168,37 @@ impl EditorPort {
 }
 
 async fn listen(port: u16) -> Result<Arc<TcpListener>, ServeError> {
-    match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
-        Ok(listener) => Ok(Arc::new(listener)),
-        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
-            Err(ServeError::EditorPortTaken(port))
-        }
-        Err(error) => Err(ServeError::Listener(error)),
+    let refused = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::AddrInUse => ServeError::EditorPortTaken(port),
+        std::io::ErrorKind::PermissionDenied => ServeError::EditorPortNotAllowed(port),
+        _ => ServeError::Listener(error),
+    };
+    #[cfg(target_os = "macos")]
+    find_a_listener_on_every_address(port).map_err(refused)?;
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .await
+        .map(Arc::new)
+        .map_err(refused)
+}
+
+/// macOS gives out `127.0.0.1:<port>` while another program listens on the
+/// port of every address, and that program then loses its own callers from
+/// this machine. Taking the same address as it does is refused. Nothing
+/// listens here, so no other machine can connect meanwhile.
+#[cfg(target_os = "macos")]
+fn find_a_listener_on_every_address(port: u16) -> std::io::Result<()> {
+    use std::net::{Ipv6Addr, SocketAddr};
+    use tokio::net::TcpSocket;
+    let taken = |socket: std::io::Result<TcpSocket>, address: SocketAddr| -> std::io::Result<()> {
+        let socket = socket?;
+        socket.set_reuseaddr(true)?;
+        socket.bind(address)
+    };
+    taken(TcpSocket::new_v4(), (Ipv4Addr::UNSPECIFIED, port).into())?;
+    match taken(TcpSocket::new_v6(), (Ipv6Addr::UNSPECIFIED, port).into()) {
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => Err(error),
+        // A machine without IPv6 has no listener there.
+        _ => Ok(()),
     }
 }
 

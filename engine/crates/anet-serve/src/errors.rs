@@ -204,6 +204,12 @@ pub enum ServeError {
     )]
     EditorPortTaken(u16),
     #[error(
+        "The system does not let the service open port {0}; choose another with `anet editor --port <port>`"
+    )]
+    EditorPortNotAllowed(u16),
+    #[error("The request's body did not arrive within {0} seconds")]
+    EditorBodyLate(u64),
+    #[error(
         "This address answers editors, and {0}; `anet editor` says how to use it, and `anet editor --new-key` makes another key"
     )]
     EditorCaller(#[from] CallerRefusal),
@@ -297,6 +303,8 @@ impl ServeError {
             )
             | ServeError::AccountsOnPersonalSite
             | ServeError::EditorPortTaken(_) => 409,
+            ServeError::EditorPortNotAllowed(_) => 400,
+            ServeError::EditorBodyLate(_) => 408,
             ServeError::Connection(problem) => {
                 if problem.is_ours() {
                     500
@@ -439,6 +447,8 @@ impl ServeError {
             ServeError::Access(_) => "access",
             ServeError::EditorAddressOverNetwork => "editor_address_over_network",
             ServeError::EditorPortTaken(_) => "editor_port_taken",
+            ServeError::EditorPortNotAllowed(_) => "editor_port_not_allowed",
+            ServeError::EditorBodyLate(_) => "body_late",
             ServeError::EditorCaller(_) => "editor_caller",
             ServeError::EditorRouteUnknown => "unknown_route",
             ServeError::ConnectionsOverNetwork => "connections_over_network",
