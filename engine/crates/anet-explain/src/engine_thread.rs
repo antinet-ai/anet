@@ -17,11 +17,13 @@ use tracing::error;
 
 use crate::call_reader::{CallReader, CallStart};
 use crate::chat::{request_messages, CompletionRequest, Message, Role};
+use crate::context_facts::ContextFacts;
 use crate::context_shift::shifted_messages;
 use crate::engine_loop::{Command, EngineSettings, EngineStats};
 use crate::engine_request::{ActiveRequest, AnswerReaders, CacheUse};
 use crate::errors::{EngineRequestError, InitWorkerError, Refusal, SharedStepError, ToolCallError};
-use crate::llm::Model;
+use crate::llm::{FlashAttention, Model};
+use crate::memory::ContextLayout;
 use crate::own_tool_format::{OwnToolFormat, TemplateSettings};
 use crate::prefix_store::PrefixStore;
 use crate::reasoning_split::{
@@ -141,11 +143,18 @@ impl<'model> EngineThread<'model> {
         let shape = model.shape();
         let has_recurrent_layers = shape.has_recurrent_layers();
         let running_sequences = settings.sequence_count.get();
-        let context = SharedStepContext::with_rollback(
-            model,
+        let flash_attention = FlashAttention::for_placement(model.placement);
+        let layout = ContextLayout::chat(
             settings.context_cells,
             settings.sequence_count,
+            flash_attention,
+        )
+        .with_precision(settings.cache.precision);
+        let context = SharedStepContext::with_layout(
+            model,
+            &layout,
             settings.max_draft_tokens,
+            flash_attention,
         )?;
         let window_layers = shape.has_window_layers().then(|| WindowLayers {
             micro_batch: context.micro_batch_tokens(),
@@ -199,6 +208,10 @@ impl<'model> EngineThread<'model> {
             is_being_unloaded: false,
             unread: Vec::new(),
         })
+    }
+
+    pub(crate) fn context_facts(&self) -> ContextFacts {
+        self.context.facts()
     }
 
     /// The stored prefixes. Requests still running end with the engine.

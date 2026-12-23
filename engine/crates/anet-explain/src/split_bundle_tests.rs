@@ -1,7 +1,10 @@
 //! specs/0154: a split model signed as one bundle loads through the verified
 //! path, plans its memory and answers as the same model in one file does.
 
-use super::{get_model, load_reservation, ComputeDevice, ContextUse, FlashAttention, LoadReservation, Model, ServingContext};
+use super::{
+    get_model, load_reservation, ComputeDevice, ContextUse, FlashAttention, LoadReservation, Model,
+    ServingContext,
+};
 use crate::engine_loop::ModelEngine;
 use crate::memory::LoadEstimate;
 use crate::test_utils::{
@@ -41,6 +44,7 @@ fn a_load_with_drafts_plans_what_the_context_keeps_to_take_them_back() {
         model_bytes: 500,
         kept_model_bytes: 400,
         context_bytes: 200,
+        state_bytes: 150,
         rollback_token_bytes: 10,
     };
     assert_eq!(planned.with_drafts(0).peak(0), 600);
@@ -75,10 +79,16 @@ fn a_split_model_plans_the_memory_of_the_whole_model() {
         tokens: 512,
         context_use: ContextUse::Chat {
             sequences: NonZeroU32::MIN,
+            precision: crate::memory::CachePrecision::Full,
         },
     };
-    let whole = LoadEstimate::for_file(Path::new(&test_model_path()), true, serving, FlashAttention::On)
-        .expect("the whole model is estimated");
+    let whole = LoadEstimate::for_file(
+        Path::new(&test_model_path()),
+        true,
+        serving,
+        FlashAttention::On,
+    )
+    .expect("the whole model is estimated");
     let split = LoadEstimate::for_files(&part_paths, true, serving, FlashAttention::On)
         .expect("the split model is estimated");
     assert_eq!(split.model, whole.model);
@@ -86,6 +96,7 @@ fn a_split_model_plans_the_memory_of_the_whole_model() {
 
     let context = ContextUse::Chat {
         sequences: NonZeroU32::MIN,
+        precision: crate::memory::CachePrecision::Full,
     };
     let reservation = |test_store: &TestStore| {
         let bundle = test_store
@@ -133,7 +144,10 @@ fn a_split_load_is_recorded_with_its_parts() {
     let log: String = std::fs::read_dir(&test_store.log_directory)
         .expect("the security log is readable")
         .map(|entry| entry.expect("a log entry is readable").path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "jsonl"))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "jsonl")
+        })
         .map(|path| std::fs::read_to_string(path).expect("a log file is readable"))
         .collect();
     let loaded = log

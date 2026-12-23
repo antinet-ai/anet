@@ -2,7 +2,9 @@
 //! the load, the listing and the check of a pulled model (specs/0160,
 //! POL-6).
 
-use super::{context_memory, ContextLayout, ContextMemory, ModelShape, WindowCells};
+use super::{
+    context_memory, CachePrecision, ContextLayout, ContextMemory, ModelShape, WindowCells,
+};
 use crate::embed::EMBEDDING_SEQUENCES;
 use crate::errors::MemoryError;
 use crate::llm::FlashAttention;
@@ -30,7 +32,10 @@ const POOLED_WITHOUT_VOCABULARY: &[&str] = &[
 pub enum ContextUse {
     /// A chat context whose cache is shared by this many sequences: those
     /// that compute requests and those that keep prefixes (specs/0063).
-    Chat { sequences: NonZeroU32 },
+    Chat {
+        sequences: NonZeroU32,
+        precision: CachePrecision,
+    },
     /// A context that answers with one vector or score for each input.
     Embedding,
 }
@@ -41,6 +46,24 @@ pub enum ContextUse {
 pub struct ServingContext {
     pub tokens: u32,
     pub context_use: ContextUse,
+}
+
+impl ServingContext {
+    /// The same context with its attention cells kept at `precision`; a
+    /// pooled context has no choice.
+    pub fn with_precision(self, precision: CachePrecision) -> Self {
+        let context_use = match self.context_use {
+            ContextUse::Chat { sequences, .. } => ContextUse::Chat {
+                sequences,
+                precision,
+            },
+            ContextUse::Embedding => ContextUse::Embedding,
+        };
+        Self {
+            context_use,
+            ..self
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,8 +80,12 @@ pub fn plan_serving_context(
     flash_attention: FlashAttention,
 ) -> Result<PlannedContext, MemoryError> {
     match serving.context_use {
-        ContextUse::Chat { sequences } => {
-            let layout = ContextLayout::chat(serving.tokens, sequences, flash_attention);
+        ContextUse::Chat {
+            sequences,
+            precision,
+        } => {
+            let layout = ContextLayout::chat(serving.tokens, sequences, flash_attention)
+                .with_precision(precision);
             Ok(PlannedContext {
                 tokens: layout.tokens,
                 micro_batch: layout.micro_batch,
@@ -93,6 +120,7 @@ fn pooled_context_memory(
             sequences: EMBEDDING_SEQUENCES,
             window_cells: WindowCells::WholeContext,
             flash_attention,
+            precision: CachePrecision::Full,
         },
     )?;
     let tokens = u64::from(n_ctx);
@@ -157,11 +185,7 @@ mod tests {
         }
     }
 
-    fn pooled(
-        shape: &ModelShape,
-        tokens: u32,
-        flash_attention: FlashAttention,
-    ) -> PlannedContext {
+    fn pooled(shape: &ModelShape, tokens: u32, flash_attention: FlashAttention) -> PlannedContext {
         let serving = ServingContext {
             tokens,
             context_use: ContextUse::Embedding,
@@ -210,7 +234,10 @@ mod tests {
         let sequences = NonZeroU32::MIN;
         let serving = ServingContext {
             tokens: 4096,
-            context_use: ContextUse::Chat { sequences },
+            context_use: ContextUse::Chat {
+                sequences,
+                precision: CachePrecision::Full,
+            },
         };
         let planned = plan_serving_context(&shape, serving, FlashAttention::On).unwrap();
         assert_eq!((planned.tokens, planned.micro_batch), (4096, 512));

@@ -20,6 +20,8 @@ use crate::memory::{self, ContextLayout, WindowCells};
 use crate::token_selection::{LogitsAt, SelectedToken, TokenSelector};
 use crate::tokenizer::MediaChunk;
 
+pub use anet_lm::context::params::KvCacheType;
+
 /// The tokens one sequence adds in a step, starting at `first_position` of
 /// that sequence.
 #[derive(Debug, Clone, Copy)]
@@ -92,6 +94,36 @@ impl<'model> SharedStepContext<'model> {
         rollback_tokens: u32,
         flash_attention: FlashAttention,
     ) -> Result<Self, InitWorkerError> {
+        let cells = crate::memory::precision::cell_type(layout.precision);
+        Self::with_cells(model, layout, cells, rollback_tokens, flash_attention)
+    }
+
+    /// The context a chat gets, with one sequence, cells of any type and any
+    /// micro-batch, for the comparison of what they do to the scores
+    /// (specs/0173, KVC-13 and KVC-17). No setting or request reaches it.
+    pub fn for_comparison(
+        model: &'model Model,
+        context_cells: u32,
+        cells: KvCacheType,
+        micro_batch: u32,
+    ) -> Result<Self, InitWorkerError> {
+        let flash_attention = FlashAttention::for_placement(model.placement);
+        let layout = ContextLayout {
+            micro_batch,
+            ..ContextLayout::chat(context_cells, NonZeroU32::MIN, flash_attention)
+        };
+        Self::with_cells(model, &layout, cells, 0, flash_attention)
+    }
+
+    /// The memory is reserved for the cells of `layout`, which are never
+    /// smaller than `cells`.
+    fn with_cells(
+        model: &'model Model,
+        layout: &ContextLayout,
+        cells: KvCacheType,
+        rollback_tokens: u32,
+        flash_attention: FlashAttention,
+    ) -> Result<Self, InitWorkerError> {
         let context_cells = layout.tokens;
         let sequence_count = layout.sequences;
         // First, so that neither the context nor any step runs outside
@@ -133,12 +165,20 @@ impl<'model> SharedStepContext<'model> {
             .with_kv_unified(true)
             .with_swa_full(layout.window_cells == WindowCells::WholeContext)
             .with_flash_attention_policy(flash_attention.policy())
+            .with_type_k(cells)
+            .with_type_v(cells)
             .with_n_threads(model.n_threads)
             .with_n_threads_batch(model.n_threads)
             .with_op_offload(matches!(model.placement, Placement::Gpu { .. }))
             .with_n_rs_seq(rollback_tokens);
         let ctx = model.language_model.new_context(&LM_BACKEND, parameters)?;
         let facts = ContextFacts::of(&ctx);
+        if !facts.cells_are(cells) {
+            return Err(InitWorkerError::CellsNotAsPlanned {
+                planned: cells,
+                found: facts,
+            });
+        }
         let scores_memory = if facts.flash_attention {
             None
         } else {
@@ -307,6 +347,15 @@ impl<'model> SharedStepContext<'model> {
         token_selector: &mut TokenSelector,
         row: LogitsRow,
     ) -> Result<SelectedToken, TokenSelectionError> {
+        // Every score is looked at without an early end, which the compiler
+        // turns into vector instructions.
+        let holds_a_fault = self
+            .logits(row)
+            .iter()
+            .fold(false, |found, score| found | score.is_nan());
+        if holds_a_fault {
+            return Err(TokenSelectionError::ScoresAreNotNumbers);
+        }
         token_selector.select(&self.ctx, LogitsAt::Row(row.0))
     }
 

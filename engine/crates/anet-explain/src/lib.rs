@@ -1,4 +1,5 @@
 pub mod budget;
+pub mod cache_decision;
 mod call_constraint;
 mod call_reader;
 pub mod chat;
@@ -17,6 +18,8 @@ pub mod engine_loop;
 mod engine_request;
 mod engine_thread;
 pub mod errors;
+#[cfg(test)]
+mod faulty_value_tests;
 pub mod grammar_engine;
 pub mod llm;
 pub mod memory;
@@ -40,7 +43,7 @@ mod tool_schema;
 mod window_cell_tests;
 
 pub use budget::{ComputePriority, EngineBudget, MemoryReservation};
-pub use context_facts::{CellFacts, ContextFacts};
+pub use context_facts::{CacheReport, CellFacts, ContextFacts};
 
 pub fn send_runtime_logs_to_tracing() {
     anet_lm::send_logs_to_tracing(anet_lm::LogOptions::default().with_logs_enabled(true));
@@ -86,6 +89,7 @@ pub mod test_utils {
             output_reserve_cells: 16,
             prompt_chunk_beside_answers: 256,
             max_draft_tokens: 0,
+            cache: crate::memory::CacheChoice::FULL,
         }
     }
 

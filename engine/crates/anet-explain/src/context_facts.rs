@@ -4,6 +4,9 @@
 
 use anet_lm::context::params::KvCacheType;
 use anet_lm::context::LmContext;
+use serde::{Deserialize, Serialize};
+
+use crate::memory::{CacheChoice, CachePrecision, PrecisionReason};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContextFacts {
@@ -33,6 +36,24 @@ pub enum CellFacts {
 }
 
 impl ContextFacts {
+    /// Whether the runtime stored the cells as they were planned (KVC-10).
+    /// Full precision may leave out the values or hold caches the runtime
+    /// does not describe; cells of fewer bits are planned only for a model
+    /// whose every cell is stored alike, and only rotated.
+    pub(crate) fn cells_are(&self, planned: KvCacheType) -> bool {
+        match self.cells {
+            CellFacts::None | CellFacts::Undescribed => planned == KvCacheType::F16,
+            CellFacts::Alike { keys, values, .. } if planned == KvCacheType::F16 => {
+                keys == planned && values.is_none_or(|values| values == planned)
+            }
+            CellFacts::Alike {
+                keys,
+                values,
+                rotated,
+            } => self.flash_attention && rotated && keys == planned && values == Some(planned),
+        }
+    }
+
     pub(crate) fn of(context: &LmContext<'_>) -> Self {
         // SAFETY: the context is alive, and the call only reads it.
         let facts = unsafe { anet_lm_sys::lm_ext_context_get_facts(context.as_ptr()) };
@@ -53,6 +74,83 @@ impl ContextFacts {
             cells,
             cache_bytes: facts.cache_bytes,
             compute_bytes: facts.compute_bytes,
+        }
+    }
+}
+
+/// What a load reports about a chat model's cache (KVC-11), read back from
+/// the runtime once its cells were found as planned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CacheReport {
+    pub precision: CachePrecision,
+    pub reason: PrecisionReason,
+    pub rotated: bool,
+    pub flash_attention: bool,
+    pub bytes: u64,
+}
+
+impl CacheReport {
+    pub fn of(choice: CacheChoice, facts: &ContextFacts) -> Self {
+        Self {
+            precision: choice.precision,
+            reason: choice.reason,
+            rotated: matches!(facts.cells, CellFacts::Alike { rotated: true, .. }),
+            flash_attention: facts.flash_attention,
+            bytes: facts.cache_bytes,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// KVC-10: a context whose cells are not what was planned is told apart,
+    /// also where only the rotation or the flash attention is missing.
+    #[test]
+    fn cells_that_differ_from_the_plan_are_found() {
+        let facts = |flash_attention, cells| ContextFacts {
+            flash_attention,
+            cells,
+            cache_bytes: 0,
+            compute_bytes: 0,
+        };
+        let alike = |keys, values, rotated| CellFacts::Alike {
+            keys,
+            values,
+            rotated,
+        };
+        let (full, eight_bit) = (KvCacheType::F16, KvCacheType::Q8_0);
+        for (found, is_full, is_eight_bit) in [
+            (
+                facts(true, alike(eight_bit, Some(eight_bit), true)),
+                false,
+                true,
+            ),
+            (
+                facts(true, alike(eight_bit, Some(eight_bit), false)),
+                false,
+                false,
+            ),
+            (
+                facts(false, alike(eight_bit, Some(eight_bit), true)),
+                false,
+                false,
+            ),
+            (
+                facts(true, alike(eight_bit, Some(full), true)),
+                false,
+                false,
+            ),
+            (facts(true, alike(eight_bit, None, true)), false, false),
+            (facts(true, alike(full, Some(full), false)), true, false),
+            (facts(false, alike(full, None, false)), true, false),
+            (facts(true, CellFacts::None), true, false),
+            (facts(true, CellFacts::Undescribed), true, false),
+        ] {
+            assert_eq!(found.cells_are(full), is_full, "{found:?}");
+            assert_eq!(found.cells_are(eight_bit), is_eight_bit, "{found:?}");
         }
     }
 }

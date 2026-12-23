@@ -173,6 +173,13 @@ pub enum InitWorkerError {
     #[error("The device's backend has no flash attention for this model, so the context stores its attention scores, and the engine budget refused them: {0}")]
     FlashAttentionOff(#[source] BudgetError),
 
+    /// KVC-10.
+    #[error("The context's cache was planned with {planned:?} cells, and the runtime made it as {found:?}")]
+    CellsNotAsPlanned {
+        planned: anet_lm::context::params::KvCacheType,
+        found: crate::context_facts::ContextFacts,
+    },
+
     #[error(
         "Could not put the inference worker in the idle scheduling class, so it refuses to run: {0}"
     )]
@@ -384,6 +391,10 @@ pub enum TokenSelectionError {
 
     #[error("The sampling chain selected no token")]
     ChainSelectedNothing,
+
+    /// KVC-18.
+    #[error("The model's scores for the next token are not numbers")]
+    ScoresAreNotNumbers,
 
     #[error("The grammar could not be applied: {0}")]
     Grammar(String),

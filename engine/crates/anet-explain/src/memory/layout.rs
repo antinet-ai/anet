@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU32;
 
-use super::ModelShape;
+use super::{CachePrecision, ModelShape};
 use crate::errors::MemoryError;
 use crate::llm::FlashAttention;
 
@@ -29,6 +29,12 @@ const STORES_NO_ATTENTION_SCORES: &[&str] = &[
     "qwen3vl",
 ];
 
+/// Whether every attention of the architecture goes through the runtime's
+/// flash attention where that is on.
+pub(super) fn stores_no_attention_scores(architecture: &str) -> bool {
+    STORES_NO_ATTENTION_SCORES.contains(&architecture)
+}
+
 /// The cells a sliding-window layer of a context holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowCells {
@@ -47,10 +53,13 @@ pub struct ContextLayout {
     pub sequences: NonZeroU32,
     pub window_cells: WindowCells,
     pub flash_attention: FlashAttention,
+    /// How the attention cells are stored.
+    pub precision: CachePrecision,
 }
 
 impl ContextLayout {
-    /// A chat context of `tokens` cells shared by `sequences` sequences.
+    /// A chat context of `tokens` cells shared by `sequences` sequences, in
+    /// full precision.
     pub fn chat(tokens: u32, sequences: NonZeroU32, flash_attention: FlashAttention) -> Self {
         Self {
             tokens,
@@ -58,7 +67,12 @@ impl ContextLayout {
             sequences,
             window_cells: WindowCells::WindowOnly,
             flash_attention,
+            precision: CachePrecision::Full,
         }
+    }
+
+    pub fn with_precision(self, precision: CachePrecision) -> Self {
+        Self { precision, ..self }
     }
 }
 
@@ -89,7 +103,7 @@ fn attention_floats_per_cell(shape: &ModelShape, flash_attention: FlashAttention
         FlashAttention::ChosenByRuntime => 2,
         FlashAttention::Off => return heads + 4,
     };
-    if STORES_NO_ATTENTION_SCORES.contains(&shape.architecture.as_str()) {
+    if stores_no_attention_scores(&shape.architecture) {
         masks
     } else {
         heads.max(masks)

@@ -6,6 +6,8 @@
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
+use anet_gguf::GgufHeader;
+
 use crate::llm::{ComputeDevice, Model};
 use crate::test_utils;
 
@@ -220,7 +222,7 @@ impl SmallModel {
     /// take turns.
     fn with_window_and_recurrent_layers() -> Self {
         let mut model = Self::new("lfm2");
-        let is_recurrent = |layer: u32| layer % 2 == 0;
+        let is_recurrent = |layer: u32| layer.is_multiple_of(2);
         model.values.push((
             "lfm2.attention.head_count".to_string(),
             Value::Unsigned((EMBEDDING / HEAD) as u32),
@@ -317,6 +319,43 @@ impl SmallModel {
         model
     }
 
+    /// Every layer attends to the whole context.
+    fn with_full_layers() -> Self {
+        const HEADS: u64 = 2;
+        let mut model = Self::new("qwen3");
+        for (name, value) in [
+            ("attention.head_count", HEADS as u32),
+            ("attention.head_count_kv", 1),
+            ("attention.key_length", HEAD as u32),
+            ("attention.value_length", HEAD as u32),
+        ] {
+            model
+                .values
+                .push((format!("qwen3.{name}"), Value::Unsigned(value)));
+        }
+        for layer in 0..LAYERS {
+            model.norm(&format!("blk.{layer}.attn_norm.weight"), EMBEDDING);
+            model.attention(layer, HEADS);
+            model.feed_forward(layer);
+        }
+        model.norm("output_norm.weight", EMBEDDING);
+        model
+    }
+
+    /// With an embedding of `token` that is not a number.
+    fn with_faulty_token(mut self, token: i32) -> Self {
+        let first = token as usize * EMBEDDING as usize;
+        self.tensors[0].values[first..first + EMBEDDING as usize].fill(f32::NAN);
+        self
+    }
+
+    fn header(&self) -> GgufHeader {
+        let folder = anet_test_support::private_temp_dir_in(&std::env::temp_dir());
+        let path = folder.path().join("small-model.gguf");
+        self.write(&path);
+        anet_gguf::read(&path).expect("the small model's header is read")
+    }
+
     fn write(&self, path: &Path) {
         const ALIGNMENT: usize = 32;
         let mut out = b"GGUF".to_vec();
@@ -360,9 +399,41 @@ impl SmallModel {
     }
 }
 
+/// The headers of a small model with full layers only, one with a sliding
+/// window, one with recurrent layers beside its window, and one with experts.
+pub struct SmallHeaders {
+    pub dense: GgufHeader,
+    pub window: GgufHeader,
+    pub hybrid: GgufHeader,
+    pub experts: GgufHeader,
+}
+
+pub fn headers() -> SmallHeaders {
+    SmallHeaders {
+        dense: SmallModel::with_full_layers().header(),
+        window: SmallModel::with_window_and_full_layers().header(),
+        hybrid: SmallModel::with_window_and_recurrent_layers().header(),
+        experts: SmallModel::with_window_and_experts().header(),
+    }
+}
+
+/// Every small model with an embedding of `token` that is not a number.
+pub fn all_with_faulty_token(device: ComputeDevice, token: i32) -> Vec<Arc<Model>> {
+    [
+        SmallModel::with_full_layers(),
+        SmallModel::with_window_and_full_layers(),
+        SmallModel::with_window_and_recurrent_layers(),
+        SmallModel::with_window_and_experts(),
+    ]
+    .into_iter()
+    .map(|model| model.with_faulty_token(token).load_on(device))
+    .collect()
+}
+
 /// Every small model, each loaded on `device` for the caller alone.
 pub fn all_loaded_on(device: ComputeDevice) -> Vec<Arc<Model>> {
     [
+        SmallModel::with_full_layers(),
         SmallModel::with_window_and_full_layers(),
         SmallModel::with_window_and_recurrent_layers(),
         SmallModel::with_window_and_experts(),

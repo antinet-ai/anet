@@ -99,6 +99,7 @@ mod tests {
                 output_reserve_cells: 16,
                 prompt_chunk_beside_answers: 256,
                 max_draft_tokens: 0,
+                cache: crate::memory::CacheChoice::FULL,
             }
         }
 

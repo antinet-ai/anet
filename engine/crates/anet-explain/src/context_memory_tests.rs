@@ -7,12 +7,11 @@ use std::sync::Arc;
 use crate::context_facts::CellFacts;
 use crate::errors::InitWorkerError;
 use crate::llm::{ComputeDevice, FlashAttention, Model};
-use crate::memory::{context_memory, ContextLayout, ContextUse, ServingContext};
+use crate::memory::{context_memory, CachePrecision, ContextLayout, ContextUse, ServingContext};
 use crate::shared_steps::SharedStepContext;
 use crate::small_models::{
     all_loaded_on, window_and_expert_model, window_and_recurrent_model, window_model,
 };
-use anet_lm::context::params::KvCacheType;
 
 fn sequences(count: u32) -> NonZeroU32 {
     NonZeroU32::new(count).expect("at least one sequence")
@@ -23,19 +22,25 @@ fn sequences(count: u32) -> NonZeroU32 {
 fn assert_estimates_hold(models: &[Arc<Model>]) {
     for model in models {
         for tokens in [2_048, model.max_ctx().min(32_768)] {
-            for sequence_count in [1, 4].map(sequences) {
-                let layout = ContextLayout::chat(
-                    tokens,
-                    sequence_count,
-                    FlashAttention::for_placement(model.placement),
-                );
+            for (sequence_count, precision) in [
+                (1, CachePrecision::Full),
+                (4, CachePrecision::Full),
+                (1, CachePrecision::EightBit),
+                (4, CachePrecision::EightBit),
+            ] {
+                let flash_attention = FlashAttention::for_placement(model.placement);
+                let layout =
+                    ContextLayout::chat(tokens, sequences(sequence_count), flash_attention)
+                        .with_precision(precision);
                 let estimate = context_memory(model.shape(), &layout).unwrap();
-                let facts = SharedStepContext::new(model, tokens, sequence_count)
+                let facts = SharedStepContext::with_layout(model, &layout, 0, flash_attention)
                     .expect("the context is made")
                     .facts();
                 let case = format!(
-                    "{} at {tokens} tokens with {sequence_count} sequences: {estimate:?} {facts:?}",
-                    model.shape().architecture
+                    "{} at {tokens} tokens with {sequence_count} sequences in {} precision: \
+                     {estimate:?} {facts:?}",
+                    model.shape().architecture,
+                    precision.as_str()
                 );
                 println!("{case}");
                 assert!(facts.flash_attention, "{case}");
@@ -44,9 +49,9 @@ fn assert_estimates_hold(models: &[Arc<Model>]) {
                 assert_eq!(
                     facts.cells,
                     CellFacts::Alike {
-                        keys: KvCacheType::F16,
-                        values: Some(KvCacheType::F16),
-                        rotated: false,
+                        keys: crate::memory::precision::cell_type(precision),
+                        values: Some(crate::memory::precision::cell_type(precision)),
+                        rotated: precision == CachePrecision::EightBit,
                     },
                     "{case}"
                 );
@@ -77,6 +82,7 @@ fn a_context_on_a_gpu_takes_what_was_estimated() {
             tokens: 2_048,
             context_use: ContextUse::Chat {
                 sequences: sequences(1),
+                precision: CachePrecision::Full,
             },
         },
     };
@@ -104,7 +110,7 @@ const CONTEXT_WITHOUT_FLASH_ATTENTION: u32 = 8_192;
 /// room for its attention scores before its first step, or is refused.
 #[test]
 fn a_context_without_flash_attention_reserves_its_scores_or_is_refused() {
-    let model = all_loaded_on(ComputeDevice::Cpu { repack: true }).swap_remove(0);
+    let model = all_loaded_on(ComputeDevice::Cpu { repack: true }).swap_remove(1);
     let budget = model.budget();
     let before = budget.reserved_bytes();
     let context = without_flash_attention(&model).expect("the scores fit");

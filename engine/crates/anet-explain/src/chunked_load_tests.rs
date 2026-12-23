@@ -90,6 +90,7 @@ fn a_chunk_verified_load_reserves_no_copy_of_the_file() {
     let test_store = test_store();
     let context = ContextUse::Chat {
         sequences: NonZeroU32::MIN,
+        precision: crate::memory::CachePrecision::Full,
     };
     let sealed = test_store.store.verified_bundle(test_store.digest).unwrap();
     let chunked = test_store

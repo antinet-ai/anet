@@ -273,10 +273,6 @@ impl ModelShape {
     pub fn n_head_max(&self) -> u32 {
         self.n_head.iter().copied().max().unwrap_or(0)
     }
-
-    pub fn has_swa(&self) -> bool {
-        self.swa_layers.iter().any(|swa| *swa)
-    }
 }
 
 struct Keys<'a> {

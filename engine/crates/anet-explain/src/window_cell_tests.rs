@@ -317,7 +317,7 @@ fn a_step_that_finds_no_room_changes_no_cell() {
     const HELD: u32 = 1400;
     let model = window_model();
     let mut context = context(&model, CELLS, 1);
-    let mut read = |context: &mut SharedStepContext<'_>, first_position, count| {
+    let read = |context: &mut SharedStepContext<'_>, first_position, count| {
         context
             .run_step(&[StepEntry {
                 sequence: 0,

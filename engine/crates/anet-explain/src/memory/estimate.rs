@@ -349,13 +349,11 @@ pub fn model_memory(
     // embedding, which the loader duplicates into the buffer the
     // multiplication wants: a second copy when that is the repack buffer.
     let tied_output_copy = if repack_enabled && header.tensor("output.weight").is_none() {
-        header
-            .tensor("token_embd.weight")
-            .and_then(|embedding| {
-                let copy = repack_bytes(embedding, cpu, 2)?;
-                largest_repacked = largest_repacked.max(embedding.bytes);
-                Some(copy)
-            })
+        header.tensor("token_embd.weight").and_then(|embedding| {
+            let copy = repack_bytes(embedding, cpu, 2)?;
+            largest_repacked = largest_repacked.max(embedding.bytes);
+            Some(copy)
+        })
     } else {
         None
     };
@@ -439,6 +437,7 @@ pub fn context_memory(
             KV_CELL_PADDING,
         )?,
     };
+    let cell_type = super::precision::tensor_type(layout.precision);
     let mut kv = 0u64;
     let mut recurrent = 0u64;
     for layer in 0..shape.n_layer {
@@ -449,11 +448,11 @@ pub fn context_memory(
                 cells_full
             };
             let heads = u64::from(shape.n_head_kv[layer as usize]);
-            let key_row = TensorType::F16.row_size(u64::from(shape.head_k(layer)) * heads)?;
+            let key_row = cell_type.row_size(u64::from(shape.head_k(layer)) * heads)?;
             let value_row = if shape.mla {
                 0
             } else {
-                TensorType::F16.row_size(u64::from(shape.head_v(layer)) * heads)?
+                cell_type.row_size(u64::from(shape.head_v(layer)) * heads)?
             };
             kv = kv
                 .checked_add(

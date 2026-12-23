@@ -4,6 +4,8 @@
 pub mod estimate;
 pub mod layout;
 pub mod placement;
+pub mod precision;
+pub mod reservation;
 pub mod serving;
 pub mod shape;
 
@@ -12,6 +14,8 @@ pub use estimate::{
     LoadEstimate, ModelMemory, RepackCpu, MARGIN_PERCENT,
 };
 pub use layout::{ContextLayout, WindowCells};
+pub use precision::{CacheChoice, CachePrecision, ModelKind, PrecisionReason};
+pub use reservation::{projector_reservation, CpuLoad, CpuWeights, LoadReservation, WeightFiles};
 pub use serving::{plan_serving_context, ContextUse, PlannedContext, ServingContext};
 pub use shape::ModelShape;
 
@@ -153,16 +157,24 @@ fn check_driver_for(gpu: &anet_lm::LmBackendDevice) -> Result<(), MemoryError> {
 
 /// The GPU a load goes to, after its driver is checked, with what the
 /// placement needs to know about it.
-pub(crate) fn gpu_card() -> Result<(usize, placement::CardFacts), MemoryError> {
+pub(crate) fn gpu_card() -> Result<GpuCard, MemoryError> {
     let gpu = select_best_gpu().ok_or(MemoryError::NoGpuDevice)?;
     check_driver_for(&gpu)?;
-    Ok((
-        gpu.index,
-        placement::CardFacts {
+    Ok(GpuCard {
+        device_index: gpu.index,
+        facts: placement::CardFacts {
             free_bytes: device_free(&gpu),
             shares_host_memory: shares_host_memory(&gpu),
         },
-    ))
+        backend: gpu.backend,
+    })
+}
+
+pub(crate) struct GpuCard {
+    pub device_index: usize,
+    pub facts: placement::CardFacts,
+    /// As the runtime names it.
+    pub backend: String,
 }
 
 /// The discrete NVIDIA card a CUDA build would load language models on,

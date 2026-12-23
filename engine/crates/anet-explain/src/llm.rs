@@ -1,11 +1,13 @@
 use crate::budget::{EngineBudget, MemoryReservation};
+use crate::cache_decision::{fits_on_gpu, CacheRequest};
+use crate::context_facts::CacheReport;
 use crate::errors::{
     GrammarEngineError, InitWorkerError, LoadModelError, MemoryError, ProjectorError,
 };
 use crate::grammar_engine::GrammarEngine;
 use crate::memory;
-use crate::shared_steps::recurrent_snapshot_bytes;
-pub use crate::memory::{ContextUse, ServingContext};
+use crate::memory::{CacheChoice, CachePrecision, CpuLoad, CpuWeights, WeightFiles};
+pub use crate::memory::{ContextUse, LoadReservation, ServingContext};
 use crate::tokenizer::ProjectorCapabilities;
 use anet_lm::backend::LmBackend;
 use anet_lm::batch::LmBatch;
@@ -54,6 +56,7 @@ pub(crate) fn test_gpu_device() -> ComputeDevice {
             tokens: 512,
             context_use: ContextUse::Chat {
                 sequences: std::num::NonZeroU32::MIN,
+                precision: CachePrecision::Full,
             },
         },
     }
@@ -190,9 +193,6 @@ pub struct ProjectorInfo {
 
 /// The name of the projector file a bundle may list beside its entry.
 pub const PROJECTOR_FILE_NAME: &str = "mmproj.gguf";
-/// Reserved for the projector's encoder buffers beside its weights, until
-/// the specs/0026 records set a per-family figure.
-const PROJECTOR_ENCODER_ALLOWANCE: u64 = 256 << 20;
 
 /// The header facts of a projector, read before anything is reserved.
 struct ProjectorHeader {
@@ -292,6 +292,7 @@ impl Model {
                 .map(|drafter| (drafter.digest(), drafter.block_size())),
             gpu_placement: self.gpu_placement,
             files_released: self.files_released,
+            cache: None,
         }
     }
 
@@ -462,47 +463,26 @@ fn plan_weights(
     files: &dyn ModelFiles,
     device: ComputeDevice,
 ) -> Result<WeightsPlan, LoadModelError> {
-    let sealed = files.is_sealed_in_memory();
     match device {
         ComputeDevice::Cpu { repack } => {
-            let estimate = memory::model_memory(header, &memory::RepackCpu::of_build(), repack)?;
-            let device = PlannedDevice::Cpu { repack };
-            let held_bytes = estimate.kept_reservation();
-            let reading_bytes = held_bytes.saturating_add(estimate.largest_repacked);
-            // A chunk-verified entry is read once into the runtime's
-            // buffers, never mapped, and nothing of it stays but one chunk
-            // and the digest list while it loads (specs/0137, CVL-4).
-            if let Some(stream_bytes) = verified_chunk_stream_bytes(files) {
-                return Ok(WeightsPlan {
-                    model_memory: estimate,
-                    device,
-                    use_mmap: false,
-                    loading_bytes: reading_bytes.saturating_add(stream_bytes),
-                    held_bytes,
-                });
-            }
-            if estimate.repack > 0 {
-                let sealed_copy_bytes = if sealed { model_bytes_of(files)? } else { 0 };
-                return Ok(WeightsPlan {
-                    model_memory: estimate,
-                    device,
-                    use_mmap: false,
-                    loading_bytes: sealed_copy_bytes.saturating_add(reading_bytes),
-                    held_bytes,
-                });
-            }
+            let (model_memory, weights) = plan_cpu_weights(header, files, repack)?;
             Ok(WeightsPlan {
-                model_memory: estimate,
-                device,
-                use_mmap: true,
-                loading_bytes: held_bytes,
-                held_bytes,
+                model_memory,
+                device: PlannedDevice::Cpu { repack },
+                use_mmap: weights.use_mmap,
+                loading_bytes: weights.loading_bytes,
+                held_bytes: weights.held_bytes,
             })
         }
         ComputeDevice::Gpu { serving } => {
             let chunk_stream_bytes = verified_chunk_stream_bytes(files);
             let entry_bytes = model_bytes_of(files)?;
-            let (device_index, card) = memory::gpu_card()?;
+            let sealed = files.is_sealed_in_memory();
+            let memory::GpuCard {
+                device_index,
+                facts: card,
+                ..
+            } = memory::gpu_card()?;
             let context_bytes =
                 memory::plan_serving_context(shape, serving, FlashAttention::ChosenByRuntime)?
                     .memory
@@ -562,6 +542,106 @@ fn plan_weights(
             })
         }
     }
+}
+
+fn plan_cpu_weights(
+    header: &anet_gguf::GgufHeader,
+    files: &dyn ModelFiles,
+    repack: bool,
+) -> Result<(memory::ModelMemory, CpuWeights), MemoryError> {
+    let estimate = memory::model_memory(header, &memory::RepackCpu::of_build(), repack)?;
+    let weight_files = match verified_chunk_stream_bytes(files) {
+        Some(stream_bytes) => WeightFiles::VerifiedChunks { stream_bytes },
+        None if files.is_sealed_in_memory() => WeightFiles::SealedCopies {
+            bytes: model_bytes_of(files)?,
+        },
+        None => WeightFiles::InPlace,
+    };
+    Ok((estimate, CpuWeights::of(&estimate, weight_files)))
+}
+
+/// What decides the precision of a CPU load's cache (specs/0173, KVC-9).
+pub(crate) fn plan_cpu_load(
+    files: &dyn ModelFiles,
+    repack: bool,
+) -> Result<CpuLoad, LoadModelError> {
+    let header = read_header(files)?;
+    let experts = anet_gguf::experts::expert_layout(&header).map_err(MemoryError::from)?;
+    let (_, weights) = plan_cpu_weights(&header, files, repack)?;
+    Ok(CpuLoad {
+        shape: memory::ModelShape::from_header(&header)?,
+        has_experts: experts.is_some(),
+        has_drafter: files.drafter().is_some(),
+        weights,
+        projector_tensor_bytes: read_projector_header(files)?
+            .map(|projector| projector.tensor_bytes),
+    })
+}
+
+/// What a GPU load would hold of the card and of the budget.
+pub(crate) struct GpuPlan {
+    pub shape: memory::ModelShape,
+    pub model_bytes: u64,
+    pub kept_model_bytes: u64,
+    pub card_weight_bytes: u64,
+    pub card_free_bytes: u64,
+}
+
+pub(crate) fn decide_cache_on_gpu(
+    files: &dyn ModelFiles,
+    request: &CacheRequest,
+) -> Result<CacheChoice, LoadModelError> {
+    let header = read_header(files)?;
+    let experts = anet_gguf::experts::expert_layout(&header).map_err(MemoryError::from)?;
+    let shape = memory::ModelShape::from_header(&header)?;
+    let card = memory::gpu_card()?;
+    let need_for_full = memory::precision::need_for_full_precision(
+        &shape,
+        files.drafter().is_some(),
+        Some(&card.backend),
+    );
+    let kind = memory::ModelKind::of(&shape, experts.is_some());
+    memory::precision::choose_precision(request.setting, kind, need_for_full, |precision| {
+        fits_on_card(&header, files, card.facts.free_bytes, request, precision)
+    })
+}
+
+pub(crate) fn fits_on_gpu_from_files(
+    files: &dyn ModelFiles,
+    request: &CacheRequest,
+    precision: CachePrecision,
+) -> Result<bool, LoadModelError> {
+    let card = memory::gpu_card()?;
+    fits_on_card(
+        &read_header(files)?,
+        files,
+        card.facts.free_bytes,
+        request,
+        precision,
+    )
+}
+
+fn fits_on_card(
+    header: &anet_gguf::GgufHeader,
+    files: &dyn ModelFiles,
+    card_free_bytes: u64,
+    request: &CacheRequest,
+    precision: CachePrecision,
+) -> Result<bool, LoadModelError> {
+    let device = ComputeDevice::Gpu {
+        serving: request.serving_context(precision),
+    };
+    let planned = plan_from_header(header, files, device).map(|plan| GpuPlan {
+        shape: plan.shape,
+        model_bytes: plan.reserved_bytes,
+        kept_model_bytes: plan.held_bytes,
+        card_weight_bytes: match plan.device {
+            PlannedDevice::Gpu { placement, .. } => placement.card_bytes,
+            PlannedDevice::Cpu { .. } => 0,
+        },
+        card_free_bytes,
+    });
+    fits_on_gpu(planned, request, precision)
 }
 
 /// The header is read through the handle the file was verified through
@@ -760,45 +840,6 @@ pub fn verified_chunk_stream_bytes_for(_file_bytes: u64) -> u64 {
     0
 }
 
-/// What loading the files and opening one context will reserve from the
-/// budget at most, read from the headers alone, so a process that does not
-/// load the model can hold the same bytes (specs/0028, WRK-4). An embedding
-/// context is capped by the model's own context, so it may reserve less.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LoadReservation {
-    pub model_bytes: u64,
-    /// What stays of `model_bytes` once the files are let go.
-    pub kept_model_bytes: u64,
-    pub context_bytes: u64,
-    /// What the context keeps for each token a draft may take back.
-    pub rollback_token_bytes: u64,
-}
-
-impl LoadReservation {
-    /// With a context whose drafts take back up to `draft_tokens` tokens
-    /// (specs/0146, BDS-1).
-    pub fn with_drafts(mut self, draft_tokens: u32) -> Self {
-        let kept = self
-            .rollback_token_bytes
-            .saturating_mul(u64::from(draft_tokens));
-        self.context_bytes = self.context_bytes.saturating_add(kept);
-        self
-    }
-
-    pub fn total(&self) -> u64 {
-        self.model_bytes.saturating_add(self.context_bytes)
-    }
-
-    /// The most a load holds at once when it lets the files go before it
-    /// opens the context, with `beside_context` bytes reserved after it.
-    pub fn peak(&self, beside_context: u64) -> u64 {
-        self.kept_model_bytes
-            .saturating_add(self.context_bytes)
-            .saturating_add(beside_context)
-            .max(self.model_bytes)
-    }
-}
-
 pub fn load_reservation(
     files: &dyn ModelFiles,
     device: ComputeDevice,
@@ -810,26 +851,16 @@ pub fn load_reservation(
         ComputeDevice::Cpu { .. } => FlashAttention::On,
         ComputeDevice::Gpu { .. } => FlashAttention::ChosenByRuntime,
     };
-    let rollback_token_bytes = match context_use {
-        ContextUse::Chat { sequences } if plan.shape.recurrent_rollback_is_exact() => {
-            recurrent_snapshot_bytes(&plan.shape, sequences.get(), 1)
-        }
-        _ => 0,
-    };
-    let context = memory::plan_serving_context(
+    Ok(LoadReservation::of(
         &plan.shape,
+        plan.reserved_bytes,
+        plan.held_bytes,
         ServingContext {
             tokens: context_tokens,
             context_use,
         },
         flash_attention,
-    )?;
-    Ok(LoadReservation {
-        model_bytes: plan.reserved_bytes,
-        kept_model_bytes: plan.held_bytes,
-        context_bytes: context.memory.reservation(),
-        rollback_token_bytes,
-    })
+    )?)
 }
 
 fn model_bytes_of(files: &dyn ModelFiles) -> Result<u64, MemoryError> {
@@ -860,20 +891,23 @@ struct ModelPlan {
 }
 
 fn plan_model(files: &dyn ModelFiles, device: ComputeDevice) -> Result<ModelPlan, LoadModelError> {
-    let header = read_header(files)?;
+    plan_from_header(&read_header(files)?, files, device)
+}
+
+fn plan_from_header(
+    header: &anet_gguf::GgufHeader,
+    files: &dyn ModelFiles,
+    device: ComputeDevice,
+) -> Result<ModelPlan, LoadModelError> {
     // Checked before anything else reads the counts: the runtime aborts
     // the process on an expert layout it cannot hold (specs/0126, MOE-4).
-    let experts = anet_gguf::experts::expert_layout(&header).map_err(MemoryError::from)?;
-    let shape = memory::ModelShape::from_header(&header)?;
-    let rank_head = crate::rank::RankHead::of(&header).map_err(MemoryError::Header)?;
-    let weights = plan_weights(&header, experts.is_some(), &shape, files, device)?;
-    drop(header);
+    let experts = anet_gguf::experts::expert_layout(header).map_err(MemoryError::from)?;
+    let shape = memory::ModelShape::from_header(header)?;
+    let rank_head = crate::rank::RankHead::of(header).map_err(MemoryError::Header)?;
+    let weights = plan_weights(header, experts.is_some(), &shape, files, device)?;
     let projector_header = read_projector_header(files)?;
     let projector_reserved_bytes = projector_header.as_ref().map_or(0, |projector| {
-        projector
-            .tensor_bytes
-            .saturating_mul(2)
-            .saturating_add(PROJECTOR_ENCODER_ALLOWANCE)
+        memory::projector_reservation(projector.tensor_bytes)
     });
     Ok(ModelPlan {
         shape,
@@ -910,6 +944,19 @@ pub struct LoadedFacts {
     /// MOE-17), so the process that verified it may let go of it too
     /// (MOE-18).
     pub files_released: bool,
+    /// How a chat model's cache was made (specs/0173, KVC-11); none for a
+    /// model without a chat context.
+    pub cache: Option<CacheReport>,
+}
+
+impl LoadedFacts {
+    /// With the cache of the chat context made for the model, which says
+    /// whether flash attention is on in place of what was asked for.
+    pub fn with_cache(mut self, cache: CacheReport) -> Self {
+        self.flash_attention = if cache.flash_attention { "on" } else { "off" }.to_string();
+        self.cache = Some(cache);
+        self
+    }
 }
 
 /// The part of a verified bundle a load record needs, taken before the
@@ -1002,6 +1049,13 @@ impl LoadRecord {
                 .field("drafter", digest)
                 .field("drafter_block", u64::from(block_size));
         }
+        if let Some(cache) = &facts.cache {
+            event = event
+                .field("cache_precision", cache.precision.as_str())
+                .field("cache_precision_reason", cache.reason.as_str())
+                .field("cache_rotated", cache.rotated)
+                .field("cache_bytes", cache.bytes);
+        }
         if let Some(worker_process) = worker_process {
             event = event.field("worker_process", u64::from(worker_process));
         }
@@ -1059,14 +1113,28 @@ pub fn get_model(
     n_threads: NonZeroU32,
     budget: &Arc<EngineBudget>,
 ) -> Result<Model, LoadModelError> {
-    authorize_load(session, &bundle)?;
-    let record = LoadRecord::of(&bundle);
-    let model = load_files(Box::new(bundle), device, n_threads, budget)
-        .map_err(|error| record.refusal_recorded(error))?;
+    let (model, record) = load_unrecorded(session, bundle, device, n_threads, budget)?;
     // The load is recorded before the model is handed out, and a record
     // that cannot be written drops the model (specs/0003, LOG-6).
     record.record_loaded(&model.loaded_facts(), None)?;
     Ok(model)
+}
+
+/// `get_model` for a caller that records the load itself once it has made
+/// the model's context, so the record states the cache (specs/0173,
+/// KVC-11). The model must not be handed out before that.
+pub fn load_unrecorded(
+    session: &Session,
+    bundle: VerifiedBundle,
+    device: ComputeDevice,
+    n_threads: NonZeroU32,
+    budget: &Arc<EngineBudget>,
+) -> Result<(Model, LoadRecord), LoadModelError> {
+    authorize_load(session, &bundle)?;
+    let record = LoadRecord::of(&bundle);
+    let model = load_files(Box::new(bundle), device, n_threads, budget)
+        .map_err(|error| record.refusal_recorded(error))?;
+    Ok((model, record))
 }
 
 /// Loads a model from verified files under the budget, with no permit and

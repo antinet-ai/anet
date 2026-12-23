@@ -15,9 +15,11 @@ use tracing::error;
 pub use anet_engine::{RequestClass, RequestId};
 
 use crate::chat::{Completion, CompletionRequest, TokenStreamAsync};
+use crate::context_facts::CacheReport;
 use crate::engine_thread::EngineThread;
 use crate::errors::{InitWorkerError, RequestError};
 use crate::llm::{Model, WriteOutput};
+use crate::memory::CacheChoice;
 use crate::prefix_park::{ParkPlace, ParkTag, PrefixPark};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +42,9 @@ pub struct EngineSettings {
     /// The most tokens drafted beside a request's next token (specs/0063,
     /// SPD-1); 0 switches drafting off.
     pub max_draft_tokens: u32,
+    /// How the cache is kept, decided once for the load (specs/0173,
+    /// KVC-9).
+    pub cache: CacheChoice,
 }
 
 /// What the engine has decoded and drafted since it started.
@@ -100,6 +105,7 @@ struct EngineShared {
     commands: Sender<Command>,
     next_request: AtomicU64,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    cache: CacheReport,
 }
 
 impl Drop for EngineShared {
@@ -150,14 +156,20 @@ impl ModelEngine {
                 }
             })
             .map_err(InitWorkerError::Spawn)?;
-        ready_rx.recv().map_err(|_| InitWorkerError::NoResponse)??;
+        let cache = ready_rx.recv().map_err(|_| InitWorkerError::NoResponse)??;
         Ok(Self {
             shared: Arc::new(EngineShared {
                 commands,
                 next_request: AtomicU64::new(0),
                 thread: Mutex::new(Some(thread)),
+                cache,
             }),
         })
+    }
+
+    /// How the runtime made the model's cache.
+    pub fn cache(&self) -> CacheReport {
+        self.shared.cache
     }
 
     /// Starts a completion. Only the cached prefixes of the request's
@@ -261,7 +273,7 @@ fn run_engine_thread(
     park: Option<(Arc<PrefixPark>, Option<ParkTag>)>,
     commands: Sender<Command>,
     command_queue: &Receiver<Command>,
-    ready_tx: &std::sync::mpsc::SyncSender<Result<(), InitWorkerError>>,
+    ready_tx: &std::sync::mpsc::SyncSender<Result<CacheReport, InitWorkerError>>,
 ) {
     let (place, parked) = match park {
         Some((park, tag)) => {
@@ -277,7 +289,8 @@ fn run_engine_thread(
             return;
         }
     };
-    if ready_tx.send(Ok(())).is_err() {
+    let cache = CacheReport::of(settings.cache, &engine.context_facts());
+    if ready_tx.send(Ok(cache)).is_err() {
         return;
     }
     let mut has_work = false;
