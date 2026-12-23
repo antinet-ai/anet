@@ -69,6 +69,12 @@ pub(super) struct TextFigure {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct DivergenceFigure {
     pub(super) compared: Compared,
+    /// As the runtime made the compared context: on a GPU both sizes can
+    /// give the same scores to the last bit, which would otherwise look like
+    /// a size that never reached the runtime. Records of before 2026-12-24
+    /// do not have it.
+    #[serde(default)]
+    pub(super) micro_batch_tokens: Option<u32>,
     pub(super) overall: DepthFigure,
     pub(super) depths: Vec<DepthFigure>,
     pub(super) texts: Vec<TextFigure>,
@@ -176,7 +182,7 @@ fn compare_text(
     model: &Model,
     tokens: &[i32],
     compared: Compared,
-) -> Result<SumsByDepth, CoverageError> {
+) -> Result<(SumsByDepth, u32), CoverageError> {
     let failed = |error: String| site_error("compare the scores", error);
     let cells = u32::try_from(tokens.len()).map_err(|error| failed(error.to_string()))?;
     let context = |cells_type, micro_batch| {
@@ -231,7 +237,7 @@ fn compare_text(
         }
         position += step.len() as u32;
     }
-    Ok(sums)
+    Ok((sums, other.micro_batch_tokens()))
 }
 
 /// Compares every kind of cache with full precision over the same texts,
@@ -257,8 +263,10 @@ pub(super) fn measure(
     for compared in Compared::ALL {
         let mut together = SumsByDepth::default();
         let mut text_figures = Vec::new();
+        let mut micro_batch_tokens = None;
         for (kind, number, tokens) in &read {
-            let sums = compare_text(model, tokens, compared)?;
+            let (sums, micro_batch) = compare_text(model, tokens, compared)?;
+            micro_batch_tokens = Some(micro_batch);
             for (total, sums) in together.iter_mut().zip(sums) {
                 total.add(sums);
             }
@@ -275,6 +283,7 @@ pub(super) fn measure(
         }
         measured.push(DivergenceFigure {
             compared,
+            micro_batch_tokens,
             overall: overall.figure(0, depth),
             depths: figures(&together),
             texts: text_figures,

@@ -128,6 +128,7 @@ mod tests {
         };
         DivergenceFigure {
             compared,
+            micro_batch_tokens: None,
             overall: depth(0, 32_768, by_depth.iter().sum::<f64>() / 3.0),
             depths: vec![
                 depth(0, 2_048, by_depth[0]),
