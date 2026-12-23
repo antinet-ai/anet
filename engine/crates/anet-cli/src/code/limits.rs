@@ -1,6 +1,7 @@
 //! The limits an agent's model is served with (specs/0171, CDA-13, CDA-15):
 //! which context the site can hold, and the model loaded with it.
 
+use crate::models::cache_notice;
 use crate::output::memory_size;
 use crate::screen::printable;
 use crate::{CliError, Options, connect};
@@ -270,6 +271,9 @@ async fn load_again(
         client.unload_idle_model(name).await?;
     }
     let loaded = client.load_model(name).await?;
+    if let Some(notice) = cache_notice(Some(&loaded)) {
+        eprintln!("anet: {notice}");
+    }
     Listed::of(&loaded)?
         .loaded
         .ok_or_else(|| unreadable("a model as not loaded that it had just loaded"))

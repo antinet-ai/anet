@@ -5,6 +5,7 @@ use super::printer::ReplyPrinter;
 use super::session::Session;
 use super::{say_sources, stdout_error, terminal_error, write_out};
 use crate::CliError;
+use crate::models::cache_notice;
 use crate::screen::LiveLine;
 use anet_client::{AnetError, ChatRequest, Client, Evidence};
 use std::io::Write;
@@ -39,6 +40,7 @@ impl Session<'_> {
                 evidence,
             } => {
                 self.say_notes(&answer, cut, reasoned);
+                self.say_cache_notice(model).await;
                 say_sources(&evidence)?;
                 self.conversation.keep(message, answer);
             }
@@ -101,6 +103,33 @@ impl Session<'_> {
             self.client = Some(client);
         }
         Ok(reply)
+    }
+
+    /// That the model was loaded with its cache in eight bits, once for a
+    /// model after its first answer, when it is loaded (specs/0173, KVC-11).
+    pub(super) async fn say_cache_notice(&mut self, model: &str) {
+        if self.cache_asked_for.as_deref() == Some(model) {
+            return;
+        }
+        let Some(client) = &mut self.client else {
+            return;
+        };
+        match client.models().await {
+            Ok(models) => {
+                self.cache_asked_for = Some(model.to_string());
+                if let Some(notice) = cache_notice(models.iter().find(|entry| entry["id"] == model))
+                {
+                    eprintln!("anet: {notice}");
+                }
+            }
+            Err(error) => {
+                let error = CliError::from(error);
+                eprintln!("anet: {error}");
+                if !keeps_the_connection(&error) {
+                    self.client = None;
+                }
+            }
+        }
     }
 
     /// Why a finished reply may look wrong: cut at its token limit, or

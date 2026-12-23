@@ -133,6 +133,29 @@ pub async fn show(arguments: &[String]) -> Result<(), CliError> {
     print_line(description(find(&models, &name)?))
 }
 
+/// The service's sentence on a loaded model whose cache is kept in eight
+/// bits (specs/0173, KVC-11).
+pub(crate) fn cache_notice(model: Option<&Value>) -> Option<String> {
+    let notice = model?["cache"]["notice"].as_str()?;
+    Some(printable(notice).into_owned())
+}
+
+fn cache_line(cache: &Value) -> Option<String> {
+    let full = memory_size(cache["needed_bytes_in_full"].as_u64()?);
+    let needs = match cache["needed_bytes_in_eight_bits"].as_u64() {
+        Some(bytes) => format!(
+            "{full} in full precision, {} in eight bits",
+            memory_size(bytes)
+        ),
+        None => format!("{full} in full precision"),
+    };
+    Some(match cache["precision"].as_str() {
+        Some("eight_bit") => format!("kept in eight bits; a load takes {needs}"),
+        Some("full") => format!("kept in full precision; a load takes {needs}"),
+        _ => format!("its precision is chosen at the load, which takes {needs}"),
+    })
+}
+
 /// Everything the service states about one model, leaving out what its file
 /// does not say (CMD-8).
 fn description(model: &Value) -> String {
@@ -197,6 +220,7 @@ fn description(model: &Value) -> String {
                 .filter(|reserved| *reserved > 0)
                 .map(|reserved| format!("{} when loaded", memory_size(reserved))),
         ),
+        ("cache", cache_line(&model["cache"])),
         (
             "version",
             model["version"].as_u64().map(|version| version.to_string()),
@@ -430,6 +454,32 @@ mod tests {
             description(&bare),
             "name         m\nkind         speech\nalso reads   audio\nsize         10 B"
         );
+    }
+
+    /// specs/0173 KVC-11.
+    #[test]
+    fn a_cache_is_described_and_eight_bits_are_said_once_loaded() {
+        let mut model = model();
+        assert_eq!(cache_notice(Some(&model)), None);
+        assert_eq!(cache_line(&model["cache"]), None);
+        model["cache"] = json!({
+            "decided_by_the_load": true,
+            "needed_bytes_in_full": 4u64 << 30,
+            "needed_bytes_in_eight_bits": 3u64 << 30,
+        });
+        assert_eq!(
+            cache_line(&model["cache"]).unwrap(),
+            "its precision is chosen at the load, which takes 4 GB in full precision, 3 GB in eight bits"
+        );
+        model["cache"]["precision"] = json!("eight_bit");
+        model["cache"]["notice"] = json!("answers may\u{1b}[31m differ slightly");
+        assert!(
+            cache_line(&model["cache"])
+                .unwrap()
+                .starts_with("kept in eight bits")
+        );
+        let notice = cache_notice(Some(&model)).unwrap();
+        assert!(notice.contains("differ slightly") && !notice.contains('\u{1b}'));
     }
 
     #[test]

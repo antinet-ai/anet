@@ -83,6 +83,7 @@ pub async fn chat(arguments: &[String]) -> Result<(), CliError> {
         client: Some(client),
         model: Some(model.clone()),
         served_by_a_board,
+        cache_asked_for: None,
         conversation: Conversation::new(options.system.clone()),
         interrupts,
         output: Output::of_stdout(),
@@ -106,6 +107,7 @@ pub async fn prompt() -> Result<(), CliError> {
         client: None,
         model: None,
         served_by_a_board: false,
+        cache_asked_for: None,
         conversation: Conversation::new(None),
         interrupts,
         output: Output::of_stdout(),
@@ -128,6 +130,7 @@ async fn one_message(
             evidence,
         } => {
             session.say_notes(&answer, cut, reasoned);
+            session.say_cache_notice(model).await;
             say_sources(&evidence)
         }
         Reply::Stopped { .. } => Err(CliError::Interrupted),

@@ -11,7 +11,7 @@ use anet_client::{AnetError, Client, ModelImport, ModelSource, ModelSourcePart};
 use anet_gguf::GgufHeader;
 use anet_pull::{DigestSource, HttpsClient, ModelReference, PinnedFile, Progress};
 use anet_serve::api::model_kind;
-use anet_serve::fit::LoadSettings;
+use anet_serve::fit::{Companions, LoadSettings};
 use std::path::{Path, PathBuf};
 
 /// The store's name for a reference: `name-tag` from the catalog, the
@@ -124,8 +124,13 @@ impl Fit {
             model_kind::first_part_is_pooled(header)
         }
         .map_err(|error| error.to_string())?;
-        self.load
-            .check_fit(header, further_bytes, pooled, self.budget_bytes)
+        self.load.check_fit(
+            header,
+            further_bytes,
+            Companions::default(),
+            pooled,
+            self.budget_bytes,
+        )
     }
 }
 
@@ -429,11 +434,15 @@ fn local_store_root() -> Result<PathBuf, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anet_serve::fit::WeightReading;
 
     fn fit(budget_bytes: u64) -> Fit {
         Fit::of_service(&serde_json::json!({
             "budget_bytes": budget_bytes,
-            "load": LoadSettings::of(&anet_trust::ServeSettings::default()),
+            "load": LoadSettings::of(
+                &anet_trust::ServeSettings::default(),
+                WeightReading::default(),
+            ),
         }))
         .unwrap()
     }
@@ -486,7 +495,13 @@ mod tests {
         let header = anet_gguf::read(Path::new(&path)).unwrap();
         assert!(fit(8 << 30).check_header(&header, 0).is_ok());
         let error = fit(400 << 20).check_header(&header, 0).unwrap_err();
-        assert!(error.contains("at a 4096-token context"), "{error}");
+        for stated in [
+            "At a 4096-token context",
+            "in full precision",
+            "in eight bits",
+        ] {
+            assert!(error.contains(stated), "{error}");
+        }
         assert!(fit(8 << 30).check_header(&header, 8 << 30).is_err());
     }
 

@@ -33,6 +33,9 @@ pub(super) struct Session<'options> {
     /// A board finishes a stopped reply on its own and keeps it, so the
     /// conversation shown here can no longer continue the board's (TCH-16).
     pub(super) served_by_a_board: bool,
+    /// The model whose cache the person was told of, or needed no word on
+    /// (specs/0173, KVC-11).
+    pub(super) cache_asked_for: Option<String>,
     pub(super) conversation: Conversation,
     pub(super) interrupts: Interrupts,
     pub(super) output: Output,
