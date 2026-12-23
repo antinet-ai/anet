@@ -119,3 +119,82 @@ fn everything_is_open_without_the_rules() {
         outcome.unwrap_or_else(|error| panic!("{attempt}: {error}"));
     }
 }
+
+/// Older systems leave signals out of their file rules, so the refused calls
+/// alone have to hold.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_refused_calls_alone_keep_signals_from_other_processes() {
+    let mut other = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--ignored", "--nocapture", "--test-threads=1"])
+        .arg("confinement::tests::no_signal_leaves_the_process")
+        .env(PLACE, other.id().to_string())
+        .output()
+        .unwrap();
+    let ended = other.try_wait().unwrap();
+    other.kill().unwrap();
+    other.wait().unwrap();
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && printed.contains("1 passed"),
+        "{printed}"
+    );
+    assert_eq!(ended, None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run by the_refused_calls_alone_keep_signals_from_other_processes"]
+fn no_signal_leaves_the_process() {
+    let other: libc::c_long = std::env::var(PLACE).unwrap().parse().unwrap();
+    let signal = libc::c_long::from(libc::SIGKILL);
+    let (reader, _writer) = io::pipe().unwrap();
+    let pipe = libc::c_long::from(std::os::fd::AsRawFd::as_raw_fd(&reader));
+    const OWNER_IS_A_PROCESS: libc::c_int = 1;
+    let owner = [OWNER_IS_A_PROCESS, other as libc::c_int];
+    let owner = owner.as_ptr() as libc::c_long;
+    let information = [0_u8; 128];
+    let information = information.as_ptr() as libc::c_long;
+    refuse_calls().unwrap();
+    for (attempt, call, arguments) in [
+        ("kill", libc::SYS_kill, [other, signal, 0, 0]),
+        ("tkill", libc::SYS_tkill, [other, signal, 0, 0]),
+        ("tgkill", libc::SYS_tgkill, [other, other, signal, 0]),
+        (
+            "queue a signal",
+            libc::SYS_rt_sigqueueinfo,
+            [other, signal, information, 0],
+        ),
+        (
+            "queue a signal to a thread",
+            libc::SYS_rt_tgsigqueueinfo,
+            [other, other, signal, information],
+        ),
+        (
+            "own a pipe",
+            libc::SYS_fcntl,
+            [pipe, libc::F_SETOWN.into(), other, 0],
+        ),
+        (
+            "own a pipe by kind",
+            libc::SYS_fcntl,
+            [pipe, F_SETOWN_EX.into(), owner, 0],
+        ),
+        (
+            "choose a pipe's signal",
+            libc::SYS_fcntl,
+            [pipe, F_SETSIG.into(), signal, 0],
+        ),
+    ] {
+        let [first, second, third, fourth] = arguments;
+        // SAFETY: the pointers lead to memory that outlives the call.
+        let answer = unsafe { libc::syscall(call, first, second, third, fourth) };
+        assert_eq!(answer, -1, "{attempt}");
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::EPERM),
+            "{attempt}"
+        );
+    }
+}
