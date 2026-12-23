@@ -3,13 +3,10 @@
 
 mod common;
 
-use anet_connections::ReaderProgram;
 use anet_explain::tool_conversation::ToolChoice;
-use common::connected_site::{CONTEXT, Lab, QUESTION, chat, read_flat, with, with_flat};
-use common::events_named;
+use common::connected_site::{Lab, QUESTION, chat, read_flat, with, with_flat};
 use common::scripted_engine::{MARKER, Written, tokens_of};
 use serde_json::json;
-use std::time::{Duration, Instant};
 
 /// CNX-11: after eight rounds of calls the model is asked for its answer, with the tools still
 /// in its prompt.
@@ -132,6 +129,11 @@ esac"#;
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_that_leaves_stops_the_running_call() {
+    use anet_connections::ReaderProgram;
+    use common::connected_site::CONTEXT;
+    use common::events_named;
+    use std::time::{Duration, Instant};
+
     let reader = ReaderProgram {
         executable: "/bin/bash".into(),
         arguments: vec!["-c".into(), HANGING_READER.into()],
