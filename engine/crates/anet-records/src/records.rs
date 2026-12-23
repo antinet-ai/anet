@@ -182,6 +182,11 @@ pub struct GenerationFacts {
     pub cached_prefix_used: bool,
     /// Whether tokens were drafted and verified, not only decoded.
     pub speculation_used: bool,
+    /// How the model's cache was stored while the text was computed
+    /// (specs/0173, KVC-12). Absent in records written before, and where no
+    /// text was computed or the model's device keeps a cache of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_precision: Option<anet_trust::CachePrecision>,
 }
 
 /// An explanation record: which model wrote the explanation for which

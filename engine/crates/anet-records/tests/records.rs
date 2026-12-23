@@ -249,6 +249,7 @@ fn explanations_round_trip_sealed() {
             seed: 1234,
             cached_prefix_used: false,
             speculation_used: false,
+            cache_precision: None,
         }),
         outcome: ExplanationOutcome::Written {
             text_digest: Sha256Digest::of_bytes(b"The valve on line 3 reads high."),

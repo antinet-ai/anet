@@ -328,7 +328,7 @@ fn explanations_match_the_grammar() {
         ),
     ];
     for request in &requests {
-        let text = explainer.explain(session(), request).unwrap();
+        let text = explainer.explain(session(), request).unwrap().text;
         println!("{text}");
         matches_grammar(&text).unwrap_or_else(|reason| panic!("{reason}: {text:?}"));
         assert!(!text.contains("<think>"));
@@ -378,7 +378,8 @@ fn too_long_prompts_and_texts_are_refused() {
                 session(),
                 &request("pump P-3 tripped twice this shift", true, 0.5),
             )
-            .unwrap(),
+            .unwrap()
+            .text,
     )
     .unwrap();
 }
@@ -404,7 +405,8 @@ fn a_summary_that_spells_a_control_token_is_refused() {
                 session(),
                 &request("pump P-3 tripped twice this shift", true, 0.5),
             )
-            .unwrap(),
+            .unwrap()
+            .text,
     )
     .unwrap();
 }

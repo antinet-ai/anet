@@ -125,7 +125,16 @@ pub trait Explainer: Send + Sync {
         &self,
         session: &Session,
         request: &ExplanationRequest,
-    ) -> Result<String, ExplainError>;
+    ) -> Result<WrittenExplanation, ExplainError>;
+}
+
+/// An explanation, with what is known only once its text was computed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenExplanation {
+    pub text: String,
+    /// `None` where the model's device keeps a cache of its own
+    /// (specs/0173, KVC-12).
+    pub cache_precision: Option<anet_trust::CachePrecision>,
 }
 
 /// The explanation of a decision sent to a person, written after `decide`
@@ -567,10 +576,16 @@ fn write_explanations(
             time: job.time,
             explainer_digest: identity.digest,
             explainer_version: identity.version,
-            generation: Some(generation),
+            generation: Some(GenerationFacts {
+                cache_precision: written
+                    .as_ref()
+                    .ok()
+                    .and_then(|explanation| explanation.cache_precision),
+                ..generation
+            }),
             outcome: match &written {
-                Ok(text) => ExplanationOutcome::Written {
-                    text_digest: Sha256Digest::of_bytes(text.as_bytes()),
+                Ok(explanation) => ExplanationOutcome::Written {
+                    text_digest: Sha256Digest::of_bytes(explanation.text.as_bytes()),
                 },
                 Err(error) => ExplanationOutcome::Failed {
                     error: error.0.clone(),
@@ -579,10 +594,12 @@ fn write_explanations(
         };
         let outcome = match records.record_explanation(record) {
             Err(error) => Err(PipelineError::Records(error)),
-            Ok(()) => written.map_err(|source| PipelineError::Explanation {
-                decision: job.decision,
-                source,
-            }),
+            Ok(()) => written
+                .map(|explanation| explanation.text)
+                .map_err(|source| PipelineError::Explanation {
+                    decision: job.decision,
+                    source,
+                }),
         };
         // The product may have dropped the handle; the record is what matters.
         let _ = job.reply.send(outcome);

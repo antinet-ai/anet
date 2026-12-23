@@ -310,6 +310,7 @@ const STAND_GENERATION: anet_pipeline::GenerationFacts = anet_pipeline::Generati
     seed: 7,
     cached_prefix_used: false,
     speculation_used: false,
+    cache_precision: None,
 };
 
 impl Explainer for Stand {
@@ -328,11 +329,14 @@ impl Explainer for Stand {
         &self,
         _session: &Session,
         request: &ExplanationRequest,
-    ) -> Result<String, ExplainError> {
-        Ok(format!(
-            "{} ({:.2})",
-            request.summary, request.verdict.confidence
-        ))
+    ) -> Result<anet_pipeline::WrittenExplanation, ExplainError> {
+        Ok(anet_pipeline::WrittenExplanation {
+            text: format!(
+                "{} ({:.2})",
+                request.summary, request.verdict.confidence
+            ),
+            cache_precision: None,
+        })
     }
 }
 

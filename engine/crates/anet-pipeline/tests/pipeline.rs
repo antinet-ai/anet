@@ -334,6 +334,7 @@ const STAND_GENERATION: anet_pipeline::GenerationFacts = anet_pipeline::Generati
     seed: 7,
     cached_prefix_used: false,
     speculation_used: false,
+    cache_precision: None,
 };
 
 impl Explainer for Stand {
@@ -352,7 +353,7 @@ impl Explainer for Stand {
         &self,
         _session: &Session,
         request: &ExplanationRequest,
-    ) -> Result<String, ExplainError> {
+    ) -> Result<anet_pipeline::WrittenExplanation, ExplainError> {
         if let Some(gate) = &self.gate {
             gate.lock()
                 .unwrap()
@@ -364,7 +365,7 @@ impl Explainer for Stand {
                 "the explanation model is not loaded".to_string(),
             ));
         }
-        Ok(format!(
+        let text = format!(
             "{}: {} with confidence {:.2} against {:.2}",
             request.summary,
             if request.verdict.answer.label == "fault" {
@@ -374,7 +375,11 @@ impl Explainer for Stand {
             },
             request.verdict.confidence,
             request.threshold
-        ))
+        );
+        Ok(anet_pipeline::WrittenExplanation {
+            text,
+            cache_precision: Some(anet_trust::CachePrecision::EightBit),
+        })
     }
 }
 
@@ -544,7 +549,10 @@ fn decisions_are_routed_and_recorded() {
             time: at(2),
             explainer_digest: stand_digest(),
             explainer_version: STAND_VERSION,
-            generation: Some(STAND_GENERATION),
+            generation: Some(anet_pipeline::GenerationFacts {
+                cache_precision: Some(anet_trust::CachePrecision::EightBit),
+                ..STAND_GENERATION
+            }),
             outcome: ExplanationOutcome::Written {
                 text_digest: Sha256Digest::of_bytes(explanation.as_bytes()),
             },
@@ -784,7 +792,7 @@ impl Explainer for Panicking {
         &self,
         _session: &Session,
         _request: &ExplanationRequest,
-    ) -> Result<String, ExplainError> {
+    ) -> Result<anet_pipeline::WrittenExplanation, ExplainError> {
         panic!("the explanation thread ends in this test");
     }
 }

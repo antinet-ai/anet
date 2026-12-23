@@ -5,7 +5,10 @@
 //! fit and a text that reached the cap. Every case runs alone and is read
 //! from an empty context (specs/0063 REP-1, specs/0077 EFM-6).
 
-use crate::{ExplainError, Explainer, ExplainerIdentity, ExplanationRequest, GenerationFacts};
+use crate::{
+    ExplainError, Explainer, ExplainerIdentity, ExplanationRequest, GenerationFacts,
+    WrittenExplanation,
+};
 use anet_explain::chat::CompletionRequest;
 use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::errors::InitWorkerError;
@@ -116,6 +119,7 @@ impl ModelExplainer {
                 output_reserve_cells: config.max_explanation_tokens.get(),
                 prompt_chunk_beside_answers: PROMPT_CHUNK,
                 max_draft_tokens: 0,
+                cache: anet_explain::memory::CacheChoice::FULL,
             },
         )?;
         Ok(Self {
@@ -142,6 +146,7 @@ impl Explainer for ModelExplainer {
             seed: self.sampler_seed,
             cached_prefix_used: false,
             speculation_used: false,
+            cache_precision: None,
         }
     }
 
@@ -149,7 +154,7 @@ impl Explainer for ModelExplainer {
         &self,
         _session: &Session,
         request: &ExplanationRequest,
-    ) -> Result<String, ExplainError> {
+    ) -> Result<WrittenExplanation, ExplainError> {
         let completion_request = CompletionRequest {
             system_prompt: Some(self.system_prompt.clone()),
             history: Vec::new(),
@@ -210,7 +215,10 @@ impl Explainer for ModelExplainer {
                 "The explanation model wrote nothing".to_string(),
             ));
         }
-        Ok(text)
+        Ok(WrittenExplanation {
+            text,
+            cache_precision: Some(self.engine.cache().precision),
+        })
     }
 }
 
