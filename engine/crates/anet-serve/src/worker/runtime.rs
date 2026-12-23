@@ -121,7 +121,7 @@ impl ModelRuntime for WorkerRuntime {
         let bundle = self.store.verified_bundle(info.digest)?;
         authorize_load(session, &bundle)?;
         // Decided here for the life of the model, so a load in a new worker
-        // keeps the precision (specs/0173, KVC-9).
+        // keeps the precision (specs/0173, KVC-19).
         let (device, engine) = if kind.is_pooled() {
             (
                 compute_device(settings, true)?,

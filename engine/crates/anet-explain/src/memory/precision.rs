@@ -167,8 +167,8 @@ pub(crate) fn passes_on_faults(backend: &str) -> bool {
 }
 
 /// What keeps a chat model in full precision whatever the setting says
-/// (KVC-7), if anything does. `backend` is unknown to a process that does
-/// not hold the card.
+/// (KVC-7), if anything does. `backend` is unknown to a listing for a
+/// card.
 pub fn need_for_full_precision(
     shape: &ModelShape,
     has_drafter: bool,

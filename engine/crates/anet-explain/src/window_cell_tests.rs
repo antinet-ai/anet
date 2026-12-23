@@ -306,6 +306,7 @@ fn the_window_alone_gives_the_logits_of_the_whole_context() {
             model.shape().architecture
         );
         assert!(from_the_window <= from_the_step_size);
+        assert!(from_the_step_size < ROUNDING);
     }
 }
 

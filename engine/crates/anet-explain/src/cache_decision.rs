@@ -1,6 +1,6 @@
 //! Decides once for a load how its cache is kept (specs/0173, KVC-8 and
 //! KVC-9). On the CPU every process decides from the same figures; on a GPU
-//! the process that holds the card does.
+//! the process that plans the load does, from what the card has free.
 
 use std::num::NonZeroU32;
 

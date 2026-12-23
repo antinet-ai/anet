@@ -221,7 +221,7 @@ async fn a_refusal_for_memory_names_the_setting_that_would_let_the_model_load() 
     }
 }
 
-/// KVC-9: a model whose worker died is loaded again at the precision its
+/// KVC-19: a model whose worker died is loaded again at the precision its
 /// load was given, also where the setting has changed since.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
