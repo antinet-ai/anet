@@ -9,7 +9,8 @@ mod site;
 use common::scripted_engine::MODEL;
 use serde_json::json;
 use site::{EDITOR, Editor, Site, free_port, is_closed, opened, reopened_log, status_with};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_holder_of_the_key_sees_the_models_and_nothing_else_of_the_site() {
@@ -261,10 +262,14 @@ async fn a_taken_port_changes_nothing_and_does_not_stop_the_service() {
     let other_program = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
     let running = site.start().await;
     let mut owner = running.connect().await;
+    let (_, status) = owner.request("GET", "/v1/status", None).await;
+    assert_eq!(status["editor"], json!({ "port": port, "open": false }));
     let (status, _) = owner.request("PUT", EDITOR, Some(json!({}))).await;
     assert_eq!(status, 409);
     drop(other_program);
     assert_eq!(opened(&mut owner, json!({})).await, (port, None));
+    let (_, status) = owner.request("GET", "/v1/status", None).await;
+    assert_eq!(status["editor"], json!({ "port": port, "open": true }));
     assert_eq!(status_with(port, &key).await, 200);
     running.stop().await;
 }
@@ -347,4 +352,76 @@ async fn a_body_larger_than_a_models_name_is_refused() {
     let (status, _) = editor.send("POST", "/api/show", &headers, body).await;
     assert_eq!(status, 413);
     running.stop().await;
+}
+
+/// A request whose head has the key and whose body never ends.
+async fn unfinished_request(port: u16, key: &str) -> tokio::net::TcpStream {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let head = format!(
+        "POST /api/show HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{{\"model\":"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    // The service has read the head once a request that came later is answered.
+    assert_eq!(status_with(port, key).await, 200);
+    stream
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_cuts_off_a_request_in_progress() {
+    let site = Site::personal();
+    let running = site.start().await;
+    let mut owner = running.connect().await;
+    let (port, key) = opened(&mut owner, json!({ "port": free_port() })).await;
+    let mut unfinished = unfinished_request(port, &key.unwrap()).await;
+    let begun = Instant::now();
+    owner.request("DELETE", EDITOR, None).await;
+    let mut answer = Vec::new();
+    let _ = unfinished.read_to_end(&mut answer).await;
+    assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+    assert!(begun.elapsed() < Duration::from_secs(5));
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_never_finishes_cannot_keep_the_service_from_stopping() {
+    let site = Site::personal();
+    let running = site.start().await;
+    let mut owner = running.connect().await;
+    let (port, key) = opened(&mut owner, json!({ "port": free_port() })).await;
+    let key = key.unwrap();
+    let _no_end_of_body = unfinished_request(port, &key).await;
+    let mut no_end_of_head = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let whole_and_half = format!(
+        "GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\n\r\nGET /v1/models HTTP/1.1\r\nHost:"
+    );
+    no_end_of_head
+        .write_all(whole_and_half.as_bytes())
+        .await
+        .unwrap();
+    let mut first_bytes = [0; 12];
+    no_end_of_head.read_exact(&mut first_bytes).await.unwrap();
+    assert_eq!(&first_bytes, b"HTTP/1.1 200");
+    let mut never_reads = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let request = format!(
+        "GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\n\r\n"
+    );
+    let many = request.repeat(100);
+    // Until neither side's buffers take any more.
+    while tokio::time::timeout(
+        Duration::from_secs(1),
+        never_reads.write_all(many.as_bytes()),
+    )
+    .await
+    .is_ok_and(|written| written.is_ok())
+    {}
+    drop(owner);
+    tokio::time::timeout(Duration::from_secs(25), running.stop())
+        .await
+        .expect("the service stops");
 }

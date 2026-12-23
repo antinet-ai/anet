@@ -399,6 +399,17 @@ pub struct StatusResponse {
     /// Whether a command started the service in the background.
     pub background: bool,
     pub profile: &'static str,
+    /// The address for editors, where the owner switched it on (specs/0172,
+    /// FIM-36).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor: Option<EditorStatus>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EditorStatus {
+    pub port: u16,
+    /// False where the port could not be had when the service started.
+    pub open: bool,
 }
 
 /// `DELETE /v1/models/{name}` (specs/0156, CMD-7).

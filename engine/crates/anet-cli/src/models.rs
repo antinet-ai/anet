@@ -341,6 +341,15 @@ fn service_status(status: &Value) -> String {
     if let Some(profile) = status["profile"].as_str() {
         lines.push(format!("site: {profile}"));
     }
+    if let Some(port) = status["editor"]["port"].as_u64() {
+        lines.push(if status["editor"]["open"] == true {
+            format!("editors: http://127.0.0.1:{port}")
+        } else {
+            format!(
+                "editors: port {port} could not be opened; `anet editor` tries again, and `anet editor --new-key --port <port>` moves the address and ends the key, which a program holding the port may have received"
+            )
+        });
+    }
     lines.extend([
         format!(
             "memory: {} of {} reserved",

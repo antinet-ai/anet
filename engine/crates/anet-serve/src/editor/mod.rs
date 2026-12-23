@@ -8,9 +8,10 @@ mod serving;
 pub(crate) use refused::{RefusedRequests, TurnedAway};
 
 use crate::api::AppState;
+use crate::api::types::EditorStatus;
 use crate::caller_check::CallerKey;
 use crate::errors::ServeError;
-use anet_trust::{EditorAddress, SecurityLog, Session};
+use anet_trust::{AccessControl, EditorAddress, SecurityLog, Session};
 use serving::OpenPort;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -65,7 +66,7 @@ impl EditorPort {
             Ok(open) => place.open = Some(open),
             Err(error) => tracing::error!(
                 %error,
-                "the address for editors is closed; `anet editor` opens it once the port is free, and `anet editor --port` moves it"
+                "the address for editors is closed; `anet editor` opens it once the port is free, and `anet editor --new-key --port <port>` moves it and ends a key the other program may have received"
             ),
         }
     }
@@ -149,6 +150,16 @@ impl EditorPort {
             close(&mut place, state).await;
         }
         Ok(removed?)
+    }
+
+    pub(crate) async fn status(&self, access: &AccessControl) -> Option<EditorStatus> {
+        let place = self.place.lock().await;
+        let port = access.editor_address()?.port;
+        let open = place
+            .open
+            .as_ref()
+            .is_some_and(|open| open.port == port && open.listener().is_some());
+        Some(EditorStatus { port, open })
     }
 
     pub(crate) fn record_refused_if_due(&self, log: &SecurityLog) {

@@ -19,6 +19,7 @@ use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 use std::net::SocketAddr;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -28,6 +29,9 @@ const FIRST_CONNECTION_ID: u64 = 1 << 61;
 /// Any account of the machine can connect, so one that never sends a
 /// request takes no more than its place among these.
 const MOST_CONNECTIONS: usize = 256;
+/// How long a stop waits for the answers in progress. A caller that sends
+/// half a request, or never reads its answer, is then cut off.
+const ANSWERS_END_WITHIN: Duration = Duration::from_secs(15);
 
 pub(super) struct OpenPort {
     /// The task alone owns it, so a stop gives the port back at once.
@@ -141,6 +145,7 @@ impl Connections {
         drop(listener);
         tokio::select! {
             _ = &mut closed => self.open.shutdown().await,
+            () = tokio::time::sleep(ANSWERS_END_WITHIN) => self.open.shutdown().await,
             () = async { while let Some(ended) = self.open.join_next().await { report_a_panic(ended) } } => {}
         }
     }

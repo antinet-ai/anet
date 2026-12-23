@@ -6,8 +6,8 @@ use anet_test_support::{AccessFixture, private_directory, private_temp_dir};
 use anet_trust::errors::AccessError;
 use anet_trust::security_log::export_records;
 use anet_trust::{
-    AccessConfig, AccessControl, EditorAddress, Password, PeerAccount, PeerIdentity, SecurityLog,
-    SecurityLogConfig, Session, Sha256Digest, SiteKey,
+    AccessConfig, AccessControl, EditorAddress, Password, PeerAccount, PeerIdentity, Role,
+    SecurityLog, SecurityLogConfig, Session, Sha256Digest, SiteKey,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -226,16 +226,7 @@ fn a_changed_file_is_refused_when_the_store_opens() {
 fn a_change_that_cannot_be_recorded_leaves_the_earlier_address() {
     let site = Site::new();
     let access = site.personal();
-    let owner = access
-        .login_bound(
-            &PeerIdentity {
-                account: OWNER_ACCOUNT,
-                pid: None,
-                network_address: None,
-            },
-            None,
-        )
-        .unwrap();
+    let owner = owner_session(&access);
     let [earlier, later] =
         [("first", PORT), ("second", PORT + 1)].map(|(key, port)| EditorAddress {
             port,
@@ -246,4 +237,42 @@ fn a_change_that_cannot_be_recorded_leaves_the_earlier_address() {
     std::fs::create_dir(site.log_directory.join("key.state.tmp")).unwrap();
     assert!(access.set_editor_address(&owner, later).is_err());
     assert_eq!(access.editor_address(), Some(earlier));
+}
+
+#[test]
+fn another_administrator_of_the_site_cannot_open_it() {
+    let site = Site::new();
+    let access = site.personal();
+    let owner = access
+        .login_bound(
+            &PeerIdentity {
+                account: OWNER_ACCOUNT,
+                pid: None,
+                network_address: None,
+            },
+            None,
+        )
+        .unwrap();
+    let password = || Password::new("a long enough passphrase for a test");
+    access
+        .add_person(
+            &owner,
+            "helper",
+            &password(),
+            &Role::ALL.into_iter().collect(),
+        )
+        .unwrap();
+    let helper = access.login_person("helper", &password()).unwrap();
+    let address = EditorAddress {
+        port: PORT,
+        key_sha256: Sha256Digest::of_bytes(b"key"),
+    };
+    assert!(matches!(
+        access.set_editor_address(&helper, address),
+        Err(AccessError::EditorAddressNotOffered)
+    ));
+    assert_eq!(access.editor_address(), None);
+    access.set_editor_address(&owner, address).unwrap();
+    assert!(access.remove_editor_address(&helper).is_err());
+    assert_eq!(access.editor_address(), Some(address));
 }

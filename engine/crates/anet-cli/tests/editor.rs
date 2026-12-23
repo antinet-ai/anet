@@ -3,6 +3,7 @@
 use anet_test_support::private_temp_dir;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 struct Site {
@@ -34,6 +35,24 @@ impl Site {
         let errors = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{arguments:?}: {errors}");
         String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Every file the site keeps, the service's own log included.
+    fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut folders = vec![self.workspace.path().to_path_buf()];
+        let mut files = Vec::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let entry = entry.unwrap();
+                let kind = entry.file_type().unwrap();
+                if kind.is_dir() {
+                    folders.push(entry.path());
+                } else if kind.is_file() {
+                    files.push((entry.path(), std::fs::read(entry.path()).unwrap()));
+                }
+            }
+        }
+        files
     }
 
     fn refused(&self, arguments: &[&str]) -> String {
@@ -103,9 +122,24 @@ fn an_owner_opens_the_address_changes_its_key_and_closes_it() {
     assert_eq!(models_with(port, &first), is_refused);
     assert_eq!(models_with(port, &second), is_answered);
 
+    let status = site.done(&["status"]);
+    assert!(
+        status.contains(&format!("editors: http://127.0.0.1:{port}")),
+        "{status}"
+    );
     assert!(site.done(&["editor", "--off"]).contains("closed"));
     assert_eq!(models_with(port, &second), None);
     assert!(site.done(&["editor", "--off"]).contains("was not open"));
+    assert!(!site.done(&["status"]).contains("editors:"));
+
+    let files = site.files();
+    assert!(files.iter().any(|(path, _)| path.ends_with("service.log")));
+    for (path, bytes) in files {
+        for key in [&first, &second] {
+            let found = bytes.windows(key.len()).any(|part| part == key.as_bytes());
+            assert!(!found, "{} holds a key", path.display());
+        }
+    }
 }
 
 #[test]

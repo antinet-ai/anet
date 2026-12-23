@@ -836,6 +836,7 @@ async fn status(
         build: state.process.build.clone(),
         background: state.process.background,
         profile: state.access.settings().profile.name(),
+        editor: state.editor.status(&state.access).await,
     }))
 }
 

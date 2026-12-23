@@ -119,3 +119,30 @@ fn executable_path(pid: u32) -> Result<PathBuf, ServeError> {
     buffer.truncate(length as usize);
     Ok(PathBuf::from(String::from_utf16_lossy(&buffer)))
 }
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_own_socket_is_the_sites_own_and_only_the_two_ports_share() {
+        for (entry, own, shares) in [
+            (Entry::OwnSocket, true, false),
+            (Entry::LocalPort, false, true),
+            (Entry::EditorPort, false, true),
+            (Entry::Network, false, false),
+        ] {
+            let connection = ConnectionInfo {
+                id: 1,
+                peer: PeerIdentity {
+                    account: anet_test_support::current_peer_account(),
+                    pid: None,
+                    network_address: None,
+                },
+                entry,
+            };
+            assert_eq!(connection.is_over_own_socket(), own, "{entry:?}");
+            assert_eq!(connection.shares_session(), shares, "{entry:?}");
+        }
+    }
+}
