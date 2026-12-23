@@ -116,11 +116,12 @@ impl<Stream: tokio::io::AsyncRead + Unpin> LeavingCaller<Stream> {
         let mut received = Vec::new();
         while !String::from_utf8_lossy(&received).contains("data:") {
             let count = self.stream.read_buf(&mut received).await.unwrap();
-            assert!(
-                count > 0 && received.starts_with(b"HTTP/1.1 200"),
-                "{}",
-                String::from_utf8_lossy(&received)
-            );
+            if count == 0 || !received.starts_with(b"HTTP/1.1 200") {
+                let rest = self.stream.read_buf(&mut received);
+                // The connection stays open after a refusal.
+                let _ = tokio::time::timeout(Duration::from_secs(1), rest).await;
+                panic!("{}", String::from_utf8_lossy(&received));
+            }
         }
     }
 
