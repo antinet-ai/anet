@@ -106,13 +106,7 @@ impl Site {
         let engine = ScriptedEngine::new(None, 4096, Vec::new());
         let service = Service::open_with(config, move |_| Ok(engine)).unwrap();
         let running = Running::run(service, self.socket_path.clone()).await;
-        // The socket is there before the service has finished starting.
-        while anet_test_support::connect_local(&self.socket_path)
-            .await
-            .is_err()
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        // The editors' port opens after the socket and before the first answer.
         let (status, _) = running
             .connect()
             .await

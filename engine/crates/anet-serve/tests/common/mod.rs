@@ -97,6 +97,14 @@ impl Running {
             anet_test_support::listener_ready(&socket_path),
             "the service did not bind its socket"
         );
+        // The socket is there a moment before it takes connections.
+        while anet_test_support::connect_local(&socket_path)
+            .await
+            .is_err()
+        {
+            assert!(!task.is_finished(), "the service ended while it started");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         Self {
             log,
             engine,
