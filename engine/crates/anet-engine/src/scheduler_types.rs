@@ -36,6 +36,38 @@ pub struct SchedulerSettings {
     /// The most tokens that may be drafted beside a request's next token
     /// in one step (SPD-1); 0 switches drafting off.
     pub max_draft_tokens: u32,
+    /// Set for a model with sliding-window layers.
+    pub window_layers: Option<WindowLayers>,
+}
+
+/// What a step must respect on a model with sliding-window layers
+/// (specs/0173, KVC-4). They hold little more than the window of each
+/// sequence, and a second micro-batch of a step may be written over cells
+/// that a sequence still needs once its rejected drafts are cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowLayers {
+    /// The tokens the runtime computes in at once.
+    pub micro_batch: u32,
+    /// The model has recurrent layers too, for which the runtime splits a
+    /// step of several sequences into more than one micro-batch.
+    pub beside_recurrent_layers: bool,
+}
+
+impl WindowLayers {
+    /// The drafts a step may carry in all, beside the next tokens of
+    /// `decoding` answers. A waiting prompt keeps half the micro-batch, or
+    /// what the next tokens leave of it.
+    pub(crate) fn most_drafts(&self, decoding: u32, prompts_waiting: u32) -> u32 {
+        if self.beside_recurrent_layers && decoding + prompts_waiting > 1 {
+            return 0;
+        }
+        let left = self.micro_batch.saturating_sub(decoding);
+        if prompts_waiting == 0 {
+            left
+        } else {
+            left.saturating_sub(self.micro_batch.div_ceil(2))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -3,9 +3,11 @@
 
 use std::num::NonZeroU32;
 
-use crate::llm::Model;
+use crate::errors::SharedStepError;
+use crate::llm::{FlashAttention, Model};
+use crate::memory::{ContextLayout, WindowCells};
 use crate::shared_steps::{LogitsWanted, SharedStepContext, StepEntry};
-use crate::small_models::window_model;
+use crate::small_models::{window_and_recurrent_model, window_model};
 
 /// Token `position` of sequence `sequence`: any text token, different for
 /// each sequence.
@@ -20,11 +22,14 @@ fn tokens(sequence: u32, first_position: u32, count: u32) -> Vec<i32> {
         .collect()
 }
 
+/// A context that can take back `DRAFTS` tokens where the model has a
+/// recurrent state.
 fn context(model: &Model, cells: u32, sequences: u32) -> SharedStepContext<'_> {
-    SharedStepContext::new(
+    SharedStepContext::with_rollback(
         model,
         cells,
         NonZeroU32::new(sequences).expect("at least one sequence"),
+        DRAFTS,
     )
     .expect("the context is made")
 }
@@ -36,12 +41,28 @@ fn largest_difference(one: &[f32], other: &[f32]) -> f32 {
         .fold(0.0, f32::max)
 }
 
+const DRAFTS: u32 = 8;
+const MICRO_BATCH: u32 = 512;
 const CONVERSATION_TOKENS: u32 = 1600;
 
 /// The logits after every token of `sequence`'s conversation, read alone in
-/// steps of `step_tokens`.
+/// steps of `step_tokens`, by a context that keeps every cell of the window
+/// layers.
 fn expected_logits(model: &Model, sequence: u32, step_tokens: u32) -> Vec<Vec<f32>> {
-    let mut alone = context(model, CONVERSATION_TOKENS, 1);
+    let layout = ContextLayout {
+        window_cells: WindowCells::WholeContext,
+        ..ContextLayout::chat(CONVERSATION_TOKENS, NonZeroU32::MIN, FlashAttention::On)
+    };
+    let alone = SharedStepContext::with_layout(model, &layout, 0, FlashAttention::On)
+        .expect("the context is made");
+    logits_of_conversation(alone, sequence, step_tokens)
+}
+
+fn logits_of_conversation(
+    mut alone: SharedStepContext<'_>,
+    sequence: u32,
+    step_tokens: u32,
+) -> Vec<Vec<f32>> {
     let mut expected = Vec::new();
     let mut position = 0;
     while position < CONVERSATION_TOKENS {
@@ -77,9 +98,11 @@ impl Choices {
 /// How the steps of [`largest_error_beside_others`] are cut.
 struct Steps {
     sequences: u32,
-    drafts: u32,
     most_tokens: u32,
     count: u32,
+    /// Only a sequence alone in its step drafts, as beside recurrent
+    /// layers (KVC-4), and every other step holds one sequence.
+    drafts_alone: bool,
 }
 
 #[derive(Default, Debug)]
@@ -109,17 +132,28 @@ fn largest_error_beside_others(
         .map(|_| 100 + choices.below(1000))
         .collect();
     let mut outcome = Outcome::default();
-    for _ in 0..steps.count {
+    for step in 0..steps.count {
         let mut planned: Vec<(u32, u32, u32, bool)> = Vec::new();
         let mut tokens_left = steps.most_tokens;
-        for sequence in 0..steps.sequences {
+        let in_this_step = if steps.drafts_alone && step % 2 == 1 {
+            let one = choices.below(steps.sequences);
+            one..one + 1
+        } else {
+            0..steps.sequences
+        };
+        let drafts = if steps.drafts_alone && in_this_step.len() > 1 {
+            0
+        } else {
+            DRAFTS
+        };
+        for sequence in in_this_step.clone() {
             let position = positions[sequence as usize];
             if position >= prompt_ends[sequence as usize] {
-                planned.push((sequence, position, 1 + steps.drafts, true));
-                tokens_left -= 1 + steps.drafts;
+                planned.push((sequence, position, 1 + drafts, true));
+                tokens_left -= 1 + drafts;
             }
         }
-        for sequence in 0..steps.sequences {
+        for sequence in in_this_step {
             let position = positions[sequence as usize];
             let prompt_end = prompt_ends[sequence as usize];
             if position < prompt_end && tokens_left > 0 {
@@ -155,7 +189,7 @@ fn largest_error_beside_others(
         for (sequence, position, count, answers) in planned {
             let mut next = position + count;
             if answers {
-                let kept = 1 + choices.below(steps.drafts + 1);
+                let kept = 1 + choices.below(drafts + 1);
                 if kept < count {
                     next = position + kept;
                     shared
@@ -168,7 +202,7 @@ fn largest_error_beside_others(
                     }
                 }
             }
-            if next == 0 || next + 1 + steps.drafts > CONVERSATION_TOKENS {
+            if next == 0 || next + 1 + DRAFTS > CONVERSATION_TOKENS {
                 shared
                     .remove_from(sequence, 0)
                     .expect("the sequence is emptied");
@@ -199,13 +233,151 @@ fn a_step_of_several_micro_batches_keeps_every_cell_in_the_window() {
     for sequences in [2, 4] {
         let steps = Steps {
             sequences,
-            drafts: 8,
             most_tokens: 700,
             count: 400,
+            drafts_alone: false,
         };
         let outcome = largest_error_beside_others(&model, &steps, &expected);
-        println!("PROBE {sequences} {outcome:?}");
         assert!(outcome.cuts > 100, "{outcome:?}");
         assert!(outcome.largest_difference < ROUNDING, "{outcome:?}");
+    }
+}
+
+/// KVC-4: in steps of one micro-batch no cut loses a cell, although the
+/// conversations are together many times longer than what the window layers
+/// hold.
+#[test]
+fn steps_of_one_micro_batch_can_always_be_cut() {
+    let model = window_model();
+    let expected = expected_for_each(&model, 4);
+    for sequences in [2, 4] {
+        let steps = Steps {
+            sequences,
+            most_tokens: MICRO_BATCH,
+            count: 600,
+            drafts_alone: false,
+        };
+        let outcome = largest_error_beside_others(&model, &steps, &expected);
+        println!("{sequences} sequences: {outcome:?}");
+        assert!(outcome.cuts > 100, "{outcome:?}");
+        assert_eq!(outcome.denied_cuts, 0, "{outcome:?}");
+        assert!(outcome.largest_difference < ROUNDING, "{outcome:?}");
+    }
+}
+
+#[test]
+fn a_model_with_recurrent_layers_too_is_cut_where_one_sequence_is_alone() {
+    let model = window_and_recurrent_model();
+    let expected = expected_for_each(&model, 2);
+    let steps = Steps {
+        sequences: 2,
+        most_tokens: MICRO_BATCH,
+        count: 1200,
+        drafts_alone: true,
+    };
+    let outcome = largest_error_beside_others(&model, &steps, &expected);
+    println!("{outcome:?}");
+    assert!(outcome.cuts > 100, "{outcome:?}");
+    assert_eq!(outcome.denied_cuts, 0, "{outcome:?}");
+    assert!(outcome.largest_difference < ROUNDING, "{outcome:?}");
+}
+
+/// KVC-3: over a text twelve windows long, the window alone gives the
+/// logits of the whole context within what the size of an answer's step,
+/// against a prompt's, changes.
+#[test]
+fn the_window_alone_gives_the_logits_of_the_whole_context() {
+    let largest = |one: &[Vec<f32>], other: &[Vec<f32>]| {
+        one.iter()
+            .zip(other)
+            .map(|(one, other)| largest_difference(one, other))
+            .fold(0.0f32, f32::max)
+    };
+    for model in [window_model(), window_and_recurrent_model()] {
+        let whole_context = expected_logits(&model, 0, 512);
+        let whole_context_in_small_steps = expected_logits(&model, 0, 1 + DRAFTS);
+        let window_only =
+            logits_of_conversation(context(&model, CONVERSATION_TOKENS, 1), 0, MICRO_BATCH);
+        assert_eq!(window_only.len(), CONVERSATION_TOKENS as usize);
+        let from_the_window = largest(&window_only, &whole_context);
+        let from_the_step_size = largest(&whole_context_in_small_steps, &whole_context);
+        println!(
+            "{}: {from_the_window} from the window, {from_the_step_size} from the step size",
+            model.shape().architecture
+        );
+        assert!(from_the_window <= from_the_step_size);
+    }
+}
+
+/// A step the runtime cannot place leaves every cell as it was, those of
+/// its first micro-batch included.
+#[test]
+fn a_step_that_finds_no_room_changes_no_cell() {
+    const CELLS: u32 = 2048;
+    const HELD: u32 = 1400;
+    let model = window_model();
+    let mut context = context(&model, CELLS, 1);
+    let mut read = |context: &mut SharedStepContext<'_>, first_position, count| {
+        context
+            .run_step(&[StepEntry {
+                sequence: 0,
+                first_position,
+                tokens: &tokens(0, first_position, count),
+                logits: LogitsWanted::AfterLastToken,
+            }])
+            .map(|rows| context.logits(rows[0][0]).to_vec())
+    };
+    read(&mut context, 0, HELD).expect("the conversation fits");
+    let before = context.save_sequence(0).expect("the state is saved");
+    let refused = read(&mut context, HELD, CELLS - HELD + 1);
+    assert!(
+        matches!(refused, Err(SharedStepError::Decode(_))),
+        "{refused:?}"
+    );
+    let after = context.save_sequence(0).expect("the state is saved");
+    assert!(before == after, "a cell changed");
+    read(&mut context, HELD, 1).expect("the conversation goes on");
+}
+
+/// A stored state holds the window before its end, and goes on from there
+/// in a context whose cells other sequences have used since.
+#[test]
+fn a_restored_sequence_goes_on_from_its_end() {
+    const STORED: u32 = 900;
+    for model in [window_model(), window_and_recurrent_model()] {
+        let expected = expected_for_each(&model, 2);
+        let mut context = context(&model, 4096, 2);
+        let read = |context: &mut SharedStepContext<'_>, sequence, first_position, count| {
+            let rows = context
+                .run_step(&[StepEntry {
+                    sequence,
+                    first_position,
+                    tokens: &tokens(sequence, first_position, count),
+                    logits: LogitsWanted::AfterEveryToken,
+                }])
+                .expect("the tokens are read");
+            rows[0]
+                .iter()
+                .zip(&expected[sequence as usize][first_position as usize..])
+                .map(|(row, expected)| largest_difference(context.logits(*row), expected))
+                .fold(0.0f32, f32::max)
+        };
+        read(&mut context, 0, 0, STORED);
+        let stored = context.save_sequence(0).expect("the state is saved");
+        context.remove_from(0, 0).expect("the sequence is emptied");
+        read(&mut context, 1, 0, 700);
+        context
+            .restore_sequence(&stored, 0)
+            .expect("the state is restored");
+        assert!(context.can_continue_at(0, STORED).expect("asked"));
+        assert!(!context.can_continue_at(0, STORED - 2).expect("asked"));
+        let after_the_restore = read(&mut context, 0, STORED, 400);
+        let beside_it = read(&mut context, 1, 700, 400);
+        println!(
+            "{}: {after_the_restore} after the restore, {beside_it} beside it",
+            model.shape().architecture
+        );
+        assert!(after_the_restore < ROUNDING);
+        assert!(beside_it < ROUNDING);
     }
 }

@@ -16,7 +16,7 @@ use crate::context_facts::ContextFacts;
 use crate::drafter::{BlockDrafter, DraftRequest};
 use crate::errors::{InitWorkerError, SharedStepError, TokenSelectionError};
 use crate::llm::{FlashAttention, Model, Placement, GLOBAL_INFERENCE_LOCK, LM_BACKEND};
-use crate::memory::{self, ContextLayout};
+use crate::memory::{self, ContextLayout, WindowCells};
 use crate::token_selection::{LogitsAt, SelectedToken, TokenSelector};
 use crate::tokenizer::MediaChunk;
 
@@ -79,22 +79,21 @@ impl<'model> SharedStepContext<'model> {
         sequence_count: NonZeroU32,
         rollback_tokens: u32,
     ) -> Result<Self, InitWorkerError> {
-        Self::with_flash_attention(
-            model,
-            context_cells,
-            sequence_count,
-            rollback_tokens,
-            FlashAttention::for_placement(model.placement),
-        )
+        let flash_attention = FlashAttention::for_placement(model.placement);
+        let layout = ContextLayout::chat(context_cells, sequence_count, flash_attention);
+        Self::with_layout(model, &layout, rollback_tokens, flash_attention)
     }
 
-    pub(crate) fn with_flash_attention(
+    /// A context planned as `layout` says. The runtime is asked for
+    /// `flash_attention`, which a test makes differ from the plan.
+    pub(crate) fn with_layout(
         model: &'model Model,
-        context_cells: u32,
-        sequence_count: NonZeroU32,
+        layout: &ContextLayout,
         rollback_tokens: u32,
         flash_attention: FlashAttention,
     ) -> Result<Self, InitWorkerError> {
+        let context_cells = layout.tokens;
+        let sequence_count = layout.sequences;
         // First, so that neither the context nor any step runs outside
         // the budget's scheduling class (specs/0065, PRI-2).
         model
@@ -111,12 +110,7 @@ impl<'model> SharedStepContext<'model> {
                 trained: trained_context,
             });
         }
-        let layout = ContextLayout::chat(
-            context_cells,
-            sequence_count,
-            FlashAttention::for_placement(model.placement),
-        );
-        let context_memory = memory::context_memory(model.shape(), &layout)?;
+        let context_memory = memory::context_memory(model.shape(), layout)?;
         memory::check_cache_fits(&context_memory, context_cells, model.placement)?;
         let rollback_tokens = if model.shape().recurrent_rollback_is_exact() {
             model.drafter().map_or(rollback_tokens, |drafter| {
@@ -137,6 +131,7 @@ impl<'model> SharedStepContext<'model> {
             .with_n_ubatch(layout.micro_batch)
             .with_n_seq_max(sequence_count.get())
             .with_kv_unified(true)
+            .with_swa_full(layout.window_cells == WindowCells::WholeContext)
             .with_flash_attention_policy(flash_attention.policy())
             .with_n_threads(model.n_threads)
             .with_n_threads_batch(model.n_threads)
@@ -147,7 +142,7 @@ impl<'model> SharedStepContext<'model> {
         let scores_memory = if facts.flash_attention {
             None
         } else {
-            reserve_attention_scores(model, &layout, context_memory.compute)?
+            reserve_attention_scores(model, layout, context_memory.compute)?
         };
         let batch = LmBatch::new(ctx.n_ctx() as usize, 1);
         let drafter = match model.drafter() {
@@ -348,13 +343,19 @@ impl<'model> SharedStepContext<'model> {
     }
 
     /// Makes `to` hold the same cells as `from` up to `end_position`,
-    /// without computing or copying them.
+    /// without computing or copying them. Refused on a model with
+    /// sliding-window layers: the runtime frees a cell outside its
+    /// sequence's window only where one sequence holds it, so shared cells
+    /// could fill the window layers (specs/0173, KVC-5).
     pub fn share_prefix(
         &mut self,
         from: u32,
         to: u32,
         end_position: u32,
     ) -> Result<(), SharedStepError> {
+        if self.model.shape().has_window_layers() {
+            return Err(SharedStepError::WindowCellsNotShared);
+        }
         let from = i32::try_from(from).map_err(|_| SharedStepError::PositionOutOfRange)?;
         let to = i32::try_from(to).map_err(|_| SharedStepError::PositionOutOfRange)?;
         self.ctx
@@ -439,25 +440,26 @@ impl<'model> SharedStepContext<'model> {
     }
 
     /// Whether `sequence` still holds every cell that a token read at
-    /// `position` attends to (specs/0063, PCH-5).
+    /// `position` attends to (specs/0063, PCH-5; specs/0173, KVC-5).
     ///
-    /// On a model with sliding-window layers the runtime keeps those layers'
-    /// cells in a cache of their own and, even with the full window kept,
-    /// writes new tokens over cells that only one sequence holds and that
-    /// lie outside that sequence's window, then drops every earlier
-    /// position of that sequence from that cache. A parked prefix can lose
-    /// its early cells that way. Continuing at its end is still exact,
-    /// since the window before the end is intact, but continuing from a
-    /// cut inside it is not. The bound is the one the runtime's own server
-    /// uses before it reuses a sequence.
+    /// The sliding-window layers hold little more than the window of each
+    /// sequence. New tokens are written over cells that one sequence holds
+    /// outside its window, and every earlier position of that sequence
+    /// then leaves those layers. Continuing at a sequence's end is exact;
+    /// continuing from a cut is exact only where the window before the cut
+    /// was kept. A recurrent state is not asked about here:
+    /// [`Self::remove_from`] refuses a cut it cannot follow.
     pub fn can_continue_at(&self, sequence: u32, position: u32) -> Result<bool, SharedStepError> {
         let sequence = i32::try_from(sequence).map_err(|_| SharedStepError::PositionOutOfRange)?;
-        let first_position_held = self.ctx.kv_cache_seq_pos_min(sequence);
+        // SAFETY: the context is alive, and the call only reads it.
+        let first_position_held =
+            unsafe { anet_lm_sys::lm_ext_attn_pos_min(self.ctx.as_ptr(), sequence) };
         let Ok(first_position_held) = u32::try_from(first_position_held) else {
             return Ok(false);
         };
-        let window = self.model.shape().n_swa;
-        Ok(first_position_held <= position.saturating_sub(window))
+        // The token at `position` is itself the last of its window.
+        let earlier_in_window = self.model.shape().n_swa.saturating_sub(1);
+        Ok(first_position_held <= position.saturating_sub(earlier_in_window))
     }
 
     /// Removes what `sequence` holds from `from_position` on.

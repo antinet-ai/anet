@@ -90,13 +90,12 @@ fn a_context_on_a_gpu_takes_what_was_estimated() {
 }
 
 fn without_flash_attention(model: &Model) -> Result<SharedStepContext<'_>, InitWorkerError> {
-    SharedStepContext::with_flash_attention(
-        model,
+    let planned = ContextLayout::chat(
         CONTEXT_WITHOUT_FLASH_ATTENTION,
         sequences(1),
-        0,
-        FlashAttention::Off,
-    )
+        FlashAttention::On,
+    );
+    SharedStepContext::with_layout(model, &planned, 0, FlashAttention::Off)
 }
 
 const CONTEXT_WITHOUT_FLASH_ATTENTION: u32 = 8_192;

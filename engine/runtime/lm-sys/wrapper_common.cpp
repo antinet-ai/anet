@@ -482,3 +482,7 @@ extern "C" struct lm_ext_context_facts lm_ext_context_get_facts(const struct lm_
     res.compute_bytes = facts.compute_bytes;
     return res;
 }
+
+extern "C" lm_pos lm_ext_attn_pos_min(const struct lm_context * ctx, lm_seq_id seq_id) {
+    return lm_context_attn_pos_min(ctx, seq_id);
+}

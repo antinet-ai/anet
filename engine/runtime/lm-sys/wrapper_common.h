@@ -145,6 +145,9 @@ struct lm_ext_context_facts {
 
 struct lm_ext_context_facts lm_ext_context_get_facts(const struct lm_context * ctx);
 
+// See lm_context_attn_pos_min in native/src/lm-ext.h.
+lm_pos lm_ext_attn_pos_min(const struct lm_context * ctx, lm_seq_id seq_id);
+
 void lm_ext_string_free(char * ptr);
 
 #ifdef __cplusplus

@@ -443,6 +443,12 @@ pub enum SharedStepError {
     #[error("The model's memory cannot be cut at position {from_position} of sequence {sequence}")]
     CannotCutSequence { sequence: u32, from_position: u32 },
 
+    #[error("Sequence {sequence} no longer holds the window before position {position} in its sliding-window layers, so it cannot go on from there")]
+    WindowCellsLost { sequence: u32, position: u32 },
+
+    #[error("Two sequences cannot share cells on a model with sliding-window layers")]
+    WindowCellsNotShared,
+
     #[error("Could not tokenize the text: {0}")]
     Tokenize(#[from] anet_lm::StringToTokenError),
 

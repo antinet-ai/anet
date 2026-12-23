@@ -70,8 +70,8 @@ impl PrefixStore {
         // cannot be cut, so such a model continues a stored state at its
         // end and nowhere else (PCH-5; specs/0129, RPR-1).
         let shape = model.shape();
-        let has_window_layers = (0..shape.n_layer).any(|layer| shape.is_swa(layer));
-        let has_recurrent_layers = (0..shape.n_layer).any(|layer| shape.is_recurrent(layer));
+        let has_window_layers = shape.has_window_layers();
+        let has_recurrent_layers = shape.has_recurrent_layers();
         let continuation = if has_window_layers || has_recurrent_layers {
             Continuation::AtItsEndOnly
         } else {

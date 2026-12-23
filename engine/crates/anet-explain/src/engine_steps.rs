@@ -489,10 +489,18 @@ impl EngineThread<'_> {
             break;
         }
         if (read.accepted_drafts as usize) < drafts.len() {
-            self.context.remove_from(
-                entry.sequence,
-                entry.first_position + 1 + read.accepted_drafts,
-            )?;
+            let position = entry.first_position + 1 + read.accepted_drafts;
+            self.context.remove_from(entry.sequence, position)?;
+            // The scheduler's steps never lead here (specs/0173, KVC-4).
+            // An answer that lost cells it attends to must not go on.
+            if !self.context.can_continue_at(entry.sequence, position)? {
+                read.end = Some(AnswerEnd::Failed(Box::new(
+                    SharedStepError::WindowCellsLost {
+                        sequence: entry.sequence,
+                        position,
+                    },
+                )));
+            }
         }
         Ok(read)
     }
@@ -623,6 +631,72 @@ mod decode_tests {
         assert!(
             matches!(answer_ends.as_slice(), [(REQUEST, AnswerEnd::Failed(_))]),
             "the request was not ended as failed"
+        );
+    }
+
+    /// specs/0173, KVC-5: an answer whose rejected drafts took cells it
+    /// still attends to ends with an error. The scheduler plans no step
+    /// this long on such a model, so the entry is made here: its second
+    /// micro-batch is written over the window before the cut.
+    #[test]
+    fn an_answer_that_lost_its_window_with_its_drafts_fails() {
+        const HELD: u32 = 600;
+        const DRAFTS: usize = 700;
+        let model = crate::small_models::window_model();
+        let (commands, _command_queue) = std::sync::mpsc::channel();
+        let settings = EngineSettings {
+            context_cells: 4096,
+            ..settings()
+        };
+        let mut thread =
+            EngineThread::new(&model, &settings, commands, None).expect("the engine thread");
+        let (output_tx, _output_rx) = tokio::sync::mpsc::unbounded_channel();
+        thread
+            .active
+            .insert(REQUEST, request_on(&model.language_model, output_tx));
+        let run = |thread: &mut EngineThread<'_>, first_position, tokens: &[i32]| {
+            thread
+                .context
+                .run_step(&[StepEntry {
+                    sequence: 0,
+                    first_position,
+                    tokens,
+                    logits: LogitsWanted::AfterEveryToken,
+                }])
+                .expect("the step runs")
+        };
+        run(&mut thread, 0, &[300; HELD as usize]);
+        let mut tokens = vec![300; 1 + DRAFTS];
+        let rows = run(&mut thread, HELD, &tokens);
+        let agreed = thread.context.logits(rows[0][0]);
+        let highest = (0..agreed.len())
+            .max_by(|one, other| agreed[*one].total_cmp(&agreed[*other]))
+            .expect("a vocabulary");
+        // Whatever the model chooses, the first draft is another token.
+        tokens[1] = if highest == 300 { 301 } else { 300 };
+        let entry = RunEntry {
+            request: REQUEST,
+            sequence: 0,
+            first_position: HELD,
+            tokens,
+            logits: LogitsWanted::AfterEveryToken,
+            decodes: true,
+        };
+
+        let read = thread
+            .read_answer_tokens(&entry, &rows[0])
+            .expect("the answer is read");
+
+        assert_eq!(read.accepted_drafts, 0);
+        let Some(AnswerEnd::Failed(error)) = read.end else {
+            panic!("the answer went on without its window");
+        };
+        assert!(
+            matches!(
+                error.downcast_ref::<SharedStepError>(),
+                Some(SharedStepError::WindowCellsLost { sequence: 0, position }) if *position == HELD + 1
+            ),
+            "{error}"
         );
     }
 }

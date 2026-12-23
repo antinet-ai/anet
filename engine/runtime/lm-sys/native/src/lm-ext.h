@@ -150,3 +150,9 @@ struct lm_context_facts {
 };
 
 LM_API lm_context_facts lm_context_get_facts(const lm_context * ctx);
+
+// The first position whose attention cells the sequence still holds, in the
+// sliding-window layers where the model has them, and -1 for an empty
+// sequence. lm_memory_seq_pos_min answers for a hybrid model with the one
+// position its recurrent state stands at.
+LM_API lm_pos lm_context_attn_pos_min(const lm_context * ctx, lm_seq_id seq_id);

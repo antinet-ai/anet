@@ -434,6 +434,10 @@ pub fn context_memory(
     let cells_full = anet_gguf::pad(u64::from(layout.tokens), KV_CELL_PADDING)?;
     let cells_swa = match layout.window_cells {
         WindowCells::WholeContext => cells_full,
+        WindowCells::WindowOnly => anet_gguf::pad(
+            cells_full.min(u64::from(shape.n_swa) * sequences + u64::from(layout.micro_batch)),
+            KV_CELL_PADDING,
+        )?,
     };
     let mut kv = 0u64;
     let mut recurrent = 0u64;
@@ -601,10 +605,15 @@ mod tests {
 
     /// MEM-4 on the coverage record of gemma-3-1b-it at a context of 2048:
     /// The runtime logged 8 MiB for the 4 dense layers and 44 MiB for the 22
-    /// window layers with its default full-size window cache.
+    /// window layers with their cache at full size, as an embedding context
+    /// keeps it.
     #[test]
     fn kv_matches_the_gemma_3_record() {
-        let full = chat_memory(&gemma_3_1b(), 2048, 1, FlashAttention::On);
+        let layout = ContextLayout {
+            window_cells: WindowCells::WholeContext,
+            ..ContextLayout::chat(2048, std::num::NonZeroU32::MIN, FlashAttention::On)
+        };
+        let full = context_memory(&gemma_3_1b(), &layout).unwrap();
         assert_eq!(full.kv, 52 * MIB);
         assert_eq!(full.output, (262_144 + 1152) * 4);
         assert_eq!(full.recurrent, 0);
@@ -659,8 +668,7 @@ mod tests {
         let compute = |shape: &ModelShape, flash_attention| {
             chat_memory(shape, 32_768, 1, flash_attention).compute
         };
-        let with_floats_per_cell =
-            |floats: u64| 512 * 4 * (262_144 + 32 * 1152 + 32_768 * floats);
+        let with_floats_per_cell = |floats: u64| 512 * 4 * (262_144 + 32 * 1152 + 32_768 * floats);
         let on_the_cpu = FlashAttention::On;
         let on_a_gpu = FlashAttention::ChosenByRuntime;
         assert_eq!(compute(&shape, on_the_cpu), with_floats_per_cell(1));
@@ -672,12 +680,40 @@ mod tests {
         assert_eq!(compute(&shape, on_a_gpu), with_floats_per_cell(4));
     }
 
+    /// KVC-3: a window layer holds each sequence's window and one
+    /// micro-batch, and never more than the context.
+    #[test]
+    fn window_layers_hold_the_window_of_each_sequence() {
+        const FULL_LAYERS: u64 = 4;
+        const WINDOW_LAYERS: u64 = 22;
+        let bytes_per_cell = |shape: &ModelShape| {
+            chat_memory(shape, 2048, 1, FlashAttention::On).kv
+                / (FULL_LAYERS * 2048 + WINDOW_LAYERS * 1024)
+        };
+        let shape = gemma_3_1b();
+        assert_eq!(bytes_per_cell(&shape), 1024);
+        for (tokens, sequences, window_cells) in [
+            (2048, 1, 1024),
+            (2048, 2, 1536),
+            (2048, 4, 2048),
+            (32_768, 1, 1024),
+            (32_768, 2, 1536),
+            (32_768, 4, 2560),
+        ] {
+            let kv = chat_memory(&shape, tokens, sequences, FlashAttention::On).kv;
+            let cells = FULL_LAYERS * u64::from(tokens) + WINDOW_LAYERS * window_cells;
+            assert_eq!(kv, cells * 1024, "{tokens} tokens, {sequences} sequences");
+        }
+    }
+
     /// PCH-6: more sequences take their own output rows and recurrent
     /// states, and share everything else.
     #[test]
     fn sequences_share_the_cells_and_the_compute_buffer() {
-        let one = chat_memory(&gemma_3_1b(), 4096, 1, FlashAttention::On);
-        let four = chat_memory(&gemma_3_1b(), 4096, 4, FlashAttention::On);
+        let mut shape = gemma_3_1b();
+        shape.n_swa = 0;
+        let one = chat_memory(&shape, 4096, 1, FlashAttention::On);
+        let four = chat_memory(&shape, 4096, 4, FlashAttention::On);
         assert_eq!((four.kv, four.compute), (one.kv, one.compute));
         assert_eq!(four.output, 4 * one.output);
     }

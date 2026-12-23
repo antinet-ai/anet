@@ -314,7 +314,7 @@ fn models_without_recurrent_layers_keep_no_rewind_points() {
     let dense_store = PrefixStore::new(&dense, STORE_LIMIT_BYTES, 1).expect("the store");
     assert_eq!(dense_store.rewind_position_for(100), None);
 
-    let window = test_utils::load_test_sliding_window_model();
+    let window = crate::small_models::window_model();
     let window_store = PrefixStore::new(&window, STORE_LIMIT_BYTES, 1).expect("the store");
     assert_eq!(window_store.rewind_position_for(100), None);
 }

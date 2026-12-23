@@ -16,6 +16,7 @@ pub(crate) fn settings(sequence_count: u32, context_cells: u32) -> SchedulerSett
         prompt_chunk_beside_answers: 256,
         prompt_chunk_without_answers: 512,
         max_draft_tokens: 0,
+        window_layers: None,
     }
 }
 

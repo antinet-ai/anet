@@ -355,7 +355,7 @@ impl Scheduler {
             return;
         };
         if !exact.is_decoding() {
-            let budget = self.prompt_budget();
+            let budget = self.prompt_budget(0);
             plan.entries.push(exact.read_prompt_entry(budget));
             return;
         }
@@ -381,23 +381,36 @@ impl Scheduler {
         let decoding_now = still_running
             .iter()
             .filter(|running| running.is_decoding())
-            .count() as u64;
+            .count() as u32;
+        let prompts_waiting = still_running.len() as u32 - decoding_now;
         // Drafted tokens take cells until they are verified, so they are
         // drafted only into cells no request has a claim on.
         let spare_cells_each = self
             .free_cells(keeper)
-            .saturating_sub(decoding_now)
-            .checked_div(decoding_now)
+            .saturating_sub(u64::from(decoding_now))
+            .checked_div(u64::from(decoding_now))
             .unwrap_or(0);
+        let most_drafts_each =
+            self.settings
+                .window_layers
+                .map_or(self.settings.max_draft_tokens, |window_layers| {
+                    window_layers
+                        .most_drafts(decoding_now, prompts_waiting)
+                        .checked_div(decoding_now)
+                        .unwrap_or(0)
+                        .min(self.settings.max_draft_tokens)
+                });
+        let mut decoded_tokens = 0;
         for running in still_running.iter().filter(|running| running.is_decoding()) {
             let tokens_left_after_this_one =
                 running.request.output_limit - running.decoded_tokens - 1;
-            let draft_budget = u64::from(self.settings.max_draft_tokens)
+            let draft_budget = u64::from(most_drafts_each)
                 .min(u64::from(tokens_left_after_this_one))
                 .min(spare_cells_each) as u32;
+            decoded_tokens += 1 + draft_budget;
             plan.entries.push(running.decode_entry(draft_budget));
         }
-        let mut prompt_budget = self.prompt_budget();
+        let mut prompt_budget = self.prompt_budget(decoded_tokens);
         for running in still_running
             .iter()
             .filter(|running| !running.is_decoding())
@@ -417,13 +430,21 @@ impl Scheduler {
     /// A decoding request gets one token for each step, so beside one the
     /// step is kept to the site's chunk; where nothing is decoding nobody
     /// waits on the step and it reads at the size the runtime computes in.
-    fn prompt_budget(&self) -> u32 {
+    /// Beside the step's `decoded_tokens`, a model with sliding-window
+    /// layers reads what is left of one micro-batch (specs/0173, KVC-4).
+    fn prompt_budget(&self, decoded_tokens: u32) -> u32 {
         let budget = if self.running.iter().any(Running::is_decoding) {
             self.settings.prompt_chunk_beside_answers
         } else {
             self.settings.prompt_chunk_without_answers
         };
-        budget.max(1)
+        let budget = budget.max(1);
+        match self.settings.window_layers {
+            Some(window_layers) => {
+                budget.min(window_layers.micro_batch.saturating_sub(decoded_tokens))
+            }
+            None => budget,
+        }
     }
 
     fn standard_by_admission(&self) -> Vec<Running> {

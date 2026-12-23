@@ -228,8 +228,16 @@ impl ModelShape {
         self.swa_layers[layer as usize]
     }
 
+    pub fn has_window_layers(&self) -> bool {
+        self.swa_layers.contains(&true)
+    }
+
     pub fn is_recurrent(&self, layer: u32) -> bool {
         self.recurrent_layers[layer as usize]
+    }
+
+    pub fn has_recurrent_layers(&self) -> bool {
+        self.recurrent_layers.contains(&true)
     }
 
     /// `lm_hparams::has_kv`.

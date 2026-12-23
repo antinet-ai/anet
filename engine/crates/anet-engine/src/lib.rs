@@ -14,6 +14,7 @@ pub use scheduler::Scheduler;
 pub use scheduler_types::{
     Departure, EndReason, EndedRequest, EntryOutcome, NewRequest, PlannedEntry, PlannedWork,
     RequestClass, RequestId, SchedulerSettings, SequenceKeeper, StepPlan, SubmitError,
+    WindowLayers,
 };
 
 #[cfg(test)]
@@ -24,3 +25,5 @@ mod scheduler_chunk_tests;
 mod scheduler_departure_tests;
 #[cfg(test)]
 mod scheduler_tests;
+#[cfg(test)]
+mod scheduler_window_tests;

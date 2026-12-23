@@ -4229,3 +4229,19 @@ lm_context_facts lm_context_get_facts(const lm_context * ctx) {
 
     return facts;
 }
+
+lm_pos lm_context_attn_pos_min(const lm_context * ctx, lm_seq_id seq_id) {
+    const lm_memory_i * memory = ctx->get_memory();
+    if (!memory) {
+        return -1;
+    }
+
+    if (const auto * hybrid = dynamic_cast<const lm_memory_hybrid *>(memory)) {
+        return hybrid->get_mem_attn()->seq_pos_min(seq_id);
+    }
+    if (const auto * hybrid_iswa = dynamic_cast<const lm_memory_hybrid_iswa *>(memory)) {
+        return hybrid_iswa->get_mem_attn()->seq_pos_min(seq_id);
+    }
+
+    return memory->seq_pos_min(seq_id);
+}

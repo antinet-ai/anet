@@ -1,11 +1,14 @@
 //! Stored prefixes on a model with sliding-window attention layers
-//! (specs/0063, PCH-5; specs/0065, HPS-5 and HPS-11). Inside the context
-//! the engine keeps such a model's full window, so a cut at any position
-//! continues exactly; a state stored outside it continues only at its end.
+//! (specs/0063, PCH-5; specs/0065, HPS-5 and HPS-11; specs/0173, KVC-3 and
+//! KVC-5). Those layers hold little more than the window, so a sequence
+//! continues exactly at its end and from a cut its last step left the
+//! window before.
 
 use super::*;
+use crate::errors::SharedStepError;
 use crate::llm::Model;
 use crate::shared_steps::{LogitsWanted, SharedStepContext, StepEntry};
+use crate::small_models::{window_and_recurrent_model, window_model};
 
 const FIRST_QUESTION: &str = "Which dock takes the morning freight? Answer in one sentence.";
 const SECOND_QUESTION: &str = "Name the dock that is closed on Sunday, in one sentence.";
@@ -20,12 +23,8 @@ fn long_system_prompt() -> String {
     )
 }
 
-fn window_engine() -> ModelEngine {
-    ModelEngine::start(
-        test_utils::load_test_sliding_window_model(),
-        settings(4096, 1),
-    )
-    .expect("the engine starts")
+fn window_engine(model: Arc<Model>) -> ModelEngine {
+    ModelEngine::start(model, settings(8192, 1)).expect("the engine starts")
 }
 
 fn ask(engine: &ModelEngine, question: &str) -> Answer {
@@ -38,20 +37,27 @@ fn ask(engine: &ModelEngine, question: &str) -> Answer {
 
 #[test]
 fn a_sliding_window_model_starts_from_a_cached_prefix_longer_than_its_window() {
-    let model = test_utils::load_test_sliding_window_model();
+    starts_from_a_cached_prefix_longer_than_its_window(window_model());
+}
+
+/// The recurrent state stands at one position, which says nothing about
+/// the window cells, so it must not keep a stored prefix from being used.
+#[test]
+fn a_model_with_recurrent_layers_too_starts_from_a_cached_prefix() {
+    starts_from_a_cached_prefix_longer_than_its_window(window_and_recurrent_model());
+}
+
+fn starts_from_a_cached_prefix_longer_than_its_window(model: Arc<Model>) {
     let shape = model.shape();
     let window = shape.n_swa;
-    assert!(
-        window > 0 && (0..shape.n_layer).any(|layer| shape.is_swa(layer)),
-        "the model has no sliding-window layer"
-    );
+    assert!(window > 0 && shape.has_window_layers());
 
     // The state the runtime gives for a finished sequence holds, for the
     // window layers, only the window before its end, so the engine also
     // stores the first request's state where its conversation's head ends
     // (specs/0077, EFM-11), and the second request with the same system
     // prompt starts there.
-    let engine = window_engine();
+    let engine = window_engine(Arc::clone(&model));
     let first = ask(&engine, FIRST_QUESTION);
     assert_eq!(first.start.cached_tokens, 0);
     let second = ask(&engine, SECOND_QUESTION);
@@ -105,17 +111,15 @@ fn logits_after_reading(
 /// PCH-5 at the level where every step's shape can be held the same: the
 /// logits after a prompt read in two steps are compared, bit for bit, with
 /// the logits after the same second step where the first step's cells were
-/// reached by a cut, and where they were reached by sharing a parked
-/// prefix. The cut lies past the window, so the second step attends to
-/// cells on both sides of the window's edge.
+/// reached by a cut. The cut lies past the window, so the second step
+/// attends to cells on both sides of the window's edge.
 #[test]
-fn a_sliding_window_model_continues_exactly_from_a_cut_and_from_a_shared_prefix() {
+fn a_sliding_window_model_continues_exactly_from_a_cut() {
     const READER: u32 = 0;
-    const PARKED: u32 = 1;
-    let model = test_utils::load_test_sliding_window_model();
+    let model = window_model();
     assert!(CUT_POSITION > model.shape().n_swa as usize);
     let tokens = window_context(&model)
-        .tokens_of_text(&long_system_prompt().repeat(2))
+        .tokens_of_text(&long_system_prompt())
         .expect("the text is tokenized");
     let prefix = &tokens[..CUT_POSITION];
     let rest = &tokens[CUT_POSITION..CUT_POSITION + TOKENS_AFTER_THE_CUT];
@@ -132,88 +136,70 @@ fn a_sliding_window_model_continues_exactly_from_a_cut_and_from_a_shared_prefix(
     logits_after_reading(&mut cut, READER, CUT_POSITION, other_rest);
     cut.remove_from(READER, CUT_POSITION as u32)
         .expect("the sequence is cut");
-    let after_a_cut = logits_after_reading(&mut cut, READER, CUT_POSITION, rest);
-    drop(cut);
-
-    let mut shared = window_context(&model);
-    logits_after_reading(&mut shared, PARKED, 0, prefix);
-    logits_after_reading(&mut shared, PARKED, CUT_POSITION, other_rest);
-    shared
-        .share_prefix(PARKED, READER, CUT_POSITION as u32)
-        .expect("the prefix is shared");
-    assert!(shared
+    assert!(cut
         .can_continue_at(READER, CUT_POSITION as u32)
         .expect("asked"));
-    let after_a_shared_prefix = logits_after_reading(&mut shared, READER, CUT_POSITION, rest);
-
-    let largest_difference = |logits: &[f32]| {
-        logits
-            .iter()
-            .zip(&expected)
-            .map(|(one, other)| (one - other).abs())
-            .fold(0.0f32, f32::max)
-    };
-    println!(
-        "largest logit difference: {} after a cut, {} after a shared prefix",
-        largest_difference(&after_a_cut),
-        largest_difference(&after_a_shared_prefix)
-    );
+    let after_a_cut = logits_after_reading(&mut cut, READER, CUT_POSITION, rest);
     assert!(after_a_cut == expected, "the logits after a cut differ");
+}
+
+/// KVC-5: the runtime frees no window cell that two sequences hold.
+#[test]
+fn sequences_of_a_sliding_window_model_share_no_cells() {
+    let model = window_model();
+    let mut context = window_context(&model);
+    let refused = context.share_prefix(0, 1, 100);
     assert!(
-        after_a_shared_prefix == expected,
-        "the logits after a shared prefix differ"
+        matches!(refused, Err(SharedStepError::WindowCellsNotShared)),
+        "{refused:?}"
     );
 }
 
 /// The hazard `can_continue_at` guards against, made to happen: a sequence
-/// that only a parked prefix holds loses its early cells in the
-/// sliding-window layers when another sequence's tokens are written into
-/// freed cells before it.
+/// loses its early cells in the sliding-window layers when another
+/// sequence's tokens are written over them.
 #[test]
-fn a_parked_prefix_that_lost_cells_inside_its_window_is_not_continued_from_a_cut() {
+fn a_sequence_that_lost_cells_inside_a_window_is_not_continued_from_a_cut() {
     const READER: u32 = 0;
     const PARKED: u32 = 1;
-    let model = test_utils::load_test_sliding_window_model();
-    let window = model.shape().n_swa;
-    assert_eq!(
-        window, 512,
-        "the positions below are chosen for this window"
-    );
-    let mut context = SharedStepContext::new(&model, 1024, NonZeroU32::new(2).expect("non-zero"))
-        .expect("the context is made");
+    let model = window_model();
+    let mut context = window_context(&model);
     let tokens = context
-        .tokens_of_text(&long_system_prompt().repeat(2))
+        .tokens_of_text(&long_system_prompt())
         .expect("the text is tokenized");
-    assert!(tokens.len() >= 800, "{} tokens", tokens.len());
-    let read = |context: &mut SharedStepContext<'_>, sequence: u32, count: usize| {
-        context
-            .run_step(&[StepEntry {
-                sequence,
-                first_position: 0,
-                tokens: &tokens[..count],
-                logits: LogitsWanted::AfterLastToken,
-            }])
-            .expect("the tokens are read");
-    };
 
-    read(&mut context, READER, 100);
-    read(&mut context, PARKED, 800);
-    assert!(context.can_continue_at(PARKED, 400).expect("asked"));
+    logits_after_reading(&mut context, READER, 0, &tokens[..100]);
+    logits_after_reading(&mut context, PARKED, 0, &tokens[..500]);
+    assert!(context.can_continue_at(PARKED, 300).expect("asked"));
 
-    // The reader's 100 cells are freed and it reads 200 tokens: the
-    // window layers take the 100 free cells and then the parked
-    // sequence's first cells, which lie outside its window.
+    // The window layers hold 768 cells: two windows of 128 and one
+    // micro-batch of 512. The reader's 100 cells are freed and it reads a
+    // micro-batch, which takes them and every cell of the parked sequence
+    // that lies outside its window.
     context
         .remove_from(READER, 0)
         .expect("the reader is emptied");
-    read(&mut context, READER, 200);
+    logits_after_reading(&mut context, READER, 0, &tokens[..512]);
 
     assert!(
-        !context.can_continue_at(PARKED, 400).expect("asked"),
-        "a cut at position 400 attends to cells the parked sequence no longer holds"
+        !context.can_continue_at(PARKED, 300).expect("asked"),
+        "a cut at position 300 attends to cells the parked sequence no longer holds"
     );
     assert!(
-        context.can_continue_at(PARKED, 800).expect("asked"),
+        context.can_continue_at(PARKED, 500).expect("asked"),
         "the window before the parked sequence's end is intact"
     );
+    let rest = &tokens[500..508];
+    let from_the_last_window = logits_after_reading(&mut context, PARKED, 500, rest);
+    drop(context);
+    let mut undisturbed = window_context(&model);
+    logits_after_reading(&mut undisturbed, PARKED, 0, &tokens[..500]);
+    let expected = logits_after_reading(&mut undisturbed, PARKED, 500, rest);
+    let largest_difference = from_the_last_window
+        .iter()
+        .zip(&expected)
+        .map(|(one, other)| (one - other).abs())
+        .fold(0.0f32, f32::max);
+    println!("largest logit difference from the last window: {largest_difference}");
+    assert!(largest_difference < 0.01);
 }

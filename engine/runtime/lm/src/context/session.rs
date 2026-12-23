@@ -697,7 +697,7 @@ impl LmContext<'_> {
 ///
 /// The state carries the flag set it was captured with; restore uses
 /// those same flags automatically so the byte layout always matches.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SeqState {
     bytes: Vec<u8>,
     flags: LmStateSeqFlags,

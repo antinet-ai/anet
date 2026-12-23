@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use anet_engine::{
     DraftTuner, NewRequest, RequestClass, RequestId, Scheduler, SchedulerSettings, SubmitError,
+    WindowLayers,
 };
 use anet_lm::token::LmToken;
 use serde_json::Value;
@@ -138,7 +139,7 @@ impl<'model> EngineThread<'model> {
         let model: &'model Model = shared_model;
         let chat_template = select_template(&model.language_model)?;
         let shape = model.shape();
-        let has_recurrent_layers = (0..shape.n_layer).any(|layer| shape.is_recurrent(layer));
+        let has_recurrent_layers = shape.has_recurrent_layers();
         let running_sequences = settings.sequence_count.get();
         let context = SharedStepContext::with_rollback(
             model,
@@ -146,6 +147,10 @@ impl<'model> EngineThread<'model> {
             settings.sequence_count,
             settings.max_draft_tokens,
         )?;
+        let window_layers = shape.has_window_layers().then(|| WindowLayers {
+            micro_batch: context.micro_batch_tokens(),
+            beside_recurrent_layers: has_recurrent_layers,
+        });
         let prefix_store = match parked {
             Some(parked) => parked,
             None => PrefixStore::new(model, settings.prefix_store_bytes, settings.stored_prefixes)?,
@@ -163,6 +168,7 @@ impl<'model> EngineThread<'model> {
                 context.rollback_tokens(),
                 settings.max_draft_tokens,
             ),
+            window_layers,
         });
         let thinking_markers = ThinkingMarkers::of(&model.language_model)
             .map_err(|error| InitWorkerError::ThinkingMarkers(error.to_string()))?;

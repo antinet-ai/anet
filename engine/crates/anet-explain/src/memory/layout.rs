@@ -34,6 +34,8 @@ const STORES_NO_ATTENTION_SCORES: &[&str] = &[
 pub enum WindowCells {
     /// As many as every other layer.
     WholeContext,
+    /// The window of each sequence and one micro-batch (specs/0173, KVC-3).
+    WindowOnly,
 }
 
 /// How a context is made, as far as its memory depends on it.
@@ -54,7 +56,7 @@ impl ContextLayout {
             tokens,
             micro_batch: super::runtime_ubatch(tokens),
             sequences,
-            window_cells: WindowCells::WholeContext,
+            window_cells: WindowCells::WindowOnly,
             flash_attention,
         }
     }
