@@ -812,6 +812,8 @@ lm_kv_cache::slot_info_vec_t lm_kv_cache::prepare(const std::vector<lm_ubatch> &
 
         std::vector<uint32_t> v_heads_old; // old positions of the heads, before placing the ubatch
 
+        std::vector<slot_info::idx_vec_t> v_idxs; // the cells that placing the ubatch changes, per stream
+
         std::vector<lm_kv_cells> v_cells; // copy of the old cells, before placing the ubatch
     };
 
@@ -833,12 +835,13 @@ lm_kv_cache::slot_info_vec_t lm_kv_cache::prepare(const std::vector<lm_ubatch> &
 
         // store the old state of the cells in the recovery stack
         {
-            state_t state = { sinfo_new, v_heads, {} };
+            state_t state = { sinfo_new, v_heads, {}, {} };
 
             for (uint32_t s = 0; s < sinfo_new.n_stream(); ++s) {
                 auto & cells = v_cells[sinfo_new.strm[s]];
 
-                state.v_cells.push_back(cells.cp(sinfo_new.idxs[s]));
+                state.v_idxs .push_back(cells_changed_by(sinfo_new, s));
+                state.v_cells.push_back(cells.cp(state.v_idxs.back()));
             }
 
             states.push_back(std::move(state));
@@ -858,8 +861,8 @@ lm_kv_cache::slot_info_vec_t lm_kv_cache::prepare(const std::vector<lm_ubatch> &
             auto & cells = v_cells[sinfo.strm[s]];
             auto & head  = v_heads[sinfo.strm[s]];
 
-            cells.set(sinfo.idxs[s], it->v_cells[s]);
-            head = it->v_heads_old[s];
+            cells.set(it->v_idxs[s], it->v_cells[s]);
+            head = it->v_heads_old[sinfo.strm[s]];
         }
     }
 
@@ -1183,6 +1186,45 @@ lm_kv_cache::slot_info lm_kv_cache::find_slot(const lm_ubatch & ubatch, bool con
     }
 
     assert(res.s1 >= res.s0);
+
+    return res;
+}
+
+std::vector<uint32_t> lm_kv_cache::cells_changed_by(const slot_info & sinfo, uint32_t s) const {
+    const auto & cells = v_cells[sinfo.strm[s]];
+
+    std::vector<uint32_t> res = sinfo.idxs[s];
+
+    std::map<lm_seq_id, lm_pos> pos_max_rm;
+    for (const auto idx : sinfo.idxs[s]) {
+        if (!cells.is_empty(idx)) {
+            const auto it = pos_max_rm.emplace(cells.seq_get(idx), -1).first;
+
+            it->second = std::max(it->second, cells.pos_get(idx));
+        }
+    }
+
+    if (pos_max_rm.empty()) {
+        return res;
+    }
+
+    std::vector<bool> is_written(cells.size(), false);
+    for (const auto idx : sinfo.idxs[s]) {
+        is_written[idx] = true;
+    }
+
+    for (uint32_t i = 0; i < cells.size(); ++i) {
+        if (is_written[i] || cells.is_empty(i)) {
+            continue;
+        }
+
+        for (const auto & [seq_id, pos_max] : pos_max_rm) {
+            if (cells.seq_has(i, seq_id) && cells.pos_get(i) <= pos_max) {
+                res.push_back(i);
+                break;
+            }
+        }
+    }
 
     return res;
 }

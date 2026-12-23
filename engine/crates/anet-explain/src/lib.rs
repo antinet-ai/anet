@@ -25,12 +25,16 @@ pub mod rank;
 mod reasoning_split;
 pub mod sampler_config;
 pub mod shared_steps;
+#[cfg(test)]
+mod small_models;
 pub mod template;
 mod template_markers;
 mod token_selection;
 pub mod tokenizer;
 pub mod tool_conversation;
 mod tool_schema;
+#[cfg(test)]
+mod window_cell_tests;
 
 pub use budget::{ComputePriority, EngineBudget, MemoryReservation};
 
@@ -385,7 +389,13 @@ pub mod test_utils {
     fn load_model_named_by(variable: &str, what: &str) -> Arc<Model> {
         let path = std::env::var_os(variable)
             .unwrap_or_else(|| panic!("Set {variable} to {what}'s GGUF file"));
-        let test_store = signed_store_of(std::path::Path::new(&path));
+        load_model_at(std::path::Path::new(&path), what)
+    }
+
+    /// Loads a GGUF file through the same signed and verified path as the
+    /// test model.
+    pub fn load_model_at(path: &std::path::Path, what: &str) -> Arc<Model> {
+        let test_store = signed_store_of(path);
         let bundle = test_store
             .store
             .verified_bundle(test_store.digest)

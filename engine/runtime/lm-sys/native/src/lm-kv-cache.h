@@ -195,6 +195,10 @@ public:
     // return empty slot_info on failure
     slot_info find_slot(const lm_ubatch & ubatch, bool cont) const;
 
+    // the cells of stream s of the slot that apply_ubatch() changes: those it writes, and
+    // those it purges because their sequence loses a later position to the write
+    std::vector<uint32_t> cells_changed_by(const slot_info & sinfo, uint32_t s) const;
+
     // emplace the ubatch context into slot: [sinfo.idxs[0...ubatch.n_tokens - 1]]
     void apply_ubatch(const slot_info & sinfo, const lm_ubatch & ubatch);
 
