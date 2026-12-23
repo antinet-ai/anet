@@ -388,6 +388,11 @@ fn is_hidden(e: &DirEntry) -> bool {
         .unwrap_or_default()
 }
 
+/// Without this MSVC does not unwind, and an exception the wrappers catch ends the process
+/// instead. The usual `/EHsc` also assumes that functions with C linkage never throw, and the
+/// runtime's do.
+const MSVC_EXCEPTIONS: &str = "/EHs";
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
@@ -630,7 +635,7 @@ fn main() {
             .pic(true);
 
         if matches!(target_os, TargetOs::Windows(WindowsVariant::Msvc)) {
-            common_wrapper_build.flag("/std:c++17");
+            common_wrapper_build.flag("/std:c++17").flag(MSVC_EXCEPTIONS);
         }
 
         // When static-stdcxx is enabled on Android, suppress the cc crate's automatic
@@ -808,6 +813,10 @@ fn main() {
             config.cflag(flag);
             config.cxxflag(flag);
         }
+    }
+
+    if matches!(target_os, TargetOs::Windows(WindowsVariant::Msvc)) {
+        config.cxxflag(MSVC_EXCEPTIONS);
     }
 
     config.static_crt(static_crt);
@@ -1126,7 +1135,7 @@ fn main() {
             .pic(true);
 
         if matches!(target_os, TargetOs::Windows(WindowsVariant::Msvc)) {
-            mtmd_build.flag("/std:c++17");
+            mtmd_build.flag("/std:c++17").flag(MSVC_EXCEPTIONS);
         }
 
         // When static-stdcxx is enabled on Android, suppress the cc crate's automatic
