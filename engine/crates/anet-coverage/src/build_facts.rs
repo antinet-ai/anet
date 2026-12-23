@@ -6,30 +6,16 @@ use crate::speed::site_error;
 const WORKSPACE_LOCK_FILE: &str = include_str!("../../../Cargo.lock");
 const LM_BINDING_PACKAGE: &str = "anet-lm-sys";
 
-/// The commit the engine was built from, marked when the tree had changes.
+/// The commit the engine was built from, marked when its sources had changes.
 pub(crate) fn engine_commit() -> Result<String, CoverageError> {
-    let git = |arguments: &[&str]| -> Result<String, CoverageError> {
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(env!("CARGO_MANIFEST_DIR"))
-            .args(arguments)
-            .output()
-            .map_err(|error| site_error("engine commit", error))?;
-        if !output.status.success() {
-            return Err(site_error(
+    option_env!("ANET_COVERAGE_ENGINE_COMMIT")
+        .map(str::to_string)
+        .ok_or_else(|| {
+            site_error(
                 "engine commit",
-                String::from_utf8_lossy(&output.stderr),
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-    };
-    let commit = git(&["rev-parse", "--short", "HEAD"])?;
-    let uncommitted_changes = git(&["status", "--porcelain", "--untracked-files=no"])?;
-    Ok(if uncommitted_changes.is_empty() {
-        commit
-    } else {
-        format!("{commit} with uncommitted changes")
-    })
+                "this program was built outside a git checkout, so its records could not name the commit",
+            )
+        })
 }
 
 /// The version of the runtime binding the workspace is locked to, which
