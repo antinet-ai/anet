@@ -3,9 +3,15 @@
 use anet_test_support::private_temp_dir;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// On Windows an account has one service address, whatever the site's home,
+/// so only one test's service may run at a time.
+static RUNNING_SITE: Mutex<()> = Mutex::new(());
 
 struct Site {
     workspace: tempfile::TempDir,
+    _only_one: MutexGuard<'static, ()>,
 }
 
 struct Answer {
@@ -18,6 +24,7 @@ impl Site {
     fn new() -> Self {
         let site = Self {
             workspace: private_temp_dir(),
+            _only_one: RUNNING_SITE.lock().unwrap_or_else(PoisonError::into_inner),
         };
         site.done(&["setup"]);
         site
@@ -86,14 +93,8 @@ fn a_folder_and_a_database_are_connected_listed_and_disconnected() {
         connected.contains("connected my-notes, the folder"),
         "{connected}"
     );
-    assert!(
-        connected.contains("1 text file can be read"),
-        "{connected}"
-    );
-    assert!(
-        connected.contains("1 other file left out"),
-        "{connected}"
-    );
+    assert!(connected.contains("1 text file can be read"), "{connected}");
+    assert!(connected.contains("1 other file left out"), "{connected}");
     assert!(
         connected.contains("every app that runs under"),
         "{connected}"
