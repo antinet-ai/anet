@@ -72,9 +72,13 @@ impl DatabaseFile {
             return Err(CallError::DatabaseUnavailable);
         }
         // To read a database that keeps a log, the library writes a shared index beside it. An
-        // index that is there is used without writing to it. Where there is no log, the file alone
-        // is the whole database, and it is read as a file that does not change; whether it did is
-        // checked afterwards.
+        // index that is there is used without writing to it, and one that is missing must not be
+        // made, which the library does on Windows although it is told to write none. Where there
+        // is no log, the file alone is the whole database, and it is read as a file that does not
+        // change; whether it did is checked afterwards.
+        if state.has_log && fs::metadata(beside(path, LOG_INDEX_ENDING)).is_err() {
+            return Err(CallError::DatabaseUnavailable);
+        }
         let is_unchanging = header.keeps_log() && !state.has_log;
         let mut address = address_of(path)?;
         address.push_str("?mode=ro&readonly_shm=1");
@@ -186,7 +190,9 @@ fn address_of(path: &Path) -> Result<String, CallError> {
     let path = path.to_str().ok_or(CallError::DatabaseUnavailable)?;
     let mut address = String::from("file:");
     if cfg!(windows) {
-        address.push('/');
+        // A resolved path starts with two separators, which an address without an empty host
+        // before them would read as the host.
+        address.push_str(if path.starts_with(r"\\") { "//" } else { "/" });
     }
     for byte in path.bytes() {
         match byte {

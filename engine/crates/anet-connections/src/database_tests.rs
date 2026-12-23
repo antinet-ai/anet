@@ -4,6 +4,14 @@ use std::path::Path;
 use std::time::SystemTime;
 use tempfile::TempDir;
 
+/// A name with every kind of character that means something in an address
+/// and that the system allows.
+const DATABASE_NAME: &str = if cfg!(windows) {
+    "shop 100%#&.db"
+} else {
+    "shop 100%?#&.db"
+};
+
 fn limits(max_result_bytes: usize) -> CallLimits {
     CallLimits {
         max_result_bytes,
@@ -23,7 +31,7 @@ impl Sample {
         let place = tempfile::tempdir().unwrap();
         // The database library refuses a path with a link in it, as the system's temporary
         // folder has on macOS.
-        let path = place.path().canonicalize().unwrap().join("shop 100%?#.db");
+        let path = place.path().canonicalize().unwrap().join(DATABASE_NAME);
         let writer = Connection::open(&path).unwrap();
         writer.execute_batch(statements).unwrap();
         Self {
@@ -309,10 +317,10 @@ fn a_log_without_its_index_is_refused_rather_than_written_beside() {
         writer: Connection::open_in_memory().unwrap(),
     };
     let before = copied.files();
-    assert!(matches!(
+    assert_eq!(
         copied.query("SELECT 1"),
         Err(CallError::DatabaseUnavailable)
-    ));
+    );
     assert_eq!(copied.files(), before);
 }
 
@@ -388,11 +396,18 @@ fn what_is_no_sound_database_is_refused() {
         query(&sound[..5000]),
         Err(CallError::DatabaseUnavailable)
     ));
+    // Windows removes no file that a program has open.
+    let Sample {
+        place: _place,
+        database,
+        writer,
+    } = shop;
+    writer.close().unwrap();
     fs::remove_file(&path).unwrap();
-    assert!(matches!(
-        shop.query("SELECT 1"),
+    assert_eq!(
+        database.call(QUERY_TOOL, &json!({ "sql": "SELECT 1" }), &limits(1000)),
         Err(CallError::DatabaseUnavailable)
-    ));
+    );
 }
 
 #[test]
