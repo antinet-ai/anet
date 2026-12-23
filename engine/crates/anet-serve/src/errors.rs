@@ -215,6 +215,13 @@ pub enum ServeError {
     EditorCaller(#[from] CallerRefusal),
     #[error("The address for editors lists the site's models and has no such route")]
     EditorRouteUnknown,
+    /// A load refused for memory, with what the model needs at each
+    /// precision of its cache (specs/0173, KVC-11).
+    #[error("{refusal}. {needs}")]
+    MemoryRefusal {
+        refusal: Box<ServeError>,
+        needs: String,
+    },
     #[error("This service was started without connections")]
     ConnectionsNotConfigured,
     #[error(transparent)]
@@ -246,7 +253,9 @@ impl From<StoreError> for ServeError {
 impl From<InitWorkerError> for ServeError {
     fn from(error: InitWorkerError) -> Self {
         match error {
-            InitWorkerError::Budget(refusal) => Self::Load(LoadModelError::Budget(refusal)),
+            InitWorkerError::Budget(refusal) | InitWorkerError::FlashAttentionOff(refusal) => {
+                Self::Load(LoadModelError::Budget(refusal))
+            }
             other => Self::Worker(other),
         }
     }
@@ -269,6 +278,7 @@ impl ServeError {
     /// SRV-16, SRV-18).
     pub fn status(&self) -> u16 {
         match self {
+            ServeError::MemoryRefusal { refusal, .. } => refusal.status(),
             ServeError::Access(AccessError::Refused { .. })
             | ServeError::Pipeline(PipelineError::Access(AccessError::Refused { .. }))
             | ServeError::Records(RecordsError::Access(AccessError::Refused { .. }))
@@ -399,6 +409,7 @@ impl ServeError {
 
     pub fn code(&self) -> &'static str {
         match self {
+            ServeError::MemoryRefusal { refusal, .. } => refusal.code(),
             ServeError::Access(AccessError::Refused { .. })
             | ServeError::Pipeline(PipelineError::Access(AccessError::Refused { .. }))
             | ServeError::Records(RecordsError::Access(AccessError::Refused { .. })) => "refused",

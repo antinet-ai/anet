@@ -416,6 +416,12 @@ impl Generation {
         self.stopped_by.as_deref()
     }
 
+    /// The precision of the cache the answer was computed with (specs/0173,
+    /// KVC-12).
+    pub fn cache_precision(&self) -> Option<anet_trust::CachePrecision> {
+        self.handle.cache_precision()
+    }
+
     /// The prompt's tokens the runtime kept from its context rather than
     /// read anew (specs/0050, RSP-5); at most `prompt_tokens`.
     pub fn cached_tokens(&self) -> u32 {

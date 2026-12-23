@@ -837,6 +837,7 @@ async fn the_listing_estimates_what_a_load_reserves() {
             tokens: settings.context_tokens,
             context_use: anet_explain::memory::ContextUse::Chat {
                 sequences: NonZeroU32::new(settings.sequences_per_model).unwrap(),
+                precision: anet_explain::memory::CachePrecision::Full,
             },
         },
         anet_explain::llm::FlashAttention::On,
@@ -844,10 +845,10 @@ async fn the_listing_estimates_what_a_load_reserves() {
     .unwrap();
     let one_context_state = load.context.kv >> 20 << 20;
     assert!(one_context_state > 0);
-    // specs/0134 FLR-1 and specs/0137 CVL-5: the listing is the load's
-    // peak, what the loaded model keeps (each repacked weight
-    // once) plus what the load reads the file through beside it, or the
-    // stored prefixes, which are reserved once the reading is done.
+    // specs/0134 FLR-1, specs/0137 CVL-5 and specs/0173 KVC-9: the listing
+    // is the load's peak: the weights with what they are read and repacked
+    // through, or, once those files are let go, the weights with the
+    // context and the stored prefixes.
     let kept = load.kept_reservation();
     let file_bytes = std::fs::metadata(std::env::var("TEST_MODEL").unwrap())
         .unwrap()
@@ -861,7 +862,8 @@ async fn the_listing_estimates_what_a_load_reserves() {
     };
     assert_eq!(
         estimated,
-        kept + read_beside_kept.max(one_context_state),
+        (load.model.kept_reservation() + load.model.largest_repacked + read_beside_kept)
+            .max(kept + one_context_state),
         "{model}"
     );
 

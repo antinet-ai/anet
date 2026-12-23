@@ -8,7 +8,9 @@ use super::long_conversation::AnswerRoom;
 use super::stream::FinishReason;
 use super::thinking_budget::MessagesThinking;
 use super::tools::tool_choice_is_none;
-use anet_trust::ModelLimits;
+use crate::fit::{CacheOutlook, eight_bit_notice};
+use anet_explain::memory::PrecisionReason;
+use anet_trust::{CachePrecision, ModelLimits};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -265,10 +267,69 @@ pub struct ModelObject {
     /// differs from `limits`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limits_when_loaded_again: Option<ModelLimits>,
+    /// How a chat model's cache is kept (specs/0173, KVC-11).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache: Option<CacheFields>,
     /// What the model's file says about itself (specs/0156, CMD-15);
     /// absent for a model whose file is not GGUF.
     #[serde(flatten)]
     pub description: Option<ModelDescriptionFields>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CacheFields {
+    /// The precision a load is given, or a loaded model has; absent where
+    /// only the load can decide it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub precision: Option<CachePrecision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<PrecisionReason>,
+    pub decided_by_the_load: bool,
+    /// The memory a load takes at each precision.
+    pub needed_bytes_in_full: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needed_bytes_in_eight_bits: Option<u64>,
+    /// What the runtime made for a loaded model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made: Option<MadeCache>,
+    /// A sentence for the person who loads the model, where its answers may
+    /// differ slightly from those in full precision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MadeCache {
+    pub bytes: u64,
+    pub rotated: bool,
+    pub flash_attention: bool,
+}
+
+impl From<CacheOutlook> for CacheFields {
+    fn from(outlook: CacheOutlook) -> Self {
+        let kept = outlook
+            .loaded
+            .map(|report| (report.precision, report.reason))
+            .or(outlook
+                .choice
+                .map(|choice| (choice.precision, choice.reason)));
+        Self {
+            precision: kept.map(|(precision, _)| precision),
+            reason: kept.map(|(_, reason)| reason),
+            decided_by_the_load: kept.is_none(),
+            needed_bytes_in_full: outlook.needs.full_bytes,
+            needed_bytes_in_eight_bits: outlook.needs.eight_bit_bytes,
+            made: outlook.loaded.map(|report| MadeCache {
+                bytes: report.bytes,
+                rotated: report.rotated,
+                flash_attention: report.flash_attention,
+            }),
+            notice: outlook
+                .loaded
+                .filter(|report| report.precision == CachePrecision::EightBit)
+                .map(|report| eight_bit_notice(report.reason)),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]

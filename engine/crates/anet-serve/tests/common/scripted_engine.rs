@@ -94,6 +94,7 @@ impl ScriptedEngine {
                 max_messages: 64,
                 max_tools: 16,
             }),
+            cache: None,
         }
     }
 }

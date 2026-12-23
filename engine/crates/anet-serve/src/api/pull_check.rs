@@ -6,7 +6,7 @@
 //! check reads nothing again (TWI-5). The service itself never downloads anything.
 
 use crate::errors::ServeError;
-use crate::fit::LoadSettings;
+use crate::fit::{Companions, LoadSettings};
 use anet_trust::{ModelRole, ServeSettings, Sha256Digest};
 use serde::Deserialize;
 use std::path::Path;
@@ -75,7 +75,8 @@ pub fn check_allowed(source: &PullSource, settings: &ServeSettings) -> Result<()
 pub fn check_staged(
     parts: &[(&Path, Sha256Digest)],
     source: &PullSource,
-    settings: &ServeSettings,
+    companions: Companions,
+    settings: &LoadSettings,
     budget_bytes: u64,
 ) -> Result<ModelRole, ServeError> {
     let expected = std::iter::once(source.sha256.as_str())
@@ -104,8 +105,8 @@ pub fn check_staged(
     let paths = parts.iter().map(|(path, _)| *path).collect::<Vec<_>>();
     let header = super::model_kind::read_model_header(&paths)?;
     let role = super::model_kind::role_of_header(&header)?;
-    LoadSettings::of(settings)
-        .check_fit(&header, 0, role.is_pooled(), budget_bytes)
+    settings
+        .check_fit(&header, 0, companions, role.is_pooled(), budget_bytes)
         .map_err(refused)?;
     Ok(role)
 }
@@ -113,6 +114,7 @@ pub fn check_staged(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fit::WeightReading;
 
     fn source(sha256: &str) -> PullSource {
         PullSource {
@@ -137,6 +139,10 @@ mod tests {
         assert!(check_allowed(&plain, &settings).is_err());
     }
 
+    fn default_settings() -> LoadSettings {
+        LoadSettings::of(&ServeSettings::default(), WeightReading::default())
+    }
+
     #[test]
     fn a_file_that_is_not_what_its_source_names_is_refused() {
         let directory = tempfile::tempdir().unwrap();
@@ -146,7 +152,8 @@ mod tests {
         let error = check_staged(
             &[(path.as_path(), staged)],
             &source(&"0".repeat(64)),
-            &ServeSettings::default(),
+            Companions::default(),
+            &default_settings(),
             u64::MAX,
         )
         .unwrap_err()
@@ -156,7 +163,8 @@ mod tests {
         let error = check_staged(
             &[(path.as_path(), staged)],
             &source(&right),
-            &ServeSettings::default(),
+            Companions::default(),
+            &default_settings(),
             u64::MAX,
         )
         .unwrap_err()
@@ -184,18 +192,36 @@ mod tests {
             (first.as_path(), first_digest),
             (second.as_path(), second_digest),
         ];
-        let error = check_staged(&staged, &split, &ServeSettings::default(), u64::MAX)
-            .unwrap_err()
-            .to_string();
+        let error = check_staged(
+            &staged,
+            &split,
+            Companions::default(),
+            &default_settings(),
+            u64::MAX,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("part 2"), "{error}");
-        let error = check_staged(&staged[..1], &split, &ServeSettings::default(), u64::MAX)
-            .unwrap_err()
-            .to_string();
+        let error = check_staged(
+            &staged[..1],
+            &split,
+            Companions::default(),
+            &default_settings(),
+            u64::MAX,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("names 2 files"), "{error}");
         split.parts[0].sha256 = second_digest.to_string();
-        let error = check_staged(&staged, &split, &ServeSettings::default(), u64::MAX)
-            .unwrap_err()
-            .to_string();
+        let error = check_staged(
+            &staged,
+            &split,
+            Companions::default(),
+            &default_settings(),
+            u64::MAX,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("GGUF"), "{error}");
     }
 

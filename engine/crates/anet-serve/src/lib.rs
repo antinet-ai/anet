@@ -19,6 +19,7 @@ mod first_request;
 pub mod fit;
 pub mod listener;
 pub mod lm_worker;
+mod load_plan;
 pub mod loopback;
 pub mod metrics;
 pub mod npu_card;

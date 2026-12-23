@@ -712,6 +712,7 @@ fn model_object(info: crate::engine::ModelInfo, settings: &ServeSettings) -> Mod
         loaded: info.loaded,
         media: info.media,
         has_own_tool_format: info.has_own_tool_format,
+        cache: info.cache.map(Into::into),
         description: info.description.map(Into::into),
     }
 }
@@ -831,7 +832,7 @@ async fn status(
         threads: state.budget.threads().get(),
         waiting: state.queues.waiting(),
         allow_pull: state.settings().allow_pull,
-        load: crate::fit::LoadSettings::of(&state.settings()),
+        load: crate::fit::LoadSettings::of(&state.settings(), state.engine.weight_reading()),
         release: state.process.release,
         build: state.process.build.clone(),
         background: state.process.background,

@@ -106,6 +106,15 @@ impl<C: ChatModel> ChatModel for MixedChat<C> {
         }
     }
 
+    fn cache(&self) -> Option<anet_explain::CacheReport> {
+        match self {
+            Self::Base(chat) => chat.cache(),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Self::Card(chat) => chat.cache(),
+            Self::Board(chat) => chat.cache(),
+        }
+    }
+
     fn ensure_ready(&self) -> Result<(), ServeError> {
         match self {
             Self::Base(chat) => chat.ensure_ready(),
@@ -148,6 +157,10 @@ impl<R: ModelRuntime> ModelRuntime for WithCard<R> {
 
     fn budget_bytes(&self) -> u64 {
         self.inner.budget_bytes()
+    }
+
+    fn reserved_bytes(&self) -> u64 {
+        self.inner.reserved_bytes()
     }
 
     fn reads_verified_chunks(&self) -> bool {

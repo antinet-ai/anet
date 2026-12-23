@@ -7,8 +7,10 @@
 //! number, a kind and the payload length, checked before the payload is
 //! read.
 
+use anet_explain::CacheReport;
 use anet_explain::chat::{CompletionRequest, MediaItem, MediaKind, Message};
 use anet_explain::errors::{MediaKindName, Refusal};
+use anet_explain::memory::CacheChoice;
 use anet_explain::sampler_config::SamplerConfig;
 use anet_explain::tool_conversation::{ToolCall, ToolConversation};
 use anet_trust::Sha256Digest;
@@ -145,12 +147,19 @@ pub struct WireEngineSettings {
     pub output_reserve_tokens: u32,
     pub prompt_chunk_tokens: u32,
     pub draft_tokens: u32,
+    /// How the cache is kept, decided by the service for the load
+    /// (specs/0173, KVC-9).
+    pub cache: CacheChoice,
 }
 
 impl WireEngineSettings {
     /// The site's settings for one model, whose store limit was resolved
     /// for it by [`prefix_store_megabytes_for`].
-    pub fn of(settings: &anet_trust::access::ServeSettings, prefix_store_megabytes: u32) -> Self {
+    pub fn of(
+        settings: &anet_trust::access::ServeSettings,
+        prefix_store_megabytes: u32,
+        cache: CacheChoice,
+    ) -> Self {
         Self {
             sequences: NonZeroU32::new(settings.sequences_per_model).unwrap_or(NonZeroU32::MIN),
             cached_prefixes: settings.cached_prefixes_per_model,
@@ -161,6 +170,7 @@ impl WireEngineSettings {
             output_reserve_tokens: settings.output_reserve_tokens,
             prompt_chunk_tokens: settings.prompt_chunk_tokens,
             draft_tokens: settings.draft_tokens,
+            cache,
         }
     }
 
@@ -184,6 +194,7 @@ impl WireEngineSettings {
             output_reserve_cells: self.output_reserve_tokens,
             prompt_chunk_beside_answers: self.prompt_chunk_tokens,
             max_draft_tokens: self.draft_tokens,
+            cache: self.cache,
         }
     }
 }
@@ -434,6 +445,9 @@ pub enum WorkerMessage {
         /// The worker read the model's files and holds none of them, so the
         /// service may let go of its verified copy (specs/0126, MOE-18).
         files_released: bool,
+        /// How the worker's runtime made a chat model's cache (specs/0173,
+        /// KVC-11).
+        cache: Option<CacheReport>,
     },
     LoadFailed {
         error: String,

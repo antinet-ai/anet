@@ -840,6 +840,7 @@ impl Explainer for EngineExplainer {
             seed: explanation_sampler().seed(),
             cached_prefix_used: false,
             speculation_used: false,
+            cache_precision: None,
         }
     }
 
@@ -847,7 +848,7 @@ impl Explainer for EngineExplainer {
         &self,
         session: &Session,
         request: &ExplanationRequest,
-    ) -> Result<String, ExplainError> {
+    ) -> Result<anet_pipeline::WrittenExplanation, ExplainError> {
         let failed = |error: ServeError| ExplainError(error.to_string());
         let sampler = explanation_sampler();
         let handle = self
@@ -912,7 +913,10 @@ impl Explainer for EngineExplainer {
                 "The explanation model wrote nothing".to_string(),
             ));
         }
-        Ok(text)
+        Ok(anet_pipeline::WrittenExplanation {
+            text,
+            cache_precision: generation.cache_precision(),
+        })
     }
 }
 

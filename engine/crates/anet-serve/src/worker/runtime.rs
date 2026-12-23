@@ -13,6 +13,7 @@ use crate::engine::{
     RankingModel, RunningCompletion, RuntimeModel, compute_device,
 };
 use crate::errors::ServeError;
+use crate::load_plan::plan_chat_load;
 use crate::npu_card::runtime::WithCard;
 use anet_explain::chat::CompletionRequest;
 use anet_explain::embed::Embedding;
@@ -21,9 +22,10 @@ use anet_explain::llm::{
     ComputeDevice, ContextUse, LoadRecord, LoadedFacts, ModelFiles, ProjectorInfo, authorize_load,
     load_reservation,
 };
+use anet_explain::memory::CacheChoice;
 use anet_explain::rank::{RankRequest, RankedDocument};
 use anet_explain::tokenizer::ProjectorCapabilities;
-use anet_explain::{EngineBudget, MemoryReservation};
+use anet_explain::{CacheReport, EngineBudget, MemoryReservation};
 use anet_trust::{ModelStore, ServeSettings, Session, Sha256Digest, VerifiedBundle};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -87,6 +89,7 @@ struct LoadParameters {
 /// What the service holds for a model while a worker has it loaded.
 struct Held {
     connection: Arc<Connection>,
+    cache: Option<CacheReport>,
     // Kept until the worker lets go of the model (WRK-5), unless the
     // worker read the files and holds none of them (specs/0126, MOE-18).
     _bundle: Option<VerifiedBundle>,
@@ -115,7 +118,19 @@ impl ModelRuntime for WorkerRuntime {
         settings: &ServeSettings,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         let kind = WireModelKind::of_role(&info.role);
-        let device = compute_device(settings, kind.is_pooled())?;
+        let bundle = self.store.verified_bundle(info.digest)?;
+        authorize_load(session, &bundle)?;
+        // Decided here for the life of the model, so a load in a new worker
+        // keeps the precision (specs/0173, KVC-9).
+        let (device, engine) = if kind.is_pooled() {
+            (
+                compute_device(settings, true)?,
+                WireEngineSettings::of(settings, 0, CacheChoice::FULL),
+            )
+        } else {
+            let plan = plan_chat_load(&bundle, info, settings, &self.budget)?;
+            (plan.device, plan.engine)
+        };
         let model = Arc::new_cyclic(|this| WorkerModel {
             parameters: LoadParameters {
                 name: info.name.clone(),
@@ -123,7 +138,7 @@ impl ModelRuntime for WorkerRuntime {
                 kind,
                 device,
                 context_tokens: settings.context_tokens,
-                engine: WireEngineSettings::of(settings, info.prefix_store_megabytes),
+                engine,
             },
             store: Arc::clone(&self.store),
             budget: Arc::clone(&self.budget),
@@ -134,7 +149,7 @@ impl ModelRuntime for WorkerRuntime {
         // Held across the load, so a worker that ends before the model is
         // stored releases it once it is (specs/0144, LCF-8).
         let mut held = model.lock_held();
-        *held = Some(model.establish(Some(session))?);
+        *held = Some(model.establish(bundle)?);
         drop(held);
         Ok(match kind {
             WireModelKind::Chat => RuntimeModel::Chat(model),
@@ -144,6 +159,10 @@ impl ModelRuntime for WorkerRuntime {
     }
     fn budget_bytes(&self) -> u64 {
         self.budget.memory_bytes()
+    }
+
+    fn reserved_bytes(&self) -> u64 {
+        self.budget.reserved_bytes()
     }
 
     /// A worker receives sealed copies (specs/0028, WRK-5), which this
@@ -179,7 +198,7 @@ impl WorkerModel {
             return Ok(Arc::clone(&current.connection));
         }
         *held = None;
-        let restored = self.establish(None)?;
+        let restored = self.establish(self.store.verified_bundle(self.parameters.bundle)?)?;
         let connection = Arc::clone(&restored.connection);
         *held = Some(restored);
         Ok(connection)
@@ -187,12 +206,8 @@ impl WorkerModel {
 
     /// Everything a load does on the service's side (WRK-4), around the
     /// worker's own load.
-    fn establish(&self, session: Option<&Session>) -> Result<Held, ServeError> {
+    fn establish(&self, bundle: VerifiedBundle) -> Result<Held, ServeError> {
         let parameters = &self.parameters;
-        let bundle = self.store.verified_bundle(parameters.bundle)?;
-        if let Some(session) = session {
-            authorize_load(session, &bundle)?;
-        }
         anet_host::ensure_supported_cpu().map_err(LoadModelError::from)?;
         self.budget
             .check_threads(self.budget.threads())
@@ -203,6 +218,7 @@ impl WorkerModel {
             (
                 ContextUse::Chat {
                     sequences: parameters.engine.sequences,
+                    precision: parameters.engine.cache.precision,
                 },
                 parameters.engine.prefix_store_bytes(),
             )
@@ -266,6 +282,7 @@ impl WorkerModel {
         let bundle = (!facts.files_released).then_some(bundle);
         Ok(Held {
             connection,
+            cache: facts.cache,
             _bundle: bundle,
             _reservation: reservation,
         })
@@ -328,6 +345,15 @@ impl WorkerModel {
                 )));
             }
         };
+        // KVC-10, for a worker that took the choice and made another cache.
+        let planned = (!parameters.kind.is_pooled()).then_some(parameters.engine.cache.precision);
+        let made = reply.cache.map(|cache| cache.precision);
+        if made != planned {
+            return Err(ServeError::WorkerLoad(format!(
+                "the cache of model {:?} was planned as {planned:?}, and the worker made it as {made:?}",
+                parameters.name
+            )));
+        }
         Ok((
             LoadedFacts {
                 device: reply.device,
@@ -337,6 +363,7 @@ impl WorkerModel {
                 drafter: None,
                 gpu_placement: reply.gpu_placement.map(|placement| (*placement).into()),
                 files_released: reply.files_released,
+                cache: reply.cache,
             },
             reply.reserved_bytes,
         ))
@@ -385,6 +412,10 @@ impl ChatModel for WorkerModel {
     /// The worker ends every request of a model it unloads and keeps
     /// nothing of them.
     fn begin_unload(&self) {}
+
+    fn cache(&self) -> Option<CacheReport> {
+        self.lock_held().as_ref().and_then(|held| held.cache)
+    }
 
     fn ensure_ready(&self) -> Result<(), ServeError> {
         self.connection().map(|_| ())

@@ -586,6 +586,7 @@ async fn decisions_are_recorded_and_explained(
         .find(|record| record["kind"] == "explanation" && record["decision"] == calm_id)
         .unwrap();
     assert_eq!(explanation["outcome"], "written");
+    assert_eq!(explanation["generation"]["cache_precision"], "full");
     assert_eq!(
         explanation["text_digest"],
         Sha256Digest::of_bytes(text.as_bytes()).to_string()
@@ -691,7 +692,7 @@ fn the_in_process_explainer_gives_the_same_text(
     .unwrap();
     let same = in_process.explain(&opened.product, request).unwrap();
     assert_eq!(
-        same, text,
+        same.text, text,
         "the engine explainer and the model explainer differ"
     );
 }

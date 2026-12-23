@@ -8,26 +8,27 @@
 
 use crate::cache_owners::CacheOwners;
 use crate::errors::ServeError;
-use crate::fit::LoadSettings;
+use crate::fit::{CacheOutlook, Companions, LoadSettings, WeightReading};
+use crate::load_plan::{plan_chat_load, plan_pooled_load};
 use crate::npu_card::CardWorkers;
 use crate::npu_card::runtime::WithCard;
 use crate::worker::protocol::{WireEngineSettings, WirePriority, prefix_store_megabytes_for};
-use anet_explain::EngineBudget;
 use anet_explain::chat::{Completion, CompletionRequest, MediaItem, Message};
 use anet_explain::embed::{Embedding, EmbeddingHandle};
-use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
+use anet_explain::engine_loop::{ModelEngine, RequestClass};
 use anet_explain::errors::{EmbedError, LoadModelError, RequestError};
-use anet_explain::llm::{ComputeDevice, get_model, load_reservation};
-use anet_explain::memory::ContextUse;
+use anet_explain::llm::{ComputeDevice, get_model, load_unrecorded};
+use anet_explain::memory::CacheChoice;
 use anet_explain::prefix_park::{ParkTag, PrefixPark};
 use anet_explain::rank::{RankRequest, RankedDocument};
 use anet_explain::sampler_config::SamplerConfig;
 use anet_explain::tool_conversation::ToolConversation;
+use anet_explain::{CacheReport, EngineBudget};
 use anet_npu_card::compiled::CompiledKind;
 use anet_trust::{
-    AccessControl, BundleSummary, ModelLimits, ModelRole, ModelStore, SecurityEvent,
-    SecurityEventKind, SecurityLog, ServeDevice, ServeSettings, Session, Sha256Digest,
-    VerifiedBundle,
+    AccessControl, BundleSummary, CachePrecision, ModelLimits, ModelRole, ModelStore,
+    SecurityEvent, SecurityEventKind, SecurityLog, ServeDevice, ServeSettings, Session,
+    Sha256Digest,
 };
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -75,6 +76,9 @@ pub struct ModelInfo {
     /// loaded model's are those it was loaded with (specs/0171, CDA-14).
     /// `None` for a model whose limits its device sets.
     pub limits: Option<ModelLimits>,
+    /// How a chat model's cache is kept (specs/0173, KVC-11); `None` for a
+    /// model without a chat context in this engine.
+    pub cache: Option<CacheOutlook>,
 }
 
 /// The runtime a language model loads in.
@@ -191,6 +195,7 @@ pub struct CompletionHandle {
     ended_early: bool,
     release: Option<Box<dyn FnOnce() + Send>>,
     failure: Option<FailureSource>,
+    cache_precision: Option<CachePrecision>,
 }
 
 impl CompletionHandle {
@@ -205,7 +210,19 @@ impl CompletionHandle {
             ended_early: false,
             release: Some(release),
             failure: None,
+            cache_precision: None,
         }
+    }
+
+    /// The precision of the cache the answer is computed with (specs/0173,
+    /// KVC-12).
+    pub fn cache_precision(&self) -> Option<CachePrecision> {
+        self.cache_precision
+    }
+
+    pub fn with_cache_precision(mut self, precision: Option<CachePrecision>) -> Self {
+        self.cache_precision = precision;
+        self
     }
 
     pub fn with_failure_source(mut self, failure: FailureSource) -> Self {
@@ -336,6 +353,11 @@ pub trait Engine: Send + Sync {
     fn loaded(&self) -> Vec<LoadedSummary>;
     /// The counters behind the metrics page (specs/0150).
     fn metrics(&self) -> Arc<crate::metrics::Metrics>;
+    /// How a load on the CPU reads the weight files, which a check of a
+    /// model's fit counts (specs/0173, KVC-9).
+    fn weight_reading(&self) -> WeightReading {
+        WeightReading::default()
+    }
 }
 
 /// A completion a runtime has started.
@@ -367,6 +389,12 @@ pub trait ChatModel: Send + Sync + 'static {
     /// hold it, so nothing of a caller that leaves now is kept (specs/0172,
     /// FIM-28).
     fn begin_unload(&self);
+
+    /// How the model's cache was made; `None` for a model whose device
+    /// keeps a cache of its own (specs/0173, KVC-11).
+    fn cache(&self) -> Option<CacheReport> {
+        None
+    }
 
     /// Makes a loaded model servable again where its runtime can lose it
     /// (specs/0028, WRK-10). Blocking, like a load.
@@ -422,6 +450,13 @@ impl<R: ModelRuntime + ?Sized> RuntimeModel<R> {
         }
     }
 
+    fn cache(&self) -> Option<CacheReport> {
+        match self {
+            Self::Chat(chat) => chat.cache(),
+            Self::Embedding(_) | Self::Ranking(_) => None,
+        }
+    }
+
     fn ensure_ready(&self) -> Result<(), ServeError> {
         match self {
             Self::Chat(chat) => chat.ensure_ready(),
@@ -449,6 +484,9 @@ pub trait ModelRuntime: Send + Sync + 'static {
 
     /// The memory the engine's budget holds in all.
     fn budget_bytes(&self) -> u64;
+
+    /// What of it is held now.
+    fn reserved_bytes(&self) -> u64;
 
     /// Whether a CPU language-model load reads the stored file through
     /// verified chunks instead of a sealed copy (specs/0137, CVL-2), which
@@ -562,6 +600,10 @@ impl ChatModel for ModelEngine {
     fn begin_unload(&self) {
         ModelEngine::begin_unload(self);
     }
+
+    fn cache(&self) -> Option<CacheReport> {
+        Some(ModelEngine::cache(self))
+    }
 }
 
 /// The request a runtime gets for a bounded conversation, for a completion
@@ -620,37 +662,89 @@ impl InProcessRuntime {
     /// together, before any weight is read. They are reserved one after the
     /// other, so without this a context that does not fit would be refused
     /// only once the weights were in memory (specs/0162, MST-2).
-    fn ensure_room(
-        &self,
-        bundle: &VerifiedBundle,
-        device: ComputeDevice,
-        info: &ModelInfo,
-        engine: &EngineSettings,
-    ) -> Result<(), ServeError> {
-        let (context_use, prefix_store_bytes) = if info.role.is_pooled() {
-            (ContextUse::Embedding, 0)
-        } else {
-            let still_to_reserve = engine
-                .prefix_store_bytes
-                .saturating_sub(self.prefix_park.reserved_bytes());
-            (
-                ContextUse::Chat {
-                    sequences: engine.sequence_count,
-                },
-                still_to_reserve,
-            )
-        };
-        let planned = load_reservation(bundle, device, engine.context_cells, context_use)?
-            .with_drafts(engine.max_draft_tokens);
+    fn ensure_room(&self, peak_bytes: u64) -> Result<(), ServeError> {
         let whole_load = self
             .budget
-            .reserve(
-                planned.peak(prefix_store_bytes),
-                "The model with its context",
-            )
+            .reserve(peak_bytes, "The model with its context")
             .map_err(LoadModelError::from)?;
         drop(whole_load);
         Ok(())
+    }
+
+    fn load_pooled(
+        &self,
+        session: &Session,
+        info: &ModelInfo,
+        settings: &ServeSettings,
+    ) -> Result<RuntimeModel<Self>, ServeError> {
+        let bundle = self.store.verified_bundle(info.digest)?;
+        let (device, planned) = plan_pooled_load(&bundle, settings)?;
+        self.ensure_room(planned.peak(0))?;
+        let model = Arc::new(get_model(
+            session,
+            bundle,
+            device,
+            self.budget.threads(),
+            &self.budget,
+        )?);
+        // An input or a pair is at most the model's context, within the
+        // site's context size (VEN-24, RRK-7).
+        let context_tokens = model.max_ctx().min(settings.context_tokens);
+        if info.role.is_reranking() {
+            let ranking = EmbeddingHandle::start_reranker(model, context_tokens)?;
+            Ok(RuntimeModel::Ranking(Arc::new(ranking)))
+        } else {
+            let embedding = EmbeddingHandle::start(model, context_tokens)?;
+            Ok(RuntimeModel::Embedding(Arc::new(embedding)))
+        }
+    }
+
+    fn load_chat(
+        &self,
+        session: &Session,
+        info: &ModelInfo,
+        settings: &ServeSettings,
+    ) -> Result<RuntimeModel<Self>, ServeError> {
+        // A language model is read once into the runtime's buffers, on the
+        // CPU or a GPU, so it is verified in chunks and read in place instead
+        // of through a sealed copy held beside them (specs/0137, CVL-2;
+        // specs/0140, TBR-4).
+        let bundle = self.store.verified_bundle_chunked(info.digest)?;
+        let plan = plan_chat_load(&bundle, info, settings, &self.budget)?;
+        let engine_settings = plan.engine.for_context(settings.context_tokens);
+        let park_tag = ParkTag {
+            model: info.digest.to_string(),
+            settings: engine_settings.clone(),
+        };
+        // Parked prefixes of another model or configuration can never be
+        // used by this load, so their memory is freed before it reserves its
+        // own (specs/0143, PRK-3).
+        if settings.prefix_park_seconds == 0 {
+            self.prefix_park.release();
+        } else {
+            self.prefix_park.release_unless(&park_tag);
+        }
+        self.ensure_room(plan.peak(self.prefix_park.reserved_bytes()))?;
+        let (model, record) = load_unrecorded(
+            session,
+            bundle,
+            plan.device,
+            self.budget.threads(),
+            &self.budget,
+        )?;
+        let facts = model.loaded_facts();
+        let park_tag = (settings.prefix_park_seconds > 0).then_some(park_tag);
+        let engine = ModelEngine::start_with_park(
+            Arc::new(model),
+            engine_settings,
+            Some((Arc::clone(&self.prefix_park), park_tag)),
+        )?;
+        // A load that cannot be recorded is not handed out (specs/0003,
+        // LOG-6).
+        record
+            .record_loaded(&facts.with_cache(engine.cache()), None)
+            .map_err(LoadModelError::SecurityLog)?;
+        Ok(RuntimeModel::Chat(Arc::new(engine)))
     }
 }
 
@@ -667,67 +761,19 @@ impl ModelRuntime for InProcessRuntime {
     ) -> Result<RuntimeModel<Self>, ServeError> {
         self.budget
             .set_compute_priority(WirePriority::of(settings.compute_priority).compute_priority());
-        let device = compute_device(settings, info.role.is_pooled())?;
-        let engine_settings = WireEngineSettings::of(settings, info.prefix_store_megabytes)
-            .for_context(settings.context_tokens);
-        let park_tag = ParkTag {
-            model: info.digest.to_string(),
-            settings: engine_settings.clone(),
-        };
-        // Parked prefixes of another model or configuration can never be
-        // used by this load, so their memory is freed before it reserves its
-        // own (specs/0143, PRK-3).
-        if !info.role.is_pooled() {
-            if settings.prefix_park_seconds == 0 {
-                self.prefix_park.release();
-            } else {
-                self.prefix_park.release_unless(&park_tag);
-            }
-        }
-        // A language model is read once into the runtime's buffers, on the
-        // CPU or a GPU, so it is verified in chunks and read in place instead
-        // of through a sealed copy held beside them (specs/0137, CVL-2;
-        // specs/0140, TBR-4).
-        let reads_chunks = !info.role.is_pooled();
-        let bundle = if reads_chunks {
-            self.store.verified_bundle_chunked(info.digest)?
-        } else {
-            self.store.verified_bundle(info.digest)?
-        };
-        self.ensure_room(&bundle, device, info, &engine_settings)?;
-        let model = Arc::new(get_model(
-            session,
-            bundle,
-            device,
-            self.budget.threads(),
-            &self.budget,
-        )?);
         if info.role.is_pooled() {
-            // An input or a pair is at most the model's context, within the
-            // site's context size (VEN-24, RRK-7).
-            let context_tokens = model.max_ctx().min(settings.context_tokens);
-            if info.role.is_reranking() {
-                Ok(RuntimeModel::Ranking(Arc::new(
-                    EmbeddingHandle::start_reranker(model, context_tokens)?,
-                )))
-            } else {
-                Ok(RuntimeModel::Embedding(Arc::new(EmbeddingHandle::start(
-                    model,
-                    context_tokens,
-                )?)))
-            }
+            self.load_pooled(session, info, settings)
         } else {
-            let park_tag = (settings.prefix_park_seconds > 0).then_some(park_tag);
-            Ok(RuntimeModel::Chat(Arc::new(ModelEngine::start_with_park(
-                model,
-                engine_settings,
-                Some((Arc::clone(&self.prefix_park), park_tag)),
-            )?)))
+            self.load_chat(session, info, settings)
         }
     }
 
     fn budget_bytes(&self) -> u64 {
         self.budget.memory_bytes()
+    }
+
+    fn reserved_bytes(&self) -> u64 {
+        self.budget.reserved_bytes()
     }
 
     fn reads_verified_chunks(&self) -> bool {
@@ -752,7 +798,7 @@ pub fn compute_device(settings: &ServeSettings, pooled: bool) -> Result<ComputeD
             repack: settings.repack,
         }),
         ServeDevice::Gpu => Ok(ComputeDevice::Gpu {
-            serving: LoadSettings::of(settings).serving_context(pooled),
+            serving: LoadSettings::of(settings, WeightReading::default()).serving_context(pooled),
         }),
         ServeDevice::Npu => Err(ServeError::Engine(
             "the site's serve.device is npu, and the engine runs GGUF models on the cpu or gpu only; models for the NPU are OpenVINO IR with an NPU blob compiled on the build machine".to_string(),
@@ -904,7 +950,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             .into_iter()
             .find(|(candidate, _)| candidate == name)
             .ok_or_else(|| ServeError::UnknownModel(name.to_string()))?;
-        self.info_of(name, summary, false, settings)
+        self.info_of(name, summary, false, None, settings)
     }
 
     /// The listing's view of one bundle, with the estimate of what loading
@@ -914,6 +960,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         name: &str,
         summary: BundleSummary,
         loaded: bool,
+        report: Option<CacheReport>,
         settings: &ServeSettings,
     ) -> Result<ModelInfo, ServeError> {
         if summary.role.is_micro_chat() {
@@ -947,50 +994,28 @@ impl<R: ModelRuntime> ManagedEngine<R> {
                 .map_err(|error| unreadable(anet_explain::errors::MemoryError::from(error)))?;
             Some(answer)
         };
-        let estimate = LoadSettings::of(settings)
-            .estimate(&header, pooled)
-            .map_err(unreadable)?;
-        let kept_bytes = estimate.kept_reservation();
-        // What the load holds at its peak beside what it keeps (specs/0137,
-        // CVL-5): one chunk and the digest list where a CPU language model
-        // is read through verified chunks, the whole sealed copy where it is
-        // read from one while its tensors are repacked.
-        let entry_bytes = || {
-            let mut total = 0u64;
-            for part in &summary.part_paths {
-                let bytes = std::fs::metadata(part)
-                    .map(|metadata| metadata.len())
-                    .map_err(|source| ServeError::Estimate {
-                        model: name.to_string(),
-                        error: anet_explain::errors::MemoryError::ModelFileUnreadable {
-                            path: part.display().to_string(),
-                            source,
-                        },
-                    })?;
-                total = total.saturating_add(bytes);
-            }
-            Ok::<u64, ServeError>(total)
-        };
-        let load_peak_extra = if pooled || !matches!(settings.device, ServeDevice::Cpu) {
-            0
-        } else if self.runtime.reads_verified_chunks() {
-            anet_explain::llm::verified_chunk_stream_bytes_for(entry_bytes()?)
-        } else if anet_trust::MODEL_FILES_ARE_SEALED_COPIES && estimate.model.repack > 0 {
-            entry_bytes()?
+        let load_settings = LoadSettings::of(settings, self.weight_reading());
+        let (estimated_bytes, prefix_store_megabytes, cache) = if pooled {
+            let bytes = pooled_estimate(&load_settings, &header).map_err(unreadable)?;
+            (bytes, 0, None)
         } else {
-            0
-        };
-        let (prefix_store_megabytes, prefix_store_bytes) = if pooled {
-            (0, 0)
-        } else {
+            let companions = companions_of(&summary).map_err(unreadable)?;
+            let mut cache = load_settings
+                .outlook(&header, companions, self.runtime.budget_bytes())
+                .map_err(unreadable)?;
+            cache.loaded = report;
+            let reservation = load_settings
+                .chat_reservation(&header, companions, cache.listed_precision())
+                .map_err(unreadable)?;
             let megabytes = prefix_store_megabytes_for(
                 settings.prefix_store_megabytes,
-                estimate.context.kv,
+                reservation.state_bytes,
                 self.runtime.budget_bytes(),
-                kept_bytes,
+                reservation.kept(),
             );
-            let engine = WireEngineSettings::of(settings, megabytes);
-            (megabytes, engine.prefix_store_bytes())
+            let store_bytes =
+                WireEngineSettings::of(settings, megabytes, CacheChoice::FULL).prefix_store_bytes();
+            (reservation.peak(store_bytes), megabytes, Some(cache))
         };
         let media = match &summary.projector_path {
             Some(path) => projector_media(path).map_err(|error| ServeError::Estimate {
@@ -1007,8 +1032,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             version: summary.version,
             signer: summary.signer,
             bytes: summary.bytes,
-            // A load lets go of the first before it reserves the second.
-            estimated_bytes: kept_bytes.saturating_add(load_peak_extra.max(prefix_store_bytes)),
+            estimated_bytes,
             loaded,
             media,
             prefix_store_megabytes,
@@ -1016,6 +1040,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             description: Some(description),
             has_own_tool_format,
             limits: Some(settings.limits()),
+            cache,
         })
     }
 
@@ -1076,7 +1101,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         info: &ModelInfo,
         settings: &ServeSettings,
     ) -> Result<RuntimeModel<R>, ServeError> {
-        crate::room::load_making_room(
+        let outcome = crate::room::load_making_room(
             || self.runtime.load(session, info, settings),
             || {
                 if self.release_parked_prefixes() {
@@ -1088,7 +1113,25 @@ impl<R: ModelRuntime> ManagedEngine<R> {
                     Err(error) => Err(error),
                 }
             },
-        )
+        );
+        match (outcome, &info.cache) {
+            (Err(refusal @ ServeError::Budget(_)), Some(cache)) => {
+                let room = self
+                    .runtime
+                    .budget_bytes()
+                    .saturating_sub(self.runtime.reserved_bytes());
+                let eight_bit_would_load = !cache.asks_for_eight_bits()
+                    && cache
+                        .needs
+                        .eight_bit_bytes
+                        .is_some_and(|bytes| bytes <= room);
+                Err(ServeError::MemoryRefusal {
+                    refusal: Box::new(refusal),
+                    needs: cache.needs_sentence(eight_bit_would_load),
+                })
+            }
+            (outcome, _) => outcome,
+        }
     }
 
     fn lock_loading(&self) -> MutexGuard<'_, ()> {
@@ -1222,6 +1265,45 @@ fn card_model_info(
     Ok(card_listing(name, summary, loaded, media))
 }
 
+fn companions_of(summary: &BundleSummary) -> Result<Companions, anet_explain::errors::MemoryError> {
+    Ok(Companions {
+        projector_tensor_bytes: summary
+            .projector_path
+            .as_deref()
+            .map(tensor_bytes_of)
+            .transpose()?,
+        has_drafter: summary.drafter_path.is_some(),
+    })
+}
+
+/// What the tensors of a GGUF file take, as a load counts a projector's.
+pub(crate) fn tensor_bytes_of(path: &Path) -> Result<u64, anet_gguf::GgufError> {
+    let header = anet_gguf::read(path)?;
+    Ok(header
+        .tensors
+        .iter()
+        .fold(0, |total, tensor| total.saturating_add(tensor.bytes)))
+}
+
+/// What the load of an embedding model or a reranker reserves at its peak:
+/// what it keeps, and the sealed copy it is read from while its tensors are
+/// repacked.
+fn pooled_estimate(
+    settings: &LoadSettings,
+    header: &anet_gguf::GgufHeader,
+) -> Result<u64, anet_explain::errors::MemoryError> {
+    let estimate = settings.estimate_pooled(header)?;
+    let reads_a_copy = matches!(settings.device, ServeDevice::Cpu)
+        && anet_trust::MODEL_FILES_ARE_SEALED_COPIES
+        && estimate.model.repack > 0;
+    let copy_bytes = if reads_a_copy {
+        header.data_offset.saturating_add(header.data_size)
+    } else {
+        0
+    };
+    Ok(estimate.kept_reservation().saturating_add(copy_bytes))
+}
+
 /// The listing of a bundle whose entry runs on the card, reserving twice the entry.
 /// A chat model on a board (specs/0073, DGW-3): it runs on the board, so it reserves nothing of the
 /// engine's budget; the service holds the file only while it uploads it.
@@ -1242,6 +1324,7 @@ fn board_model_info(name: &str, summary: BundleSummary, loaded: bool) -> ModelIn
         description: None,
         has_own_tool_format: None,
         limits: None,
+        cache: None,
     }
 }
 
@@ -1267,6 +1350,7 @@ pub(crate) fn card_listing(
         description: None,
         has_own_tool_format: None,
         limits: None,
+        cache: None,
     }
 }
 
@@ -1302,6 +1386,7 @@ fn language_model_info(
         description: None,
         has_own_tool_format: None,
         limits: Some(limits),
+        cache: None,
     })
 }
 
@@ -1357,11 +1442,15 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
                 .get(&name)
                 .filter(|_| is_loaded)
                 .and_then(|model| model.info.limits);
+            let report = loaded
+                .get(&name)
+                .filter(|_| is_loaded)
+                .and_then(|model| model.runtime_model.cache());
             let settings = match loaded_limits {
                 Some(limits) => site.clone().with_limits(limits),
                 None => site.clone().for_model(&name),
             };
-            match self.info_of(&name, summary, is_loaded, &settings) {
+            match self.info_of(&name, summary, is_loaded, report, &settings) {
                 Ok(info) => models.push(info),
                 Err(
                     error @ (ServeError::Estimate { .. }
@@ -1397,6 +1486,9 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             .count_load(name, if loaded.is_ok() { "loaded" } else { "refused" });
         let runtime_model = loaded?;
         info.loaded = true;
+        if let Some(cache) = &mut info.cache {
+            cache.loaded = runtime_model.cache();
+        }
         self.lock_loaded().insert(
             name.to_string(),
             LoadedModel {
@@ -1425,6 +1517,10 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
 
     fn metrics(&self) -> Arc<crate::metrics::Metrics> {
         Arc::clone(&self.metrics)
+    }
+
+    fn weight_reading(&self) -> WeightReading {
+        WeightReading::of_runtime(self.runtime.reads_verified_chunks())
     }
 
     fn hold_loads(&self) -> MutexGuard<'_, ()> {
@@ -1521,6 +1617,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         let owner = session.cache_owner();
         let owner_completion = self.cache_owners.begin_completion(&owner);
         let running = chat.complete(completion_request(conversation, options, &owner))?;
+        let cache_precision = chat.cache().map(|cache| cache.precision);
         let handle = CompletionHandle::new(
             running.completion,
             running.end,
@@ -1528,7 +1625,8 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
                 drop(in_flight);
                 drop(owner_completion);
             }),
-        );
+        )
+        .with_cache_precision(cache_precision);
         Ok(match running.failure {
             Some(failure) => handle.with_failure_source(failure),
             None => handle,
@@ -1715,6 +1813,10 @@ mod tests {
             0
         }
 
+        fn reserved_bytes(&self) -> u64 {
+            0
+        }
+
         fn reads_verified_chunks(&self) -> bool {
             false
         }
@@ -1764,6 +1866,7 @@ mod tests {
             description: None,
             has_own_tool_format: None,
             limits: None,
+            cache: None,
         };
         table.insert(
             name.to_string(),

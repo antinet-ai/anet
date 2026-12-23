@@ -345,6 +345,7 @@ mod tests {
             description: None,
             has_own_tool_format: None,
             limits: None,
+            cache: None,
         }
     }
 

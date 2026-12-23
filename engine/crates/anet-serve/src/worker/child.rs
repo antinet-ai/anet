@@ -450,6 +450,7 @@ impl Worker {
                     } else {
                         ContextUse::Chat {
                             sequences: request.engine.sequences,
+                            precision: request.engine.cache.precision,
                         }
                     },
                 },
@@ -461,9 +462,12 @@ impl Worker {
                 refused(error.to_string(), budget)
             })?;
         let model = Arc::new(model);
-        let facts = model.loaded_facts();
+        let mut facts = model.loaded_facts();
         let context_refused = |error: InitWorkerError| {
-            let budget = matches!(error, InitWorkerError::Budget(_));
+            let budget = matches!(
+                error,
+                InitWorkerError::Budget(_) | InitWorkerError::FlashAttentionOff(_)
+            );
             refused(error.to_string(), budget)
         };
         // An input or a pair is at most the model's context, within the
@@ -476,10 +480,12 @@ impl Worker {
             WireModelKind::Reranking => LoadedModel::Ranking(Arc::new(
                 EmbeddingHandle::start_reranker(model, pooled_context).map_err(context_refused)?,
             )),
-            WireModelKind::Chat => LoadedModel::Chat(
-                ModelEngine::start(model, request.engine.for_context(request.context_tokens))
-                    .map_err(context_refused)?,
-            ),
+            WireModelKind::Chat => {
+                let settings = request.engine.for_context(request.context_tokens);
+                let engine = ModelEngine::start(model, settings).map_err(context_refused)?;
+                facts = facts.with_cache(engine.cache());
+                LoadedModel::Chat(engine)
+            }
         };
         let reserved_bytes = self.budget.reserved_bytes().saturating_sub(reserved_before);
         lock(&self.models).insert(request.name, loaded);
@@ -489,6 +495,7 @@ impl Worker {
                 .gpu_placement
                 .map(|placement| Box::new(placement.into())),
             files_released: facts.files_released,
+            cache: facts.cache,
             device: facts.device,
             flash_attention: facts.flash_attention,
             matrix_library: facts.matrix_library,
