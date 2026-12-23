@@ -258,7 +258,6 @@ private:
     // SWA
     const uint32_t n_swa = 0;
 
-    // env: LM_ATTN_ROT_DISABLE
     bool attn_rot_k = false;
     bool attn_rot_v = false;
 

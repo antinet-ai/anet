@@ -337,14 +337,7 @@ lm_kv_cache::lm_kv_cache(
         attn_rot_k = other->attn_rot_k;
         attn_rot_v = other->attn_rot_v;
     } else {
-        const char * LM_ATTN_ROT_DISABLE = getenv("LM_ATTN_ROT_DISABLE");
-        const bool attn_rot_disable = LM_ATTN_ROT_DISABLE ? atoi(LM_ATTN_ROT_DISABLE) : false;
-        if (attn_rot_disable) {
-            LM_LOG_WARN("%s: attention rotation force disabled (LM_ATTN_ROT_DISABLE)\n", __func__);
-        }
-
         attn_rot_k =
-            !attn_rot_disable &&
             n_embd_head_k_all > 0 &&
             anet_is_quantized(type_k) &&
             hparams.n_embd_head_k() % 64 == 0;
@@ -356,7 +349,6 @@ lm_kv_cache::lm_kv_cache(
         }
 
         attn_rot_v =
-            !attn_rot_disable &&
             n_embd_head_v_all > 0 &&
             anet_is_quantized(type_v) &&
             hparams.n_embd_head_v() % 64 == 0;

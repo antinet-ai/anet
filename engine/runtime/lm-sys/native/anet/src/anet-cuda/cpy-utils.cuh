@@ -138,8 +138,9 @@ static __device__ void quantize_f32_q8_0_block(const float * __restrict__ x, blo
     float amax = 0.0f; // absolute max
 
     for (int j = 0; j < QK8_0; j++) {
-        const float v = x[j];
-        amax = fmaxf(amax, fabsf(v));
+        const float v = fabsf(x[j]);
+        // fmaxf passes over NaN, which would store a faulty block as zeros
+        amax = amax > v ? amax : v;
     }
 
     const float d = amax / ((1 << 7) - 1);
