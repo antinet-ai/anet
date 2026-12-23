@@ -43,10 +43,16 @@ fn opened_text(opened: &Value) -> Result<String, CliError> {
         ),
         None => "the one shown when it was made; `anet editor --new-key` makes another".to_string(),
     };
+    let who = if cfg!(target_os = "macos") {
+        "Any account of this computer that has the key is answered, so keep it to yourself."
+    } else {
+        "It answers programs of your own account that have the key."
+    };
     Ok(format!(
         "The address for editors is open, on this machine only.\n  \
          base URL  {base_url}\n  \
          key       {key}\n\
+         {who}\n\
          It lists this site's models and does not complete code yet.\n\
          It answers while the anet service runs. After the computer restarts, any command that\n\
          uses the service, such as `anet list`, starts it. `anet editor --off` closes the address."

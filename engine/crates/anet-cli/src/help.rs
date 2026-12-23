@@ -207,10 +207,11 @@ files that are not text are left out.",
         purpose: "open an address of this machine for code editors",
         usage: &["editor [--port <port>] [--new-key]", "editor --off"],
         explanation: "\
-Opens an address that answers programs of this computer account which show its
-key, and prints both. It lists the models and does not complete code yet. Only
-the owner of a personal site can open it, and it stays open when the service
-starts again.
+Opens an address that answers programs of this computer which show its key,
+and prints both. On Linux and Windows they must also run as your account; macOS
+does not say whose a connection is, so there the key alone decides. It lists
+the models and does not complete code yet. Only the owner of a personal site
+can open it, and it stays open when the service starts again.
   --port <port>   where on 127.0.0.1 it is, instead of 11435
   --new-key       make a new key; the one before stops working at once
   --off           close the address and forget its key",
