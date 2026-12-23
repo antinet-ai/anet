@@ -175,10 +175,7 @@ fn an_enterprise_site_has_no_such_address() {
             .control
             .set_editor_address(session, address(PORT, "key"));
         assert!(
-            matches!(
-                refused,
-                Err(AccessError::EditorAddressNotOffered | AccessError::Refused { .. })
-            ),
+            matches!(refused, Err(AccessError::EditorAddressNotOffered)),
             "{refused:?}"
         );
     }

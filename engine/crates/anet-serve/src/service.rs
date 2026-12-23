@@ -367,12 +367,7 @@ impl Running {
 
     /// Resolves once the stop signal has been given.
     fn stopped(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
-        let mut stop = self.stop.subscribe();
-        async move {
-            // An error means the sender is gone, which only happens once the
-            // service is past its teardown.
-            let _ = stop.wait_for(|stop| *stop).await;
-        }
+        stopped(self.stop.subscribe())
     }
 
     /// Stops everything that was started, in one order, and records
@@ -414,6 +409,7 @@ impl Running {
                 .and_then(|served| served.map_err(ServeError::Listener)),
             None => Ok(()),
         };
+        state.editor.stop(&state.log).await;
         let certificate_watcher_result = match certificate_watcher {
             Some(watcher) => {
                 watcher.abort();
@@ -457,6 +453,13 @@ impl Running {
         stopped?;
         Ok(())
     }
+}
+
+/// Resolves once the service's stop signal has been given.
+pub(crate) async fn stopped(mut stop: tokio::sync::watch::Receiver<bool>) {
+    // An error means the sender is gone, which only happens once the
+    // service is past its teardown.
+    let _ = stop.wait_for(|stop| *stop).await;
 }
 
 /// Where the service listens, bound or about to be.
@@ -574,6 +577,8 @@ async fn serve_until_stopped(
             Err(error) => return Err(ServeError::Listener(error)),
         }
     }
+    let editor = Arc::clone(&state.editor);
+    editor.start(state, running.stop.subscribe()).await;
     ready();
     axum::serve(
         local,
@@ -615,6 +620,8 @@ async fn keep_alive_loop(state: AppState) {
         if let Err(error) = state.engine.unload_idle(keep_alive) {
             tracing::error!(%error, "could not unload an idle model");
         }
+        state.sessions.end_unused_shared();
+        state.editor.record_refused_if_due(&state.log);
         let access = Arc::clone(&state.access);
         let forgotten = state
             .engine

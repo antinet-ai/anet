@@ -11,9 +11,34 @@ use std::path::PathBuf;
 pub struct ConnectionInfo {
     pub id: u64,
     pub peer: PeerIdentity,
-    /// Accepted on the personal site's loopback listener (specs/0147,
-    /// TWI-7), whose requests must name a local host and page.
-    pub loopback: bool,
+    pub entry: Entry,
+}
+
+/// The listener a connection came in on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// The site's own socket or named pipe.
+    OwnSocket,
+    /// The personal site's port for local apps (specs/0147, TWI-7), whose
+    /// requests must name a local host and page.
+    LocalPort,
+    /// The port a personal site's owner opened for editors (specs/0172,
+    /// FIM-36).
+    EditorPort,
+    Network,
+}
+
+impl ConnectionInfo {
+    pub fn is_over_own_socket(&self) -> bool {
+        self.entry == Entry::OwnSocket
+    }
+
+    /// Whether the connection answers under a session that others of its
+    /// account share, since such clients open a connection for each request
+    /// (specs/0172, FIM-42, FIM-43).
+    pub fn shares_session(&self) -> bool {
+        matches!(self.entry, Entry::LocalPort | Entry::EditorPort)
+    }
 }
 
 #[cfg(unix)]

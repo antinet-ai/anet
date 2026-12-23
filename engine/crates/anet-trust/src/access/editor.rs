@@ -89,6 +89,9 @@ impl AccessControl {
     /// Whether `session` may open, change and close the address: only a
     /// personal site has one, and only its owner decides on it (FIM-44).
     pub fn check_editor_change(&self, session: &Session) -> Result<(), AccessError> {
+        if self.settings().profile != SiteProfile::Personal {
+            return Err(AccessError::EditorAddressNotOffered);
+        }
         self.authorize(session, Action::ChangeSettings, Resource::Engine)?;
         if !self.lock_state().is_owner(session.principal()) {
             return Err(AccessError::EditorAddressNotOffered);

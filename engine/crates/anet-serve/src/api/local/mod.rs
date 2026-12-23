@@ -8,7 +8,7 @@ mod translate;
 
 use super::{ApiError, AppState, parse_body, start_chat};
 use crate::errors::ServeError;
-use crate::peer::ConnectionInfo;
+use crate::peer::{ConnectionInfo, Entry};
 use anet_trust::access::{Action, Resource};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -61,7 +61,7 @@ pub async fn refuse_foreign_requests(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if connection.loopback {
+    if connection.entry == Entry::LocalPort {
         let header = |name: axum::http::HeaderName| {
             request
                 .headers()
@@ -168,7 +168,7 @@ fn model_info(info: &crate::engine::ModelInfo) -> Value {
     stated
 }
 
-async fn tags(
+pub(super) async fn tags(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
     headers: HeaderMap,
@@ -230,7 +230,7 @@ async fn remove(
     Ok(StatusCode::OK)
 }
 
-async fn show(
+pub(super) async fn show(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
     headers: HeaderMap,

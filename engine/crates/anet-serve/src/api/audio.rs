@@ -215,7 +215,7 @@ async fn speech_to_text(
         anet_media::resample_mono(&audio.samples, audio.sample_rate, SPEECH_SAMPLE_RATE)
             .map_err(|error| bound("file", error.to_string())),
     )?;
-    let _slot = state.take_slot(&session, settings.max_requests_per_session)?;
+    let _slot = state.take_slot(&connection, &session, settings.max_requests_per_session)?;
     let duration_seconds = samples.len() as f64 / f64::from(SPEECH_SAMPLE_RATE);
     let transcriptions = Arc::clone(&state.transcriptions);
     let language = form.language.clone();

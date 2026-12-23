@@ -1,4 +1,4 @@
-//! The bound on a network connection's first request (specs/0144, LCF-9).
+//! The bound on a TCP connection's first request (specs/0144, LCF-9; specs/0172, FIM-36).
 //! The HTTP server reads request heads with no timer of its own, so a peer
 //! that finished its TLS handshake and then sent nothing, or sent its head a
 //! byte at a time, would hold one of the listener's bounded places for as
@@ -11,7 +11,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-/// How long a network peer has, from the end of its TLS handshake, to send
+/// How long a peer has, from its connection or its TLS handshake, to send
 /// the whole head of its first request.
 pub const FIRST_REQUEST_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -56,7 +56,7 @@ fn no_first_request() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::TimedOut,
         format!(
-            "no request arrived within {} seconds of the TLS handshake",
+            "no request arrived within {} seconds of the connection",
             FIRST_REQUEST_DEADLINE.as_secs()
         ),
     )

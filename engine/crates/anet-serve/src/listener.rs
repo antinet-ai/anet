@@ -5,7 +5,7 @@
 
 use crate::certificate_reload::ServerIdentity;
 use crate::first_request::{FIRST_REQUEST_DEADLINE, FirstRequestDeadline};
-use crate::peer::ConnectionInfo;
+use crate::peer::{ConnectionInfo, Entry};
 use crate::sessions::ConnectionSessions;
 use anet_trust::{SecurityEvent, SecurityEventKind, SecurityLog};
 use axum::extract::connect_info::Connected;
@@ -113,10 +113,11 @@ impl Accepting {
         }
     }
 
-    fn track<S>(
+    pub(crate) fn track<S>(
         &self,
         stream: S,
         peer: anet_trust::PeerIdentity,
+        entry: Entry,
     ) -> (TrackedStream<S>, ConnectionInfo) {
         let id = self.next_connection_id.fetch_add(1, Ordering::SeqCst);
         (
@@ -126,23 +127,22 @@ impl Accepting {
                 sessions: Arc::clone(&self.sessions),
                 _slot: None,
             },
-            ConnectionInfo {
-                id,
-                peer,
-                loopback: false,
-            },
+            ConnectionInfo { id, peer, entry },
         )
     }
+}
 
-    pub(crate) fn track_loopback<S>(
-        &self,
-        stream: S,
-        peer: anet_trust::PeerIdentity,
-    ) -> (TrackedStream<S>, ConnectionInfo) {
-        let (stream, mut connection) = self.track(stream, peer);
-        connection.loopback = true;
-        (stream, connection)
+/// The next connection, whose small packets, such as the pieces of a
+/// streamed answer, then leave at once instead of waiting for more
+/// (specs/0172, FIM-45).
+pub(crate) async fn accept_without_delay(
+    listener: &tokio::net::TcpListener,
+) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
+    let (stream, remote) = listener.accept().await?;
+    if let Err(error) = stream.set_nodelay(true) {
+        tracing::debug!(%error, "a connection that has already ended takes no options");
     }
+    Ok((stream, remote))
 }
 
 pub(crate) async fn accept_backoff(error: std::io::Error) {
@@ -183,7 +183,7 @@ impl Listener for PeerListener {
         loop {
             match self.inner.accept().await {
                 Ok((stream, _)) => match crate::peer::unix_peer(&stream) {
-                    Ok(peer) => return self.accepting.track(stream, peer),
+                    Ok(peer) => return self.accepting.track(stream, peer, Entry::OwnSocket),
                     Err(error) => {
                         self.accepting.refuse(&error);
                         drop(stream);
@@ -300,7 +300,7 @@ impl Listener for PeerListener {
                 Some(identified) = self.identifying.join_next() => {
                     self.pending = Some(server);
                     match identified {
-                        Ok(Ok((pipe, peer))) => return self.accepting.track(pipe, peer),
+                        Ok(Ok((pipe, peer))) => return self.accepting.track(pipe, peer, Entry::OwnSocket),
                         Ok(Err(error)) => self.accepting.refuse(&error),
                         Err(error) => self.accepting.refuse(&error),
                     }
@@ -365,7 +365,7 @@ impl TlsListener {
         let (sender, ready) = tokio::sync::mpsc::channel(most_connections.max(1));
         let acceptor = tokio::spawn(async move {
             loop {
-                let (stream, remote) = match tcp.accept().await {
+                let (stream, remote) = match accept_without_delay(&tcp).await {
                     Ok(accepted) => accepted,
                     Err(error) => {
                         accept_backoff(error).await;
@@ -388,7 +388,8 @@ impl TlsListener {
                             let peer = network_peer(&connection, remote, client_authority);
                             let connection =
                                 FirstRequestDeadline::new(connection, FIRST_REQUEST_DEADLINE);
-                            let (mut tracked, info) = accepting.track(connection, peer);
+                            let (mut tracked, info) =
+                                accepting.track(connection, peer, Entry::Network);
                             tracked._slot = Some(slot);
                             let _ = sender.send((tracked, info)).await;
                         }
@@ -529,4 +530,18 @@ pub fn tls_acceptor(
         certificate,
         client_authority: authority_digest,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_accepted_connection_sends_small_packets_without_delay() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _client = tokio::net::TcpStream::connect(address).await.unwrap();
+        let (accepted, _) = accept_without_delay(&listener).await.unwrap();
+        assert!(accepted.nodelay().unwrap());
+    }
 }

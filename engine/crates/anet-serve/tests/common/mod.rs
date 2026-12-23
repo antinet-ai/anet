@@ -160,11 +160,15 @@ impl Connection {
     /// Logs the person in on this connection; later requests carry the
     /// token.
     pub async fn login(&mut self, name: &str) {
+        self.login_with(name, PERSON_PASSWORD).await;
+    }
+
+    pub async fn login_with(&mut self, name: &str, password: &str) {
         let (status, body) = self
             .request(
                 "POST",
                 "/v1/login",
-                Some(serde_json::json!({ "name": name, "password": PERSON_PASSWORD })),
+                Some(serde_json::json!({ "name": name, "password": password })),
             )
             .await;
         assert_eq!(status, 200, "{body}");

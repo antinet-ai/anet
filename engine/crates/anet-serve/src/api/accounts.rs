@@ -47,11 +47,7 @@ fn manager(
     headers: &HeaderMap,
     action: Action,
 ) -> Result<Session, ServeError> {
-    if !matches!(
-        connection.peer.account,
-        PeerAccount::Unix { .. } | PeerAccount::Windows { .. }
-    ) || connection.loopback
-    {
+    if !connection.is_over_own_socket() {
         return Err(ServeError::AccountsOverNetwork);
     }
     let session = state.authorized_session(connection, headers, action)?;

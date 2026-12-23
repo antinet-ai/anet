@@ -1,0 +1,312 @@
+//! The address a personal site's owner opens for editors, over the running
+//! service (specs/0172, FIM-36 to FIM-42, FIM-44): who may open it, what it
+//! answers, and that a key ends at once. No model is needed.
+
+mod common;
+#[path = "editor_address/site.rs"]
+mod site;
+
+use common::scripted_engine::MODEL;
+use serde_json::json;
+use site::{EDITOR, Editor, Site, free_port, is_closed, opened, reopened_log, status_with};
+use std::time::Duration;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_holder_of_the_key_sees_the_models_and_nothing_else_of_the_site() {
+    let site = Site::personal();
+    let running = site.start().await;
+    let mut owner = running.connect().await;
+    let (port, key) = opened(&mut owner, json!({ "port": free_port() })).await;
+    let key = key.expect("the first opening makes a key");
+    assert_eq!(key.len(), 64);
+
+    let bearer = format!("Bearer {key}");
+    let headers = [("authorization", bearer.as_str())];
+    let mut editor = Editor::connect(port).await;
+    let (status, models) = editor.send("GET", "/v1/models", &headers, None).await;
+    assert_eq!((status, &models["data"][0]["id"]), (200, &json!(MODEL)));
+    let (status, tags) = editor.send("GET", "/api/tags", &headers, None).await;
+    assert_eq!((status, &tags["models"][0]["name"]), (200, &json!(MODEL)));
+    let (status, _) = editor.send("HEAD", "/api/tags", &headers, None).await;
+    assert_eq!(status, 200);
+    let asked = Some(json!({ "model": MODEL }));
+    let (status, shown) = editor.send("POST", "/api/show", &headers, asked).await;
+    assert_eq!(status, 200, "{shown}");
+
+    for (method, path) in [
+        ("POST", "/v1/completions"),
+        ("POST", "/v1/chat/completions"),
+        ("POST", "/v1/messages"),
+        ("POST", "/v1/responses"),
+        ("POST", "/v1/embeddings"),
+        ("POST", "/api/generate"),
+        ("POST", "/api/chat"),
+        ("DELETE", "/api/delete"),
+        ("GET", "/api/ps"),
+        ("GET", "/api/version"),
+        ("GET", "/"),
+        ("GET", "/health"),
+        ("GET", "/metrics"),
+        ("GET", "/console/"),
+        ("GET", "/v1/status"),
+        ("GET", "/v1/settings"),
+        ("PUT", "/v1/settings"),
+        ("GET", "/v1/records"),
+        ("GET", "/v1/connections"),
+        ("GET", "/v1/people"),
+        ("POST", "/v1/login"),
+        ("POST", "/v1/models"),
+        ("POST", "/v1/models/load"),
+        ("DELETE", "/v1/models/scripted"),
+        ("GET", "/api/show"),
+        ("POST", "/v1/service/stop"),
+        ("PUT", EDITOR),
+        ("DELETE", EDITOR),
+    ] {
+        let (status, answer) = editor.send(method, path, &headers, Some(json!({}))).await;
+        assert_eq!(status, 404, "{method} {path}: {answer}");
+    }
+    drop(editor);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_key_from_a_page_or_under_another_name_a_request_is_refused() {
+    let site = Site::personal();
+    let running = site.start().await;
+    let mut owner = running.connect().await;
+    let (port, key) = opened(&mut owner, json!({ "port": free_port() })).await;
+    let right = format!("Bearer {}", key.unwrap());
+    let wrong = format!("Bearer {}", "0".repeat(64));
+    let raw_key = right.strip_prefix("Bearer ").unwrap();
+    let own_name = format!("127.0.0.1:{port}");
+    let local_name = format!("localhost:{port}");
+    let cases: Vec<(u16, Vec<(&str, &str)>)> = vec![
+        (401, vec![]),
+        (401, vec![("authorization", &wrong)]),
+        (401, vec![("authorization", raw_key)]),
+        (401, vec![("x-api-key", raw_key)]),
+        (
+            401,
+            vec![("authorization", &right), ("authorization", &wrong)],
+        ),
+        (
+            403,
+            vec![("authorization", &right), ("host", "evil.example")],
+        ),
+        (403, vec![("authorization", &right), ("host", "127.0.0.1")]),
+        (403, vec![("authorization", &right), ("host", &local_name)]),
+        (
+            403,
+            vec![
+                ("authorization", &right),
+                ("origin", "https://evil.example"),
+            ],
+        ),
+        (403, vec![("authorization", &right), ("origin", "null")]),
+        (
+            403,
+            vec![
+                ("authorization", &right),
+                ("host", &own_name),
+                ("origin", "http://127.0.0.1"),
+            ],
+        ),
+    ];
+    for path in ["/v1/models", "/api/tags", "/no/such/route"] {
+        for (expected, headers) in &cases {
+            let mut editor = Editor::connect(port).await;
+            let (status, answer) = editor.send("GET", path, headers, None).await;
+            assert_eq!(status, *expected, "{path} {headers:?}: {answer}");
+            assert!(!answer.to_string().contains(raw_key));
+            editor.has_been_closed().await;
+        }
+    }
+    // A page asks first whether it may send the key; it may not.
+    let mut page = Editor::connect(port).await;
+    let preflight = [
+        ("origin", "https://evil.example"),
+        ("access-control-request-method", "GET"),
+    ];
+    let (status, _) = page.send("OPTIONS", "/v1/models", &preflight, None).await;
+    assert_eq!(status, 403);
+
+    running.stop().await;
+    let log = reopened_log(&site);
+    let refused: u64 = site
+        .events(&log)
+        .iter()
+        .filter(|record| record["event"] == "editor_requests_refused")
+        .flat_map(|record| {
+            ["without_key", "foreign_host", "web_page", "other_account"]
+                .map(|reason| record["fields"][reason].as_u64().unwrap())
+        })
+        .sum();
+    assert_eq!(refused, cases.len() as u64 * 3 + 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_key_and_closing_end_the_old_key_on_open_connections_too() {
+    let site = Site::personal();
+    let running = site.start().await;
+    let mut owner = running.connect().await;
+    let (port, first) = opened(&mut owner, json!({ "port": free_port() })).await;
+    let first = first.unwrap();
+    let mut open_connection = Editor::connect(port).await;
+    assert_eq!(open_connection.ask(&first).await.0, 200);
+
+    let (same_port, second) = opened(&mut owner, json!({ "new_key": true })).await;
+    let second = second.unwrap();
+    assert_eq!(same_port, port);
+    assert_ne!(first, second);
+    open_connection.has_been_closed().await;
+    assert_eq!(status_with(port, &first).await, 401);
+
+    let mut open_connection = Editor::connect(port).await;
+    assert_eq!(open_connection.ask(&second).await.0, 200);
+    let (status, answer) = owner.request("DELETE", EDITOR, None).await;
+    assert_eq!((status, &answer["closed"]), (200, &json!(true)));
+    open_connection.has_been_closed().await;
+    assert!(is_closed(port).await);
+    let (_, answer) = owner.request("DELETE", EDITOR, None).await;
+    assert_eq!(answer["closed"], false);
+
+    let (_, third) = opened(&mut owner, json!({ "port": port })).await;
+    let third = third.expect("a closed address has forgotten its key");
+    assert_eq!(status_with(port, &second).await, 401);
+    assert_eq!(status_with(port, &third).await, 200);
+
+    for (event, times) in [
+        ("editor_address_opened", 2),
+        ("editor_key_replaced", 1),
+        ("editor_address_closed", 1),
+    ] {
+        assert_eq!(site.count(&running.log, event), times, "{event}");
+    }
+    running.stop().await;
+    let stored = site.stored_bytes();
+    for key in [&first, &second, &third] {
+        let found = stored
+            .windows(key.len())
+            .any(|bytes| bytes == key.as_bytes());
+        assert!(!found, "a key was stored or logged");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_opens_again_with_the_service_and_moves_without_a_new_key() {
+    let site = Site::personal();
+    let running = site.start().await;
+    let mut owner = running.connect().await;
+    let (port, key) = opened(&mut owner, json!({ "port": free_port() })).await;
+    let key = key.unwrap();
+    assert_eq!(opened(&mut owner, json!({})).await, (port, None));
+    drop(owner);
+    running.stop().await;
+    assert!(is_closed(port).await);
+
+    let running = site.start().await;
+    assert_eq!(status_with(port, &key).await, 200);
+    let mut owner = running.connect().await;
+    let elsewhere = free_port();
+    let moved = opened(&mut owner, json!({ "port": elsewhere })).await;
+    assert_eq!(moved, (elsewhere, None));
+    assert!(is_closed(port).await);
+    assert_eq!(status_with(elsewhere, &key).await, 200);
+    owner.request("DELETE", EDITOR, None).await;
+    drop(owner);
+    running.stop().await;
+
+    let running = site.start().await;
+    assert!(is_closed(elsewhere).await);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_port_changes_nothing_and_does_not_stop_the_service() {
+    let site = Site::personal();
+    let running = site.start().await;
+    let mut owner = running.connect().await;
+    let other_program = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = other_program.local_addr().unwrap().port();
+    let (status, answer) = owner
+        .request("PUT", EDITOR, Some(json!({ "port": taken })))
+        .await;
+    assert_eq!(status, 409, "{answer}");
+    assert!(answer.to_string().contains(&taken.to_string()), "{answer}");
+    assert_eq!(site.count(&running.log, "editor_address_opened"), 0);
+
+    let (port, key) = opened(&mut owner, json!({ "port": free_port() })).await;
+    let key = key.unwrap();
+    let wanted = json!({ "port": taken, "new_key": true });
+    let (status, _) = owner.request("PUT", EDITOR, Some(wanted)).await;
+    assert_eq!(status, 409);
+    assert_eq!(status_with(port, &key).await, 200);
+    let (status, answer) = owner
+        .request("PUT", EDITOR, Some(json!({ "port": 0 })))
+        .await;
+    assert_eq!(status, 400, "{answer}");
+    assert_eq!(status_with(port, &key).await, 200);
+    drop(owner);
+    running.stop().await;
+
+    // Another program has taken the port by the time the service starts.
+    let other_program = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let running = site.start().await;
+    let mut owner = running.connect().await;
+    let (status, _) = owner.request("PUT", EDITOR, Some(json!({}))).await;
+    assert_eq!(status, 409);
+    drop(other_program);
+    assert_eq!(opened(&mut owner, json!({})).await, (port, None));
+    assert_eq!(status_with(port, &key).await, 200);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_enterprise_site_opens_none_for_anyone() {
+    let site = Site::enterprise();
+    let running = site.start().await;
+    let port = free_port();
+    for person in ["configure-admin", "security-admin", "operator"] {
+        let mut connection = running.connect().await;
+        if person == "security-admin" {
+            let password = anet_test_support::SECURITY_ADMIN_PASSWORD;
+            connection.login_with(person, password).await;
+        } else {
+            connection.login(person).await;
+        }
+        let (status, answer) = connection
+            .request("PUT", EDITOR, Some(json!({ "port": port })))
+            .await;
+        assert_eq!(status, 403, "{person}: {answer}");
+        assert!(answer.to_string().contains("personal site"), "{answer}");
+        let (status, _) = connection.request("DELETE", EDITOR, None).await;
+        assert_eq!(status, 403, "{person}");
+    }
+    assert!(is_closed(port).await);
+    assert!(!site.folders[1].join("editor.json").exists());
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thousand_connections_write_one_login_and_one_record_of_refusals() {
+    let site = Site::personal();
+    let running = site.start().await;
+    let mut owner = running.connect().await;
+    let (port, key) = opened(&mut owner, json!({ "port": free_port() })).await;
+    let key = key.unwrap();
+    let logins = site.count(&running.log, "login_succeeded");
+    let before = running.log.head().unwrap().seq;
+    for _ in 0..500 {
+        assert_eq!(status_with(port, &key).await, 200);
+        assert_eq!(status_with(port, "wrong").await, 401);
+    }
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(site.count(&running.log, "login_succeeded"), logins + 1);
+    let refusals = site.count(&running.log, "editor_requests_refused");
+    let written = running.log.head().unwrap().seq - before;
+    // One login, and one record of refusals for each minute this took.
+    assert_eq!(written, 1 + refusals as u64);
+    assert!((1..=2).contains(&refusals), "{refusals}");
+    running.stop().await;
+}

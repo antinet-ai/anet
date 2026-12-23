@@ -5,7 +5,6 @@
 
 mod accounts;
 mod budget;
-mod caller_check;
 mod chat;
 mod code;
 mod connections;

@@ -168,7 +168,7 @@ async fn decide_common(
     let parsed = anet_typed_api::validate::parse_body(body)?;
     let request =
         anet_typed_api::validate::system_one_request(parsed).map_err(ErrorBody::invalid_request)?;
-    let _slot = state.take_slot(&session, settings.max_requests_per_session)?;
+    let _slot = state.take_slot(connection, &session, settings.max_requests_per_session)?;
     let typed = Arc::clone(&state.typed);
     let model = typed.loaded(&request.model)?;
     let records = Arc::clone(state.tasks.records()?);

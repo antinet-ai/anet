@@ -136,7 +136,7 @@ pub async fn embeddings(
     let request: EmbeddingsRequest =
         state.refuse_recorded(&session, parse_body(&body, &settings))?;
     let bounded = state.refuse_recorded(&session, bound_embeddings(request, &settings))?;
-    let _slot = state.take_slot(&session, settings.max_requests_per_session)?;
+    let _slot = state.take_slot(&connection, &session, settings.max_requests_per_session)?;
     state
         .access
         .authorize(&session, Action::Embed, Resource::Model(&bounded.model))

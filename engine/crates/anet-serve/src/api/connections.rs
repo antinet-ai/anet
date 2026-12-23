@@ -7,7 +7,7 @@ use crate::connections::{Connections, DescribedConnection};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use anet_connections::Contents;
-use anet_trust::{ConnectionSource, ConnectionUsers, PeerAccount, Session};
+use anet_trust::{ConnectionSource, ConnectionUsers, Session};
 use axum::Json;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::HeaderMap;
@@ -130,11 +130,7 @@ async fn on_connections<T: Send + 'static>(
     headers: &HeaderMap,
     work: impl FnOnce(&Connections, &Session) -> Result<T, ServeError> + Send + 'static,
 ) -> Result<T, ApiError> {
-    let over_own_socket = matches!(
-        connection.peer.account,
-        PeerAccount::Unix { .. } | PeerAccount::Windows { .. }
-    ) && !connection.loopback;
-    if !over_own_socket {
+    if !connection.is_over_own_socket() {
         return Err(ServeError::ConnectionsOverNetwork.into());
     }
     let session = state.authenticate(connection, headers)?;

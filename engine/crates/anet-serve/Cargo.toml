@@ -39,6 +39,9 @@ indexmap = { version = "2.14.2", features = ["serde"] }
 aws-lc-rs = "1.19.0"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "tokio"] }
 chrono = "0.4.39"
+# The address for editors ends its connections itself (specs/0172, FIM-38).
+hyper = { version = "1.7.0", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["service", "tokio"] }
 serde = { version = "1.0.215", features = ["derive"] }
 serde_json = "1.0.140"
 base64 = "0.22.1"

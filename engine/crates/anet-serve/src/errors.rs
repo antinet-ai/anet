@@ -2,6 +2,7 @@
 //! OpenAI-style error code it is answered with, so a refusal is the same
 //! object for every client.
 
+use crate::caller_check::CallerRefusal;
 use anet_decide::errors::{LoadDecisionModelError, LoadRuntimeError, WorkerSetupError};
 use anet_explain::errors::{EmbedError, InitWorkerError, LoadModelError, Refusal};
 use anet_pipeline::PipelineError;
@@ -194,6 +195,20 @@ pub enum ServeError {
         "Connections are managed on the machine that runs the service, with `anet connect`, `anet connections` and `anet disconnect`"
     )]
     ConnectionsOverNetwork,
+    #[error(
+        "The address for editors is opened and closed on the machine that runs the service, with `anet editor`"
+    )]
+    EditorAddressOverNetwork,
+    #[error(
+        "Port {0} of this machine is taken by another program; stop that program, or choose another port with `anet editor --port <port>`"
+    )]
+    EditorPortTaken(u16),
+    #[error(
+        "This address answers editors, and {0}; `anet editor` says how to use it, and `anet editor --new-key` makes another key"
+    )]
+    EditorCaller(#[from] CallerRefusal),
+    #[error("The address for editors lists the site's models and has no such route")]
+    EditorRouteUnknown,
     #[error("This service was started without connections")]
     ConnectionsNotConfigured,
     #[error(transparent)]
@@ -254,7 +269,10 @@ impl ServeError {
             | ServeError::StopNotOffered
             | ServeError::CrossSiteRequest
             | ServeError::AccountsOverNetwork
-            | ServeError::ConnectionsOverNetwork => 403,
+            | ServeError::ConnectionsOverNetwork
+            | ServeError::EditorAddressOverNetwork
+            | ServeError::EditorCaller(CallerRefusal::ForeignHost | CallerRefusal::WebPage)
+            | ServeError::Access(AccessError::EditorAddressNotOffered) => 403,
             ServeError::Access(
                 AccessError::Settings { .. }
                 | AccessError::UnknownRole(_)
@@ -264,7 +282,8 @@ impl ServeError {
                 | AccessError::PasswordLength { .. }
                 | AccessError::PasswordBlocked { .. }
                 | AccessError::NetworkBinding
-                | AccessError::InvalidConnectionName(_),
+                | AccessError::InvalidConnectionName(_)
+                | AccessError::EditorPort,
             ) => 400,
             ServeError::Access(
                 AccessError::UnknownPrincipal(_) | AccessError::UnknownConnection(_),
@@ -276,7 +295,8 @@ impl ServeError {
                 | AccessError::ConnectionExists(_)
                 | AccessError::TooManyConnections(_),
             )
-            | ServeError::AccountsOnPersonalSite => 409,
+            | ServeError::AccountsOnPersonalSite
+            | ServeError::EditorPortTaken(_) => 409,
             ServeError::Connection(problem) => {
                 if problem.is_ours() {
                     500
@@ -290,7 +310,8 @@ impl ServeError {
                 | AccessError::UnboundPeer(_)
                 | AccessError::UnboundCertificate(_),
             )
-            | ServeError::Unauthenticated(_) => 401,
+            | ServeError::Unauthenticated(_)
+            | ServeError::EditorCaller(CallerRefusal::NoKey) => 401,
             ServeError::AmbiguousIdentity => 400,
             ServeError::Bound { .. }
             | ServeError::Malformed(_)
@@ -305,6 +326,7 @@ impl ServeError {
             | ServeError::NoExplanation(_)
             | ServeError::ExplanationUnknown(_)
             | ServeError::ConsoleUnknown
+            | ServeError::EditorRouteUnknown
             | ServeError::Records(RecordsError::DecisionNeverRecorded(_)) => 404,
             ServeError::TypedBundle(_)
             | ServeError::TypedRefused { .. }
@@ -410,7 +432,15 @@ impl ServeError {
             ServeError::Access(AccessError::UnknownConnection(_)) => "unknown_connection",
             ServeError::Access(AccessError::ConnectionExists(_)) => "connection_name_taken",
             ServeError::Access(AccessError::TooManyConnections(_)) => "too_many_connections",
+            ServeError::Access(AccessError::EditorAddressNotOffered) => {
+                "editor_address_not_offered"
+            }
+            ServeError::Access(AccessError::EditorPort) => "editor_port",
             ServeError::Access(_) => "access",
+            ServeError::EditorAddressOverNetwork => "editor_address_over_network",
+            ServeError::EditorPortTaken(_) => "editor_port_taken",
+            ServeError::EditorCaller(_) => "editor_caller",
+            ServeError::EditorRouteUnknown => "unknown_route",
             ServeError::ConnectionsOverNetwork => "connections_over_network",
             ServeError::ConnectionsNotConfigured => "connections_not_configured",
             ServeError::Connection(_) => "connection_unusable",

@@ -274,7 +274,7 @@ pub async fn rerank(
     let session = state.authenticate(&connection, &headers)?;
     let body: RerankBody = state.refuse_recorded(&session, parse_body(&body, &settings))?;
     let bounded = state.refuse_recorded(&session, bound_rerank(body))?;
-    let _slot = state.take_slot(&session, settings.max_requests_per_session)?;
+    let _slot = state.take_slot(&connection, &session, settings.max_requests_per_session)?;
     let model = state.refuse_recorded(&session, resolve_model(&state, &session, bounded.model))?;
     state
         .access

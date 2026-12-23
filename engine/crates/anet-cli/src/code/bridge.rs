@@ -4,9 +4,9 @@
 //! the account that runs the command, so the site's roles, queue and records
 //! are what they are for any other caller.
 
-use crate::caller_check::{CallerCheck, CallerKey, CallerRefusal};
 use crate::{CliError, io_error};
 use anet_client::ConnectOptions;
+use anet_serve::caller_check::{CallerCheck, CallerKey, CallerRefusal};
 use anet_trust::ServeSettings;
 use bytes::Bytes;
 use http_body_util::combinators::UnsyncBoxBody;
@@ -53,6 +53,7 @@ struct Shared {
 
 pub struct Bridge {
     address: SocketAddr,
+    key: CallerKey,
     shared: Arc<Shared>,
     /// Holds the listener and every connection, which end with it.
     _serving: JoinSet<()>,
@@ -69,8 +70,9 @@ impl Bridge {
             .await
             .map_err(io_error("listen on", place))?;
         let address = listener.local_addr().map_err(io_error("read", place))?;
+        let key = CallerKey::random()?;
         let shared = Arc::new(Shared {
-            check: CallerCheck::new(CallerKey::random()?, address),
+            check: CallerCheck::new(key.sha256(), address),
             routes,
             socket,
             model,
@@ -80,6 +82,7 @@ impl Bridge {
         serving.spawn(accept_all(listener, Arc::clone(&shared)));
         Ok(Self {
             address,
+            key,
             shared,
             _serving: serving,
         })
@@ -90,7 +93,7 @@ impl Bridge {
     }
 
     pub fn key(&self) -> &CallerKey {
-        self.shared.check.key()
+        &self.key
     }
 
     /// The chat requests the agent has sent here, answered or not.

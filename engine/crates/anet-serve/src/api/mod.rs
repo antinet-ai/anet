@@ -12,14 +12,16 @@ mod bundles;
 mod connected;
 mod connections;
 mod console;
+pub(crate) mod editor;
 pub mod embeddings;
 #[cfg(fuzzing)]
 #[doc(hidden)]
 pub mod fuzzing;
 pub mod generated_mark;
+mod in_flight;
 mod left_out;
-mod long_conversation;
 mod local;
+mod long_conversation;
 pub use local::store_model_name;
 pub mod messages;
 mod model_import;
@@ -54,7 +56,7 @@ use anet_explain::EngineBudget;
 use anet_trust::errors::AccessError;
 use anet_trust::{
     AccessControl, Action, ModelRole, ModelStore, Resource, SecurityEvent, SecurityEventKind,
-    SecurityLog, ServeSettings, Session, SessionId,
+    SecurityLog, ServeSettings, Session,
 };
 use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -64,9 +66,9 @@ use axum::{Json, Router};
 use bounds::KeptMessages;
 use bytes::Bytes;
 use connected::{ConnectedAnswer, ConnectedRequest};
-use std::collections::HashMap;
+use in_flight::{InFlight, InFlightSlot};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Instant;
 use tools::ToolPlan;
 use types::*;
@@ -98,9 +100,11 @@ pub struct AppState {
     /// The process this service runs in, and how it is asked to stop
     /// (specs/0156, CMD-11, CMD-14).
     pub(crate) process: Arc<ServiceProcess>,
+    /// The address for editors, where the owner has opened it (specs/0172).
+    pub(crate) editor: Arc<crate::editor::EditorPort>,
     /// One language or embedding model import at a time (specs/0067, TMF-8).
     model_import: Arc<tokio::sync::Mutex<()>>,
-    in_flight: Arc<Mutex<HashMap<SessionId, u32>>>,
+    in_flight: InFlight,
 }
 
 /// A held model-import lock (LCF-11).
@@ -165,8 +169,9 @@ impl AppState {
             connections: None,
             typed,
             process: Arc::default(),
+            editor: Arc::default(),
             model_import: Arc::new(tokio::sync::Mutex::new(())),
-            in_flight: Arc::new(Mutex::new(HashMap::new())),
+            in_flight: InFlight::default(),
         }
     }
 
@@ -287,22 +292,13 @@ impl AppState {
         error
     }
 
-    /// One more request in flight for the session, within the site's limit
-    /// (SRV-11).
-    fn take_slot(&self, session: &Session, limit: u32) -> Result<InFlightSlot, ServeError> {
-        let mut in_flight = self
-            .in_flight
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let count = in_flight.entry(session.id()).or_insert(0);
-        if *count >= limit {
-            return Err(ServeError::TooManyInFlight(limit));
-        }
-        *count += 1;
-        Ok(InFlightSlot {
-            table: Arc::clone(&self.in_flight),
-            session: session.id(),
-        })
+    fn take_slot(
+        &self,
+        connection: &ConnectionInfo,
+        session: &Session,
+        limit: u32,
+    ) -> Result<InFlightSlot, ServeError> {
+        self.in_flight.take_slot(connection, session, limit)
     }
 
     fn record_refused(&self, session: &Session, field: &str) -> Result<(), ServeError> {
@@ -326,23 +322,6 @@ impl AppState {
                 Err(error)
             }
             other => other,
-        }
-    }
-}
-
-struct InFlightSlot {
-    table: Arc<Mutex<HashMap<SessionId, u32>>>,
-    session: SessionId,
-}
-
-impl Drop for InFlightSlot {
-    fn drop(&mut self) {
-        let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(count) = table.get_mut(&self.session) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                table.remove(&self.session);
-            }
         }
     }
 }
@@ -474,6 +453,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/connections/{name}",
             put(connections::set).delete(connections::remove),
         )
+        .route("/v1/editor", put(editor::open).delete(editor::close))
         .route("/console/", get(console::index))
         .route("/console/{*path}", get(console::file))
         .route("/v1/models", get(models))
@@ -813,11 +793,10 @@ async fn unload_model(
     } else {
         UnloadReason::Requested
     };
-    let unloaded = tokio::task::spawn_blocking(move || {
-        engine.unload(Some(&session), &model, reason)
-    })
-    .await
-    .map_err(|error| ServeError::Engine(format!("the unload task failed: {error}")))??;
+    let unloaded =
+        tokio::task::spawn_blocking(move || engine.unload(Some(&session), &model, reason))
+            .await
+            .map_err(|error| ServeError::Engine(format!("the unload task failed: {error}")))??;
     Ok(Json(UnloadResponse {
         model: request.model,
         unloaded,
@@ -965,7 +944,7 @@ async fn prepare_chat(
         session,
         bounds::bound_request_for(request, &settings, kept_messages),
     )?;
-    let slot = state.take_slot(session, settings.max_requests_per_session)?;
+    let slot = state.take_slot(connection, session, settings.max_requests_per_session)?;
     // The rules decide before any engine work (SRV-8), whatever engine
     // stands behind the trait.
     state

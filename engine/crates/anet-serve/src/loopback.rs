@@ -6,8 +6,8 @@
 //! is refused. A request naming another host or sent from a web page is
 //! refused before any route reads it.
 
-use crate::listener::{Accepting, TrackedStream};
-use crate::peer::ConnectionInfo;
+use crate::listener::{Accepting, TrackedStream, accept_without_delay};
+use crate::peer::{ConnectionInfo, Entry};
 use anet_trust::{PeerAccount, PeerIdentity};
 use axum::extract::connect_info::Connected;
 use axum::serve::{IncomingStream, Listener};
@@ -52,7 +52,7 @@ impl Listener for LoopbackListener {
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
-            match self.inner.accept().await {
+            match accept_without_delay(&self.inner).await {
                 Ok((stream, remote)) => match connection_owner(remote, self.local) {
                     Ok(account) => {
                         let peer = PeerIdentity {
@@ -60,7 +60,7 @@ impl Listener for LoopbackListener {
                             pid: None,
                             network_address: None,
                         };
-                        return self.accepting.track_loopback(stream, peer);
+                        return self.accepting.track(stream, peer, Entry::LocalPort);
                     }
                     Err(error) => {
                         self.accepting.refuse(&error);
@@ -87,7 +87,10 @@ impl Connected<IncomingStream<'_, LoopbackListener>> for ConnectionInfo {
 
 /// The account of the process at the client end of the loopback connection
 /// from `remote` to `local`.
-fn connection_owner(remote: SocketAddr, local: SocketAddr) -> std::io::Result<PeerAccount> {
+pub(crate) fn connection_owner(
+    remote: SocketAddr,
+    local: SocketAddr,
+) -> std::io::Result<PeerAccount> {
     let (SocketAddr::V4(remote), SocketAddr::V4(local)) = (remote, local) else {
         return Err(std::io::Error::other(
             "the loopback listener takes IPv4 only",

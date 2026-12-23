@@ -3,11 +3,13 @@
 //! over the connection, and both end when the connection does.
 
 use crate::errors::ServeError;
-use crate::peer::{ConnectionInfo, executable_sha256};
+use crate::peer::{ConnectionInfo, Entry, executable_sha256};
+use crate::shared_sessions::SharedSessions;
 use anet_trust::{AccessControl, Password, SecurityEvent, SecurityEventKind, SecurityLog, Session};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 
 const SOURCE: &str = env!("CARGO_PKG_NAME");
@@ -39,6 +41,7 @@ pub struct ConnectionSessions {
     log: Arc<SecurityLog>,
     connections: Mutex<HashMap<u64, ConnectionState>>,
     browsers: Mutex<HashMap<String, BrowserSession>>,
+    shared: SharedSessions,
     closed_tx: mpsc::UnboundedSender<u64>,
 }
 
@@ -52,6 +55,7 @@ impl ConnectionSessions {
         let (closed_tx, closed_rx) = mpsc::unbounded_channel();
         (
             Arc::new(Self {
+                shared: SharedSessions::new(Arc::clone(&access)),
                 access,
                 log,
                 connections: Mutex::new(HashMap::new()),
@@ -100,6 +104,28 @@ impl ConnectionSessions {
         while let Some(connection_id) = closed_rx.recv().await {
             Arc::clone(&self).end_off_the_runtime(connection_id).await;
         }
+        let ended = tokio::task::spawn_blocking(move || self.shared.end_all()).await;
+        match ended {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::error!(%error, "could not end the shared sessions"),
+            Err(error) => tracing::error!(%error, "the closer task panicked"),
+        }
+    }
+
+    /// Ends the sessions of local ports that no connection has used for a
+    /// while (specs/0172, FIM-43).
+    pub(crate) fn end_unused_shared(&self) {
+        if let Err(error) = self.shared.end_unused(Instant::now()) {
+            tracing::error!(%error, "could not end an unused session");
+        }
+    }
+
+    /// Ends the editors' session with the port or the key it was opened
+    /// for (specs/0172, FIM-42).
+    pub(crate) fn end_editor_session(&self) {
+        if let Err(error) = self.shared.end_entry(Entry::EditorPort) {
+            tracing::error!(%error, "could not end the editors' session");
+        }
     }
 
     async fn end_off_the_runtime(self: Arc<Self>, connection_id: u64) {
@@ -114,6 +140,7 @@ impl ConnectionSessions {
     }
 
     fn end_connection(&self, connection_id: u64) -> Result<(), ServeError> {
+        self.shared.connection_closed(connection_id, Instant::now());
         let Some(state) = self.lock().remove(&connection_id) else {
             return Ok(());
         };
@@ -149,6 +176,14 @@ impl ConnectionSessions {
         }
         if let Some(token) = bearer {
             return self.person_session(connection, token);
+        }
+        if connection.shares_session()
+            && let Some(binding) = self.access.peer_binding(&connection.peer.account)
+            && binding.executable_sha256.is_none()
+        {
+            return self.shared.session_for(connection, &binding.principal, || {
+                self.access.login_bound(&connection.peer, None)
+            });
         }
         if let Some(session) = self.open_program_session(connection)? {
             return Ok(session);

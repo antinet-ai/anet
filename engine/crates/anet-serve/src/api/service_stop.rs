@@ -21,10 +21,8 @@ pub(super) async fn stop(
     headers: HeaderMap,
 ) -> Result<Json<StoppingResponse>, ApiError> {
     let session = state.authorized_session(&connection, &headers, Action::ChangeSettings)?;
-    let over_own_socket =
-        !connection.loopback && crate::sessions::network_address(&connection).is_none();
     let personal = state.access.settings().profile == SiteProfile::Personal;
-    if !over_own_socket || !personal {
+    if !connection.is_over_own_socket() || !personal {
         return Err(ServeError::StopNotOffered.into());
     }
     let principal = state.access.pseudonym(session.principal())?;

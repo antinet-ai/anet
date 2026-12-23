@@ -222,7 +222,7 @@ pub async fn decide(
         &session,
         request.case.ok_or_else(|| bound("case", "is required")),
     )?;
-    let _slot = state.take_slot(&session, settings.max_requests_per_session)?;
+    let _slot = state.take_slot(&connection, &session, settings.max_requests_per_session)?;
     let loaded = state.tasks.loaded(&task)?;
     let _turn = state
         .queues
@@ -278,7 +278,11 @@ pub async fn explanation(
             Resource::Task(&loaded.name),
         )
         .map_err(|error| state.settle(&connection, error.into()))?;
-    let _slot = state.take_slot(&session, state.settings().max_requests_per_session)?;
+    let _slot = state.take_slot(
+        &connection,
+        &session,
+        state.settings().max_requests_per_session,
+    )?;
     let outcome = loaded
         .explanation(&session, id)
         .await
