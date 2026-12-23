@@ -221,3 +221,29 @@ fn a_changed_file_is_refused_when_the_store_opens() {
     std::fs::write(&file, changed).unwrap();
     assert!(AccessControl::open(site.config()).is_err());
 }
+
+#[test]
+fn a_change_that_cannot_be_recorded_leaves_the_earlier_address() {
+    let site = Site::new();
+    let access = site.personal();
+    let owner = access
+        .login_bound(
+            &PeerIdentity {
+                account: OWNER_ACCOUNT,
+                pid: None,
+                network_address: None,
+            },
+            None,
+        )
+        .unwrap();
+    let [earlier, later] =
+        [("first", PORT), ("second", PORT + 1)].map(|(key, port)| EditorAddress {
+            port,
+            key_sha256: Sha256Digest::of_bytes(key.as_bytes()),
+        });
+    access.set_editor_address(&owner, earlier).unwrap();
+    // Stops the log's key from evolving, which fails the next record.
+    std::fs::create_dir(site.log_directory.join("key.state.tmp")).unwrap();
+    assert!(access.set_editor_address(&owner, later).is_err());
+    assert_eq!(access.editor_address(), Some(earlier));
+}

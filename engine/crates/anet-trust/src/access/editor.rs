@@ -115,13 +115,27 @@ impl AccessControl {
         }
         self.write_editor_address(&mut state, Some(address))?;
         drop(state);
-        let kind = match earlier {
-            Some(earlier) if earlier.key_sha256 != address.key_sha256 => {
-                SecurityEventKind::EditorKeyReplaced
-            }
-            _ => SecurityEventKind::EditorAddressOpened,
-        };
-        self.record_editor_change(session, kind, address.port)
+        let recorded = self.record_opening(session, earlier, address);
+        if recorded.is_err() {
+            // Nobody was shown the new key, and the earlier one still counts.
+            self.write_editor_address(&mut self.lock_state(), earlier)?;
+        }
+        recorded
+    }
+
+    fn record_opening(
+        &self,
+        actor: &Session,
+        earlier: Option<EditorAddress>,
+        address: EditorAddress,
+    ) -> Result<(), AccessError> {
+        if earlier.is_some_and(|earlier| earlier.key_sha256 != address.key_sha256) {
+            self.record_editor_change(actor, SecurityEventKind::EditorKeyReplaced, address.port)?;
+        }
+        if earlier.is_none_or(|earlier| earlier.port != address.port) {
+            self.record_editor_change(actor, SecurityEventKind::EditorAddressOpened, address.port)?;
+        }
+        Ok(())
     }
 
     /// Closes the address and forgets its key. Answers whether it was open.
