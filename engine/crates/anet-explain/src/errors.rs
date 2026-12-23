@@ -169,6 +169,10 @@ pub enum InitWorkerError {
     #[error("The engine budget refused the context: {0}")]
     Budget(#[from] BudgetError),
 
+    /// KVC-2: the context was planned for flash attention.
+    #[error("The device's backend has no flash attention for this model, so the context stores its attention scores, and the engine budget refused them: {0}")]
+    FlashAttentionOff(#[source] BudgetError),
+
     #[error(
         "Could not put the inference worker in the idle scheduling class, so it refuses to run: {0}"
     )]

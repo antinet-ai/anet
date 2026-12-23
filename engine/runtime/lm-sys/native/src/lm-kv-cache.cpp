@@ -1361,6 +1361,18 @@ anet_type lm_kv_cache::type_v() const {
     return layers[0].v->type;
 }
 
+bool lm_kv_cache::stores_v() const {
+    return layers[0].v != nullptr;
+}
+
+bool lm_kv_cache::rotates_k() const {
+    return attn_rot_k;
+}
+
+bool lm_kv_cache::rotates_v() const {
+    return attn_rot_v;
+}
+
 std::vector<uint32_t> lm_kv_cache::get_layer_ids() const {
     std::vector<uint32_t> res;
     res.reserve(layers.size());

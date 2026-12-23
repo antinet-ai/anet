@@ -6,6 +6,9 @@
 #include "lm-impl.h"
 #include "lm-batch.h"
 #include "lm-io.h"
+#include "lm-kv-cache-iswa.h"
+#include "lm-memory-hybrid-iswa.h"
+#include "lm-memory-hybrid.h"
 #include "lm-memory.h"
 #include "lm-mmap.h"
 #include "lm-model.h"
@@ -4163,4 +4166,66 @@ lm_memory_breakdown lm_get_memory_breakdown(const struct lm_context * ctx) {
 
 lm_context * lm_get_ctx_other(struct lm_context * ctx) {
     return ctx->get_cparams().ctx_other;
+}
+
+lm_context_facts lm_context_get_facts(const lm_context * ctx) {
+    lm_context_facts facts = {};
+
+    facts.flash_attn   = ctx->get_cparams().flash_attn;
+    facts.is_inspected = true;
+    facts.cells_alike  = true;
+
+    for (const auto & [_, size] : ctx->memory_breakdown()) {
+        facts.cache_bytes   += size.context;
+        facts.compute_bytes += size.compute;
+    }
+
+    lm_memory_i * memory = ctx->get_memory();
+    if (!memory) {
+        return facts;
+    }
+
+    std::vector<const lm_kv_cache *> caches;
+
+    const auto add_iswa = [&](const lm_kv_cache_iswa * iswa) {
+        caches.push_back(iswa->get_base());
+        caches.push_back(iswa->get_swa());
+    };
+
+    if (const auto * kv = dynamic_cast<const lm_kv_cache *>(memory)) {
+        caches.push_back(kv);
+    } else if (const auto * iswa = dynamic_cast<const lm_kv_cache_iswa *>(memory)) {
+        add_iswa(iswa);
+    } else if (const auto * hybrid = dynamic_cast<const lm_memory_hybrid *>(memory)) {
+        caches.push_back(hybrid->get_mem_attn());
+    } else if (const auto * hybrid_iswa = dynamic_cast<const lm_memory_hybrid_iswa *>(memory)) {
+        add_iswa(hybrid_iswa->get_mem_attn());
+    } else if (!dynamic_cast<const lm_memory_recurrent *>(memory)) {
+        facts.is_inspected = false;
+    }
+
+    for (const auto * cache : caches) {
+        if (cache->get_layer_ids().empty()) {
+            continue;
+        }
+
+        const anet_type type_k    = cache->type_k();
+        const anet_type type_v    = cache->stores_v() ? cache->type_v() : ANET_TYPE_COUNT;
+        const bool      rotates_k = cache->rotates_k();
+        const bool      rotates_v = cache->rotates_v();
+
+        if (facts.n_attn_caches > 0) {
+            facts.cells_alike = facts.cells_alike &&
+                facts.type_k    == type_k    && facts.type_v    == type_v &&
+                facts.rotates_k == rotates_k && facts.rotates_v == rotates_v;
+        }
+
+        facts.type_k    = type_k;
+        facts.type_v    = type_v;
+        facts.rotates_k = rotates_k;
+        facts.rotates_v = rotates_v;
+        facts.n_attn_caches++;
+    }
+
+    return facts;
 }

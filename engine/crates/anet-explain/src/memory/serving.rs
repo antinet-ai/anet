@@ -2,10 +2,7 @@
 //! the load, the listing and the check of a pulled model (specs/0160,
 //! POL-6).
 
-use super::{
-    context_memory, runtime_ubatch, shared_context_memory, ContextMemory, ModelShape,
-    RUNTIME_SWA_FULL,
-};
+use super::{context_memory, ContextLayout, ContextMemory, ModelShape, WindowCells};
 use crate::embed::EMBEDDING_SEQUENCES;
 use crate::errors::MemoryError;
 use crate::llm::FlashAttention;
@@ -61,11 +58,11 @@ pub fn plan_serving_context(
 ) -> Result<PlannedContext, MemoryError> {
     match serving.context_use {
         ContextUse::Chat { sequences } => {
-            let micro_batch = runtime_ubatch(serving.tokens);
+            let layout = ContextLayout::chat(serving.tokens, sequences, flash_attention);
             Ok(PlannedContext {
-                tokens: serving.tokens,
-                micro_batch,
-                memory: shared_context_memory(shape, serving.tokens, micro_batch, sequences)?,
+                tokens: layout.tokens,
+                micro_batch: layout.micro_batch,
+                memory: context_memory(shape, &layout)?,
             })
         }
         // Pooled, non-causal attention cannot span two micro-batches (the
@@ -88,7 +85,16 @@ fn pooled_context_memory(
     n_ctx: u32,
     flash_attention: FlashAttention,
 ) -> Result<ContextMemory, MemoryError> {
-    let one_sequence = context_memory(shape, n_ctx, n_ctx, 1, RUNTIME_SWA_FULL)?;
+    let caches = context_memory(
+        shape,
+        &ContextLayout {
+            tokens: n_ctx,
+            micro_batch: n_ctx,
+            sequences: EMBEDDING_SEQUENCES,
+            window_cells: WindowCells::WholeContext,
+            flash_attention,
+        },
+    )?;
     let tokens = u64::from(n_ctx);
     let width = u64::from(shape.n_embd);
     let vocabulary = if POOLED_WITHOUT_VOCABULARY.contains(&shape.architecture.as_str()) {
@@ -98,7 +104,7 @@ fn pooled_context_memory(
     };
     let attention = match flash_attention {
         FlashAttention::On => tokens,
-        FlashAttention::ChosenByRuntime => tokens
+        FlashAttention::ChosenByRuntime | FlashAttention::Off => tokens
             .checked_mul(u64::from(shape.n_head_max()))
             .ok_or(MemoryError::SizeOverflow)?,
     };
@@ -111,11 +117,8 @@ fn pooled_context_memory(
         .ok_or(MemoryError::SizeOverflow)?;
     let rows = tokens.max(u64::from(EMBEDDING_SEQUENCES.get()));
     Ok(ContextMemory {
-        kv: one_sequence.kv,
-        recurrent: one_sequence
-            .recurrent
-            .checked_mul(u64::from(EMBEDDING_SEQUENCES.get()))
-            .ok_or(MemoryError::SizeOverflow)?,
+        kv: caches.kv,
+        recurrent: caches.recurrent,
         compute,
         output: width
             .checked_mul(rows)
@@ -213,7 +216,11 @@ mod tests {
         assert_eq!((planned.tokens, planned.micro_batch), (4096, 512));
         assert_eq!(
             planned.memory,
-            shared_context_memory(&shape, 4096, 512, sequences).unwrap()
+            context_memory(
+                &shape,
+                &ContextLayout::chat(4096, sequences, FlashAttention::On)
+            )
+            .unwrap()
         );
     }
 }

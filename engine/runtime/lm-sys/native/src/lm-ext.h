@@ -124,3 +124,29 @@ LM_API lm_context * lm_get_ctx_other(struct lm_context * ctx);
 LM_API const int32_t * lm_model_target_layer_ids  (const struct lm_model * model);
 // returns the number of extracted layers from target model
 LM_API uint32_t        lm_model_target_layer_ids_n(const struct lm_model * model);
+
+// How a context was made in the end, which can differ from what its parameters asked for.
+struct lm_context_facts {
+    bool flash_attn;
+
+    // False where the context keeps its attention cells in a cache of a kind not looked into here.
+    bool is_inspected;
+
+    // The attention caches that hold layers. The fields after it describe their cells, and mean
+    // nothing where there is no such cache or where the caches store their cells differently.
+    // type_v is ANET_TYPE_COUNT where no values are stored.
+    uint32_t n_attn_caches;
+    bool     cells_alike;
+
+    anet_type type_k;
+    anet_type type_v;
+    bool      rotates_k;
+    bool      rotates_v;
+
+    // All caches of the context, recurrent states included.
+    uint64_t cache_bytes;
+    // The compute buffers of all backends.
+    uint64_t compute_bytes;
+};
+
+LM_API lm_context_facts lm_context_get_facts(const lm_context * ctx);

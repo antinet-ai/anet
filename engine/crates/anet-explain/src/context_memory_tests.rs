@@ -1,0 +1,145 @@
+//! The memory estimate of a context against what the runtime allocated for
+//! it (specs/0022, MEM-7; specs/0173, KVC-1 to KVC-3).
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use crate::context_facts::CellFacts;
+use crate::errors::InitWorkerError;
+use crate::llm::{ComputeDevice, FlashAttention, Model};
+use crate::memory::{context_memory, ContextLayout, ContextUse, ServingContext};
+use crate::shared_steps::SharedStepContext;
+use crate::small_models::{
+    all_loaded_on, window_and_expert_model, window_and_recurrent_model, window_model,
+};
+use anet_lm::context::params::KvCacheType;
+
+fn sequences(count: u32) -> NonZeroU32 {
+    NonZeroU32::new(count).expect("at least one sequence")
+}
+
+/// Compares the estimate with the runtime's figures for each model, at a
+/// short and a long context, with one sequence and with four.
+fn assert_estimates_hold(models: &[Arc<Model>]) {
+    for model in models {
+        for tokens in [2_048, model.max_ctx().min(32_768)] {
+            for sequence_count in [1, 4].map(sequences) {
+                let layout = ContextLayout::chat(
+                    tokens,
+                    sequence_count,
+                    FlashAttention::for_placement(model.placement),
+                );
+                let estimate = context_memory(model.shape(), &layout).unwrap();
+                let facts = SharedStepContext::new(model, tokens, sequence_count)
+                    .expect("the context is made")
+                    .facts();
+                let case = format!(
+                    "{} at {tokens} tokens with {sequence_count} sequences: {estimate:?} {facts:?}",
+                    model.shape().architecture
+                );
+                println!("{case}");
+                assert!(facts.flash_attention, "{case}");
+                assert_eq!(estimate.cache(), facts.cache_bytes, "{case}");
+                assert!(estimate.compute >= facts.compute_bytes, "{case}");
+                assert_eq!(
+                    facts.cells,
+                    CellFacts::Alike {
+                        keys: KvCacheType::F16,
+                        values: Some(KvCacheType::F16),
+                        rotated: false,
+                    },
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_context_on_the_cpu_takes_what_was_estimated() {
+    assert_estimates_hold(&[
+        window_model(),
+        window_and_recurrent_model(),
+        window_and_expert_model(),
+        crate::test_utils::load_test_model(),
+    ]);
+}
+
+/// Runs only where `ANET_TEST_GPU` is set, on a machine whose GPU the
+/// runtime's backend can see.
+#[test]
+fn a_context_on_a_gpu_takes_what_was_estimated() {
+    if std::env::var_os("ANET_TEST_GPU").is_none() {
+        return;
+    }
+    let device = ComputeDevice::Gpu {
+        serving: ServingContext {
+            tokens: 2_048,
+            context_use: ContextUse::Chat {
+                sequences: sequences(1),
+            },
+        },
+    };
+    let mut models = all_loaded_on(device);
+    models.push(crate::test_utils::load_model_on(
+        device,
+        std::path::Path::new(&crate::test_utils::test_model_path()),
+        "the test model",
+    ));
+    assert_estimates_hold(&models);
+}
+
+fn without_flash_attention(model: &Model) -> Result<SharedStepContext<'_>, InitWorkerError> {
+    SharedStepContext::with_flash_attention(
+        model,
+        CONTEXT_WITHOUT_FLASH_ATTENTION,
+        sequences(1),
+        0,
+        FlashAttention::Off,
+    )
+}
+
+const CONTEXT_WITHOUT_FLASH_ATTENTION: u32 = 8_192;
+
+/// KVC-2: a context that turns out to run without flash attention takes the
+/// room for its attention scores before its first step, or is refused.
+#[test]
+fn a_context_without_flash_attention_reserves_its_scores_or_is_refused() {
+    let model = all_loaded_on(ComputeDevice::Cpu { repack: true }).swap_remove(0);
+    let budget = model.budget();
+    let before = budget.reserved_bytes();
+    let context = without_flash_attention(&model).expect("the scores fit");
+    assert!(!context.facts().flash_attention);
+    let layout = ContextLayout::chat(
+        CONTEXT_WITHOUT_FLASH_ATTENTION,
+        sequences(1),
+        FlashAttention::Off,
+    );
+    let with_scores = context_memory(model.shape(), &layout).unwrap();
+    assert!(with_scores.compute >= context.facts().compute_bytes);
+    let taken = budget.reserved_bytes() - before;
+    assert!(taken >= with_scores.reservation(), "{taken}");
+    drop(context);
+    assert_eq!(budget.reserved_bytes(), before);
+
+    let planned = model
+        .context_memory(CONTEXT_WITHOUT_FLASH_ATTENTION)
+        .unwrap()
+        .reservation();
+    let filler = budget
+        .reserve(
+            budget.memory_bytes() - before - planned,
+            "all but the planned context",
+        )
+        .expect("the filler fits");
+    let refusal = without_flash_attention(&model)
+        .err()
+        .expect("the scores have no room");
+    assert!(
+        matches!(refusal, InitWorkerError::FlashAttentionOff(_)),
+        "{refusal}"
+    );
+    assert!(refusal.to_string().contains("flash attention"));
+    drop(filler);
+    assert_eq!(budget.reserved_bytes(), before);
+}

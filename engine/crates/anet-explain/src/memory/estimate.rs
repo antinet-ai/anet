@@ -4,6 +4,7 @@
 //! recurrent caches, a bound on the compute buffer and the output buffer,
 //! each with the margin MEM-6 states.
 
+use super::layout::{compute_bound, ContextLayout, WindowCells};
 use super::serving::{plan_serving_context, ServingContext};
 use super::shape::ModelShape;
 use crate::errors::MemoryError;
@@ -17,10 +18,6 @@ pub const MARGIN_PERCENT: u64 = 3;
 pub const KV_CELL_PADDING: u64 = 256;
 /// `TENSOR_ALIGNMENT`: what every tensor in a CPU buffer is padded to.
 pub const TENSOR_ALIGNMENT: u64 = 32;
-/// The bindings pin the runtime's default of a full-size sliding-window
-/// cache (`swa_full`), so a sliding-window layer holds as many cells as a
-/// full one in this runtime.
-pub const RUNTIME_SWA_FULL: bool = true;
 
 /// Weights whose matrix multiplication the runtime's CPU backend may repack
 /// (`LLM_TENSOR_INFOS`, op `ANET_OP_MUL_MAT`, two-dimensional). A number
@@ -426,24 +423,17 @@ impl ContextMemory {
     }
 }
 
-/// MEM-4 and MEM-5 for a context of `n_ctx` tokens.
+/// MEM-4 and MEM-5 for a context made as `layout` says. Its sequences
+/// share the cells and the compute buffer, and only the recurrent state and
+/// the output buffer exist once for each (specs/0063, PCH-6).
 pub fn context_memory(
     shape: &ModelShape,
-    n_ctx: u32,
-    n_ubatch: u32,
-    n_seq_max: u32,
-    swa_full: bool,
+    layout: &ContextLayout,
 ) -> Result<ContextMemory, MemoryError> {
-    let n_ctx = u64::from(n_ctx);
-    let n_seq_max = u64::from(n_seq_max);
-    let cells_full = anet_gguf::pad(n_ctx, KV_CELL_PADDING)?;
-    let cells_swa = if swa_full {
-        cells_full
-    } else {
-        anet_gguf::pad(
-            cells_full.min(u64::from(shape.n_swa) + u64::from(n_ubatch)),
-            KV_CELL_PADDING,
-        )?
+    let sequences = u64::from(layout.sequences.get());
+    let cells_full = anet_gguf::pad(u64::from(layout.tokens), KV_CELL_PADDING)?;
+    let cells_swa = match layout.window_cells {
+        WindowCells::WholeContext => cells_full,
     };
     let mut kv = 0u64;
     let mut recurrent = 0u64;
@@ -464,28 +454,22 @@ pub fn context_memory(
             kv = kv
                 .checked_add(
                     (key_row + value_row)
-                        .checked_mul(cells * n_seq_max)
+                        .checked_mul(cells)
                         .ok_or(MemoryError::SizeOverflow)?,
                 )
                 .ok_or(MemoryError::SizeOverflow)?;
         }
         if shape.has_memory && shape.is_recurrent(layer) {
             recurrent = recurrent
-                .checked_add(4 * (shape.n_embd_r + shape.n_embd_s) * n_seq_max)
+                .checked_add(4 * (shape.n_embd_r + shape.n_embd_s) * sequences)
                 .ok_or(MemoryError::SizeOverflow)?;
         }
     }
-    let n_vocab = u64::from(shape.n_vocab);
-    let n_embd = u64::from(shape.n_embd);
-    let per_token_floats = n_vocab + 32 * n_embd + n_ctx * u64::from(shape.n_head_max());
-    let compute = u64::from(n_ubatch)
-        .checked_mul(4 * per_token_floats)
-        .ok_or(MemoryError::SizeOverflow)?;
-    let output = (n_vocab + n_embd) * 4 * n_seq_max;
+    let output = (u64::from(shape.n_vocab) + u64::from(shape.n_embd)) * 4 * sequences;
     Ok(ContextMemory {
         kv,
         recurrent,
-        compute,
+        compute: compute_bound(shape, layout)?,
         output,
     })
 }
@@ -506,32 +490,6 @@ pub fn runtime_ubatch(n_ctx: u32) -> u32 {
 pub struct LoadEstimate {
     pub model: ModelMemory,
     pub context: ContextMemory,
-}
-
-/// The memory of a context whose `sequences` sequences share one cache of
-/// `n_ctx` cells (specs/0063, PCH-6): the cache and the compute buffer are
-/// those of one sequence, and only the recurrent state and the output
-/// buffer exist once per sequence.
-pub fn shared_context_memory(
-    shape: &ModelShape,
-    n_ctx: u32,
-    n_ubatch: u32,
-    sequences: std::num::NonZeroU32,
-) -> Result<ContextMemory, MemoryError> {
-    let one_sequence = context_memory(shape, n_ctx, n_ubatch, 1, RUNTIME_SWA_FULL)?;
-    let sequences = u64::from(sequences.get());
-    Ok(ContextMemory {
-        kv: one_sequence.kv,
-        recurrent: one_sequence
-            .recurrent
-            .checked_mul(sequences)
-            .ok_or(MemoryError::SizeOverflow)?,
-        compute: one_sequence.compute,
-        output: one_sequence
-            .output
-            .checked_mul(sequences)
-            .ok_or(MemoryError::SizeOverflow)?,
-    })
 }
 
 impl LoadEstimate {
@@ -599,6 +557,20 @@ mod tests {
 
     const MIB: u64 = 1 << 20;
 
+    fn chat_memory(
+        shape: &ModelShape,
+        tokens: u32,
+        sequences: u32,
+        flash_attention: FlashAttention,
+    ) -> ContextMemory {
+        let sequences = std::num::NonZeroU32::new(sequences).unwrap();
+        context_memory(
+            shape,
+            &ContextLayout::chat(tokens, sequences, flash_attention),
+        )
+        .unwrap()
+    }
+
     /// A Gemma 3 1B shape as its header states it: 26 layers, one
     /// key-value head of 256, window 512 every sixth layer dense.
     fn gemma_3_1b() -> ModelShape {
@@ -632,10 +604,8 @@ mod tests {
     /// window layers with its default full-size window cache.
     #[test]
     fn kv_matches_the_gemma_3_record() {
-        let full = context_memory(&gemma_3_1b(), 2048, 512, 1, true).unwrap();
+        let full = chat_memory(&gemma_3_1b(), 2048, 1, FlashAttention::On);
         assert_eq!(full.kv, 52 * MIB);
-        let windowed = context_memory(&gemma_3_1b(), 2048, 512, 1, false).unwrap();
-        assert_eq!(windowed.kv, 8 * MIB + 22 * MIB);
         assert_eq!(full.output, (262_144 + 1152) * 4);
         assert_eq!(full.recurrent, 0);
     }
@@ -668,19 +638,48 @@ mod tests {
             kv_on_recurrent_layers: false,
         };
         assert_eq!(
-            context_memory(&shape, 2048, 512, 1, true).unwrap().kv,
+            chat_memory(&shape, 2048, 1, FlashAttention::On).kv,
             224 * MIB
         );
         assert_eq!(
-            context_memory(&shape, 2000, 512, 1, true).unwrap().kv,
+            chat_memory(&shape, 2000, 1, FlashAttention::On).kv,
             224 * MIB
         );
         assert_eq!(
-            context_memory(&shape, 2049, 512, 1, true).unwrap().kv,
+            chat_memory(&shape, 2049, 1, FlashAttention::On).kv,
             252 * MIB
         );
-        let compute = context_memory(&shape, 2048, 512, 1, true).unwrap().compute;
-        assert_eq!(compute, 512 * 4 * (151_936 + 32 * 1024 + 2048 * 16));
+    }
+
+    /// KVC-1: an architecture shown to store no attention scores is counted
+    /// without them unless flash attention is off, and any other with them.
+    #[test]
+    fn attention_scores_are_counted_only_where_they_are_stored() {
+        let mut shape = gemma_3_1b();
+        let compute = |shape: &ModelShape, flash_attention| {
+            chat_memory(shape, 32_768, 1, flash_attention).compute
+        };
+        let with_floats_per_cell =
+            |floats: u64| 512 * 4 * (262_144 + 32 * 1152 + 32_768 * floats);
+        let on_the_cpu = FlashAttention::On;
+        let on_a_gpu = FlashAttention::ChosenByRuntime;
+        assert_eq!(compute(&shape, on_the_cpu), with_floats_per_cell(1));
+        assert_eq!(compute(&shape, on_a_gpu), with_floats_per_cell(2));
+        let four_heads_and_masks = with_floats_per_cell(4 + 4);
+        assert_eq!(compute(&shape, FlashAttention::Off), four_heads_and_masks);
+        shape.architecture = "t5".to_string();
+        assert_eq!(compute(&shape, on_the_cpu), with_floats_per_cell(4));
+        assert_eq!(compute(&shape, on_a_gpu), with_floats_per_cell(4));
+    }
+
+    /// PCH-6: more sequences take their own output rows and recurrent
+    /// states, and share everything else.
+    #[test]
+    fn sequences_share_the_cells_and_the_compute_buffer() {
+        let one = chat_memory(&gemma_3_1b(), 4096, 1, FlashAttention::On);
+        let four = chat_memory(&gemma_3_1b(), 4096, 4, FlashAttention::On);
+        assert_eq!((four.kv, four.compute), (one.kv, one.compute));
+        assert_eq!(four.output, 4 * one.output);
     }
 
     /// MEM-3: the repack rule per type and CPU, as `repack.cpp` chooses

@@ -563,7 +563,12 @@ mod tests {
         let header = anet_gguf::read(std::path::Path::new(&path)).unwrap();
         let shape = crate::memory::ModelShape::from_header(&header).unwrap();
         assert!(!shape.has_memory, "{shape:?}");
-        let memory = crate::memory::context_memory(&shape, 512, 512, 1, false).unwrap();
+        let layout = crate::memory::ContextLayout::chat(
+            512,
+            std::num::NonZeroU32::MIN,
+            crate::llm::FlashAttention::On,
+        );
+        let memory = crate::memory::context_memory(&shape, &layout).unwrap();
         assert_eq!(memory.kv, 0);
         assert_eq!(memory.recurrent, 0);
         assert!(memory.compute > 0 && memory.output > 0);

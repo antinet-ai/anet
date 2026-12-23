@@ -161,6 +161,12 @@ public:
     anet_type type_k() const;
     anet_type type_v() const;
 
+    // false for latent attention, whose values are computed from the keys
+    bool stores_v() const;
+
+    bool rotates_k() const;
+    bool rotates_v() const;
+
     std::vector<uint32_t> get_layer_ids() const;
     anet_tensor * get_k_storage(int32_t il) const;
 

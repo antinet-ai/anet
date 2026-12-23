@@ -465,3 +465,20 @@ extern "C" size_t lm_ext_model_target_layer_ids(
     }
     return n;
 }
+
+extern "C" struct lm_ext_context_facts lm_ext_context_get_facts(const struct lm_context * ctx) {
+    const lm_context_facts facts = lm_context_get_facts(ctx);
+
+    lm_ext_context_facts res = {};
+    res.flash_attn    = facts.flash_attn;
+    res.is_inspected  = facts.is_inspected;
+    res.n_attn_caches = facts.n_attn_caches;
+    res.cells_alike   = facts.cells_alike;
+    res.type_k        = facts.type_k;
+    res.type_v        = facts.type_v;
+    res.rotates_k     = facts.rotates_k;
+    res.rotates_v     = facts.rotates_v;
+    res.cache_bytes   = facts.cache_bytes;
+    res.compute_bytes = facts.compute_bytes;
+    return res;
+}

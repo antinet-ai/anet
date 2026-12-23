@@ -73,6 +73,8 @@ pub(crate) enum Placement {
 pub enum FlashAttention {
     On,
     ChosenByRuntime,
+    /// What the runtime turned out to have chosen (specs/0173, KVC-2).
+    Off,
 }
 
 /// What the CPU's large matrix multiplies run through (specs/0155, ACC-7):
@@ -112,6 +114,7 @@ impl FlashAttention {
         match self {
             Self::On => anet_lm_sys::LM_FLASH_ATTN_TYPE_ENABLED,
             Self::ChosenByRuntime => anet_lm_sys::LM_FLASH_ATTN_TYPE_AUTO,
+            Self::Off => anet_lm_sys::LM_FLASH_ATTN_TYPE_DISABLED,
         }
     }
 
@@ -119,6 +122,7 @@ impl FlashAttention {
         match self {
             Self::On => "on",
             Self::ChosenByRuntime => "chosen by the runtime",
+            Self::Off => "off",
         }
     }
 }
@@ -325,10 +329,11 @@ impl Model {
     pub fn context_memory(&self, n_ctx: u32) -> Result<memory::ContextMemory, MemoryError> {
         memory::context_memory(
             &self.shape,
-            n_ctx,
-            memory::runtime_ubatch(n_ctx),
-            1,
-            memory::RUNTIME_SWA_FULL,
+            &memory::ContextLayout::chat(
+                n_ctx,
+                NonZeroU32::MIN,
+                FlashAttention::for_placement(self.placement),
+            ),
         )
     }
 

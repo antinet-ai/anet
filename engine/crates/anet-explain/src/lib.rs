@@ -6,6 +6,9 @@ pub mod chat;
 mod chunk_stream;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod chunked_load_tests;
+mod context_facts;
+#[cfg(test)]
+mod context_memory_tests;
 mod context_shift;
 pub mod drafter;
 pub mod embed;
@@ -37,6 +40,7 @@ mod tool_schema;
 mod window_cell_tests;
 
 pub use budget::{ComputePriority, EngineBudget, MemoryReservation};
+pub use context_facts::{CellFacts, ContextFacts};
 
 pub fn send_runtime_logs_to_tracing() {
     anet_lm::send_logs_to_tracing(anet_lm::LogOptions::default().with_logs_enabled(true));
@@ -395,6 +399,11 @@ pub mod test_utils {
     /// Loads a GGUF file through the same signed and verified path as the
     /// test model.
     pub fn load_model_at(path: &std::path::Path, what: &str) -> Arc<Model> {
+        load_model_on(ComputeDevice::Cpu { repack: true }, path, what)
+    }
+
+    /// As [`load_model_at`], on the device named.
+    pub fn load_model_on(device: ComputeDevice, path: &std::path::Path, what: &str) -> Arc<Model> {
         let test_store = signed_store_of(path);
         let bundle = test_store
             .store
@@ -403,7 +412,7 @@ pub mod test_utils {
         let model = get_model(
             &test_store.access.product,
             bundle,
-            ComputeDevice::Cpu { repack: true },
+            device,
             test_thread_count(),
             &test_budget(),
         )

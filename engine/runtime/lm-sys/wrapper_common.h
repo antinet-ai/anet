@@ -4,6 +4,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 struct lm_model;
 struct lm_sampler;
@@ -127,6 +128,22 @@ size_t lm_ext_model_target_layer_ids(
     const struct lm_model * model,
     int32_t * out_layers,
     size_t capacity);
+
+// How a context was made in the end (see lm_context_facts in native/src/lm-ext.h).
+struct lm_ext_context_facts {
+    bool flash_attn;
+    bool is_inspected;
+    uint32_t n_attn_caches;
+    bool cells_alike;
+    enum anet_type type_k;
+    enum anet_type type_v;
+    bool rotates_k;
+    bool rotates_v;
+    uint64_t cache_bytes;
+    uint64_t compute_bytes;
+};
+
+struct lm_ext_context_facts lm_ext_context_get_facts(const struct lm_context * ctx);
 
 void lm_ext_string_free(char * ptr);
 

@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
-use crate::llm::Model;
+use crate::llm::{ComputeDevice, Model};
 use crate::test_utils;
 
 pub const SMALL_WINDOW: u32 = 128;
@@ -261,6 +261,62 @@ impl SmallModel {
         model
     }
 
+    /// As [`Self::with_window_and_full_layers`], with a mixture of experts
+    /// in every layer and an output weight of its own.
+    fn with_window_and_experts() -> Self {
+        const HEADS: u64 = 2;
+        const EXPERTS: u64 = 4;
+        let mut model = Self::new("gpt-oss");
+        for (name, value) in [
+            ("attention.head_count", HEADS as u32),
+            ("attention.head_count_kv", 1),
+            ("attention.key_length", HEAD as u32),
+            ("attention.value_length", HEAD as u32),
+            ("expert_count", EXPERTS as u32),
+            ("expert_used_count", 2),
+            ("expert_feed_forward_length", FEED_FORWARD as u32),
+        ] {
+            model
+                .values
+                .push((format!("gpt-oss.{name}"), Value::Unsigned(value)));
+        }
+        for layer in 0..LAYERS {
+            model.norm(&format!("blk.{layer}.attn_norm.weight"), EMBEDDING);
+            model.norm(
+                &format!("blk.{layer}.post_attention_norm.weight"),
+                EMBEDDING,
+            );
+            for (name, shape) in [
+                ("attn_q.weight", vec![EMBEDDING, HEAD * HEADS]),
+                ("attn_k.weight", vec![EMBEDDING, HEAD]),
+                ("attn_v.weight", vec![EMBEDDING, HEAD]),
+                ("attn_output.weight", vec![HEAD * HEADS, EMBEDDING]),
+                ("attn_output.bias", vec![EMBEDDING]),
+                ("attn_sinks.weight", vec![HEADS]),
+                ("ffn_gate_inp.weight", vec![EMBEDDING, EXPERTS]),
+                ("ffn_gate_inp.bias", vec![EXPERTS]),
+                (
+                    "ffn_gate_exps.weight",
+                    vec![EMBEDDING, FEED_FORWARD, EXPERTS],
+                ),
+                (
+                    "ffn_down_exps.weight",
+                    vec![FEED_FORWARD, EMBEDDING, EXPERTS],
+                ),
+                ("ffn_up_exps.weight", vec![EMBEDDING, FEED_FORWARD, EXPERTS]),
+                ("ffn_gate_exps.bias", vec![FEED_FORWARD, EXPERTS]),
+                ("ffn_down_exps.bias", vec![EMBEDDING, EXPERTS]),
+                ("ffn_up_exps.bias", vec![FEED_FORWARD, EXPERTS]),
+            ] {
+                model.matrix(&format!("blk.{layer}.{name}"), &shape);
+            }
+        }
+        model.norm("output_norm.weight", EMBEDDING);
+        let vocabulary = model.tensors[0].shape[1];
+        model.matrix("output.weight", &[EMBEDDING, vocabulary]);
+        model
+    }
+
     fn write(&self, path: &Path) {
         const ALIGNMENT: usize = 32;
         let mut out = b"GGUF".to_vec();
@@ -292,12 +348,28 @@ impl SmallModel {
         std::fs::write(path, out).expect("the small model is written");
     }
 
-    fn load(&self) -> Arc<Model> {
+    fn load_on(&self, device: ComputeDevice) -> Arc<Model> {
         let folder = anet_test_support::private_temp_dir_in(&std::env::temp_dir());
         let path = folder.path().join("small-model.gguf");
         self.write(&path);
-        test_utils::load_model_at(&path, "a small test model")
+        test_utils::load_model_on(device, &path, "a small test model")
     }
+
+    fn load(&self) -> Arc<Model> {
+        self.load_on(ComputeDevice::Cpu { repack: true })
+    }
+}
+
+/// Every small model, each loaded on `device` for the caller alone.
+pub fn all_loaded_on(device: ComputeDevice) -> Vec<Arc<Model>> {
+    [
+        SmallModel::with_window_and_full_layers(),
+        SmallModel::with_window_and_recurrent_layers(),
+        SmallModel::with_window_and_experts(),
+    ]
+    .iter()
+    .map(|model| model.load_on(device))
+    .collect()
 }
 
 fn write_text(out: &mut Vec<u8>, text: &str) {
@@ -355,6 +427,14 @@ static WINDOW_MODEL: LazyLock<Arc<Model>> =
 
 static WINDOW_AND_RECURRENT_MODEL: LazyLock<Arc<Model>> =
     LazyLock::new(|| SmallModel::with_window_and_recurrent_layers().load());
+
+static EXPERT_MODEL: LazyLock<Arc<Model>> =
+    LazyLock::new(|| SmallModel::with_window_and_experts().load());
+
+/// As [`window_model`], with a mixture of experts in every layer.
+pub fn window_and_expert_model() -> Arc<Model> {
+    Arc::clone(&EXPERT_MODEL)
+}
 
 /// A model whose layers attend, in turn, to a window of [`SMALL_WINDOW`]
 /// tokens and to the whole context.

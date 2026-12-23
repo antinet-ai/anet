@@ -2,14 +2,16 @@
 //! specs/0004 and the estimate of specs/0022.
 
 pub mod estimate;
+pub mod layout;
 pub mod placement;
 pub mod serving;
 pub mod shape;
 
 pub use estimate::{
-    context_memory, matmul_rank, model_memory, runtime_ubatch, shared_context_memory, with_margin,
-    ContextMemory, LoadEstimate, ModelMemory, RepackCpu, MARGIN_PERCENT, RUNTIME_SWA_FULL,
+    context_memory, matmul_rank, model_memory, runtime_ubatch, with_margin, ContextMemory,
+    LoadEstimate, ModelMemory, RepackCpu, MARGIN_PERCENT,
 };
+pub use layout::{ContextLayout, WindowCells};
 pub use serving::{plan_serving_context, ContextUse, PlannedContext, ServingContext};
 pub use shape::ModelShape;
 
@@ -188,26 +190,6 @@ pub fn usable_cuda_card() -> Result<Option<String>, MemoryError> {
     }
 }
 
-// --- Context planning ---
-
-pub struct ContextPlan {
-    pub n_ctx: u32,
-    pub n_ubatch: u32,
-}
-
-/// Plans the context parameters and checks that its cache fits on the
-/// model's device.
-pub(crate) fn plan_context(
-    n_ctx: u32,
-    n_ubatch: u32,
-    placement: Placement,
-    shape: &ModelShape,
-) -> Result<(ContextPlan, ContextMemory), MemoryError> {
-    let memory = context_memory(shape, n_ctx, n_ubatch, 1, RUNTIME_SWA_FULL)?;
-    check_cache_fits(&memory, n_ctx, placement)?;
-    Ok((ContextPlan { n_ctx, n_ubatch }, memory))
-}
-
 /// Refuses a context of `n_ctx` tokens whose cache is larger than what the
 /// model's device has free.
 pub(crate) fn check_cache_fits(
@@ -234,21 +216,6 @@ pub(crate) fn check_cache_fits(
         });
     }
     Ok(())
-}
-
-/// `plan_context` for a context whose sequences share one cache of `n_ctx`
-/// cells (specs/0063, PCH-6): the cache is that of one sequence, and only
-/// the recurrent state and the output buffer exist once per sequence.
-pub(crate) fn plan_shared_context(
-    n_ctx: u32,
-    n_ubatch: u32,
-    sequence_count: std::num::NonZeroU32,
-    placement: Placement,
-    shape: &ModelShape,
-) -> Result<(ContextPlan, ContextMemory), MemoryError> {
-    let (plan, _) = plan_context(n_ctx, n_ubatch, placement, shape)?;
-    let memory = shared_context_memory(shape, n_ctx, n_ubatch, sequence_count)?;
-    Ok((plan, memory))
 }
 
 #[cfg(test)]
