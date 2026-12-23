@@ -5,7 +5,9 @@
 //! results directory and `speed.md` is regenerated from all of them. No
 //! prompt or answer text is written anywhere.
 
-use crate::{CoverageError, LoadOutcome, WIDE_BUDGET, error_kind, gguf_files, io_error, load};
+use crate::{
+    CoverageError, LoadOutcome, WIDE_BUDGET, error_kind, gguf_files, io_error, load, on_cpu,
+};
 use anet_explain::chat::CompletionRequest;
 use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::grammar_engine::GrammarSource;
@@ -20,14 +22,14 @@ use std::time::{Duration, Instant};
 
 const SPEED_CONTEXT: u32 = 4096;
 pub(crate) const RUNS_PER_FIGURE: usize = 5;
-const DECODED_TOKENS: u32 = 128;
+pub(crate) const DECODED_TOKENS: u32 = 128;
 const FEWEST_TOKENS_WORTH_TIMING: u32 = 16;
 pub(crate) const PROMPT_DEPTHS: [u32; 3] = [0, 512, 2048];
 /// Room the chat template and the instruction take beside the filler.
-const CONTEXT_MARGIN: u32 = 96;
+pub(crate) const CONTEXT_MARGIN: u32 = 96;
 pub(crate) const RECORD_SUFFIX: &str = ".speed.json";
 const FILLER_SENTENCE: &str = "The harbour light turned slowly over the grey water that night. ";
-const PLAIN_INSTRUCTION: &str =
+pub(crate) const PLAIN_INSTRUCTION: &str =
     "Write a very long story about a lighthouse keeper. Keep writing and do not stop.";
 const SCHEMA_INSTRUCTION: &str =
     "List one hundred different English words as JSON, in a field named words.";
@@ -98,11 +100,11 @@ pub(crate) struct SpeedRecord {
     pub(crate) not_measured: Vec<String>,
 }
 
-struct RunTiming {
-    prompt_tokens: u32,
-    prompt_tokens_per_second: f64,
+pub(crate) struct RunTiming {
+    pub(crate) prompt_tokens: u32,
+    pub(crate) prompt_tokens_per_second: f64,
     decoded_tokens: u32,
-    decode_tokens_per_second: Option<f64>,
+    pub(crate) decode_tokens_per_second: Option<f64>,
 }
 
 pub(crate) fn run(arguments: &[String]) -> Result<bool, CoverageError> {
@@ -191,14 +193,14 @@ fn measure(
     lm_binding_version: &str,
 ) -> Result<SpeedRecord, CoverageError> {
     let loaded =
-        load(file, options.threads, WIDE_BUDGET, options.repack).map_err(
-            |outcome| match outcome {
+        load(file, options.threads, WIDE_BUDGET, on_cpu(options.repack)).map_err(|outcome| {
+            match outcome {
                 LoadOutcome::Budget(requested) => {
                     site_error("load", format!("the budget refused {requested} bytes"))
                 }
                 LoadOutcome::Failed(error) => site_error("load", error),
-            },
-        )?;
+            }
+        })?;
     let model = Arc::clone(&loaded.model);
     if !model.has_chat_template() {
         return Err(site_error("load", "the model has no chat template"));
@@ -218,6 +220,7 @@ fn measure(
             output_reserve_cells: DECODED_TOKENS,
             prompt_chunk_beside_answers: 256,
             max_draft_tokens: 0,
+            cache: anet_explain::memory::CacheChoice::FULL,
         },
     )
     .map_err(|error| site_error("engine", error_kind(&error)))?;
@@ -386,7 +389,7 @@ fn request(user_message: String, grammar: Option<GrammarSource>) -> CompletionRe
 
 /// A user message whose rendered prompt holds at least `filler_tokens`
 /// tokens of filler before the instruction.
-async fn prompt_of_depth(
+pub(crate) async fn prompt_of_depth(
     chat: &ModelEngine,
     filler_tokens: u32,
     instruction: &str,
@@ -415,7 +418,7 @@ async fn prompt_of_depth(
     Ok(message_with(sentences))
 }
 
-async fn timed_run(
+pub(crate) async fn timed_run(
     chat: &ModelEngine,
     user_message: String,
     grammar: Option<GrammarSource>,

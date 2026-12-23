@@ -6,6 +6,7 @@
 //! mode does the same for decision models (specs/0024, `decide.rs`).
 
 mod build_facts;
+mod cache_precision;
 mod compare;
 mod decide;
 mod speed;
@@ -39,6 +40,8 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "usage:
   anet-coverage <gguf file or directory>... --out <results directory> [--threads <n>] [--context <tokens>] [--floor-mib <n>] [--no-repack]
   anet-coverage decide <onnx file or IR directory>... --runtime <unpacked OpenVINO archive> --out <results directory> [--threads <n>] [--allowance-mib <n>] [--device cpu|gpu|npu] [--one]
+  anet-coverage cache-precision <gguf file> --texts <directory> --out <results directory> [--part divergence|retrieval|code|reasoning|speed] [--depth <tokens>] [--difficulty <n>] [--documents <n>] [--pilot] [--threads <n>] [--device cpu|gpu]
+  anet-coverage cache-precision verdict <results directory>
   anet-coverage speed <gguf file or directory>... --out <results directory> [--threads <n>] [--no-repack]
 
 Each GGUF file is signed, imported, verified and loaded through the chat
@@ -344,6 +347,12 @@ fn run(arguments: &[String]) -> Result<bool, CoverageError> {
     if arguments.first().is_some_and(|first| first == "compare") {
         compare::run(&arguments[1..])?;
         return Ok(true);
+    }
+    if arguments
+        .first()
+        .is_some_and(|first| first == "cache-precision")
+    {
+        return cache_precision::run(&arguments[1..]);
     }
     if arguments.first().is_some_and(|first| first == "speed") {
         return speed::run(&arguments[1..]);
@@ -808,7 +817,7 @@ fn start(
     record: &mut Record,
 ) -> Result<Started, String> {
     clear_log_capture();
-    let loaded = match load(file, options.threads, budget_bytes, options.repack) {
+    let loaded = match load(file, options.threads, budget_bytes, on_cpu(options.repack)) {
         Ok(loaded) => loaded,
         Err(LoadOutcome::Budget(requested)) => return Ok(Started::BudgetRefused(requested)),
         Err(LoadOutcome::Failed(error)) => return Err(error),
@@ -845,6 +854,7 @@ fn start(
             output_reserve_cells: ANSWER_CAP,
             prompt_chunk_beside_answers: 256,
             max_draft_tokens: 0,
+            cache: anet_explain::memory::CacheChoice::FULL,
         },
     ) {
         Ok(chat) => Ok(Started::Ready(Box::new(loaded), chat)),
@@ -868,7 +878,16 @@ enum LoadOutcome {
     Failed(String),
 }
 
-fn load(file: &Path, threads: u32, budget_bytes: u64, repack: bool) -> Result<Loaded, LoadOutcome> {
+fn on_cpu(repack: bool) -> ComputeDevice {
+    ComputeDevice::Cpu { repack }
+}
+
+fn load(
+    file: &Path,
+    threads: u32,
+    budget_bytes: u64,
+    device: ComputeDevice,
+) -> Result<Loaded, LoadOutcome> {
     let failed = |error: String| LoadOutcome::Failed(error);
     let parent = file
         .parent()
@@ -952,7 +971,7 @@ fn load(file: &Path, threads: u32, budget_bytes: u64, repack: bool) -> Result<Lo
     let model = match get_model(
         &fixture.product,
         bundle,
-        ComputeDevice::Cpu { repack },
+        device,
         NonZeroU32::new(threads).expect("checked"),
         &budget,
     ) {
