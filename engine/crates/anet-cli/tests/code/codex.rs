@@ -5,6 +5,7 @@ use crate::MODEL;
 use crate::place::{Place, stderr};
 
 const VERSION: &str = "0.179.0";
+#[cfg(target_os = "macos")]
 const IN_THE_APP: &str = "Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
 
 #[test]

@@ -2,7 +2,7 @@
 //! person's own configuration and leave its file as it is, and the key as a
 //! variable of the started process (specs/0171, CDA-27, CDA-32, CDA-33).
 
-use super::agent::{Agent, Launch, Start, hosts_without_a_proxy};
+use super::agent::{Agent, Launch, ProvenModel, Start, hosts_without_a_proxy};
 use super::bridge::AgentRoutes;
 use crate::CliError;
 
@@ -13,7 +13,11 @@ pub const CODEX: Agent = Agent {
     in_mac_app: Some("ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
     oldest_checked: [0, 179, 0],
     least_context_tokens: 49_152,
-    proven_with: None,
+    // On the CPU of an i5-11400H, 6 threads, without a network, 2026-12-23.
+    proven_with: Some(ProvenModel {
+        catalog_name: "gpt-oss:20b",
+        engine_bytes: 15_673_040_550,
+    }),
     routes: AgentRoutes {
         chat: "/v1/responses",
         others: &[],
