@@ -20,11 +20,12 @@ pub fn tagged_file(bytes: &[u8]) {
     let _ = store::untag(&tag_key, store::PRINCIPALS_FILE, bytes);
 }
 
-/// The content of `principals.json`, `bindings.json` and `settings.json`
+/// The content of `principals.json`, `bindings.json`, `editor.json` and `settings.json`
 /// once their tag has checked out, and the sealed site signing key.
 pub fn store_contents(bytes: &[u8]) {
     let _ = PrincipalTable::from_bytes(bytes);
     let _ = BindingTable::from_bytes(bytes);
+    let _ = super::editor::EditorFile::from_bytes(bytes);
     if let Ok(stored) = stored_settings::from_bytes(bytes) {
         let _ = stored.settings.validate();
     }

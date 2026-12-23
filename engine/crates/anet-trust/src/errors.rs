@@ -179,6 +179,12 @@ pub enum AccessError {
         "a site's profile changes only through `anet setup --enterprise`, and only from personal to enterprise"
     )]
     ProfileChange,
+    #[error(
+        "only a personal site has an address for editors, and only its owner opens or closes it"
+    )]
+    EditorAddressNotOffered,
+    #[error("an address for editors needs a port from 1 to 65535")]
+    EditorPort,
     #[error("No binding maps the client authority {0} to a program")]
     UnboundCertificate(String),
     #[error(

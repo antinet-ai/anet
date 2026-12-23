@@ -9,6 +9,7 @@ mod accounts;
 mod actions;
 mod bindings;
 mod connections;
+mod editor;
 #[cfg(fuzzing)]
 #[doc(hidden)]
 pub mod fuzzing;
@@ -29,6 +30,7 @@ mod stored_settings;
 pub use actions::{Action, OwnedResource, Resource};
 pub use bindings::{Binding, PeerAccount, PeerIdentity, client_authority_digest};
 pub use connections::{Connection, ConnectionSource, ConnectionUse, ConnectionUsers};
+pub use editor::EditorAddress;
 pub use model_limits::ModelLimits;
 pub use passwords::{MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, Password};
 pub use principals::PrincipalSummary;
@@ -49,6 +51,7 @@ use actions::ResourceEntity;
 use bindings::BindingTable;
 use chrono::{DateTime, Utc};
 use connections::ConnectionTable;
+use editor::EditorFile;
 use policy::{Outcome, PolicyEngine};
 use principals::{Credential, PrincipalRecord, PrincipalTable};
 use program_login::{ChallengeCheck, ChallengeTable};
@@ -156,6 +159,7 @@ struct State {
     settings: Settings,
     bindings: BindingTable,
     connections: ConnectionTable,
+    editor: EditorFile,
     site_signing_public_keys: Option<SignerPublicKeys>,
 }
 
@@ -324,6 +328,7 @@ impl AccessControl {
                 settings,
                 bindings,
                 connections: ConnectionTable::default(),
+                editor: EditorFile::default(),
                 site_signing_public_keys: None,
             }),
         });
@@ -418,6 +423,16 @@ impl AccessControl {
         } else {
             ConnectionTable::default()
         };
+        let editor = if store.exists(store::EDITOR_FILE)? {
+            EditorFile::from_bytes(&store.read(store::EDITOR_FILE)?).map_err(|reason| {
+                AccessError::MalformedStore {
+                    file: store::EDITOR_FILE,
+                    reason,
+                }
+            })?
+        } else {
+            EditorFile::default()
+        };
         let site_signing_public_keys = if store.exists(site_signing::SITE_SIGNING_KEY_FILE)? {
             let key_pair = site_signing::unseal(
                 &config.site_key,
@@ -445,6 +460,7 @@ impl AccessControl {
                 settings,
                 bindings,
                 connections,
+                editor,
                 site_signing_public_keys,
             }),
         });
@@ -1062,6 +1078,7 @@ impl AccessControl {
             )?;
             state.settings = settings;
         }
+        self.close_editor_address(owner)?;
         let pseudonym = self.pseudonym(owner.principal())?;
         self.record(
             SecurityEvent::new(SecurityEventKind::SettingsChanged, SOURCE)
@@ -1474,14 +1491,7 @@ impl AccessControl {
         };
         // A personal site's owner is a person bound to the computer account
         // that created the site (TWI-14); every other binding names a program.
-        let owner = state.settings.profile == SiteProfile::Personal
-            && state
-                .principals
-                .get(&binding.principal)
-                .is_some_and(|record| {
-                    record.kind == PrincipalKind::Person
-                        && record.credential == Credential::OperatingSystemAccount
-                });
+        let owner = state.is_owner(&binding.principal);
         let kind = if owner {
             PrincipalKind::Person
         } else {

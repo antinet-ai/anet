@@ -262,6 +262,14 @@ pub enum SecurityEventKind {
     ConnectionRemoved,
     /// A model read a connection while it answered (specs/0170, CNX-13).
     ConnectionUsed,
+    /// The address for editors was switched on or moved to another port, its
+    /// key was replaced, or it was switched off (specs/0172, FIM-41).
+    EditorAddressOpened,
+    EditorKeyReplaced,
+    EditorAddressClosed,
+    /// Requests to the address for editors were refused at its door, counted
+    /// over the time since the last such record (specs/0172, FIM-42).
+    EditorRequestsRefused,
     RequestRefused,
     ModelUnloaded,
     TaskLoaded,
@@ -341,6 +349,10 @@ impl SecurityEventKind {
             Self::ConnectionChanged => "connection_changed",
             Self::ConnectionRemoved => "connection_removed",
             Self::ConnectionUsed => "connection_used",
+            Self::EditorAddressOpened => "editor_address_opened",
+            Self::EditorKeyReplaced => "editor_key_replaced",
+            Self::EditorAddressClosed => "editor_address_closed",
+            Self::EditorRequestsRefused => "editor_requests_refused",
             Self::RequestRefused => "request_refused",
             Self::ModelUnloaded => "model_unloaded",
             Self::TaskLoaded => "task_loaded",
@@ -411,6 +423,10 @@ impl SecurityEventKind {
             | Self::ConnectionChanged
             | Self::ConnectionRemoved
             | Self::ConnectionUsed
+            | Self::EditorAddressOpened
+            | Self::EditorKeyReplaced
+            | Self::EditorAddressClosed
+            | Self::EditorRequestsRefused
             | Self::ProgramRequest => EventCategory::Access,
             Self::ServeStarted
             | Self::ServeStopRequested
@@ -466,6 +482,9 @@ impl SecurityEventKind {
             | Self::ConnectionChanged
             | Self::ConnectionRemoved
             | Self::ConnectionUsed
+            | Self::EditorAddressOpened
+            | Self::EditorKeyReplaced
+            | Self::EditorAddressClosed
             | Self::ModelUnloaded
             | Self::TaskLoaded
             | Self::TaskUnloaded
@@ -487,6 +506,7 @@ impl SecurityEventKind {
             | Self::AccessRefused
             | Self::PeerRefused
             | Self::RequestRefused
+            | Self::EditorRequestsRefused
             | Self::NetworkCertificateRefused => EventOutcome::Refused,
             Self::BundleVerificationFailed
             | Self::LogRecovered
@@ -555,6 +575,12 @@ impl SecurityEventKind {
             Self::ConnectionChanged => "Changed who may use a connection",
             Self::ConnectionRemoved => "Removed a connection",
             Self::ConnectionUsed => "Read a connection for an answer",
+            Self::EditorAddressOpened => "Opened the address for editors on this computer",
+            Self::EditorKeyReplaced => "Replaced the key of the address for editors",
+            Self::EditorAddressClosed => "Closed the address for editors",
+            Self::EditorRequestsRefused => {
+                "Refused requests to the address for editors for their key, host, page or account"
+            }
             Self::RequestRefused => "Refused a request that exceeded a bound",
             Self::ModelUnloaded => "Unloaded a model from the service",
             Self::TaskLoaded => "Loaded a decision task on the service",
