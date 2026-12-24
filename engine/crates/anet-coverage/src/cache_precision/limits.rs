@@ -11,7 +11,7 @@ use std::fmt;
 /// is held against it.
 const SHALLOW_UNTIL: u32 = 2_048;
 const DEEP_FROM: u32 = 8_192;
-const DEEP_UNTIL: u32 = 32_768;
+pub(super) const DEEP_UNTIL: u32 = 32_768;
 const DEFAULT_DIVERGENCE: f64 = 0.004;
 const CHOICE_DIVERGENCE: f64 = 0.02;
 const DEFAULT_SAME_FIRST_TOKEN: f64 = 0.97;
@@ -53,6 +53,14 @@ impl fmt::Display for LimitCheck {
             None => Ok(()),
         }
     }
+}
+
+/// Whether every text was read as deep as the limits ask. The last stretch
+/// of a shorter text is named after its whole length.
+pub(super) fn reach_full_depth(figures: &[DivergenceFigure]) -> bool {
+    figures
+        .iter()
+        .all(|figure| figure.overall.to_tokens >= DEEP_UNTIL)
 }
 
 pub(super) fn of_divergence(

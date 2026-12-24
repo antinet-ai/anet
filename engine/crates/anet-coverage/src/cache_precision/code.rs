@@ -108,24 +108,66 @@ fn constants(lines: &[&str]) -> Vec<Question> {
         .collect()
 }
 
-/// Functions that one other function calls, on one line of the source.
+/// A function whose lines are being read.
+#[derive(Clone, Copy)]
+struct Body<'source> {
+    name: &'source str,
+    /// What stands before its first word, and so before its closing brace.
+    indent: &'source str,
+}
+
+/// Where a function's name stands besides its definition.
+#[derive(Clone, Copy)]
+struct Mention<'source> {
+    inside: Option<&'source str>,
+    /// A name without arguments behind it can be a variable's.
+    is_call: bool,
+}
+
+fn is_call(code: &str, name: &str) -> bool {
+    let end = name.as_ptr() as usize - code.as_ptr() as usize + name.len();
+    code[end..].starts_with('(')
+}
+
+/// Functions that are named once besides their definition, where another
+/// function calls them.
 fn callers(lines: &[&str]) -> Vec<Question> {
     let known = defined_once(lines);
-    let mut callers: HashMap<&str, Vec<Option<&str>>> = HashMap::new();
-    let mut inside = None;
+    let mut mentions: HashMap<&str, Vec<Mention<'_>>> = HashMap::new();
+    let mut inside: Option<Body<'_>> = None;
     for line in lines {
-        if let Some(name) = function_defined_in(line) {
-            inside = Some(name);
-            continue;
+        let code = line.split("//").next().unwrap_or(line);
+        let defined = function_defined_in(line);
+        if let Some(name) = defined {
+            inside = Some(Body {
+                name,
+                indent: &line[..line.len() - line.trim_start().len()],
+            });
         }
-        for name in words_of(line).filter(|name| known.contains(name)) {
-            callers.entry(name).or_default().push(inside);
+        for name in words_of(code).filter(|name| known.contains(name) && defined != Some(*name)) {
+            mentions.entry(name).or_default().push(Mention {
+                inside: inside.map(|body| body.name),
+                is_call: is_call(code, name),
+            });
+        }
+        let ends_here = match (defined, inside) {
+            (Some(_), _) => code.trim_end().ends_with(['}', ';']),
+            (None, Some(body)) => line.strip_prefix(body.indent) == Some("}"),
+            (None, None) => false,
+        };
+        if ends_here {
+            inside = None;
         }
     }
-    let mut once: Vec<(&str, &str)> = callers
+    let mut once: Vec<(&str, &str)> = mentions
         .into_iter()
         .filter_map(|(name, places)| match places.as_slice() {
-            [Some(caller)] if *caller != name && known.contains(caller) => Some((name, *caller)),
+            [
+                Mention {
+                    inside: Some(caller),
+                    is_call: true,
+                },
+            ] if *caller != name && known.contains(caller) => Some((name, *caller)),
             _ => None,
         })
         .collect();
@@ -133,7 +175,7 @@ fn callers(lines: &[&str]) -> Vec<Question> {
     once.into_iter()
         .map(|(name, caller)| Question {
             text: format!(
-                "Which function uses the function `{name}`? Answer with the name of that function alone."
+                "Which function calls the function `{name}`? Answer with the name of that function alone."
             ),
             expected: Expected::Name(caller.to_string()),
         })
@@ -193,6 +235,36 @@ async fn twice() {
 fn open_other() -> u32 {
     7
 }
+
+fn only_named_in_a_comment() -> u32 { 8 }
+
+impl Reader {
+    fn first(&self) -> u32 {
+        // only_named_in_a_comment() is not called here
+        named_after_its_function
+    }
+}
+
+static TABLE: Table = Table::of(used_outside());
+
+fn used_outside() -> u32 {
+    9
+}
+
+fn named_like_a_variable() -> u32 {
+    let called_twice = 10;
+    called_twice
+}
+
+fn called_twice() -> u32 {
+    11
+}
+
+fn on_one_line() -> u32 { called_on_one_line() }
+
+fn called_on_one_line() -> u32 {
+    12
+}
 ";
 
     #[test]
@@ -215,10 +287,23 @@ fn open_other() -> u32 {
                 Expected::Text("\"anet\"".to_string())
             ]
         );
-        let callers = callers(&lines);
-        assert_eq!(callers.len(), 1);
-        assert!(callers[0].text.contains("`open_whole`"));
-        assert_eq!(callers[0].expected, Expected::Name("read".to_string()));
+        let answers: Vec<(bool, bool, Expected)> = callers(&lines)
+            .into_iter()
+            .map(|question| {
+                (
+                    question.text.contains("`called_on_one_line`"),
+                    question.text.contains("`open_whole`"),
+                    question.expected,
+                )
+            })
+            .collect();
+        assert_eq!(
+            answers,
+            [
+                (true, false, Expected::Name("on_one_line".to_string())),
+                (false, true, Expected::Name("read".to_string())),
+            ]
+        );
         assert!(next_lines(&lines).iter().any(|question| question.expected
             == Expected::Text("let bytes = check_whole(file);".to_string())));
         let mut numbers = SeededNumbers::new(1);

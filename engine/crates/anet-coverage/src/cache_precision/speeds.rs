@@ -49,9 +49,13 @@ pub(super) fn measure(model: &Arc<Model>) -> Result<Vec<SpeedFigure>, CoverageEr
                     .flatten()
                     .ok_or_else(|| site_error("speed", "an answer ended too early to be timed"))
             };
+            let prompt_tokens = timings
+                .first()
+                .ok_or_else(|| site_error("speed", "no run was timed"))?
+                .prompt_tokens;
             figures.push(SpeedFigure {
                 precision,
-                prompt_tokens: timings.first().map_or(0, |timing| timing.prompt_tokens),
+                prompt_tokens,
                 depth,
                 read_tokens_per_second: of(timings
                     .iter()

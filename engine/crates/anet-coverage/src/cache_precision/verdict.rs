@@ -1,15 +1,21 @@
 //! What all records together say (specs/0173, KVC-14 and KVC-15): the
 //! tasks of every model pooled, with an interval from a bootstrap that
-//! draws whole documents within each model.
+//! draws whole documents within each model. Whatever was begun and not
+//! finished keeps the verdict from passing.
+
+mod needed;
+mod page;
+#[cfg(test)]
+mod tests;
 
 use super::items::Task;
-use super::limits::LimitCheck;
+use super::limits::{self, LimitCheck};
+use super::record::{RECORD_SUFFIX, Record, Setting};
 use super::seeded::SeededNumbers;
-use super::tasks::DocumentResult;
-use super::{RECORD_SUFFIX, Record};
+use super::tasks::{DocumentResult, TaskResult};
 use crate::{CoverageError, io_error};
+use anet_explain::memory::precision::{AttentionKind, ModelKind};
 use serde::Serialize;
-use std::fmt::Write as _;
 use std::path::Path;
 
 const DRAWS: usize = 10_000;
@@ -18,6 +24,24 @@ const FEWEST_MODELS_WITH_DOCUMENTS: usize = 3;
 const FEWEST_MODELS_THAT_REASON: usize = 2;
 const ONE_MODEL_DEFAULT_POINTS: f64 = -5.0;
 const ONE_MODEL_CHOICE_POINTS: f64 = -10.0;
+const DOCUMENT_TASKS: [Task; 2] = [Task::Retrieval, Task::Code];
+
+/// A record and the digest of the file it is in.
+struct StoredRecord {
+    record: Record,
+    sha256: String,
+}
+
+/// One model file with every record of it: it can be measured on two
+/// devices and still counts once.
+struct Model<'records> {
+    /// The file's name, with its digest where two files share it.
+    file: String,
+    sha256: &'records str,
+    kind: ModelKind,
+    parameters: Option<u64>,
+    records: Vec<&'records StoredRecord>,
+}
 
 /// The points the lower end of the interval has to stay above, for the
 /// default and for the choice.
@@ -42,29 +66,53 @@ struct TaskFigure {
     highest: f64,
 }
 
+/// A limit of one model for itself, or of all models together.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct ScopedLimit {
+    model: Option<String>,
+    #[serde(flatten)]
+    check: LimitCheck,
+}
+
+/// What the measurement says for one model's kind.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct KindFigure {
+    kind: ModelKind,
+    model: String,
+    parameters: Option<u64>,
+    records_sha256: Vec<String>,
+    /// KVC-14: the kind may be named in the constant of the source.
+    may_be_automatic: bool,
+    /// KVC-15: the model fails the choice limit for itself, so its kind is
+    /// to be excluded.
+    is_to_be_excluded: bool,
+}
+
 #[derive(Debug, Serialize)]
 struct Verdict {
     default_passes: bool,
+    /// KVC-15, for all models together.
     choice_passes: bool,
     /// What has to be measured before either can pass.
     missing: Vec<String>,
-    limits: Vec<LimitCheck>,
+    kinds: Vec<KindFigure>,
+    limits: Vec<ScopedLimit>,
     tasks: Vec<TaskFigure>,
 }
 
 pub(super) fn run(directory: &Path) -> Result<bool, CoverageError> {
     let records = read_records(directory)?;
-    let verdict = verdict_of(&records);
+    let verdict = verdict_of(&records)?;
     let json = directory.join("verdict.json");
     std::fs::write(&json, serde_json::to_vec_pretty(&verdict)?)
         .map_err(io_error("write", &json))?;
     let page = directory.join("verdict.md");
-    std::fs::write(&page, page_of(&verdict)).map_err(io_error("write", &page))?;
+    std::fs::write(&page, page::page_of(&verdict)).map_err(io_error("write", &page))?;
     eprintln!("anet-coverage: {}", page.display());
     Ok(verdict.default_passes)
 }
 
-fn read_records(directory: &Path) -> Result<Vec<Record>, CoverageError> {
+fn read_records(directory: &Path) -> Result<Vec<StoredRecord>, CoverageError> {
     let mut paths = Vec::new();
     for entry in std::fs::read_dir(directory).map_err(io_error("read", directory))? {
         let path = entry.map_err(io_error("read", directory))?.path();
@@ -83,97 +131,271 @@ fn read_records(directory: &Path) -> Result<Vec<Record>, CoverageError> {
         .iter()
         .map(|path| {
             let bytes = std::fs::read(path).map_err(io_error("read", path))?;
-            Ok(serde_json::from_slice(&bytes)?)
+            Ok(StoredRecord {
+                record: serde_json::from_slice(&bytes)?,
+                sha256: anet_trust::Sha256Digest::of_bytes(&bytes).to_string(),
+            })
         })
         .collect()
 }
 
-/// The answers of one model to one task, where full precision allows a
-/// verdict and both precisions answered every item of the whole test.
-fn valid_documents(record: &Record, task: Task) -> Option<&[DocumentResult]> {
-    record
-        .tasks
-        .iter()
-        .map(|measured| &measured.figures)
-        .find(|result| {
-            result.task == task
-                && result.settings.documents.is_none()
-                && result.is_valid == Some(true)
-                && result.is_complete()
-        })
-        .map(|result| result.documents.as_slice())
+fn models_of(records: &[StoredRecord]) -> Vec<Model<'_>> {
+    let mut models: Vec<Model<'_>> = Vec::new();
+    for stored in records {
+        let record = &stored.record;
+        match models
+            .iter_mut()
+            .find(|model| model.sha256 == record.model_sha256)
+        {
+            Some(model) => {
+                model.parameters = model.parameters.or(record.parameters);
+                model.records.push(stored);
+            }
+            None => models.push(Model {
+                file: record.model_file.clone(),
+                sha256: &record.model_sha256,
+                kind: record.kind,
+                parameters: record.parameters,
+                records: vec![stored],
+            }),
+        }
+    }
+    let names: Vec<String> = models.iter().map(|model| model.file.clone()).collect();
+    for model in &mut models {
+        if names.iter().filter(|name| **name == model.file).count() > 1 {
+            let digest: String = model.sha256.chars().take(12).collect();
+            model.file = format!("{} ({digest})", model.file);
+        }
+    }
+    models
 }
 
-fn verdict_of(records: &[Record]) -> Verdict {
-    let mut limits = Vec::new();
-    let mut missing = Vec::new();
-    for record in records {
-        if record.divergence.is_none() {
-            missing.push(format!("the divergence of {}", record.model_file));
-        }
-        limits.extend(record.limits.iter().map(|limit| LimitCheck {
-            name: format!("{}: {}", record.model_file, limit.name),
-            ..limit.clone()
-        }));
+/// How far one model came with one task.
+enum TaskState<'records> {
+    NotBegun,
+    /// Full precision alone answered too few or too many items right.
+    ShowsNoLoss,
+    Valid(&'records [DocumentResult]),
+}
+
+impl<'records> Model<'records> {
+    fn is_of(&self, attention: AttentionKind, has_experts: bool) -> bool {
+        self.kind
+            == ModelKind {
+                attention,
+                has_experts,
+            }
     }
-    let both_document_tasks = records
-        .iter()
-        .filter(|record| {
-            [Task::Retrieval, Task::Code]
-                .iter()
-                .all(|task| valid_documents(record, *task).is_some())
-        })
-        .count();
-    if both_document_tasks < FEWEST_MODELS_WITH_DOCUMENTS {
-        missing.push(format!(
-            "retrieval and code on {FEWEST_MODELS_WITH_DOCUMENTS} models, of which {both_document_tasks} are valid"
-        ));
-    }
-    let reasoning = records
-        .iter()
-        .filter(|record| valid_documents(record, Task::Reasoning).is_some())
-        .count();
-    if reasoning < FEWEST_MODELS_THAT_REASON {
-        missing.push(format!(
-            "reasoning on {FEWEST_MODELS_THAT_REASON} models, of which {reasoning} are valid"
-        ));
-    }
-    let mut tasks = Vec::new();
-    for task in Task::ALL {
-        let models: Vec<(&str, &[DocumentResult])> = records
+
+    fn whole_tests(
+        &self,
+        task: Task,
+    ) -> impl Iterator<Item = (&'records Setting, &'records TaskResult)> {
+        self.records
             .iter()
-            .filter_map(|record| Some((record.model_file.as_str(), valid_documents(record, task)?)))
-            .collect();
+            .flat_map(|stored| &stored.record.tasks)
+            .filter(move |measured| {
+                measured.figures.task == task && measured.figures.settings.is_whole_test()
+            })
+            .map(|measured| (&measured.with, &measured.figures))
+    }
+
+    /// The task's answers, with what is still to be done for them added to
+    /// `missing`. A test that was begun is never left out: its answers may
+    /// be the ones that show a loss.
+    fn task_state(
+        &self,
+        task: Task,
+        missing: &mut Vec<String>,
+    ) -> Result<TaskState<'records>, CoverageError> {
+        let mut state = TaskState::NotBegun;
+        for (with, result) in self.whole_tests(task) {
+            let name = format!("{} on {}", task.name(), self.file);
+            if !with.is_of_a_commit() {
+                missing.push(format!("{name}, by a program built from a commit"));
+            }
+            match (result.is_valid, result.is_complete()) {
+                (Some(true), true) => {
+                    if matches!(state, TaskState::Valid(_)) {
+                        return Err(CoverageError::Usage(format!(
+                            "there are two finished tests of {name}, and a model counts once"
+                        )));
+                    }
+                    state = TaskState::Valid(&result.documents);
+                }
+                (Some(false), _) => {
+                    if matches!(state, TaskState::NotBegun) {
+                        state = TaskState::ShowsNoLoss;
+                    }
+                }
+                _ => missing.push(format!(
+                    "the rest of {name} at difficulty {}",
+                    result.settings.difficulty
+                )),
+            }
+        }
+        Ok(state)
+    }
+
+    /// The limits of the divergence, taken from its figures anew.
+    fn divergence_limits(
+        &self,
+        missing: &mut Vec<String>,
+    ) -> Result<Vec<LimitCheck>, CoverageError> {
+        let mut checks = Vec::new();
+        for measured in self
+            .records
+            .iter()
+            .filter_map(|stored| stored.record.divergence.as_ref())
+        {
+            if !measured.with.is_of_a_commit() {
+                missing.push(format!(
+                    "the divergence of {}, by a program built from a commit",
+                    self.file
+                ));
+            }
+            if !limits::reach_full_depth(&measured.figures) {
+                missing.push(format!(
+                    "the divergence of {} down to {} tokens",
+                    self.file,
+                    limits::DEEP_UNTIL
+                ));
+            }
+            checks.extend(limits::of_divergence(&measured.figures)?);
+        }
+        if checks.is_empty() {
+            missing.push(format!("the divergence of {}", self.file));
+        }
+        Ok(checks)
+    }
+}
+
+/// The answers of the models a task is valid for.
+struct ValidTask<'models> {
+    task: Task,
+    models: Vec<(&'models str, &'models [DocumentResult])>,
+}
+
+fn is_valid_for(valid: &[ValidTask<'_>], file: &str, tasks: &[Task]) -> bool {
+    tasks.iter().all(|task| {
+        valid
+            .iter()
+            .filter(|of_task| of_task.task == *task)
+            .flat_map(|of_task| &of_task.models)
+            .any(|(name, _)| *name == file)
+    })
+}
+
+fn verdict_of(records: &[StoredRecord]) -> Result<Verdict, CoverageError> {
+    let models = models_of(records);
+    let mut missing = Vec::new();
+    let mut limits = Vec::new();
+    let mut valid = Task::ALL.map(|task| ValidTask {
+        task,
+        models: Vec::new(),
+    });
+    for model in &models {
+        limits.extend(
+            model
+                .divergence_limits(&mut missing)?
+                .into_iter()
+                .map(|check| ScopedLimit {
+                    model: Some(model.file.to_string()),
+                    check,
+                }),
+        );
+        for of_task in &mut valid {
+            match model.task_state(of_task.task, &mut missing)? {
+                TaskState::Valid(documents) => of_task.models.push((&model.file, documents)),
+                TaskState::ShowsNoLoss | TaskState::NotBegun => {}
+            }
+        }
+    }
+    for (tasks, names, fewest) in [
+        (
+            DOCUMENT_TASKS.as_slice(),
+            "retrieval and code",
+            FEWEST_MODELS_WITH_DOCUMENTS,
+        ),
+        (
+            [Task::Reasoning].as_slice(),
+            "reasoning",
+            FEWEST_MODELS_THAT_REASON,
+        ),
+    ] {
+        let count = models
+            .iter()
+            .filter(|model| is_valid_for(&valid, &model.file, tasks))
+            .count();
+        if count < fewest {
+            missing.push(format!(
+                "{names} on {fewest} models, of which {count} are valid"
+            ));
+        }
+    }
+    missing.extend(needed::not_measured(&models, &valid));
+    let mut tasks = Vec::new();
+    for ValidTask { task, models } in &valid {
         if models.is_empty() {
             continue;
         }
-        for (name, documents) in &models {
-            let figure = figure_of(task, Some((*name).to_string()), &[*documents]);
-            limits.push(points_check(
-                format!("{name}: {}", task.name()),
-                figure.difference,
-                (ONE_MODEL_DEFAULT_POINTS, ONE_MODEL_CHOICE_POINTS),
-                |figure, limit| figure >= limit,
-            ));
+        for (name, documents) in models {
+            let figure = figure_of(*task, Some((*name).to_string()), &[*documents]);
+            limits.push(ScopedLimit {
+                model: figure.model.clone(),
+                check: points_check(
+                    task.name().to_string(),
+                    figure.difference,
+                    (ONE_MODEL_DEFAULT_POINTS, ONE_MODEL_CHOICE_POINTS),
+                    |figure, limit| figure >= limit,
+                ),
+            });
             tasks.push(figure);
         }
         let all: Vec<&[DocumentResult]> = models.iter().map(|(_, documents)| *documents).collect();
-        let figure = figure_of(task, None, &all);
-        limits.push(points_check(
-            format!("all models: {}, lower end of the interval", task.name()),
-            figure.lowest,
-            pooled_limits(task),
-            |figure, limit| figure > limit,
-        ));
+        let figure = figure_of(*task, None, &all);
+        limits.push(ScopedLimit {
+            model: None,
+            check: points_check(
+                format!("{}, lower end of the interval", task.name()),
+                figure.lowest,
+                pooled_limits(*task),
+                |figure, limit| figure > limit,
+            ),
+        });
         tasks.push(figure);
     }
-    Verdict {
-        default_passes: missing.is_empty() && limits.iter().all(|limit| limit.default_holds),
-        choice_passes: missing.is_empty() && limits.iter().all(|limit| limit.choice_holds),
+    let default_passes = missing.is_empty() && limits.iter().all(|limit| limit.check.default_holds);
+    let choice_passes = missing.is_empty()
+        && limits
+            .iter()
+            .filter(|limit| limit.model.is_none())
+            .all(|limit| limit.check.choice_holds);
+    let kinds = models
+        .iter()
+        .map(|model| KindFigure {
+            kind: model.kind,
+            model: model.file.to_string(),
+            parameters: model.parameters,
+            records_sha256: model
+                .records
+                .iter()
+                .map(|stored| stored.sha256.clone())
+                .collect(),
+            may_be_automatic: default_passes && is_valid_for(&valid, &model.file, &DOCUMENT_TASKS),
+            is_to_be_excluded: limits.iter().any(|limit| {
+                limit.model.as_deref() == Some(model.file.as_str()) && !limit.check.choice_holds
+            }),
+        })
+        .collect();
+    Ok(Verdict {
+        default_passes,
+        choice_passes,
         missing,
+        kinds,
         limits,
         tasks,
-    }
+    })
 }
 
 fn points_check(
@@ -253,96 +475,5 @@ fn figure_of(task: Task, model: Option<String>, models: &[&[DocumentResult]]) ->
         difference: all.difference(),
         lowest: drawn[DRAWS / 40],
         highest: drawn[DRAWS - 1 - DRAWS / 40],
-    }
-}
-
-fn page_of(verdict: &Verdict) -> String {
-    let passes = |passes: bool| if passes { "passes" } else { "does not pass" };
-    let holds = |holds: bool| if holds { "yes" } else { "no" };
-    let mut page = String::from("# Eight-bit cache cells: the verdict\n\n");
-    let _ = writeln!(
-        page,
-        "The default limit {}. The choice limit {}.\n",
-        passes(verdict.default_passes),
-        passes(verdict.choice_passes)
-    );
-    for missing in &verdict.missing {
-        let _ = writeln!(page, "- Still to measure: {missing}.");
-    }
-    page.push_str("\n| Figure | Measured | Default limit | Holds | Choice limit | Holds |\n|---|---|---|---|---|---|\n");
-    for limit in &verdict.limits {
-        let choice = limit
-            .choice_limit
-            .map_or_else(|| "recorded".to_string(), |choice| choice.to_string());
-        let _ = writeln!(
-            page,
-            "| {} | {:.4} | {:.4} | {} | {choice} | {} |",
-            limit.name,
-            limit.figure,
-            limit.default_limit,
-            holds(limit.default_holds),
-            holds(limit.choice_holds)
-        );
-    }
-    page.push_str("\n| Task | Model | Items | Full precision right | Eight bits right | Difference in points | 95% interval |\n|---|---|---|---|---|---|---|\n");
-    for figure in &verdict.tasks {
-        let _ = writeln!(
-            page,
-            "| {} | {} | {} | {:.1}% | {:.1}% | {:+.2} | {:+.2} to {:+.2} |",
-            figure.task.name(),
-            figure.model.as_deref().unwrap_or("all together"),
-            figure.items,
-            figure.full_right * 100.0,
-            figure.eight_bit_right * 100.0,
-            figure.difference,
-            figure.lowest,
-            figure.highest
-        );
-    }
-    page
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn documents(wrong_in_eight_bits: usize) -> Vec<DocumentResult> {
-        (0..40)
-            .map(|number| DocumentResult {
-                tokens: 8_192,
-                full: (0..15).map(|item| item < 9).collect(),
-                eight_bit: Some(
-                    (0..15)
-                        .map(|item| item < 9 && !(item == 0 && number < wrong_in_eight_bits))
-                        .collect(),
-                ),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_interval_holds_the_difference_and_widens_with_it() {
-        let same = documents(0);
-        let figure = figure_of(Task::Code, None, &[&same]);
-        assert_eq!(
-            (figure.lowest, figure.difference, figure.highest),
-            (0.0, 0.0, 0.0)
-        );
-        assert!((figure.full_right - 0.6).abs() < 1e-12);
-        // Six of 600 items are lost, one in each of six documents.
-        let worse = documents(6);
-        let figure = figure_of(Task::Code, None, &[&worse]);
-        assert!((figure.difference + 1.0).abs() < 1e-12);
-        assert!(figure.lowest < -1.0 && figure.lowest > -2.2, "{figure:?}");
-        assert!(figure.highest > -1.0 && figure.highest < 0.0, "{figure:?}");
-        assert_eq!(figure, figure_of(Task::Code, None, &[&worse]));
-    }
-
-    #[test]
-    fn nothing_passes_before_enough_models_were_measured() {
-        let verdict = verdict_of(&[]);
-        assert!(!verdict.default_passes && !verdict.choice_passes);
-        assert_eq!(verdict.missing.len(), 2);
-        assert!(page_of(&verdict).contains("The default limit does not pass."));
     }
 }

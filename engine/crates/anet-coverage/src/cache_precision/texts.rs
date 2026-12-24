@@ -91,10 +91,49 @@ fn files_below(root: &Path) -> Result<Vec<TextFile>, CoverageError> {
     Ok(files)
 }
 
+/// One file in five is a pilot's, so it asks nothing the test asks too.
+const PILOT_SHARE: usize = 5;
+
+pub(super) fn share_of(files: &[TextFile], is_pilot: bool) -> Vec<&TextFile> {
+    files
+        .iter()
+        .enumerate()
+        .filter(|(number, _)| number.is_multiple_of(PILOT_SHARE) == is_pilot)
+        .map(|(_, file)| file)
+        .collect()
+}
+
 /// The files in an order of their own, so a long text is not all from one
 /// folder.
-pub(super) fn shuffled(files: &[TextFile], seed: u64) -> Vec<&TextFile> {
-    let mut order: Vec<&TextFile> = files.iter().collect();
+pub(super) fn shuffled<'texts>(
+    files: impl IntoIterator<Item = &'texts TextFile>,
+    seed: u64,
+) -> Vec<&'texts TextFile> {
+    let mut order: Vec<&TextFile> = files.into_iter().collect();
     SeededNumbers::new(seed).shuffle(&mut order);
     order
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pilot_and_the_test_share_no_file() {
+        let files: Vec<TextFile> = (0..11)
+            .map(|number| TextFile {
+                name: format!("file {number}"),
+                text: String::new(),
+            })
+            .collect();
+        let names = |is_pilot| -> Vec<&str> {
+            share_of(&files, is_pilot)
+                .iter()
+                .map(|file| file.name.as_str())
+                .collect()
+        };
+        assert_eq!(names(true), ["file 0", "file 5", "file 10"]);
+        assert_eq!(names(false).len(), 8);
+        assert!(names(false).iter().all(|name| !names(true).contains(name)));
+    }
 }

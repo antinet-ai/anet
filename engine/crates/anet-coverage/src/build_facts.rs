@@ -4,6 +4,8 @@ use crate::CoverageError;
 use crate::speed::site_error;
 
 const WORKSPACE_LOCK_FILE: &str = include_str!("../../../Cargo.lock");
+/// What `build.rs` writes behind a commit that is not all there is.
+pub(crate) const UNCOMMITTED: &str = " with uncommitted changes";
 const LM_BINDING_PACKAGE: &str = "anet-lm-sys";
 
 /// The commit the engine was built from, marked when its sources had changes.

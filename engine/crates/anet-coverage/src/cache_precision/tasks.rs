@@ -6,7 +6,7 @@
 
 use super::items::{Document, Task};
 use super::seeded::SeededNumbers;
-use super::texts::{TextFile, Texts, shuffled};
+use super::texts::{TextFile, Texts, share_of, shuffled};
 use super::{code, reasoning, retrieval};
 use crate::speed::site_error;
 use crate::{CoverageError, error_kind};
@@ -46,6 +46,13 @@ pub(super) struct TaskSettings {
     pub(super) is_pilot: bool,
     /// Fewer documents than the test has, for a trial.
     pub(super) documents: Option<usize>,
+}
+
+impl TaskSettings {
+    /// Neither a pilot nor a trial, so its result counts.
+    pub(super) fn is_whole_test(self) -> bool {
+        !self.is_pilot && self.documents.is_none()
+    }
 }
 
 /// The answers to one document's questions: right or wrong, in order.
@@ -260,12 +267,7 @@ fn documents_of(
     task: Task,
     settings: TaskSettings,
 ) -> Result<Vec<(u32, Document)>, CoverageError> {
-    let seed = if settings.is_pilot {
-        PILOT_SEED
-    } else {
-        TEST_SEED
-    };
-    let seed_of = |number: usize| seed ^ ((number as u64 + 1) << 32) ^ ((task as u64) << 24);
+    let seed_of = |number| seed_of(settings.is_pilot, task, number);
     if task == Task::Reasoning {
         let count = settings.documents.unwrap_or(REASONING_PROBLEMS);
         return Ok((0..count)
@@ -286,11 +288,13 @@ fn documents_of(
         None => lengths.collect(),
     };
     let mut documents = Vec::with_capacity(lengths.len());
+    let prose: Vec<&TextFile> = texts.prose.iter().collect();
+    let mut code = share_of(&texts.code, settings.is_pilot);
     for (number, tokens) in lengths.into_iter().enumerate() {
         let first_item = number * QUESTIONS_OF_A_DOCUMENT;
         let document = match task {
             Task::Retrieval => {
-                let prose = text_of(reader, &texts.prose, tokens, seed_of(number))?;
+                let (prose, _) = text_of(reader, &prose, tokens, seed_of(number))?;
                 retrieval::hide_facts(
                     &prose,
                     first_item,
@@ -299,7 +303,7 @@ fn documents_of(
                     &mut SeededNumbers::new(seed_of(number)),
                 )
             }
-            Task::Code => code_document(reader, texts, tokens, first_item, seed_of(number))?,
+            Task::Code => code_document(reader, &mut code, tokens, first_item, seed_of(number))?,
             Task::Reasoning => return Err(site_error("documents", "a problem has no document")),
         };
         let tokens = token_count(reader, &document.text)?;
@@ -308,22 +312,35 @@ fn documents_of(
     Ok(documents)
 }
 
+fn seed_of(is_pilot: bool, task: Task, number: usize) -> u64 {
+    let seed = if is_pilot { PILOT_SEED } else { TEST_SEED };
+    seed ^ ((number as u64 + 1) << 32) ^ ((task as u64) << 24)
+}
+
+/// The seed of a further choice of files, in bits that tell neither a pilot
+/// from the test nor one document from another.
+fn seed_of_attempt(seed: u64, attempt: u64) -> u64 {
+    seed ^ (attempt << 16)
+}
+
 /// A bundle of source files that holds enough of every kind of question;
-/// where the first choice of files does not, the next is tried.
+/// where the first choice of files does not, the next is tried. Its files
+/// are taken out of `files`, so no other bundle can ask the same questions.
 fn code_document(
     reader: &SharedStepContext<'_>,
-    texts: &Texts,
+    files: &mut Vec<&TextFile>,
     tokens: u32,
     first_item: usize,
     seed: u64,
 ) -> Result<Document, CoverageError> {
     for attempt in 0..TRIES_FOR_A_SOURCE {
-        let seed = seed.wrapping_add(attempt);
-        let source = text_of(reader, &texts.code, tokens, seed)?;
+        let seed = seed_of_attempt(seed, attempt);
+        let (source, read) = text_of(reader, files, tokens, seed)?;
         let mut numbers = SeededNumbers::new(seed);
         if let Some(document) =
             code::ask_about(&source, first_item, QUESTIONS_OF_A_DOCUMENT, &mut numbers)
         {
+            files.retain(|file| !read.contains(&file.name.as_str()));
             return Ok(document);
         }
     }
@@ -340,20 +357,23 @@ fn token_count(reader: &SharedStepContext<'_>, text: &str) -> Result<u32, Covera
     u32::try_from(tokens.len()).map_err(|error| site_error("read a text", error))
 }
 
-/// Whole lines of files in a seeded order, up to `tokens` tokens.
-fn text_of(
+/// Whole lines of files in a seeded order, up to `tokens` tokens, and the
+/// names of these files.
+fn text_of<'texts>(
     reader: &SharedStepContext<'_>,
-    files: &[TextFile],
+    files: &[&'texts TextFile],
     tokens: u32,
     seed: u64,
-) -> Result<String, CoverageError> {
+) -> Result<(String, Vec<&'texts str>), CoverageError> {
     let mut text = String::new();
     let mut read = 0;
-    for file in shuffled(files, seed) {
+    let mut names = Vec::new();
+    for file in shuffled(files.iter().copied(), seed) {
+        names.push(file.name.as_str());
         for part in file.text.split_inclusive("\n\n") {
             let part_tokens = token_count(reader, part)?;
             if read + part_tokens > tokens {
-                return Ok(text);
+                return Ok((text, names));
             }
             text.push_str(part);
             read += part_tokens;
@@ -420,4 +440,52 @@ async fn answer(
         .completed()
         .await
         .map_err(|error| site_error("completion", error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn no_two_documents_are_made_from_one_seed() {
+        let mut seeds = HashSet::new();
+        for is_pilot in [true, false] {
+            for task in Task::ALL {
+                for number in 0..REASONING_PROBLEMS {
+                    for attempt in 0..TRIES_FOR_A_SOURCE {
+                        let seed = seed_of_attempt(seed_of(is_pilot, task, number), attempt);
+                        assert!(seeds.insert(seed), "{is_pilot} {task:?} {number} {attempt}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pilot_counts_only_the_answers_that_changed() {
+        let settings = TaskSettings {
+            difficulty: 1,
+            is_pilot: true,
+            documents: None,
+        };
+        let mut result = TaskResult::new(Task::Code, settings);
+        assert!(!result.is_complete());
+        result.is_valid = Some(true);
+        result.documents = vec![
+            DocumentResult {
+                tokens: 1,
+                full: vec![true, true, false],
+                eight_bit: Some(vec![true, false, true]),
+            },
+            DocumentResult {
+                tokens: 1,
+                full: vec![true],
+                eight_bit: None,
+            },
+        ];
+        assert!(!result.is_complete());
+        let pilot = result.pilot();
+        assert_eq!((pilot.items, pilot.changed_between_right_and_wrong), (3, 2));
+    }
 }
