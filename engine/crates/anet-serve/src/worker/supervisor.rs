@@ -29,7 +29,6 @@ use std::time::{Duration, Instant};
 
 const SOURCE: &str = env!("CARGO_PKG_NAME");
 const HELLO_REQUEST: u64 = 0;
-const READY_DEADLINE: Duration = Duration::from_secs(10);
 const UNLOAD_DEADLINE: Duration = Duration::from_secs(30);
 const ORDERLY_EXIT_DEADLINE: Duration = Duration::from_secs(10);
 const EXECUTABLE_BYTE_LIMIT: u64 = 1 << 30;
@@ -1143,7 +1142,7 @@ impl Supervisor {
             &[],
             Some(Pending::Ready(ready_tx)),
         )?;
-        let (version, worker) = match ready_rx.recv_timeout(READY_DEADLINE) {
+        let (version, worker) = match ready_rx.recv_timeout(super::GREETING_DEADLINE) {
             Ok(ready) => ready,
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(connection.gone()),
             Err(mpsc::RecvTimeoutError::Timeout) => {

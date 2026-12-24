@@ -29,7 +29,6 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-const SERVICE_ATTACH_DEADLINE: Duration = Duration::from_secs(10);
 const SERVICE_WATCH_INTERVAL: Duration = Duration::from_millis(500);
 const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
 const EXIT_NO_SERVICE: i32 = 3;
@@ -157,7 +156,7 @@ fn serve() -> Result<(), WorkerError> {
     let lifetime = WorkerLifetime::new();
     let awaiting = lifetime.clone();
     spawn("anet-worker attach deadline", move || {
-        std::thread::sleep(SERVICE_ATTACH_DEADLINE);
+        std::thread::sleep(super::GREETING_DEADLINE);
         if awaiting.state() == super::lifetime::LifetimeState::AwaitingService {
             tracing::error!("no service attached in time, so the worker exits");
             std::process::exit(EXIT_NO_SERVICE);

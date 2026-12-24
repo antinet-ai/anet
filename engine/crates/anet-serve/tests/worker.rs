@@ -553,6 +553,83 @@ async fn a_worker_that_cannot_be_what_it_says_is_refused_at_the_start() {
     );
 }
 
+/// WRK-17: a machine too busy to start the worker at once still gets its
+/// answer. The worker here is a shell script that waits before it becomes
+/// the real one, so this runs on Unix.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worker_that_is_slow_to_start_is_waited_for() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let site = Site::prepare(|_| {});
+    let slow_worker = site.store_root.parent().unwrap().join("slow-worker");
+    std::fs::write(
+        &slow_worker,
+        format!("#!/bin/sh\n/bin/sleep 15\nexec '{WORKER_EXECUTABLE}'\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&slow_worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = common::config(&site, LARGE_BUDGET);
+    config.worker = Some(WorkerConfig {
+        executable: slow_worker,
+        cgroup_directory: None,
+    });
+    let running = Running::start(config).await;
+    let (status, answer) = running
+        .connect()
+        .await
+        .request("POST", "/v1/chat/completions", Some(chat("Say hello.", 4)))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(
+        events_named(&site, &running.log, "worker_exited"),
+        Vec::<serde_json::Value>::new()
+    );
+    running.stop().await;
+}
+
+/// WRK-17: a worker that takes the hello and exits is not waited for. It
+/// reads first, so it cannot be gone before the service greets it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worker_that_exits_unanswered_fails_its_load_without_the_wait() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let site = Site::prepare(|_| {});
+    let script = site.store_root.parent().unwrap().join("leaving-worker");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n/usr/bin/head -c 1 >/dev/null\nexit 7\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = common::config(&site, LARGE_BUDGET);
+    config.worker = Some(WorkerConfig {
+        executable: script,
+        cgroup_directory: None,
+    });
+    let running = Running::start(config).await;
+    let asked = Instant::now();
+    let (status, body) = running
+        .connect()
+        .await
+        .request(
+            "POST",
+            "/v1/models/load",
+            Some(serde_json::json!({ "model": MODEL_NAME })),
+        )
+        .await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"]["type"], "worker_exited");
+    assert!(
+        asked.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert_eq!(events_named(&site, &running.log, "worker_exited").len(), 1);
+    running.stop().await;
+}
+
 /// WRK-7: a worker that sends a frame no worker may send is ended, the
 /// load that waited on it fails with 503, the exit is recorded with the
 /// violation, and the service keeps answering. The fake worker is a shell
@@ -891,9 +968,9 @@ fn a_worker_without_a_service_exits() {
 fn a_worker_nobody_greets_exits_at_its_deadline() {
     let mut silent = HandDrivenWorker::start();
     let started = Instant::now();
-    assert_eq!(silent.exit_code_within(Duration::from_secs(20)), Some(3));
+    assert_eq!(silent.exit_code_within(Duration::from_secs(90)), Some(3));
     assert!(
-        started.elapsed() >= Duration::from_secs(9),
+        started.elapsed() >= Duration::from_secs(44),
         "{:?}",
         started.elapsed()
     );
