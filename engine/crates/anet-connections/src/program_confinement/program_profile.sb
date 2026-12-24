@@ -1,0 +1,24 @@
+(version 1)
+(deny default)
+(allow process-fork)
+(allow signal (target same-sandbox))
+; Another program's arguments and environment stay out of reach only with both of the next two
+; refusals. A filter of syscall numbers must never be added: macOS 26.5 crashes on one.
+(deny process-info*)
+(allow process-info* (target same-sandbox))
+(allow sysctl-read)
+(deny sysctl-read (sysctl-name-prefix "kern.proc"))
+(allow mach-lookup (global-name (param "MARK")))
+(allow file-read* (subpath (param "SCRATCH")))
+(allow file-write* (subpath (param "SCRATCH")))
+(allow file-read* file-write-data
+    (literal "/dev/null")
+    (literal "/dev/zero")
+    (literal "/dev/random")
+    (literal "/dev/urandom"))
+(allow file-read-metadata file-test-existence
+    (literal "/")
+    (literal "/tmp")
+    (literal "/var")
+    (literal "/etc"))
+(allow file-read* (literal "/"))

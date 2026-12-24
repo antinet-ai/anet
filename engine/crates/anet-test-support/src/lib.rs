@@ -640,3 +640,15 @@ pub async fn connect_local(path: &Path) -> std::io::Result<LocalStream> {
         }
     }
 }
+
+/// Writes a program that follows the Model Context Protocol into `folder`
+/// and answers its path. It takes a folder as its argument and reads the
+/// `note.txt` in it; the script says what else its tools do.
+#[cfg(unix)]
+pub fn write_notes_program(folder: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let program = folder.join("notes-program");
+    std::fs::write(&program, include_str!("notes_program.sh")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    program
+}

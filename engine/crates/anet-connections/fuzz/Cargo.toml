@@ -24,3 +24,10 @@ path = "fuzz_targets/database_file.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "program_messages"
+path = "fuzz_targets/program_messages.rs"
+test = false
+doc = false
+bench = false

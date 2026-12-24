@@ -146,7 +146,7 @@ impl Database {
     pub fn tools(&self) -> Vec<ConnectedTool> {
         vec![
             ConnectedTool {
-                name: TABLES_TOOL,
+                name: TABLES_TOOL.to_string(),
                 description: "List the tables of the database with their columns, to see what it \
                               can answer. Call it before the first query, and whenever a \
                               question may be about what the database records. What it does not \
@@ -159,7 +159,7 @@ impl Database {
                 }),
             },
             ConnectedTool {
-                name: QUERY_TOOL,
+                name: QUERY_TOOL.to_string(),
                 description: format!(
                     "Run one SQLite SELECT statement and return its rows, at most {MAX_ROWS}. \
                      Use the table and column names that {TABLES_TOOL} lists."

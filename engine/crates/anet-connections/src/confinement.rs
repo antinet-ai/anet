@@ -75,7 +75,7 @@ pub(crate) fn command_that_reads_only(
 }
 
 #[cfg(target_os = "linux")]
-mod linux {
+pub(crate) mod linux {
     use landlock::{
         ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset,
         RulesetAttr, RulesetCreatedAttr, Scope,
@@ -117,6 +117,53 @@ mod linux {
         libc::SYS_execveat,
     ];
 
+    /// The calls that change what is written about a file, its mode, owner,
+    /// times and attributes, or that report what happens to it. The file
+    /// rules cover none of them, wherever the file is.
+    pub(crate) const CALLS_PAST_THE_FILE_RULES: &[i64] = &[
+        libc::SYS_fchmod,
+        libc::SYS_fchmodat,
+        SYS_FCHMODAT2,
+        libc::SYS_fchown,
+        libc::SYS_fchownat,
+        libc::SYS_utimensat,
+        libc::SYS_setxattr,
+        libc::SYS_lsetxattr,
+        libc::SYS_fsetxattr,
+        libc::SYS_removexattr,
+        libc::SYS_lremovexattr,
+        libc::SYS_fremovexattr,
+        libc::SYS_inotify_init1,
+        libc::SYS_inotify_add_watch,
+        libc::SYS_fanotify_init,
+        libc::SYS_fanotify_mark,
+        SYS_SETXATTRAT,
+        SYS_REMOVEXATTRAT,
+        SYS_FILE_SETATTR,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_chmod,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_chown,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_lchown,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_utime,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_utimes,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_futimesat,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_inotify_init,
+    ];
+    /// Calls and requests that the libc crate does not name everywhere.
+    const SYS_FCHMODAT2: i64 = 452;
+    const SYS_SETXATTRAT: i64 = 463;
+    const SYS_REMOVEXATTRAT: i64 = 466;
+    const SYS_FILE_SETATTR: i64 = 469;
+    /// The requests by which `ioctl` changes a file's attributes, which a
+    /// file opened for reading takes too.
+    const ATTRIBUTE_REQUESTS: [u64; 4] = [0x4008_6602, 0x4004_6602, 0x4008_7602, 0x401c_5820];
+
     /// Commands of `fcntl` that the libc crate does not name.
     pub(crate) const F_SETSIG: i32 = 10;
     pub(crate) const F_SETOWN_EX: i32 = 15;
@@ -149,6 +196,29 @@ mod linux {
     }
 
     pub(crate) fn refuse_calls() -> Result<(), Box<dyn Error>> {
+        refuse(
+            &[&REFUSED_CALLS, CALLS_PAST_THE_FILE_RULES].concat(),
+            vec![
+                (libc::SYS_fcntl, refused_file_commands()?),
+                (libc::SYS_ioctl, attribute_requests()?),
+            ],
+        )
+    }
+
+    pub(crate) fn attribute_requests() -> Result<Vec<SeccompRule>, BackendError> {
+        const REQUEST_ARGUMENT: u8 = 1;
+        ATTRIBUTE_REQUESTS
+            .into_iter()
+            .map(|request| where_argument(REQUEST_ARGUMENT, SeccompCmpOp::Eq, request))
+            .collect()
+    }
+
+    /// The conditions under which each of some calls fails.
+    pub(crate) type RulesOfCalls = Vec<(i64, Vec<SeccompRule>)>;
+
+    /// Makes `calls` fail always and each of `rules` where one of its
+    /// conditions holds, for this process and every one it starts.
+    pub(crate) fn refuse(calls: &[i64], rules: RulesOfCalls) -> Result<(), Box<dyn Error>> {
         #[cfg(target_arch = "x86_64")]
         const ARCHITECTURE: TargetArch = TargetArch::x86_64;
         #[cfg(target_arch = "aarch64")]
@@ -160,7 +230,7 @@ mod linux {
         #[cfg(target_arch = "x86_64")]
         const THIRD_NUMBERS: [i64; 7] = [520, 521, 524, 536, 539, 540, 545];
 
-        let mut refused: Vec<i64> = REFUSED_CALLS.to_vec();
+        let mut refused: Vec<i64> = calls.to_vec();
         #[cfg(target_arch = "x86_64")]
         {
             refused.extend(THIRD_NUMBERS);
@@ -170,16 +240,15 @@ mod linux {
                 .collect();
             refused.extend(second_numbers);
         }
-        let mut rules: BTreeMap<_, _> =
+        let mut refusals: BTreeMap<_, _> =
             refused.into_iter().map(|call| (call, Vec::new())).collect();
-        rules.insert(libc::SYS_fcntl, refused_file_commands()?);
-        #[cfg(target_arch = "x86_64")]
-        rules.insert(
-            libc::SYS_fcntl | SECOND_NUMBER_BIT,
-            refused_file_commands()?,
-        );
+        for (call, conditions) in rules {
+            #[cfg(target_arch = "x86_64")]
+            refusals.insert(call | SECOND_NUMBER_BIT, conditions.clone());
+            refusals.insert(call, conditions);
+        }
         let filter: BpfProgram = SeccompFilter::new(
-            rules,
+            refusals,
             SeccompAction::Allow,
             SeccompAction::Errno(libc::EPERM as u32),
             ARCHITECTURE,
@@ -189,19 +258,27 @@ mod linux {
         Ok(())
     }
 
-    fn refused_file_commands() -> Result<Vec<SeccompRule>, BackendError> {
+    pub(crate) fn refused_file_commands() -> Result<Vec<SeccompRule>, BackendError> {
         const COMMAND_ARGUMENT: u8 = 1;
         REFUSED_FILE_COMMANDS
             .into_iter()
-            .map(|command| {
-                SeccompRule::new(vec![SeccompCondition::new(
-                    COMMAND_ARGUMENT,
-                    SeccompCmpArgLen::Dword,
-                    SeccompCmpOp::Eq,
-                    command as u64,
-                )?])
-            })
+            .map(|command| where_argument(COMMAND_ARGUMENT, SeccompCmpOp::Eq, command as u64))
             .collect()
+    }
+
+    /// Holds where the lower half of one argument compares so to `value`,
+    /// which is the whole of an argument the system reads as a number.
+    pub(crate) fn where_argument(
+        argument: u8,
+        comparison: SeccompCmpOp,
+        value: u64,
+    ) -> Result<SeccompRule, BackendError> {
+        SeccompRule::new(vec![SeccompCondition::new(
+            argument,
+            SeccompCmpArgLen::Dword,
+            comparison,
+            value,
+        )?])
     }
 }
 

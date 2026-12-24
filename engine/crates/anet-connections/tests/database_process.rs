@@ -1,7 +1,8 @@
 //! A database read by a process of its own (specs/0170, CNX-10).
 
 use anet_connections::{
-    CallError, CallLimits, CallResult, DatabaseProcess, ReaderProgram, Source, StopSignal,
+    CallError, CallLimits, CallResult, DatabaseProcess, HelperProgram, ProgramDeaths, Source,
+    StopSignal,
 };
 use rusqlite::Connection;
 use serde_json::json;
@@ -40,7 +41,7 @@ impl Shop {
 }
 
 fn reader_of(path: &std::path::Path) -> DatabaseProcess {
-    let reader = ReaderProgram {
+    let reader = HelperProgram {
         executable: PathBuf::from(env!("CARGO_BIN_EXE_anet-database-reader")),
         arguments: Vec::new(),
     };
@@ -51,6 +52,7 @@ fn limits(max_result_bytes: usize) -> CallLimits {
     CallLimits {
         max_result_bytes,
         stop: StopSignal::after(Duration::from_secs(30)),
+        deaths: ProgramDeaths::default(),
     }
 }
 
@@ -141,6 +143,7 @@ fn a_call_ends_at_its_deadline_and_when_it_is_stopped() {
     let at_deadline = CallLimits {
         max_result_bytes: 4096,
         stop: StopSignal::after(Duration::from_millis(300)),
+        deaths: ProgramDeaths::default(),
     };
     assert_eq!(shop.query(ENDLESS, &at_deadline), Err(CallError::TimedOut));
     let stopped = limits(4096);
@@ -175,7 +178,7 @@ fn a_reader_that_cannot_run_or_answers_nonsense_is_an_error() {
         "/bin/echo"
     });
     for executable in [absent, echo] {
-        let reader = ReaderProgram {
+        let reader = HelperProgram {
             executable,
             arguments: Vec::new(),
         };

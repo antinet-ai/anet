@@ -4,7 +4,7 @@
 //! call starts a process that holds the one database open, can reach nothing else, and ends with
 //! the call. What it answers is checked like anything else from outside.
 
-use crate::call::{CallError, CallLimits, CallResult, ConnectedTool, StopSignal};
+use crate::call::{CallError, CallLimits, CallResult, ConnectedTool, ProgramDeaths, StopSignal};
 use crate::confinement;
 use crate::database::Database;
 use crate::database_file::files_of;
@@ -26,10 +26,11 @@ const TIME_BETWEEN_STOP_CHECKS: Duration = Duration::from_millis(10);
 /// The memory the database library may use for a statement.
 const MAX_LIBRARY_MEMORY_BYTES: i64 = 256 * 1024 * 1024;
 
-/// The executable that calls [`run_database_reader`], with the arguments
-/// that make it do so.
+/// An executable, with the arguments that make it play one part for a
+/// connection: read a database with [`run_database_reader`], or keep a
+/// program.
 #[derive(Debug, Clone)]
-pub struct ReaderProgram {
+pub struct HelperProgram {
     pub executable: PathBuf,
     pub arguments: Vec<OsString>,
 }
@@ -37,7 +38,7 @@ pub struct ReaderProgram {
 /// A connected database whose file is only ever opened by a reader process.
 #[derive(Debug, Clone)]
 pub struct DatabaseProcess {
-    reader: ReaderProgram,
+    reader: HelperProgram,
     path: PathBuf,
 }
 
@@ -54,7 +55,7 @@ struct ReaderRequest {
 type ReaderReply = Result<CallResult, CallError>;
 
 impl DatabaseProcess {
-    pub fn new(reader: ReaderProgram, path: PathBuf) -> Self {
+    pub fn new(reader: HelperProgram, path: PathBuf) -> Self {
         Self { reader, path }
     }
 
@@ -178,6 +179,7 @@ pub fn run_database_reader() -> io::Result<()> {
             &CallLimits {
                 max_result_bytes: request.max_result_bytes,
                 stop: StopSignal::after(request.time_limit),
+                deaths: ProgramDeaths::default(),
             },
         )
     });

@@ -1,4 +1,5 @@
 use super::*;
+use crate::call::ProgramDeaths;
 use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
@@ -16,6 +17,7 @@ fn limits(max_result_bytes: usize) -> CallLimits {
     CallLimits {
         max_result_bytes,
         stop: StopSignal::after(Duration::from_secs(30)),
+        deaths: ProgramDeaths::default(),
     }
 }
 
@@ -219,6 +221,29 @@ fn a_view_cannot_do_what_a_statement_cannot() {
     }
 }
 
+/// The database library panics on such a name inside its callback, catches that and refuses.
+#[test]
+fn a_column_name_that_is_not_text_is_refused_and_ends_nothing() {
+    let sample = Sample::new("CREATE TABLE stock (item TEXT, zzzz TEXT);");
+    let path = sample.place.path().join(DATABASE_NAME);
+    let mut file = fs::read(&path).unwrap();
+    let name = file
+        .windows(4)
+        .position(|bytes| bytes == b"zzzz")
+        .expect("the column is named in the file");
+    file[name..name + 4].fill(0xff);
+    let copy = tempfile::tempdir().unwrap();
+    let database = Database::new(copy.path().canonicalize().unwrap().join("old.db"));
+    fs::write(copy.path().join("old.db"), file).unwrap();
+
+    let ask = |sql: &str| database.call(QUERY_TOOL, &json!({ "sql": sql }), &limits(4096));
+    assert!(ask("SELECT * FROM stock").is_err());
+    assert_eq!(
+        ask("SELECT item FROM stock").unwrap().text,
+        "item\n[No rows.]"
+    );
+}
+
 #[test]
 fn a_virtual_table_is_neither_listed_nor_read() {
     let shop = Sample::new(
@@ -333,6 +358,7 @@ fn an_endless_query_ends_when_the_call_does() {
     let short = CallLimits {
         max_result_bytes: 4096,
         stop: StopSignal::after(Duration::from_millis(200)),
+        deaths: ProgramDeaths::default(),
     };
     assert!(matches!(
         shop.database.call(QUERY_TOOL, &endless, &short),

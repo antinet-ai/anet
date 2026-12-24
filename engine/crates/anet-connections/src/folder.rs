@@ -79,7 +79,7 @@ impl Folder {
     pub fn tools(&self) -> Vec<ConnectedTool> {
         vec![
             ConnectedTool {
-                name: SEARCH_TOOL,
+                name: SEARCH_TOOL.to_string(),
                 description:
                     "Search the text files of the folder, which hold notes, papers, plans \
                               and records of the people who ask. Call it before answering \
@@ -101,7 +101,7 @@ impl Folder {
                 }),
             },
             ConnectedTool {
-                name: READ_TOOL,
+                name: READ_TOOL.to_string(),
                 description: "Read a text file of the folder, whole or from one line to another."
                     .to_string(),
                 parameters: json!({

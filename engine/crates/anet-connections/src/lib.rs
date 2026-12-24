@@ -5,6 +5,7 @@
 
 mod call;
 mod confinement;
+mod connected_program;
 mod connected_source;
 mod database;
 mod database_file;
@@ -13,11 +14,32 @@ mod database_rows;
 mod folder;
 mod folder_files;
 mod passages;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod program_confinement;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod program_dialogue;
+mod program_files;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod program_keeper;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod program_session;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[path = "program_session_elsewhere.rs"]
+mod program_session;
 mod words;
 
-pub use call::{CallError, CallLimits, CallResult, ConnectedTool, Source, StopSignal};
+pub use call::{
+    CallError, CallLimits, CallResult, ConnectedTool, ProgramDeaths, Source, StopSignal,
+};
+pub use connected_program::{ConnectedPrograms, ProgramCap, ProgramSlot};
 pub use connected_source::{ConnectedSource, Contents};
 pub use database::Database;
-pub use database_process::{DatabaseProcess, ReaderProgram, run_database_reader};
+pub use database_process::{DatabaseProcess, HelperProgram, run_database_reader};
 pub use folder::{Folder, FolderContents};
+#[cfg(fuzzing)]
+pub use program_dialogue::speak_with_program;
+pub use program_files::{NamedPaths, readable_places};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use program_keeper::run_program_keeper;
+pub use program_session::StartFailure;
 pub use words::shared_word_count;

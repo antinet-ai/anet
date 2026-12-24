@@ -5,7 +5,7 @@ license = "LicenseRef-Antinet-Proprietary"
 edition = "2024"
 rust-version = "1.95"
 publish = false
-description = "Read-only connections a model answers from: a folder of text files and a database file (specs/0170)"
+description = "Read-only connections a model answers from: a folder of text files, a database file and a local program (specs/0170)"
 
 [dependencies]
 anet-trust = { path = "../anet-trust" }
@@ -16,13 +16,23 @@ serde = { version = "1.0.215", features = ["derive"] }
 serde_json = "1.0.140"
 thiserror = "2.0.3"
 
+# A connected program's private folder.
+tempfile = "3.23.0"
+tracing = "0.1.41"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = "0.2.186"
+# The client of the protocol that connected programs speak, over a pipe only.
+rmcp = { version = "3.17.0", default-features = false, features = ["client", "transport-async-rw"] }
+rustix = { version = "1.1.6", features = ["event", "process", "stdio", "thread"] }
+tokio = { version = "1.43.0", features = ["macros", "net", "rt", "sync", "time"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4.8"
-libc = "0.2.186"
 seccompiler = "0.5.0"
 
 [dev-dependencies]
-tempfile = "3.23.0"
+anet-test-support = { path = "../anet-test-support" }
 
 [lints]
 workspace = true

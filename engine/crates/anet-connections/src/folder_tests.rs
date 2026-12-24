@@ -1,4 +1,5 @@
 use super::*;
+use crate::call::ProgramDeaths;
 use crate::call::StopSignal;
 use std::fs;
 use std::time::Duration;
@@ -8,6 +9,7 @@ fn limits(max_result_bytes: usize) -> CallLimits {
     CallLimits {
         max_result_bytes,
         stop: StopSignal::after(Duration::from_secs(30)),
+        deaths: ProgramDeaths::default(),
     }
 }
 
@@ -136,7 +138,7 @@ fn a_range_of_lines_is_read_and_a_wrong_one_is_refused() {
 #[test]
 fn only_the_listed_tools_exist() {
     let (_place, folder) = folder_with(&[]);
-    let names: Vec<&str> = folder.tools().iter().map(|tool| tool.name).collect();
+    let names: Vec<String> = folder.tools().into_iter().map(|tool| tool.name).collect();
     assert_eq!(names, [SEARCH_TOOL, READ_TOOL]);
     assert!(matches!(
         folder.call("write", &json!({}), &limits(1000)),

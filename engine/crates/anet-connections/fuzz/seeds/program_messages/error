@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":$ID,"result":{"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": true}}, "serverInfo": {"name": "notes", "version": "1"}}}
+
+{"jsonrpc":"2.0","id":$ID,"result":{"tools": [{"name": "read", "description": "Reads.", "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": true}}]}}
+{"jsonrpc":"2.0","id":$ID,"error":{"code":-32602,"message":"no such tool"}}
