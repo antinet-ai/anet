@@ -120,6 +120,28 @@ Sources:
 - The command never cuts another caller's answer: a model that is answering and would have to be loaded again with a longer context is left as it is, and the command says so. `POST /v1/models/unload` takes `"only_when_idle": true` for the same.
 - A file that spells one of the model's control tokens, such as a chat template, ends the conversation with a refusal once the agent has read it.
 
+## Code completion
+
+A code editor sends the text on both sides of the cursor and shows what the model writes between them. `anet editor` opens an address for editors and prints what to enter in each of them.
+
+| Route | Request |
+|---|---|
+| `POST /v1/completions` | `prompt`, and `suffix` for the text after the cursor. Without a `suffix` the prompt is read as it is written, with no chat template and no system text |
+| `POST /api/generate` | `prompt` with `raw: true`, or with a `suffix` that is not empty |
+
+- **Fields.** `/v1/completions` applies `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, `suffix`, `stream` and `stream_options.include_usage`. It writes 16 tokens when `max_tokens` is absent, as the API it follows does, and always takes the likeliest token when `temperature` is absent, since code gains nothing from chance. A field that would change the answer and is not applied is refused by name, while one that is `null` or has the value that changes nothing is accepted. Up to 16 stop texts of 64 bytes are taken.
+- **Limits.** An answer limit above the one the site allows is lowered to it, and an answer that reaches it ends with `length`. A prompt that leaves no room for an answer in the model's context is refused with the figures, and nothing is cut from it. A session may have eight completions in progress, counted apart from its chats.
+- **Loading ahead.** An empty prompt loads the model and answers with no text. A `max_tokens` of 0 reads the prompt and keeps it, so that the completion after it starts sooner.
+- **Which models fill in.** A model needs the marks of a fill-in-the-middle format in its vocabulary and a statement that it was trained on them, because many chat models carry the marks and answer nonsense. The statement comes from the site's setting, the release's catalog or the names in the model's file, in that order. `anet show <model>` says whether a model can fill in and why not, `/v1/models` says it under `text_completion`, and `/api/show` lists the capability `insert`. A model that cannot is refused with `model_cannot_fill_in`; the `suffix` is never ignored.
+- **A model whose file does not say it.** Its owner can: `serve.infill_formats` in the settings (`PUT /v1/settings`) maps a stored model's name to one of `qwen-coder`, `granite-4`, `codegemma`, `starcoder2`, `granite-3.3`, `deepseek-coder` and `code-llama`.
+- **Prompts an editor builds itself.** In a raw prompt the marks are read as marks and everything else as text, so another control token in a file stays text. A raw prompt that holds no mark and spells a control token is refused, since it is a chat prompt sent to the wrong route.
+- **Models without a chat template** load and complete text. They are not offered for chats, and a chat sent to one is refused with the reason.
+- **Beside a chat.** A model whose vocabulary holds such marks keeps room for one completion beside the site's chats, and a completion is answered first. When it does not fit beside a running chat, the chat pauses, and it goes on from where it stood once the completion is done. Where the model has a sliding attention window or a recurrent state, a chat that has begun its answer keeps its place in the context, so the completion waits for it.
+- **Typing on.** The prompt of a completion is kept, also when the editor drops the request, so the next one reads only what was typed and the text after the cursor. A model with a sliding attention window or a recurrent state reads its prompt again each time.
+- **Names.** A catalog model answers to its name with the colon or with the dash of the store.
+
+Prompts and completions are never written to a log.
+
 ## Reranking
 
 `POST /v1/rerank` (also `POST /rerank`) scores each document against a query with a reranker and answers best first, in the request and answer shape retrieval tools already use for reranking:
@@ -196,7 +218,7 @@ The quantisation in a hub reference is the end of the model's file name, such as
 
 On Linux and Windows a personal site also answers apps built for a local model service on `127.0.0.1:11434`: `/api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/api/tags`, `/api/show`, `/api/ps`, `/api/delete` and `/api/version`, translated into the engine's own routes and bounds. The kernel's table of connections names each caller's account, so no key is sent, and a request naming another host, or coming from a web page of another site, is refused with 403. A request option the engine does not apply is refused by name, while `num_ctx`, `num_batch`, `num_gpu`, `main_gpu`, `num_thread`, `use_mmap`, `use_mlock`, `low_vram` and `numa` are accepted without effect, since the site's budget sets them for every caller.
 
-`anet editor` opens one more address on a personal site, `http://127.0.0.1:11435` or the port `--port` names, on every system, for programs that send an API key. It prints the address and, the first time, a key; the site keeps only the key's SHA-256. The address answers `/v1/models`, `/api/tags` and `/api/show` to requests that carry the key as a bearer token and come from this machine under the address's own name, and on Linux and Windows also from the owner's computer account. It does not complete code yet. It stays on when the service starts again, `anet editor --new-key` replaces the key and `anet editor --off` closes the address, both at once for open connections too. The security log records each of these, and refused requests as one count a minute.
+`anet editor` opens one more address on a personal site, `http://127.0.0.1:11435` or the port `--port` names, on every system, for programs that send an API key. It prints the address and, the first time, a key; the site keeps only the key's SHA-256. The address answers `/v1/completions`, `/v1/models`, `/api/tags`, `/api/show` and the completions of `/api/generate` to requests that carry the key as a bearer token and come from this machine under the address's own name, and on Linux and Windows also from the owner's computer account. It prints what to enter in Continue, Zed, Tabby, Twinny, minuet and llama.vscode for the model you name, or for the one in the store that completes code. It stays on when the service starts again, `anet editor --new-key` replaces the key and `anet editor --off` closes the address, both at once for open connections too. The security log records each of these, and refused requests as one count a minute.
 
 ## Thinking budget
 
@@ -239,4 +261,4 @@ An earlier answer's reasoning sent back in a request's history (`reasoning_conte
 | `anet-coverage` | Runs model files through the runtimes and records whether their guarantees hold |
 | `anet-convert` | Quantizes, tokenizes and evaluates GGUF files on the engine's language-model runtime for the [conversion tools](conversion-tools.md) |
 
-Every answer that carries text a model wrote, on `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, `/v1/audio/translations` and a decision's explanation, has the header `anet-content-origin: ai-generated`, as Article 50(2) of the EU AI Act asks. Whoever shows such text to people should tell them it was written by a model where that is not obvious, and disclose it where the text is published to inform the public.
+Every answer that carries text a model wrote, on `/v1/chat/completions`, `/v1/completions`, `/v1/messages`, `/v1/responses`, `/v1/audio/translations` and a decision's explanation, has the header `anet-content-origin: ai-generated`, as Article 50(2) of the EU AI Act asks. Whoever shows such text to people should tell them it was written by a model where that is not obvious, and disclose it where the text is published to inform the public.
