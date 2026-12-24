@@ -4,15 +4,18 @@
 
 mod draft;
 mod prefix_cache;
+mod prefix_entries;
 mod scheduler;
+mod scheduler_admission;
 mod scheduler_state;
 mod scheduler_types;
 
 pub use draft::{DraftTuner, propose_draft};
 pub use prefix_cache::{Continuation, PrefixCache, StoredPrefix, Storing};
+pub use prefix_entries::{EntryKind, Keeping};
 pub use scheduler::Scheduler;
 pub use scheduler_types::{
-    Departure, EndReason, EndedRequest, EntryOutcome, NewRequest, PlannedEntry, PlannedWork,
+    Departure, EndReason, EndedRequest, EntryOutcome, LeavingSequence, NewRequest, PlannedEntry, PlannedWork,
     RequestClass, RequestId, SchedulerSettings, SequenceKeeper, StepPlan, SubmitError,
     WindowLayers,
 };
@@ -21,6 +24,8 @@ pub use scheduler_types::{
 mod scheduler_cache_tests;
 #[cfg(test)]
 mod scheduler_chunk_tests;
+#[cfg(test)]
+mod scheduler_completion_tests;
 #[cfg(test)]
 mod scheduler_departure_tests;
 #[cfg(test)]

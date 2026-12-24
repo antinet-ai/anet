@@ -144,6 +144,7 @@ fn engine_with(model: &Arc<Model>, max_draft_tokens: u32) -> Result<ModelEngine,
             prompt_chunk_beside_answers: 256,
             max_draft_tokens,
             cache: anet_explain::memory::CacheChoice::FULL,
+            completion_only: false,
         },
     )
     .map_err(|error| site_error("engine", crate::error_kind(&error)))

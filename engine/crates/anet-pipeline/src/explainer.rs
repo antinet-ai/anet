@@ -120,6 +120,7 @@ impl ModelExplainer {
                 prompt_chunk_beside_answers: PROMPT_CHUNK,
                 max_draft_tokens: 0,
                 cache: anet_explain::memory::CacheChoice::FULL,
+                completion_only: false,
             },
         )?;
         Ok(Self {

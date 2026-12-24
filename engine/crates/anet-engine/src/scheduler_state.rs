@@ -2,13 +2,41 @@
 
 use std::time::Duration;
 
-use crate::scheduler_types::{NewRequest, PlannedEntry, PlannedWork};
+use crate::scheduler_types::{NewRequest, PlannedEntry, PlannedWork, RequestId};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Waiting {
     pub(crate) request: NewRequest,
     pub(crate) arrived_at: Duration,
     pub(crate) arrival_number: u64,
+    pub(crate) place: PlaceInQueue,
+}
+
+/// How a request came to wait, which decides when it may go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaceInQueue {
+    Ordinary,
+    /// Suspended for a completion, whose end it waits for. No other standard
+    /// request takes the sequence it had (specs/0172, FIM-33).
+    BehindCompletion {
+        completion: RequestId,
+        since: Duration,
+        sequence: u32,
+    },
+    /// That completion has ended.
+    Next { sequence: u32 },
+}
+
+impl Waiting {
+    /// The sequence kept for the request.
+    pub(crate) fn kept_sequence(&self) -> Option<u32> {
+        match self.place {
+            PlaceInQueue::Ordinary => None,
+            PlaceInQueue::BehindCompletion { sequence, .. } | PlaceInQueue::Next { sequence } => {
+                Some(sequence)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -24,6 +52,9 @@ pub(crate) struct Running {
     pub(crate) prompt_tokens_read: u32,
     pub(crate) decoded_tokens: u32,
     pub(crate) cancelled: bool,
+    /// How long it must still compute before it may be suspended for a
+    /// completion (specs/0172, FIM-33).
+    pub(crate) undisturbed_for: Duration,
 }
 
 impl Running {

@@ -603,6 +603,7 @@ mod tests {
             kv_on_recurrent_layers: false,
         }
     }
+            holds_infill_marks: false,
 
     /// MEM-4 on the coverage record of gemma-3-1b-it at a context of 2048:
     /// The runtime logged 8 MiB for the 4 dense layers and 44 MiB for the 22
@@ -649,6 +650,7 @@ mod tests {
             kv_on_recurrent_layers: false,
         };
         assert_eq!(
+            holds_infill_marks: false,
             chat_memory(&shape, 2048, 1, FlashAttention::On).kv,
             224 * MIB
         );

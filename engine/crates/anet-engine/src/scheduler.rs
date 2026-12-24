@@ -5,19 +5,33 @@
 
 use std::time::Duration;
 
-use crate::scheduler_state::{Running, Waiting};
+use crate::scheduler_state::{PlaceInQueue, Running, Waiting};
 use crate::scheduler_types::{
     Departure, EndReason, EndedRequest, EntryOutcome, NewRequest, PlannedWork, RequestClass,
     RequestId, SchedulerSettings, SequenceKeeper, StepPlan, SubmitError,
 };
 
+/// The most prompt tokens a step reads for standard requests while a
+/// completion waits or runs (specs/0172, FIM-34).
+const PROMPT_CHUNK_BESIDE_COMPLETIONS: u32 = 128;
+
 pub struct Scheduler {
-    settings: SchedulerSettings,
-    waiting: Vec<Waiting>,
-    running: Vec<Running>,
+    pub(crate) settings: SchedulerSettings,
+    pub(crate) waiting: Vec<Waiting>,
+    pub(crate) running: Vec<Running>,
     arrivals: u64,
-    admissions: u64,
+    pub(crate) admissions: u64,
     last_step_was_exact: bool,
+    pub(crate) last_step: LastStep,
+    another_model_has_a_completion: bool,
+}
+
+/// The requests of the last planned step and when it was planned, from
+/// which the time each has computed is counted.
+#[derive(Default)]
+pub(crate) struct LastStep {
+    pub(crate) planned_at: Duration,
+    pub(crate) requests: Vec<RequestId>,
 }
 
 impl Scheduler {
@@ -29,7 +43,15 @@ impl Scheduler {
             arrivals: 0,
             admissions: 0,
             last_step_was_exact: false,
+            last_step: LastStep::default(),
+            another_model_has_a_completion: false,
         }
+    }
+
+    /// Whether another model of this process has a completion waiting or
+    /// running (specs/0172, FIM-34).
+    pub fn note_completions_of_other_models(&mut self, has_a_completion: bool) {
+        self.another_model_has_a_completion = has_a_completion;
     }
 
     pub fn waiting_count(&self) -> usize {
@@ -47,7 +69,7 @@ impl Scheduler {
         if request.prompt_tokens == 0 {
             return Err(SubmitError::NothingToRead);
         }
-        if request.output_limit == 0 {
+        if request.output_limit == 0 && request.class != RequestClass::Completion {
             return Err(SubmitError::NoOutputAllowed);
         }
         let needed = u64::from(request.prompt_cells) + 1;
@@ -59,8 +81,7 @@ impl Scheduler {
         }
         // A request that a free sequence is ready for does not wait, so
         // it is not counted against the queue (SCH-8).
-        let free_sequences =
-            (self.settings.sequence_count as usize).saturating_sub(self.running.len());
+        let free_sequences = self.free_sequences_for(request.class).count();
         if self.waiting.len() >= self.settings.max_waiting as usize + free_sequences {
             return Err(SubmitError::QueueFull {
                 waiting: self.settings.max_waiting,
@@ -70,6 +91,7 @@ impl Scheduler {
             request,
             arrived_at: now,
             arrival_number: self.arrivals,
+            place: PlaceInQueue::Ordinary,
         });
         self.arrivals += 1;
         Ok(())
@@ -119,17 +141,25 @@ impl Scheduler {
         keeper: &mut dyn SequenceKeeper,
     ) -> Option<StepPlan> {
         let mut plan = StepPlan::default();
+        self.count_time_computed(now);
         self.drop_cancelled(keeper);
-        self.admit_waiting(now, keeper);
+        self.admit_waiting(now, &mut plan, keeper);
 
         let has_exact = self.has_running(RequestClass::Exact);
-        let has_standard = self.has_running(RequestClass::Standard);
-        let exact_step = has_exact && (!has_standard || !self.last_step_was_exact);
+        let has_others = self
+            .running
+            .iter()
+            .any(|running| running.request.class != RequestClass::Exact);
+        let exact_step = has_exact && (!has_others || !self.last_step_was_exact);
         if exact_step {
             self.plan_exact_step(&mut plan, keeper);
-        } else if has_standard {
-            self.plan_standard_step(&mut plan, keeper);
+        } else if has_others {
+            self.plan_shared_step(&mut plan, keeper);
         }
+        self.last_step = LastStep {
+            planned_at: now,
+            requests: plan.entries.iter().map(|entry| entry.request).collect(),
+        };
 
         let nothing_to_do =
             plan.entries.is_empty() && plan.suspended.is_empty() && plan.ended.is_empty();
@@ -166,6 +196,12 @@ impl Scheduler {
                 Some(EntryOutcome::PromptRead { tokens }) => {
                     let remaining = running.request.prompt_tokens - running.prompt_positions_held();
                     running.prompt_tokens_read += tokens.min(remaining);
+                    if running.request.output_limit == 0 && running.is_decoding() {
+                        ended.push(EndedRequest {
+                            request: entry.request,
+                            reason: EndReason::OutputLimit,
+                        });
+                    }
                 }
                 Some(EntryOutcome::Decoded { tokens }) => {
                     let remaining = running.request.output_limit - running.decoded_tokens;
@@ -193,7 +229,7 @@ impl Scheduler {
         ended
     }
 
-    fn knows(&self, request: RequestId) -> bool {
+    pub(crate) fn knows(&self, request: RequestId) -> bool {
         self.waiting
             .iter()
             .any(|waiting| waiting.request.id == request)
@@ -228,12 +264,12 @@ impl Scheduler {
     /// The cells a request holds or has kept free for it: its prompt, and
     /// the larger of its answer so far and its output reserve. A cached
     /// prefix is counted too, although its cells may be shared.
-    fn claimed_cells(&self, request: &NewRequest, decoded_tokens: u32) -> u64 {
+    pub(crate) fn claimed_cells(&self, request: &NewRequest, decoded_tokens: u32) -> u64 {
         u64::from(request.prompt_cells)
             + u64::from(decoded_tokens.max(self.output_reserve_of(request)))
     }
 
-    fn free_cells(&self, keeper: &dyn SequenceKeeper) -> u64 {
+    pub(crate) fn free_cells(&self, keeper: &dyn SequenceKeeper) -> u64 {
         let claimed: u64 = self
             .running
             .iter()
@@ -246,21 +282,13 @@ impl Scheduler {
 
     /// The free cells once cached prefixes have been evicted to make up to
     /// `wanted` of them.
-    fn free_cells_evicting_for(&self, wanted: u64, keeper: &mut dyn SequenceKeeper) -> u64 {
+    pub(crate) fn free_cells_evicting_for(&self, wanted: u64, keeper: &mut dyn SequenceKeeper) -> u64 {
         let free = self.free_cells(keeper);
         if wanted > free {
             keeper.release_cached_cells(wanted - free);
             return self.free_cells(keeper);
         }
         free
-    }
-
-    fn free_sequence(&self) -> Option<u32> {
-        (0..self.settings.sequence_count).find(|sequence| {
-            self.running
-                .iter()
-                .all(|running| running.sequence != *sequence)
-        })
     }
 
     fn remove_running(
@@ -290,60 +318,6 @@ impl Scheduler {
         }
     }
 
-    /// SCH-6, SCH-7 and SCH-9. A request past the waiting limit that does
-    /// not fit stops the admission of everything behind it.
-    fn admit_waiting(&mut self, now: Duration, keeper: &mut dyn SequenceKeeper) {
-        if self.free_sequence().is_none() {
-            return;
-        }
-        let waiting_limit = self.settings.waiting_limit;
-        let is_overdue =
-            |waiting: &Waiting| now.saturating_sub(waiting.arrived_at) >= waiting_limit;
-        let mut order: Vec<(Waiting, u32)> = self
-            .waiting
-            .iter()
-            .map(|waiting| (*waiting, keeper.cached_prefix_of(waiting.request.id)))
-            .collect();
-        order.sort_by_key(|(waiting, cached_prefix)| {
-            let overdue = is_overdue(waiting);
-            (
-                !overdue,
-                !overdue && waiting.request.class != RequestClass::Exact,
-                if overdue { 0 } else { u32::MAX - cached_prefix },
-                waiting.arrival_number,
-            )
-        });
-        for (candidate, _) in order {
-            let Some(sequence) = self.free_sequence() else {
-                break;
-            };
-            let claim = self.claimed_cells(&candidate.request, 0);
-            if claim > self.free_cells_evicting_for(claim, keeper) {
-                if is_overdue(&candidate) {
-                    break;
-                }
-                continue;
-            }
-            self.waiting
-                .retain(|waiting| waiting.request.id != candidate.request.id);
-            let cached_prefix_tokens = keeper
-                .start_sequence(candidate.request.id, sequence)
-                .min(candidate.request.prompt_tokens - 1);
-            self.running.push(Running {
-                request: candidate.request,
-                arrived_at: candidate.arrived_at,
-                arrival_number: candidate.arrival_number,
-                admission_number: self.admissions,
-                sequence,
-                cached_prefix_tokens,
-                prompt_tokens_read: 0,
-                decoded_tokens: 0,
-                cancelled: false,
-            });
-            self.admissions += 1;
-        }
-    }
-
     fn plan_exact_step(&mut self, plan: &mut StepPlan, keeper: &mut dyn SequenceKeeper) {
         let Some(exact) = self
             .running
@@ -367,17 +341,17 @@ impl Scheduler {
     }
 
     /// SCH-4: every decoding request first, then prompt chunks within one
-    /// chunk limit for the whole step.
-    fn plan_standard_step(&mut self, plan: &mut StepPlan, keeper: &mut dyn SequenceKeeper) {
+    /// chunk limit for the whole step, completions' before the others'.
+    fn plan_shared_step(&mut self, plan: &mut StepPlan, keeper: &mut dyn SequenceKeeper) {
         let decoding: Vec<RequestId> = self
-            .standard_by_admission()
+            .sharing_steps()
             .iter()
             .filter(|running| running.is_decoding())
             .map(|running| running.request.id)
             .collect();
         self.free_cells_for_decoding(&decoding, plan, keeper);
 
-        let still_running = self.standard_by_admission();
+        let still_running = self.sharing_steps();
         let decoding_now = still_running
             .iter()
             .filter(|running| running.is_decoding())
@@ -400,6 +374,8 @@ impl Scheduler {
                         .unwrap_or(0)
                         .min(self.settings.max_draft_tokens)
                 });
+        let most_standard_prompt_tokens = self.most_standard_prompt_tokens();
+        let mut standard_prompt_tokens = 0;
         let mut decoded_tokens = 0;
         for running in still_running.iter().filter(|running| running.is_decoding()) {
             let tokens_left_after_this_one =
@@ -415,12 +391,21 @@ impl Scheduler {
             .iter()
             .filter(|running| !running.is_decoding())
         {
-            if prompt_budget == 0 {
+            let is_standard = running.request.class == RequestClass::Standard;
+            let budget = if is_standard {
+                prompt_budget.min(most_standard_prompt_tokens - standard_prompt_tokens)
+            } else {
+                prompt_budget
+            };
+            if budget == 0 {
                 break;
             }
-            let entry = running.read_prompt_entry(prompt_budget);
+            let entry = running.read_prompt_entry(budget);
             if let PlannedWork::ReadPrompt { tokens } = entry.work {
                 prompt_budget -= tokens;
+                if is_standard {
+                    standard_prompt_tokens += tokens;
+                }
             }
             plan.entries.push(entry);
         }
@@ -447,15 +432,34 @@ impl Scheduler {
         }
     }
 
-    fn standard_by_admission(&self) -> Vec<Running> {
-        let mut standard: Vec<Running> = self
+    fn most_standard_prompt_tokens(&self) -> u32 {
+        let is_completion = |request: &NewRequest| request.class == RequestClass::Completion;
+        let has_a_completion = self.another_model_has_a_completion
+            || self.waiting.iter().any(|waiting| is_completion(&waiting.request))
+            || self.running.iter().any(|running| is_completion(&running.request));
+        if has_a_completion {
+            PROMPT_CHUNK_BESIDE_COMPLETIONS
+        } else {
+            u32::MAX
+        }
+    }
+
+    /// The requests computed together, completions first, each kind in the
+    /// order of admission.
+    fn sharing_steps(&self) -> Vec<Running> {
+        let mut sharing: Vec<Running> = self
             .running
             .iter()
-            .filter(|running| running.request.class == RequestClass::Standard)
+            .filter(|running| running.request.class != RequestClass::Exact)
             .copied()
             .collect();
-        standard.sort_by_key(|running| running.admission_number);
-        standard
+        sharing.sort_by_key(|running| {
+            (
+                running.request.class != RequestClass::Completion,
+                running.admission_number,
+            )
+        });
+        sharing
     }
 
     /// Makes room for the next token of each of `decoding` (SCH-10): cached
@@ -489,7 +493,9 @@ impl Scheduler {
                 .max_by_key(|running| running.admission_number)
                 .copied();
             match most_recent_standard {
-                Some(victim) if self.running.len() > 1 => self.suspend(victim, plan, keeper),
+                Some(victim) if self.running.len() > 1 => {
+                    self.suspend(victim, PlaceInQueue::Ordinary, plan, keeper);
+                }
                 _ => {
                     let without_a_cell: Vec<RequestId> = self
                         .running
@@ -515,8 +521,20 @@ impl Scheduler {
         })
     }
 
-    fn suspend(&mut self, victim: Running, plan: &mut StepPlan, keeper: &mut dyn SequenceKeeper) {
-        self.remove_running(victim.request.id, Departure::Suspended, keeper);
+    pub(crate) fn suspend(
+        &mut self,
+        victim: Running,
+        place: PlaceInQueue,
+        plan: &mut StepPlan,
+        keeper: &mut dyn SequenceKeeper,
+    ) {
+        let how = match place {
+            PlaceInQueue::Ordinary => Departure::Suspended,
+            PlaceInQueue::BehindCompletion { .. } | PlaceInQueue::Next { .. } => {
+                Departure::MadeRoom
+            }
+        };
+        self.remove_running(victim.request.id, how, keeper);
         plan.suspended.push(victim.request.id);
         self.waiting.push(Waiting {
             request: NewRequest {
@@ -527,6 +545,7 @@ impl Scheduler {
             },
             arrived_at: victim.arrived_at,
             arrival_number: victim.arrival_number,
+            place,
         });
     }
 }

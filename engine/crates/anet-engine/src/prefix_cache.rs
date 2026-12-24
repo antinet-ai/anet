@@ -5,6 +5,13 @@
 //! is and which to drop. The longest stored prefix of a prompt is found by
 //! comparing it with each entry, position by position.
 
+use crate::prefix_entries::{Entry, EntryKind, Keeping, Limits};
+use crate::scheduler_types::RequestId;
+
+/// The most completions kept for one owner: the last and the one before
+/// (specs/0172, FIM-29).
+const MOST_COMPLETIONS_OF_ONE_OWNER: usize = 2;
+
 /// The fewest equal positions worth restoring a stored state for.
 const FEWEST_POSITIONS_WORTH_RESTORING: usize = 16;
 
@@ -43,28 +50,24 @@ pub struct Storing {
 }
 
 #[derive(Debug)]
-struct Entry<K> {
-    owner: String,
-    keys: Vec<K>,
-    handle: u64,
-    bytes: u64,
-    last_used: u64,
-    /// A position before the entry's end that the runtime can also
-    /// continue the state from (specs/0129, RPR-2).
-    rewind_position: Option<usize>,
-}
-
-#[derive(Debug)]
 pub struct PrefixCache<K> {
     entries: Vec<Entry<K>>,
     /// Bytes the runtime holds for rewind points whose sequences have not
     /// ended, counted against the limit like a stored state (RPR-4).
     pending_bytes: u64,
-    byte_limit: u64,
-    entry_limit: usize,
+    limits: Limits,
+    /// The entries that waiting requests go on from, which nothing pushes
+    /// out (specs/0172, FIM-32).
+    holds: Vec<(RequestId, u64)>,
     continuation: Continuation,
     next_handle: u64,
     uses: u64,
+}
+
+#[derive(Default)]
+struct Tally {
+    entries: usize,
+    bytes: u64,
 }
 
 fn common_prefix<K: PartialEq>(left: &[K], right: &[K]) -> usize {
@@ -87,12 +90,28 @@ impl<K: PartialEq> PrefixCache<K> {
         Self {
             entries: Vec::new(),
             pending_bytes: 0,
-            byte_limit,
-            entry_limit: entry_limit as usize,
+            limits: Limits::shared(byte_limit, entry_limit as usize),
+            holds: Vec::new(),
             continuation,
             next_handle: 0,
             uses: 0,
         }
+    }
+
+    /// Lets completions take the whole store, for a model that serves
+    /// nothing else, or their share of it only (specs/0172, FIM-29).
+    pub fn set_completion_only(&mut self, completion_only: bool) {
+        let Limits { bytes, entries, .. } = self.limits;
+        self.limits = if completion_only {
+            Limits {
+                bytes,
+                entries,
+                completion_bytes: bytes,
+                completion_entries: entries,
+            }
+        } else {
+            Limits::shared(bytes, entries)
+        };
     }
 
     /// The bytes charged for the stored states, their rewind points and
@@ -206,88 +225,202 @@ impl<K: PartialEq> PrefixCache<K> {
             .then_some(longest_shared_run as u32)
     }
 
-    /// The handle to keep a sequence of `owner` under, holding `keys` in a
-    /// state of `bytes` bytes, or `None` when it is not kept: the store
-    /// keeps nothing, the state alone is larger than the store, or the
-    /// owner already has all of it stored (HPS-3, HPS-6). An entry of the
-    /// owner that the new one extends is replaced by it, where the model
-    /// continues at any position. Room is then made
-    /// by dropping least recently used entries, the owner's own first, so
-    /// one principal cannot push another's out while it has entries of its
-    /// own (PCH-10).
+    /// Keeps a chat's sequence, as [`Self::keep`] does.
     pub fn store(&mut self, owner: &str, keys: Vec<K>, bytes: u64) -> Option<Storing> {
-        self.store_with_rewind_point(owner, keys, bytes, None)
+        self.keep(owner, keys, bytes, Keeping::chat())
     }
 
-    /// As [`Self::store`], for a state the runtime can also continue from
-    /// `rewind_position`, a position before its end; `bytes` counts the
-    /// rewind point too (specs/0129, RPR-2 and RPR-4).
-    pub fn store_with_rewind_point(
+    /// The handle to keep a sequence of `owner` under, holding `keys` in a
+    /// state of `bytes` bytes, rewind point included, or `None` when it is
+    /// not kept: there is no room to make for it, or the owner already has
+    /// all of it stored (HPS-3, HPS-6). An entry of the owner that the new
+    /// one extends is replaced by it, where the model continues at any
+    /// position. Room is then made by dropping least recently used entries,
+    /// the owner's own first, so one principal cannot push another's out
+    /// while it has entries of its own (PCH-10). Completions and chats keep
+    /// to their shares (specs/0172, FIM-29).
+    pub fn keep(
         &mut self,
         owner: &str,
         keys: Vec<K>,
         bytes: u64,
-        rewind_position: Option<u32>,
+        keeping: Keeping,
     ) -> Option<Storing> {
-        if keys.is_empty() || self.entry_limit == 0 || bytes > self.byte_limit {
+        let Keeping {
+            kind,
+            rewind_position,
+            held_for,
+        } = keeping;
+        if keys.is_empty() {
             return None;
         }
         let rewind_position = rewind_position
             .map(|position| position as usize)
             .filter(|position| *position < keys.len());
-        let already_stored = self.entries.iter().any(|entry| {
+        let already_stored = self.entries.iter().find(|entry| {
             entry.owner == owner
+                && entry.kind == kind
                 && common_prefix(&entry.keys, &keys) == keys.len()
                 && (self.continuation == Continuation::AtAnyPosition
                     || entry.keys.len() == keys.len())
         });
-        if already_stored {
+        if let Some(entry) = already_stored {
+            self.holds
+                .extend(held_for.map(|request| (request, entry.handle)));
             return None;
         }
+        if !self.can_make_room_for(kind, bytes) {
+            return None;
+        }
+        let handle = self.next_handle;
+        self.next_handle += 1;
         let mut dropped = Vec::new();
         // Where a state serves only its end, the entry a longer one
         // extends still serves prompts that part from it there.
         if self.continuation == Continuation::AtAnyPosition {
             let extended = self.entries.iter().position(|entry| {
-                entry.owner == owner && common_prefix(&entry.keys, &keys) == entry.keys.len()
+                entry.owner == owner
+                    && entry.kind == kind
+                    && common_prefix(&entry.keys, &keys) == entry.keys.len()
             });
             if let Some(index) = extended {
-                dropped.push(self.entries.remove(index).handle);
+                let replaced = self.entries.remove(index).handle;
+                for (_, held) in &mut self.holds {
+                    if *held == replaced {
+                        *held = handle;
+                    }
+                }
+                dropped.push(replaced);
             }
         }
-        while self.entries.len() >= self.entry_limit
-            || self.held_bytes().saturating_add(bytes) > self.byte_limit
-        {
-            dropped.push(self.drop_least_recently_used(owner)?);
-        }
+        dropped.extend(self.make_room_for(owner, kind, bytes)?);
         self.uses += 1;
-        let handle = self.next_handle;
-        self.next_handle += 1;
         self.entries.push(Entry {
             owner: owner.to_string(),
+            kind,
             keys,
             handle,
             bytes,
             last_used: self.uses,
             rewind_position,
         });
+        self.holds.extend(held_for.map(|request| (request, handle)));
         Some(Storing { handle, dropped })
     }
 
-    /// Drops the least recently used entry, one of `owner`'s own where it
-    /// has any (PCH-10), and returns its handle.
-    fn drop_least_recently_used(&mut self, owner: &str) -> Option<u64> {
-        let least_recently_used_of = |entries: &[Entry<K>], only_owner: Option<&str>| {
-            entries
+    /// Whether states of `bytes` bytes each could all be held for requests
+    /// that wait (specs/0172, FIM-32).
+    pub fn can_hold_all(&self, bytes: &[u64]) -> bool {
+        let fixed = self.tally(|entry| {
+            entry.kind == EntryKind::Completion || self.is_held(entry.handle)
+        });
+        fixed.entries + bytes.len() <= self.limits.entries
+            && bytes
                 .iter()
-                .enumerate()
-                .filter(|(_, entry)| only_owner.is_none_or(|owner| entry.owner == owner))
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(index, _)| index)
-        };
-        let dropped_index = least_recently_used_of(&self.entries, Some(owner))
-            .or_else(|| least_recently_used_of(&self.entries, None))?;
-        Some(self.entries.remove(dropped_index).handle)
+                .fold(fixed.bytes.saturating_add(self.pending_bytes), |sum, bytes| {
+                    sum.saturating_add(*bytes)
+                })
+                <= self.limits.bytes
+    }
+
+    /// Ends the holds of every request that `still_waits` denies.
+    pub fn keep_holds_where(&mut self, still_waits: impl Fn(RequestId) -> bool) {
+        self.holds.retain(|(request, _)| still_waits(*request));
+    }
+
+    fn is_held(&self, handle: u64) -> bool {
+        self.holds.iter().any(|(_, held)| *held == handle)
+    }
+
+    fn tally(&self, counted: impl Fn(&Entry<K>) -> bool) -> Tally {
+        self.entries
+            .iter()
+            .filter(|entry| counted(entry))
+            .fold(Tally::default(), |tally, entry| Tally {
+                entries: tally.entries + 1,
+                bytes: tally.bytes.saturating_add(entry.bytes),
+            })
+    }
+
+    /// Whether an entry of `kind` may push `entry` out: chats push out no
+    /// completion, and nothing pushes out what a waiting request goes on
+    /// from.
+    fn may_push_out(&self, kind: EntryKind, entry: &Entry<K>) -> bool {
+        (kind == EntryKind::Completion || entry.kind == EntryKind::Chat)
+            && !self.is_held(entry.handle)
+    }
+
+    fn can_make_room_for(&self, kind: EntryKind, bytes: u64) -> bool {
+        let staying = self.tally(|entry| !self.may_push_out(kind, entry));
+        let fits_the_store = staying.entries < self.limits.entries
+            && staying
+                .bytes
+                .saturating_add(self.pending_bytes)
+                .saturating_add(bytes)
+                <= self.limits.bytes;
+        let fits_the_share = kind == EntryKind::Chat
+            || (self.limits.completion_entries > 0 && bytes <= self.limits.completion_bytes);
+        fits_the_store && fits_the_share
+    }
+
+    /// Drops what stands in the way of an entry of `bytes` bytes. A
+    /// completion first makes its room among completions, up to their
+    /// share, and then among chats.
+    fn make_room_for(&mut self, owner: &str, kind: EntryKind, bytes: u64) -> Option<Vec<u64>> {
+        let mut dropped = Vec::new();
+        if kind == EntryKind::Completion {
+            let is_completion = |entry: &Entry<K>| entry.kind == EntryKind::Completion;
+            while self
+                .tally(|entry| is_completion(entry) && entry.owner == owner)
+                .entries
+                >= MOST_COMPLETIONS_OF_ONE_OWNER
+            {
+                dropped.push(self.drop_least_recently_used(owner, is_completion)?);
+            }
+            loop {
+                let completions = self.tally(is_completion);
+                if completions.entries < self.limits.completion_entries
+                    && completions.bytes.saturating_add(bytes) <= self.limits.completion_bytes
+                {
+                    break;
+                }
+                dropped.push(self.drop_least_recently_used(owner, is_completion)?);
+            }
+        }
+        while self.entries.len() >= self.limits.entries
+            || self.held_bytes().saturating_add(bytes) > self.limits.bytes
+        {
+            let of_a_chat = self
+                .drop_least_recently_used(owner, |entry| entry.kind == EntryKind::Chat)
+                .or_else(|| {
+                    if kind == EntryKind::Completion {
+                        self.drop_least_recently_used(owner, |entry| {
+                            entry.kind == EntryKind::Completion
+                        })
+                    } else {
+                        None
+                    }
+                });
+            dropped.push(of_a_chat?);
+        }
+        Some(dropped)
+    }
+
+    /// Drops the least recently used entry that `may_go` allows and no
+    /// waiting request goes on from, one of `owner`'s own where it has any
+    /// (PCH-10), and returns its handle.
+    fn drop_least_recently_used(
+        &mut self,
+        owner: &str,
+        may_go: impl Fn(&Entry<K>) -> bool,
+    ) -> Option<u64> {
+        let (index, _) = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| may_go(entry) && !self.is_held(entry.handle))
+            .min_by_key(|(_, entry)| (entry.owner != owner, entry.last_used))?;
+        Some(self.entries.remove(index).handle)
     }
 
     /// Counts `bytes` that the runtime is about to hold for a rewind
@@ -296,12 +429,18 @@ impl<K: PartialEq> PrefixCache<K> {
     /// counted, when the store keeps nothing or cannot make the room
     /// (specs/0129, RPR-4).
     pub fn hold_pending(&mut self, owner: &str, bytes: u64) -> Option<Vec<u64>> {
-        if self.entry_limit == 0 || bytes > self.byte_limit.saturating_sub(self.pending_bytes) {
+        let staying = self.tally(|entry| !self.may_push_out(EntryKind::Chat, entry));
+        let staying_bytes = staying.bytes.saturating_add(self.pending_bytes);
+        if self.limits.entries == 0
+            || staying_bytes.saturating_add(bytes) > self.limits.bytes
+        {
             return None;
         }
         let mut dropped = Vec::new();
-        while self.held_bytes().saturating_add(bytes) > self.byte_limit {
-            dropped.push(self.drop_least_recently_used(owner)?);
+        while self.held_bytes().saturating_add(bytes) > self.limits.bytes {
+            dropped.push(
+                self.drop_least_recently_used(owner, |entry| entry.kind == EntryKind::Chat)?,
+            );
         }
         self.pending_bytes += bytes;
         Some(dropped)
@@ -317,6 +456,7 @@ impl<K: PartialEq> PrefixCache<K> {
     /// keep or could not restore.
     pub fn forget(&mut self, handle: u64) {
         self.entries.retain(|entry| entry.handle != handle);
+        self.holds.retain(|(_, held)| *held != handle);
     }
 
     /// Drops every entry of `owner` and returns their handles (PCH-8).
@@ -329,6 +469,7 @@ impl<K: PartialEq> PrefixCache<K> {
             }
             true
         });
+        self.holds.retain(|(_, held)| !dropped.contains(held));
         dropped
     }
 }
@@ -336,6 +477,10 @@ impl<K: PartialEq> PrefixCache<K> {
 #[cfg(test)]
 #[path = "prefix_cache_rewind_tests.rs"]
 mod rewind_tests;
+
+#[cfg(test)]
+#[path = "prefix_cache_share_tests.rs"]
+mod share_tests;
 
 #[cfg(test)]
 mod tests {

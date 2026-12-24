@@ -11,6 +11,13 @@ fn keys(text: &str) -> Vec<char> {
     text.chars().collect()
 }
 
+fn rewound_from(rewind_position: u32) -> Keeping {
+    Keeping {
+        rewind_position: Some(rewind_position),
+        ..Keeping::chat()
+    }
+}
+
 /// A store of a model that continues at an end only, holding the state of
 /// `PROMPT` followed by `ANSWER` with a rewind point one position before
 /// the prompt's end.
@@ -18,11 +25,11 @@ fn store_with_one_answered_prompt() -> (PrefixCache<char>, Storing) {
     let mut cache = PrefixCache::new(1000, 4, Continuation::AtItsEndOnly);
     let rewind_position = PROMPT.len() as u32 - 1;
     let storing = cache
-        .store_with_rewind_point(
+        .keep(
             OWNER,
             keys(&format!("{PROMPT}{ANSWER}")),
             100,
-            Some(rewind_position),
+            rewound_from(rewind_position),
         )
         .expect("the state is stored");
     (cache, storing)
@@ -88,7 +95,7 @@ fn a_prompt_that_parts_before_the_rewind_position_finds_nothing() {
 fn a_rewind_position_at_or_past_the_end_is_not_kept() {
     let mut cache = PrefixCache::new(1000, 4, Continuation::AtItsEndOnly);
     cache
-        .store_with_rewind_point(OWNER, keys(PROMPT), 100, Some(PROMPT.len() as u32))
+        .keep(OWNER, keys(PROMPT), 100, rewound_from(PROMPT.len() as u32))
         .expect("the state is stored");
     let longer = format!("{PROMPT}!");
 
@@ -111,7 +118,7 @@ fn a_rewind_position_at_or_past_the_end_is_not_kept() {
 fn a_model_that_continues_anywhere_ignores_the_rewind_position() {
     let mut cache = PrefixCache::new(1000, 4, Continuation::AtAnyPosition);
     cache
-        .store_with_rewind_point(OWNER, keys(&format!("{PROMPT}{ANSWER}")), 100, Some(20))
+        .keep(OWNER, keys(&format!("{PROMPT}{ANSWER}")), 100, rewound_from(20))
         .expect("the state is stored");
 
     assert_eq!(

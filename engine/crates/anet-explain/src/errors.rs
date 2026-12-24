@@ -194,6 +194,9 @@ pub enum InitWorkerError {
     #[error("The worker thread could not be started: {0}")]
     Spawn(#[source] std::io::Error),
 
+    #[error("Could not read the infill marks of the vocabulary: {0}")]
+    InfillMarks(String),
+
     #[error("Could not look up the thinking markers in the vocabulary: {0}")]
     ThinkingMarkers(String),
 
@@ -219,6 +222,10 @@ pub enum Refusal {
         "A message spells a control token of the model, which only the chat template may write, so the conversation was refused"
     )]
     ControlTokenInContent,
+    #[error(
+        "The model's file has no chat template, so it takes no conversation; it answers text completions only"
+    )]
+    NoChatTemplate,
     #[error("The model carries no projector, so it takes no image or audio (specs/0026, VIS-1)")]
     MediaNotSupported,
     #[error("The model's projector reads no {kind}")]
@@ -494,6 +501,9 @@ pub(crate) enum EngineRequestError {
     Render(#[from] RenderError),
 
     #[error(transparent)]
+    Prompt(#[from] TokenizationError),
+
+    #[error(transparent)]
     Shift(#[from] ShiftError),
 
     #[error(transparent)]
@@ -550,6 +560,12 @@ pub enum TokenizationError {
 
     #[error("{0}")]
     Refused(#[source] Refusal),
+
+    #[error("The model's vocabulary does not hold {mark}, which its fill-in-the-middle prompt needs")]
+    MarkMissing { mark: &'static str },
+
+    #[error("The model's vocabulary joins a character with the text after it, so the text after a mark cannot be read apart")]
+    JoinedLoneCharacter,
 
     #[error("The projector could not tokenize the conversation with its media: {0}")]
     Media(#[from] anet_lm::mtmd::MtmdTokenizeError),

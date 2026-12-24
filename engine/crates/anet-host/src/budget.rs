@@ -3,6 +3,7 @@
 //! and the chat worker runs in the idle scheduling class so the vendor's
 //! software is never slowed by inference.
 
+use crate::completions::OpenCompletions;
 use crate::errors::BudgetError;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,6 +25,7 @@ pub struct EngineBudget {
     threads: NonZeroU32,
     reserved_bytes: Mutex<u64>,
     computes_at_normal_priority: AtomicBool,
+    open_completions: OpenCompletions,
 }
 
 impl EngineBudget {
@@ -47,6 +49,7 @@ impl EngineBudget {
             threads,
             reserved_bytes: Mutex::new(0),
             computes_at_normal_priority: AtomicBool::new(false),
+            open_completions: OpenCompletions::default(),
         }))
     }
 
@@ -72,6 +75,10 @@ impl EngineBudget {
             ComputePriority::Idle => enter_idle_class(),
             ComputePriority::Normal => Ok(()),
         }
+    }
+
+    pub(crate) fn open_completions(&self) -> &OpenCompletions {
+        &self.open_completions
     }
 
     pub fn memory_bytes(&self) -> u64 {

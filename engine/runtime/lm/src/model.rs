@@ -384,6 +384,22 @@ impl LmModel {
         Ok(buffer)
     }
 
+    /// The text of a token as the vocabulary holds it, before any decoding,
+    /// or `None` where it is not UTF-8 or the token is not in the vocabulary.
+    #[must_use]
+    pub fn token_text(&self, token: LmToken) -> Option<&str> {
+        if !(0..self.n_vocab()).contains(&token.0) {
+            return None;
+        }
+        // SAFETY: the vocabulary owns the string for as long as the model
+        // lives, and the token was checked against its size.
+        let text = unsafe {
+            let text = anet_lm_sys::lm_vocab_get_text(self.vocab_ptr(), token.0);
+            std::ffi::CStr::from_ptr(text)
+        };
+        text.to_str().ok()
+    }
+
     /// Get the type of a token.
     ///
     /// # Panics

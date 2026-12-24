@@ -98,7 +98,7 @@ impl LoadReservation {
     ) -> Result<Self, MemoryError> {
         let rollback_token_bytes = match serving.context_use {
             ContextUse::Chat { sequences, .. } if shape.recurrent_rollback_is_exact() => {
-                recurrent_snapshot_bytes(shape, sequences.get(), 1)
+                recurrent_snapshot_bytes(shape, shape.context_sequences(sequences).get(), 1)
             }
             _ => 0,
         };

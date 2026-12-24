@@ -8,9 +8,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anet_engine::{
-    DraftTuner, NewRequest, RequestClass, RequestId, Scheduler, SchedulerSettings, SubmitError,
-    WindowLayers,
+    DraftTuner, NewRequest, RequestClass, RequestId, Scheduler, SchedulerSettings,
+    SubmitError, WindowLayers,
 };
+use anet_host::CompletionShare;
 use anet_lm::token::LmToken;
 use serde_json::Value;
 use tracing::error;
@@ -21,7 +22,9 @@ use crate::context_facts::ContextFacts;
 use crate::context_shift::shifted_messages;
 use crate::engine_loop::{Command, EngineSettings, EngineStats};
 use crate::engine_request::{ActiveRequest, AnswerReaders, CacheUse};
-use crate::errors::{EngineRequestError, InitWorkerError, Refusal, SharedStepError, ToolCallError};
+use crate::errors::{
+    EngineRequestError, InitWorkerError, Refusal, SelectTemplateError, SharedStepError, ToolCallError,
+};
 use crate::llm::{FlashAttention, Model};
 use crate::memory::ContextLayout;
 use crate::own_tool_format::{OwnToolFormat, TemplateSettings};
@@ -31,6 +34,7 @@ use crate::reasoning_split::{
 };
 use crate::shared_steps::SharedStepContext;
 use crate::template::{select_template, ChatTemplate, ChatTemplateContext};
+use crate::text_prompt::VocabularyMarks;
 use crate::token_selection::{ThinkingGate, ThinkingMarkers};
 use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
 use crate::tool_conversation::{
@@ -53,6 +57,9 @@ fn draft_limit(has_recurrent_layers: bool, rollback_tokens: u32, max_draft_token
 
 #[path = "engine_steps.rs"]
 mod steps;
+
+#[path = "text_requests.rs"]
+pub mod text_requests;
 
 /// A request the scheduler took, with what its answer is read with.
 struct AcceptedRequest {
@@ -106,13 +113,20 @@ pub(crate) struct EngineThread<'model> {
     context: SharedStepContext<'model>,
     scheduler: Scheduler,
     active: HashMap<RequestId, ActiveRequest>,
+    /// Those of `active` that are text completions (specs/0172).
+    completions: HashSet<RequestId>,
     /// The requests handed to a grammar thread and not back yet. Such a
     /// request is in neither `active` nor the scheduler, so a cancel finds
     /// it here (specs/0120, LCS-17).
     compiling_grammar: HashSet<RequestId>,
     prefix_store: PrefixStore,
     tokenizer: Tokenizer<'model>,
-    chat_template: ChatTemplate,
+    /// `None` for a model that answers text completions only (specs/0172,
+    /// FIM-23).
+    chat_template: Option<ChatTemplate>,
+    /// The infill marks of the vocabulary, each of which ends a completion.
+    infill_marks: VocabularyMarks,
+    completion_share: CompletionShare,
     thinking_markers: Option<ThinkingMarkers>,
     reasoning_format: Option<ReasoningFormat>,
     tool_format: Option<LoadedToolFormat>,
@@ -139,14 +153,22 @@ impl<'model> EngineThread<'model> {
         parked: Option<PrefixStore>,
     ) -> Result<Self, InitWorkerError> {
         let model: &'model Model = shared_model;
-        let chat_template = select_template(&model.language_model)?;
+        let chat_template = match select_template(&model.language_model) {
+            Ok(template) => Some(template),
+            Err(SelectTemplateError::ChatTemplate(
+                anet_lm::ChatTemplateError::MissingTemplate,
+            )) => None,
+            Err(error) => return Err(error.into()),
+        };
+        let infill_marks = VocabularyMarks::of(&model.language_model)
+            .map_err(|error| InitWorkerError::InfillMarks(error.to_string()))?;
         let shape = model.shape();
         let has_recurrent_layers = shape.has_recurrent_layers();
         let running_sequences = settings.sequence_count.get();
         let flash_attention = FlashAttention::for_placement(model.placement);
         let layout = ContextLayout::chat(
             settings.context_cells,
-            settings.sequence_count,
+            shape.context_sequences(settings.sequence_count),
             flash_attention,
         )
         .with_precision(settings.cache.precision);
@@ -160,12 +182,14 @@ impl<'model> EngineThread<'model> {
             micro_batch: context.micro_batch_tokens(),
             beside_recurrent_layers: has_recurrent_layers,
         });
-        let prefix_store = match parked {
+        let mut prefix_store = match parked {
             Some(parked) => parked,
             None => PrefixStore::new(model, settings.prefix_store_bytes, settings.stored_prefixes)?,
         };
+        prefix_store.set_completion_only(settings.completion_only || chat_template.is_none());
         let scheduler = Scheduler::new(SchedulerSettings {
             sequence_count: running_sequences,
+            has_completion_sequence: context.sequence_count() > running_sequences,
             context_cells: context.context_cells(),
             max_waiting: settings.max_waiting,
             waiting_limit: settings.waiting_limit,
@@ -181,22 +205,30 @@ impl<'model> EngineThread<'model> {
         });
         let thinking_markers = ThinkingMarkers::of(&model.language_model)
             .map_err(|error| InitWorkerError::ThinkingMarkers(error.to_string()))?;
-        let reasoning_format = ReasoningFormat::of(
-            &model.language_model,
-            chat_template.source(),
-            thinking_markers,
-        )
-        .map_err(|error| InitWorkerError::ThinkingMarkers(error.to_string()))?;
-        let tool_format = LoadedToolFormat::of(model, &chat_template, thinking_markers)?;
+        let (reasoning_format, tool_format) = match &chat_template {
+            Some(chat_template) => (
+                ReasoningFormat::of(
+                    &model.language_model,
+                    chat_template.source(),
+                    thinking_markers,
+                )
+                .map_err(|error| InitWorkerError::ThinkingMarkers(error.to_string()))?,
+                LoadedToolFormat::of(model, chat_template, thinking_markers)?,
+            ),
+            None => (None, None),
+        };
         Ok(Self {
             context,
             scheduler,
             active: HashMap::new(),
+            completions: HashSet::new(),
             compiling_grammar: HashSet::new(),
             prefix_store,
             tokenizer: Tokenizer::new(&model.language_model)
                 .with_projector(model.projector_context()),
             chat_template,
+            infill_marks,
+            completion_share: CompletionShare::of(&model.budget),
             thinking_markers,
             reasoning_format,
             tool_format,
@@ -299,6 +331,7 @@ impl<'model> EngineThread<'model> {
                     }
                 }
             }
+            Command::CompleteText(command) => self.complete_text(*command),
             Command::Count { request, reply } => {
                 let counted = self
                     .render(&request, false)
@@ -483,17 +516,26 @@ impl<'model> EngineThread<'model> {
         let output_limit = request
             .max_response_tokens
             .map_or(cells_after_prompt, NonZeroU32::get);
+        self.submit(NewRequest {
+            id,
+            class,
+            prompt_tokens,
+            prompt_cells,
+            output_limit,
+        })?;
+        Ok(AcceptedRequest {
+            prompt,
+            answer_token_limit: output_limit,
+            token_selector,
+            reasoning,
+            calls,
+            shared_head_end,
+        })
+    }
+
+    fn submit(&mut self, request: NewRequest) -> Result<(), EngineRequestError> {
         self.scheduler
-            .submit(
-                NewRequest {
-                    id,
-                    class,
-                    prompt_tokens,
-                    prompt_cells,
-                    output_limit,
-                },
-                self.started_at.elapsed(),
-            )
+            .submit(request, self.started_at.elapsed())
             .map_err(|error| match error {
                 SubmitError::QueueFull { waiting } => EngineRequestError::QueueFull { waiting },
                 SubmitError::NeverFits { needed, .. } => {
@@ -503,15 +545,7 @@ impl<'model> EngineThread<'model> {
                     })
                 }
                 other => EngineRequestError::Scheduler(other.to_string()),
-            })?;
-        Ok(AcceptedRequest {
-            prompt,
-            answer_token_limit: output_limit,
-            token_selector,
-            reasoning,
-            calls,
-            shared_head_end,
-        })
+            })
     }
 
     /// The conversation with tools the request is answered from, and the
@@ -569,12 +603,15 @@ impl<'model> EngineThread<'model> {
         if let Some((format, tools)) = self.tool_conversation(request) {
             return self.render_with_tools(format, tools, request, shorten_to_fit);
         }
+        let Some(chat_template) = &self.chat_template else {
+            return Err(EngineRequestError::Refused(Refusal::NoChatTemplate));
+        };
         let template_context =
             ChatTemplateContext::new(request.template_variables.clone().unwrap_or_default())
                 .with_reasoning_effort(request.sampler_config.reasoning_effort());
         let render_messages = |messages: &[Message]| {
             self.tokenizer.tokenize_conversation(
-                &self.chat_template,
+                chat_template,
                 messages,
                 &template_context,
                 &request.media,

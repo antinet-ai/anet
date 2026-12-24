@@ -1,0 +1,317 @@
+//! Text completions through the engine (specs/0172, FIM-11 to FIM-18,
+//! FIM-23, FIM-29 to FIM-33 and FIM-35).
+
+use super::*;
+use crate::chat::{AnswerPiece, CompletionStart};
+use crate::errors::Refusal;
+use crate::infill::InfillFormat;
+use crate::memory::CacheChoice;
+use crate::sampler_config::SamplerPresets;
+use crate::small_models::{
+    model_with_tokens, model_without_template, CONTROL_TOKEN, USER_DEFINED_TOKEN,
+};
+use crate::test_utils;
+use crate::text_prompt::TextPrompt;
+
+const OWNER: &str = "an-editor";
+const MARKS: [&str; 3] = ["<fim_prefix>", "<fim_suffix>", "<fim_middle>"];
+const FUNCTION: &str = "/* Adds two numbers and returns their sum to the caller. */\n\
+    int add(int first, int second) {\n    int sum = first + second;\n    ";
+
+fn settings(context_cells: u32, sequence_count: u32) -> EngineSettings {
+    EngineSettings {
+        context_cells,
+        sequence_count: NonZeroU32::new(sequence_count).expect("non-zero"),
+        stored_prefixes: 8,
+        prefix_store_bytes: 512 << 20,
+        max_waiting: 8,
+        waiting_limit: Duration::from_secs(30),
+        output_reserve_cells: 64,
+        prompt_chunk_beside_answers: 256,
+        max_draft_tokens: 0,
+        cache: CacheChoice::FULL,
+        completion_only: false,
+    }
+}
+
+fn raw(text: &str) -> TextPrompt {
+    TextPrompt::Raw {
+        text: text.to_string(),
+    }
+}
+
+fn around(before: &str, after: &str) -> TextPrompt {
+    TextPrompt::Around {
+        before: before.to_string(),
+        after: after.to_string(),
+        format: InfillFormat::named("qwen-coder").expect("a format of the table"),
+    }
+}
+
+fn completion(prompt: TextPrompt, max_response_tokens: u32) -> TextCompletionRequest {
+    TextCompletionRequest {
+        owner: OWNER.to_string(),
+        prompt,
+        sampler_config: SamplerPresets::greedy(),
+        max_response_tokens,
+        fresh_context: false,
+    }
+}
+
+fn chat(user_message: &str, max_tokens: u32) -> CompletionRequest {
+    CompletionRequest {
+        system_prompt: None,
+        history: Vec::new(),
+        user_message: user_message.to_string(),
+        tools: None,
+        media: Vec::new(),
+        sampler_config: SamplerPresets::greedy(),
+        max_response_tokens: NonZeroU32::new(max_tokens),
+        template_variables: None,
+        fresh_context: false,
+        refuse_without_room_for: None,
+        owner: "a-person".to_string(),
+    }
+}
+
+struct Answer {
+    start: CompletionStart,
+    text: String,
+    pieces: Vec<AnswerPiece>,
+    tokens: usize,
+    ended_at_context_limit: bool,
+}
+
+async fn read(running: EngineCompletion) -> Result<Answer, RequestError> {
+    let mut completion = running.completion;
+    let start = completion.started.await.expect("the engine is up")?;
+    let mut pieces = Vec::new();
+    while let Some(piece) = completion.stream.next_token().await {
+        pieces.push(piece);
+    }
+    Ok(Answer {
+        start,
+        text: completion.stream.completed().await.expect("an answer"),
+        tokens: pieces.len(),
+        pieces,
+        ended_at_context_limit: completion.stream.ended_at_context_limit(),
+    })
+}
+
+fn engine_of(model: Arc<Model>, settings: EngineSettings) -> ModelEngine {
+    ModelEngine::start(model, settings).expect("the engine starts")
+}
+
+#[tokio::test]
+async fn a_raw_prompt_is_continued_without_a_chat_template() {
+    let model = test_utils::load_test_model();
+    let written = "The capital of France is";
+    let expected = model
+        .language_model
+        .tokenize(written, false, false)
+        .expect("tokens");
+    let engine = engine_of(model, settings(1024, 1));
+    let answer = read(engine.complete_text(completion(raw(written), 8)))
+        .await
+        .expect("an answer");
+    assert_eq!(answer.start.prompt_tokens as usize, expected.len());
+    assert!(answer.text.contains("Paris"), "{:?}", answer.text);
+    assert_eq!(answer.tokens, 8);
+}
+
+#[tokio::test]
+async fn a_limit_of_zero_reads_and_keeps_the_prompt() {
+    let engine = engine_of(test_utils::load_test_model(), settings(1024, 1));
+    let warm = read(engine.complete_text(completion(raw(FUNCTION), 0)))
+        .await
+        .expect("an answer");
+    assert_eq!((warm.text.as_str(), warm.tokens), ("", 0));
+    assert_eq!(warm.start.cached_tokens, 0);
+    let answer = read(engine.complete_text(completion(raw(FUNCTION), 4)))
+        .await
+        .expect("an answer");
+    assert_eq!(answer.start.cached_tokens, answer.start.prompt_tokens - 1);
+    assert_eq!(answer.tokens, 4);
+}
+
+/// FIM-35, for each of the ways the completion before it may have ended.
+#[tokio::test]
+async fn a_warm_completion_reads_little_more_than_was_typed() {
+    let engine = engine_of(test_utils::load_test_model(), settings(2048, 1));
+    let after = "\n}\n\nint main(void) {\n    return add(1, 2);\n}\n";
+    let long_function = FUNCTION.repeat(8);
+    let mut before = long_function.clone();
+    read(engine.complete_text(completion(around(&before, after), 8)))
+        .await
+        .expect("an answer");
+    let suffix_tokens = test_utils::load_test_model()
+        .language_model
+        .tokenize(after, false, false)
+        .expect("tokens")
+        .len() as u32;
+    for typed in ["re", "tu", "rn ", "sum"] {
+        before.push_str(typed);
+        let running = engine.complete_text(completion(around(&before, after), 8));
+        let answer = if typed == "tu" {
+            let request = running.request;
+            let start = running
+                .completion
+                .started
+                .await
+                .expect("the engine is up")
+                .expect("the prompt is read");
+            engine.cancel(request);
+            start
+        } else {
+            read(running).await.expect("an answer").start
+        };
+        let tokens_read = answer.prompt_tokens - answer.cached_tokens;
+        assert!(
+            tokens_read <= typed.len() as u32 + suffix_tokens + 16,
+            "{tokens_read} tokens were read after {typed:?} was typed"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_without_room_for_one_token_is_refused_with_the_figures() {
+    let model = model_with_tokens(&[]);
+    let engine = engine_of(model, settings(256, 1));
+    let letters = |count: usize| raw(&"a".repeat(count));
+    // The vocabulary puts its opening token and a space before the letters.
+    let refused = read(engine.complete_text(completion(letters(254), 4))).await;
+    assert_eq!(
+        refused.err(),
+        Some(RequestError::Refused(Refusal::NoRoomForTheAnswer {
+            tokens: 257,
+            context: 256,
+        }))
+    );
+    let answer = read(engine.complete_text(completion(letters(248), 64)))
+        .await
+        .expect("an answer");
+    assert_eq!(answer.start.prompt_tokens, 250);
+    assert!(answer.ended_at_context_limit);
+    assert!((6..=7).contains(&answer.tokens), "{}", answer.tokens);
+}
+
+#[tokio::test]
+async fn a_model_without_a_chat_template_completes_and_refuses_a_chat() {
+    let marks = MARKS.map(|mark| (mark, CONTROL_TOKEN));
+    let engine = engine_of(model_without_template(&marks), settings(512, 1));
+    let answer = read(engine.complete_text(completion(raw("abc"), 4)))
+        .await
+        .expect("an answer");
+    assert_eq!(answer.start.prompt_tokens, 5);
+    let refused = read(engine.complete(chat("hello", 4), RequestClass::Standard)).await;
+    assert_eq!(
+        refused.err(),
+        Some(RequestError::Refused(Refusal::NoChatTemplate))
+    );
+    let counted = engine.count(chat("hello", 4)).await.expect("a reply");
+    assert_eq!(counted, Err(RequestError::Refused(Refusal::NoChatTemplate)));
+}
+
+/// FIM-17: the token the model chooses is given the text of a mark in a
+/// second model with the same weights.
+#[tokio::test]
+async fn a_completion_ends_at_a_mark_and_never_shows_it() {
+    const FURTHER: usize = 1500;
+    let names: Vec<String> = (0..FURTHER).map(|index| format!("[w{index}]")).collect();
+    let plain: Vec<(&str, i32)> = names
+        .iter()
+        .map(|name| (name.as_str(), USER_DEFINED_TOKEN))
+        .collect();
+    let prompts = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
+    let engine = engine_of(model_with_tokens(&plain), settings(512, 1));
+    let mut found = None;
+    for prompt in prompts {
+        let answer = read(engine.complete_text(completion(raw(prompt), 8)))
+            .await
+            .expect("an answer");
+        if let Some(name) = names.iter().find(|name| answer.text.contains(name.as_str())) {
+            found = Some((prompt, name.clone(), answer.text));
+            break;
+        }
+    }
+    drop(engine);
+    let (prompt, name, whole) = found.expect("one of the prompts is answered with a further token");
+    let marked: Vec<(&str, i32)> = plain
+        .iter()
+        .map(|(text, token_type)| {
+            let text = if *text == name { MARKS[2] } else { *text };
+            (text, *token_type)
+        })
+        .collect();
+    let engine = engine_of(model_with_tokens(&marked), settings(512, 1));
+    let answer = read(engine.complete_text(completion(raw(prompt), 8)))
+        .await
+        .expect("an answer");
+    let before_the_mark = whole.split(&name).next().expect("a first part");
+    assert_eq!(answer.text, before_the_mark);
+    assert!(answer.tokens < 8);
+}
+
+/// FIM-30 and FIM-32: with one ordinary sequence taken by a chat that
+/// fills most of the context, a completion is answered in the middle of it,
+/// and the chat's answer is the one it gives undisturbed.
+#[tokio::test]
+async fn a_chat_makes_room_for_a_completion_and_ends_complete() {
+    let model = test_utils::load_test_model();
+    let long_chat = format!(
+        "{}Count from 1 to 90, one number per line, without stopping.",
+        "Tray one holds the letters and tray two holds the parcels. ".repeat(42)
+    );
+    let engine = engine_of(Arc::clone(&model), settings(1024, 1));
+    let undisturbed = read(engine.complete(chat(&long_chat, 200), RequestClass::Standard))
+        .await
+        .expect("an answer");
+    drop(engine);
+
+    let engine = engine_of(model, settings(1024, 1));
+    let mut chatting = engine.complete(chat(&long_chat, 200), RequestClass::Standard);
+    let start = chatting
+        .completion
+        .started
+        .await
+        .expect("the engine is up")
+        .expect("the chat starts");
+    let mut pieces = Vec::new();
+    for _ in 0..5 {
+        pieces.extend(chatting.completion.stream.next_token().await);
+    }
+    let long_function = FUNCTION.repeat(14);
+    let completed = read(engine.complete_text(completion(around(&long_function, "\n}"), 8)))
+        .await
+        .expect("the completion is answered");
+    assert!(
+        start.prompt_tokens + 64 + completed.start.prompt_tokens + 8 > 1024,
+        "both fit, so nothing was suspended: {} and {} tokens",
+        start.prompt_tokens,
+        completed.start.prompt_tokens
+    );
+    assert!(
+        !chatting.completion.stream.has_ended(),
+        "the chat ended before the completion"
+    );
+    let pieces_before = pieces.len();
+    while let Some(piece) = chatting.completion.stream.next_token().await {
+        pieces.push(piece);
+    }
+    assert!(pieces.len() > pieces_before, "the chat had ended already");
+    assert_eq!(pieces, undisturbed.pieces);
+}
+
+#[tokio::test]
+async fn another_callers_completion_starts_from_nothing_of_this_one() {
+    let engine = engine_of(test_utils::load_test_model(), settings(1024, 1));
+    read(engine.complete_text(completion(raw(FUNCTION), 2)))
+        .await
+        .expect("an answer");
+    let other = TextCompletionRequest {
+        owner: "another-editor".to_string(),
+        ..completion(raw(FUNCTION), 2)
+    };
+    let answer = read(engine.complete_text(other)).await.expect("an answer");
+    assert_eq!(answer.start.cached_tokens, 0);
+}

@@ -12,11 +12,17 @@ pub enum RequestClass {
     /// first (SCH-6) and computed in steps that hold nothing else (REP-1).
     Exact,
     Standard,
+    /// Text for the place where a person types: admitted before standard
+    /// requests, which make room for it (specs/0172, FIM-30 to FIM-34).
+    Completion,
 }
 
 #[derive(Debug, Clone)]
 pub struct SchedulerSettings {
     pub sequence_count: u32,
+    /// Whether the context has one sequence more, after the others, that
+    /// completions alone may use (specs/0172, FIM-30).
+    pub has_completion_sequence: bool,
     pub context_cells: u32,
     /// The most requests that may wait; one more is refused (SCH-8).
     pub max_waiting: u32,
@@ -80,7 +86,8 @@ pub struct NewRequest {
     /// positions, so fitting is counted in cells and reading progress in positions (specs/0144,
     /// LCF-12).
     pub prompt_cells: u32,
-    /// The most tokens the answer may have.
+    /// The most tokens the answer may have. A completion may have none: it
+    /// ends once its prompt is read (specs/0172, FIM-12).
     pub output_limit: u32,
 }
 
@@ -91,11 +98,22 @@ pub enum Departure {
     Ended,
     /// It was suspended to free cells and will ask for its prefix again.
     Suspended,
+    /// It was suspended for a completion and goes on from what its sequence
+    /// holds (specs/0172, FIM-32).
+    MadeRoom,
     /// Its caller left before the answer ended; the positions it read serve
     /// that caller's next request (specs/0172, FIM-28).
     Abandoned,
     /// It failed, or its model is being unloaded; nothing of it is kept.
     Cancelled,
+}
+
+/// A sequence with what it holds for a request that is to leave it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeavingSequence {
+    pub request: RequestId,
+    pub sequence: u32,
+    pub positions: u32,
 }
 
 /// What the runtime does for the scheduler when requests take and leave
@@ -116,6 +134,9 @@ pub trait SequenceKeeper {
     /// Takes `sequence`, holding `positions` positions, back from
     /// `request`, and leaves it empty.
     fn end_sequence(&mut self, request: RequestId, sequence: u32, positions: u32, how: Departure);
+    /// Whether all of `leaving`, suspended now, would go on from what their
+    /// sequences hold (specs/0172, FIM-32).
+    fn can_keep_all(&mut self, leaving: &[LeavingSequence]) -> bool;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

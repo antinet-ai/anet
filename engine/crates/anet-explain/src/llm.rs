@@ -326,13 +326,14 @@ impl Model {
         self.reserved_bytes
     }
 
-    /// What a context of `n_ctx` tokens on this model will reserve.
+    /// What a context of `n_ctx` tokens for one request at a time will
+    /// reserve on this model.
     pub fn context_memory(&self, n_ctx: u32) -> Result<memory::ContextMemory, MemoryError> {
         memory::context_memory(
             &self.shape,
             &memory::ContextLayout::chat(
                 n_ctx,
-                NonZeroU32::MIN,
+                self.shape.context_sequences(NonZeroU32::MIN),
                 FlashAttention::for_placement(self.placement),
             ),
         )

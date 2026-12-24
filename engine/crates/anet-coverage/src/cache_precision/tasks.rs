@@ -246,6 +246,7 @@ pub(super) fn start_engine(
             prompt_chunk_beside_answers: 256,
             max_draft_tokens: 0,
             cache,
+            completion_only: false,
         },
     )
     .map_err(|error| site_error("engine", error_kind(&error)))?;

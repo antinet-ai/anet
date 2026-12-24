@@ -85,6 +85,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             prompt_chunk_beside_answers: 256,
             max_draft_tokens: 8,
             cache: anet_explain::memory::CacheChoice::FULL,
+            completion_only: false,
         },
     )?;
     let mut completion = engine

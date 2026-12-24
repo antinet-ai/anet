@@ -179,6 +179,7 @@ async fn tracing_at_trace_level_holds_no_message_content() {
             prompt_chunk_beside_answers: 256,
             max_draft_tokens: 8,
             cache: anet_explain::memory::CacheChoice::FULL,
+            completion_only: false,
         },
     )
     .unwrap();

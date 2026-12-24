@@ -221,6 +221,7 @@ fn measure(
             prompt_chunk_beside_answers: 256,
             max_draft_tokens: 0,
             cache: anet_explain::memory::CacheChoice::FULL,
+            completion_only: false,
         },
     )
     .map_err(|error| site_error("engine", error_kind(&error)))?;

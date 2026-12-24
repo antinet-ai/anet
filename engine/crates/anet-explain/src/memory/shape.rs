@@ -5,7 +5,10 @@
 //! window, which have no key-value cache, which are recurrent, and the
 //! recurrent state sizes (specs/0022, MEM-4).
 
+use std::num::NonZeroU32;
+
 use crate::errors::MemoryError;
+use crate::infill::holds_infill_marks;
 use anet_gguf::GgufHeader;
 
 /// Architectures whose `create_memory` returns no memory at all: encoders
@@ -92,6 +95,9 @@ pub struct ModelShape {
     pub has_memory: bool,
     /// Falcon-H1 attends and recurs in every layer.
     pub kv_on_recurrent_layers: bool,
+    /// Whether the vocabulary holds the marks of an infill format, so its
+    /// contexts have a sequence for completions (specs/0172, FIM-30).
+    pub holds_infill_marks: bool,
 }
 
 /// `lm_hparams::set_swa_pattern`.
@@ -237,7 +243,18 @@ impl ModelShape {
             n_embd_s,
             has_memory,
             kv_on_recurrent_layers,
+            holds_infill_marks: holds_infill_marks(header),
         })
+    }
+
+    /// The sequences of a chat context in which `ordinary` requests may be
+    /// computed at once: one more where completions have their own.
+    pub fn context_sequences(&self, ordinary: NonZeroU32) -> NonZeroU32 {
+        if self.holds_infill_marks {
+            ordinary.saturating_add(1)
+        } else {
+            ordinary
+        }
     }
 
     pub fn is_swa(&self, layer: u32) -> bool {

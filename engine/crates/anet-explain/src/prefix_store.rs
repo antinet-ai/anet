@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use anet_engine::{Continuation, PrefixCache, RequestId};
+use anet_engine::{Continuation, EntryKind, Keeping, PrefixCache, RequestId};
 use anet_lm::context::session::SeqState;
 use tracing::info;
 
@@ -47,7 +47,15 @@ pub(crate) struct PrefixStore {
     /// head ends, for a model that continues a state at its end only
     /// (specs/0077, EFM-11).
     stores_shared_heads: bool,
+    continuation: Continuation,
     memory: Option<MemoryReservation>,
+}
+
+/// Whose state is stored and for what.
+#[derive(Clone, Copy)]
+pub(crate) struct Stored<'a> {
+    pub(crate) owner: &'a str,
+    pub(crate) kind: EntryKind,
 }
 
 impl PrefixStore {
@@ -86,8 +94,42 @@ impl PrefixStore {
             spare_buffers: Vec::new(),
             byte_limit: if keeps_anything { byte_limit } else { 0 },
             stores_shared_heads: keeps_anything && continuation == Continuation::AtItsEndOnly,
+            continuation,
             memory,
         })
+    }
+
+    /// Lets completions take the whole store, or their share of it only
+    /// (specs/0172, FIM-29).
+    pub(crate) fn set_completion_only(&mut self, completion_only: bool) {
+        self.index.set_completion_only(completion_only);
+    }
+
+    /// Whether every sequence of `sequences`, stored now, stays until its
+    /// request goes on (specs/0172, FIM-32).
+    pub(crate) fn can_hold_all(
+        &self,
+        sequences: &[u32],
+        context: &SharedStepContext<'_>,
+    ) -> Result<bool, SharedStepError> {
+        let bytes = sequences
+            .iter()
+            .map(|sequence| context.sequence_state_bytes(*sequence))
+            .collect::<Result<Vec<u64>, SharedStepError>>()?;
+        Ok(self.index.can_hold_all(&bytes))
+    }
+
+    /// Whether a request that reads `positions_to_read` positions goes on
+    /// from a state that holds the first `positions` of them. Its last
+    /// position is always read again, which takes a cut where the state
+    /// holds it already.
+    pub(crate) fn goes_on_from(&self, positions: u32, positions_to_read: u32) -> bool {
+        self.continuation == Continuation::AtAnyPosition || positions < positions_to_read
+    }
+
+    /// Lets go of what was held for requests that `still_waits` denies.
+    pub(crate) fn keep_holds_where(&mut self, still_waits: impl Fn(RequestId) -> bool) {
+        self.index.keep_holds_where(still_waits);
     }
 
     pub(crate) fn stores_shared_heads(&self) -> bool {
@@ -189,6 +231,7 @@ impl PrefixStore {
             self.drop_pending_rewind_point(request);
         }
         self.spare_buffers.clear();
+        self.index.keep_holds_where(|_| false);
     }
 
     /// The bytes the index is charged for what it keeps.
@@ -292,12 +335,12 @@ impl PrefixStore {
     /// while a state is being saved (specs/0128, PSA-1 to PSA-5).
     pub(crate) fn store(
         &mut self,
-        owner: &str,
+        stored: Stored<'_>,
         keys: Vec<PositionKey>,
         context: &SharedStepContext<'_>,
         sequence: u32,
     ) -> Result<(), SharedStepError> {
-        self.store_state(owner, keys, context, sequence, None)
+        self.store_state(stored, keys, context, sequence, None, None)
     }
 
     /// As [`Self::store`], for the sequence `request` leaves: its rewind
@@ -306,32 +349,59 @@ impl PrefixStore {
     pub(crate) fn store_ended(
         &mut self,
         request: RequestId,
-        owner: &str,
+        stored: Stored<'_>,
         keys: Vec<PositionKey>,
         context: &SharedStepContext<'_>,
         sequence: u32,
     ) -> Result<(), SharedStepError> {
-        let rewind_point = self
-            .pending_rewind_points
+        let rewind_point = self.take_pending_rewind_point(request, keys.len());
+        self.store_state(stored, keys, context, sequence, rewind_point, None)
+    }
+
+    /// As [`Self::store_ended`], for a request that goes on from it later:
+    /// nothing pushes it out until then (specs/0172, FIM-32).
+    pub(crate) fn hold(
+        &mut self,
+        request: RequestId,
+        stored: Stored<'_>,
+        keys: Vec<PositionKey>,
+        context: &SharedStepContext<'_>,
+        sequence: u32,
+    ) -> Result<(), SharedStepError> {
+        let rewind_point = self.take_pending_rewind_point(request, keys.len());
+        self.store_state(stored, keys, context, sequence, rewind_point, Some(request))
+    }
+
+    fn take_pending_rewind_point(
+        &mut self,
+        request: RequestId,
+        positions: usize,
+    ) -> Option<RewindPoint> {
+        self.pending_rewind_points
             .remove(&request)
             .inspect(|rewind_point| self.index.release_pending(rewind_point.charged_bytes))
-            .filter(|rewind_point| (rewind_point.positions as usize) < keys.len());
-        self.store_state(owner, keys, context, sequence, rewind_point)
+            .filter(|rewind_point| (rewind_point.positions as usize) < positions)
     }
 
     fn store_state(
         &mut self,
-        owner: &str,
+        stored: Stored<'_>,
         keys: Vec<PositionKey>,
         context: &SharedStepContext<'_>,
         sequence: u32,
         rewind_point: Option<RewindPoint>,
+        held_for: Option<RequestId>,
     ) -> Result<(), SharedStepError> {
         if keys.is_empty() {
             return Ok(());
         }
         let bytes = context.sequence_state_bytes(sequence)?;
-        let reused_spare = self.take_spare_for(bytes);
+        // A state that must stay is given a buffer of its own size, which is
+        // what [`Self::can_hold_all`] counted.
+        let reused_spare = match held_for {
+            Some(_) => None,
+            None => self.take_spare_for(bytes),
+        };
         let state_bytes = reused_spare
             .as_ref()
             .map_or(bytes, |state| state.capacity() as u64);
@@ -342,9 +412,14 @@ impl PrefixStore {
         let rewind_position = rewind_point
             .as_ref()
             .map(|rewind_point| rewind_point.positions);
-        let Some(storing) =
-            self.index
-                .store_with_rewind_point(owner, keys, charged_bytes, rewind_position)
+        let keeping = Keeping {
+            kind: stored.kind,
+            rewind_position,
+            held_for,
+        };
+        let Some(storing) = self
+            .index
+            .keep(stored.owner, keys, charged_bytes, keeping)
         else {
             if let Some(state) = reused_spare {
                 self.keep_spare(state);

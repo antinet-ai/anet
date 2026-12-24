@@ -16,7 +16,7 @@ pub use anet_engine::{RequestClass, RequestId};
 
 use crate::chat::{Completion, CompletionRequest, TokenStreamAsync};
 use crate::context_facts::CacheReport;
-use crate::engine_thread::EngineThread;
+use crate::engine_thread::{text_requests::TextCompletionRequest, EngineThread};
 use crate::errors::{InitWorkerError, RequestError};
 use crate::llm::{Model, WriteOutput};
 use crate::memory::CacheChoice;
@@ -45,6 +45,9 @@ pub struct EngineSettings {
     /// How the cache is kept, decided once for the load (specs/0173,
     /// KVC-9).
     pub cache: CacheChoice,
+    /// Whether the model is for text completion only, as a model whose file
+    /// has no chat template always is (specs/0172, FIM-24 and FIM-29).
+    pub completion_only: bool,
 }
 
 /// What the engine has decoded and drafted since it started.
@@ -72,6 +75,16 @@ pub struct EngineCompletion {
     pub request: RequestId,
 }
 
+pub(crate) struct TextCommand {
+    pub(crate) id: RequestId,
+    pub(crate) request: TextCompletionRequest,
+    pub(crate) started_tx: StartedSender,
+    pub(crate) output_tx: tokio::sync::mpsc::UnboundedSender<WriteOutput>,
+}
+
+type StartedSender =
+    tokio::sync::oneshot::Sender<Result<crate::chat::CompletionStart, RequestError>>;
+
 pub(crate) enum Command {
     Complete {
         id: RequestId,
@@ -80,10 +93,10 @@ pub(crate) enum Command {
         /// Whether the request's grammar, where it has one, was compiled
         /// already, off the engine thread (specs/0063, GRD-8).
         grammar_is_ready: bool,
-        started_tx:
-            tokio::sync::oneshot::Sender<Result<crate::chat::CompletionStart, RequestError>>,
+        started_tx: StartedSender,
         output_tx: tokio::sync::mpsc::UnboundedSender<WriteOutput>,
     },
+    CompleteText(Box<TextCommand>),
     Count {
         request: Box<CompletionRequest>,
         reply: tokio::sync::oneshot::Sender<Result<usize, RequestError>>,
@@ -176,19 +189,46 @@ impl ModelEngine {
     /// owner are reused for it (PCH-2), and none where it asks for a fresh
     /// context.
     pub fn complete(&self, request: CompletionRequest, class: RequestClass) -> EngineCompletion {
-        let id = RequestId(self.shared.next_request.fetch_add(1, Ordering::SeqCst));
-        let (started_tx, started) = tokio::sync::oneshot::channel();
-        let (output_tx, output_rx) = tokio::sync::mpsc::unbounded_channel();
-        // If the thread is gone the channels close, which the caller sees
-        // as a worker that went away.
-        let _ = self.shared.commands.send(Command::Complete {
+        self.start_request(|id, started_tx, output_tx| Command::Complete {
             id,
             request: Box::new(request),
             class,
             grammar_is_ready: false,
             started_tx,
             output_tx,
-        });
+        })
+    }
+
+    /// Starts a completion of a text that no chat template writes
+    /// (specs/0172, FIM-1 and FIM-13).
+    pub fn complete_text(&self, request: TextCompletionRequest) -> EngineCompletion {
+        self.start_request(|id, started_tx, output_tx| {
+            Command::CompleteText(Box::new(TextCommand {
+                id,
+                request,
+                started_tx,
+                output_tx,
+            }))
+        })
+    }
+
+    fn start_request(
+        &self,
+        command: impl FnOnce(
+            RequestId,
+            StartedSender,
+            tokio::sync::mpsc::UnboundedSender<WriteOutput>,
+        ) -> Command,
+    ) -> EngineCompletion {
+        let id = RequestId(self.shared.next_request.fetch_add(1, Ordering::SeqCst));
+        let (started_tx, started) = tokio::sync::oneshot::channel();
+        let (output_tx, output_rx) = tokio::sync::mpsc::unbounded_channel();
+        // If the thread is gone the channels close, which the caller sees
+        // as a worker that went away.
+        let _ = self
+            .shared
+            .commands
+            .send(command(id, started_tx, output_tx));
         EngineCompletion {
             completion: Completion {
                 started,
@@ -316,6 +356,7 @@ fn run_engine_thread(
             }
             Some(command) => {
                 engine.handle(command);
+                engine.count_completions();
                 has_work = true;
             }
             None => has_work = engine.step(),
@@ -330,6 +371,10 @@ mod tests;
 #[cfg(test)]
 #[path = "engine_reasoning_tests.rs"]
 mod reasoning_tests;
+
+#[cfg(test)]
+#[path = "engine_text_tests.rs"]
+mod text_tests;
 
 #[cfg(test)]
 #[path = "engine_tool_tests.rs"]

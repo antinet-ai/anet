@@ -21,6 +21,7 @@ pub mod errors;
 #[cfg(test)]
 mod faulty_value_tests;
 pub mod grammar_engine;
+pub mod infill;
 pub mod llm;
 pub mod memory;
 mod own_tool_format;
@@ -37,6 +38,7 @@ mod small_model_file;
 mod small_models;
 pub mod template;
 mod template_markers;
+pub mod text_prompt;
 mod token_selection;
 pub mod tokenizer;
 pub mod tool_conversation;
@@ -46,6 +48,7 @@ mod window_cell_tests;
 
 pub use budget::{ComputePriority, EngineBudget, MemoryReservation};
 pub use context_facts::{CacheReport, CellFacts, ContextFacts, PlannedCache};
+pub use engine_thread::text_requests::TextCompletionRequest;
 
 pub fn send_runtime_logs_to_tracing() {
     anet_lm::send_logs_to_tracing(anet_lm::LogOptions::default().with_logs_enabled(true));
@@ -92,6 +95,7 @@ pub mod test_utils {
             prompt_chunk_beside_answers: 256,
             max_draft_tokens: 0,
             cache: crate::memory::CacheChoice::FULL,
+            completion_only: false,
         }
     }
 

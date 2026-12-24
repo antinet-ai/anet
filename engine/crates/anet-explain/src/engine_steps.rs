@@ -3,15 +3,15 @@
 
 use std::time::Instant;
 
-use anet_engine::{EndReason, EntryOutcome, PlannedWork, RequestId, Scheduler, StepPlan};
+use anet_engine::{EndReason, EntryKind, EntryOutcome, PlannedWork, RequestId, Scheduler, StepPlan};
 use tracing::{debug, info};
 
 use super::EngineThread;
 use crate::drafter::DraftRequest;
-use crate::engine_keeper::EngineKeeper;
+use crate::engine_keeper::{kind_of, EngineKeeper};
 use crate::engine_request::{ActiveRequest, PromptPiece};
 use crate::errors::SharedStepError;
-use crate::prefix_store::PrefixStore;
+use crate::prefix_store::{PrefixStore, Stored};
 use crate::shared_steps::{LogitsRow, LogitsWanted, SharedStepContext, StepEntry};
 
 /// Whether a plan that runs nothing leaves waiting requests that nothing
@@ -56,6 +56,7 @@ fn store_checkpoint_on_the_way(
     context: &mut SharedStepContext<'_>,
     prefix_store: &mut PrefixStore,
     request: &mut ActiveRequest,
+    kind: EntryKind,
     sequence: u32,
     first_position: u32,
     tokens: Vec<i32>,
@@ -83,7 +84,10 @@ fn store_checkpoint_on_the_way(
         }])?;
     }
     prefix_store.store(
-        &request.owner,
+        Stored {
+            owner: &request.owner,
+            kind,
+        },
         request.position_keys(checkpoint),
         context,
         sequence,
@@ -145,6 +149,7 @@ impl EngineThread<'_> {
                 return true;
             }
         }
+        self.count_completions();
         let now = self.started_at.elapsed();
         let mut keeper_error = None;
         let plan = {
@@ -152,6 +157,7 @@ impl EngineThread<'_> {
                 context: &mut self.context,
                 prefix_store: &mut self.prefix_store,
                 active: &mut self.active,
+                completions: &self.completions,
                 first_error: &mut keeper_error,
             };
             self.scheduler.plan_step(now, &mut keeper)
@@ -178,6 +184,7 @@ impl EngineThread<'_> {
         if let Err(error) = self.run_plan(&plan) {
             self.fail_every_request(&error);
         }
+        self.count_completions();
         true
     }
 
@@ -257,6 +264,7 @@ impl EngineThread<'_> {
                 context: &mut self.context,
                 prefix_store: &mut self.prefix_store,
                 active: &mut self.active,
+                completions: &self.completions,
                 first_error: &mut keeper_error,
             };
             self.scheduler.record_step(plan, &outcomes, &mut keeper)
@@ -324,6 +332,7 @@ impl EngineThread<'_> {
                                 &mut self.context,
                                 &mut self.prefix_store,
                                 request,
+                                kind_of(entry.request, &self.completions),
                                 entry.sequence,
                                 entry.first_position,
                                 piece_tokens,
@@ -462,7 +471,10 @@ impl EngineThread<'_> {
                     break;
                 }
             };
-            if language_model.is_eog_token(selected.token) {
+            let ends_the_answer = language_model.is_eog_token(selected.token)
+                || (self.completions.contains(&entry.request)
+                    && self.infill_marks.tokens().contains(&selected.token));
+            if ends_the_answer {
                 read.end = Some(match selected.as_end_of_answer() {
                     Ok(()) => AnswerEnd::Finished,
                     Err(failure) => AnswerEnd::Failed(Box::new(failure)),
@@ -546,6 +558,7 @@ impl EngineThread<'_> {
             context: &mut self.context,
             prefix_store: &mut self.prefix_store,
             active: &mut self.active,
+            completions: &self.completions,
             first_error: &mut keeper_error,
         };
         leave(&mut self.scheduler, &mut keeper);
@@ -595,6 +608,7 @@ mod decode_tests {
             prompt_chunk_beside_answers: 256,
             max_draft_tokens: 0,
             cache: crate::memory::CacheChoice::FULL,
+            completion_only: false,
         }
     }
 

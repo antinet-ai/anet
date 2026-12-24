@@ -122,6 +122,7 @@ fn engine(model: Arc<Model>, context_cells: u32) -> ModelEngine {
             prompt_chunk_beside_answers: 256,
             max_draft_tokens: 0,
             cache: anet_explain::memory::CacheChoice::FULL,
+            completion_only: false,
         },
     )
     .unwrap()

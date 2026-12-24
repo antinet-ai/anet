@@ -9,6 +9,7 @@ use std::time::Duration;
 pub(crate) fn settings(sequence_count: u32, context_cells: u32) -> SchedulerSettings {
     SchedulerSettings {
         sequence_count,
+        has_completion_sequence: false,
         context_cells,
         max_waiting: 8,
         waiting_limit: Duration::from_secs(30),
@@ -49,6 +50,7 @@ pub(crate) struct RecordingKeeper {
     pub(crate) started: Vec<(RequestId, u32)>,
     pub(crate) departed: Vec<(RequestId, u32, u32, Departure)>,
     pub(crate) cells_released: u64,
+    pub(crate) keeps_nothing: bool,
 }
 
 impl SequenceKeeper for RecordingKeeper {
@@ -74,6 +76,10 @@ impl SequenceKeeper for RecordingKeeper {
 
     fn end_sequence(&mut self, request: RequestId, sequence: u32, positions: u32, how: Departure) {
         self.departed.push((request, sequence, positions, how));
+    }
+
+    fn can_keep_all(&mut self, _leaving: &[LeavingSequence]) -> bool {
+        !self.keeps_nothing
     }
 }
 

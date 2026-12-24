@@ -30,6 +30,7 @@ fn settings(context_cells: u32, sequence_count: u32) -> EngineSettings {
         prompt_chunk_beside_answers: 256,
         max_draft_tokens: 0,
         cache: crate::memory::CacheChoice::FULL,
+        completion_only: false,
     }
 }
 

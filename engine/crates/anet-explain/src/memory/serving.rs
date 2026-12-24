@@ -30,8 +30,9 @@ const POOLED_WITHOUT_VOCABULARY: &[&str] = &[
 /// memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContextUse {
-    /// A chat context whose cache is shared by this many sequences: those
-    /// that compute requests and those that keep prefixes (specs/0063).
+    /// A chat context in which this many requests may be computed at once,
+    /// completions on a sequence of their own not counted (specs/0063;
+    /// specs/0172, FIM-30).
     Chat {
         sequences: NonZeroU32,
         precision: CachePrecision,
@@ -84,8 +85,12 @@ pub fn plan_serving_context(
             sequences,
             precision,
         } => {
-            let layout = ContextLayout::chat(serving.tokens, sequences, flash_attention)
-                .with_precision(precision);
+            let layout = ContextLayout::chat(
+                serving.tokens,
+                shape.context_sequences(sequences),
+                flash_attention,
+            )
+            .with_precision(precision);
             Ok(PlannedContext {
                 tokens: layout.tokens,
                 micro_batch: layout.micro_batch,
@@ -183,6 +188,7 @@ mod tests {
             n_embd_s: 0,
             has_memory: false,
             kv_on_recurrent_layers: false,
+            holds_infill_marks: false,
         }
     }
 
@@ -226,6 +232,38 @@ mod tests {
         let planned = pooled(&shape, 4096, FlashAttention::On);
         assert_eq!((planned.tokens, planned.micro_batch), (512, 512));
         assert_eq!(planned, pooled(&shape, 512, FlashAttention::On));
+    }
+
+    /// specs/0172, FIM-30: a model that holds infill marks has one sequence
+    /// more, which its sliding-window layers hold cells for.
+    #[test]
+    fn a_model_with_infill_marks_is_planned_with_one_sequence_more() {
+        let two = NonZeroU32::new(2).unwrap();
+        let plan = |shape: &ModelShape| {
+            let serving = ServingContext {
+                tokens: 4096,
+                context_use: ContextUse::Chat {
+                    sequences: two,
+                    precision: CachePrecision::Full,
+                },
+            };
+            plan_serving_context(shape, serving, FlashAttention::On)
+                .unwrap()
+                .memory
+        };
+        let shape = ModelShape {
+            has_memory: true,
+            n_swa: 512,
+            swa_layers: vec![true; 24],
+            ..encoder("llama")
+        };
+        let marked = ModelShape {
+            holds_infill_marks: true,
+            ..shape.clone()
+        };
+        assert_eq!(marked.context_sequences(two).get(), 3);
+        let window_cells = 512 * 2 * 16 * 64 * 2 * 24;
+        assert_eq!(plan(&marked).kv - plan(&shape).kv, window_cells);
     }
 
     /// A chat context is planned as before.

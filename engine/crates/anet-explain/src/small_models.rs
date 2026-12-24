@@ -21,9 +21,11 @@ const CONVOLUTION_LENGTH: u32 = 3;
 
 const NORMAL_TOKEN: i32 = 1;
 const UNKNOWN_TOKEN: i32 = 2;
-const CONTROL_TOKEN: i32 = 3;
+pub const CONTROL_TOKEN: i32 = 3;
+pub const USER_DEFINED_TOKEN: i32 = 4;
 const BYTE_TOKEN: i32 = 6;
 
+const CHAT_TEMPLATE_KEY: &str = "tokenizer.chat_template";
 const CHAT_TEMPLATE: &str = "{% for message in messages %}{{ message['role'] }}: \
 {{ message['content'] }}\n{% endfor %}{% if add_generation_prompt %}assistant: {% endif %}";
 
@@ -55,6 +57,12 @@ struct SmallModel {
 
 impl SmallModel {
     fn new(architecture: &str) -> Self {
+        Self::with_further_tokens(architecture, &[])
+    }
+
+    /// With `further` tokens at the end of the vocabulary, each with its
+    /// type.
+    fn with_further_tokens(architecture: &str, further: &[(&str, i32)]) -> Self {
         let mut tokens = vec!["<unk>".to_string(), "<s>".to_string(), "</s>".to_string()];
         let mut token_types = vec![UNKNOWN_TOKEN, CONTROL_TOKEN, CONTROL_TOKEN];
         for byte in 0..=255u8 {
@@ -66,6 +74,10 @@ impl SmallModel {
         for letter in b'!'..=b'~' {
             tokens.push(char::from(letter).to_string());
             token_types.push(NORMAL_TOKEN);
+        }
+        for (text, token_type) in further {
+            tokens.push((*text).to_string());
+            token_types.push(*token_type);
         }
         let scores = vec![0.0; tokens.len()];
         let vocabulary = tokens.len() as u64;
@@ -111,7 +123,7 @@ impl SmallModel {
                 Value::Unsigned(2),
             ),
             (
-                "tokenizer.chat_template".to_string(),
+                CHAT_TEMPLATE_KEY.to_string(),
                 Value::Text(CHAT_TEMPLATE.to_string()),
             ),
         ];
@@ -369,8 +381,12 @@ impl SmallModel {
 
     /// Every layer attends to the whole context.
     fn with_full_layers() -> Self {
+        Self::with_full_layers_and_tokens(&[])
+    }
+
+    fn with_full_layers_and_tokens(further: &[(&str, i32)]) -> Self {
         const HEADS: u64 = 2;
-        let mut model = Self::new("qwen3");
+        let mut model = Self::with_further_tokens("qwen3", further);
         for (name, value) in [
             ("attention.head_count", HEADS as u32),
             ("attention.head_count_kv", 1),
@@ -458,6 +474,25 @@ pub fn all_loaded_on(device: ComputeDevice) -> Vec<Arc<Model>> {
     .iter()
     .map(|model| model.load_on(device))
     .collect()
+}
+
+/// A model with full layers whose vocabulary ends with `further` tokens.
+pub fn model_with_tokens(further: &[(&str, i32)]) -> Arc<Model> {
+    SmallModel::with_full_layers_and_tokens(further).load()
+}
+
+/// As [`model_with_tokens`], from a file without a chat template.
+pub fn model_without_template(further: &[(&str, i32)]) -> Arc<Model> {
+    let mut model = SmallModel::with_full_layers_and_tokens(further);
+    model.values.retain(|(key, _)| key != CHAT_TEMPLATE_KEY);
+    model.load()
+}
+
+/// The header of a file with `further` tokens and `values` of its own.
+pub fn header_with(further: &[(&str, i32)], values: Vec<(String, Value)>) -> GgufHeader {
+    let mut model = SmallModel::with_full_layers_and_tokens(further);
+    model.values.extend(values);
+    model.header()
 }
 
 static WINDOW_MODEL: LazyLock<Arc<Model>> =

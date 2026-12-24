@@ -1,14 +1,23 @@
 //! The engine thread's side of the scheduler's sequences (specs/0063,
 //! PCH-2, PCH-3 and PCH-5; specs/0065, HPS-1 to HPS-6).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use anet_engine::{Departure, RequestId, SequenceKeeper};
+use anet_engine::{Departure, EntryKind, LeavingSequence, RequestId, SequenceKeeper};
 
 use crate::engine_request::ActiveRequest;
 use crate::errors::SharedStepError;
-use crate::prefix_store::PrefixStore;
+use crate::prefix_store::{PrefixStore, Stored};
 use crate::shared_steps::SharedStepContext;
+
+/// What the store keeps `request` as, whose completions are `completions`.
+pub(crate) fn kind_of(request: RequestId, completions: &HashSet<RequestId>) -> EntryKind {
+    if completions.contains(&request) {
+        EntryKind::Completion
+    } else {
+        EntryKind::Chat
+    }
+}
 
 /// The engine thread's side of the scheduler's sequences: it empties and
 /// fills the running sequences and keeps finished ones in the prefix
@@ -17,6 +26,8 @@ pub(crate) struct EngineKeeper<'a, 'model> {
     pub(crate) context: &'a mut SharedStepContext<'model>,
     pub(crate) prefix_store: &'a mut PrefixStore,
     pub(crate) active: &'a mut HashMap<RequestId, ActiveRequest>,
+    /// Those of `active` that are text completions.
+    pub(crate) completions: &'a HashSet<RequestId>,
     /// The first failure of a context change; the step that follows is
     /// not run and every request fails with it.
     pub(crate) first_error: &'a mut Option<SharedStepError>,
@@ -27,6 +38,13 @@ impl EngineKeeper<'_, '_> {
         if let Err(error) = result {
             self.first_error.get_or_insert(error);
         }
+    }
+
+    /// A request may end while it waits, which no sequence tells of.
+    fn let_go_of_requests_that_left(&mut self) {
+        let active = &*self.active;
+        self.prefix_store
+            .keep_holds_where(|request| active.contains_key(&request));
     }
 }
 
@@ -50,6 +68,30 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
         let keys = active_request.position_keys(active_request.positions_to_read());
         self.prefix_store
             .longest_prefix(&active_request.owner, &keys)
+    }
+
+    fn can_keep_all(&mut self, leaving: &[LeavingSequence]) -> bool {
+        let every_request_goes_on = leaving.iter().all(|leaving| {
+            self.active.get(&leaving.request).is_some_and(|request| {
+                request.may_be_kept()
+                    && request.reads_from_cache
+                    && self
+                        .prefix_store
+                        .goes_on_from(leaving.positions, request.positions_to_read())
+            })
+        });
+        if !every_request_goes_on {
+            return false;
+        }
+        self.let_go_of_requests_that_left();
+        let sequences: Vec<u32> = leaving.iter().map(|leaving| leaving.sequence).collect();
+        match self.prefix_store.can_hold_all(&sequences, self.context) {
+            Ok(can_hold) => can_hold,
+            Err(error) => {
+                self.first_error.get_or_insert(error);
+                false
+            }
+        }
     }
 
     fn start_sequence(&mut self, request: RequestId, sequence: u32) -> u32 {
@@ -80,6 +122,9 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
             self.context,
             sequence,
         );
+        // Its state is in the context again.
+        self.prefix_store
+            .keep_holds_where(|waiting| waiting != request);
         match restored {
             Ok(positions) => {
                 active_request.note_cached_positions(positions);
@@ -99,10 +144,12 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
     }
 
     fn end_sequence(&mut self, request: RequestId, sequence: u32, positions: u32, how: Departure) {
+        self.let_go_of_requests_that_left();
         let kept_request = self
             .active
             .get(&request)
             .filter(|active_request| active_request.may_be_kept());
+        let kind = kind_of(request, self.completions);
         let stored = match (how, kept_request) {
             (Departure::Cancelled, _) | (_, None) => {
                 self.prefix_store.drop_pending_rewind_point(request);
@@ -113,7 +160,7 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
             (Departure::Abandoned, Some(active_request)) => {
                 self.prefix_store.drop_pending_rewind_point(request);
                 self.prefix_store.store(
-                    &active_request.owner,
+                    Stored { owner: &active_request.owner, kind },
                     active_request.position_keys(positions),
                     self.context,
                     sequence,
@@ -122,12 +169,19 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
             (Departure::Ended | Departure::Suspended, Some(active_request)) => {
                 self.prefix_store.store_ended(
                     request,
-                    &active_request.owner,
+                    Stored { owner: &active_request.owner, kind },
                     active_request.position_keys(positions),
                     self.context,
                     sequence,
                 )
             }
+            (Departure::MadeRoom, Some(active_request)) => self.prefix_store.hold(
+                request,
+                Stored { owner: &active_request.owner, kind },
+                active_request.position_keys(positions),
+                self.context,
+                sequence,
+            ),
         };
         self.note(stored);
         let emptied = self.context.remove_from(sequence, 0);

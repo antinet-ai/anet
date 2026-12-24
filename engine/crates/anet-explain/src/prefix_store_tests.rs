@@ -21,6 +21,13 @@ const SHRINKING_TOKEN_COUNTS: [usize; 8] = [400, 100, 110, 120, 130, 140, 150, 1
 /// state is saved into a new buffer while spares are kept.
 const GROWING_TOKEN_COUNTS: [usize; 8] = [60, 80, 100, 120, 140, 160, 180, 200];
 
+fn chat_of(owner: &str) -> Stored<'_> {
+    Stored {
+        owner,
+        kind: EntryKind::Chat,
+    }
+}
+
 struct StoreBench<'model> {
     context: SharedStepContext<'model>,
     store: PrefixStore,
@@ -59,7 +66,7 @@ impl<'model> StoreBench<'model> {
             .expect("the tokens are read");
         let keys = tokens.iter().copied().map(PositionKey::Token).collect();
         self.store
-            .store(owner, keys, &self.context, SEQUENCE)
+            .store(chat_of(owner), keys, &self.context, SEQUENCE)
             .expect("the state is stored");
         self.context
             .remove_from(SEQUENCE, 0)
@@ -225,7 +232,7 @@ fn store_prompt_with_its_rewind_point(bench: &mut StoreBench<'_>, index: u64, to
     let keys = tokens.iter().copied().map(PositionKey::Token).collect();
     bench
         .store
-        .store_ended(request, &owner, keys, &bench.context, SEQUENCE)
+        .store_ended(request, chat_of(&owner), keys, &bench.context, SEQUENCE)
         .expect("the state is stored");
     bench
         .context
