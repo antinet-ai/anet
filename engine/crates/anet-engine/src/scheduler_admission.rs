@@ -1,16 +1,16 @@
 //! Which waiting request takes a sequence next (specs/0063, SCH-6, SCH-7 and
-//! SCH-9), and how standard requests make room for a completion
-//! (specs/0172, FIM-30 to FIM-33).
+//! SCH-9; specs/0172, FIM-30, FIM-31 and FIM-33).
 
 use std::time::Duration;
 
 use crate::scheduler::Scheduler;
 use crate::scheduler_state::{PlaceInQueue, Running, Waiting};
-use crate::scheduler_types::{LeavingSequence, RequestClass, RequestId, SequenceKeeper, StepPlan};
+use crate::scheduler_types::{RequestClass, RequestId, SequenceKeeper, StepPlan};
 
-/// How long a request computes, once it goes on after a completion, before
-/// it may be suspended for the next one (FIM-33).
-const UNDISTURBED_AFTER_A_COMPLETION: Duration = Duration::from_secs(2);
+/// How long a request that waited for a completion, or longer than the
+/// waiting limit, computes before it may be suspended for the next
+/// completion (FIM-31, FIM-33).
+const UNDISTURBED_AFTER_A_WAIT: Duration = Duration::from_secs(2);
 
 /// The order of admission, the first first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -109,7 +109,11 @@ impl Scheduler {
         }
     }
 
-    fn admission_order(&self, now: Duration, keeper: &mut dyn SequenceKeeper) -> Vec<(Turn, Waiting)> {
+    fn admission_order(
+        &self,
+        now: Duration,
+        keeper: &mut dyn SequenceKeeper,
+    ) -> Vec<(Turn, Waiting)> {
         let is_overdue = |waiting: &Waiting| {
             waiting.request.class != RequestClass::Completion
                 && now.saturating_sub(waiting.arrived_at) >= self.settings.waiting_limit
@@ -175,7 +179,8 @@ impl Scheduler {
                 continue;
             };
             let claim = self.claimed_cells(&candidate.request, 0);
-            let mut fits = claim <= self.free_cells_evicting_for(claim, keeper);
+            let needed = claim + self.cells_left_beside(&candidate);
+            let mut fits = needed <= self.free_cells_evicting_for(needed, keeper);
             if !fits && turn == Turn::Completion {
                 fits = self.make_room_for(&candidate, claim, now, plan, keeper);
             }
@@ -185,20 +190,26 @@ impl Scheduler {
                 }
                 break;
             }
-            self.start(&candidate, sequence, keeper);
+            let undisturbed_for = match turn {
+                Turn::NextBeforeOverdue | Turn::Next | Turn::Overdue => UNDISTURBED_AFTER_A_WAIT,
+                Turn::Exact | Turn::Completion | Turn::Standard => Duration::ZERO,
+            };
+            self.start(&candidate, sequence, undisturbed_for, keeper);
         }
     }
 
-    fn start(&mut self, candidate: &Waiting, sequence: u32, keeper: &mut dyn SequenceKeeper) {
+    fn start(
+        &mut self,
+        candidate: &Waiting,
+        sequence: u32,
+        undisturbed_for: Duration,
+        keeper: &mut dyn SequenceKeeper,
+    ) {
         self.waiting
             .retain(|waiting| waiting.request.id != candidate.request.id);
         let cached_prefix_tokens = keeper
             .start_sequence(candidate.request.id, sequence)
             .min(candidate.request.prompt_tokens - 1);
-        let undisturbed_for = match candidate.place {
-            PlaceInQueue::Next { .. } => UNDISTURBED_AFTER_A_COMPLETION,
-            PlaceInQueue::Ordinary | PlaceInQueue::BehindCompletion { .. } => Duration::ZERO,
-        };
         self.running.push(Running {
             request: candidate.request,
             arrived_at: candidate.arrived_at,
@@ -212,57 +223,5 @@ impl Scheduler {
             undisturbed_for,
         });
         self.admissions += 1;
-    }
-
-    /// Suspends standard requests, the most recently admitted first, until
-    /// `claim` cells are free for `completion` (FIM-32). It suspends none
-    /// where that would not be enough. Returns whether the cells are free.
-    fn make_room_for(
-        &mut self,
-        completion: &Waiting,
-        claim: u64,
-        now: Duration,
-        plan: &mut StepPlan,
-        keeper: &mut dyn SequenceKeeper,
-    ) -> bool {
-        let mut free = self.free_cells(keeper);
-        let mut standard: Vec<Running> = self
-            .running
-            .iter()
-            .filter(|running| running.request.class == RequestClass::Standard)
-            .filter(|running| running.undisturbed_for.is_zero())
-            .copied()
-            .collect();
-        standard.sort_by_key(|running| std::cmp::Reverse(running.admission_number));
-        let mut victims = Vec::new();
-        let mut leaving = Vec::new();
-        for running in standard {
-            if free >= claim {
-                break;
-            }
-            leaving.push(LeavingSequence {
-                request: running.request.id,
-                sequence: running.sequence,
-                positions: running.next_position(),
-            });
-            if keeper.can_keep_all(&leaving) {
-                free += self.claimed_cells(&running.request, running.decoded_tokens);
-                victims.push(running);
-            } else {
-                leaving.pop();
-            }
-        }
-        if free < claim {
-            return false;
-        }
-        for victim in victims {
-            let place = PlaceInQueue::BehindCompletion {
-                completion: completion.request.id,
-                since: now,
-                sequence: victim.sequence,
-            };
-            self.suspend(victim, place, plan, keeper);
-        }
-        true
     }
 }

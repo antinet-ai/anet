@@ -6,18 +6,21 @@ use crate::scheduler::Scheduler;
 use crate::scheduler_tests::{Simulation, request, requests_in, settings, standard};
 use crate::scheduler_types::*;
 
-fn completion(id: u64, prompt_tokens: u32, output_limit: u32) -> NewRequest {
+pub(crate) fn completion(id: u64, prompt_tokens: u32, output_limit: u32) -> NewRequest {
     request(id, RequestClass::Completion, prompt_tokens, output_limit)
 }
 
-fn with_completion_sequence(sequence_count: u32, context_cells: u32) -> SchedulerSettings {
+pub(crate) fn with_completion_sequence(
+    sequence_count: u32,
+    context_cells: u32,
+) -> SchedulerSettings {
     SchedulerSettings {
         has_completion_sequence: true,
         ..settings(sequence_count, context_cells)
     }
 }
 
-fn sequence_of(simulation: &Simulation, id: u64) -> Option<u32> {
+pub(crate) fn sequence_of(simulation: &Simulation, id: u64) -> Option<u32> {
     simulation
         .keeper
         .started
@@ -27,7 +30,7 @@ fn sequence_of(simulation: &Simulation, id: u64) -> Option<u32> {
         .map(|(_, sequence)| *sequence)
 }
 
-fn step_at(simulation: &mut Simulation, milliseconds: u64) -> StepPlan {
+pub(crate) fn step_at(simulation: &mut Simulation, milliseconds: u64) -> StepPlan {
     simulation.now = Duration::from_millis(milliseconds);
     simulation.step().expect("a step")
 }
@@ -155,7 +158,11 @@ fn a_suspended_chat_goes_on_before_the_chats_and_completions_that_wait() {
     simulation.submit(standard(3, 10, 4));
     let plan = step_at(&mut simulation, 200);
     assert_eq!(plan.suspended, vec![RequestId(0)]);
-    assert_eq!(requests_in(&plan), vec![1], "no chat takes the kept sequence");
+    assert_eq!(
+        requests_in(&plan),
+        vec![1],
+        "no chat takes the kept sequence"
+    );
     simulation.submit(completion(4, 400, 2));
     while simulation.end_reason(1).is_none() {
         simulation.step().expect("a step");
@@ -227,7 +234,12 @@ fn a_chat_whose_state_cannot_be_kept_is_not_suspended() {
     simulation.step().expect("the chat starts");
     simulation.submit(completion(1, 400, 2));
     simulation.run_until_idle();
-    assert!(simulation.plans.iter().all(|plan| plan.suspended.is_empty()));
+    assert!(
+        simulation
+            .plans
+            .iter()
+            .all(|plan| plan.suspended.is_empty())
+    );
     assert_eq!(simulation.end_reason(0), Some(EndReason::OutputLimit));
     assert_eq!(simulation.end_reason(1), Some(EndReason::OutputLimit));
 }

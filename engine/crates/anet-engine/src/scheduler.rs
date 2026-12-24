@@ -152,9 +152,10 @@ impl Scheduler {
             .any(|running| running.request.class != RequestClass::Exact);
         let exact_step = has_exact && (!has_others || !self.last_step_was_exact);
         if exact_step {
-            self.plan_exact_step(&mut plan, keeper);
-        } else if has_others {
-            self.plan_shared_step(&mut plan, keeper);
+            self.plan_exact_step(now, &mut plan, keeper);
+        }
+        if has_others && plan.entries.is_empty() {
+            self.plan_shared_step(now, &mut plan, keeper);
         }
         self.last_step = LastStep {
             planned_at: now,
@@ -250,7 +251,7 @@ impl Scheduler {
     /// reserve together exceed the context would wait for cells that can
     /// never be free, although alone it may run until the context is full
     /// (SCH-14).
-    fn output_reserve_of(&self, request: &NewRequest) -> u32 {
+    pub(crate) fn output_reserve_of(&self, request: &NewRequest) -> u32 {
         let cells_after_the_prompt = self
             .settings
             .context_cells
@@ -282,7 +283,11 @@ impl Scheduler {
 
     /// The free cells once cached prefixes have been evicted to make up to
     /// `wanted` of them.
-    pub(crate) fn free_cells_evicting_for(&self, wanted: u64, keeper: &mut dyn SequenceKeeper) -> u64 {
+    pub(crate) fn free_cells_evicting_for(
+        &self,
+        wanted: u64,
+        keeper: &mut dyn SequenceKeeper,
+    ) -> u64 {
         let free = self.free_cells(keeper);
         if wanted > free {
             keeper.release_cached_cells(wanted - free);
@@ -291,7 +296,7 @@ impl Scheduler {
         free
     }
 
-    fn remove_running(
+    pub(crate) fn remove_running(
         &mut self,
         request: RequestId,
         how: Departure,
@@ -318,7 +323,14 @@ impl Scheduler {
         }
     }
 
-    fn plan_exact_step(&mut self, plan: &mut StepPlan, keeper: &mut dyn SequenceKeeper) {
+    /// Plans nothing where the exact request pauses for a completion that
+    /// has the cells.
+    fn plan_exact_step(
+        &mut self,
+        now: Duration,
+        plan: &mut StepPlan,
+        keeper: &mut dyn SequenceKeeper,
+    ) {
         let Some(exact) = self
             .running
             .iter()
@@ -335,23 +347,31 @@ impl Scheduler {
         }
         // A request that must be reproducible decodes one token at a
         // time, so its record can say that nothing was drafted (REP-2).
-        if self.free_cells_for_decoding(&[exact.request.id], plan, keeper) {
+        let decoding = [exact.request.id];
+        let held_back = self.free_cells_for_decoding(&decoding, now, plan, keeper);
+        if held_back.is_empty() && self.knows(exact.request.id) {
             plan.entries.push(exact.decode_entry(0));
         }
     }
 
     /// SCH-4: every decoding request first, then prompt chunks within one
     /// chunk limit for the whole step, completions' before the others'.
-    fn plan_shared_step(&mut self, plan: &mut StepPlan, keeper: &mut dyn SequenceKeeper) {
+    fn plan_shared_step(
+        &mut self,
+        now: Duration,
+        plan: &mut StepPlan,
+        keeper: &mut dyn SequenceKeeper,
+    ) {
         let decoding: Vec<RequestId> = self
             .sharing_steps()
             .iter()
             .filter(|running| running.is_decoding())
             .map(|running| running.request.id)
             .collect();
-        self.free_cells_for_decoding(&decoding, plan, keeper);
+        let held_back = self.free_cells_for_decoding(&decoding, now, plan, keeper);
 
-        let still_running = self.sharing_steps();
+        let mut still_running = self.sharing_steps();
+        still_running.retain(|running| !held_back.contains(&running.request.id));
         let decoding_now = still_running
             .iter()
             .filter(|running| running.is_decoding())
@@ -435,8 +455,14 @@ impl Scheduler {
     fn most_standard_prompt_tokens(&self) -> u32 {
         let is_completion = |request: &NewRequest| request.class == RequestClass::Completion;
         let has_a_completion = self.another_model_has_a_completion
-            || self.waiting.iter().any(|waiting| is_completion(&waiting.request))
-            || self.running.iter().any(|running| is_completion(&running.request));
+            || self
+                .waiting
+                .iter()
+                .any(|waiting| is_completion(&waiting.request))
+            || self
+                .running
+                .iter()
+                .any(|running| is_completion(&running.request));
         if has_a_completion {
             PROMPT_CHUNK_BESIDE_COMPLETIONS
         } else {
@@ -460,92 +486,5 @@ impl Scheduler {
             )
         });
         sharing
-    }
-
-    /// Makes room for the next token of each of `decoding` (SCH-10): cached
-    /// prefixes are evicted first; then, while those past their reserve
-    /// still need more cells than are free, the most recently admitted
-    /// standard request is suspended. Where nothing can be suspended, the
-    /// requests that need a cell end as `ContextFull`. Returns whether
-    /// every one of `decoding` is still running.
-    fn free_cells_for_decoding(
-        &mut self,
-        decoding: &[RequestId],
-        plan: &mut StepPlan,
-        keeper: &mut dyn SequenceKeeper,
-    ) -> bool {
-        loop {
-            let cells_needed = self
-                .running
-                .iter()
-                .filter(|running| decoding.contains(&running.request.id))
-                .filter(|running| {
-                    running.decoded_tokens >= self.output_reserve_of(&running.request)
-                })
-                .count() as u64;
-            if cells_needed <= self.free_cells_evicting_for(cells_needed, keeper) {
-                break;
-            }
-            let most_recent_standard = self
-                .running
-                .iter()
-                .filter(|running| running.request.class == RequestClass::Standard)
-                .max_by_key(|running| running.admission_number)
-                .copied();
-            match most_recent_standard {
-                Some(victim) if self.running.len() > 1 => {
-                    self.suspend(victim, PlaceInQueue::Ordinary, plan, keeper);
-                }
-                _ => {
-                    let without_a_cell: Vec<RequestId> = self
-                        .running
-                        .iter()
-                        .filter(|running| decoding.contains(&running.request.id))
-                        .map(|running| running.request.id)
-                        .collect();
-                    for request in without_a_cell {
-                        self.remove_running(request, Departure::Ended, keeper);
-                        plan.ended.push(EndedRequest {
-                            request,
-                            reason: EndReason::ContextFull,
-                        });
-                    }
-                    break;
-                }
-            }
-        }
-        decoding.iter().all(|request| {
-            self.running
-                .iter()
-                .any(|running| running.request.id == *request)
-        })
-    }
-
-    pub(crate) fn suspend(
-        &mut self,
-        victim: Running,
-        place: PlaceInQueue,
-        plan: &mut StepPlan,
-        keeper: &mut dyn SequenceKeeper,
-    ) {
-        let how = match place {
-            PlaceInQueue::Ordinary => Departure::Suspended,
-            PlaceInQueue::BehindCompletion { .. } | PlaceInQueue::Next { .. } => {
-                Departure::MadeRoom
-            }
-        };
-        self.remove_running(victim.request.id, how, keeper);
-        plan.suspended.push(victim.request.id);
-        self.waiting.push(Waiting {
-            request: NewRequest {
-                prompt_tokens: victim.request.prompt_tokens + victim.decoded_tokens,
-                prompt_cells: victim.request.prompt_cells + victim.decoded_tokens,
-                output_limit: victim.request.output_limit - victim.decoded_tokens,
-                ..victim.request
-            },
-            arrived_at: victim.arrived_at,
-            arrival_number: victim.arrival_number,
-            place,
-        });
     }
 }
