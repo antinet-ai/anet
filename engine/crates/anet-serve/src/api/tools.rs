@@ -254,6 +254,26 @@ pub fn bound_tools(
     }))
 }
 
+/// Why a tool of a connected program cannot be offered to a model, or `None`
+/// where it keeps every bound a caller's own tool has to keep (specs/0170,
+/// CNX-7).
+pub(crate) fn problem_with_tool(
+    name: &str,
+    description: &str,
+    parameters: &Value,
+    settings: &ServeSettings,
+) -> Option<String> {
+    let definition = json!({
+        "type": "function",
+        "function": { "name": name, "description": description, "parameters": parameters }
+    });
+    match bound_tools(Some(&json!([definition])), None, None, settings) {
+        Ok(_) => None,
+        Err(ServeError::Bound { reason, .. }) => Some(reason),
+        Err(error) => Some(error.to_string()),
+    }
+}
+
 fn json_depth(value: &Value) -> usize {
     match value {
         Value::Array(items) => 1 + items.iter().map(json_depth).max().unwrap_or(0),

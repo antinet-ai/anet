@@ -10,6 +10,8 @@ mod cache_owners;
 pub mod caller_check;
 pub mod certificate_reload;
 pub mod config;
+mod connected_programs;
+mod connection_problems;
 pub mod connections;
 pub mod decisions;
 pub mod editor;

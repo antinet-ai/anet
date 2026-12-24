@@ -396,8 +396,36 @@ impl Client {
         users: Option<&serde_json::Value>,
     ) -> Result<serde_json::Value, AnetError> {
         let connection = serde_json::json!({ "path": path, "users": users });
+        self.put_connection(name, &connection).await
+    }
+
+    /// Connects what `connection` describes: a `path`, or the `command` of a
+    /// program with whole paths and the folders it `reads`; and its `users`.
+    pub async fn put_connection(
+        &mut self,
+        name: &str,
+        connection: &serde_json::Value,
+    ) -> Result<serde_json::Value, AnetError> {
         let route = format!("/v1/connections/{}", segment(name));
-        self.request_json("PUT", &route, Some(&connection)).await
+        self.request_json("PUT", &route, Some(connection)).await
+    }
+
+    /// Starts a connected program and answers what it is now: its
+    /// `fingerprint`, its `tools`, and the `changes` since it was approved.
+    pub async fn connected_program(&mut self, name: &str) -> Result<serde_json::Value, AnetError> {
+        let route = format!("/v1/connections/{}/program", segment(name));
+        self.request_json("GET", &route, None).await
+    }
+
+    /// Approves a connected program as it was shown under `fingerprint`.
+    pub async fn approve_connection(
+        &mut self,
+        name: &str,
+        fingerprint: &str,
+    ) -> Result<serde_json::Value, AnetError> {
+        let route = format!("/v1/connections/{}/approve", segment(name));
+        let approval = serde_json::json!({ "fingerprint": fingerprint });
+        self.request_json("POST", &route, Some(&approval)).await
     }
 
     pub async fn remove_connection(&mut self, name: &str) -> Result<(), AnetError> {

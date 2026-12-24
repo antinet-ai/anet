@@ -1,18 +1,22 @@
 //! `GET /v1/connections`, and `PUT` and `DELETE /v1/connections/{name}` (specs/0170, CNX-1):
-//! the folders and databases the site's models answer from. A connection names a path of this
-//! machine, so it is managed over the site's own socket only.
+//! the folders, databases and programs the site's models answer from. A program is looked at
+//! again with `GET /v1/connections/{name}/program` and approved as it was shown with
+//! `POST /v1/connections/{name}/approve` (CNX-9). A connection names a path of this machine, so
+//! it is managed over the site's own socket only.
 
 use super::{ApiError, AppState, parse_body};
-use crate::connections::{Connections, DescribedConnection};
+use crate::connected_programs::ListedTool;
+use crate::connections::{Connections, DescribedConnection, ProgramNow, WantedSource};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use anet_connections::Contents;
-use anet_trust::{ConnectionSource, ConnectionUsers, Session};
+use anet_trust::{ConnectedProgram, ConnectionSource, ConnectionUsers, Session, Sha256Digest};
 use axum::Json;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::HeaderMap;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -52,18 +56,52 @@ impl From<ConnectionUsers> for Users {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct WantedConnection {
-    path: PathBuf,
+    /// A folder or a database file, given alone.
+    #[serde(default)]
+    path: Option<PathBuf>,
+    /// A program with its arguments, given instead of a path.
+    #[serde(default)]
+    command: Option<Vec<String>>,
+    /// Folders and files the program may read beside those in its command.
+    #[serde(default)]
+    reads: Vec<PathBuf>,
     /// Left out, a new connection is the caller's alone and an earlier one
     /// keeps its users.
     #[serde(default)]
     users: Option<Users>,
 }
 
+impl WantedConnection {
+    fn source(&mut self) -> Result<WantedSource, ServeError> {
+        match (self.path.take(), self.command.take()) {
+            (Some(path), None) if self.reads.is_empty() => Ok(WantedSource::Path(path)),
+            (None, Some(command)) => Ok(WantedSource::Program {
+                command,
+                readable: std::mem::take(&mut self.reads),
+            }),
+            _ => Err(ServeError::Malformed(
+                "a connection is either a path or a command, and only a command takes `reads`"
+                    .to_string(),
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Approval {
+    /// The fingerprint under which the program was shown.
+    fingerprint: Sha256Digest,
+}
+
 #[derive(Debug, Serialize)]
 pub(super) struct ShownConnection {
     name: String,
     kind: &'static str,
-    path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<PathBuf>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    program: Option<ShownProgram>,
     users: Users,
     tools: Vec<ShownTool>,
     /// Why it cannot be used now.
@@ -74,10 +112,58 @@ pub(super) struct ShownConnection {
     files: Option<CountedFiles>,
 }
 
+/// What an approval covers beside the tools.
+#[derive(Debug, Serialize)]
+struct ShownProgram {
+    command: Vec<String>,
+    reads: Vec<PathBuf>,
+    /// The files whose contents were approved.
+    files: Vec<PathBuf>,
+    fingerprint: Sha256Digest,
+}
+
+impl From<ConnectedProgram> for ShownProgram {
+    fn from(program: ConnectedProgram) -> Self {
+        Self {
+            fingerprint: program.fingerprint(),
+            command: program.command,
+            reads: program.readable,
+            files: program.approved.files.into_keys().collect(),
+        }
+    }
+}
+
+/// A connected program as it is now.
+#[derive(Debug, Serialize)]
+pub(super) struct ShownProgramNow {
+    name: String,
+    #[serde(flatten)]
+    program: ShownProgram,
+    tools: Vec<ShownTool>,
+    /// What is different from what was approved, one line each.
+    changes: Vec<String>,
+}
+
 #[derive(Debug, Serialize)]
 struct ShownTool {
-    name: &'static str,
+    name: String,
     description: String,
+    /// The JSON schema of a call's arguments, which a model reads too.
+    parameters: Value,
+    /// Why no model is offered it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unavailable: Option<String>,
+}
+
+impl From<ListedTool> for ShownTool {
+    fn from(listed: ListedTool) -> Self {
+        Self {
+            name: listed.tool.name,
+            description: listed.tool.description,
+            parameters: listed.tool.parameters,
+            unavailable: listed.unavailable,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -101,21 +187,19 @@ pub(super) struct RemovedConnection {
 impl From<DescribedConnection> for ShownConnection {
     fn from(described: DescribedConnection) -> Self {
         let kind = described.connection.source.kind();
-        let (ConnectionSource::Folder { path } | ConnectionSource::Database { path }) =
-            described.connection.source;
+        let (path, program) = match described.connection.source {
+            ConnectionSource::Folder { path } | ConnectionSource::Database { path } => {
+                (Some(path), None)
+            }
+            ConnectionSource::Program(program) => (None, Some(program.into())),
+        };
         Self {
             name: described.name,
             kind,
             path,
+            program,
             users: described.connection.users.into(),
-            tools: described
-                .tools
-                .into_iter()
-                .map(|tool| ShownTool {
-                    name: tool.name,
-                    description: tool.description,
-                })
-                .collect(),
+            tools: described.tools.into_iter().map(ShownTool::from).collect(),
             problem: described.problem.map(|problem| problem.to_string()),
             files: None,
         }
@@ -166,14 +250,15 @@ pub(super) async fn set(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<ShownConnection>, ApiError> {
-    let wanted: WantedConnection = parse_body(&body, &state.settings())?;
+    let mut wanted: WantedConnection = parse_body(&body, &state.settings())?;
+    let source = wanted.source()?;
     let (described, contents) = on_connections(
         &state,
         &connection,
         &headers,
         move |connections, session| {
             let users = wanted.users.map(ConnectionUsers::from);
-            connections.set(session, &name, &wanted.path, users)
+            connections.set(session, &name, source, users)
         },
     )
     .await?;
@@ -183,12 +268,56 @@ pub(super) async fn set(
             other: folder.other_files,
             all_counted: folder.is_whole,
         }),
-        Contents::Database => None,
+        Contents::Database | Contents::Program => None,
     };
     Ok(Json(ShownConnection {
         files,
         ..described.into()
     }))
+}
+
+pub(super) async fn program_now(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ShownProgramNow>, ApiError> {
+    let shown = name.clone();
+    let ProgramNow {
+        program,
+        tools,
+        changes,
+    } = on_connections(
+        &state,
+        &connection,
+        &headers,
+        move |connections, session| connections.program_now(session, &name),
+    )
+    .await?;
+    Ok(Json(ShownProgramNow {
+        name: shown,
+        program: program.into(),
+        tools: tools.into_iter().map(ShownTool::from).collect(),
+        changes,
+    }))
+}
+
+pub(super) async fn approve(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<ShownConnection>, ApiError> {
+    let approval: Approval = parse_body(&body, &state.settings())?;
+    let described = on_connections(
+        &state,
+        &connection,
+        &headers,
+        move |connections, session| connections.approve(session, &name, approval.fingerprint),
+    )
+    .await?;
+    Ok(Json(described.into()))
 }
 
 pub(super) async fn remove(

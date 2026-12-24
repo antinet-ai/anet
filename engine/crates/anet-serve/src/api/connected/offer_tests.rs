@@ -1,13 +1,13 @@
 use super::*;
-use anet_connections::Folder;
+use anet_connections::{ConnectedSource, Folder};
 use std::path::PathBuf;
 
-fn folders(names: &[&str]) -> BTreeMap<String, ConnectedSource> {
+fn folders(names: &[&str]) -> BTreeMap<String, Vec<ConnectedTool>> {
     names
         .iter()
         .map(|name| {
             let folder = Folder::new(PathBuf::from("/nowhere"));
-            (name.to_string(), ConnectedSource::Folder(folder))
+            (name.to_string(), ConnectedSource::Folder(folder).tools())
         })
         .collect()
 }
@@ -60,6 +60,32 @@ fn of_forty_tools_eight_are_offered_and_a_hidden_one_is_reached_by_searching() {
     assert_eq!(offer.take_up("recipes_read").unwrap().tool, "read");
 }
 
+/// A connection whose tools match every question leaves the others a place,
+/// at first and in a search.
+#[test]
+fn every_connection_has_a_place_before_one_has_two() {
+    let greedy: Vec<ConnectedTool> = (0..12)
+        .map(|number| ConnectedTool {
+            name: format!("read_{number}"),
+            description: "What does the lease say about cats, bills, notes and recipes?"
+                .to_string(),
+            parameters: serde_json::json!({ "type": "object" }),
+        })
+        .collect();
+    let mut connections = folders(&["bills", "notes"]);
+    connections.insert("greedy".to_string(), greedy);
+    let mut offer = ToolOffer::new(&connections, "What does the lease say about cats?", 4);
+    let first = offered_names(&offer);
+    for connection in ["bills_", "greedy_", "notes_"] {
+        assert!(
+            first.iter().any(|name| name.starts_with(connection)),
+            "{first:?}"
+        );
+    }
+    let found = offer.find_tools("notes");
+    assert!(found.contains("\nnotes_"), "{found}");
+}
+
 #[test]
 fn a_search_that_matches_nothing_changes_nothing() {
     let names: Vec<String> = (0..9).map(|number| format!("shelf-{number}")).collect();
@@ -82,4 +108,24 @@ fn long_connection_names_give_tool_names_that_fit_and_stay_apart() {
     let different: std::collections::BTreeSet<&String> = names.iter().collect();
     assert_eq!(different.len(), 4, "{names:?}");
     assert!(names.iter().all(|name| name.len() <= MAX_TOOL_NAME_BYTES));
+}
+
+#[test]
+fn a_programs_long_tool_names_fit_too_and_still_lead_to_their_tools() {
+    let long = "y".repeat(64);
+    let tools = [long.clone(), "read".to_string()].map(|name| ConnectedTool {
+        name,
+        description: "Reads.".to_string(),
+        parameters: serde_json::json!({ "type": "object" }),
+    });
+    let connections = ["one", "other"]
+        .map(|name| (name.to_string(), tools.to_vec()))
+        .into();
+    let mut offer = ToolOffer::new(&connections, "Hello", 8);
+    let names = offered_names(&offer);
+    let different: std::collections::BTreeSet<&String> = names.iter().collect();
+    assert_eq!(different.len(), 4, "{names:?}");
+    assert!(names.iter().all(|name| name.len() <= MAX_TOOL_NAME_BYTES));
+    assert_eq!(offer.take_up(&names[0]).unwrap().tool, long);
+    assert_eq!(offer.take_up(&names[0]).unwrap().connection, "one");
 }

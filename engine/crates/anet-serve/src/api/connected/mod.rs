@@ -3,6 +3,7 @@
 
 mod earlier_rounds;
 mod evidence;
+mod fitting;
 mod offer;
 mod rounds;
 

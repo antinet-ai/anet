@@ -196,7 +196,7 @@ impl AppState {
         let Some(connections) = &self.connections else {
             return Ok(None);
         };
-        if request.leaves_tools_to_the_engine() && !connections.usable(session)?.is_empty() {
+        if request.leaves_tools_to_the_engine() && connections.has_usable(session)? {
             return Ok(Some(Arc::clone(connections)));
         }
         Ok(None)
@@ -452,6 +452,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/connections/{name}",
             put(connections::set).delete(connections::remove),
+        )
+        .route(
+            "/v1/connections/{name}/program",
+            get(connections::program_now),
+        )
+        .route(
+            "/v1/connections/{name}/approve",
+            post(connections::approve),
         )
         .route("/v1/editor", put(editor::open).delete(editor::close))
         .route("/console/", get(console::index))

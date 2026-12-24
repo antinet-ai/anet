@@ -192,7 +192,7 @@ pub enum ServeError {
     )]
     AccountsOnPersonalSite,
     #[error(
-        "Connections are managed on the machine that runs the service, with `anet connect`, `anet connections` and `anet disconnect`"
+        "Connections are managed on the machine that runs the service, with `anet connect`, `anet connections`, `anet approve` and `anet disconnect`"
     )]
     ConnectionsOverNetwork,
     #[error(
@@ -318,6 +318,8 @@ impl ServeError {
             ServeError::Connection(problem) => {
                 if problem.is_ours() {
                     500
+                } else if problem.waits_for_approval() {
+                    409
                 } else {
                     400
                 }
@@ -464,6 +466,7 @@ impl ServeError {
             ServeError::EditorRouteUnknown => "unknown_route",
             ServeError::ConnectionsOverNetwork => "connections_over_network",
             ServeError::ConnectionsNotConfigured => "connections_not_configured",
+            ServeError::Connection(problem) if problem.waits_for_approval() => "connection_changed",
             ServeError::Connection(_) => "connection_unusable",
             ServeError::AccountsOverNetwork => "accounts_over_network",
             ServeError::AccountsOnPersonalSite => "accounts_on_personal_site",

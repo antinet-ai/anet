@@ -3,9 +3,9 @@
 
 mod common;
 
-use anet_connections::ReaderProgram;
-use anet_serve::{ConnectionsConfig, Service};
+use anet_serve::Service;
 use anet_test_support::{SignedModelSite as Site, private_temp_dir};
+use common::connected_site::no_helpers;
 use common::{Running, config, events_named, records};
 use serde_json::{Value, json};
 
@@ -15,14 +15,7 @@ const NOTES: &str = "/v1/connections/notes";
 async fn running(site: &Site) -> Running {
     let service = Service::open(config(site, BUDGET))
         .unwrap()
-        .with_connections(ConnectionsConfig {
-            // These tests connect no database, so nothing starts it.
-            database_reader: ReaderProgram {
-                executable: "/no/reader".into(),
-                arguments: Vec::new(),
-            },
-            site_files: Vec::new(),
-        })
+        .with_connections(no_helpers())
         .unwrap();
     Running::run(service, site.socket_path.clone()).await
 }

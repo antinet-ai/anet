@@ -19,6 +19,10 @@ use tokio::sync::mpsc::UnboundedSender;
 pub const MODEL: &str = "scripted";
 /// Text no prompt may hold, as a real model refuses its own markers.
 pub const MARKER: &str = "<|marker|>";
+/// Text the model's vocabulary takes for a token of its own.
+pub const CONTROL_TOKEN: &str = "<|control|>";
+/// Text of a tool that the model's template cannot render.
+pub const UNRENDERABLE: &str = "<|unrenderable|>";
 const BYTES_IN_A_TOKEN: usize = 4;
 
 #[derive(Clone)]
@@ -112,7 +116,34 @@ pub fn tokens_of(conversation: &Conversation) -> u32 {
     u32::try_from(bytes / BYTES_IN_A_TOKEN).unwrap()
 }
 
-fn refuse_marker(conversation: &Conversation) -> Result<(), ServeError> {
+fn refuse_what_a_model_would(
+    conversation: &Conversation,
+    context_tokens: u32,
+) -> Result<(), ServeError> {
+    let offered = conversation
+        .tools
+        .as_ref()
+        .map_or_else(String::new, |tools| {
+            serde_json::to_string(&tools.tools).unwrap()
+        });
+    if offered.contains(UNRENDERABLE) {
+        return Err(ServeError::Engine("the template cannot render".to_string()));
+    }
+    let tokens = tokens_of(conversation);
+    if offered.contains(CONTROL_TOKEN) || conversation.user_message.contains(CONTROL_TOKEN) {
+        return Err(ServeError::Refused(Refusal::ControlTokenInContent));
+    }
+    if tokens > context_tokens {
+        return Err(ServeError::Refused(Refusal::ConversationTooLong {
+            tokens: tokens.into(),
+            context: context_tokens,
+        }));
+    }
+    let tools_hold_marker = conversation
+        .tools
+        .iter()
+        .flat_map(|tools| &tools.tools)
+        .any(|tool| tool.to_string().contains(MARKER));
     let holds_marker = conversation
         .tools
         .iter()
@@ -123,7 +154,7 @@ fn refuse_marker(conversation: &Conversation) -> Result<(), ServeError> {
                     .as_str()
                     .is_some_and(|text| text.contains(MARKER))
         });
-    if holds_marker {
+    if holds_marker || tools_hold_marker {
         return Err(ServeError::Refused(Refusal::ToolMarkerInToolText));
     }
     Ok(())
@@ -178,7 +209,7 @@ impl Engine for ScriptedEngine {
         conversation: Conversation,
         options: CompletionOptions,
     ) -> Result<CompletionHandle, ServeError> {
-        refuse_marker(&conversation)?;
+        refuse_what_a_model_would(&conversation, self.context_tokens)?;
         let prompt_tokens = tokens_of(&conversation);
         self.prompts.lock().unwrap().push((conversation, options));
         let round = self
@@ -235,7 +266,7 @@ impl Engine for ScriptedEngine {
         conversation: Conversation,
         _options: CompletionOptions,
     ) -> Result<u32, ServeError> {
-        refuse_marker(&conversation)?;
+        refuse_what_a_model_would(&conversation, self.context_tokens)?;
         Ok(tokens_of(&conversation))
     }
 

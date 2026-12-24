@@ -2,7 +2,7 @@
 
 use super::scripted_engine::{MODEL, ScriptedEngine, Written};
 use super::{Connection, Running, config};
-use anet_connections::ReaderProgram;
+use anet_connections::HelperProgram;
 use anet_serve::{ConnectionsConfig, Service};
 use anet_test_support::{SignedModelSite as Site, private_temp_dir};
 use serde_json::{Value, json};
@@ -13,6 +13,21 @@ pub const CONTEXT: u32 = 8192;
 pub const QUESTION: &str = "What is the deposit for the flat?";
 pub const FLAT: &str = "Address: 4 Rose Street.\nThe deposit is 900.\n";
 
+/// For tests that connect neither a database nor a program, so that nothing
+/// starts these.
+pub fn no_helpers() -> ConnectionsConfig {
+    let missing = HelperProgram {
+        executable: "/no/helper".into(),
+        arguments: Vec::new(),
+    };
+    ConnectionsConfig {
+        database_reader: missing.clone(),
+        program_keeper: missing,
+        program_cap: None,
+        site_files: Vec::new(),
+    }
+}
+
 pub struct Lab {
     pub site: Site,
     pub place: tempfile::TempDir,
@@ -22,28 +37,20 @@ pub struct Lab {
 
 impl Lab {
     pub async fn new(has_own_tool_format: Option<bool>, context_tokens: u32) -> Self {
-        // Most tests connect no database, so nothing starts this.
-        let no_reader = ReaderProgram {
-            executable: "/no/reader".into(),
-            arguments: Vec::new(),
-        };
-        Self::with_reader(has_own_tool_format, context_tokens, no_reader).await
+        Self::with_helpers(has_own_tool_format, context_tokens, no_helpers()).await
     }
 
-    pub async fn with_reader(
+    pub async fn with_helpers(
         has_own_tool_format: Option<bool>,
         context_tokens: u32,
-        database_reader: ReaderProgram,
+        helpers: ConnectionsConfig,
     ) -> Self {
         let site = Site::prepare(|_| {});
         let engine = ScriptedEngine::new(has_own_tool_format, context_tokens, Vec::new());
         let served = Arc::clone(&engine);
         let service = Service::open_with(config(&site, 1 << 30), move |_| Ok(served))
             .unwrap()
-            .with_connections(ConnectionsConfig {
-                database_reader,
-                site_files: Vec::new(),
-            })
+            .with_connections(helpers)
             .unwrap();
         let running = Running::run(service, site.socket_path.clone()).await;
         let place = private_temp_dir();

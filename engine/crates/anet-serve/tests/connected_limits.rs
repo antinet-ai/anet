@@ -129,16 +129,25 @@ esac"#;
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_that_leaves_stops_the_running_call() {
-    use anet_connections::ReaderProgram;
-    use common::connected_site::CONTEXT;
+    use anet_connections::HelperProgram;
+    use anet_serve::ConnectionsConfig;
+    use common::connected_site::{CONTEXT, no_helpers};
     use common::events_named;
     use std::time::{Duration, Instant};
 
-    let reader = ReaderProgram {
+    let reader = HelperProgram {
         executable: "/bin/bash".into(),
         arguments: vec!["-c".into(), HANGING_READER.into()],
     };
-    let lab = Lab::with_reader(Some(true), CONTEXT, reader).await;
+    let lab = Lab::with_helpers(
+        Some(true),
+        CONTEXT,
+        ConnectionsConfig {
+            database_reader: reader,
+            ..no_helpers()
+        },
+    )
+    .await;
     let shop = lab.place.path().join("shop.db");
     std::fs::write(&shop, b"SQLite format 3\0").unwrap();
     lab.connect("shop", shop).await;

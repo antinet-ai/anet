@@ -2,13 +2,14 @@
 //! prompt of the next round, within the bounds of CNX-11.
 
 use super::evidence::Evidence;
-use super::offer::{FIND_TOOLS, ToolOffer};
+use super::fitting::{LEAST_ROOM_TOKENS, PromptVerdict};
+use super::offer::{FIND_TOOLS, OfferedTool, ToolOffer};
 use crate::connections::{Connections, ReadFailure};
 use crate::engine::{CompletionHandle, CompletionOptions, Conversation, Engine};
 use crate::errors::ServeError;
-use anet_connections::{CallError, CallLimits, CallResult, StopSignal};
+use anet_connections::{CallError, CallLimits, CallResult, ProgramDeaths, StopSignal};
 use anet_explain::errors::Refusal;
-use anet_explain::tool_conversation::{ToolCall, ToolChoice, ToolConversation};
+use anet_explain::tool_conversation::ToolCall;
 use anet_trust::{Session, Sha256Digest};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -20,9 +21,7 @@ const TIME_FOR_ALL_CALLS: Duration = Duration::from_secs(120);
 const MOST_RESULT_BYTES: usize = 16 * 1024;
 /// A result smaller than this says too little to be worth a call.
 const LEAST_RESULT_BYTES: usize = 256;
-/// What a prompt with tools must leave free, beside the answer's reserve,
-/// for a call and its result.
-const LEAST_ROOM_TOKENS: u32 = 512;
+const MOST_FAILURE_BYTES: usize = 1024;
 /// A first guess at how much text fits into a token. The prompt is counted
 /// after every result, and a result that turns out too long is read again
 /// with a smaller limit.
@@ -54,6 +53,8 @@ enum NotRun {
     NoTime,
     #[error("The tool needs its words as a text.")]
     NoWords,
+    #[error("The tools that match these words do not fit into this conversation.")]
+    FoundToolsDoNotFit,
 }
 
 const REFUSED_TEXT: &str =
@@ -67,23 +68,24 @@ pub struct ConnectedAnswer {
     stop: StopSignal,
 }
 
-struct Rounds {
-    engine: Arc<dyn Engine>,
-    connections: Arc<Connections>,
-    session: Session,
-    model: String,
-    conversation: Conversation,
-    options: CompletionOptions,
-    offer: ToolOffer,
-    most_calls_in_a_round: usize,
+pub(super) struct Rounds {
+    pub(super) engine: Arc<dyn Engine>,
+    pub(super) connections: Arc<Connections>,
+    pub(super) session: Session,
+    pub(super) model: String,
+    pub(super) conversation: Conversation,
+    pub(super) options: CompletionOptions,
+    pub(super) offer: ToolOffer,
+    pub(super) most_calls_in_a_round: usize,
     /// The most tokens a prompt may have and leave the answer its reserve.
-    most_prompt_tokens: u32,
+    pub(super) most_prompt_tokens: u32,
     /// The calls the round now being written has made.
-    calls: Vec<ToolCall>,
-    finished_rounds: u32,
-    time_left: Duration,
-    may_call: bool,
-    evidence: Vec<Evidence>,
+    pub(super) calls: Vec<ToolCall>,
+    pub(super) finished_rounds: u32,
+    pub(super) time_left: Duration,
+    pub(super) may_call: bool,
+    pub(super) program_deaths: ProgramDeaths,
+    pub(super) evidence: Vec<Evidence>,
 }
 
 /// What an answer from connections needs from its request.
@@ -105,12 +107,9 @@ impl ConnectedAnswer {
     /// connection or the context has no room for their tools (CNX-2).
     /// Blocking: the engine counts the prompt.
     pub fn offer(request: ConnectedRequest) -> Result<Option<Self>, ServeError> {
-        let sources = request.connections.usable(&request.session)?;
-        let offer = ToolOffer::new(
-            &sources,
-            first_question(&request.conversation),
-            request.most_offered_tools,
-        );
+        let tools = request.connections.usable(&request.session)?;
+        let question = first_question(&request.conversation).to_string();
+        let offer = ToolOffer::new(&tools, &question, request.most_offered_tools);
         if offer.is_empty() {
             return Ok(None);
         }
@@ -133,17 +132,12 @@ impl ConnectedAnswer {
             finished_rounds: 0,
             time_left: TIME_FOR_ALL_CALLS,
             may_call: true,
+            program_deaths: ProgramDeaths::default(),
             evidence: Vec::new(),
         };
-        rounds.put_offer_in_prompt()?;
-        let prompt_tokens = match rounds.prompt_tokens() {
-            Ok(tokens) => tokens,
-            // The request is answered as it came, and refused there where
-            // its own text is the reason.
-            Err(ServeError::Refused(_)) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        if prompt_tokens.saturating_add(LEAST_ROOM_TOKENS) > rounds.most_prompt_tokens {
+        if !rounds.is_answered_without_tools()
+            || !rounds.offer_what_fits(tools, &question, request.most_offered_tools)?
+        {
             return Ok(None);
         }
         Ok(Some(Self {
@@ -223,36 +217,6 @@ impl Drop for ConnectedAnswer {
 }
 
 impl Rounds {
-    fn tools_in_prompt(&mut self) -> Result<&mut ToolConversation, ServeError> {
-        self.conversation.tools.as_mut().ok_or_else(|| {
-            ServeError::Engine("the conversation is not kept as a template reads it".to_string())
-        })
-    }
-
-    fn put_offer_in_prompt(&mut self) -> Result<(), ServeError> {
-        let tools = self.offer.definitions();
-        let choice = if self.may_call {
-            ToolChoice::Auto
-        } else {
-            ToolChoice::NoCall
-        };
-        let several_calls = self.most_calls_in_a_round > 1;
-        let prompt = self.tools_in_prompt()?;
-        prompt.tools = tools;
-        prompt.choice = choice;
-        prompt.several_calls = several_calls;
-        Ok(())
-    }
-
-    fn prompt_tokens(&self) -> Result<u32, ServeError> {
-        self.engine.count(
-            &self.session,
-            &self.model,
-            self.conversation.clone(),
-            self.options.clone(),
-        )
-    }
-
     /// Puts the round and the results of its calls into the prompt.
     fn answer_calls(&mut self, written: WrittenRound, stop: &StopSignal) -> Result<(), ServeError> {
         let calls = std::mem::take(&mut self.calls);
@@ -315,10 +279,16 @@ impl Rounds {
         let Some(words) = asked.call.arguments["words"].as_str() else {
             return Ok(Some(NotRun::NoWords));
         };
+        let earlier = self.offer.clone();
         let found = self.offer.find_tools(words);
         self.put_offer_in_prompt()?;
         self.set_result(asked, &found, false)?;
-        Ok(None)
+        if self.prompt_verdict()? == PromptVerdict::Fits {
+            return Ok(None);
+        }
+        self.offer = earlier;
+        self.put_offer_in_prompt()?;
+        Ok(Some(NotRun::FoundToolsDoNotFit))
     }
 
     /// Runs one call and puts its result into the prompt, read again with a
@@ -347,7 +317,7 @@ impl Rounds {
                 self.evidence
                     .extend(last_read.map(|_: CallResult| Evidence {
                         connection: tool.connection.clone(),
-                        tool: tool.tool.to_string(),
+                        tool: tool.tool.clone(),
                         arguments: asked.call.arguments.clone(),
                         sources: Vec::new(),
                         result_sha256: Sha256Digest::of_bytes(not_run.to_string().as_bytes()),
@@ -359,12 +329,13 @@ impl Rounds {
             let limits = CallLimits {
                 max_result_bytes: most_bytes,
                 stop: stop.within(TIME_FOR_ONE_CALL.min(self.time_left)),
+                deaths: self.program_deaths.clone(),
             };
             let started = Instant::now();
             let read = self.connections.read(
                 &self.session,
                 &tool.connection,
-                tool.tool,
+                &tool.tool,
                 &asked.call.arguments,
                 &limits,
             )?;
@@ -376,8 +347,17 @@ impl Rounds {
             }
             let (text, failed) = match &read {
                 Ok(result) => (result.text.clone(), false),
-                Err(failure) => (format!("The call failed: {failure}"), true),
+                Err(failure) => {
+                    let mut text = format!("The call failed: {failure}");
+                    text.truncate(text.floor_char_boundary(MOST_FAILURE_BYTES));
+                    (text, true)
+                }
             };
+            // No model's tokenizer takes this character.
+            if text.contains('\0') {
+                self.refuse_result(asked, &tool)?;
+                return Ok(None);
+            }
             self.set_result(asked, &text, failed)?;
             let fits = match self.prompt_tokens() {
                 Ok(tokens) => tokens <= self.most_prompt_tokens,
@@ -386,19 +366,29 @@ impl Rounds {
                     | Refusal::ToolMarkerInToolText
                     | Refusal::MediaMarkerInContent,
                 )) => {
-                    self.set_result(asked, REFUSED_TEXT, true)?;
-                    self.note_evidence(&tool.connection, tool.tool, asked, REFUSED_TEXT, None);
+                    self.refuse_result(asked, &tool)?;
                     return Ok(None);
                 }
                 Err(error) => return Err(error),
             };
             if fits || failed {
-                self.note_evidence(&tool.connection, tool.tool, asked, &text, read.ok());
-                return Ok(None);
+                self.note_evidence(&tool.connection, &tool.tool, asked, &text, read.ok());
+                return Ok((!fits).then_some(NotRun::NoRoom));
             }
             most_bytes /= 2;
             last_read = read.ok();
         }
+    }
+
+    /// Tells the model that there is a result it cannot be shown.
+    fn refuse_result(
+        &mut self,
+        asked: &AskedCall<'_>,
+        tool: &OfferedTool,
+    ) -> Result<(), ServeError> {
+        self.set_result(asked, REFUSED_TEXT, true)?;
+        self.note_evidence(&tool.connection, &tool.tool, asked, REFUSED_TEXT, None);
+        Ok(())
     }
 
     /// `result` is what the call gave; without one, `text` says why.

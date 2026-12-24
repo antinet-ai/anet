@@ -3,12 +3,13 @@
 
 mod common;
 
-use anet_connections::ReaderProgram;
 use anet_explain::tool_conversation::ToolChoice;
-use anet_serve::{ConnectionsConfig, Service};
+use anet_serve::Service;
 use anet_test_support::{SIGNED_MODEL_NAME, SignedModelSite as Site, private_temp_dir};
 use anet_trust::Sha256Digest;
-use common::connected_site::{CONTEXT, FLAT, Lab, QUESTION, chat, read_flat, with, with_flat};
+use common::connected_site::{
+    CONTEXT, FLAT, Lab, QUESTION, chat, no_helpers, read_flat, with, with_flat,
+};
 use common::scripted_engine::{MODEL, Written, tokens_of};
 use common::{Running, config, records, sse_chunks, sse_events};
 use serde_json::{Value, json};
@@ -295,13 +296,7 @@ async fn a_real_model_answers_from_a_connected_folder() {
     std::fs::write(place.path().join("flat.txt"), FLAT).unwrap();
     let service = Service::open(config(&site, 16 << 30))
         .unwrap()
-        .with_connections(ConnectionsConfig {
-            database_reader: ReaderProgram {
-                executable: "/no/reader".into(),
-                arguments: Vec::new(),
-            },
-            site_files: Vec::new(),
-        })
+        .with_connections(no_helpers())
         .unwrap();
     let running = Running::run(service, site.socket_path.clone()).await;
     let mut admin = running.connect().await;
