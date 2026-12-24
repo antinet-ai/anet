@@ -17,16 +17,39 @@ struct Fact {
     depth: usize,
 }
 
-/// Turns prose into a document of `question_count` questions. Every
-/// question brings `false_leads` more facts of its own form that answer
-/// nothing.
-pub(super) fn hide_facts(
-    prose: &str,
+/// Questions and the facts they and their false leads need.
+pub(super) struct Facts {
+    questions: Vec<Question>,
+    facts: Vec<Fact>,
+}
+
+impl Facts {
+    /// Every fact, for its length in tokens.
+    pub(super) fn text(&self) -> String {
+        let sentences: Vec<&str> = self
+            .facts
+            .iter()
+            .map(|fact| fact.sentence.as_str())
+            .collect();
+        sentences.join("\n\n")
+    }
+
+    pub(super) fn hidden_in(self, prose: &str, numbers: &mut SeededNumbers) -> Document {
+        Document {
+            text: with_facts(prose, self.facts, numbers),
+            questions: self.questions,
+        }
+    }
+}
+
+/// `question_count` questions, each with `false_leads` more facts of its
+/// own form that answer nothing.
+pub(super) fn write_facts(
     first_item: usize,
     question_count: usize,
     false_leads: usize,
     numbers: &mut SeededNumbers,
-) -> Document {
+) -> Facts {
     let mut writer = FactWriter {
         numbers,
         names: Names::new(),
@@ -47,10 +70,9 @@ pub(super) fn hide_facts(
             }
         }
     }
-    let facts = writer.facts;
-    Document {
-        text: with_facts(prose, facts, numbers),
+    Facts {
         questions,
+        facts: writer.facts,
     }
 }
 
@@ -151,12 +173,23 @@ fn with_facts(prose: &str, mut facts: Vec<Fact>, numbers: &mut SeededNumbers) ->
 mod tests {
     use super::*;
 
+    fn document_of(
+        prose: &str,
+        first_item: usize,
+        questions: usize,
+        false_leads: usize,
+        seed: u64,
+    ) -> Document {
+        let mut numbers = SeededNumbers::new(seed);
+        write_facts(first_item, questions, false_leads, &mut numbers).hidden_in(prose, &mut numbers)
+    }
+
     #[test]
     fn every_fact_is_in_the_text_and_the_kinds_are_shared_out_as_the_spec_says() {
         let prose: String = (0..100)
             .map(|part| format!("Paragraph {part}.\n\n"))
             .collect();
-        let document = hide_facts(&prose, 0, 20, 1, &mut SeededNumbers::new(1));
+        let document = document_of(&prose, 0, 20, 1, 1);
         assert_eq!(document.questions.len(), 20);
         let at_once = document
             .questions
@@ -182,7 +215,7 @@ mod tests {
         assert!(document.text[..first_fact].contains("Paragraph 9."));
         assert!(!document.text[..first_fact].contains("Paragraph 10."));
         // The same seed writes the same document.
-        let again = hide_facts(&prose, 0, 20, 1, &mut SeededNumbers::new(1));
+        let again = document_of(&prose, 0, 20, 1, 1);
         assert_eq!(document.text, again.text);
     }
 }

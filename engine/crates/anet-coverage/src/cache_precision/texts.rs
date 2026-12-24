@@ -91,14 +91,40 @@ fn files_below(root: &Path) -> Result<Vec<TextFile>, CoverageError> {
     Ok(files)
 }
 
-/// One file in five is a pilot's, so it asks nothing the test asks too.
-const PILOT_SHARE: usize = 5;
+/// Words that some model's vocabulary or the engine takes for a marker. The
+/// engine refuses a control token in a message, so a file that spells one
+/// can be asked about by none, and is left out for all models alike.
+const MARKERS: [&str; 11] = [
+    "<|",
+    "<think>",
+    "</think>",
+    "<tool_call>",
+    "</tool_call>",
+    "<tool_response>",
+    "</tool_response>",
+    "<__media__>",
+    "<unk>",
+    "<s>",
+    "</s>",
+];
 
-pub(super) fn share_of(files: &[TextFile], is_pilot: bool) -> Vec<&TextFile> {
+pub(super) fn askable<'texts>(
+    files: impl IntoIterator<Item = &'texts TextFile>,
+) -> Vec<&'texts TextFile> {
+    files
+        .into_iter()
+        .filter(|file| !MARKERS.iter().any(|marker| file.text.contains(marker)))
+        .collect()
+}
+
+/// One file in five is a trial's, so it asks nothing the test asks too.
+const TRIAL_SHARE: usize = 5;
+
+pub(super) fn share_of(files: &[TextFile], is_trial: bool) -> Vec<&TextFile> {
     files
         .iter()
         .enumerate()
-        .filter(|(number, _)| number.is_multiple_of(PILOT_SHARE) == is_pilot)
+        .filter(|(number, _)| number.is_multiple_of(TRIAL_SHARE) == is_trial)
         .map(|(_, file)| file)
         .collect()
 }
@@ -119,15 +145,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pilot_and_the_test_share_no_file() {
+    fn a_file_that_spells_a_marker_is_asked_about_by_no_model() {
+        let files = [
+            "plain words with a < b and |x| x",
+            "ends with <|im_end|> here",
+            "<|channel|>analysis",
+            "a <think> block",
+            "an <__media__> place",
+            "</s>",
+        ]
+        .map(|text| TextFile {
+            name: "file".to_string(),
+            text: text.to_string(),
+        });
+        let left: Vec<&str> = askable(&files)
+            .iter()
+            .map(|file| file.text.as_str())
+            .collect();
+        assert_eq!(left, ["plain words with a < b and |x| x"]);
+    }
+
+    #[test]
+    fn a_trial_and_the_test_share_no_file() {
         let files: Vec<TextFile> = (0..11)
             .map(|number| TextFile {
                 name: format!("file {number}"),
                 text: String::new(),
             })
             .collect();
-        let names = |is_pilot| -> Vec<&str> {
-            share_of(&files, is_pilot)
+        let names = |is_trial| -> Vec<&str> {
+            share_of(&files, is_trial)
                 .iter()
                 .map(|file| file.name.as_str())
                 .collect()

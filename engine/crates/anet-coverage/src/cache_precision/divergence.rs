@@ -14,7 +14,7 @@ const STEP_TOKENS: usize = 512;
 const COMPARED_TOKENS: usize = 128;
 const SMALL_MICRO_BATCH: u32 = 256;
 const MICRO_BATCH: u32 = 512;
-const TEXTS_OF_EACH_KIND: usize = 2;
+const TEXTS_OF_EACH_KIND: usize = 1;
 const DEPTH_EDGES: [u32; 5] = [0, 2_048, 8_192, 32_768, 131_072];
 
 /// What a full-precision context is compared with.
@@ -30,7 +30,13 @@ pub(super) enum Compared {
 }
 
 impl Compared {
-    pub(super) const ALL: [Self; 3] = [Self::FullInSmallSteps, Self::EightBit, Self::FourBit];
+    fn all(with_four_bits: bool) -> &'static [Self] {
+        if with_four_bits {
+            &[Self::FullInSmallSteps, Self::EightBit, Self::FourBit]
+        } else {
+            &[Self::FullInSmallSteps, Self::EightBit]
+        }
+    }
 
     fn cells(self) -> KvCacheType {
         match self {
@@ -246,6 +252,7 @@ pub(super) fn measure(
     model: &Model,
     texts: &super::texts::Texts,
     depth: u32,
+    with_four_bits: bool,
 ) -> Result<Vec<DivergenceFigure>, CoverageError> {
     let reader = super::text_reader(model)?;
     let mut read = Vec::new();
@@ -260,7 +267,7 @@ pub(super) fn measure(
     }
     drop(reader);
     let mut measured = Vec::new();
-    for compared in Compared::ALL {
+    for compared in Compared::all(with_four_bits).iter().copied() {
         let mut together = SumsByDepth::default();
         let mut text_figures = Vec::new();
         let mut micro_batch_tokens = None;

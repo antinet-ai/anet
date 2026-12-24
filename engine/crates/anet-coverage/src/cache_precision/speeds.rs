@@ -1,7 +1,7 @@
 //! What eight-bit cells cost in speed (specs/0173, KVC-16): reading a
 //! prompt and writing an answer after it, at both precisions, with a chart.
 
-use super::tasks::start_engine;
+use super::answers::start_engine;
 use crate::CoverageError;
 use crate::speed::{
     CONTEXT_MARGIN, DECODED_TOKENS, PLAIN_INSTRUCTION, RUNS_PER_FIGURE, Summary, prompt_of_depth,
@@ -34,7 +34,7 @@ pub(super) fn measure(model: &Arc<Model>) -> Result<Vec<SpeedFigure>, CoverageEr
     for depth in DEPTHS {
         for precision in [CachePrecision::Full, CachePrecision::EightBit] {
             let cells = depth + 2 * CONTEXT_MARGIN + DECODED_TOKENS;
-            let engine = start_engine(model, cells, precision)?;
+            let engine = start_engine(model, cells, DECODED_TOKENS, precision)?;
             let timings = runtime.block_on(async {
                 let prompt = prompt_of_depth(&engine, depth, PLAIN_INSTRUCTION).await?;
                 let mut timings = Vec::with_capacity(RUNS_PER_FIGURE);

@@ -3,15 +3,18 @@
 
 use super::Options;
 use super::divergence::DivergenceFigure;
+use super::items::Task;
 use super::limits::LimitCheck;
+use super::settings::{Thinking, ways_of_thinking};
 use super::speeds::SpeedFigure;
-use super::tasks::{PilotResult, TaskResult};
+use super::tasks::TaskResult;
 use super::texts::Texts;
 use crate::build_facts::{UNCOMMITTED, engine_commit, lm_binding_version};
 use crate::speed::site_error;
 use crate::{CoverageError, Loaded, io_error, machine};
 use anet_explain::memory::precision::ModelKind;
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub(super) const RECORD_SUFFIX: &str = ".cache-precision.json";
@@ -23,6 +26,10 @@ pub(super) struct Setting {
     pub(super) runtime: String,
     pub(super) machine: String,
     pub(super) device: String,
+    /// On a card, how many layers keep their experts in host memory, which
+    /// follows from the memory that is free when the model is loaded.
+    #[serde(default)]
+    pub(super) host_expert_layers: Option<u32>,
     pub(super) threads: u32,
     pub(super) date: String,
 }
@@ -46,8 +53,15 @@ pub(super) struct Record {
     pub(super) divergence: Option<Measured<Vec<DivergenceFigure>>>,
     #[serde(default)]
     pub(super) speed: Option<Measured<Vec<SpeedFigure>>>,
+    /// How the model may answer about a document, in the order it is tried.
     #[serde(default)]
-    pub(super) pilots: Vec<Measured<PilotResult>>,
+    pub(super) ways_of_thinking: Vec<Thinking>,
+    /// Whether the chat template writes the time into the prompt.
+    #[serde(default)]
+    pub(super) prompt_tells_the_time: bool,
+    /// At full precision alone; the settings of the tasks follow from them.
+    #[serde(default)]
+    pub(super) trials: Vec<Measured<TaskResult>>,
     #[serde(default)]
     pub(super) tasks: Vec<Measured<TaskResult>>,
     /// Those of the divergence; the tasks are held to theirs over all
@@ -82,11 +96,15 @@ fn processor_name() -> Result<String, CoverageError> {
 
 impl Setting {
     pub(super) fn of(loaded: &Loaded, threads: u32) -> Result<Self, CoverageError> {
+        let facts = loaded.model.loaded_facts();
         Ok(Self {
             engine_commit: engine_commit()?,
             runtime: lm_binding_version()?,
             machine: format!("{}, {}", machine(), processor_name()?),
-            device: loaded.model.loaded_facts().device,
+            device: facts.device,
+            host_expert_layers: facts
+                .gpu_placement
+                .map(|placement| placement.host_expert_layers),
             threads,
             date: chrono::Utc::now().format("%Y-%m-%d").to_string(),
         })
@@ -108,10 +126,24 @@ impl Setting {
 }
 
 impl Record {
+    pub(super) fn from_bytes(bytes: &[u8], path: &Path) -> Result<Self, CoverageError> {
+        serde_json::from_slice(bytes).map_err(|error| {
+            CoverageError::Usage(format!(
+                "{} is not a record this program can read: {error}",
+                path.display()
+            ))
+        })
+    }
+
     /// Through a file beside it, so a crash leaves the earlier record.
     pub(super) fn write(&self, path: &Path) -> Result<(), CoverageError> {
         let unfinished = path.with_extension("unfinished");
-        std::fs::write(&unfinished, serde_json::to_vec_pretty(self)?)
+        let written = serde_json::to_vec_pretty(self)?;
+        std::fs::File::create(&unfinished)
+            .and_then(|mut file| {
+                file.write_all(&written)?;
+                file.sync_all()
+            })
             .map_err(io_error("write", &unfinished))?;
         std::fs::rename(&unfinished, path).map_err(io_error("write", path))
     }
@@ -154,6 +186,10 @@ pub(super) fn record_of(
         .iter()
         .map(|tensor| tensor.dims.iter().product::<u64>())
         .sum();
+    let chat_template = header
+        .string("tokenizer.chat_template")
+        .map_err(|error| site_error("header", error))?
+        .ok_or_else(|| site_error("header", "the model has no chat template"))?;
     let new = Record {
         model_file,
         model_sha256: sha256.to_string(),
@@ -163,15 +199,18 @@ pub(super) fn record_of(
         texts_sha256: texts.sha256.clone(),
         divergence: None,
         speed: None,
-        pilots: Vec::new(),
+        ways_of_thinking: ways_of_thinking(Task::Retrieval, loaded.model.shape(), chat_template)
+            .into(),
+        prompt_tells_the_time: chat_template.contains("strftime_now"),
+        trials: Vec::new(),
         tasks: Vec::new(),
         limits: Vec::new(),
     };
     if !path.is_file() {
         return Ok(new);
     }
-    let earlier: Record =
-        serde_json::from_slice(&std::fs::read(path).map_err(io_error("read", path))?)?;
+    let bytes = std::fs::read(path).map_err(io_error("read", path))?;
+    let earlier = Record::from_bytes(&bytes, path)?;
     if earlier.model_sha256 != new.model_sha256 || earlier.texts_sha256 != new.texts_sha256 {
         return Err(CoverageError::Usage(format!(
             "{} is the record of another model or of other texts",
@@ -180,6 +219,8 @@ pub(super) fn record_of(
     }
     Ok(Record {
         parameters: new.parameters,
+        ways_of_thinking: new.ways_of_thinking,
+        prompt_tells_the_time: new.prompt_tells_the_time,
         ..earlier
     })
 }

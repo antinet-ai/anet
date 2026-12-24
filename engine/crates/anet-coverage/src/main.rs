@@ -9,6 +9,7 @@ mod build_facts;
 mod cache_precision;
 mod compare;
 mod decide;
+mod signed_store;
 mod speed;
 mod speed_engine;
 mod speed_shared;
@@ -24,12 +25,9 @@ use anet_explain::memory::RepackCpu;
 use anet_explain::sampler_config::{SampleStep, SamplerConfig, ShiftStep};
 use anet_host::BudgetError;
 use anet_test_support::{AccessFixture, private_directory};
-use anet_trust::sign::{BundleSpec, sign_bundle_directory};
-use anet_trust::{
-    BundleKind, ModelRole, ModelStore, SecurityLog, SecurityLogConfig, Sha256Digest, SignerKeyPair,
-    SiteKey, TrustAnchor, TrustAnchors,
-};
+use anet_trust::{ModelStore, SecurityLog, SecurityLogConfig, Sha256Digest, SiteKey};
 use serde::{Deserialize, Serialize};
+use signed_store::{Access, signed_store};
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -40,7 +38,7 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "usage:
   anet-coverage <gguf file or directory>... --out <results directory> [--threads <n>] [--context <tokens>] [--floor-mib <n>] [--no-repack]
   anet-coverage decide <onnx file or IR directory>... --runtime <unpacked OpenVINO archive> --out <results directory> [--threads <n>] [--allowance-mib <n>] [--device cpu|gpu|npu] [--one]
-  anet-coverage cache-precision <gguf file> --texts <directory> --out <results directory> [--part divergence|retrieval|code|reasoning|speed] [--depth <tokens>] [--difficulty <n>] [--documents <n>] [--pilot] [--threads <n>] [--device cpu|gpu]
+  anet-coverage cache-precision <gguf file> --texts <directory> --out <results directory> [--part divergence|check|settings|retrieval|code|reasoning|speed] [--depth <tokens>] [--four-bits] [--added-items] [--threads <n>] [--device cpu|gpu] [--stores <directory>]
   anet-coverage cache-precision verdict <results directory>
   anet-coverage speed <gguf file or directory>... --out <results directory> [--threads <n>] [--no-repack]
 
@@ -330,7 +328,7 @@ fn main() -> ExitCode {
     match run(&arguments) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => {
-            eprintln!("anet-coverage: at least one model failed a check");
+            eprintln!("anet-coverage: not every check passed");
             ExitCode::FAILURE
         }
         Err(error) => {
@@ -889,52 +887,31 @@ fn load(
     budget_bytes: u64,
     device: ComputeDevice,
 ) -> Result<Loaded, LoadOutcome> {
+    load_from(file, None, threads, budget_bytes, device)
+}
+
+/// With `kept_stores`, from the signed store of the file in that directory,
+/// which is made there the first time.
+fn load_from(
+    file: &Path,
+    kept_stores: Option<&Path>,
+    threads: u32,
+    budget_bytes: u64,
+    device: ComputeDevice,
+) -> Result<Loaded, LoadOutcome> {
     let failed = |error: String| LoadOutcome::Failed(error);
-    let parent = file
-        .parent()
+    let parent = kept_stores
+        .or_else(|| file.parent())
         .ok_or_else(|| failed("the file has no parent directory".to_string()))?;
     let workspace = anet_test_support::private_temp_dir_builder()
         .prefix(".anet-coverage-")
         .tempdir_in(parent)
         .map_err(|error| failed(format!("workspace: {error}")))?;
-    let source = workspace.path().join("source");
-    let store_root = workspace.path().join("store");
     let access_directory = workspace.path().join("access");
     let log_directory = workspace.path().join("log");
-    std::fs::create_dir(&source).map_err(|error| failed(format!("source: {error}")))?;
-    for directory in [&store_root, &access_directory, &log_directory] {
+    for directory in [&access_directory, &log_directory] {
         private_directory(directory);
     }
-    let entry = format!(
-        "{}.gguf",
-        file.file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "model".to_string())
-    );
-    if std::fs::hard_link(file, source.join(&entry)).is_err() {
-        std::fs::copy(file, source.join(&entry))
-            .map_err(|error| failed(format!("copy: {error}")))?;
-    }
-    if let Some(projector) = projector_beside(file) {
-        let target = source.join(anet_trust::PROJECTOR_FILE_NAME);
-        if std::fs::hard_link(&projector, &target).is_err() {
-            std::fs::copy(&projector, &target)
-                .map_err(|error| failed(format!("copy projector: {error}")))?;
-        }
-    }
-    let signer = SignerKeyPair::generate().map_err(|error| failed(error.to_string()))?;
-    sign_bundle_directory(
-        &source,
-        &BundleSpec {
-            role: ModelRole::explanation(),
-            kind: BundleKind::Base,
-            version: 1,
-            base_bundle: None,
-            entry,
-        },
-        &signer,
-    )
-    .map_err(|error| failed(format!("sign: {error}")))?;
     let (log, _) = SecurityLog::create(SecurityLogConfig::new(&log_directory))
         .map_err(|error| failed(format!("log: {error}")))?;
     let fixture = AccessFixture::create(
@@ -942,25 +919,16 @@ fn load(
         Arc::clone(&log),
         SiteKey::from_bytes([3u8; 32]),
     );
-    let anchor = TrustAnchor::new(
-        "coverage",
-        signer
-            .public_keys()
-            .map_err(|error| failed(error.to_string()))?,
-        [BundleKind::Base],
-        anet_trust::RolePatterns::every_role(),
+    let (store, digest) = signed_store(
+        file,
+        workspace.path(),
+        kept_stores,
+        &Access {
+            fixture: &fixture,
+            log: &log,
+        },
     )
-    .map_err(|error| failed(error.to_string()))?;
-    let store = ModelStore::new(
-        &store_root,
-        TrustAnchors::new(vec![anchor]).map_err(|error| failed(error.to_string()))?,
-        Arc::clone(&log),
-        Arc::clone(&fixture.control),
-    )
-    .map_err(|error| failed(format!("store: {error}")))?;
-    let digest = store
-        .import(&fixture.engineer, &source)
-        .map_err(|error| failed(format!("import: {error}")))?;
+    .map_err(failed)?;
     let budget = EngineBudget::new(
         budget_bytes,
         NonZeroU32::new(threads).ok_or_else(|| failed("threads must be at least 1".to_string()))?,

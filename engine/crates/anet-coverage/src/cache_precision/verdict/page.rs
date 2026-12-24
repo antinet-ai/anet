@@ -1,6 +1,6 @@
 //! The verdict as a page a person reads.
 
-use super::Verdict;
+use super::{Outcome, Verdict};
 use anet_explain::memory::precision::{AttentionKind, ModelKind};
 use std::fmt::Write as _;
 
@@ -19,17 +19,37 @@ fn name_of(kind: ModelKind) -> String {
 }
 
 pub(super) fn page_of(verdict: &Verdict) -> String {
-    let passes = |passes: bool| if passes { "passes" } else { "does not pass" };
+    let told = |outcome: Outcome| match outcome {
+        Outcome::Passes => "passes",
+        Outcome::Fails => "does not pass",
+        Outcome::NotJudged => "is not judged, because something is missing",
+    };
     let yes = |holds: bool| if holds { "yes" } else { "no" };
     let mut page = String::from("# Eight-bit cache cells: the verdict\n\n");
     let _ = writeln!(
         page,
         "The default limit {}. The choice limit for all models together {}.\n",
-        passes(verdict.default_passes),
-        passes(verdict.choice_passes)
+        told(verdict.default),
+        told(verdict.choice)
     );
     for missing in &verdict.missing {
         let _ = writeln!(page, "- Still to measure: {missing}.");
+    }
+    for failed in &verdict.failed_on_first_items {
+        let _ = writeln!(
+            page,
+            "- Below its own default limit over the first items: {failed}."
+        );
+    }
+    for changed in &verdict.changed {
+        let _ = writeln!(
+            page,
+            "- Of the first {} answers to {}, {} changed between right and wrong, so the test has {} documents or problems for each model.",
+            changed.answers,
+            changed.task.name(),
+            changed.changed,
+            changed.documents_needed
+        );
     }
     page.push_str("\n| Kind | Model | Parameters | May be automatic | To be excluded | SHA-256 of the records |\n|---|---|---|---|---|---|\n");
     for figure in &verdict.kinds {
@@ -64,11 +84,11 @@ pub(super) fn page_of(verdict: &Verdict) -> String {
             yes(check.choice_holds)
         );
     }
-    page.push_str("\n| Task | Model | Items | Full precision right | Eight bits right | Difference in points | 95% interval |\n|---|---|---|---|---|---|---|\n");
+    page.push_str("\n| Task | Model | Items | Full precision right | Eight bits right | Difference in points | 95% interval | Unreadable answers, full and eight bits |\n|---|---|---|---|---|---|---|---|\n");
     for figure in &verdict.tasks {
         let _ = writeln!(
             page,
-            "| {} | {} | {} | {:.1}% | {:.1}% | {:+.2} | {:+.2} to {:+.2} |",
+            "| {} | {} | {} | {:.1}% | {:.1}% | {:+.2} | {:+.2} to {:+.2} | {} and {} |",
             figure.task.name(),
             figure.model.as_deref().unwrap_or("all together"),
             figure.items,
@@ -76,7 +96,9 @@ pub(super) fn page_of(verdict: &Verdict) -> String {
             figure.eight_bit_right * 100.0,
             figure.difference,
             figure.lowest,
-            figure.highest
+            figure.highest,
+            figure.full_unreadable,
+            figure.eight_bit_unreadable
         );
     }
     page
