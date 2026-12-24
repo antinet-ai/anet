@@ -177,6 +177,7 @@ mod tests {
             swa_layers: vec![false; 24],
             kv_layers_from_start: None,
             mla: false,
+            key_index: vec![0; 24],
             recurrent_layers: vec![false; 24],
             n_embd_r: 0,
             n_embd_s: 0,

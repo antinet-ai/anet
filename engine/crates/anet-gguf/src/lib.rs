@@ -313,12 +313,26 @@ impl GgufHeader {
         }
     }
 
-    /// The same rule for a per-layer boolean.
+    /// The same rule for a per-layer boolean, for which the loader takes
+    /// numbers too: every one but 0 is true.
     pub fn bool_per_layer(&self, key: &str, count: u32) -> Result<Option<Vec<bool>>, GgufError> {
         match self.metadata.get(key) {
             None => Ok(None),
             Some(MetadataValue::Bool(value)) => Ok(Some(vec![*value; count as usize])),
-            Some(MetadataValue::Array(MetadataArray::Bool(values))) => {
+            Some(MetadataValue::U32(value)) => Ok(Some(vec![*value != 0; count as usize])),
+            Some(MetadataValue::Array(array)) => {
+                let values: Vec<bool> = match array {
+                    MetadataArray::Bool(values) => values.clone(),
+                    MetadataArray::U32(values) => values.iter().map(|value| *value != 0).collect(),
+                    MetadataArray::I32(values) => values.iter().map(|value| *value != 0).collect(),
+                    _ => {
+                        return Err(GgufError::WrongKeyType {
+                            key: key.to_string(),
+                            expected: "an array of bool, u32 or i32",
+                            found: "an array of another type",
+                        });
+                    }
+                };
                 if values.len() as u64 != u64::from(count) {
                     return Err(GgufError::WrongArrayLength {
                         key: key.to_string(),
@@ -326,9 +340,9 @@ impl GgufHeader {
                         found: values.len() as u64,
                     });
                 }
-                Ok(Some(values.clone()))
+                Ok(Some(values))
             }
-            Some(other) => Err(wrong_type(key, "bool or an array of bool", other)),
+            Some(other) => Err(wrong_type(key, "bool, u32 or an array of them", other)),
         }
     }
 

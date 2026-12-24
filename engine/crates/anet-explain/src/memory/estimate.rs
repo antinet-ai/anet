@@ -454,9 +454,10 @@ pub fn context_memory(
             } else {
                 cell_type.row_size(u64::from(shape.head_v(layer)) * heads)?
             };
+            let index_row = 4 * u64::from(shape.key_index[layer as usize]);
             kv = kv
                 .checked_add(
-                    (key_row + value_row)
+                    (key_row + value_row + index_row)
                         .checked_mul(cells)
                         .ok_or(MemoryError::SizeOverflow)?,
                 )
@@ -594,6 +595,7 @@ mod tests {
             swa_layers: (0..26).map(|layer| layer % 6 < 5).collect(),
             kv_layers_from_start: None,
             mla: false,
+            key_index: vec![0; 26],
             recurrent_layers: vec![false; 26],
             n_embd_r: 0,
             n_embd_s: 0,
@@ -639,6 +641,7 @@ mod tests {
             swa_layers: vec![false; 28],
             kv_layers_from_start: None,
             mla: false,
+            key_index: vec![0; 28],
             recurrent_layers: vec![false; 28],
             n_embd_r: 0,
             n_embd_s: 0,

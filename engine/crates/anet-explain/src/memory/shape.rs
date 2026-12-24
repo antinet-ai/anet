@@ -54,6 +54,8 @@ const UNSUPPORTED: &[&str] = &[
     "qwen3next",
 ];
 
+const EXAONE4_LAYERS_WITH_WINDOW: u32 = 64;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelShape {
     pub architecture: String,
@@ -78,6 +80,9 @@ pub struct ModelShape {
     /// `n_layer_kv_from_start`: layers from this index on have no cache.
     pub kv_layers_from_start: Option<u32>,
     pub mla: bool,
+    /// Per layer (`n_embd_k_idx`): the 32-bit values beside each cell by
+    /// which sparse attention finds its blocks.
+    pub key_index: Vec<u32>,
     /// Per layer (`is_recr_impl`).
     pub recurrent_layers: Vec<bool>,
     /// `n_embd_r` and `n_embd_s`, zero when no layer is recurrent.
@@ -160,6 +165,16 @@ impl ModelShape {
             && keys.u32_or("attention.key_length_mla", 0)? != 0
             && keys.u32_or("attention.value_length_mla", 0)? != 0;
 
+        let key_index = if architecture == "minimax-m3" {
+            let first_indexed = keys.u32_or("leading_dense_block_count", 0)?;
+            let values = keys.required_u32("attention.indexer.key_length")?;
+            (0..n_layer)
+                .map(|layer| if layer < first_indexed { 0 } else { values })
+                .collect()
+        } else {
+            vec![0; n_layer as usize]
+        };
+
         let has_memory = !NO_MEMORY.contains(&architecture.as_str());
         let qwen35_layers = match architecture.as_str() {
             "qwen35" | "qwen35moe" => Some(keys.qwen35_layers(n_layer)?),
@@ -216,6 +231,7 @@ impl ModelShape {
             swa_layers,
             kv_layers_from_start,
             mla,
+            key_index,
             recurrent_layers,
             n_embd_r,
             n_embd_s,
@@ -230,6 +246,18 @@ impl ModelShape {
 
     pub fn has_window_layers(&self) -> bool {
         self.swa_layers.contains(&true)
+    }
+
+    /// The window of the layers that keep only its cells, and 0 where no
+    /// layer does.
+    pub fn window_tokens(&self) -> u32 {
+        let holds_a_window =
+            (0..self.n_layer).any(|layer| self.is_swa(layer) && self.kv_layer(layer));
+        if holds_a_window {
+            self.n_swa
+        } else {
+            0
+        }
     }
 
     pub fn is_recurrent(&self, layer: u32) -> bool {
@@ -303,13 +331,9 @@ impl Keys<'_> {
             .unwrap_or_else(|| vec![default; n_layer as usize]))
     }
 
-    /// Qwen3.5's trunk and its recurrent layers (`src/models/qwen35.cpp`
-    /// and `qwen35moe.cpp`, `load_arch_hparams`; the hybrid filters of
-    /// `create_memory`): the multi-token-prediction layers after the trunk
-    /// hold no cache in a chat context, and the linear-attention layers of
-    /// the trunk hold a recurrent state instead of a key-value cache. The
-    /// two values the runtime would abort on, or divide by, are refused.
-    fn qwen35_layers(&self, n_layer: u32) -> Result<(u32, Vec<bool>), MemoryError> {
+    /// The layers before the multi-token-prediction ones. The runtime
+    /// aborts on a model that has no other.
+    fn trunk_layers(&self, n_layer: u32) -> Result<u32, MemoryError> {
         let prediction_layers = self.u32_or("nextn_predict_layers", 0)?;
         if prediction_layers >= n_layer {
             return Err(MemoryError::InvalidArchitecture(format!(
@@ -317,7 +341,17 @@ impl Keys<'_> {
                 self.architecture
             )));
         }
-        let trunk = n_layer - prediction_layers;
+        Ok(n_layer - prediction_layers)
+    }
+
+    /// Qwen3.5's trunk and its recurrent layers (`src/models/qwen35.cpp`
+    /// and `qwen35moe.cpp`, `load_arch_hparams`; the hybrid filters of
+    /// `create_memory`): the multi-token-prediction layers after the trunk
+    /// hold no cache in a chat context, and the linear-attention layers of
+    /// the trunk hold a recurrent state instead of a key-value cache. The
+    /// two values the runtime would abort on, or divide by, are refused.
+    fn qwen35_layers(&self, n_layer: u32) -> Result<(u32, Vec<bool>), MemoryError> {
+        let trunk = self.trunk_layers(n_layer)?;
         let marked = match self
             .header
             .bool_per_layer(&self.key("attention.recurrent_layers"), n_layer)?
@@ -443,6 +477,9 @@ impl Keys<'_> {
                     dense_first: false,
                 },
             ),
+            // The runtime gives only the 32B model of this architecture a
+            // window, whatever window the smaller ones name.
+            "exaone4" if n_layer != EXAONE4_LAYERS_WITH_WINDOW => return Ok(none),
             "exaone4" => (
                 window.unwrap_or(4096),
                 WindowPattern::Period {
@@ -507,8 +544,8 @@ impl Keys<'_> {
                 ),
                 _ => return Ok(none),
             },
-            "lfm3" => (required_window()?, WindowPattern::Layers),
-            "lfm2" | "lfm2moe" => match window {
+            "lfm3" | "mimo2" | "step35" => (required_window()?, WindowPattern::Layers),
+            "lfm2" => match window {
                 Some(n_swa) if n_swa > 0 => {
                     let layers = recurrent_layers
                         .iter()
@@ -521,32 +558,40 @@ impl Keys<'_> {
             _ => return Ok(none),
         };
         let pattern_key = self.key("attention.sliding_window_pattern");
-        let layers = match pattern {
+        // The runtime knows the prediction layers of this architecture
+        // before it reads the pattern, and gives them no window.
+        let layers_with_pattern = if self.architecture == "cohere2moe" {
+            self.trunk_layers(n_layer)?
+        } else {
+            n_layer
+        };
+        let mut layers = match pattern {
             WindowPattern::Period {
                 default,
                 dense_first,
             } => {
                 let period = self.header.u32(&pattern_key)?.unwrap_or(default);
-                swa_pattern(n_layer, period, dense_first)
+                swa_pattern(layers_with_pattern, period, dense_first)
             }
             WindowPattern::PeriodOrLayers {
                 default,
                 dense_first,
             } => match self.header.get(&pattern_key) {
-                None => swa_pattern(n_layer, default, dense_first),
+                None => swa_pattern(layers_with_pattern, default, dense_first),
                 Some(anet_gguf::MetadataValue::U32(period)) => {
-                    swa_pattern(n_layer, *period, dense_first)
+                    swa_pattern(layers_with_pattern, *period, dense_first)
                 }
                 Some(_) => self
                     .header
-                    .bool_per_layer(&pattern_key, n_layer)?
+                    .bool_per_layer(&pattern_key, layers_with_pattern)?
                     .ok_or(MemoryError::MissingMetadata(pattern_key))?,
             },
             WindowPattern::Layers => self
                 .header
-                .bool_per_layer(&pattern_key, n_layer)?
+                .bool_per_layer(&pattern_key, layers_with_pattern)?
                 .ok_or(MemoryError::MissingMetadata(pattern_key))?,
         };
+        layers.resize(n_layer as usize, false);
         Ok((n_swa, layers))
     }
 }
@@ -566,26 +611,29 @@ mod tests {
         assert_eq!(swa_pattern(3, 1, false), vec![false, false, false]);
     }
 
-    fn qwen35_header(extra: &[(&str, anet_gguf::MetadataValue)]) -> GgufHeader {
+    fn header_of(
+        architecture: &str,
+        layers: u32,
+        extra: &[(&str, anet_gguf::MetadataValue)],
+    ) -> GgufHeader {
         use anet_gguf::MetadataValue::{String as Text, U32};
         let mut metadata = std::collections::BTreeMap::new();
+        metadata.insert(
+            "general.architecture".to_string(),
+            Text(architecture.to_string()),
+        );
         for (key, value) in [
-            ("general.architecture", Text("qwen35moe".to_string())),
-            ("qwen35moe.context_length", U32(4096)),
-            ("qwen35moe.block_count", U32(9)),
-            ("qwen35moe.embedding_length", U32(64)),
-            ("qwen35moe.vocab_size", U32(100)),
-            ("qwen35moe.attention.head_count", U32(4)),
-            ("qwen35moe.attention.head_count_kv", U32(2)),
-            ("qwen35moe.ssm.conv_kernel", U32(4)),
-            ("qwen35moe.ssm.inner_size", U32(32)),
-            ("qwen35moe.ssm.state_size", U32(8)),
-            ("qwen35moe.ssm.group_count", U32(2)),
+            ("context_length", 4096),
+            ("block_count", layers),
+            ("embedding_length", 64),
+            ("vocab_size", 100),
+            ("attention.head_count", 4),
+            ("attention.head_count_kv", 2),
         ] {
-            metadata.insert(key.to_string(), value);
+            metadata.insert(format!("{architecture}.{key}"), U32(value));
         }
         for (key, value) in extra {
-            metadata.insert(key.to_string(), value.clone());
+            metadata.insert(format!("{architecture}.{key}"), value.clone());
         }
         GgufHeader {
             version: 3,
@@ -595,6 +643,95 @@ mod tests {
             data_offset: 0,
             data_size: 0,
         }
+    }
+
+    /// The runtime reads the pattern as booleans or as numbers.
+    #[test]
+    fn a_pattern_of_numbers_names_the_window_layers_too() {
+        use anet_gguf::{MetadataArray, MetadataValue};
+        for architecture in ["mimo2", "step35"] {
+            for pattern in [
+                MetadataArray::Bool(vec![false, true, true]),
+                MetadataArray::I32(vec![0, 1, 1]),
+                MetadataArray::U32(vec![0, 1, 1]),
+            ] {
+                let header = header_of(
+                    architecture,
+                    3,
+                    &[
+                        ("attention.sliding_window", MetadataValue::U32(128)),
+                        (
+                            "attention.sliding_window_pattern",
+                            MetadataValue::Array(pattern),
+                        ),
+                    ],
+                );
+                let shape = ModelShape::from_header(&header).unwrap();
+                assert_eq!(shape.swa_layers, [false, true, true], "{architecture}");
+                assert_eq!(shape.window_tokens(), 128, "{architecture}");
+            }
+        }
+    }
+
+    /// `cohere2moe.cpp` counts the prediction layers out first.
+    #[test]
+    fn a_prediction_layer_of_cohere2moe_has_no_window() {
+        use anet_gguf::MetadataValue::U32;
+        let header = header_of(
+            "cohere2moe",
+            6,
+            &[
+                ("attention.sliding_window", U32(128)),
+                ("nextn_predict_layers", U32(1)),
+            ],
+        );
+        let shape = ModelShape::from_header(&header).unwrap();
+        assert_eq!(shape.swa_layers, [false, true, true, true, false, false]);
+    }
+
+    /// `lm_hparams::n_embd_k_idx`.
+    #[test]
+    fn the_index_of_sparse_attention_is_counted_after_the_dense_layers() {
+        use super::super::estimate::context_memory;
+        use super::super::layout::ContextLayout;
+        use anet_gguf::MetadataValue::U32;
+        let header = header_of(
+            "minimax-m3",
+            4,
+            &[
+                ("leading_dense_block_count", U32(1)),
+                ("attention.indexer.key_length", U32(128)),
+            ],
+        );
+        let shape = ModelShape::from_header(&header).unwrap();
+        assert_eq!(shape.key_index, [0, 128, 128, 128]);
+        let layout = ContextLayout::chat(
+            1024,
+            std::num::NonZeroU32::MIN,
+            crate::llm::FlashAttention::On,
+        );
+        let mut without = shape.clone();
+        without.key_index = vec![0; 4];
+        let bytes = |shape| context_memory(shape, &layout).unwrap().kv;
+        assert_eq!(bytes(&shape) - bytes(&without), 3 * 128 * 4 * 1024);
+    }
+
+    fn qwen35_header(extra: &[(&str, anet_gguf::MetadataValue)]) -> GgufHeader {
+        use anet_gguf::MetadataValue::U32;
+        let mut header = header_of(
+            "qwen35moe",
+            9,
+            &[
+                ("ssm.conv_kernel", U32(4)),
+                ("ssm.inner_size", U32(32)),
+                ("ssm.state_size", U32(8)),
+                ("ssm.group_count", U32(2)),
+            ],
+        );
+        for (key, value) in extra {
+            header.metadata.insert(key.to_string(), value.clone());
+        }
+        header
     }
 
     #[test]
