@@ -1,6 +1,8 @@
 //! Text completions through the engine (specs/0172, FIM-11 to FIM-18,
 //! FIM-23, FIM-29 to FIM-33 and FIM-35).
 
+use std::time::Instant;
+
 use super::*;
 use crate::chat::{AnswerPiece, CompletionStart};
 use crate::errors::Refusal;
@@ -96,6 +98,34 @@ async fn read(running: EngineCompletion) -> Result<Answer, RequestError> {
         pieces,
         ended_at_context_limit: completion.stream.ended_at_context_limit(),
     })
+}
+
+/// What a chat and a completion sent after the chat's third piece were
+/// answered, and whether the chat was still answering when the completion
+/// had ended.
+async fn completed_beside_a_chat(
+    engine: &ModelEngine,
+    chat: CompletionRequest,
+    asked: TextCompletionRequest,
+) -> (Vec<AnswerPiece>, Answer, bool) {
+    let mut chatting = engine.complete(chat, RequestClass::Standard);
+    let mut pieces = Vec::new();
+    for _ in 0..3 {
+        pieces.extend(chatting.completion.stream.next_token().await);
+    }
+    let running = engine.complete_text(asked);
+    let chat_ends = async {
+        while let Some(piece) = chatting.completion.stream.next_token().await {
+            pieces.push(piece);
+        }
+        Instant::now()
+    };
+    let completion_ends = async {
+        let answer = read(running).await.expect("the completion is answered");
+        (answer, Instant::now())
+    };
+    let (chat_ended, (answer, completion_ended)) = tokio::join!(chat_ends, completion_ends);
+    (pieces, answer, completion_ended < chat_ended)
 }
 
 fn engine_of(model: Arc<Model>, settings: EngineSettings) -> ModelEngine {
@@ -272,36 +302,20 @@ async fn a_chat_makes_room_for_a_completion_and_ends_complete() {
     drop(engine);
 
     let engine = engine_of(model, settings(1024, 1));
-    let mut chatting = engine.complete(chat(&long_chat, 200), RequestClass::Standard);
-    let start = chatting
-        .completion
-        .started
-        .await
-        .expect("the engine is up")
-        .expect("the chat starts");
-    let mut pieces = Vec::new();
-    for _ in 0..5 {
-        pieces.extend(chatting.completion.stream.next_token().await);
-    }
     let long_function = FUNCTION.repeat(14);
-    let completed = read(engine.complete_text(completion(around(&long_function, "\n}"), 8)))
-        .await
-        .expect("the completion is answered");
+    let (pieces, completed, chat_goes_on) = completed_beside_a_chat(
+        &engine,
+        chat(&long_chat, 200),
+        completion(around(&long_function, "\n}"), 8),
+    )
+    .await;
     assert!(
-        start.prompt_tokens + 64 + completed.start.prompt_tokens + 8 > 1024,
+        undisturbed.start.prompt_tokens + 64 + completed.start.prompt_tokens + 8 > 1024,
         "both fit, so nothing was suspended: {} and {} tokens",
-        start.prompt_tokens,
+        undisturbed.start.prompt_tokens,
         completed.start.prompt_tokens
     );
-    assert!(
-        !chatting.completion.stream.has_ended(),
-        "the chat ended before the completion"
-    );
-    let pieces_before = pieces.len();
-    while let Some(piece) = chatting.completion.stream.next_token().await {
-        pieces.push(piece);
-    }
-    assert!(pieces.len() > pieces_before, "the chat had ended already");
+    assert!(chat_goes_on, "the chat ended before the completion");
     assert_eq!(pieces, undisturbed.pieces);
 }
 
@@ -346,6 +360,39 @@ async fn a_chat_makes_room_in_the_middle_of_a_completion_and_ends_complete() {
     assert_eq!(completed.tokens, ANSWER_TOKENS as usize);
     assert_eq!(chatted.tokens, undisturbed.tokens);
     assert!(!chatted.ended_at_context_limit && !completed.ended_at_context_limit);
+}
+
+/// FIM-32: an answer that has begun on such a model cannot go on from a kept
+/// state, so the completion waits until the chat has ended.
+async fn assert_a_completion_waits_for_the_answer_of(model: Arc<Model>) {
+    const CONTEXT: u32 = 1024;
+    let long_chat = format!(
+        "{}Count from 1 to 90, one number per line, without stopping.",
+        "Tray one holds the letters and tray two holds the parcels. ".repeat(42)
+    );
+    let engine = engine_of(Arc::clone(&model), settings(CONTEXT, 1));
+    let undisturbed = read(engine.complete(chat(&long_chat, 40), RequestClass::Standard))
+        .await
+        .expect("an answer");
+    drop(engine);
+
+    let engine = engine_of(model, settings(CONTEXT, 1));
+    let asked = completion(raw(&FUNCTION.repeat(14)), 4);
+    let (pieces, completed, chat_goes_on) =
+        completed_beside_a_chat(&engine, chat(&long_chat, 40), asked).await;
+    assert!(undisturbed.start.prompt_tokens + 40 + completed.start.prompt_tokens + 4 > CONTEXT);
+    assert!(!chat_goes_on, "the chat was paused in its answer");
+    assert_eq!(pieces, undisturbed.pieces);
+}
+
+#[tokio::test]
+async fn a_completion_waits_for_an_answer_on_a_recurrent_model() {
+    assert_a_completion_waits_for_the_answer_of(test_utils::load_test_recurrent_model()).await;
+}
+
+#[tokio::test]
+async fn a_completion_waits_for_an_answer_on_a_sliding_window_model() {
+    assert_a_completion_waits_for_the_answer_of(test_utils::load_test_sliding_window_model()).await;
 }
 
 #[tokio::test]
