@@ -225,13 +225,14 @@ asks whether models may use it as it is now. --yes agrees without asking.",
     CommandHelp {
         name: "editor",
         purpose: "open an address of this machine for code editors",
-        usage: &["editor [--port <port>] [--new-key]", "editor --off"],
+        usage: &["editor [model] [--port <port>] [--new-key]", "editor --off"],
         explanation: "\
 Opens an address that answers programs of this computer which show its key,
-and prints both. On Linux and Windows they must also run as your account; macOS
-does not say whose a connection is, so there the key alone decides. It lists
-the models and does not complete code yet. Only the owner of a personal site
-can open it, and it stays open when the service starts again.
+and prints both, with what to enter in Continue, Zed, Tabby, Twinny, minuet and
+llama.vscode for the model named, or for the one here that completes code. On
+Linux and Windows the programs must also run as your account; macOS does not say
+whose a connection is, so there the key alone decides. Only the owner of a
+personal site can open it, and it stays open when the service starts again.
   --port <port>   where on 127.0.0.1 it is, instead of 11435
   --new-key       make a new key; the one before stops working at once
   --off           close the address and forget its key",
@@ -370,10 +371,6 @@ const WITHOUT_SERVICE: [&str; 7] = [
     "setup", "serve", "service", "update", "audit", "version", "help",
 ];
 
-/// Left out of the list of every command until its address completes code
-/// (specs/0172, Part A).
-const NOT_YET_LISTED: &str = "editor";
-
 /// Words people type for a command that has another name here.
 const OTHER_WORDS: [(&str, &str); 10] = [
     ("ls", "list"),
@@ -433,8 +430,7 @@ pub fn every_command_text() -> String {
     let mut text = String::from("usage:\n");
     let offered = COMMANDS
         .iter()
-        .filter(|command| command.name != "code" || crate::code::is_offered())
-        .filter(|command| command.name != NOT_YET_LISTED);
+        .filter(|command| command.name != "code" || crate::code::is_offered());
     for command in offered {
         for usage in command.usage {
             text.push_str("  anet ");
@@ -540,7 +536,7 @@ mod tests {
             );
             assert!(!command.explanation.is_empty(), "{}", command.name);
             let is_listed = every_command_text().contains(command.usage[0]);
-            assert_eq!(is_listed, command.name != NOT_YET_LISTED);
+            assert!(is_listed, "{}", command.name);
         }
         for name in WITHOUT_SERVICE {
             assert!(command(name).is_some(), "{name}");

@@ -3,7 +3,7 @@
 //! terminal under the Antinet mark; and a bare `anet`, which opens the same
 //! prompt and runs every command there.
 
-mod commands;
+pub(crate) mod commands;
 mod conversation;
 mod input;
 mod interrupts;

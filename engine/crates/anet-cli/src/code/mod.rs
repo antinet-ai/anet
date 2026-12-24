@@ -9,6 +9,7 @@ mod codex;
 mod limits;
 mod run_file;
 
+use crate::chat::commands::is_for_completion_only;
 use crate::models::table;
 use crate::output::{memory_size, print_line};
 use crate::release::is_release_build;
@@ -349,7 +350,9 @@ async fn named_model(
 }
 
 fn writes_own_tool_calls(model: &Value) -> bool {
-    model["role"] == "explanation" && model["has_own_tool_format"] == true
+    model["role"] == "explanation"
+        && model["has_own_tool_format"] == true
+        && !is_for_completion_only(model)
 }
 
 async fn largest_model(

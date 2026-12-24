@@ -200,6 +200,12 @@ pub fn choose_model(status: &serde_json::Value, models: &[serde_json::Value]) ->
     }
 }
 
+/// Whether a listed model has no chat template or is offered for completing
+/// text alone (specs/0172, FIM-24).
+pub fn is_for_completion_only(model: &serde_json::Value) -> bool {
+    model["text_completion"]["completion_only"] == true
+}
+
 /// The names of the store's models that hold a conversation.
 pub fn chat_model_names(models: &[serde_json::Value]) -> Vec<String> {
     models
@@ -208,6 +214,7 @@ pub fn chat_model_names(models: &[serde_json::Value]) -> Vec<String> {
             model["role"]
                 .as_str()
                 .is_some_and(|role| CHAT_ROLES.contains(&role))
+                && !is_for_completion_only(model)
         })
         .filter_map(|model| model["id"].as_str().map(str::to_string))
         .collect()
@@ -253,6 +260,7 @@ mod tests {
             json!({"id": "bge", "role": "embedding"}),
             json!({"id": "qwen3-0.6b", "role": "explanation"}),
             json!({"id": "codon", "role": "micro-chat"}),
+            json!({"id": "coder", "role": "explanation", "text_completion": {"completion_only": true}}),
         ]
     }
 
@@ -288,6 +296,10 @@ mod tests {
             choose_model(&idle, &[json!({"id": "bge", "role": "embedding"})]),
             ModelChoice::None
         );
+        let coder = &models()[4..];
+        let loaded = json!({"loaded": [{"name": "coder", "idle_seconds": 0}]});
+        assert_eq!(choose_model(&idle, coder), ModelChoice::None);
+        assert_eq!(choose_model(&loaded, coder), ModelChoice::None);
         assert_eq!(choose_model(&json!({}), &[]), ModelChoice::None);
     }
 }

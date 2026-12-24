@@ -10,6 +10,7 @@ mod code;
 mod connected_programs;
 mod connections;
 mod editor;
+mod editor_settings;
 mod help;
 mod home;
 mod local_store;

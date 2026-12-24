@@ -155,7 +155,9 @@ fn what_cannot_be_done_is_said_and_changes_nothing() {
     for (arguments, said) in [
         (vec!["editor", "--off", "--new-key"], "--off"),
         (vec!["editor", "--port", "70000"], "--port"),
-        (vec!["editor", "qwen3:4b"], "takes no name"),
+        (vec!["editor", "qwen3:4b"], "not on this machine"),
+        (vec!["editor", "a", "b"], "one model"),
+        (vec!["editor", "--off", "a"], "--off"),
     ] {
         let refused = site.refused(&arguments);
         assert!(refused.contains(said), "{arguments:?}: {refused}");

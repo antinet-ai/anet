@@ -2,6 +2,7 @@
 //! CMD-6 to CMD-10, CMD-16): `list`, `show`, `ps`, `rm`, `stop` and
 //! `status`.
 
+use crate::chat::commands::is_for_completion_only;
 use crate::output::{file_size, memory_size, print_line, time_span};
 use crate::screen::printable;
 use crate::service_control::{
@@ -21,12 +22,24 @@ const NOT_RUNNING: &str = "the service is not running; it starts with the next c
 /// A model's role in the words of the person who uses it.
 fn kind(model: &Value) -> &str {
     match model["role"].as_str() {
+        Some("explanation") if is_for_completion_only(model) => "code",
         Some("explanation") => "chat",
         Some("reranking") => "reranker",
         Some("micro-chat") => "board chat",
         Some("transcription") => "speech",
         Some(role) => role,
         None => "",
+    }
+}
+
+/// Whether the model can be asked for the text between two others, as code
+/// editors do (specs/0172, FIM-22).
+fn fill_in_line(text_completion: &Value) -> Option<String> {
+    match text_completion["infill_format"].as_str() {
+        Some(format) => Some(format!("yes, in the {format} format")),
+        None => text_completion["cannot_fill_in"]
+            .as_str()
+            .map(|reason| format!("no: {reason}")),
     }
 }
 
@@ -212,6 +225,7 @@ fn description(model: &Value) -> String {
                 .to_string()
             }),
         ),
+        ("fills in", fill_in_line(&model["text_completion"])),
         (
             "served with",
             model["limits"]["context_tokens"].as_u64().map(|context| {
