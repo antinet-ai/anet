@@ -7,9 +7,11 @@
 mod codex;
 mod limits;
 mod place;
+mod stand_in;
 
 use anet_test_support::PERSON_PASSWORD;
-use place::{Place, Service, send_signal, stderr, test_model};
+use place::{Place, stderr, test_model};
+use stand_in::{Service, send_signal};
 use std::path::Path;
 use std::process::{Output, Stdio};
 use std::time::Duration;

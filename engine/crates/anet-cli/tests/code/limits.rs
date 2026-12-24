@@ -2,7 +2,8 @@
 //! caller is being answered and while the load fails.
 
 use crate::MODEL;
-use crate::place::{Place, Service, stderr};
+use crate::place::{Place, stderr};
+use crate::stand_in::Service;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
