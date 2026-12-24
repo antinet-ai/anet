@@ -15,8 +15,8 @@ pub use runtime::{WorkerEngine, WorkerModel, WorkerRuntime};
 pub use supervisor::WorkerConfig;
 
 /// How long the service waits for a new worker's answer, and a worker for
-/// its service. Ten seconds was too short for a machine that is swapping, and
-/// a stopped service has sixty before the system ends it (specs/0028, WRK-17).
+/// its service. Ten seconds refused workers that were only slow to start, and a
+/// stopped service has sixty before the system ends it (specs/0028, WRK-17).
 pub(crate) const GREETING_DEADLINE: std::time::Duration = std::time::Duration::from_secs(45);
 
 /// Starts a worker so that nothing it runs can gain privileges, such as through a set-user-ID
