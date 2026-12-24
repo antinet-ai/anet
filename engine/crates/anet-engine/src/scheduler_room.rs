@@ -141,7 +141,8 @@ impl Scheduler {
     /// completion leaves another reserve to every request that has used up
     /// its own, or completions one after another would leave it no cell. A
     /// standard request leaves what those need that were suspended for a
-    /// completion and go before it (FIM-33).
+    /// completion and go before it, beyond what the completions give back
+    /// (FIM-33).
     pub(crate) fn cells_left_beside(&self, candidate: &Waiting) -> u64 {
         match candidate.request.class {
             RequestClass::Exact => 0,
@@ -156,12 +157,21 @@ impl Scheduler {
                 .iter()
                 .filter(|waiting| waiting.kept_sequence().is_some())
                 .map(|waiting| self.claimed_cells(&waiting.request, 0))
-                .sum(),
+                .sum::<u64>()
+                .saturating_sub(self.cells_of_completions()),
         }
     }
 
+    pub(crate) fn cells_of_completions(&self) -> u64 {
+        self.running
+            .iter()
+            .filter(is_completion)
+            .map(|running| self.claimed_cells(&running.request, running.decoded_tokens))
+            .sum()
+    }
+
     fn next_reserve_of(&self, running: &Running) -> u64 {
-        if is_completion(&running) || !self.is_past_its_reserve(running) {
+        if !self.is_past_its_reserve(running) {
             return 0;
         }
         let answer_left = running.request.output_limit - running.decoded_tokens;

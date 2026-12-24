@@ -111,6 +111,67 @@ fn of_two_completions_that_fill_the_context_only_one_ends_early() {
     simulation.submit(completion(1, 80, 10));
     simulation.run_until_idle();
     assert_eq!(simulation.end_reason(1), Some(EndReason::OutputLimit));
+
+    let mut simulation = Simulation::new(with_small_reserve(1, 200));
+    simulation.submit(completion(0, 80, 60));
+    while decoded_for(&simulation, 0) < 25 {
+        simulation.step().expect("a step");
+    }
+    simulation.submit(completion(1, 80, 10));
+    simulation.run_until_idle();
+    for id in [0, 1] {
+        assert_eq!(simulation.end_reason(id), Some(EndReason::OutputLimit));
+    }
+}
+
+/// One chat has grown while the other was suspended, and holds the cells
+/// that one needs.
+#[test]
+fn completions_do_not_wait_for_a_suspended_chat_that_another_chat_keeps_out() {
+    let mut simulation = Simulation::new(with_small_reserve(2, 371));
+    simulation.submit(standard(0, 150, 200));
+    while decoded_for(&simulation, 0) < 20 {
+        simulation.step().expect("a step");
+    }
+    simulation.submit(standard(1, 150, 60));
+    while decoded_for(&simulation, 1) < 20 {
+        simulation.step().expect("a step");
+    }
+    simulation.submit(completion(2, 80, 10));
+    let plan = simulation.step().expect("a step");
+    assert_eq!(plan.suspended, vec![RequestId(1)]);
+    while simulation.end_reason(2).is_none() {
+        simulation.step().expect("a step");
+    }
+    let plan = simulation.step().expect("a step");
+    assert_eq!(requests_in(&plan), vec![0], "the other chat does not fit");
+
+    simulation.submit(completion(3, 80, 10));
+    let plan = simulation.step().expect("a step");
+    assert!(requests_in(&plan).contains(&3), "{plan:?}");
+    simulation.run_until_idle();
+    for (id, tokens) in [(0, 200), (1, 60), (2, 10), (3, 10)] {
+        assert_eq!(simulation.end_reason(id), Some(EndReason::OutputLimit));
+        assert_eq!(decoded_for(&simulation, id), tokens);
+    }
+}
+
+#[test]
+fn a_chat_that_fits_beside_a_suspended_one_starts_at_once() {
+    let mut simulation = Simulation::new(with_completion_sequence(2, 1000));
+    simulation.submit(standard(0, 700, 100));
+    simulation.step().expect("the chat starts");
+    simulation.submit(completion(1, 400, 4));
+    let plan = simulation.step().expect("a step");
+    assert_eq!(plan.suspended, vec![RequestId(0)]);
+    simulation.submit(standard(2, 100, 50));
+    let plan = simulation.step().expect("a step");
+    assert_eq!(requests_in(&plan), vec![1, 2]);
+    while simulation.end_reason(1).is_none() {
+        simulation.step().expect("a step");
+    }
+    let plan = simulation.step().expect("a step");
+    assert_eq!(requests_in(&plan), vec![2, 0]);
 }
 
 #[test]

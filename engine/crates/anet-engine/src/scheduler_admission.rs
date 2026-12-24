@@ -185,7 +185,7 @@ impl Scheduler {
                 fits = self.make_room_for(&candidate, claim, now, plan, keeper);
             }
             if !fits {
-                if may_be_passed {
+                if may_be_passed || self.waits_for_more_than_completions(turn, needed, keeper) {
                     continue;
                 }
                 break;
@@ -196,6 +196,19 @@ impl Scheduler {
             };
             self.start(&candidate, sequence, undisturbed_for, keeper);
         }
+    }
+
+    /// Whether a request that was suspended for a completion would not fit
+    /// even if none were running: another chat has grown since, and until
+    /// it ends completions are answered (FIM-31).
+    fn waits_for_more_than_completions(
+        &self,
+        turn: Turn,
+        needed: u64,
+        keeper: &dyn SequenceKeeper,
+    ) -> bool {
+        let free_without_completions = self.free_cells(keeper) + self.cells_of_completions();
+        matches!(turn, Turn::NextBeforeOverdue | Turn::Next) && needed > free_without_completions
     }
 
     fn start(
