@@ -149,11 +149,25 @@ fn cache_line(cache: &Value) -> Option<String> {
         ),
         None => format!("{full} in full precision"),
     };
-    Some(match cache["precision"].as_str() {
-        Some("eight_bit") => format!("kept in eight bits; a load takes {needs}"),
-        Some("full") => format!("kept in full precision; a load takes {needs}"),
-        _ => format!("its precision is chosen at the load, which takes {needs}"),
-    })
+    let precision = match cache["precision"].as_str() {
+        Some("eight_bit") => "in eight bits",
+        Some("full") => "in full precision",
+        _ => {
+            return Some(format!(
+                "its precision is chosen at the load, which takes {needs}"
+            ));
+        }
+    };
+    let kept = if cache["made"].is_object() {
+        "kept"
+    } else {
+        "to be kept"
+    };
+    let reason = cache["reason_in_words"]
+        .as_str()
+        .map(|reason| format!(", because {}", printable(reason)))
+        .unwrap_or_default();
+    Some(format!("{kept} {precision}{reason}; a load takes {needs}"))
 }
 
 /// Everything the service states about one model, leaving out what its file
@@ -473,10 +487,16 @@ mod tests {
         );
         model["cache"]["precision"] = json!("eight_bit");
         model["cache"]["notice"] = json!("answers may\u{1b}[31m differ slightly");
-        assert!(
-            cache_line(&model["cache"])
-                .unwrap()
-                .starts_with("kept in eight bits")
+        model["cache"]["reason_in_words"] = json!("the setting asks for it");
+        let needs = "a load takes 4 GB in full precision, 3 GB in eight bits";
+        assert_eq!(
+            cache_line(&model["cache"]).unwrap(),
+            format!("to be kept in eight bits, because the setting asks for it; {needs}")
+        );
+        model["cache"]["made"] = json!({ "bytes": 1 });
+        assert_eq!(
+            cache_line(&model["cache"]).unwrap(),
+            format!("kept in eight bits, because the setting asks for it; {needs}")
         );
         let notice = cache_notice(Some(&model)).unwrap();
         assert!(notice.contains("differ slightly") && !notice.contains('\u{1b}'));

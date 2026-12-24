@@ -8,12 +8,12 @@ use anet_explain::cache_decision::{CacheNeeds, CacheRequest, decide_on_cpu, need
 use anet_explain::errors::MemoryError;
 use anet_explain::llm::{FlashAttention, verified_chunk_stream_bytes_for};
 use anet_explain::memory::precision::{
-    CachePrecision, ModelKind, may_be_eight_bit, need_for_full_precision,
+    CPU_BACKEND, CachePrecision, ModelKind, may_be_eight_bit, need_for_full_precision,
 };
 use anet_explain::memory::{
-    CacheChoice, ContextUse, CpuLoad, CpuWeights, LoadEstimate, LoadReservation, ModelShape,
-    PrecisionReason, RepackCpu, ServingContext, WeightFiles, model_memory, projector_reservation,
-    with_margin,
+    CacheChoice, ContextUse, CpuLoad, CpuWeights, GpuTraits, LoadEstimate, LoadReservation,
+    ModelShape, PrecisionReason, RepackCpu, ServingContext, WeightFiles, gpu_model_reservation,
+    gpu_traits, model_memory, projector_reservation, with_margin,
 };
 use anet_gguf::GgufHeader;
 use anet_trust::{CachePrecisionSetting, ServeDevice, ServeSettings};
@@ -55,7 +55,7 @@ impl WeightReading {
 
 /// The site's settings a model's memory follows from, as the status answer
 /// states them. An older service's answer lacks the fields with a default.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoadSettings {
     pub context_tokens: u32,
     pub sequences_per_model: u32,
@@ -73,6 +73,12 @@ pub struct LoadSettings {
     pub site_prefix_store_bytes: u64,
     #[serde(default)]
     pub weight_reading: WeightReading,
+    /// The card the site's models go to: not every backend takes eight-bit
+    /// cells (specs/0173, KVC-18), and a card that shares the host's memory
+    /// holds the weights there a second time. None on a site that uses no
+    /// card, or whose card was not found.
+    #[serde(default)]
+    pub gpu: Option<GpuTraits>,
 }
 
 /// What a model's bundle holds beside its weight files.
@@ -89,6 +95,9 @@ pub struct CacheOutlook {
     pub setting: CachePrecisionSetting,
     pub context_tokens: u32,
     pub needs: CacheNeeds,
+    /// What a load with eight-bit cells reserves, the store of finished
+    /// prompts it is given included; none where it cannot have them.
+    pub eight_bit_load_bytes: Option<u64>,
     /// What a load is given; none where only the load can decide it, since
     /// only it sees the card.
     pub choice: Option<CacheChoice>,
@@ -150,6 +159,18 @@ impl LoadSettings {
             draft_tokens: settings.draft_tokens,
             site_prefix_store_bytes,
             weight_reading,
+            gpu: match settings.device {
+                ServeDevice::Cpu | ServeDevice::Npu => None,
+                ServeDevice::Gpu => gpu_traits().cloned(),
+            },
+        }
+    }
+
+    fn backend(&self) -> Option<&str> {
+        match self.device {
+            ServeDevice::Cpu => Some(CPU_BACKEND),
+            ServeDevice::Gpu => self.gpu.as_ref().map(|gpu| gpu.backend.as_str()),
+            ServeDevice::Npu => None,
         }
     }
 
@@ -253,6 +274,7 @@ impl LoadSettings {
             setting: self.cache_precision,
             context_tokens: self.context_tokens,
             needs,
+            eight_bit_load_bytes: None,
             choice,
             loaded: None,
         })
@@ -270,15 +292,16 @@ impl LoadSettings {
         let reservation = if self.is_on_cpu() {
             self.cpu_load(header, companions)?.reservation(serving)?
         } else {
-            let model_bytes = self
-                .estimate_for(header, serving)?
-                .model
-                .kept_reservation()
-                .saturating_add(
-                    companions
-                        .projector_tensor_bytes
-                        .map_or(0, projector_reservation),
-                );
+            let shares_host_memory = self.gpu.as_ref().is_some_and(|gpu| gpu.shares_host_memory);
+            let weight_bytes = gpu_model_reservation(
+                header.data_offset.saturating_add(header.data_size),
+                shares_host_memory,
+            );
+            let model_bytes = weight_bytes.saturating_add(
+                companions
+                    .projector_tensor_bytes
+                    .map_or(0, projector_reservation),
+            );
             LoadReservation::of(
                 &ModelShape::from_header(header)?,
                 model_bytes,
@@ -304,7 +327,11 @@ impl LoadSettings {
         let shape = ModelShape::from_header(header)?;
         Ok(CacheNeeds {
             full_bytes: peak(CachePrecision::Full)?,
-            eight_bit_bytes: match need_for_full_precision(&shape, companions.has_drafter, None) {
+            eight_bit_bytes: match need_for_full_precision(
+                &shape,
+                companions.has_drafter,
+                self.backend(),
+            ) {
                 Some(_) => None,
                 None => Some(peak(CachePrecision::EightBit)?),
             },
@@ -335,7 +362,7 @@ impl LoadSettings {
                 // The load decides, so only what fits in no precision it
                 // may choose is refused here.
                 None if self
-                    .may_be_eight_bit(header, companions)
+                    .may_be_eight_bit(self.cache_precision, header, companions)
                     .map_err(unreadable)? =>
                 {
                     Some(outlook.needs.least())
@@ -357,40 +384,65 @@ impl LoadSettings {
                 outlook.needs_sentence(eight_bit_would_load)
             ));
         }
-        let mut serving = self.serving_context(pooled);
-        if !pooled
-            && self
-                .may_be_eight_bit(header, companions)
-                .map_err(unreadable)?
-        {
-            serving = serving.with_precision(CachePrecision::EightBit);
-        }
-        let estimate = self.estimate_for(header, serving).map_err(unreadable)?;
-        let uncertain_copy = if further_bytes > 0 {
-            with_margin(estimate.model.tied_output_copy)
-        } else {
-            0
+        let uncertain_copy = |estimate: &LoadEstimate| {
+            if further_bytes > 0 {
+                with_margin(estimate.model.tied_output_copy)
+            } else {
+                0
+            }
         };
-        let needed = estimate
-            .kept_reservation()
-            .saturating_sub(uncertain_copy)
-            .saturating_add(further_bytes);
+        let least_bytes = |precision| -> Result<u64, MemoryError> {
+            let mut serving = self.serving_context(pooled);
+            if !pooled {
+                serving = serving.with_precision(precision);
+            }
+            let estimate = self.estimate_for(header, serving)?;
+            Ok(estimate
+                .kept_reservation()
+                .saturating_sub(uncertain_copy(&estimate))
+                .saturating_add(further_bytes))
+        };
+        let may_be_eight_bit = |setting| -> Result<bool, MemoryError> {
+            Ok(!pooled && self.may_be_eight_bit(setting, header, companions)?)
+        };
+        let full = least_bytes(CachePrecision::Full).map_err(unreadable)?;
+        let eight_bit = if may_be_eight_bit(CachePrecisionSetting::EightBit).map_err(unreadable)? {
+            Some(least_bytes(CachePrecision::EightBit).map_err(unreadable)?)
+        } else {
+            None
+        };
+        let is_given_eight_bits = may_be_eight_bit(self.cache_precision).map_err(unreadable)?;
+        let needed = eight_bit.filter(|_| is_given_eight_bits).unwrap_or(full);
         if needed <= budget_bytes {
             return Ok(());
         }
-        Err(format!(
-            "the model needs at least {} MiB at a {}-token context, and the engine's memory budget is {} MiB",
-            needed >> 20,
+        let mut refusal = format!(
+            "the engine's memory budget is {} MiB. At a {}-token context the model needs at least {} MiB",
+            budget_bytes >> 20,
             self.context_tokens,
-            budget_bytes >> 20
-        ))
+            full >> 20
+        );
+        if let Some(bytes) = eight_bit {
+            refusal.push_str(&format!(
+                " with its cache in full precision and {} MiB in eight bits",
+                bytes >> 20
+            ));
+            if !is_given_eight_bits && bytes <= budget_bytes {
+                refusal.push_str(
+                    "; the setting serve.cache_precision = eight_bit may let it load, with \
+                     answers that may differ slightly",
+                );
+            }
+        }
+        Err(refusal)
     }
 
-    /// Whether a load of the model could be given eight-bit cells. The
+    /// Whether a load under `setting` could be given eight-bit cells. The
     /// header may be the first of several, so its experts are read from
     /// what it declares and not from its weights.
     fn may_be_eight_bit(
         &self,
+        setting: CachePrecisionSetting,
         header: &GgufHeader,
         companions: Companions,
     ) -> Result<bool, MemoryError> {
@@ -398,9 +450,9 @@ impl LoadSettings {
         let has_experts = header
             .u32(&format!("{}.expert_count", shape.architecture))?
             .is_some_and(|count| count > 0);
-        let need_for_full = need_for_full_precision(&shape, companions.has_drafter, None);
+        let need_for_full = need_for_full_precision(&shape, companions.has_drafter, self.backend());
         Ok(may_be_eight_bit(
-            self.cache_precision,
+            setting,
             ModelKind::of(&shape, has_experts),
             need_for_full,
         ))
@@ -418,30 +470,4 @@ pub fn eight_bit_notice(reason: PrecisionReason) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// specs/0173 KVC-9: a service from before the setting states its load
-    /// settings without the newer fields, and `anet pull` still reads them.
-    #[test]
-    fn an_older_status_answer_is_read_with_the_defaults() {
-        let mut stated = serde_json::to_value(LoadSettings::of(
-            &ServeSettings::default(),
-            WeightReading::VerifiedChunks,
-        ))
-        .unwrap();
-        for field in [
-            "cache_precision",
-            "draft_tokens",
-            "site_prefix_store_bytes",
-            "weight_reading",
-        ] {
-            assert!(stated.as_object_mut().unwrap().remove(field).is_some());
-        }
-        let read: LoadSettings = serde_json::from_value(stated).unwrap();
-        assert_eq!(read.cache_precision, CachePrecisionSetting::Automatic);
-        assert_eq!(read.draft_tokens, 0);
-        assert_eq!(read.site_prefix_store_bytes, 0);
-        assert_eq!(read.weight_reading, WeightReading::InPlace);
-    }
-}
+mod tests;

@@ -245,6 +245,8 @@ async fn a_killed_worker_keeps_the_precision() {
         assert!(std::time::Instant::now() < deadline, "the exit is recorded");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    let between = listed(&mut connection).await;
+    assert_eq!(between["cache"], loaded["cache"], "{between}");
 
     answer(&mut connection).await;
     let recorded = events_named(&site, &running.log, "model_loaded");

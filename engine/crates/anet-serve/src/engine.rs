@@ -1004,18 +1004,24 @@ impl<R: ModelRuntime> ManagedEngine<R> {
                 .outlook(&header, companions, self.runtime.budget_bytes())
                 .map_err(unreadable)?;
             cache.loaded = report;
-            let reservation = load_settings
-                .chat_reservation(&header, companions, cache.listed_precision())
-                .map_err(unreadable)?;
-            let megabytes = prefix_store_megabytes_for(
-                settings.prefix_store_megabytes,
-                reservation.state_bytes,
-                self.runtime.budget_bytes(),
-                reservation.kept(),
-            );
-            let store_bytes =
-                WireEngineSettings::of(settings, megabytes, CacheChoice::FULL).prefix_store_bytes();
-            (reservation.peak(store_bytes), megabytes, Some(cache))
+            let load_at = |precision| {
+                let reservation = load_settings.chat_reservation(&header, companions, precision)?;
+                let megabytes = prefix_store_megabytes_for(
+                    settings.prefix_store_megabytes,
+                    reservation.state_bytes,
+                    self.runtime.budget_bytes(),
+                    reservation.kept(),
+                );
+                let store_bytes = WireEngineSettings::of(settings, megabytes, CacheChoice::FULL)
+                    .prefix_store_bytes();
+                Ok((reservation.peak(store_bytes), megabytes))
+            };
+            if cache.needs.eight_bit_bytes.is_some() {
+                let (bytes, _) = load_at(CachePrecision::EightBit).map_err(unreadable)?;
+                cache.eight_bit_load_bytes = Some(bytes);
+            }
+            let (bytes, megabytes) = load_at(cache.listed_precision()).map_err(unreadable)?;
+            (bytes, megabytes, Some(cache))
         };
         let media = match &summary.projector_path {
             Some(path) => projector_media(path).map_err(|error| ServeError::Estimate {
@@ -1122,8 +1128,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
                     .saturating_sub(self.runtime.reserved_bytes());
                 let eight_bit_would_load = !cache.asks_for_eight_bits()
                     && cache
-                        .needs
-                        .eight_bit_bytes
+                        .eight_bit_load_bytes
                         .is_some_and(|bytes| bytes <= room);
                 Err(ServeError::MemoryRefusal {
                     refusal: Box::new(refusal),
@@ -1428,8 +1433,13 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
     /// logged, so it does not hide the others (CCR-1); loading it by name
     /// still answers its error.
     fn models(&self, session: &Session) -> Result<Vec<ModelInfo>, ServeError> {
-        let loaded = self.lock_loaded();
         let site = self.access.settings().serve;
+        if site.device == ServeDevice::Gpu {
+            // The first look for the card starts the runtime, which no
+            // request that needs the table is to wait for.
+            anet_explain::memory::gpu_traits();
+        }
+        let loaded = self.lock_loaded();
         let mut models = Vec::new();
         for (name, summary) in self.catalogue(session)? {
             let digest = summary.digest;

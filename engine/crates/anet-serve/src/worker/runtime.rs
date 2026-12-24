@@ -22,12 +22,12 @@ use anet_explain::llm::{
     ComputeDevice, ContextUse, LoadRecord, LoadedFacts, ModelFiles, ProjectorInfo, authorize_load,
     load_reservation,
 };
-use anet_explain::memory::CacheChoice;
+use anet_explain::memory::{CacheChoice, CachePrecision};
 use anet_explain::rank::{RankRequest, RankedDocument};
 use anet_explain::tokenizer::ProjectorCapabilities;
 use anet_explain::{CacheReport, EngineBudget, MemoryReservation};
 use anet_trust::{ModelStore, ServeSettings, Session, Sha256Digest, VerifiedBundle};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 /// The engine whose language models live in a worker process, with the NPU
 /// card's beside them (specs/0094).
@@ -89,7 +89,6 @@ struct LoadParameters {
 /// What the service holds for a model while a worker has it loaded.
 struct Held {
     connection: Arc<Connection>,
-    cache: Option<CacheReport>,
     // Kept until the worker lets go of the model (WRK-5), unless the
     // worker read the files and holds none of them (specs/0126, MOE-18).
     _bundle: Option<VerifiedBundle>,
@@ -103,6 +102,10 @@ pub struct WorkerModel {
     budget: Arc<EngineBudget>,
     supervisor: Arc<Supervisor>,
     held: Mutex<Option<Held>>,
+    /// Kept apart from `held`, which a load in a new worker locks for as
+    /// long as it takes: a listing waits for no load, and a request is
+    /// recorded with its precision whatever became of the worker since.
+    cache: OnceLock<CacheReport>,
     this: Weak<WorkerModel>,
 }
 
@@ -144,6 +147,7 @@ impl ModelRuntime for WorkerRuntime {
             budget: Arc::clone(&self.budget),
             supervisor: Arc::clone(&self.supervisor),
             held: Mutex::new(None),
+            cache: OnceLock::new(),
             this: this.clone(),
         });
         // Held across the load, so a worker that ends before the model is
@@ -280,9 +284,11 @@ impl WorkerModel {
         // cgroup would otherwise carry for the model's life. A reload
         // verifies the bundle from the store again (WRK-10).
         let bundle = (!facts.files_released).then_some(bundle);
+        if let Some(report) = facts.cache {
+            self.cache.get_or_init(|| report);
+        }
         Ok(Held {
             connection,
-            cache: facts.cache,
             _bundle: bundle,
             _reservation: reservation,
         })
@@ -346,12 +352,11 @@ impl WorkerModel {
             }
         };
         // KVC-10, for a worker that took the choice and made another cache.
-        let planned = (!parameters.kind.is_pooled()).then_some(parameters.engine.cache.precision);
-        let made = reply.cache.map(|cache| cache.precision);
-        if made != planned {
+        let planned = (!parameters.kind.is_pooled()).then_some(parameters.engine.cache);
+        if !is_as_planned(reply.cache, planned) {
             return Err(ServeError::WorkerLoad(format!(
-                "the cache of model {:?} was planned as {planned:?}, and the worker made it as {made:?}",
-                parameters.name
+                "the cache of model {:?} was planned as {planned:?}, and the worker made it as {:?}",
+                parameters.name, reply.cache
             )));
         }
         Ok((
@@ -367,6 +372,21 @@ impl WorkerModel {
             },
             reply.reserved_bytes,
         ))
+    }
+}
+
+fn is_as_planned(made: Option<CacheReport>, planned: Option<CacheChoice>) -> bool {
+    match (made, planned) {
+        (Some(made), Some(planned)) => {
+            let is_made_for_its_cells = match planned.precision {
+                CachePrecision::Full => true,
+                CachePrecision::EightBit => made.rotated && made.flash_attention,
+            };
+            (made.precision, made.reason) == (planned.precision, planned.reason)
+                && is_made_for_its_cells
+        }
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -414,7 +434,7 @@ impl ChatModel for WorkerModel {
     fn begin_unload(&self) {}
 
     fn cache(&self) -> Option<CacheReport> {
-        self.lock_held().as_ref().and_then(|held| held.cache)
+        self.cache.get().copied()
     }
 
     fn ensure_ready(&self) -> Result<(), ServeError> {
@@ -590,4 +610,47 @@ fn hand_over<'bundle>(
             .transpose()?,
         descriptors: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anet_explain::memory::PrecisionReason;
+
+    /// specs/0173 KVC-10.
+    #[test]
+    fn a_cache_that_was_not_made_as_planned_is_told_apart() {
+        let planned = CacheChoice::eight_bit(PrecisionReason::Setting);
+        let made = CacheReport {
+            precision: CachePrecision::EightBit,
+            reason: PrecisionReason::Setting,
+            rotated: true,
+            flash_attention: true,
+            bytes: 34,
+        };
+        assert!(is_as_planned(Some(made), Some(planned)));
+        assert!(is_as_planned(None, None));
+        for other in [
+            CacheReport {
+                precision: CachePrecision::Full,
+                ..made
+            },
+            CacheReport {
+                reason: PrecisionReason::NeededToFit,
+                ..made
+            },
+            CacheReport {
+                rotated: false,
+                ..made
+            },
+            CacheReport {
+                flash_attention: false,
+                ..made
+            },
+        ] {
+            assert!(!is_as_planned(Some(other), Some(planned)), "{other:?}");
+        }
+        assert!(!is_as_planned(None, Some(planned)));
+        assert!(!is_as_planned(Some(made), None));
+    }
 }

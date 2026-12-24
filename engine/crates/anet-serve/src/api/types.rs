@@ -284,6 +284,9 @@ pub struct CacheFields {
     pub precision: Option<CachePrecision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<PrecisionReason>,
+    /// `reason` in words for a person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_in_words: Option<&'static str>,
     pub decided_by_the_load: bool,
     /// The memory a load takes at each precision.
     pub needed_bytes_in_full: u64,
@@ -316,6 +319,7 @@ impl From<CacheOutlook> for CacheFields {
         Self {
             precision: kept.map(|(precision, _)| precision),
             reason: kept.map(|(_, reason)| reason),
+            reason_in_words: kept.map(|(_, reason)| reason.sentence()),
             decided_by_the_load: kept.is_none(),
             needed_bytes_in_full: outlook.needs.full_bytes,
             needed_bytes_in_eight_bits: outlook.needs.eight_bit_bytes,
