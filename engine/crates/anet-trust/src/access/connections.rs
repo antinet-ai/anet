@@ -1,5 +1,5 @@
-//! The folders and databases a site lets its models answer from, and who may
-//! use each (specs/0170, CNX-1, CNX-13, CNX-14).
+//! The folders, databases and programs a site lets its models answer from,
+//! and who may use each (specs/0170, CNX-1, CNX-9, CNX-13, CNX-14).
 
 use super::actions::{Action, Resource, ResourceEntity};
 use super::policy::Outcome;
@@ -7,10 +7,11 @@ use super::principals::PrincipalTable;
 use super::roles::PrincipalKind;
 use super::sessions::{Session, SiteProfile};
 use super::{AccessControl, SOURCE, State, store};
-use crate::Sha256Digest;
 use crate::errors::AccessError;
 use crate::security_log::{SecurityEvent, SecurityEventKind};
+use crate::{Sha256Digest, Sha256Stream};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -19,12 +20,79 @@ const CONNECTIONS_FORMAT_VERSION: u32 = 1;
 const MAX_CONNECTIONS: usize = 64;
 const MAX_CONNECTION_NAME_BYTES: usize = 64;
 
-/// What a connection reads, by its resolved path.
+/// A tool as a connected program lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramTool {
+    pub name: String,
+    pub description: String,
+    /// The JSON schema of a call's arguments.
+    pub parameters: Value,
+    /// Whether the program says that the tool changes nothing, which is only
+    /// its own claim.
+    pub says_it_only_reads: bool,
+}
+
+/// What a connected program was when it was approved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovedProgram {
+    /// Every file the command names, the program's own among them, by its
+    /// resolved path.
+    pub files: BTreeMap<PathBuf, Sha256Digest>,
+    pub tools: Vec<ProgramTool>,
+}
+
+/// A program of this machine that a connection asks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectedProgram {
+    /// The program's path and its arguments.
+    pub command: Vec<String>,
+    /// Folders and files it may read beside those its command names.
+    pub readable: Vec<PathBuf>,
+    pub approved: ApprovedProgram,
+}
+
+impl ConnectedProgram {
+    /// One value for all that an approval covers.
+    pub fn fingerprint(&self) -> Sha256Digest {
+        let mut whole = Sha256Stream::new();
+        // Each piece carries its length, so no two programs give the same bytes.
+        let mut add = |piece: &[u8]| {
+            whole.update(&(piece.len() as u64).to_le_bytes());
+            whole.update(piece);
+        };
+        add(&(self.command.len() as u64).to_le_bytes());
+        for argument in &self.command {
+            add(argument.as_bytes());
+        }
+        add(&(self.readable.len() as u64).to_le_bytes());
+        for path in &self.readable {
+            add(path.as_os_str().as_encoded_bytes());
+        }
+        add(&(self.approved.files.len() as u64).to_le_bytes());
+        for (path, digest) in &self.approved.files {
+            add(path.as_os_str().as_encoded_bytes());
+            add(digest.as_bytes());
+        }
+        for tool in &self.approved.tools {
+            add(tool.name.as_bytes());
+            add(tool.description.as_bytes());
+            add(tool.parameters.to_string().as_bytes());
+            add(&[u8::from(tool.says_it_only_reads)]);
+        }
+        whole.finish().0
+    }
+}
+
+/// What a connection reads, by its resolved path, or the program it asks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
 pub enum ConnectionSource {
     Folder { path: PathBuf },
     Database { path: PathBuf },
+    Program(ConnectedProgram),
 }
 
 impl ConnectionSource {
@@ -32,6 +100,18 @@ impl ConnectionSource {
         match self {
             Self::Folder { .. } => "folder",
             Self::Database { .. } => "database",
+            Self::Program(_) => "program",
+        }
+    }
+
+    /// Whether both are the same place, or the same program started the same
+    /// way, whatever was approved of it.
+    fn is_same_place(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Program(one), Self::Program(other)) => {
+                (&one.command, &one.readable) == (&other.command, &other.readable)
+            }
+            (one, other) => one == other,
         }
     }
 }
@@ -129,8 +209,9 @@ fn validate_name(name: &str) -> Result<(), AccessError> {
 }
 
 impl AccessControl {
-    /// Adds a connection, or changes who may use the one that already reads
-    /// `source` under this name. Answers the connection as it now is.
+    /// Adds a connection, changes who may use the one that already reads
+    /// `source` under this name, or approves its program as it now is.
+    /// Answers the connection as it now is.
     pub fn set_connection(
         &self,
         session: &Session,
@@ -159,8 +240,11 @@ impl AccessControl {
         let connection = Connection { source, users };
         let kind = match state.connections.get(name) {
             Some(earlier) if *earlier == connection => return Ok(connection),
-            Some(earlier) if earlier.source != connection.source => {
+            Some(earlier) if !earlier.source.is_same_place(&connection.source) => {
                 return Err(AccessError::ConnectionExists(name.to_string()));
+            }
+            Some(earlier) if earlier.source != connection.source => {
+                SecurityEventKind::ConnectionApproved
             }
             Some(_) => SecurityEventKind::ConnectionChanged,
             None if state.connections.connections.len() >= MAX_CONNECTIONS => {
@@ -201,6 +285,16 @@ impl AccessControl {
     ) -> Result<BTreeMap<String, Connection>, AccessError> {
         self.authorize(session, Action::ManageConnections, Resource::Engine)?;
         Ok(self.lock_state().connections.connections.clone())
+    }
+
+    /// Whether the site is connected to `source`, for the engine's own
+    /// housekeeping, which may come after the caller's session has ended.
+    pub fn is_connected_to(&self, source: &ConnectionSource) -> bool {
+        self.lock_state()
+            .connections
+            .connections
+            .values()
+            .any(|connection| connection.source == *source)
     }
 
     /// The connections this caller may use, asked once for each request that

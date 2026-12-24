@@ -259,6 +259,7 @@ pub enum SecurityEventKind {
     /// changed, or it was removed (specs/0170, CNX-13).
     ConnectionAdded,
     ConnectionChanged,
+    ConnectionApproved,
     ConnectionRemoved,
     /// A model read a connection while it answered (specs/0170, CNX-13).
     ConnectionUsed,
@@ -347,6 +348,7 @@ impl SecurityEventKind {
             Self::BindingChanged => "binding_changed",
             Self::ConnectionAdded => "connection_added",
             Self::ConnectionChanged => "connection_changed",
+            Self::ConnectionApproved => "connection_approved",
             Self::ConnectionRemoved => "connection_removed",
             Self::ConnectionUsed => "connection_used",
             Self::EditorAddressOpened => "editor_address_opened",
@@ -421,6 +423,7 @@ impl SecurityEventKind {
             | Self::BindingChanged
             | Self::ConnectionAdded
             | Self::ConnectionChanged
+            | Self::ConnectionApproved
             | Self::ConnectionRemoved
             | Self::ConnectionUsed
             | Self::EditorAddressOpened
@@ -480,6 +483,7 @@ impl SecurityEventKind {
             | Self::BindingChanged
             | Self::ConnectionAdded
             | Self::ConnectionChanged
+            | Self::ConnectionApproved
             | Self::ConnectionRemoved
             | Self::ConnectionUsed
             | Self::EditorAddressOpened
@@ -573,6 +577,7 @@ impl SecurityEventKind {
             Self::BindingChanged => "Changed a binding from a peer account to a principal",
             Self::ConnectionAdded => "Connected something that models may read",
             Self::ConnectionChanged => "Changed who may use a connection",
+            Self::ConnectionApproved => "Approved a connected program as it now is",
             Self::ConnectionRemoved => "Removed a connection",
             Self::ConnectionUsed => "Read a connection for an answer",
             Self::EditorAddressOpened => "Opened the address for editors on this computer",
