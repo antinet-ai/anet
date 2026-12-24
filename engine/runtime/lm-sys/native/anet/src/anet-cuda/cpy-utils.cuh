@@ -140,7 +140,7 @@ static __device__ void quantize_f32_q8_0_block(const float * __restrict__ x, blo
     for (int j = 0; j < QK8_0; j++) {
         const float v = fabsf(x[j]);
         // fmaxf passes over NaN, which would store a faulty block as zeros
-        amax = amax > v ? amax : v;
+        amax = (v > amax || isnan(v)) ? v : amax;
     }
 
     const float d = amax / ((1 << 7) - 1);
