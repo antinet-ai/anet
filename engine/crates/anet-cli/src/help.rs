@@ -176,8 +176,11 @@ site key.",
     },
     CommandHelp {
         name: "connect",
-        purpose: "let models answer from a folder or a database",
-        usage: &["connect <folder or database file> [--name <name>] [--for <who>]..."],
+        purpose: "let models answer from a folder, a database or a program",
+        usage: &[
+            "connect <folder or database file> [--name <name>] [--for <who>]...",
+            "connect <name> [--read <folder>]... [--for <who>]... -- <program> [arguments]",
+        ],
         explanation: "\
 Connects a folder of text files or a SQLite database file, to read and never to
 change. A model that can call tools then looks things up in it when a question
@@ -185,21 +188,38 @@ needs it, from every app that uses this site, and nothing leaves this machine.
 The connection is named after the folder or file unless --name gives a name.
 It is yours alone unless --for names a person, a program or everyone; connecting
 the same folder again with --for changes who may use it. Hidden files, links and
-files that are not text are left out.",
+files that are not text are left out.
+
+What follows -- is a program of this computer that speaks the Model Context
+Protocol over its input and output. It runs without the network and reads only
+the files and folders named in its command or with --read. Only tools it marks
+as reading are used. When the program or its tools change, nothing is asked of
+it until `anet approve` shows you the change and you agree.",
         in_prompt: true,
     },
     CommandHelp {
         name: "connections",
-        purpose: "the folders and databases models answer from",
+        purpose: "the folders, databases and programs models answer from",
         usage: &["connections"],
         explanation: "Lists each connection, who may use it and whether it can be read now.",
         in_prompt: true,
     },
     CommandHelp {
         name: "disconnect",
-        purpose: "stop models answering from a folder or a database",
+        purpose: "stop models answering from a connection",
         usage: &["disconnect <name>"],
-        explanation: "Forgets the connection. The folder or database itself stays as it is.",
+        explanation: "\
+Forgets the connection and ends its program. The folder, database or program
+itself stays as it is.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "approve",
+        purpose: "agree to a connected program that has changed",
+        usage: &["approve <name> [--yes]"],
+        explanation: "\
+Starts the program, shows what is different from what you approved before, and
+asks whether models may use it as it is now. --yes agrees without asking.",
         in_prompt: true,
     },
     CommandHelp {

@@ -1,32 +1,76 @@
-//! `anet connect`, `anet connections` and `anet disconnect` (specs/0170, CNX-1): the folders and
-//! databases the site's models answer from.
+//! `anet connect`, `anet connections` and `anet disconnect` (specs/0170, CNX-1): the folders,
+//! databases and programs the site's models answer from.
 
+use crate::connected_programs;
 use crate::models::table;
 use crate::output::print_line;
 use crate::screen::printable;
 use crate::service_control::ensure_own_service;
 use crate::{CliError, Options, connect as connect_to_service};
-use anet_connections::ReaderProgram;
+use anet_connections::{HelperProgram, ProgramCap};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-const CONNECT_USAGE: &str = "anet connect takes one folder or database file: `anet connect <path> [--name <name>] [--for <who>]...`";
+const CONNECT_USAGE: &str = "anet connect takes one folder or database file: `anet connect <path> [--name <name>] [--for <who>]...`; a program follows `--`: `anet connect <name> -- <program> [arguments]`";
 const EVERYONE: &str = "everyone";
 /// The role this executable starts itself in to read a connected database.
 /// It is not for people, so no help names it.
 pub const READ_DATABASE_COMMAND: &str = "read-database";
 
-pub fn database_reader() -> Result<ReaderProgram, CliError> {
+/// The role in which it keeps a connected program, which is not for people
+/// either.
+pub const KEEP_PROGRAM_COMMAND: &str = "keep-program";
+/// The part of the engine's memory one connected program may use, and the
+/// bounds of that.
+const PROGRAM_PART_OF_MEMORY: u64 = 4;
+const LEAST_PROGRAM_BYTES: u64 = 256 << 20;
+const MOST_PROGRAM_BYTES: u64 = 2 << 30;
+const PROGRAM_CPU_PERCENT: u32 = 100;
+
+pub fn database_reader() -> Result<HelperProgram, CliError> {
+    this_executable_as(READ_DATABASE_COMMAND)
+}
+
+pub fn program_keeper() -> Result<HelperProgram, CliError> {
+    this_executable_as(KEEP_PROGRAM_COMMAND)
+}
+
+/// The cap of each connected program on a personal site, whose service runs
+/// under no cap of its own (CNX-15).
+pub fn program_cap(engine_memory_bytes: u64) -> Option<ProgramCap> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let cap = ProgramCap {
+        memory_bytes: (engine_memory_bytes / PROGRAM_PART_OF_MEMORY)
+            .clamp(LEAST_PROGRAM_BYTES, MOST_PROGRAM_BYTES),
+        cpu_percent: PROGRAM_CPU_PERCENT,
+    };
+    if cap.is_possible() {
+        return Some(cap);
+    }
+    tracing::warn!(
+        "connected programs run without a cap on memory and processor time, because this account \
+         has no service manager that can set one"
+    );
+    None
+}
+
+fn this_executable_as(role: &str) -> Result<HelperProgram, CliError> {
     let executable = std::env::current_exe().map_err(|error| {
         CliError::Failed(format!("could not find this program's own file: {error}"))
     })?;
-    Ok(ReaderProgram {
+    Ok(HelperProgram {
         executable,
-        arguments: vec![READ_DATABASE_COMMAND.into()],
+        arguments: vec![role.into()],
     })
 }
 
 pub async fn connect(arguments: &[String]) -> Result<(), CliError> {
+    if let Some(end) = arguments.iter().position(|argument| argument == "--") {
+        let options = Options::parse(&arguments[..end])?;
+        return connected_programs::connect(&options, &arguments[end + 1..]).await;
+    }
     let options = Options::parse(arguments)?;
     let [path] = options.positional.as_slice() else {
         return Err(CliError::Usage(CONNECT_USAGE.to_string()));
@@ -73,11 +117,15 @@ pub async fn connections(arguments: &[String]) -> Result<(), CliError> {
                 text_of(connection, "kind"),
                 users_of(connection),
                 tools_of(connection),
-                text_of(connection, "path"),
+                if connection["command"].is_array() {
+                    connected_programs::command_of(connection)
+                } else {
+                    text_of(connection, "path")
+                },
             ]
         })
         .collect();
-    print_line(table(&["NAME", "KIND", "FOR", "TOOLS", "PATH"], &rows))?;
+    print_line(table(&["NAME", "KIND", "FOR", "TOOLS", "WHERE"], &rows))?;
     for connection in &connections {
         if connection["problem"].is_string() {
             print_line(format!(
@@ -110,7 +158,7 @@ pub async fn disconnect(arguments: &[String]) -> Result<(), CliError> {
 }
 
 /// What `--for` asks for: `"everyone"`, or the names given.
-fn wanted_users(names: &[String]) -> Result<Option<Value>, CliError> {
+pub(super) fn wanted_users(names: &[String]) -> Result<Option<Value>, CliError> {
     match names {
         [] => Ok(None),
         [name] if name == EVERYONE => Ok(Some(json!(EVERYONE))),
@@ -122,7 +170,7 @@ fn wanted_users(names: &[String]) -> Result<Option<Value>, CliError> {
 }
 
 /// The path from the root, since the service has a working folder of its own.
-fn whole_path(path: &Path) -> Result<PathBuf, CliError> {
+pub(super) fn whole_path(path: &Path) -> Result<PathBuf, CliError> {
     if let Ok(false) = path.try_exists() {
         return Err(CliError::Failed(format!(
             "there is no folder or file at {}",
@@ -175,14 +223,18 @@ fn connected_text(connected: &Value, is_personal: bool) -> String {
             ));
         }
     }
-    lines.push(match users_of(connected).as_str() {
+    lines.push(users_line(connected, is_personal));
+    lines.join("\n")
+}
+
+pub(super) fn users_line(connected: &Value, is_personal: bool) -> String {
+    match users_of(connected).as_str() {
         EVERYONE => "everyone on this site may use it".to_string(),
         _ if is_personal => {
             "you may use it, and so may every app that runs under your computer account".to_string()
         }
         users => format!("only {users} may use it; --for names others"),
-    });
-    lines.join("\n")
+    }
 }
 
 fn files_of(count: u64, kind: &str) -> String {
@@ -192,7 +244,7 @@ fn files_of(count: u64, kind: &str) -> String {
     }
 }
 
-fn text_of(connection: &Value, field: &str) -> String {
+pub(super) fn text_of(connection: &Value, field: &str) -> String {
     printable(connection[field].as_str().unwrap_or("?")).into_owned()
 }
 
@@ -215,6 +267,7 @@ fn tools_of(connection: &Value) -> String {
         .as_array()
         .into_iter()
         .flatten()
+        .filter(|tool| !tool["unavailable"].is_string())
         .filter_map(|tool| tool["name"].as_str())
         .collect();
     printable(&names.join(", ")).into_owned()

@@ -7,6 +7,7 @@ mod accounts;
 mod budget;
 mod chat;
 mod code;
+mod connected_programs;
 mod connections;
 mod editor;
 mod help;
@@ -157,6 +158,13 @@ fn main() -> ExitCode {
             }
         };
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if arguments
+        .first()
+        .is_some_and(|command| command == connections::KEEP_PROGRAM_COMMAND)
+    {
+        return anet_connections::run_program_keeper();
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -177,11 +185,13 @@ fn main() -> ExitCode {
                 .first()
                 .and_then(|name| help::command(name))
                 .map_or(String::new(), |command| format!(" {}", command.name));
+            let mistake = screen::printable(&mistake);
             eprintln!("anet: {mistake}\nSee `anet help{about}`.");
             ExitCode::from(EXIT_USAGE)
         }
         Err(error) => {
-            eprintln!("anet: {error}");
+            // A reason can quote a file's name, a model or a connected program.
+            eprintln!("anet: {}", screen::printable(&error.to_string()));
             ExitCode::FAILURE
         }
     }
@@ -218,6 +228,7 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
         "code" => code::code(rest).await,
         "connect" => connections::connect(rest).await,
         "connections" => connections::connections(rest).await,
+        "approve" => connected_programs::approve(rest).await,
         "disconnect" => connections::disconnect(rest).await,
         "editor" => editor::editor(rest).await,
         "rerank" => rerank(rest).await,
@@ -328,6 +339,10 @@ struct Options {
     account: Option<String>,
     /// `anet connect --for`: who may use the connection.
     users: Vec<String>,
+    /// Folders a connected program may read, with `anet connect`.
+    reads: Vec<PathBuf>,
+    /// Approves without asking, for `anet approve` in a script.
+    yes: bool,
     /// `anet editor --port`: where on this machine editors are answered.
     port: Option<u16>,
     /// `anet editor --new-key`
@@ -434,6 +449,8 @@ impl Options {
                 "--home" => options.home = Some(PathBuf::from(value("--home")?)),
                 "--admin" => options.admin = Some(value("--admin")?),
                 "--for" => options.users.push(value("--for")?),
+                "--read" => options.reads.push(PathBuf::from(value("--read")?)),
+                "--yes" => options.yes = true,
                 "--port" => options.port = Some(parse_number("--port", &value("--port")?)?),
                 "--new-key" => options.new_key = true,
                 "--off" => options.off = true,
@@ -798,6 +815,8 @@ async fn serve_until(
         .chain([&folders.site_key_file])
         .cloned()
         .collect();
+    let memory_bytes =
+        budget::memory_mib(options.memory_mib, options.personal_home()?.is_some())? << 20;
     let config = ServeConfig {
         listener_path: options.socket()?,
         store_root: folders.store,
@@ -806,8 +825,7 @@ async fn serve_until(
         records_directory: folders.records,
         site_key,
         vendor_anchors,
-        memory_bytes: budget::memory_mib(options.memory_mib, options.personal_home()?.is_some())?
-            << 20,
+        memory_bytes,
         threads,
         // The product's assembly names the application tasks it serves
         // (specs/0023, VEN-1, VEN-10).
@@ -846,6 +864,11 @@ async fn serve_until(
     // nothing it could ever load, and the trust anchors say so.
     let mut service = Service::open(config)?.with_connections(ConnectionsConfig {
         database_reader: connections::database_reader()?,
+        program_keeper: connections::program_keeper()?,
+        program_cap: match options.personal_home()? {
+            Some(_) => connections::program_cap(memory_bytes),
+            None => None,
+        },
         site_files,
     })?;
     if options.started_by_command {
