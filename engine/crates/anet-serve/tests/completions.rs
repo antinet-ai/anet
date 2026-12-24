@@ -311,3 +311,17 @@ async fn completions_leave_no_record_and_no_text_in_the_log() {
         assert!(!written.contains(text), "the log holds {text}");
     }
 }
+
+/// FIM-26: completing text needs the right to chat.
+#[tokio::test]
+async fn a_role_that_may_not_chat_may_not_complete() {
+    let lab = lab_of(fills_in(), Vec::new()).await;
+    let mut observer = lab.running.connect().await;
+    observer.login("observer").await;
+    let local = with(asking("return "), "raw", json!(true));
+    for (path, body) in [(COMPLETIONS, asking("return ")), (GENERATE, local)] {
+        let (status, answer) = observer.request("POST", path, Some(body)).await;
+        assert_eq!(status, 403, "{path}: {answer}");
+    }
+    assert!(lab.engine.completions().is_empty());
+}
