@@ -8,7 +8,7 @@ use anet_trust::CachePrecisionSetting;
 use serde::{Deserialize, Serialize};
 
 use super::layout::stores_no_attention_scores;
-use super::ModelShape;
+use super::{ModelShape, CUDA_BACKEND};
 
 pub(crate) fn tensor_type(precision: CachePrecision) -> TensorType {
     match precision {
@@ -157,7 +157,7 @@ pub const MEASURED_KINDS: &[MeasuredKind] = &[];
 /// The backends on which a test showed that a key or value that is not a
 /// number still makes the scores so after it was stored in eight bits
 /// (KVC-18), as the runtime names them.
-const BACKENDS_THAT_PASS_ON_FAULTS: &[&str] = &[CPU_BACKEND, METAL_BACKEND];
+const BACKENDS_THAT_PASS_ON_FAULTS: &[&str] = &[CPU_BACKEND, METAL_BACKEND, CUDA_BACKEND];
 
 pub const CPU_BACKEND: &str = "CPU";
 const METAL_BACKEND: &str = "MTL";

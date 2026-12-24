@@ -153,8 +153,12 @@ fn each_exclusion_keeps_the_model_in_full_precision() {
         Some(PrecisionReason::Drafter)
     );
     assert_eq!(
-        need_for_full_precision(&sound, false, Some("CUDA")),
+        need_for_full_precision(&sound, false, Some("Vulkan")),
         Some(PrecisionReason::Backend)
+    );
+    assert_eq!(
+        need_for_full_precision(&sound, false, Some(CUDA_BACKEND)),
+        None
     );
     assert_eq!(need_for_full_precision(&sound, false, None), None);
 }
