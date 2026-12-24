@@ -229,7 +229,10 @@ async fn a_completion_ends_at_a_mark_and_never_shows_it() {
         let answer = read(engine.complete_text(completion(raw(prompt), 8)))
             .await
             .expect("an answer");
-        if let Some(name) = names.iter().find(|name| answer.text.contains(name.as_str())) {
+        if let Some(name) = names
+            .iter()
+            .find(|name| answer.text.contains(name.as_str()))
+        {
             found = Some((prompt, name.clone(), answer.text));
             break;
         }
@@ -300,6 +303,49 @@ async fn a_chat_makes_room_for_a_completion_and_ends_complete() {
     }
     assert!(pieces.len() > pieces_before, "the chat had ended already");
     assert_eq!(pieces, undisturbed.pieces);
+}
+
+/// FIM-32: both answers begin beside each other and outgrow the cells kept
+/// for them. The chat then waits, and neither answer is cut short. Its words
+/// are not compared, since steps shared with another request may change
+/// them (specs/0063, MEA-2).
+#[tokio::test]
+async fn a_chat_makes_room_in_the_middle_of_a_completion_and_ends_complete() {
+    const ANSWER_TOKENS: u32 = 160;
+    const CONTEXT: u32 = 1024;
+    let counting = "Count from 1 to 90, one number per line, without stopping.";
+    let model = test_utils::load_test_model();
+    let engine = engine_of(Arc::clone(&model), settings(CONTEXT, 1));
+    let undisturbed = read(engine.complete(chat(counting, ANSWER_TOKENS), RequestClass::Standard))
+        .await
+        .expect("an answer");
+    drop(engine);
+    assert_eq!(undisturbed.tokens, ANSWER_TOKENS as usize);
+
+    let most_prompt_tokens = CONTEXT - undisturbed.start.prompt_tokens - 2 * 64 - 8;
+    let mut list = String::new();
+    for number in 100.. {
+        let longer = format!("{list}{number}, ");
+        let tokens = model
+            .language_model
+            .tokenize(longer.trim_end(), false, false)
+            .expect("tokens");
+        if tokens.len() as u32 > most_prompt_tokens {
+            break;
+        }
+        list = longer;
+    }
+    let engine = engine_of(model, settings(CONTEXT, 1));
+    let chatting = engine.complete(chat(counting, ANSWER_TOKENS), RequestClass::Standard);
+    let counting_on = engine.complete_text(completion(raw(list.trim_end()), ANSWER_TOKENS));
+    let (chatted, completed) = tokio::join!(read(chatting), read(counting_on));
+    let (chatted, completed) = (chatted.expect("a chat"), completed.expect("a completion"));
+    assert!(
+        chatted.start.prompt_tokens + completed.start.prompt_tokens + 2 * ANSWER_TOKENS > CONTEXT
+    );
+    assert_eq!(completed.tokens, ANSWER_TOKENS as usize);
+    assert_eq!(chatted.tokens, undisturbed.tokens);
+    assert!(!chatted.ended_at_context_limit && !completed.ended_at_context_limit);
 }
 
 #[tokio::test]

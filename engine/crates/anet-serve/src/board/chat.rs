@@ -5,6 +5,7 @@
 use super::{BoardLink, BoardState, Boards, Talk, link_is_dead};
 use crate::engine::{ChatModel, ModelInfo, RunningCompletion};
 use crate::errors::ServeError;
+use anet_explain::TextCompletionRequest;
 use anet_explain::chat::{Completion, CompletionRequest, CompletionStart, TokenStreamAsync};
 use anet_explain::errors::{GenerationFailure, RequestError};
 use anet_explain::llm::WriteOutput;
@@ -182,6 +183,16 @@ impl ChatModel for BoardChatModel {
             end: Box::new(move |_| stopped.store(true, Ordering::SeqCst)),
             failure: None,
         })
+    }
+
+    fn complete_text(
+        &self,
+        _request: TextCompletionRequest,
+    ) -> Result<RunningCompletion, ServeError> {
+        Err(ServeError::NoTextCompletion(format!(
+            "Model {:?}",
+            self.model.name
+        )))
     }
 
     fn count(&self, request: CompletionRequest) -> Result<usize, ServeError> {

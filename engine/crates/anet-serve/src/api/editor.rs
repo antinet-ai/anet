@@ -3,17 +3,19 @@
 //! routes it answers itself (FIM-40).
 
 use super::local::LocalError;
-use super::{ApiError, AppState, count_request, local, models, parse_body};
+use super::{
+    ApiError, AppState, completions, count_request, generated_mark, local, models, parse_body,
+};
 use crate::caller_check::CallerCheck;
 use crate::editor::{RefusedRequests, TurnedAway, WantedAddress};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
-use anet_trust::Session;
+use anet_trust::{ServeSettings, Session};
 use axum::body::{Body, to_bytes};
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::header::{AUTHORIZATION, CONNECTION, HeaderName, HeaderValue};
 use axum::http::{HeaderMap, StatusCode, Uri};
-use axum::middleware::{Next, from_fn_with_state};
+use axum::middleware::{Next, from_fn_with_state, map_response};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -22,8 +24,6 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The one body this address takes names a model.
-const MOST_BODY_BYTES: usize = 64 * 1024;
 /// A body that never ends would otherwise hold up the service's stop.
 const BODY_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -118,21 +118,44 @@ pub(super) async fn close(
 /// What the address itself answers. It has a router of its own, so a route
 /// added to the site is not offered here until it is added here.
 pub(crate) fn router(state: AppState, check: CallerCheck, refused: Arc<RefusedRequests>) -> Router {
-    let door = Arc::new(Door { check, refused });
+    let door = Arc::new(Door {
+        check,
+        refused,
+        state: state.clone(),
+    });
     Router::new()
+        .route(
+            "/v1/completions",
+            post(completions::completions).layer(map_response(generated_mark::mark_generated)),
+        )
+        .route(
+            "/api/generate",
+            post(local::answer_generate_for_editor)
+                .layer(map_response(generated_mark::mark_generated)),
+        )
         .route("/v1/models", get(models))
         .route("/api/tags", get(local::tags).head(local::tags))
         .route("/api/show", post(local::show))
         .fallback(no_such_route)
         .method_not_allowed_fallback(no_such_route)
+        .layer(DefaultBodyLimit::disable())
         .layer(from_fn_with_state(door, admit))
         .layer(from_fn_with_state(state.clone(), count_request))
         .with_state(state)
 }
 
+/// The site's own bound, which no setting puts above
+/// [`ServeSettings::MAX_REQUEST_BYTES`].
+fn most_body_bytes(settings: &ServeSettings) -> usize {
+    settings
+        .max_request_bytes
+        .min(ServeSettings::MAX_REQUEST_BYTES) as usize
+}
+
 struct Door {
     check: CallerCheck,
     refused: Arc<RefusedRequests>,
+    state: AppState,
 }
 
 /// Lets in the holder of the key before anything of the request but its
@@ -154,7 +177,8 @@ async fn admit(
         request.headers_mut().remove(credential);
     }
     let (head, body) = request.into_parts();
-    let body = match tokio::time::timeout(BODY_DEADLINE, to_bytes(body, MOST_BODY_BYTES)).await {
+    let most_bytes = most_body_bytes(&door.state.settings());
+    let body = match tokio::time::timeout(BODY_DEADLINE, to_bytes(body, most_bytes)).await {
         Ok(Ok(body)) => body,
         Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(_) => {

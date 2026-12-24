@@ -8,15 +8,27 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// What the limit is counted for: the session, or the connection where
-/// several share a session (specs/0172, FIM-43).
+/// several share a session (specs/0172, FIM-43). Completions are counted
+/// for the session everywhere: an editor opens a connection for each, so a
+/// count for the connection would bound nothing (FIM-26).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum CountedFor {
     Session(SessionId),
     Connection(u64),
 }
 
+/// Completions are counted apart, since an editor asks for several while a
+/// person types (specs/0172, FIM-26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum RequestKind {
+    TextCompletion,
+    Other,
+}
+
+type Counted = (CountedFor, RequestKind);
+
 #[derive(Clone, Default)]
-pub(super) struct InFlight(Arc<Mutex<HashMap<CountedFor, u32>>>);
+pub(super) struct InFlight(Arc<Mutex<HashMap<Counted, u32>>>);
 
 impl InFlight {
     /// One more request, or the refusal of one over `limit`.
@@ -24,22 +36,24 @@ impl InFlight {
         &self,
         connection: &ConnectionInfo,
         session: &Session,
+        kind: RequestKind,
         limit: u32,
     ) -> Result<InFlightSlot, ServeError> {
-        let counted_for = if connection.shares_session() {
+        let counted_for = if connection.shares_session() && kind != RequestKind::TextCompletion {
             CountedFor::Connection(connection.id)
         } else {
             CountedFor::Session(session.id())
         };
+        let counted = (counted_for, kind);
         let mut table = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let count = table.entry(counted_for).or_insert(0);
+        let count = table.entry(counted).or_insert(0);
         if *count >= limit {
             return Err(ServeError::TooManyInFlight(limit));
         }
         *count += 1;
         Ok(InFlightSlot {
             in_flight: self.clone(),
-            counted_for,
+            counted,
         })
     }
 }
@@ -47,7 +61,7 @@ impl InFlight {
 /// Held until the request has been answered.
 pub(super) struct InFlightSlot {
     in_flight: InFlight,
-    counted_for: CountedFor,
+    counted: Counted,
 }
 
 impl Drop for InFlightSlot {
@@ -57,10 +71,10 @@ impl Drop for InFlightSlot {
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(count) = table.get_mut(&self.counted_for) {
+        if let Some(count) = table.get_mut(&self.counted) {
             *count = count.saturating_sub(1);
             if *count == 0 {
-                table.remove(&self.counted_for);
+                table.remove(&self.counted);
             }
         }
     }
@@ -104,17 +118,39 @@ mod tests {
             let in_flight = InFlight::default();
             let (first, second) = (connection(1, entry), connection(2, entry));
             let held: Vec<InFlightSlot> = (0..2)
-                .map(|_| in_flight.take_slot(&first, session, 2).unwrap())
+                .map(|_| {
+                    in_flight
+                        .take_slot(&first, session, RequestKind::Other, 2)
+                        .unwrap()
+                })
                 .collect();
             assert!(matches!(
-                in_flight.take_slot(&first, session, 2),
+                in_flight.take_slot(&first, session, RequestKind::Other, 2),
                 Err(ServeError::TooManyInFlight(2))
             ));
             let others: Vec<InFlightSlot> = (0..3)
-                .map_while(|_| in_flight.take_slot(&second, session, 2).ok())
+                .map_while(|_| {
+                    in_flight
+                        .take_slot(&second, session, RequestKind::Other, 2)
+                        .ok()
+                })
                 .collect();
             assert_eq!(others.len(), taken_by_the_second, "{entry:?}");
-            drop((held, others));
+            let completions: Vec<InFlightSlot> = (0..9)
+                .map_while(|_| {
+                    in_flight
+                        .take_slot(&first, session, RequestKind::TextCompletion, 8)
+                        .ok()
+                })
+                .collect();
+            assert_eq!(completions.len(), 8, "{entry:?}");
+            assert!(
+                in_flight
+                    .take_slot(&second, session, RequestKind::TextCompletion, 8)
+                    .is_err(),
+                "{entry:?}"
+            );
+            drop((held, others, completions));
             assert!(in_flight.0.lock().unwrap().is_empty());
         }
     }

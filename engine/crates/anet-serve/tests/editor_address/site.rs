@@ -3,6 +3,8 @@
 
 use crate::common::scripted_engine::{ScriptedEngine, Written};
 use crate::common::{Connection, Running};
+use anet_explain::infill::CannotFillIn;
+use anet_serve::text_completion::TextCompletionFacts;
 use anet_serve::{ServeConfig, Service};
 use anet_test_support::{AccessFixture, TempWorkspace, private_directory, private_temp_dir};
 use anet_trust::{
@@ -115,6 +117,10 @@ impl Site {
             release: None,
         };
         let engine = ScriptedEngine::new(None, 4096, answers);
+        engine.completes_text(TextCompletionFacts {
+            infill: Err(CannotFillIn::MarksMissing),
+            is_completion_only: false,
+        });
         let service = Service::open_with(config, move |_| Ok(engine)).unwrap();
         let running = Running::run(service, self.socket_path.clone()).await;
         // The editors' port opens after the socket and before the first answer.
@@ -215,6 +221,21 @@ impl Editor {
         headers: &[(&str, &str)],
         body: Option<Value>,
     ) -> (u16, Value) {
+        let answer = self.open(method, path, headers, body).await;
+        let status = answer.status().as_u16();
+        let bytes = answer.into_body().collect().await.unwrap().to_bytes();
+        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, body)
+    }
+
+    /// As [`Self::send`], with the answer's body still open.
+    pub async fn open(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> hyper::Response<hyper::body::Incoming> {
         let mut request = hyper::Request::builder().method(method).uri(path);
         if !headers.iter().any(|(name, _)| *name == "host") {
             request = request.header("host", format!("127.0.0.1:{}", self.port));
@@ -224,15 +245,10 @@ impl Editor {
         }
         let body = body.map_or_else(Bytes::new, |body| Bytes::from(body.to_string()));
         self.sender.ready().await.unwrap();
-        let answer = self
-            .sender
+        self.sender
             .send_request(request.body(Full::new(body)).unwrap())
             .await
-            .unwrap();
-        let status = answer.status().as_u16();
-        let bytes = answer.into_body().collect().await.unwrap().to_bytes();
-        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        (status, body)
+            .unwrap()
     }
 
     pub async fn has_been_closed(self) {

@@ -25,7 +25,7 @@ use anet_explain::llm::{
 use anet_explain::memory::{CacheChoice, CachePrecision};
 use anet_explain::rank::{RankRequest, RankedDocument};
 use anet_explain::tokenizer::ProjectorCapabilities;
-use anet_explain::{CacheReport, EngineBudget, MemoryReservation};
+use anet_explain::{CacheReport, EngineBudget, MemoryReservation, TextCompletionRequest};
 use anet_trust::{ModelStore, ServeSettings, Session, Sha256Digest, VerifiedBundle};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
@@ -418,6 +418,14 @@ fn release_if_on(held: &mut Option<Held>, gone: &Connection) {
 impl ChatModel for WorkerModel {
     fn complete(&self, request: CompletionRequest) -> Result<RunningCompletion, ServeError> {
         self.connection()?.complete(&self.parameters.name, request)
+    }
+
+    fn complete_text(
+        &self,
+        request: TextCompletionRequest,
+    ) -> Result<RunningCompletion, ServeError> {
+        self.connection()?
+            .complete_text(&self.parameters.name, request)
     }
 
     fn count(&self, request: CompletionRequest) -> Result<usize, ServeError> {

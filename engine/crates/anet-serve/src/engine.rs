@@ -12,10 +12,11 @@ use crate::fit::{CacheOutlook, Companions, LoadSettings, WeightReading};
 use crate::load_plan::{plan_chat_load, plan_pooled_load};
 use crate::npu_card::CardWorkers;
 use crate::npu_card::runtime::WithCard;
+use crate::text_completion::{TextCompletion, TextCompletionFacts};
 use crate::worker::protocol::{WireEngineSettings, WirePriority, prefix_store_megabytes_for};
 use anet_explain::chat::{Completion, CompletionRequest, MediaItem, Message};
 use anet_explain::embed::{Embedding, EmbeddingHandle};
-use anet_explain::engine_loop::{ModelEngine, RequestClass};
+use anet_explain::engine_loop::{EngineCompletion, ModelEngine, RequestClass};
 use anet_explain::errors::{EmbedError, LoadModelError, RequestError};
 use anet_explain::llm::{ComputeDevice, get_model, load_unrecorded};
 use anet_explain::memory::CacheChoice;
@@ -23,7 +24,7 @@ use anet_explain::prefix_park::{ParkTag, PrefixPark};
 use anet_explain::rank::{RankRequest, RankedDocument};
 use anet_explain::sampler_config::SamplerConfig;
 use anet_explain::tool_conversation::ToolConversation;
-use anet_explain::{CacheReport, EngineBudget};
+use anet_explain::{CacheReport, EngineBudget, TextCompletionRequest};
 use anet_npu_card::compiled::CompiledKind;
 use anet_trust::{
     AccessControl, BundleSummary, CachePrecision, ModelLimits, ModelRole, ModelStore,
@@ -72,6 +73,9 @@ pub struct ModelInfo {
     /// brings (specs/0170, TCL-1); `None` for a model that answers no chat
     /// in this engine.
     pub has_own_tool_format: Option<bool>,
+    /// How the model completes text without a conversation (specs/0172,
+    /// FIM-20 to FIM-24); `None` for a model that does not in this engine.
+    pub text_completion: Option<TextCompletionFacts>,
     /// The context, output, messages and tools the model is served with: a
     /// loaded model's are those it was loaded with (specs/0171, CDA-14).
     /// `None` for a model whose limits its device sets.
@@ -79,6 +83,14 @@ pub struct ModelInfo {
     /// How a chat model's cache is kept (specs/0173, KVC-11); `None` for a
     /// model without a chat context in this engine.
     pub cache: Option<CacheOutlook>,
+}
+
+impl ModelInfo {
+    /// Whether the model is no chat model (specs/0172, FIM-24).
+    pub fn is_completion_only(&self) -> bool {
+        self.text_completion
+            .is_some_and(|facts| facts.is_completion_only)
+    }
 }
 
 /// The runtime a language model loads in.
@@ -320,6 +332,17 @@ pub trait Engine: Send + Sync {
         conversation: Conversation,
         options: CompletionOptions,
     ) -> Result<CompletionHandle, ServeError>;
+    /// As [`Self::complete`], of a text that no chat template writes
+    /// (specs/0172).
+    fn complete_text(
+        &self,
+        session: &Session,
+        name: &str,
+        completion: TextCompletion,
+    ) -> Result<CompletionHandle, ServeError>;
+    /// Notes that a request wanted a loaded language model and no answer
+    /// from it (specs/0172, FIM-11).
+    fn note_use(&self, name: &str, keep_alive_seconds: Option<i64>) -> Result<(), ServeError>;
     /// The number of tokens a loaded explanation model would read for the
     /// conversation `complete` would get, without generating and without
     /// changing the model's context (specs/0050, RSP-8). Blocking.
@@ -376,6 +399,13 @@ pub enum EmbedFailure {
 
 pub trait ChatModel: Send + Sync + 'static {
     fn complete(&self, request: CompletionRequest) -> Result<RunningCompletion, ServeError>;
+
+    /// Completes a text that no chat template writes (specs/0172). A model
+    /// whose [`ModelInfo::text_completion`] is `None` is never asked.
+    fn complete_text(
+        &self,
+        request: TextCompletionRequest,
+    ) -> Result<RunningCompletion, ServeError>;
 
     /// The tokens the model would read for `request`, as `complete` would
     /// render it (specs/0050, RSP-8). Blocking.
@@ -567,16 +597,14 @@ impl ChatModel for ModelEngine {
     fn complete(&self, request: CompletionRequest) -> Result<RunningCompletion, ServeError> {
         let class = request_class(&request);
         let running = ModelEngine::complete(self, request, class);
-        let engine = self.clone();
-        let request_id = running.request;
-        Ok(RunningCompletion {
-            completion: running.completion,
-            end: Box::new(move |why| match why {
-                EarlyEnd::AnswerComplete => engine.finish(request_id),
-                EarlyEnd::Abandoned => engine.cancel(request_id),
-            }),
-            failure: None,
-        })
+        Ok(running_in(self, running))
+    }
+
+    fn complete_text(
+        &self,
+        request: TextCompletionRequest,
+    ) -> Result<RunningCompletion, ServeError> {
+        Ok(running_in(self, ModelEngine::complete_text(self, request)))
     }
 
     fn forget_owner(&self, owner: &str) -> Result<(), ServeError> {
@@ -603,6 +631,19 @@ impl ChatModel for ModelEngine {
 
     fn cache(&self) -> Option<CacheReport> {
         Some(ModelEngine::cache(self))
+    }
+}
+
+fn running_in(engine: &ModelEngine, running: EngineCompletion) -> RunningCompletion {
+    let engine = engine.clone();
+    let request = running.request;
+    RunningCompletion {
+        completion: running.completion,
+        end: Box::new(move |why| match why {
+            EarlyEnd::AnswerComplete => engine.finish(request),
+            EarlyEnd::Abandoned => engine.cancel(request),
+        }),
+        failure: None,
     }
 }
 
@@ -994,6 +1035,12 @@ impl<R: ModelRuntime> ManagedEngine<R> {
                 .map_err(|error| unreadable(anet_explain::errors::MemoryError::from(error)))?;
             Some(answer)
         };
+        let text_completion = if pooled {
+            None
+        } else {
+            let digests = &summary.part_digests;
+            Some(TextCompletionFacts::of(&header, name, digests, settings)?)
+        };
         let load_settings = LoadSettings::of(settings, self.weight_reading());
         let (estimated_bytes, prefix_store_megabytes, cache) = if pooled {
             let bytes = pooled_estimate(&load_settings, &header).map_err(unreadable)?;
@@ -1045,8 +1092,38 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             host: ModelHost::Engine,
             description: Some(description),
             has_own_tool_format,
+            text_completion,
             limits: Some(settings.limits()),
             cache,
+        })
+    }
+
+    /// Starts an answer of a loaded chat model for the session's owner. The
+    /// model stays in use until the handle is dropped.
+    fn start_on(
+        &self,
+        session: &Session,
+        name: &str,
+        keep_alive_seconds: Option<i64>,
+        start: impl FnOnce(&R::Chat, &str) -> Result<RunningCompletion, ServeError>,
+    ) -> Result<CompletionHandle, ServeError> {
+        let (chat, in_flight) = self.chat_model(name, keep_alive_seconds)?;
+        let owner = session.cache_owner();
+        let owner_completion = self.cache_owners.begin_completion(&owner);
+        let running = start(&chat, &owner)?;
+        let cache_precision = chat.cache().map(|cache| cache.precision);
+        let handle = CompletionHandle::new(
+            running.completion,
+            running.end,
+            Box::new(move || {
+                drop(in_flight);
+                drop(owner_completion);
+            }),
+        )
+        .with_cache_precision(cache_precision);
+        Ok(match running.failure {
+            Some(failure) => handle.with_failure_source(failure),
+            None => handle,
         })
     }
 
@@ -1328,6 +1405,7 @@ fn board_model_info(name: &str, summary: BundleSummary, loaded: bool) -> ModelIn
         host: ModelHost::Board,
         description: None,
         has_own_tool_format: None,
+        text_completion: None,
         limits: None,
         cache: None,
     }
@@ -1354,6 +1432,7 @@ pub(crate) fn card_listing(
         host: ModelHost::NpuCard,
         description: None,
         has_own_tool_format: None,
+        text_completion: None,
         limits: None,
         cache: None,
     }
@@ -1390,6 +1469,7 @@ fn language_model_info(
         host: ModelHost::LanguageWorker(runtime),
         description: None,
         has_own_tool_format: None,
+        text_completion: None,
         limits: Some(limits),
         cache: None,
     })
@@ -1623,24 +1703,35 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         conversation: Conversation,
         options: CompletionOptions,
     ) -> Result<CompletionHandle, ServeError> {
-        let (chat, in_flight) = self.chat_model(name, options.keep_alive_seconds)?;
-        let owner = session.cache_owner();
-        let owner_completion = self.cache_owners.begin_completion(&owner);
-        let running = chat.complete(completion_request(conversation, options, &owner))?;
-        let cache_precision = chat.cache().map(|cache| cache.precision);
-        let handle = CompletionHandle::new(
-            running.completion,
-            running.end,
-            Box::new(move || {
-                drop(in_flight);
-                drop(owner_completion);
-            }),
-        )
-        .with_cache_precision(cache_precision);
-        Ok(match running.failure {
-            Some(failure) => handle.with_failure_source(failure),
-            None => handle,
+        self.start_on(session, name, options.keep_alive_seconds, |chat, owner| {
+            chat.complete(completion_request(conversation, options, owner))
         })
+    }
+
+    fn complete_text(
+        &self,
+        session: &Session,
+        name: &str,
+        completion: TextCompletion,
+    ) -> Result<CompletionHandle, ServeError> {
+        self.start_on(
+            session,
+            name,
+            completion.keep_alive_seconds,
+            |chat, owner| {
+                chat.complete_text(TextCompletionRequest {
+                    owner: owner.to_string(),
+                    prompt: completion.prompt,
+                    sampler_config: completion.sampler,
+                    max_response_tokens: completion.max_tokens,
+                    fresh_context: false,
+                })
+            },
+        )
+    }
+
+    fn note_use(&self, name: &str, keep_alive_seconds: Option<i64>) -> Result<(), ServeError> {
+        self.chat_model(name, keep_alive_seconds).map(drop)
     }
 
     fn count(
@@ -1782,6 +1873,13 @@ mod tests {
             Err(ServeError::Engine("the stub completes nothing".to_string()))
         }
 
+        fn complete_text(
+            &self,
+            _request: TextCompletionRequest,
+        ) -> Result<RunningCompletion, ServeError> {
+            Err(ServeError::Engine("the stub completes nothing".to_string()))
+        }
+
         fn count(&self, _request: CompletionRequest) -> Result<usize, ServeError> {
             Ok(0)
         }
@@ -1875,6 +1973,7 @@ mod tests {
             host: ModelHost::Engine,
             description: None,
             has_own_tool_format: None,
+            text_completion: None,
             limits: None,
             cache: None,
         };

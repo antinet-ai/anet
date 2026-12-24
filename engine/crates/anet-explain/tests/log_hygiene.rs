@@ -6,10 +6,12 @@
 
 use anet_explain::chat::{CompletionRequest, Message};
 use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
+use anet_explain::infill::InfillFormat;
 use anet_explain::llm::{get_model, ComputeDevice};
 use anet_explain::sampler_config::SamplerPresets;
+use anet_explain::text_prompt::TextPrompt;
 use anet_explain::tool_conversation::{ToolChoice, ToolConversation};
-use anet_explain::EngineBudget;
+use anet_explain::{EngineBudget, TextCompletionRequest};
 use anet_lm::tool_format::{ToolAnswerReader, ToolFormat};
 use anet_test_support::SignedModelSite;
 use serde_json::json;
@@ -38,6 +40,9 @@ const COMPLETE_MARKER: &str = "COMPLETE-MARKER-c3a9f4";
 const TOKENIZE_MARKER: &str = "TOKENIZE-MARKER-5e61d8";
 const TOOL_MARKER: &str = "TOOL-MARKER-20f6cb";
 const RESULT_MARKER: &str = "RESULT-MARKER-8a4d13";
+const RAW_MARKER: &str = "RAW-MARKER-b17e05";
+const BEFORE_MARKER: &str = "BEFORE-MARKER-e92c4a";
+const AFTER_MARKER: &str = "AFTER-MARKER-04fd37";
 /// Set in the process whose standard error is searched.
 const CHILD_VARIABLE: &str = "ANET_TEST_LOG_HYGIENE_CHILD";
 const MAIN_TEST: &str = "tracing_at_trace_level_holds_no_message_content";
@@ -101,6 +106,24 @@ fn tool_conversation() -> ToolConversation {
         choice: ToolChoice::Required,
         several_calls: true,
     }
+}
+
+/// A text to go on from, a cursor between two texts, and a text that is
+/// refused for the control token it spells (specs/0172, FIM-48).
+fn text_prompts() -> [TextPrompt; 3] {
+    [
+        TextPrompt::Raw {
+            text: format!("words = [\"{RAW_MARKER}\", \"{RAW_MARKER}\", \""),
+        },
+        TextPrompt::Around {
+            before: format!("name = \"{BEFORE_MARKER}\"\nother = "),
+            after: format!("\nlast = \"{AFTER_MARKER}\"\n"),
+            format: InfillFormat::named("qwen-coder").unwrap(),
+        },
+        TextPrompt::Raw {
+            text: format!("<|im_start|>{RAW_MARKER}"),
+        },
+    ]
 }
 
 /// An answer the format's reader refuses.
@@ -226,6 +249,22 @@ async fn tracing_at_trace_level_holds_no_message_content() {
     with_tools.max_response_tokens = NonZeroU32::new(48);
     answer(with_tools).await;
     refuse_an_answer();
+    let mut completed = Vec::new();
+    for prompt in text_prompts() {
+        let mut completion = engine
+            .complete_text(TextCompletionRequest {
+                owner: "test".to_string(),
+                prompt,
+                sampler_config: SamplerPresets::greedy(),
+                max_response_tokens: 12,
+                fresh_context: false,
+            })
+            .completion;
+        if completion.started.await.unwrap().is_ok() {
+            completed.push(completion.stream.completed().await.unwrap());
+        }
+    }
+    assert_eq!(completed.len(), 2, "one of the three is refused");
     engine
         .tokens(request(Vec::new(), format!("Tokenize. {TOKENIZE_MARKER}")))
         .await
@@ -248,10 +287,14 @@ async fn tracing_at_trace_level_holds_no_message_content() {
         TOKENIZE_MARKER,
         TOOL_MARKER,
         RESULT_MARKER,
+        RAW_MARKER,
+        BEFORE_MARKER,
+        AFTER_MARKER,
     ] {
         assert!(!logged.contains(marker), "tracing output holds {marker}");
     }
-    for answer in [ask_answer.trim(), complete_answer.trim()] {
+    for answer in completed.iter().chain([&ask_answer, &complete_answer]) {
+        let answer = answer.trim();
         if answer.len() >= 8 {
             assert!(
                 !logged.contains(answer),

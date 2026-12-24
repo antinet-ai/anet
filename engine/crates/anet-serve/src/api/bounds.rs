@@ -46,7 +46,7 @@ pub struct BoundedRequest {
 /// recognises the clip from its bytes.
 const CHAT_AUDIO_FORMATS: [&str; 7] = ["wav", "mp3", "flac", "m4a", "mp4", "aac", "ogg"];
 
-fn bound(field: &'static str, reason: impl Into<String>) -> ServeError {
+pub(super) fn bound(field: &'static str, reason: impl Into<String>) -> ServeError {
     ServeError::Bound {
         field,
         reason: reason.into(),
@@ -130,20 +130,9 @@ pub fn bound_request_for(
         Some(requested) => requested,
     };
     let max_tokens = NonZeroU32::new(max_tokens).ok_or_else(|| bound("max_tokens", "zero"))?;
-    let temperature = bound_float(
-        "temperature",
-        request.temperature,
-        0.0,
-        2.0,
-        DEFAULT_TEMPERATURE,
-    )?;
-    let top_p = bound_float("top_p", request.top_p, f32::EPSILON, 1.0, DEFAULT_TOP_P)?;
-    let top_k = match request.top_k {
-        None => DEFAULT_TOP_K,
-        Some(value) if value > 1000 => return Err(bound("top_k", "must be at most 1000")),
-        Some(value) => value,
-    };
-    let stop = bound_stop(request.stop)?;
+    let temperature = bound_temperature(request.temperature, DEFAULT_TEMPERATURE)?;
+    let (top_p, top_k) = bound_nucleus(request.top_p, request.top_k)?;
+    let stop = bound_stop(request.stop, MAX_STOP_STRINGS)?;
     let template_variables = with_template_defaults(
         bound_template_variables(request.chat_template_kwargs)?,
         settings.template_defaults.get(&model),
@@ -152,13 +141,7 @@ pub fn bound_request_for(
         Some(plan) => Some(GrammarSource::JsonSchema(plan.schema.clone())),
         None => bound_response_format(request.response_format, settings)?,
     };
-    let keep_alive_seconds = match request.keep_alive {
-        None => None,
-        Some(seconds) if seconds > i64::from(u32::MAX) => {
-            return Err(bound("keep_alive", "is too large"));
-        }
-        Some(seconds) => Some(seconds),
-    };
+    let keep_alive_seconds = bound_keep_alive(request.keep_alive)?;
     let thinking_request = match request.messages_thinking {
         Some(thinking) => Some(ThinkingRequest::Messages(thinking)),
         None => from_chat_fields(request.thinking_budget_tokens, request.reasoning_effort)?,
@@ -206,6 +189,28 @@ fn bound_float(
         }
         Some(value) => Ok(value),
     }
+}
+
+pub(super) fn bound_temperature(value: Option<f32>, default: f32) -> Result<f32, ServeError> {
+    bound_float("temperature", value, 0.0, 2.0, default)
+}
+
+pub(super) fn bound_nucleus(
+    top_p: Option<f32>,
+    top_k: Option<u32>,
+) -> Result<(f32, u32), ServeError> {
+    let top_p = bound_float("top_p", top_p, f32::EPSILON, 1.0, DEFAULT_TOP_P)?;
+    match top_k {
+        Some(value) if value > 1000 => Err(bound("top_k", "must be at most 1000")),
+        value => Ok((top_p, value.unwrap_or(DEFAULT_TOP_K))),
+    }
+}
+
+pub(super) fn bound_keep_alive(seconds: Option<i64>) -> Result<Option<i64>, ServeError> {
+    if seconds.is_some_and(|seconds| seconds > i64::from(u32::MAX)) {
+        return Err(bound("keep_alive", "is too large"));
+    }
+    Ok(seconds)
 }
 
 /// The runtime hands text to the runtime as a C string, which ends at a NUL,
@@ -631,16 +636,19 @@ fn with_reasoning(mut message: serde_json::Value, reasoning: Option<&str>) -> se
     message
 }
 
-fn bound_stop(stop: Option<StopSpec>) -> Result<Vec<String>, ServeError> {
+pub(super) fn bound_stop(
+    stop: Option<StopSpec>,
+    most_strings: usize,
+) -> Result<Vec<String>, ServeError> {
     let strings = match stop {
         None => Vec::new(),
         Some(StopSpec::One(one)) => vec![one],
         Some(StopSpec::Many(many)) => many,
     };
-    if strings.len() > MAX_STOP_STRINGS {
+    if strings.len() > most_strings {
         return Err(bound(
             "stop",
-            format!("at most {MAX_STOP_STRINGS} stop strings are allowed"),
+            format!("at most {most_strings} stop strings are allowed"),
         ));
     }
     for string in &strings {
@@ -771,7 +779,7 @@ fn json_depth(value: &serde_json::Value) -> usize {
     }
 }
 
-fn build_sampler(
+pub(super) fn build_sampler(
     temperature: f32,
     top_p: f32,
     top_k: u32,

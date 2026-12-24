@@ -9,7 +9,7 @@ use crate::api::types::{
 };
 use crate::errors::ServeError;
 use base64::Engine;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
 /// Options that ask for memory, threads or devices. A site's budget sets
@@ -27,16 +27,37 @@ const SITE_DECIDES: [&str; 9] = [
     "numa",
 ];
 
+/// Whether an option that is not applied has the value that switches it off
+/// (specs/0172, FIM-8). Editors send several of these with every request.
+fn changes_nothing(name: &str, value: &Value) -> bool {
+    let switched_off = match name {
+        "repeat_last_n" | "mirostat" | "min_p" | "presence_penalty" | "frequency_penalty" => 0.0,
+        "repeat_penalty" => 1.0,
+        _ => return false,
+    };
+    value.as_f64() == Some(switched_off)
+}
+
+/// A field that is `null` is read as one that is absent (specs/0172,
+/// FIM-8).
+fn null_as_absent<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Deserialize)]
 pub struct LocalMessage {
     pub role: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_absent")]
     pub content: String,
     #[serde(default)]
     pub thinking: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_absent")]
     pub images: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_absent")]
     pub tool_calls: Vec<LocalToolCall>,
     #[serde(default)]
     pub tool_name: Option<String>,
@@ -61,7 +82,7 @@ pub struct LocalFunction {
 #[derive(Debug, Deserialize)]
 pub struct LocalChatRequest {
     pub model: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_absent")]
     pub messages: Vec<LocalMessage>,
     pub stream: Option<bool>,
     pub format: Option<Value>,
@@ -71,31 +92,7 @@ pub struct LocalChatRequest {
     pub think: Option<Value>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct LocalGenerateRequest {
-    pub model: String,
-    #[serde(default)]
-    pub prompt: String,
-    #[serde(default)]
-    pub suffix: String,
-    #[serde(default)]
-    pub system: String,
-    #[serde(default)]
-    pub template: String,
-    #[serde(default)]
-    pub context: Vec<i64>,
-    pub stream: Option<bool>,
-    #[serde(default)]
-    pub raw: bool,
-    pub format: Option<Value>,
-    pub keep_alive: Option<Value>,
-    #[serde(default)]
-    pub images: Vec<String>,
-    pub options: Option<Map<String, Value>>,
-    pub think: Option<Value>,
-}
-
-fn refused(field: &'static str, reason: impl Into<String>) -> ServeError {
+pub(super) fn refused(field: &'static str, reason: impl Into<String>) -> ServeError {
     ServeError::Bound {
         field,
         reason: reason.into(),
@@ -127,47 +124,7 @@ pub fn chat_request(request: LocalChatRequest) -> Result<ChatCompletionRequest, 
     Ok(chat)
 }
 
-pub fn generate_request(
-    request: LocalGenerateRequest,
-) -> Result<ChatCompletionRequest, ServeError> {
-    if request.raw {
-        return Err(refused(
-            "raw",
-            "is not supported; the model's own chat template is always used",
-        ));
-    }
-    if !request.suffix.is_empty() {
-        return Err(refused("suffix", "is not supported; send the whole prompt"));
-    }
-    if !request.template.is_empty() {
-        return Err(refused(
-            "template",
-            "is not supported; the model's own chat template is always used",
-        ));
-    }
-    if !request.context.is_empty() {
-        return Err(refused(
-            "context",
-            "is not supported; send the conversation in /api/chat",
-        ));
-    }
-    let mut messages = Vec::new();
-    if !request.system.is_empty() {
-        messages.push(ApiMessage::text("system", request.system));
-    }
-    messages.push(user_message(request.prompt, &request.images)?);
-    let mut chat = base_request(&request.model, messages, request.stream);
-    apply_common(
-        &mut chat,
-        request.options,
-        request.format,
-        request.keep_alive,
-        request.think,
-    )?;
-    Ok(chat)
-}
-
-fn base_request(
+pub(super) fn base_request(
     model: &str,
     messages: Vec<ApiMessage>,
     stream: Option<bool>,
@@ -197,7 +154,7 @@ fn base_request(
     }
 }
 
-fn apply_common(
+pub(super) fn apply_common(
     chat: &mut ChatCompletionRequest,
     options: Option<Map<String, Value>>,
     format: Option<Value>,
@@ -223,6 +180,9 @@ fn apply_option(
     name: &str,
     value: Value,
 ) -> Result<(), ServeError> {
+    if value.is_null() || changes_nothing(name, &value) {
+        return Ok(());
+    }
     let number = |value: &Value| {
         value
             .as_f64()
@@ -450,7 +410,7 @@ fn conversation(messages: Vec<LocalMessage>) -> Result<Vec<ApiMessage>, ServeErr
 
 /// A user message with its images as data URLs, each typed by its own
 /// first bytes; the engine reads PNG and JPEG.
-fn user_message(text: String, images: &[String]) -> Result<ApiMessage, ServeError> {
+pub(super) fn user_message(text: String, images: &[String]) -> Result<ApiMessage, ServeError> {
     if images.is_empty() {
         return Ok(ApiMessage::text("user", text));
     }
@@ -500,6 +460,27 @@ mod tests {
     }
 
     #[test]
+    fn a_null_field_is_read_as_an_absent_one() {
+        let with_nulls = chat(json!({
+            "model": "m", "stream": null, "format": null, "tools": null, "options": null,
+            "think": null, "keep_alive": null,
+            "messages": [{"role": "user", "content": "hi", "images": null, "tool_calls": null,
+                "thinking": null, "tool_name": null, "tool_call_id": null}]
+        }))
+        .unwrap();
+        let without = chat(json!({
+            "model": "m", "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap();
+        assert_eq!(format!("{with_nulls:?}"), format!("{without:?}"));
+        let empty = chat(json!({"model": "m", "messages": null})).unwrap();
+        assert!(empty.messages.is_empty());
+        let answer = json!({"model": "m", "messages": [{"role": "assistant", "content": null,
+            "tool_calls": [{"function": {"name": "f", "arguments": {}}}]}]});
+        assert_eq!(chat(answer).unwrap().messages.len(), 1);
+    }
+
+    #[test]
     fn options_are_applied_or_refused_by_name() {
         let request = chat(json!({
             "model": "m", "messages": [{"role": "user", "content": "hi"}],
@@ -510,6 +491,16 @@ mod tests {
         assert_eq!(request.max_tokens, Some(64));
         assert_eq!(request.seed, None);
         assert_eq!(request.stream, Some(true));
+        let request = chat(json!({
+            "model": "m", "messages": [],
+            "options": {"mirostat": 0, "repeat_penalty": 1.0, "min_p": 0, "repeat_last_n": 0,
+                "frequency_penalty": 0.0, "presence_penalty": 0, "top_k": null}
+        }))
+        .unwrap();
+        assert_eq!(request.top_k, None);
+        for refused in [json!({"repeat_penalty": 0}), json!({"min_p": 0.1})] {
+            chat(json!({"model": "m", "messages": [], "options": refused})).unwrap_err();
+        }
         let error = chat(json!({
             "model": "m", "messages": [], "options": {"mirostat": 2}
         }))
@@ -579,17 +570,5 @@ mod tests {
         assert!(url.starts_with("data:image/png;base64,"));
         let gif = base64::engine::general_purpose::STANDARD.encode(b"GIF89a0000000000");
         assert!(chat(json!({"model": "m", "messages": [{"role": "user", "content": "x", "images": [gif]}]})).is_err());
-    }
-
-    #[test]
-    fn generate_refuses_what_it_cannot_honour() {
-        let generate = |body: Value| generate_request(serde_json::from_value(body).unwrap());
-        assert!(generate(json!({"model": "m", "prompt": "p", "raw": true})).is_err());
-        assert!(generate(json!({"model": "m", "prompt": "p", "suffix": "s"})).is_err());
-        let request =
-            generate(json!({"model": "m", "prompt": "p", "system": "be brief", "stream": false}))
-                .unwrap();
-        assert_eq!(request.messages.len(), 2);
-        assert_eq!(request.stream, Some(false));
     }
 }

@@ -9,6 +9,8 @@ use super::stream::FinishReason;
 use super::thinking_budget::MessagesThinking;
 use super::tools::tool_choice_is_none;
 use crate::fit::{CacheOutlook, eight_bit_notice};
+use crate::text_completion::TextCompletionFacts;
+use anet_explain::infill::InfillFormat;
 use anet_explain::memory::PrecisionReason;
 use anet_trust::{CachePrecision, ModelLimits};
 use serde::{Deserialize, Serialize};
@@ -259,6 +261,10 @@ pub struct ModelObject {
     /// (specs/0170, TCL-1); absent for a model without chat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has_own_tool_format: Option<bool>,
+    /// How the model completes text without a conversation; absent for a
+    /// model that does not (specs/0172, FIM-22).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_completion: Option<TextCompletionFields>,
     /// What the model is served with: a loaded model's are those it was
     /// loaded with (specs/0171, CDA-14).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -274,6 +280,27 @@ pub struct ModelObject {
     /// absent for a model whose file is not GGUF.
     #[serde(flatten)]
     pub description: Option<ModelDescriptionFields>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TextCompletionFields {
+    /// The format a `suffix` is answered in; `null` where the model cannot
+    /// fill in, and `cannot_fill_in` says why.
+    pub infill_format: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cannot_fill_in: Option<String>,
+    /// The model is no chat model (FIM-24).
+    pub completion_only: bool,
+}
+
+impl From<TextCompletionFacts> for TextCompletionFields {
+    fn from(facts: TextCompletionFacts) -> Self {
+        Self {
+            infill_format: facts.infill.ok().map(InfillFormat::name),
+            cannot_fill_in: facts.infill.err().map(|reason| reason.to_string()),
+            completion_only: facts.is_completion_only,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]

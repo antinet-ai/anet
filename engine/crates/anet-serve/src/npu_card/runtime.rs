@@ -10,8 +10,8 @@ use crate::engine::{
 };
 use crate::errors::ServeError;
 use crate::lm_worker::{LanguageRuntime, LanguageWorkerSet, LanguageWorkers};
-use anet_explain::EngineBudget;
 use anet_explain::chat::CompletionRequest;
+use anet_explain::{EngineBudget, TextCompletionRequest};
 use anet_trust::{ModelStore, ServeSettings, Session};
 use std::sync::Arc;
 
@@ -76,6 +76,18 @@ impl<C: ChatModel> ChatModel for MixedChat<C> {
             #[cfg(any(target_os = "linux", target_os = "android"))]
             Self::Card(chat) => chat.complete(request),
             Self::Board(chat) => chat.complete(request),
+        }
+    }
+
+    fn complete_text(
+        &self,
+        request: TextCompletionRequest,
+    ) -> Result<RunningCompletion, ServeError> {
+        match self {
+            Self::Base(chat) => chat.complete_text(request),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Self::Card(chat) => chat.complete_text(request),
+            Self::Board(chat) => chat.complete_text(request),
         }
     }
 

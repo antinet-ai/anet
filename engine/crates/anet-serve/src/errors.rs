@@ -62,6 +62,19 @@ pub enum ServeError {
         role: String,
         wanted: &'static str,
     },
+    #[error("Model {model:?} cannot fill in text before a suffix: {reason}")]
+    CannotFillIn {
+        model: String,
+        reason: anet_explain::infill::CannotFillIn,
+    },
+    #[error("{0} answers conversations only, not text completions")]
+    NoTextCompletion(String),
+    #[error(transparent)]
+    Catalog(#[from] anet_catalog::CatalogError),
+    #[error(
+        "The address for editors completes text and holds no conversation: send raw, or a suffix"
+    )]
+    EditorAnswersNoChat,
     #[error("Model {0:?} is pinned by a loaded task and cannot be unloaded")]
     ModelPinned(String),
     #[error("Model {0:?} is answering a request; remove it once the request ends")]
@@ -213,7 +226,9 @@ pub enum ServeError {
         "This address answers editors, and {0}; `anet editor` says how to use it, and `anet editor --new-key` makes another key"
     )]
     EditorCaller(#[from] CallerRefusal),
-    #[error("The address for editors lists the site's models and has no such route")]
+    #[error(
+        "The address for editors lists the site's models, completes text and has no other route"
+    )]
     EditorRouteUnknown,
     /// A load refused for memory, with what the model needs at each
     /// precision of its cache (specs/0173, KVC-11).
@@ -337,6 +352,9 @@ impl ServeError {
             | ServeError::Malformed(_)
             | ServeError::Refused(_)
             | ServeError::ModelRole { .. }
+            | ServeError::CannotFillIn { .. }
+            | ServeError::NoTextCompletion(_)
+            | ServeError::EditorAnswersNoChat
             | ServeError::TypedImportRefused(_)
             | ServeError::ModelImportRefused(_)
             | ServeError::BundleRefused(_) => 400,
@@ -382,7 +400,8 @@ impl ServeError {
             | ServeError::TypedRunnerFailed { .. }
             | ServeError::TypedRuntimeMissing
             | ServeError::TypedRunnerOverBudget { .. } => 503,
-            ServeError::WorkerConfig(_)
+            ServeError::Catalog(_)
+            | ServeError::WorkerConfig(_)
             | ServeError::WorkerStart(_)
             | ServeError::NetworkConfig(_)
             | ServeError::WorkerCap { .. }
@@ -439,6 +458,7 @@ impl ServeError {
             ServeError::Refused(Refusal::UnreadableReasoningInHistory { .. }) => {
                 "unreadable_reasoning_in_history"
             }
+            ServeError::Refused(Refusal::NoChatTemplate) => "no_chat_template",
             ServeError::UnknownModel(_) => "unknown_model",
             ServeError::QueueFull(_) => "queue_full",
             ServeError::TooManyInFlight(_) => "too_many_in_flight",
@@ -484,6 +504,10 @@ impl ServeError {
             ServeError::Worker(_) => "worker",
             ServeError::Engine(_) => "engine",
             ServeError::ModelRole { .. } => "model_role",
+            ServeError::CannotFillIn { .. } => "model_cannot_fill_in",
+            ServeError::NoTextCompletion(_) => "model_takes_no_text_completion",
+            ServeError::EditorAnswersNoChat => "editor_answers_no_chat",
+            ServeError::Catalog(_) => "catalog",
             ServeError::ModelPinned(_) => "model_pinned",
             ServeError::ModelAnswering(_) => "model_answering",
             ServeError::StopNotOffered => "stop_not_offered",

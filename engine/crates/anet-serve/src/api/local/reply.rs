@@ -57,6 +57,31 @@ fn piece(
     }
 }
 
+/// The answer to a request without a text: the model is loaded and nothing
+/// is written (specs/0172, FIM-11).
+pub fn loaded(model: &str, stream: bool, started: Instant) -> Response {
+    let mut object = piece(Shape::Generate, model, "", None, None);
+    object["done"] = json!(true);
+    object["done_reason"] = json!("load");
+    object["total_duration"] = json!(started.elapsed().as_nanos() as u64);
+    object["prompt_eval_count"] = json!(0);
+    object["eval_count"] = json!(0);
+    if stream {
+        lines(Body::from(format!("{object}\n")))
+    } else {
+        axum::Json(object).into_response()
+    }
+}
+
+fn lines(body: Body) -> Response {
+    let mut response = body.into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-ndjson"),
+    );
+    response
+}
+
 fn done_reason(reason: FinishReason) -> &'static str {
     match reason {
         FinishReason::Length => "length",
@@ -169,12 +194,7 @@ pub fn streamed(
             None => stream_answer(&tx, generation, &model, shape, started).await,
         }
     });
-    let mut response = Body::from_stream(UnboundedReceiverStream::new(rx)).into_response();
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/x-ndjson"),
-    );
-    response
+    lines(Body::from_stream(UnboundedReceiverStream::new(rx)))
 }
 
 async fn stream_answer(

@@ -53,3 +53,10 @@ path = "fuzz_targets/tool_answers.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "text_prompts"
+path = "fuzz_targets/text_prompts.rs"
+test = false
+doc = false
+bench = false

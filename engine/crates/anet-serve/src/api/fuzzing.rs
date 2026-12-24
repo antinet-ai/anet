@@ -36,6 +36,18 @@ pub fn responses_body(body: &[u8]) {
     }
 }
 
+/// Both routes that complete text (specs/0172, FIM-49).
+pub fn completion_bodies(body: &[u8]) {
+    super::completions::fuzz_body(body, &SETTINGS);
+    match super::local::fuzz_generate_body(body, &SETTINGS) {
+        Some(super::local::WantedAnswer::Chat(request)) => chat(*request),
+        Some(super::local::WantedAnswer::Completion { completion, .. }) => {
+            super::completions::fuzz_bounds(&completion, &SETTINGS);
+        }
+        None => {}
+    }
+}
+
 pub fn embeddings_body(body: &[u8]) {
     super::embeddings::fuzz_body(body, &SETTINGS);
 }

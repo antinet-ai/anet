@@ -423,6 +423,7 @@ impl StubEngine {
             host: anet_serve::engine::ModelHost::Engine,
             description: None,
             has_own_tool_format: None,
+            text_completion: None,
             limits: None,
             cache: None,
         }
@@ -576,6 +577,19 @@ impl Engine for StubEngine {
     ) -> Result<u32, ServeError> {
         self.calls.lock().unwrap().push((conversation, options));
         Ok(STUB_PROMPT_TOKENS)
+    }
+
+    fn complete_text(
+        &self,
+        _session: &Session,
+        name: &str,
+        _completion: anet_serve::text_completion::TextCompletion,
+    ) -> Result<CompletionHandle, ServeError> {
+        Err(ServeError::NoTextCompletion(name.to_string()))
+    }
+
+    fn note_use(&self, _name: &str, _keep_alive_seconds: Option<i64>) -> Result<(), ServeError> {
+        Ok(())
     }
 
     fn embed(

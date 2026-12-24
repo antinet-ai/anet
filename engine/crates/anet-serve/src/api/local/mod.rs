@@ -3,12 +3,15 @@
 //! authenticates like every other route and is translated into the engine's
 //! own chat, embedding and model calls; nothing here bypasses a bound.
 
+mod generate;
 mod reply;
 mod translate;
 
+use super::completions::{StartedCompletion, WantedCompletion, start_completion};
 use super::{ApiError, AppState, parse_body, start_chat};
 use crate::errors::ServeError;
 use crate::peer::{ConnectionInfo, Entry};
+use crate::release_catalog::listed_name;
 use anet_trust::access::{Action, Resource};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -16,6 +19,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use bytes::Bytes;
+use generate::LocalGenerateRequest;
+pub(super) use generate::WantedAnswer;
 use reply::Shape;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -93,7 +98,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route(
             "/api/generate",
-            post(generate).layer(axum::middleware::map_response(
+            post(answer_generate).layer(axum::middleware::map_response(
                 super::generated_mark::mark_generated,
             )),
         )
@@ -131,7 +136,16 @@ fn capabilities(info: &crate::engine::ModelInfo) -> Vec<&'static str> {
     if info.role == anet_trust::ModelRole::embedding() {
         return vec!["embedding"];
     }
-    let mut capabilities = vec!["completion", "tools"];
+    let mut capabilities = vec!["completion"];
+    if !info.is_completion_only() {
+        capabilities.push("tools");
+    }
+    if info
+        .text_completion
+        .is_some_and(|facts| facts.infill.is_ok())
+    {
+        capabilities.push("insert");
+    }
     if info.media.contains(&"vision") {
         capabilities.push("vision");
     }
@@ -181,17 +195,18 @@ pub(super) async fn tags(
     let listed: Vec<Value> = models
         .iter()
         .map(|info| {
-            json!({
-                "name": info.name,
-                "model": info.name,
+            let name = listed_name(info)?;
+            Ok(json!({
+                "name": name,
+                "model": name,
                 "modified_at": reply::now(),
                 "size": info.bytes,
                 "digest": digest_of(info),
                 "details": details(info),
                 "capabilities": capabilities(info),
-            })
+            }))
         })
-        .collect();
+        .collect::<Result<_, ServeError>>()?;
     Ok(Json(json!({ "models": listed })))
 }
 
@@ -291,16 +306,18 @@ async fn running_models(
                 // A negative keep-alive keeps the model loaded.
                 Err(_) => chrono::DateTime::<chrono::Utc>::MAX_UTC,
             };
-            Some(json!({
-                "name": info.name,
-                "model": info.name,
-                "size": info.estimated_bytes,
-                "digest": digest_of(info),
-                "details": details(info),
-                "expires_at": expires_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            Some(listed_name(info).map(|name| {
+                json!({
+                    "name": name,
+                    "model": name,
+                    "size": info.estimated_bytes,
+                    "digest": digest_of(info),
+                    "details": details(info),
+                    "expires_at": expires_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                })
             }))
         })
-        .collect();
+        .collect::<Result<_, ServeError>>()?;
     Ok(Json(json!({ "models": listed })))
 }
 
@@ -329,29 +346,104 @@ async fn chat(
     .await
 }
 
-async fn generate(
+pub(super) async fn answer_generate(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, LocalError> {
     let started_at = Instant::now();
-    let settings = state.settings();
     let session = state.authenticate(&connection, &headers)?;
-    let request: translate::LocalGenerateRequest =
-        state.refuse_recorded(&session, parse_body(&body, &settings))?;
+    let request: LocalGenerateRequest =
+        state.refuse_recorded(&session, parse_body(&body, &state.settings()))?;
     let requested = request.model.clone();
-    let request = state.refuse_recorded(&session, translate::generate_request(request))?;
-    answer(
+    match state.refuse_recorded(&session, generate::wanted(request))? {
+        WantedAnswer::Chat(request) => {
+            answer(
+                &state,
+                &connection,
+                &session,
+                *request,
+                requested,
+                Shape::Generate,
+                started_at,
+            )
+            .await
+        }
+        WantedAnswer::Completion { completion, stream } => {
+            complete(
+                &state,
+                &connection,
+                &session,
+                completion,
+                stream,
+                requested,
+                started_at,
+            )
+            .await
+        }
+    }
+}
+
+#[cfg(fuzzing)]
+pub(super) fn fuzz_generate_body(
+    body: &[u8],
+    settings: &anet_trust::ServeSettings,
+) -> Option<WantedAnswer> {
+    let request = parse_body::<LocalGenerateRequest>(body, settings).ok()?;
+    generate::wanted(request).ok()
+}
+
+/// `/api/generate` as the address for editors offers it: completions and
+/// nothing that goes through a chat template (specs/0172, FIM-40).
+pub(super) async fn answer_generate_for_editor(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, LocalError> {
+    let started_at = Instant::now();
+    let session = state.authenticate(&connection, &headers)?;
+    let request: LocalGenerateRequest =
+        state.refuse_recorded(&session, parse_body(&body, &state.settings()))?;
+    let requested = request.model.clone();
+    let wanted = state.refuse_recorded(&session, generate::wanted(request))?;
+    let WantedAnswer::Completion { completion, stream } = wanted else {
+        return Err(ServeError::EditorAnswersNoChat.into());
+    };
+    complete(
         &state,
         &connection,
         &session,
-        request,
+        completion,
+        stream,
         requested,
-        Shape::Generate,
         started_at,
     )
     .await
+}
+
+async fn complete(
+    state: &AppState,
+    connection: &ConnectionInfo,
+    session: &anet_trust::Session,
+    completion: WantedCompletion,
+    stream: bool,
+    requested: String,
+    started_at: Instant,
+) -> Result<Response, LocalError> {
+    let generation = match start_completion(state, connection, session, completion).await? {
+        StartedCompletion::ModelLoaded => {
+            return Ok(reply::loaded(&requested, stream, started_at));
+        }
+        StartedCompletion::Answering(generation) => *generation,
+    };
+    let shape = Shape::Generate;
+    Ok(if stream {
+        reply::streamed(generation, requested, shape, None, started_at)
+    } else {
+        reply::collected(generation, requested, shape, None, started_at).await?
+    })
 }
 
 async fn answer(

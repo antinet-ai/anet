@@ -65,7 +65,11 @@ pub(crate) fn plan_chat_load(
     );
     Ok(ChatLoadPlan {
         device,
-        engine: WireEngineSettings::of(settings, prefix_store_megabytes, choice),
+        engine: WireEngineSettings::of(settings, prefix_store_megabytes, choice)
+            .for_completion_only(
+                info.text_completion
+                    .is_some_and(|facts| facts.is_completion_only),
+            ),
         reservation,
     })
 }

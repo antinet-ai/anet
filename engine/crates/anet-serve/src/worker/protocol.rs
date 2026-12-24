@@ -8,6 +8,7 @@
 //! read.
 
 use anet_explain::CacheReport;
+use anet_explain::TextCompletionRequest;
 use anet_explain::chat::{CompletionRequest, MediaItem, MediaKind, Message};
 use anet_explain::errors::{MediaKindName, Refusal};
 use anet_explain::memory::CacheChoice;
@@ -37,7 +38,7 @@ pub use anet_worker_channel::framing::{
 /// (specs/0171, CDA-22); version 16 an answer that may hold no call
 /// (specs/0170, CNX-11); version 17 the precision of a chat model's cache
 /// (specs/0173, KVC-9 and KVC-11).
-pub const PROTOCOL_VERSION: u32 = 17;
+pub const PROTOCOL_VERSION: u32 = 18;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -150,6 +151,7 @@ pub struct WireEngineSettings {
     /// How the cache is kept, decided by the service for the load
     /// (specs/0173, KVC-9).
     pub cache: CacheChoice,
+    pub completion_only: bool,
 }
 
 impl WireEngineSettings {
@@ -171,6 +173,16 @@ impl WireEngineSettings {
             prompt_chunk_tokens: settings.prompt_chunk_tokens,
             draft_tokens: settings.draft_tokens,
             cache,
+            completion_only: false,
+        }
+    }
+
+    /// For a model that completes text only, whose completions may take the
+    /// whole prefix store (specs/0172, FIM-29).
+    pub fn for_completion_only(self, completion_only: bool) -> Self {
+        Self {
+            completion_only,
+            ..self
         }
     }
 
@@ -195,6 +207,7 @@ impl WireEngineSettings {
             prompt_chunk_beside_answers: self.prompt_chunk_tokens,
             max_draft_tokens: self.draft_tokens,
             cache: self.cache,
+            completion_only: self.completion_only,
         }
     }
 }
@@ -212,6 +225,7 @@ pub enum WireRefusal {
     ConversationTooLong { tokens: u64, context: u32 },
     NoRoomForTheAnswer { tokens: u64, context: u32 },
     UnreadableReasoningInHistory { message: u32 },
+    NoChatTemplate,
 }
 
 impl From<Refusal> for WireRefusal {
@@ -239,6 +253,7 @@ impl From<Refusal> for WireRefusal {
             Refusal::UnreadableReasoningInHistory { message } => {
                 Self::UnreadableReasoningInHistory { message }
             }
+            Refusal::NoChatTemplate => Self::NoChatTemplate,
         }
     }
 }
@@ -268,6 +283,7 @@ impl From<WireRefusal> for Refusal {
             WireRefusal::UnreadableReasoningInHistory { message } => {
                 Self::UnreadableReasoningInHistory { message }
             }
+            WireRefusal::NoChatTemplate => Self::NoChatTemplate,
         }
     }
 }
@@ -387,6 +403,11 @@ pub enum ServiceMessage {
     Complete {
         name: String,
         request: Box<WireCompletion>,
+    },
+    /// A completion of a text that no chat template writes (specs/0172).
+    CompleteText {
+        name: String,
+        request: Box<TextCompletionRequest>,
     },
     /// Counts the tokens of a completion request without running it
     /// (specs/0050, RSP-8); the media follow as for `Complete`.

@@ -19,6 +19,7 @@ path = "src/bin/anet-worker.rs"
 anet-worker-protocol = { path = "../anet-worker-protocol" }
 anet-connections = { path = "../anet-connections" }
 anet-decide = { path = "../anet-decide" }
+anet-catalog = { path = "../anet-catalog" }
 anet-explain = { path = "../anet-explain" }
 anet-gguf = { path = "../anet-gguf" }
 anet-media = { path = "../anet-media" }
@@ -68,7 +69,6 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Netwo
 windows-sys = { version = "0.61.2", features = ["Win32_System_Diagnostics_ToolHelp"] }
 
 [dev-dependencies]
-anet-catalog = { path = "../anet-catalog" }
 anet-npu-card = { path = "../anet-npu-card", features = ["test-support"] }
 anet-client = { path = "../anet-client" }
 anet-micro-link = { path = "../anet-micro-link", features = ["test-support"] }

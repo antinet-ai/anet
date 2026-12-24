@@ -25,9 +25,7 @@ fn read(model: &Model, prompt: &TextPrompt) -> Result<Vec<String>, TokenizationE
         model: &model.language_model,
         marks: &marks,
     };
-    reader
-        .tokens(prompt)
-        .map(|tokens| spelled(model, &tokens))
+    reader.tokens(prompt).map(|tokens| spelled(model, &tokens))
 }
 
 fn raw(text: &str) -> TextPrompt {
@@ -64,7 +62,10 @@ fn assert_family(name: &str, marks: [&str; 3], as_an_editor_writes_it: &str) {
         let [prefix, suffix, middle] = marks;
         let expected = ["<s>", prefix, "a", "\u{2581}", suffix, "b", middle];
         assert_eq!(read(&model, &around("a ", "b", name)).unwrap(), expected);
-        assert_eq!(read(&model, &raw(as_an_editor_writes_it)).unwrap(), expected);
+        assert_eq!(
+            read(&model, &raw(as_an_editor_writes_it)).unwrap(),
+            expected
+        );
     }
 }
 
@@ -76,11 +77,31 @@ fn every_family_with_an_infill_format_gives_its_exact_tokens() {
     let code_llama = ["▁<PRE>", "▁<SUF>", "▁<MID>"];
     let mut tested = Vec::new();
     for (name, marks, written) in [
-        ("qwen-coder", bars, "<|fim_prefix|>a <|fim_suffix|>b<|fim_middle|>"),
-        ("granite-4", bars, "<|fim_prefix|>a <|fim_suffix|>b<|fim_middle|>"),
-        ("codegemma", bars, "<|fim_prefix|>a <|fim_suffix|>b<|fim_middle|>"),
-        ("starcoder2", angles, "<fim_prefix>a <fim_suffix>b<fim_middle>"),
-        ("granite-3.3", angles, "<fim_prefix>a <fim_suffix>b<fim_middle>"),
+        (
+            "qwen-coder",
+            bars,
+            "<|fim_prefix|>a <|fim_suffix|>b<|fim_middle|>",
+        ),
+        (
+            "granite-4",
+            bars,
+            "<|fim_prefix|>a <|fim_suffix|>b<|fim_middle|>",
+        ),
+        (
+            "codegemma",
+            bars,
+            "<|fim_prefix|>a <|fim_suffix|>b<|fim_middle|>",
+        ),
+        (
+            "starcoder2",
+            angles,
+            "<fim_prefix>a <fim_suffix>b<fim_middle>",
+        ),
+        (
+            "granite-3.3",
+            angles,
+            "<fim_prefix>a <fim_suffix>b<fim_middle>",
+        ),
         (
             "deepseek-coder",
             deepseek,
@@ -105,13 +126,27 @@ fn families_that_read_the_suffix_first_give_their_exact_tokens_from_a_raw_prompt
         (
             vec!["<[fim-suffix]>", "<[fim-prefix]>", "<[fim-middle]>"],
             "<[fim-suffix]>b<[fim-prefix]>a<[fim-middle]>",
-            vec!["<s>", "<[fim-suffix]>", "b", "<[fim-prefix]>", "a", "<[fim-middle]>"],
+            vec![
+                "<s>",
+                "<[fim-suffix]>",
+                "b",
+                "<[fim-prefix]>",
+                "a",
+                "<[fim-middle]>",
+            ],
         ),
         (
             vec!["<filename>", "<fim_suffix>", "<fim_prefix>", "<fim_middle>"],
             "<filename>x\n<fim_suffix>b<fim_prefix>a<fim_middle>",
             vec![
-                "<s>", "<filename>", "x", "<0x0A>", "<fim_suffix>", "b", "<fim_prefix>", "a",
+                "<s>",
+                "<filename>",
+                "x",
+                "<0x0A>",
+                "<fim_suffix>",
+                "b",
+                "<fim_prefix>",
+                "a",
                 "<fim_middle>",
             ],
         ),
@@ -149,7 +184,10 @@ fn a_mark_of_two_spellings_is_read_from_either() {
 
 #[test]
 fn a_raw_prompt_with_a_mark_keeps_other_control_tokens_as_text() {
-    let model = model_with(&["<fim_prefix>", "<fim_suffix>", "<fim_middle>"], CONTROL_TOKEN);
+    let model = model_with(
+        &["<fim_prefix>", "<fim_suffix>", "<fim_middle>"],
+        CONTROL_TOKEN,
+    );
     let tokens = read(&model, &raw("</s><fim_prefix><s>")).unwrap();
     assert_eq!(tokens.concat(), "<s>▁</s><fim_prefix><s>");
     assert_eq!(tokens.iter().filter(|token| *token == "<s>").count(), 1);
@@ -162,6 +200,21 @@ fn a_raw_prompt_without_a_mark_is_plain_text_or_refused() {
     assert_eq!(read(&model, &raw("ab")).unwrap(), ["<s>", "▁", "a", "b"]);
     assert!(is_refused(read(&model, &raw("a</s>b"))));
     assert!(is_refused(read(&model, &raw("<s>ab"))));
+}
+
+/// The space a vocabulary puts before a text completes the mark here, and no
+/// other place of the text spells it.
+#[test]
+fn a_mark_that_only_the_vocabularys_own_space_completes_stays_text() {
+    const NORMAL_TOKEN: i32 = 1;
+    let merged = ["▁<", "▁<P", "▁<PR", "▁<PRE", "▁<PRE>", "▁<SUF>", "▁<MID>"];
+    let model = model_with(&merged, NORMAL_TOKEN);
+    let vocabulary = &model.language_model;
+    let unread = vocabulary.tokenize("<PRE>a", false, false).unwrap();
+    assert_eq!(spelled(&model, &unread), ["▁<PRE>", "a"]);
+    let tokens = read(&model, &raw("<PRE>a <SUF>b")).unwrap();
+    assert!(!tokens.contains(&"▁<PRE>".to_string()), "{tokens:?}");
+    assert_eq!(tokens.concat(), "<s>▁<PRE>a▁<SUF>b");
 }
 
 #[test]
@@ -180,7 +233,8 @@ fn a_format_whose_mark_the_vocabulary_lacks_is_an_error() {
 fn a_real_vocabulary_reads_both_forms_as_its_own_tokenizer_does() {
     let model = load_test_model();
     let vocabulary = &model.language_model;
-    let written = "<|fim_prefix|>def add(a, b):\n    return <|fim_suffix|>\n\nprint(add(1, 2))<|fim_middle|>";
+    let written =
+        "<|fim_prefix|>def add(a, b):\n    return <|fim_suffix|>\n\nprint(add(1, 2))<|fim_middle|>";
     let expected = vocabulary.tokenize(written, true, true).unwrap();
     let marks = VocabularyMarks::of(vocabulary).unwrap();
     let reader = TextPromptReader {
@@ -188,7 +242,11 @@ fn a_real_vocabulary_reads_both_forms_as_its_own_tokenizer_does() {
         marks: &marks,
     };
     assert_eq!(reader.tokens(&raw(written)).unwrap(), expected);
-    let around = around("def add(a, b):\n    return ", "\n\nprint(add(1, 2))", "qwen-coder");
+    let around = around(
+        "def add(a, b):\n    return ",
+        "\n\nprint(add(1, 2))",
+        "qwen-coder",
+    );
     assert_eq!(reader.tokens(&around).unwrap(), expected);
     assert!(matches!(
         reader.tokens(&raw("<|im_start|>user\nhi<|im_end|>")),
@@ -198,7 +256,10 @@ fn a_real_vocabulary_reads_both_forms_as_its_own_tokenizer_does() {
 
 #[test]
 fn a_prompt_of_nothing_but_marks_is_read_once_through() {
-    let model = model_with(&["<fim_prefix>", "<fim_suffix>", "<fim_middle>"], CONTROL_TOKEN);
+    let model = model_with(
+        &["<fim_prefix>", "<fim_suffix>", "<fim_middle>"],
+        CONTROL_TOKEN,
+    );
     let marks = VocabularyMarks::of(&model.language_model).unwrap();
     let text = "<fim_prefix>".repeat(100_000);
     let started = std::time::Instant::now();

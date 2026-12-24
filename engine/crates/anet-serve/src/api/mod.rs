@@ -9,6 +9,8 @@ mod board;
 mod body;
 pub mod bounds;
 mod bundles;
+mod completion_answer;
+mod completions;
 mod connected;
 mod connections;
 mod console;
@@ -66,7 +68,7 @@ use axum::{Json, Router};
 use bounds::KeptMessages;
 use bytes::Bytes;
 use connected::{ConnectedAnswer, ConnectedRequest};
-use in_flight::{InFlight, InFlightSlot};
+use in_flight::{InFlight, InFlightSlot, RequestKind};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -298,7 +300,8 @@ impl AppState {
         session: &Session,
         limit: u32,
     ) -> Result<InFlightSlot, ServeError> {
-        self.in_flight.take_slot(connection, session, limit)
+        self.in_flight
+            .take_slot(connection, session, RequestKind::Other, limit)
     }
 
     fn record_refused(&self, session: &Session, field: &str) -> Result<(), ServeError> {
@@ -487,6 +490,12 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/chat/completions",
             post(chat_completions).layer(axum::middleware::map_response(
+                generated_mark::mark_generated,
+            )),
+        )
+        .route(
+            "/v1/completions",
+            post(completions::completions).layer(axum::middleware::map_response(
                 generated_mark::mark_generated,
             )),
         )
@@ -720,6 +729,7 @@ fn model_object(info: crate::engine::ModelInfo, settings: &ServeSettings) -> Mod
         loaded: info.loaded,
         media: info.media,
         has_own_tool_format: info.has_own_tool_format,
+        text_completion: info.text_completion.map(Into::into),
         cache: info.cache.map(Into::into),
         description: info.description.map(Into::into),
     }

@@ -436,6 +436,10 @@ pub struct ServeSettings {
     /// the figures above (specs/0171, CDA-14).
     #[serde(default)]
     pub model_limits: BTreeMap<String, ModelLimits>,
+    /// The fill-in-the-middle format of a model whose file does not name its
+    /// family, by model name (specs/0172, FIM-20).
+    #[serde(default)]
+    pub infill_formats: BTreeMap<String, String>,
 }
 
 fn draft_tokens_default() -> u32 {
@@ -668,6 +672,7 @@ impl ServeSettings {
             } else if let Some(reason) = self
                 .template_defaults_refusal()
                 .or_else(|| self.model_limits_refusal())
+                .or_else(|| self.infill_formats_refusal())
             {
                 reason
             } else {
@@ -678,6 +683,22 @@ impl ServeSettings {
 }
 
 impl ServeSettings {
+    fn infill_formats_refusal(&self) -> Option<&'static str> {
+        let is_name =
+            |text: &String| (1..=Self::MAX_TEMPLATE_MODEL_NAME_BYTES).contains(&text.len());
+        if self.infill_formats.len() > Self::MAX_TEMPLATE_DEFAULT_MODELS {
+            return Some("a fill-in-the-middle format may be given for at most 64 models");
+        }
+        if !self
+            .infill_formats
+            .iter()
+            .all(|(model, format)| is_name(model) && is_name(format))
+        {
+            return Some("a model and its fill-in-the-middle format are named in 1 to 128 bytes");
+        }
+        None
+    }
+
     /// TPD-2: the bounds of the per-model template settings.
     fn template_defaults_refusal(&self) -> Option<&'static str> {
         if self.template_defaults.len() > Self::MAX_TEMPLATE_DEFAULT_MODELS {
@@ -766,6 +787,7 @@ impl Default for ServeSettings {
             prefix_park_seconds: prefix_park_seconds_default(),
             template_defaults: BTreeMap::new(),
             model_limits: BTreeMap::new(),
+            infill_formats: BTreeMap::new(),
         }
     }
 }
@@ -1064,6 +1086,49 @@ mod priority_and_store_tests {
     #[test]
     fn a_model_stays_loaded_two_hours_by_default() {
         assert_eq!(ServeSettings::default().keep_alive_seconds, 7200);
+    }
+
+    /// specs/0172 FIM-20: a file written before the setting existed opens,
+    /// and the setting is bounded.
+    #[test]
+    fn infill_formats_open_round_trip_and_are_bounded() {
+        let mut written = serde_json::to_value(ServeSettings::default()).unwrap();
+        written.as_object_mut().unwrap().remove("infill_formats");
+        let opened: ServeSettings = serde_json::from_value(written).unwrap();
+        assert!(opened.infill_formats.is_empty());
+
+        let with = |formats: Vec<(String, &str)>| ServeSettings {
+            infill_formats: formats
+                .into_iter()
+                .map(|(model, format)| (model, format.to_string()))
+                .collect(),
+            ..ServeSettings::default()
+        };
+        let numbered = |count: usize| {
+            let formats = (0..count).map(|index| (format!("model-{index}"), "qwen-coder"));
+            with(formats.collect())
+        };
+        let most = numbered(ServeSettings::MAX_TEMPLATE_DEFAULT_MODELS);
+        most.validate().unwrap();
+        let round_trip: ServeSettings =
+            serde_json::from_value(serde_json::to_value(&most).unwrap()).unwrap();
+        assert_eq!(round_trip.infill_formats, most.infill_formats);
+
+        for (settings, said) in [
+            (
+                numbered(ServeSettings::MAX_TEMPLATE_DEFAULT_MODELS + 1),
+                "at most 64 models",
+            ),
+            (with(vec![(String::new(), "qwen-coder")]), "1 to 128 bytes"),
+            (
+                with(vec![("m".repeat(129), "qwen-coder")]),
+                "1 to 128 bytes",
+            ),
+            (with(vec![("coder".to_string(), "")]), "1 to 128 bytes"),
+        ] {
+            let refused = settings.validate().unwrap_err().to_string();
+            assert!(refused.contains(said), "{refused}");
+        }
     }
 
     /// specs/0091 TPD-1 and TPD-2.

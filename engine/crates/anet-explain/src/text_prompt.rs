@@ -206,6 +206,11 @@ impl TextPromptReader<'_> {
                 return Err(TokenizationError::Refused(Refusal::ControlTokenInContent));
             };
             cut_inside.extend(self.model.token_text(unwanted).map(str::to_string));
+            // The vocabulary's own space before a text is not in the text.
+            let without_space = spelled.trim_start_matches(' ');
+            if !without_space.is_empty() && without_space != spelled {
+                cut_inside.push(without_space.to_string());
+            }
             if !cut_inside.contains(&spelled) {
                 cut_inside.push(spelled);
             }

@@ -393,6 +393,7 @@ pub async fn write_settings(
 ) -> Result<Json<Settings>, ApiError> {
     let session = state.authenticate(&connection, &headers)?;
     let settings: Settings = parse_body(&body, &state.settings())?;
+    crate::text_completion::check_infill_formats(&settings.serve)?;
     state
         .access
         .set_settings(&session, settings)

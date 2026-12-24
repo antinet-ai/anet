@@ -10,6 +10,7 @@ use anet_serve::engine::{
     CompletionHandle, CompletionOptions, Conversation, EmbeddingBatch, Engine, LoadedSummary,
     ModelHost, ModelInfo, UnloadReason,
 };
+use anet_serve::text_completion::{TextCompletion, TextCompletionFacts};
 use anet_trust::{ModelLimits, ModelRole, Session, Sha256Digest};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -19,6 +20,8 @@ use tokio::sync::mpsc::UnboundedSender;
 pub const MODEL: &str = "scripted";
 /// Text no prompt may hold, as a real model refuses its own markers.
 pub const MARKER: &str = "<|marker|>";
+/// What the engine says it read of any text to complete.
+pub const PROMPT_TOKENS: u32 = 12;
 /// Text the model's vocabulary takes for a token of its own.
 pub const CONTROL_TOKEN: &str = "<|control|>";
 /// Text of a tool that the model's template cannot render.
@@ -37,6 +40,9 @@ pub enum Written {
 pub struct ScriptedEngine {
     rounds: Mutex<VecDeque<Vec<Written>>>,
     prompts: Mutex<Vec<(Conversation, CompletionOptions)>>,
+    completions: Mutex<Vec<TextCompletion>>,
+    warmed: Mutex<Vec<Option<i64>>>,
+    text_completion: Mutex<Option<TextCompletionFacts>>,
     has_own_tool_format: Option<bool>,
     context_tokens: u32,
     loads: Mutex<()>,
@@ -53,6 +59,9 @@ impl ScriptedEngine {
         Arc::new(Self {
             rounds: Mutex::new(rounds.into()),
             prompts: Mutex::default(),
+            completions: Mutex::default(),
+            warmed: Mutex::default(),
+            text_completion: Mutex::default(),
             has_own_tool_format,
             context_tokens,
             loads: Mutex::default(),
@@ -65,6 +74,20 @@ impl ScriptedEngine {
     pub fn answer_with(&self, rounds: Vec<Vec<Written>>) {
         *self.rounds.lock().unwrap() = rounds.into();
         self.prompts.lock().unwrap().clear();
+    }
+
+    pub fn completes_text(&self, facts: TextCompletionFacts) {
+        *self.text_completion.lock().unwrap() = Some(facts);
+    }
+
+    /// Every text completion so far.
+    pub fn completions(&self) -> Vec<TextCompletion> {
+        self.completions.lock().unwrap().clone()
+    }
+
+    /// The keep-alive of every request that only loaded the model.
+    pub fn warmed(&self) -> Vec<Option<i64>> {
+        self.warmed.lock().unwrap().clone()
     }
 
     /// The conversation of every completion since the script was set.
@@ -97,6 +120,7 @@ impl ScriptedEngine {
             host: ModelHost::Engine,
             description: None,
             has_own_tool_format: self.has_own_tool_format,
+            text_completion: *self.text_completion.lock().unwrap(),
             limits: Some(ModelLimits {
                 context_tokens: self.context_tokens,
                 max_response_tokens: 512,
@@ -105,6 +129,55 @@ impl ScriptedEngine {
             }),
             cache: None,
         }
+    }
+
+    /// The answer of the script's next round.
+    fn next_round(&self, prompt_tokens: u32) -> CompletionHandle {
+        let round = self
+            .rounds
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("the script has a round for this prompt");
+        let (started, started_receiver) =
+            tokio::sync::oneshot::channel::<Result<CompletionStart, RequestError>>();
+        let (outputs, output_receiver) = tokio::sync::mpsc::unbounded_channel();
+        started
+            .send(Ok(CompletionStart {
+                prompt_tokens,
+                cached_tokens: 0,
+                reads_tool_calls: true,
+            }))
+            .unwrap();
+        let waits = round
+            .iter()
+            .any(|written| matches!(written, Written::Waits));
+        for written in round {
+            outputs
+                .send(match written {
+                    Written::Reasoning(text) => WriteOutput::Reasoning(text.to_string()),
+                    Written::Text(text) => WriteOutput::Token(text.to_string()),
+                    Written::Call(name, arguments) => WriteOutput::ToolCall(ToolCall {
+                        name: name.to_string(),
+                        arguments,
+                    }),
+                    Written::Waits => break,
+                })
+                .unwrap();
+        }
+        if waits {
+            self.waiting.lock().unwrap().push(outputs);
+        } else {
+            outputs.send(WriteOutput::Done(String::new())).unwrap();
+        }
+        CompletionHandle::new(
+            Completion {
+                started: started_receiver,
+                stream: TokenStreamAsync::new(output_receiver),
+            },
+            Box::new(|_| {}),
+            Box::new(|| {}),
+        )
     }
 }
 
@@ -212,51 +285,22 @@ impl Engine for ScriptedEngine {
         refuse_what_a_model_would(&conversation, self.context_tokens)?;
         let prompt_tokens = tokens_of(&conversation);
         self.prompts.lock().unwrap().push((conversation, options));
-        let round = self
-            .rounds
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("the script has a round for this prompt");
-        let (started, started_receiver) =
-            tokio::sync::oneshot::channel::<Result<CompletionStart, RequestError>>();
-        let (outputs, output_receiver) = tokio::sync::mpsc::unbounded_channel();
-        started
-            .send(Ok(CompletionStart {
-                prompt_tokens,
-                cached_tokens: 0,
-                reads_tool_calls: true,
-            }))
-            .unwrap();
-        let waits = round
-            .iter()
-            .any(|written| matches!(written, Written::Waits));
-        for written in round {
-            outputs
-                .send(match written {
-                    Written::Reasoning(text) => WriteOutput::Reasoning(text.to_string()),
-                    Written::Text(text) => WriteOutput::Token(text.to_string()),
-                    Written::Call(name, arguments) => WriteOutput::ToolCall(ToolCall {
-                        name: name.to_string(),
-                        arguments,
-                    }),
-                    Written::Waits => break,
-                })
-                .unwrap();
-        }
-        if waits {
-            self.waiting.lock().unwrap().push(outputs);
-        } else {
-            outputs.send(WriteOutput::Done(String::new())).unwrap();
-        }
-        Ok(CompletionHandle::new(
-            Completion {
-                started: started_receiver,
-                stream: TokenStreamAsync::new(output_receiver),
-            },
-            Box::new(|_| {}),
-            Box::new(|| {}),
-        ))
+        Ok(self.next_round(prompt_tokens))
+    }
+
+    fn complete_text(
+        &self,
+        _session: &Session,
+        _name: &str,
+        completion: TextCompletion,
+    ) -> Result<CompletionHandle, ServeError> {
+        self.completions.lock().unwrap().push(completion);
+        Ok(self.next_round(PROMPT_TOKENS))
+    }
+
+    fn note_use(&self, _name: &str, keep_alive_seconds: Option<i64>) -> Result<(), ServeError> {
+        self.warmed.lock().unwrap().push(keep_alive_seconds);
+        Ok(())
     }
 
     fn count(

@@ -13,7 +13,7 @@ use super::transport::{ChannelWriter, ReceivedDescriptor, inherited_channel};
 use anet_explain::EngineBudget;
 use anet_explain::chat::{AnswerPiece, CompletionRequest};
 use anet_explain::embed::EmbeddingHandle;
-use anet_explain::engine_loop::{ModelEngine, RequestId};
+use anet_explain::engine_loop::{EngineCompletion, ModelEngine, RequestId};
 use anet_explain::errors::{
     CompletionError, EmbedError, InitWorkerError, LoadModelError, RequestError,
 };
@@ -345,7 +345,21 @@ impl Worker {
                         return Ok(());
                     };
                     let completion = decode_completion(*wire, received.packet.blobs)?;
-                    worker.complete(request, &name, completion, admitted)?;
+                    let class = crate::engine::request_class(&completion);
+                    worker.complete(request, &name, admitted, |chat| {
+                        chat.complete(completion, class)
+                    })?;
+                }
+                ServiceMessage::CompleteText {
+                    name,
+                    request: completion,
+                } => {
+                    let Some(admitted) = self.lifetime.admit() else {
+                        return Ok(());
+                    };
+                    worker.complete(request, &name, admitted, |chat| {
+                        chat.complete_text(*completion)
+                    })?;
                 }
                 ServiceMessage::Count {
                     name,
@@ -512,8 +526,8 @@ impl Worker {
         self: &Arc<Self>,
         request: u64,
         name: &str,
-        completion: CompletionRequest,
         admitted: WorkGuard,
+        start: impl FnOnce(&ModelEngine) -> EngineCompletion,
     ) -> Result<(), WorkerError> {
         let chat = match lock(&self.models).get(name) {
             Some(LoadedModel::Chat(chat)) => chat.clone(),
@@ -532,8 +546,7 @@ impl Worker {
                 return Ok(());
             }
         };
-        let class = crate::engine::request_class(&completion);
-        let running = chat.complete(completion, class);
+        let running = start(&chat);
         lock(&self.generating).insert(request, (chat, running.request));
         let running = running.completion;
         let worker = Arc::clone(self);

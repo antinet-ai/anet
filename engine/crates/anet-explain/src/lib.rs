@@ -20,6 +20,9 @@ mod engine_thread;
 pub mod errors;
 #[cfg(test)]
 mod faulty_value_tests;
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzzing;
 pub mod grammar_engine;
 pub mod infill;
 pub mod llm;
@@ -32,7 +35,7 @@ pub mod rank;
 mod reasoning_split;
 pub mod sampler_config;
 pub mod shared_steps;
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
 mod small_model_file;
 #[cfg(test)]
 mod small_models;

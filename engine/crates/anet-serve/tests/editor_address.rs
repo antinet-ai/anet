@@ -9,7 +9,7 @@ mod local_port;
 #[path = "editor_address/site.rs"]
 mod site;
 
-use common::scripted_engine::MODEL;
+use common::scripted_engine::{MODEL, Written};
 use serde_json::json;
 use site::{EDITOR, Editor, Site, free_port, is_closed, opened, reopened_log, status_with};
 use std::time::{Duration, Instant};
@@ -38,12 +38,10 @@ async fn the_holder_of_the_key_sees_the_models_and_nothing_else_of_the_site() {
     assert_eq!(status, 200, "{shown}");
 
     for (method, path) in [
-        ("POST", "/v1/completions"),
         ("POST", "/v1/chat/completions"),
         ("POST", "/v1/messages"),
         ("POST", "/v1/responses"),
         ("POST", "/v1/embeddings"),
-        ("POST", "/api/generate"),
         ("POST", "/api/chat"),
         ("DELETE", "/api/delete"),
         ("GET", "/api/ps"),
@@ -71,6 +69,102 @@ async fn the_holder_of_the_key_sees_the_models_and_nothing_else_of_the_site() {
         assert_eq!(status, 404, "{method} {path}: {answer}");
     }
     drop(editor);
+    running.stop().await;
+}
+
+/// FIM-40: a text is completed, and nothing goes through a chat template.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_holder_of_the_key_completes_text_and_holds_no_conversation() {
+    let site = Site::personal();
+    let answer = || vec![Written::Text("sum;")];
+    let running = site
+        .start_with(None, vec![answer(), answer(), answer()])
+        .await;
+    let mut owner = running.connect().await;
+    let (port, key) = opened(&mut owner, json!({ "port": free_port() })).await;
+    let bearer = format!("Bearer {}", key.unwrap());
+    let headers = [("authorization", bearer.as_str())];
+    let mut editor = Editor::connect(port).await;
+
+    // Longer than the one name the listings take.
+    let prompt = "let a = 1;\n".repeat(10_000);
+    let body = Some(json!({ "model": MODEL, "prompt": prompt }));
+    let (status, whole) = editor.send("POST", "/v1/completions", &headers, body).await;
+    assert_eq!(status, 200, "{whole}");
+    assert_eq!(whole["choices"][0]["text"], "sum;");
+    for raw in [
+        json!({ "raw": true }),
+        json!({ "template": "{{ .Prompt }}" }),
+    ] {
+        let mut body = json!({ "model": MODEL, "prompt": "return ", "stream": false });
+        body.as_object_mut()
+            .unwrap()
+            .extend(raw.as_object().unwrap().clone());
+        let (status, answer) = editor
+            .send("POST", "/api/generate", &headers, Some(body))
+            .await;
+        assert_eq!((status, &answer["response"]), (200, &json!("sum;")));
+    }
+    let warm = Some(json!({ "model": MODEL, "stream": false }));
+    let (status, answer) = editor.send("POST", "/api/generate", &headers, warm).await;
+    assert_eq!((status, &answer["done_reason"]), (200, &json!("load")));
+
+    let chat = Some(json!({ "model": MODEL, "prompt": "Who are you?" }));
+    let (status, answer) = editor.send("POST", "/api/generate", &headers, chat).await;
+    assert_eq!(status, 400, "{answer}");
+    let (status, _) = editor.send("GET", "/v1/completions", &headers, None).await;
+    assert_eq!(status, 404);
+    drop(editor);
+    running.stop().await;
+}
+
+/// FIM-26: an editor asks while a person types, over as many connections as
+/// it likes, and the key's one session has eight completions at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn eight_completions_of_the_key_run_at_once_and_no_more() {
+    let site = Site::personal();
+    let endless = || vec![Written::Text("a"), Written::Waits];
+    let running = site
+        .start_with(None, (0..10).map(|_| endless()).collect())
+        .await;
+    let mut owner = running.connect().await;
+    let (port, key) = opened(&mut owner, json!({ "port": free_port() })).await;
+    let bearer = format!("Bearer {}", key.unwrap());
+    let headers = [("authorization", bearer.as_str())];
+    let streaming = json!({ "model": MODEL, "prompt": "return ", "stream": true });
+    let mut answers = Vec::new();
+    for _ in 0..8 {
+        let mut editor = Editor::connect(port).await;
+        let answer = editor
+            .open("POST", "/v1/completions", &headers, Some(streaming.clone()))
+            .await;
+        assert_eq!(answer.status(), 200);
+        answers.push((editor, answer));
+    }
+
+    let mut ninth = Editor::connect(port).await;
+    let (status, refusal) = ninth
+        .send("POST", "/v1/completions", &headers, Some(streaming.clone()))
+        .await;
+    assert_eq!(status, 429, "{refusal}");
+    assert_eq!(refusal["error"]["type"], "too_many_in_flight");
+
+    answers.pop();
+    let mut has_its_place = false;
+    for _ in 0..200 {
+        let answer = ninth
+            .open("POST", "/v1/completions", &headers, Some(streaming.clone()))
+            .await;
+        has_its_place = answer.status() == 200;
+        if has_its_place {
+            break;
+        }
+        drop(answer);
+        ninth = Editor::connect(port).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(has_its_place, "a caller that left keeps its place");
+    drop((answers, ninth));
     running.stop().await;
 }
 
@@ -117,7 +211,12 @@ async fn without_the_key_from_a_page_or_under_another_name_a_request_is_refused(
             ],
         ),
     ];
-    for path in ["/v1/models", "/api/tags", "/no/such/route"] {
+    for path in [
+        "/v1/models",
+        "/api/tags",
+        "/v1/completions",
+        "/no/such/route",
+    ] {
         for (expected, headers) in &cases {
             let mut editor = Editor::connect(port).await;
             let (status, answer) = editor.send("GET", path, headers, None).await;
@@ -153,7 +252,7 @@ async fn without_the_key_from_a_page_or_under_another_name_a_request_is_refused(
             .map(|reason| record["fields"][reason].as_u64().unwrap())
         })
         .sum();
-    assert_eq!(refused, cases.len() as u64 * 3 + 1);
+    assert_eq!(refused, cases.len() as u64 * 4 + 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -343,15 +442,17 @@ async fn a_program_on_every_address_of_the_port_keeps_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_body_larger_than_a_models_name_is_refused() {
+async fn a_body_above_the_sites_limit_is_refused() {
     let site = Site::personal();
     let running = site.start().await;
     let mut owner = running.connect().await;
+    let (_, settings) = owner.request("GET", "/v1/settings", None).await;
+    let limit = settings["serve"]["max_request_bytes"].as_u64().unwrap() as usize;
     let (port, key) = opened(&mut owner, json!({ "port": free_port() })).await;
     let bearer = format!("Bearer {}", key.unwrap());
     let headers = [("authorization", bearer.as_str())];
     let mut editor = Editor::connect(port).await;
-    let body = Some(json!({ "model": "a".repeat(70_000) }));
+    let body = Some(json!({ "model": "a".repeat(limit) }));
     let (status, _) = editor.send("POST", "/api/show", &headers, body).await;
     assert_eq!(status, 413);
     running.stop().await;

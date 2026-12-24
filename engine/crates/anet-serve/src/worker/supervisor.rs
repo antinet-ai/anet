@@ -12,12 +12,12 @@ use super::protocol::{
 use super::transport::{ChannelReader, ChannelWriter, SentDescriptor};
 use crate::engine::{EarlyEnd, EmbedFailure, RankFailure, RunningCompletion};
 use crate::errors::ServeError;
-use anet_explain::EngineBudget;
 use anet_explain::chat::{Completion, CompletionRequest, CompletionStart, TokenStreamAsync};
 use anet_explain::embed::Embedding;
 use anet_explain::errors::RequestError;
 use anet_explain::llm::WriteOutput;
 use anet_explain::rank::{RankRequest, RankedDocument};
+use anet_explain::{EngineBudget, TextCompletionRequest};
 use anet_host::{ProcessIdentity, ProcessWatch};
 use anet_trust::{SecurityEvent, SecurityEventKind, SecurityLog, Sha256Digest};
 use std::collections::HashMap;
@@ -260,16 +260,37 @@ impl Connection {
         request: CompletionRequest,
     ) -> Result<RunningCompletion, ServeError> {
         let (wire, blobs) = encode_completion(request);
+        let message = ServiceMessage::Complete {
+            name: name.to_string(),
+            request: Box::new(wire),
+        };
+        self.start_completion(&message, blobs)
+    }
+
+    pub(crate) fn complete_text(
+        self: &Arc<Self>,
+        name: &str,
+        request: TextCompletionRequest,
+    ) -> Result<RunningCompletion, ServeError> {
+        let message = ServiceMessage::CompleteText {
+            name: name.to_string(),
+            request: Box::new(request),
+        };
+        self.start_completion(&message, Vec::new())
+    }
+
+    fn start_completion(
+        self: &Arc<Self>,
+        message: &ServiceMessage,
+        blobs: Vec<Vec<u8>>,
+    ) -> Result<RunningCompletion, ServeError> {
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (tokens_tx, tokens_rx) = tokio::sync::mpsc::unbounded_channel();
         let failure = Arc::new(Mutex::new(None));
         let request_number = self.next_request();
         self.send(
             request_number,
-            &ServiceMessage::Complete {
-                name: name.to_string(),
-                request: Box::new(wire),
-            },
+            message,
             blobs,
             &[],
             Some(Pending::Completion(Box::new(CompletionRoute {

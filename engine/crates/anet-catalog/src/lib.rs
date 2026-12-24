@@ -42,6 +42,13 @@ pub struct CatalogEntry {
     /// order (specs/0154, SPL-9). Absent for a model in one file.
     #[serde(default)]
     pub parts: Vec<CatalogPart>,
+    /// The fill-in-the-middle format the model was trained with, by the
+    /// name the engine has for it (specs/0172, FIM-20).
+    #[serde(default)]
+    pub infill_format: Option<String>,
+    /// Offered for completing text and not for conversation (FIM-24).
+    #[serde(default)]
+    pub completion_only: bool,
 }
 
 /// One further part of a split model in the catalog.

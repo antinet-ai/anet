@@ -21,7 +21,6 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use std::convert::Infallible;
-use std::num::NonZeroU32;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 /// Why an answer ended, as the chat-completions shape names it; each route
@@ -40,7 +39,7 @@ pub enum FinishReason {
 pub struct Generation {
     handle: CompletionHandle,
     stops: StopMatcher,
-    max_tokens: NonZeroU32,
+    max_tokens: u32,
     prompt_tokens: u32,
     cached_tokens: u32,
     completion_tokens: u32,
@@ -90,18 +89,20 @@ impl Drop for Generation {
 
 impl Generation {
     /// Waits until the prompt is in the context, so an error of the
-    /// runtime arrives as an error and not as an empty answer.
+    /// runtime arrives as an error and not as an empty answer. `max_tokens`
+    /// is 0 for a completion that only reads its prompt (specs/0172,
+    /// FIM-12).
     pub async fn start(
         mut handle: CompletionHandle,
         model_name: &str,
         stops: Vec<String>,
-        max_tokens: NonZeroU32,
+        max_tokens: impl Into<u32>,
     ) -> Result<Self, ServeError> {
         let started = start_of(&mut handle, model_name).await?;
         Ok(Self {
             handle,
             stops: StopMatcher::new(stops),
-            max_tokens,
+            max_tokens: max_tokens.into(),
             prompt_tokens: started.prompt_tokens,
             cached_tokens: started.cached_tokens,
             completion_tokens: 0,
@@ -309,7 +310,7 @@ impl Generation {
                 None => {
                     let written_in_round =
                         self.completion_tokens - self.earlier_rounds.completion_tokens;
-                    let out_of_room = written_in_round >= self.max_tokens.get()
+                    let out_of_room = written_in_round >= self.max_tokens
                         || self.handle.completion.stream.ended_at_context_limit();
                     self.finished = Some(if out_of_room {
                         FinishReason::Length
@@ -550,7 +551,7 @@ fn completion_id() -> Result<String, ServeError> {
     random_id("chatcmpl-")
 }
 
-fn created_now() -> i64 {
+pub(super) fn created_now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
@@ -849,7 +850,7 @@ pub(super) async fn generation_still_writing(
         Box::new(|_| {}),
         Box::new(|| {}),
     );
-    let generation = Generation::start(handle, "model", stops, NonZeroU32::new(16).unwrap())
+    let generation = Generation::start(handle, "model", stops, 16u32)
         .await
         .unwrap();
     (generation, tokens)
@@ -950,7 +951,7 @@ mod tests {
                 reads_tool_calls: false,
             }))
             .unwrap();
-        let generation = Generation::start(handle, "model", stops, NonZeroU32::new(16).unwrap())
+        let generation = Generation::start(handle, "model", stops, 16u32)
             .await
             .unwrap();
         (generation, tokens, ends)
@@ -961,7 +962,7 @@ mod tests {
     #[tokio::test]
     async fn a_generation_dropped_before_its_answer_starts_is_abandoned() {
         let (handle, _started, _tokens, ends) = recorded_handle(Vec::new());
-        let starting = Generation::start(handle, "model", Vec::new(), NonZeroU32::MIN);
+        let starting = Generation::start(handle, "model", Vec::new(), 1u32);
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), starting)
                 .await

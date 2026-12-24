@@ -12,10 +12,10 @@ use super::{CardWorker, CardWorkers};
 use crate::engine::{ChatModel, RunningCompletion};
 use crate::errors::ServeError;
 use anet_decide::elsewhere::ElsewhereError;
-use anet_explain::MemoryReservation;
 use anet_explain::chat::{Completion, CompletionRequest, CompletionStart, TokenStreamAsync};
 use anet_explain::errors::{GenerationFailure, RequestError};
 use anet_explain::llm::WriteOutput;
+use anet_explain::{MemoryReservation, TextCompletionRequest};
 use anet_trust::{ModelStore, Sha256Digest};
 use anet_worker_protocol::{Frame, FromWorker, GenerationEnd, LanguageKind, ToWorker};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -253,6 +253,13 @@ impl ChatModel for CardChatModel {
             end: Box::new(move |_| stopped.store(true, Ordering::SeqCst)),
             failure: None,
         })
+    }
+
+    fn complete_text(
+        &self,
+        _request: TextCompletionRequest,
+    ) -> Result<RunningCompletion, ServeError> {
+        Err(ServeError::NoTextCompletion(self.host.to_string()))
     }
 
     /// specs/0108 INP-4: a worker that counts is asked; any other refuses before it is asked.

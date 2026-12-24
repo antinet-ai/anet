@@ -29,11 +29,13 @@ pub mod peer;
 #[cfg(windows)]
 mod pipe_client;
 pub mod process;
+mod release_catalog;
 mod room;
 pub mod scheduler;
 pub mod service;
 pub mod sessions;
 mod shared_sessions;
+pub mod text_completion;
 pub mod transcription;
 pub mod typed;
 pub mod worker;
