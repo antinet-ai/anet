@@ -42,8 +42,12 @@ struct SteppedEngine<'model> {
 impl<'model> SteppedEngine<'model> {
     fn new(model: &'model Arc<Model>) -> Self {
         let (commands, _command_queue) = std::sync::mpsc::channel();
-        let thread = EngineThread::new(model, &settings(4096, 1), commands, None)
-            .expect("the engine thread");
+        let settings = EngineSettings {
+            prefix_store_bytes: 512 << 20,
+            ..settings(4096, 1)
+        };
+        let thread =
+            EngineThread::new(model, &settings, commands, None).expect("the engine thread");
         Self { thread }
     }
 
@@ -71,6 +75,19 @@ impl<'model> SteppedEngine<'model> {
             assert!(self.thread.step(), "the engine has nothing left to do");
         }
         panic!("the prompt was not read in {MOST_STEPS} steps");
+    }
+
+    /// Cancels a request, sees that nothing more is computed for it, sends
+    /// the same prompt again, and forgets both once that is answered.
+    fn start_after_cancelling(&mut self, leaving: RequestId, prompt: &str) -> CompletionStart {
+        self.thread.handle(Command::Cancel(leaving));
+        assert!(!self.thread.step(), "the cancelled request was computed");
+        let mut again = self.submit(ASKING_AGAIN, prompt, 1);
+        let start = self.start_of(&mut again);
+        while self.thread.step() {}
+        self.thread.handle(Command::ForgetOwner(OWNER.to_string()));
+        assert_eq!(self.stats().stored_prefixes, 0);
+        start
     }
 
     fn stats(&mut self) -> EngineStats {
@@ -101,6 +118,50 @@ fn a_request_cancelled_inside_its_prompt_stops_and_keeps_what_it_read() {
         start.cached_tokens < start.prompt_tokens - 1,
         "all was read"
     );
+}
+
+/// FIM-25 and FIM-28, for a request cancelled after each piece of its
+/// prompt. How long a piece is depends on what else runs, so what one more
+/// piece adds is not compared.
+#[test]
+fn a_request_cancelled_after_any_piece_of_its_prompt_keeps_what_it_read() {
+    let model = test_utils::load_test_model();
+    let mut engine = SteppedEngine::new(&model);
+    for pieces in 1..MOST_STEPS {
+        let mut leaving = engine.submit(LEAVING, &long_prompt(), 1);
+        for _ in 0..pieces {
+            engine.thread.step();
+        }
+        if leaving.start().is_some() {
+            assert!(pieces > 1, "the prompt fits in one step");
+            return;
+        }
+        let again = engine.start_after_cancelling(LEAVING, &long_prompt());
+        assert!(
+            again.cached_tokens > 0 && again.cached_tokens < again.prompt_tokens - 1,
+            "{} tokens were kept after {pieces} pieces",
+            again.cached_tokens
+        );
+    }
+    panic!("the prompt was not read in {MOST_STEPS} pieces");
+}
+
+/// FIM-25 and FIM-28, for a request cancelled after each token of its
+/// answer but the last.
+#[test]
+fn a_request_cancelled_after_any_token_of_its_answer_keeps_its_prompt() {
+    const ANSWER_TOKENS: u32 = 5;
+    let model = test_utils::load_test_model();
+    let mut engine = SteppedEngine::new(&model);
+    for answered in 0..ANSWER_TOKENS - 1 {
+        let mut leaving = engine.submit(LEAVING, LONG_ANSWER_PROMPT, ANSWER_TOKENS);
+        engine.start_of(&mut leaving);
+        for _ in 0..answered {
+            assert!(engine.thread.step(), "the answer ended by itself");
+        }
+        let again = engine.start_after_cancelling(LEAVING, LONG_ANSWER_PROMPT);
+        assert_eq!(again.cached_tokens, again.prompt_tokens - 1);
+    }
 }
 
 /// FIM-25: a request that waits is taken out without having been read.

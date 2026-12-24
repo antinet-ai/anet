@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use super::*;
-use crate::chat::{AnswerPiece, CompletionStart};
+use crate::chat::{AnswerPiece, CompletionStart, Message};
 use crate::errors::Refusal;
 use crate::infill::InfillFormat;
 use crate::memory::CacheChoice;
@@ -201,6 +201,42 @@ async fn a_warm_completion_reads_little_more_than_was_typed() {
             "{tokens_read} tokens were read after {typed:?} was typed"
         );
     }
+}
+
+/// FIM-29 and FIM-35: an editor's completions leave a person's chat stored.
+#[tokio::test]
+async fn a_chat_continued_after_a_hundred_completions_reads_only_what_is_new() {
+    let engine = engine_of(test_utils::load_test_model(), settings(2048, 1));
+    let question = format!(
+        "{}Which tray holds the letters?",
+        "Tray one holds the letters and tray two holds the parcels. ".repeat(20)
+    );
+    let first = read(engine.complete(chat(&question, 8), RequestClass::Standard))
+        .await
+        .expect("an answer");
+    for number in 0..100 {
+        let before = format!("// Function {number}\n{FUNCTION}");
+        read(engine.complete_text(completion(around(&before, "\n}"), 1)))
+            .await
+            .expect("an answer");
+    }
+    let continued = CompletionRequest {
+        history: vec![
+            Message::new_user(question),
+            Message::new_assistant(first.text),
+        ],
+        ..chat("And which one holds the parcels?", 8)
+    };
+    let second = read(engine.complete(continued, RequestClass::Standard))
+        .await
+        .expect("an answer");
+    assert!(
+        second.start.cached_tokens + 16 > first.start.prompt_tokens,
+        "{} of {} tokens were kept from a first prompt of {}",
+        second.start.cached_tokens,
+        second.start.prompt_tokens,
+        first.start.prompt_tokens
+    );
 }
 
 #[tokio::test]
