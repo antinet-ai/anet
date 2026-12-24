@@ -5,6 +5,7 @@
 use anet_lm::tool_format::{ToolAnswerReader, ToolFormatError};
 use serde::Deserialize;
 use serde_json::Value;
+use std::ops::Range;
 
 use crate::errors::GenerationFailure;
 use crate::own_tool_format::CallTrigger;
@@ -65,13 +66,51 @@ pub(crate) struct NewlyRead {
     pub(crate) calls: Vec<ToolCall>,
 }
 
+/// Answer text that may still belong to a call. The marker of a call is often a control token,
+/// which starts the call but is never text of the answer (specs/0018, CTL-7).
+#[derive(Debug, Default)]
+struct HeldAnswer {
+    written: String,
+    markers: Vec<Range<usize>>,
+}
+
+impl HeldAnswer {
+    fn push(&mut self, written: &str, text: &str) {
+        let start = self.written.len();
+        self.written.push_str(written);
+        if text.is_empty() && !written.is_empty() {
+            self.markers.push(start..self.written.len());
+        }
+    }
+
+    /// Takes the first `end` bytes and returns their text without the markers.
+    fn take_text(&mut self, end: usize) -> String {
+        let mut text = String::new();
+        let mut text_from = 0;
+        for marker in &self.markers {
+            text.push_str(&self.written[text_from..marker.start.clamp(text_from, end)]);
+            text_from = marker.end.clamp(text_from, end);
+        }
+        text.push_str(&self.written[text_from..end]);
+        self.written.drain(..end);
+        self.markers.retain(|marker| marker.end > end);
+        for marker in &mut self.markers {
+            *marker = marker.start.saturating_sub(end)..marker.end - end;
+        }
+        text
+    }
+
+    fn take_all_text(&mut self) -> String {
+        self.take_text(self.written.len())
+    }
+}
+
 pub(crate) struct CallReader {
     reader: ToolAnswerReader,
     start: CallStart,
     /// Everything the model wrote, reasoning and markup included, as the format's reader takes it.
     whole: String,
-    /// Answer text that may still belong to a call.
-    held: String,
+    held: HeldAnswer,
     call_has_begun: bool,
     /// The answer text the format's reader returned and that was sent on, for a format only it
     /// can read.
@@ -86,7 +125,7 @@ impl CallReader {
             reader,
             start,
             whole: String::new(),
-            held: String::new(),
+            held: HeldAnswer::default(),
             call_has_begun: false,
             sent_text: String::new(),
             sent_calls: 0,
@@ -99,28 +138,31 @@ impl CallReader {
         self.whole.push_str(text);
     }
 
-    /// Takes the answer text of one token and returns the text that is certainly no part of a
-    /// call.
-    pub(crate) fn push_answer_text(&mut self, text: &str) -> String {
+    /// Takes one token of the answer, as the model wrote it and as text of the answer (empty for a
+    /// control token), and returns the text that is certainly no part of a call.
+    pub(crate) fn push_answer_text(&mut self, written: &str, text: &str) -> String {
         let words = match &self.start {
             CallStart::Message => return text.to_string(),
             CallStart::Unmarked => return String::new(),
             CallStart::Words(words) => words,
         };
-        self.held.push_str(text);
+        self.held.push(written, text);
         if self.call_has_begun {
             return String::new();
         }
-        let certain_end = match first_occurrence(&self.held, words) {
+        let certain_end = match first_occurrence(&self.held.written, words) {
             Some(call_at) => {
                 self.call_has_begun = true;
                 call_at
             }
-            None => self.held.len() - longest_unfinished_word(&self.held, words),
+            None => {
+                let held = &self.held.written;
+                held.len() - longest_unfinished_word(held, words)
+            }
         };
         // The space before a call is not text of the answer, so it waits as well.
-        let certain_end = self.held[..certain_end].trim_end().len();
-        self.held.drain(..certain_end).collect()
+        let certain_end = self.held.written[..certain_end].trim_end().len();
+        self.held.take_text(certain_end)
     }
 
     /// Notes that the model writes a call as a message of its own.
@@ -157,7 +199,7 @@ impl CallReader {
     pub(crate) fn finish(mut self, was_cut: bool) -> Result<NewlyRead, GenerationFailure> {
         if !self.call_has_begun && self.start != CallStart::Unmarked {
             return Ok(NewlyRead {
-                text: self.held,
+                text: self.held.take_all_text(),
                 calls: Vec::new(),
             });
         }
@@ -174,7 +216,7 @@ impl CallReader {
         let text = if self.start == CallStart::Unmarked {
             self.take_new_text(&answer.content)
         } else if answer.tool_calls.is_empty() && !was_cut {
-            std::mem::take(&mut self.held)
+            self.held.take_all_text()
         } else {
             String::new()
         };

@@ -5,6 +5,8 @@ use anet_lm::tool_format::ToolFormat;
 use serde_json::json;
 
 use super::*;
+use crate::engine_request::read_with_calls;
+use crate::reasoning_split::TokenPlace;
 
 const MARKED_TEMPLATE: &str = r#"{%- if tools %}
 {{- '<|im_start|>system\n<tools>' }}
@@ -88,7 +90,7 @@ fn read(template: &str, answer: &str, was_cut: bool) -> Read {
     for character in answer.chars() {
         let written = character.to_string();
         reader.push_written(&written);
-        text.push_str(&reader.push_answer_text(&written));
+        text.push_str(&reader.push_answer_text(&written, &written));
         let newly = reader.newly_read().expect("the answer so far is read");
         text.push_str(&newly.text);
         calls.extend(newly.calls);
@@ -168,12 +170,55 @@ fn a_format_without_a_marker_shows_no_part_of_a_call() {
     assert!(as_text.calls.is_empty());
 }
 
+/// The answer as a model writes it whose vocabulary has the format's markers as control tokens.
+fn read_with_control_markers(answer: &str, was_cut: bool) -> (String, Vec<ToolCall>) {
+    const MARKERS: [&str; 2] = ["<tool_call>", "</tool_call>"];
+    let mut reader = reader_of(MARKED_TEMPLATE);
+    let mut text = String::new();
+    let mut calls = Vec::new();
+    let mut rest = answer;
+    while let Some(character) = rest.chars().next() {
+        let marker = MARKERS.into_iter().find(|marker| rest.starts_with(marker));
+        let (written, after) = rest.split_at(marker.map_or(character.len_utf8(), str::len));
+        rest = after;
+        // As the engine gives it a token, a marker being no text of the answer.
+        let as_text = if marker.is_some() { "" } else { written };
+        let newly = read_with_calls(
+            &mut reader,
+            TokenPlace::Answer,
+            written,
+            as_text.to_string(),
+        )
+        .expect("the answer so far is read");
+        text.push_str(&newly.text);
+        calls.extend(newly.calls);
+    }
+    let end = reader.finish(was_cut).expect("the answer is read");
+    text.push_str(&end.text);
+    calls.extend(end.calls);
+    (text, calls)
+}
+
+#[test]
+fn a_call_marked_with_control_tokens_is_a_call_and_its_markers_are_no_text() {
+    let whole = read_with_control_markers(TWO_CALLS, false);
+    assert_eq!(whole.0, "Let me look.");
+    assert_eq!(whole.1, [call("bike"), call("helmet")]);
+
+    let cut_at = TWO_CALLS.find("bike").expect("the first argument");
+    let cut = read_with_control_markers(&TWO_CALLS[..cut_at], true);
+    assert_eq!(cut, ("Let me look.".to_string(), Vec::new()));
+
+    let stray = read_with_control_markers("Nothing </tool_call>to look up.", false);
+    assert_eq!(stray, ("Nothing to look up.".to_string(), Vec::new()));
+}
+
 #[test]
 fn a_call_the_format_does_not_allow_fails_the_answer() {
     let mut reader = reader_of(MARKED_TEMPLATE);
     let broken = "<tool_call>\n{\"name\": \"find_invoice\", \"arguments\": {\"item\": \"bi";
     reader.push_written(broken);
-    assert_eq!(reader.push_answer_text(broken), "");
+    assert_eq!(reader.push_answer_text(broken, broken), "");
     assert_eq!(
         reader.finish(false).map(|_| ()),
         Err(GenerationFailure::UnreadableToolCall)
@@ -186,9 +231,9 @@ fn text_is_not_read_again_while_no_call_has_begun() {
     let mut reader = reader_of(MARKED_TEMPLATE);
     for _ in 0..10_000 {
         reader.push_written("word ");
-        reader.push_answer_text("word ");
+        reader.push_answer_text("word ", "word ");
         reader.newly_read().expect("the answer so far is read");
-        assert!(reader.held.len() <= 1);
+        assert!(reader.held.written.len() <= 1);
     }
     assert_eq!(reader.read_bytes, 0);
 }
@@ -233,6 +278,10 @@ fn calls_in_published_formats_are_read() {
     for (model, answer) in answers {
         let path = std::path::Path::new(&folder).join(format!("{model}.jinja"));
         let template = std::fs::read_to_string(path).expect("the template");
-        assert_eq!(read(&template, answer, false).calls, [call("bike")], "{model}");
+        assert_eq!(
+            read(&template, answer, false).calls,
+            [call("bike")],
+            "{model}"
+        );
     }
 }

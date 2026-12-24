@@ -359,7 +359,7 @@ impl ActiveRequest {
             Some(reader) => {
                 reader.push_written(&text);
                 match place {
-                    TokenPlace::Answer => reader.push_answer_text(&text),
+                    TokenPlace::Answer => reader.push_answer_text(&text, &text),
                     _ => text,
                 }
             }
@@ -442,7 +442,7 @@ fn control_token_text(model: &LmModel, token: LmToken) -> Result<String, EmitErr
 
 /// Gives one token to the call reader and returns what became certain with
 /// it. Reasoning goes out as it comes.
-fn read_with_calls(
+pub(crate) fn read_with_calls(
     reader: &mut CallReader,
     place: TokenPlace,
     written: &str,
@@ -456,7 +456,7 @@ fn read_with_calls(
                 calls: Vec::new(),
             })
         }
-        TokenPlace::Answer => reader.push_answer_text(&text),
+        TokenPlace::Answer => reader.push_answer_text(written, &text),
         TokenPlace::Hidden => String::new(),
         TokenPlace::Call => {
             reader.note_call_message();
