@@ -3,6 +3,9 @@
 //! answers, and that a key ends at once. No model is needed.
 
 mod common;
+#[cfg(any(target_os = "linux", windows))]
+#[path = "editor_address/local_port.rs"]
+mod local_port;
 #[path = "editor_address/site.rs"]
 mod site;
 

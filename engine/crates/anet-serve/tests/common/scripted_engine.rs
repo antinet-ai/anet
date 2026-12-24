@@ -14,6 +14,7 @@ use anet_trust::{ModelLimits, ModelRole, Session, Sha256Digest};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::mpsc::UnboundedSender;
 
 pub const MODEL: &str = "scripted";
 /// Text no prompt may hold, as a real model refuses its own markers.
@@ -25,6 +26,8 @@ pub enum Written {
     Reasoning(&'static str),
     Text(&'static str),
     Call(&'static str, Value),
+    /// The answer goes no further while the engine lives.
+    Waits,
 }
 
 pub struct ScriptedEngine {
@@ -33,6 +36,7 @@ pub struct ScriptedEngine {
     has_own_tool_format: Option<bool>,
     context_tokens: u32,
     loads: Mutex<()>,
+    waiting: Mutex<Vec<UnboundedSender<WriteOutput>>>,
     metrics: Arc<anet_serve::metrics::Metrics>,
 }
 
@@ -48,6 +52,7 @@ impl ScriptedEngine {
             has_own_tool_format,
             context_tokens,
             loads: Mutex::default(),
+            waiting: Mutex::default(),
             metrics: Arc::default(),
         })
     }
@@ -192,6 +197,9 @@ impl Engine for ScriptedEngine {
                 reads_tool_calls: true,
             }))
             .unwrap();
+        let waits = round
+            .iter()
+            .any(|written| matches!(written, Written::Waits));
         for written in round {
             outputs
                 .send(match written {
@@ -201,10 +209,15 @@ impl Engine for ScriptedEngine {
                         name: name.to_string(),
                         arguments,
                     }),
+                    Written::Waits => break,
                 })
                 .unwrap();
         }
-        outputs.send(WriteOutput::Done(String::new())).unwrap();
+        if waits {
+            self.waiting.lock().unwrap().push(outputs);
+        } else {
+            outputs.send(WriteOutput::Done(String::new())).unwrap();
+        }
         Ok(CompletionHandle::new(
             Completion {
                 started: started_receiver,

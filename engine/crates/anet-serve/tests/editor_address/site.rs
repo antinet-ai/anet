@@ -1,7 +1,7 @@
 //! A site whose owner opens the address for editors, and an editor that
 //! keeps a connection to it.
 
-use crate::common::scripted_engine::ScriptedEngine;
+use crate::common::scripted_engine::{ScriptedEngine, Written};
 use crate::common::{Connection, Running};
 use anet_serve::{ServeConfig, Service};
 use anet_test_support::{AccessFixture, TempWorkspace, private_directory, private_temp_dir};
@@ -14,6 +14,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
+use std::net::SocketAddrV4;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -79,6 +80,16 @@ impl Site {
     }
 
     pub async fn start(&self) -> Running {
+        self.start_with(None, Vec::new()).await
+    }
+
+    /// `local_api` is where apps built for a local model service are
+    /// answered, and `answers` what the model writes.
+    pub async fn start_with(
+        &self,
+        local_api: Option<SocketAddrV4>,
+        answers: Vec<Vec<Written>>,
+    ) -> Running {
         let [store_root, access_directory, security_log_directory, _] = self.folders.clone();
         let config = ServeConfig {
             listener_path: self.socket_path.clone(),
@@ -93,7 +104,7 @@ impl Site {
             tasks: Vec::new(),
             worker: None,
             network: None,
-            local_api: None,
+            local_api,
             console: None,
             typed_runner: None,
             npu_card: None,
@@ -103,7 +114,7 @@ impl Site {
             board_port: None,
             release: None,
         };
-        let engine = ScriptedEngine::new(None, 4096, Vec::new());
+        let engine = ScriptedEngine::new(None, 4096, answers);
         let service = Service::open_with(config, move |_| Ok(engine)).unwrap();
         let running = Running::run(service, self.socket_path.clone()).await;
         // The editors' port opens after the socket and before the first answer.
