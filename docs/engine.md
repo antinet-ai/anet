@@ -15,7 +15,7 @@ anet is a Rust workspace in [`engine/`](../engine/), and its crates are in `engi
 | Crate | What it does |
 |---|---|
 | `anet-explain` | Local GGUF chat runtime: text, images and audio, grammars, JSON-schema answers and tool calls; embeddings and reranking |
-| `anet-connections` | Reads the folders and databases a site connects, for a model that looks things up |
+| `anet-connections` | Reads the folders and databases a site connects and runs the programs it connects, for a model that looks things up |
 | `anet-engine` | Scheduling of requests onto a model's steps, the prefix cache and drafted tokens |
 | `anet-media` | Image and WAV decoding for the chat runtime |
 | `anet-catalog` | The models a release names, each pinned to its files by digest |
@@ -94,6 +94,8 @@ Sources:
   notes: flat-lease.txt (lines 1 to 13)
 ```
 
+- A program that speaks the Model Context Protocol over its input and output is connected in the same way, on Linux and macOS: `anet connect letters -- letters-server ~/Documents/letters` starts it, shows its tools and connects it under the name `letters`. It runs without the network and reads only its own files and the places its command names; `--read <path>` names another. A model is offered the tools that the program marks as only reading, and no other.
+- You approve a program as it is: its command, the files named in it and its tools. When one of them changes, no model can use it until `anet approve <name>` has shown you what is different and you have said yes. A program starts when a question first needs it and ends after five idle minutes, with everything it started.
 - `anet connections` lists what is connected, who may use it and anything that is wrong with it. `anet disconnect <name>` ends one and changes nothing in it.
 - On a personal site a connection is for you and the apps that run under your computer account. On an enterprise site an administrator connects a folder and names who may use it with `--for`, or `--for everyone`; nobody else's answers read from it, an administrator's included.
 - A model only ever reads. In a folder it searches and reads text files, never hidden files and never through a link that leads out. In a database it lists the tables and runs one reading query at a time, in a process of its own that can reach nothing but that database.
