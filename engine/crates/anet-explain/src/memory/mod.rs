@@ -75,7 +75,7 @@ pub(crate) fn shares_host_memory(d: &anet_lm::LmBackendDevice) -> bool {
 /// What a language model load on a GPU reserves of the engine's budget
 /// (specs/0102, JET-5): the entry size for the host's share, and on a GPU
 /// that shares the host's memory the copy on the device as well.
-pub(crate) fn gpu_model_reservation(entry_bytes: u64, gpu_shares_host_memory: bool) -> u64 {
+pub fn gpu_model_reservation(entry_bytes: u64, gpu_shares_host_memory: bool) -> u64 {
     if gpu_shares_host_memory {
         entry_bytes.saturating_mul(2)
     } else {
@@ -153,6 +153,27 @@ fn check_driver_for(gpu: &anet_lm::LmBackendDevice) -> Result<(), MemoryError> {
     {
         Ok(())
     }
+}
+
+/// What the figures of a load on a GPU depend on besides its free memory.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GpuTraits {
+    /// As the runtime names it.
+    pub backend: String,
+    pub shares_host_memory: bool,
+}
+
+/// The traits of the GPU loads go to, and none on a machine without one. It
+/// is looked for once: the devices of a process do not change.
+pub fn gpu_traits() -> Option<&'static GpuTraits> {
+    static TRAITS: std::sync::LazyLock<Option<GpuTraits>> = std::sync::LazyLock::new(|| {
+        std::sync::LazyLock::force(&crate::llm::LM_BACKEND);
+        select_best_gpu().map(|gpu| GpuTraits {
+            shares_host_memory: shares_host_memory(&gpu),
+            backend: gpu.backend,
+        })
+    });
+    TRAITS.as_ref()
 }
 
 /// The GPU a load goes to, after its driver is checked, with what the

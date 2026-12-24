@@ -139,6 +139,7 @@ struct lm_ext_context_facts {
     enum anet_type type_v;
     bool rotates_k;
     bool rotates_v;
+    uint32_t n_swa;
     uint64_t cache_bytes;
     uint64_t compute_bytes;
 };

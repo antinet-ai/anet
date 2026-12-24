@@ -32,6 +32,8 @@ mod reasoning_split;
 pub mod sampler_config;
 pub mod shared_steps;
 #[cfg(test)]
+mod small_model_file;
+#[cfg(test)]
 mod small_models;
 pub mod template;
 mod template_markers;
@@ -43,7 +45,7 @@ mod tool_schema;
 mod window_cell_tests;
 
 pub use budget::{ComputePriority, EngineBudget, MemoryReservation};
-pub use context_facts::{CacheReport, CellFacts, ContextFacts};
+pub use context_facts::{CacheReport, CellFacts, ContextFacts, PlannedCache};
 
 pub fn send_runtime_logs_to_tracing() {
     anet_lm::send_logs_to_tracing(anet_lm::LogOptions::default().with_logs_enabled(true));

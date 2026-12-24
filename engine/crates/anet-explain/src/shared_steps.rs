@@ -12,7 +12,7 @@ use anet_lm::model::AddBos;
 use anet_lm::token::LmToken;
 
 use crate::budget::MemoryReservation;
-use crate::context_facts::ContextFacts;
+use crate::context_facts::{ContextFacts, PlannedCache};
 use crate::drafter::{BlockDrafter, DraftRequest};
 use crate::errors::{InitWorkerError, SharedStepError, TokenSelectionError};
 use crate::llm::{FlashAttention, Model, Placement, GLOBAL_INFERENCE_LOCK, LM_BACKEND};
@@ -176,6 +176,16 @@ impl<'model> SharedStepContext<'model> {
         if !facts.cells_are(cells) {
             return Err(InitWorkerError::CellsNotAsPlanned {
                 planned: cells,
+                found: facts,
+            });
+        }
+        let planned = PlannedCache {
+            window_tokens: model.shape().window_tokens(),
+            bytes: context_memory.cache() + snapshot_bytes,
+        };
+        if !facts.cache_is(planned) {
+            return Err(InitWorkerError::CacheNotAsPlanned {
+                planned,
                 found: facts,
             });
         }

@@ -3,12 +3,12 @@
 //! answers mean nothing; what one step computes from another can still be
 //! compared number by number.
 
-use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use anet_gguf::GgufHeader;
 
 use crate::llm::{ComputeDevice, Model};
+use crate::small_model_file::{self, Tensor, Value};
 use crate::test_utils;
 
 pub const SMALL_WINDOW: u32 = 128;
@@ -26,21 +26,6 @@ const BYTE_TOKEN: i32 = 6;
 
 const CHAT_TEMPLATE: &str = "{% for message in messages %}{{ message['role'] }}: \
 {{ message['content'] }}\n{% endfor %}{% if add_generation_prompt %}assistant: {% endif %}";
-
-enum Value {
-    Text(String),
-    Unsigned(u32),
-    Float(f32),
-    Texts(Vec<String>),
-    Integers(Vec<i32>),
-    Floats(Vec<f32>),
-}
-
-struct Tensor {
-    name: String,
-    shape: Vec<u64>,
-    values: Vec<f32>,
-}
 
 /// xorshift64*, so every machine writes the same file.
 struct Random(u64);
@@ -156,6 +141,11 @@ impl SmallModel {
             shape: vec![length],
             values: vec![1.0; length as usize],
         });
+    }
+
+    fn without(&mut self, parts: &[&str]) {
+        self.tensors
+            .retain(|tensor| !parts.iter().any(|part| tensor.name.contains(part)));
     }
 
     fn attention(&mut self, layer: u32, heads: u64) {
@@ -319,6 +309,64 @@ impl SmallModel {
         model
     }
 
+    /// Every layer attends to the whole context although the header names a
+    /// window, since the runtime gives this architecture one only at 64
+    /// layers.
+    fn with_an_unused_window() -> Self {
+        const HEADS: u64 = 1;
+        let mut model = Self::new("exaone4");
+        for (name, value) in [
+            ("attention.head_count", HEADS as u32),
+            ("attention.head_count_kv", HEADS as u32),
+        ] {
+            model
+                .values
+                .push((format!("exaone4.{name}"), Value::Unsigned(value)));
+        }
+        for layer in 0..LAYERS {
+            model.attention(layer, HEADS);
+            model.feed_forward(layer);
+            for norm in ["post_attention_norm", "post_ffw_norm"] {
+                model.norm(&format!("blk.{layer}.{norm}.weight"), EMBEDDING);
+            }
+        }
+        model.norm("output_norm.weight", EMBEDDING);
+        model.without(&["ffn_norm"]);
+        model
+    }
+
+    /// The header names each layer that attends to the window only.
+    fn with_named_window_layers() -> Self {
+        const HEADS: u64 = 2;
+        let mut model = Self::new("mimo2");
+        for (name, value) in [
+            ("attention.head_count", Value::Unsigned(HEADS as u32)),
+            ("attention.head_count_kv", Value::Unsigned(1)),
+            ("attention.key_length", Value::Unsigned(HEAD as u32)),
+            ("attention.value_length", Value::Unsigned(HEAD as u32)),
+            (
+                "expert_feed_forward_length",
+                Value::Unsigned(FEED_FORWARD as u32),
+            ),
+            (
+                "attention.sliding_window_pattern",
+                Value::Booleans((0..LAYERS).map(|layer| layer != 0).collect()),
+            ),
+        ] {
+            model.values.push((format!("mimo2.{name}"), value));
+        }
+        for layer in 0..LAYERS {
+            model.norm(&format!("blk.{layer}.attn_norm.weight"), EMBEDDING);
+            model.attention(layer, HEADS);
+            model.feed_forward(layer);
+        }
+        model.norm("output_norm.weight", EMBEDDING);
+        let vocabulary = model.tensors[0].shape[1];
+        model.matrix("output.weight", &[EMBEDDING, vocabulary]);
+        model.without(&["attn_q_norm", "attn_k_norm"]);
+        model
+    }
+
     /// Every layer attends to the whole context.
     fn with_full_layers() -> Self {
         const HEADS: u64 = 2;
@@ -352,45 +400,14 @@ impl SmallModel {
     fn header(&self) -> GgufHeader {
         let folder = anet_test_support::private_temp_dir_in(&std::env::temp_dir());
         let path = folder.path().join("small-model.gguf");
-        self.write(&path);
+        small_model_file::write(&path, &self.values, &self.tensors);
         anet_gguf::read(&path).expect("the small model's header is read")
-    }
-
-    fn write(&self, path: &Path) {
-        const ALIGNMENT: usize = 32;
-        let mut out = b"GGUF".to_vec();
-        out.extend_from_slice(&3u32.to_le_bytes());
-        out.extend_from_slice(&(self.tensors.len() as u64).to_le_bytes());
-        out.extend_from_slice(&(self.values.len() as u64).to_le_bytes());
-        for (key, value) in &self.values {
-            write_text(&mut out, key);
-            write_value(&mut out, value);
-        }
-        let mut offset = 0usize;
-        for tensor in &self.tensors {
-            write_text(&mut out, &tensor.name);
-            out.extend_from_slice(&(tensor.shape.len() as u32).to_le_bytes());
-            for length in &tensor.shape {
-                out.extend_from_slice(&length.to_le_bytes());
-            }
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&(offset as u64).to_le_bytes());
-            offset += (tensor.values.len() * 4).next_multiple_of(ALIGNMENT);
-        }
-        for tensor in &self.tensors {
-            out.resize(out.len().next_multiple_of(ALIGNMENT), 0);
-            for value in &tensor.values {
-                out.extend_from_slice(&value.to_le_bytes());
-            }
-        }
-        out.resize(out.len().next_multiple_of(ALIGNMENT), 0);
-        std::fs::write(path, out).expect("the small model is written");
     }
 
     fn load_on(&self, device: ComputeDevice) -> Arc<Model> {
         let folder = anet_test_support::private_temp_dir_in(&std::env::temp_dir());
         let path = folder.path().join("small-model.gguf");
-        self.write(&path);
+        small_model_file::write(&path, &self.values, &self.tensors);
         test_utils::load_model_on(device, &path, "a small test model")
     }
 
@@ -443,56 +460,6 @@ pub fn all_loaded_on(device: ComputeDevice) -> Vec<Arc<Model>> {
     .collect()
 }
 
-fn write_text(out: &mut Vec<u8>, text: &str) {
-    out.extend_from_slice(&(text.len() as u64).to_le_bytes());
-    out.extend_from_slice(text.as_bytes());
-}
-
-fn write_value(out: &mut Vec<u8>, value: &Value) {
-    const UNSIGNED: u32 = 4;
-    const INTEGER: u32 = 5;
-    const FLOAT: u32 = 6;
-    const TEXT: u32 = 8;
-    const LIST: u32 = 9;
-    let mut start_list = |item: u32, length: usize| {
-        out.extend_from_slice(&LIST.to_le_bytes());
-        out.extend_from_slice(&item.to_le_bytes());
-        out.extend_from_slice(&(length as u64).to_le_bytes());
-    };
-    match value {
-        Value::Text(text) => {
-            out.extend_from_slice(&TEXT.to_le_bytes());
-            write_text(out, text);
-        }
-        Value::Unsigned(number) => {
-            out.extend_from_slice(&UNSIGNED.to_le_bytes());
-            out.extend_from_slice(&number.to_le_bytes());
-        }
-        Value::Float(number) => {
-            out.extend_from_slice(&FLOAT.to_le_bytes());
-            out.extend_from_slice(&number.to_le_bytes());
-        }
-        Value::Texts(texts) => {
-            start_list(TEXT, texts.len());
-            for text in texts {
-                write_text(out, text);
-            }
-        }
-        Value::Integers(numbers) => {
-            start_list(INTEGER, numbers.len());
-            for number in numbers {
-                out.extend_from_slice(&number.to_le_bytes());
-            }
-        }
-        Value::Floats(numbers) => {
-            start_list(FLOAT, numbers.len());
-            for number in numbers {
-                out.extend_from_slice(&number.to_le_bytes());
-            }
-        }
-    }
-}
-
 static WINDOW_MODEL: LazyLock<Arc<Model>> =
     LazyLock::new(|| SmallModel::with_window_and_full_layers().load());
 
@@ -517,4 +484,13 @@ pub fn window_model() -> Arc<Model> {
 /// and a recurrent state in the others.
 pub fn window_and_recurrent_model() -> Arc<Model> {
     Arc::clone(&WINDOW_AND_RECURRENT_MODEL)
+}
+
+/// A model whose header names a window the runtime does not use, and one
+/// whose header names the layers that have it.
+pub fn models_with_windows_of_their_own() -> [Arc<Model>; 2] {
+    [
+        SmallModel::with_an_unused_window().load(),
+        SmallModel::with_named_window_layers().load(),
+    ]
 }

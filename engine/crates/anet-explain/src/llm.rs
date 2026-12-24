@@ -628,10 +628,27 @@ fn fits_on_card(
     request: &CacheRequest,
     precision: CachePrecision,
 ) -> Result<bool, LoadModelError> {
-    let device = ComputeDevice::Gpu {
-        serving: request.serving_context(precision),
-    };
-    let planned = plan_from_header(header, files, device).map(|plan| GpuPlan {
+    let serving = request.serving_context(precision);
+    let planned = plan_on_card_from_header(header, files, card_free_bytes, serving);
+    fits_on_gpu(planned, request, precision)
+}
+
+/// What a load with `serving` would hold of the card and of the budget.
+pub(crate) fn plan_on_card(
+    files: &dyn ModelFiles,
+    serving: ServingContext,
+) -> Result<GpuPlan, LoadModelError> {
+    let card = memory::gpu_card()?;
+    plan_on_card_from_header(&read_header(files)?, files, card.facts.free_bytes, serving)
+}
+
+fn plan_on_card_from_header(
+    header: &anet_gguf::GgufHeader,
+    files: &dyn ModelFiles,
+    card_free_bytes: u64,
+    serving: ServingContext,
+) -> Result<GpuPlan, LoadModelError> {
+    plan_from_header(header, files, ComputeDevice::Gpu { serving }).map(|plan| GpuPlan {
         shape: plan.shape,
         model_bytes: plan.reserved_bytes,
         kept_model_bytes: plan.held_bytes,
@@ -640,8 +657,7 @@ fn fits_on_card(
             PlannedDevice::Cpu { .. } => 0,
         },
         card_free_bytes,
-    });
-    fits_on_gpu(planned, request, precision)
+    })
 }
 
 /// The header is read through the handle the file was verified through

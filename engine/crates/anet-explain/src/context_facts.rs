@@ -6,16 +6,28 @@ use anet_lm::context::params::KvCacheType;
 use anet_lm::context::LmContext;
 use serde::{Deserialize, Serialize};
 
-use crate::memory::{CacheChoice, CachePrecision, PrecisionReason};
+use crate::memory::{self, CacheChoice, CachePrecision, PrecisionReason};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContextFacts {
     pub flash_attention: bool,
     pub cells: CellFacts,
+    /// The window of the layers that keep only its cells, and 0 where no
+    /// layer does.
+    pub window_tokens: u32,
     /// Every cache of the context, recurrent states included.
     pub cache_bytes: u64,
     /// The compute buffers of every device.
     pub compute_bytes: u64,
+}
+
+/// The cache the engine expects of a context, by its own reading of the
+/// model's header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlannedCache {
+    pub window_tokens: u32,
+    /// Every cache, recurrent states and their snapshots included.
+    pub bytes: u64,
 }
 
 /// How the attention cells of a context are stored.
@@ -54,6 +66,14 @@ impl ContextFacts {
         }
     }
 
+    /// Whether the cache is the one the engine reckons with. A larger one
+    /// was not reserved, and with another window the engine would continue a
+    /// sequence whose cells are gone.
+    pub(crate) fn cache_is(&self, planned: PlannedCache) -> bool {
+        self.window_tokens == planned.window_tokens
+            && self.cache_bytes <= memory::with_margin(planned.bytes)
+    }
+
     pub(crate) fn of(context: &LmContext<'_>) -> Self {
         // SAFETY: the context is alive, and the call only reads it.
         let facts = unsafe { anet_lm_sys::lm_ext_context_get_facts(context.as_ptr()) };
@@ -72,6 +92,7 @@ impl ContextFacts {
         Self {
             flash_attention: facts.flash_attn,
             cells,
+            window_tokens: facts.n_swa,
             cache_bytes: facts.cache_bytes,
             compute_bytes: facts.compute_bytes,
         }
@@ -113,6 +134,7 @@ mod tests {
         let facts = |flash_attention, cells| ContextFacts {
             flash_attention,
             cells,
+            window_tokens: 0,
             cache_bytes: 0,
             compute_bytes: 0,
         };
@@ -152,5 +174,26 @@ mod tests {
             assert_eq!(found.cells_are(full), is_full, "{found:?}");
             assert_eq!(found.cells_are(eight_bit), is_eight_bit, "{found:?}");
         }
+    }
+
+    #[test]
+    fn a_larger_cache_or_another_window_is_not_the_planned_cache() {
+        let found = |window_tokens, cache_bytes| ContextFacts {
+            flash_attention: true,
+            cells: CellFacts::Undescribed,
+            window_tokens,
+            cache_bytes,
+            compute_bytes: 0,
+        };
+        let planned = |window_tokens| PlannedCache {
+            window_tokens,
+            bytes: 1_000,
+        };
+        assert!(found(128, 1_000).cache_is(planned(128)));
+        assert!(found(0, 900).cache_is(planned(0)));
+        assert!(!found(128, 1_000).cache_is(planned(0)));
+        assert!(!found(0, 1_000).cache_is(planned(128)));
+        assert!(!found(64, 1_000).cache_is(planned(128)));
+        assert!(!found(0, 2_000).cache_is(planned(0)));
     }
 }

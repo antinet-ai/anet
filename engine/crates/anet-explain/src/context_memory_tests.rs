@@ -10,7 +10,8 @@ use crate::llm::{ComputeDevice, FlashAttention, Model};
 use crate::memory::{context_memory, CachePrecision, ContextLayout, ContextUse, ServingContext};
 use crate::shared_steps::SharedStepContext;
 use crate::small_models::{
-    all_loaded_on, window_and_expert_model, window_and_recurrent_model, window_model,
+    all_loaded_on, models_with_windows_of_their_own, window_and_expert_model,
+    window_and_recurrent_model, window_model, SMALL_WINDOW,
 };
 
 fn sequences(count: u32) -> NonZeroU32 {
@@ -68,6 +69,34 @@ fn a_context_on_the_cpu_takes_what_was_estimated() {
         window_and_expert_model(),
         crate::test_utils::load_test_model(),
     ]);
+}
+
+/// Whether a layer has a window is the runtime's rule for each architecture,
+/// not only what the header says (KVC-3 to KVC-5).
+#[test]
+fn the_window_is_the_one_the_runtime_uses() {
+    let [unused, named] = models_with_windows_of_their_own();
+    assert!(!unused.shape().has_window_layers());
+    assert_eq!(unused.shape().window_tokens(), 0);
+    assert_eq!(named.shape().window_tokens(), SMALL_WINDOW);
+    for model in [&unused, &named] {
+        for sequence_count in [1, 4] {
+            let flash_attention = FlashAttention::for_placement(model.placement);
+            let layout =
+                ContextLayout::chat(model.max_ctx(), sequences(sequence_count), flash_attention);
+            let estimate = context_memory(model.shape(), &layout).unwrap();
+            let facts = SharedStepContext::with_layout(model, &layout, 0, flash_attention)
+                .expect("the context is made")
+                .facts();
+            let architecture = &model.shape().architecture;
+            assert_eq!(
+                facts.window_tokens,
+                model.shape().window_tokens(),
+                "{architecture}"
+            );
+            assert_eq!(estimate.cache(), facts.cache_bytes, "{architecture}");
+        }
+    }
 }
 
 /// Runs only where `ANET_TEST_GPU` is set, on a machine whose GPU the

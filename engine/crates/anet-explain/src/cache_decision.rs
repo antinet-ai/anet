@@ -156,6 +156,37 @@ pub fn decide_cache(
     }
 }
 
+/// Refuses a load whose weights and cache together are more than the card
+/// has free, before a weight is read (KVC-8).
+pub fn check_card(
+    files: &dyn ModelFiles,
+    request: &CacheRequest,
+    precision: CachePrecision,
+) -> Result<(), LoadModelError> {
+    let serving = request.serving_context(precision);
+    match card_shortfall(&llm::plan_on_card(files, serving)?, serving)? {
+        Some(shortfall) => Err(shortfall.into()),
+        None => Ok(()),
+    }
+}
+
+fn card_shortfall(
+    plan: &llm::GpuPlan,
+    serving: ServingContext,
+) -> Result<Option<MemoryError>, MemoryError> {
+    let context =
+        memory::plan_serving_context(&plan.shape, serving, FlashAttention::ChosenByRuntime)?;
+    let needed = plan
+        .card_weight_bytes
+        .saturating_add(context.memory.cache());
+    Ok(
+        (needed > plan.card_free_bytes).then_some(MemoryError::InsufficientGpuMemory {
+            required_gb: needed as f64 / 1e9,
+            available_gb: plan.card_free_bytes as f64 / 1e9,
+        }),
+    )
+}
+
 /// Whether a load that would be planned as `planned` passes the checks of
 /// the card and the budget.
 pub(crate) fn fits_on_gpu(
@@ -172,12 +203,7 @@ pub(crate) fn fits_on_gpu(
         Err(error) => return Err(error),
     };
     let serving = request.serving_context(precision);
-    let context =
-        memory::plan_serving_context(&plan.shape, serving, FlashAttention::ChosenByRuntime)?;
-    let on_card = plan
-        .card_weight_bytes
-        .saturating_add(context.memory.cache());
-    if on_card > plan.card_free_bytes {
+    if card_shortfall(&plan, serving)?.is_some() {
         return Ok(false);
     }
     let reservation = LoadReservation::of(

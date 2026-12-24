@@ -143,6 +143,10 @@ struct lm_context_facts {
     bool      rotates_k;
     bool      rotates_v;
 
+    // The window of the layers that keep only the cells of their sliding window, and 0 where no
+    // layer of the context does.
+    uint32_t n_swa;
+
     // All caches of the context, recurrent states included.
     uint64_t cache_bytes;
     // The compute buffers of all backends.

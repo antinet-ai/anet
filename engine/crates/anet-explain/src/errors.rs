@@ -180,6 +180,12 @@ pub enum InitWorkerError {
         found: crate::context_facts::ContextFacts,
     },
 
+    #[error("The engine planned this model's cache as {planned:?}, and the runtime made it as {found:?}. Answers could be wrong or take more memory than was reserved, so the model is not loaded")]
+    CacheNotAsPlanned {
+        planned: crate::context_facts::PlannedCache,
+        found: crate::context_facts::ContextFacts,
+    },
+
     #[error(
         "Could not put the inference worker in the idle scheduling class, so it refuses to run: {0}"
     )]

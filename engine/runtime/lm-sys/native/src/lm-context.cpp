@@ -4190,6 +4190,9 @@ lm_context_facts lm_context_get_facts(const lm_context * ctx) {
     const auto add_iswa = [&](const lm_kv_cache_iswa * iswa) {
         caches.push_back(iswa->get_base());
         caches.push_back(iswa->get_swa());
+        if (!iswa->get_swa()->get_layer_ids().empty()) {
+            facts.n_swa = ctx->get_model().hparams.n_swa;
+        }
     };
 
     if (const auto * kv = dynamic_cast<const lm_kv_cache *>(memory)) {

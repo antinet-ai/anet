@@ -478,6 +478,7 @@ extern "C" struct lm_ext_context_facts lm_ext_context_get_facts(const struct lm_
     res.type_v        = facts.type_v;
     res.rotates_k     = facts.rotates_k;
     res.rotates_v     = facts.rotates_v;
+    res.n_swa         = facts.n_swa;
     res.cache_bytes   = facts.cache_bytes;
     res.compute_bytes = facts.compute_bytes;
     return res;
