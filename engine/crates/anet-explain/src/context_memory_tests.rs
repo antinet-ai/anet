@@ -4,10 +4,15 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use anet_gguf::TensorType;
+
 use crate::context_facts::CellFacts;
 use crate::errors::InitWorkerError;
 use crate::llm::{ComputeDevice, FlashAttention, Model};
-use crate::memory::{context_memory, CachePrecision, ContextLayout, ContextUse, ServingContext};
+use crate::memory::precision::tensor_type;
+use crate::memory::{
+    context_memory, gpu_card, CachePrecision, ContextLayout, ContextUse, ModelShape, ServingContext,
+};
 use crate::shared_steps::SharedStepContext;
 use crate::small_models::{
     all_loaded_on, models_with_windows_of_their_own, window_and_expert_model,
@@ -18,9 +23,51 @@ fn sequences(count: u32) -> NonZeroU32 {
     NonZeroU32::new(count).expect("at least one sequence")
 }
 
+/// `MATRIX_ROW_PADDING` of the runtime's CUDA backend, in values.
+const CUDA_ROW_VALUES: u64 = 512;
+/// What the CUDA backend rounds the size of every tensor up to, in bytes.
+const CUDA_TENSOR_ALIGNMENT: u64 = 128;
+
+/// What the CUDA backend allocates for a cache tensor beyond its cells:
+/// room to read the last row of a quantized tensor as if it were a multiple
+/// of [`CUDA_ROW_VALUES`] long (`anet_backend_cuda_buffer_type_get_alloc_size`).
+/// The cells themselves come in blocks of 256 rows and are aligned already.
+fn cuda_padding(cell_type: TensorType, row_values: u64) -> u64 {
+    if cell_type == TensorType::F16 {
+        return 0;
+    }
+    let missing_values = row_values.next_multiple_of(CUDA_ROW_VALUES) - row_values;
+    cell_type
+        .row_size(missing_values)
+        .expect("whole blocks are missing")
+        .next_multiple_of(CUDA_TENSOR_ALIGNMENT)
+}
+
+fn cuda_cache_padding(shape: &ModelShape, precision: CachePrecision) -> u64 {
+    let cell_type = tensor_type(precision);
+    (0..shape.n_layer)
+        .filter(|layer| shape.kv_layer(*layer))
+        .map(|layer| {
+            let heads = u64::from(shape.n_head_kv[layer as usize]);
+            [shape.head_k(layer), shape.head_v(layer)]
+                .map(|head| cuda_padding(cell_type, u64::from(head) * heads))
+                .iter()
+                .sum::<u64>()
+        })
+        .sum()
+}
+
+#[test]
+fn the_cuda_padding_fills_the_last_row_of_a_quantized_tensor() {
+    for (row_values, padding) in [(64, 512), (128, 512), (256, 384), (512, 0), (1_536, 0)] {
+        assert_eq!(cuda_padding(TensorType::Q8_0, row_values), padding);
+        assert_eq!(cuda_padding(TensorType::F16, row_values), 0);
+    }
+}
+
 /// Compares the estimate with the runtime's figures for each model, at a
 /// short and a long context, with one sequence and with four.
-fn assert_estimates_hold(models: &[Arc<Model>]) {
+fn assert_estimates_hold(models: &[Arc<Model>], is_on_cuda: bool) {
     for model in models {
         for tokens in [2_048, model.max_ctx().min(32_768)] {
             for (sequence_count, precision) in [
@@ -45,7 +92,12 @@ fn assert_estimates_hold(models: &[Arc<Model>]) {
                 );
                 println!("{case}");
                 assert!(facts.flash_attention, "{case}");
-                assert_eq!(estimate.cache(), facts.cache_bytes, "{case}");
+                let padding = if is_on_cuda {
+                    cuda_cache_padding(model.shape(), precision)
+                } else {
+                    0
+                };
+                assert_eq!(estimate.cache() + padding, facts.cache_bytes, "{case}");
                 assert!(estimate.compute >= facts.compute_bytes, "{case}");
                 assert_eq!(
                     facts.cells,
@@ -63,12 +115,15 @@ fn assert_estimates_hold(models: &[Arc<Model>]) {
 
 #[test]
 fn a_context_on_the_cpu_takes_what_was_estimated() {
-    assert_estimates_hold(&[
-        window_model(),
-        window_and_recurrent_model(),
-        window_and_expert_model(),
-        crate::test_utils::load_test_model(),
-    ]);
+    assert_estimates_hold(
+        &[
+            window_model(),
+            window_and_recurrent_model(),
+            window_and_expert_model(),
+            crate::test_utils::load_test_model(),
+        ],
+        false,
+    );
 }
 
 /// Whether a layer has a window is the runtime's rule for each architecture,
@@ -121,7 +176,8 @@ fn a_context_on_a_gpu_takes_what_was_estimated() {
         std::path::Path::new(&crate::test_utils::test_model_path()),
         "the test model",
     ));
-    assert_estimates_hold(&models);
+    let backend = gpu_card().expect("the GPU is found").backend;
+    assert_estimates_hold(&models, backend == "CUDA");
 }
 
 fn without_flash_attention(model: &Model) -> Result<SharedStepContext<'_>, InitWorkerError> {
