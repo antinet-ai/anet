@@ -29,7 +29,12 @@ pub async fn connect(options: &Options, command: &[String]) -> Result<(), CliErr
         .iter()
         .map(|path| whole_path(path))
         .collect::<Result<Vec<_>, _>>()?;
-    let wanted = json!({ "command": whole_command(command)?, "reads": reads, "users": users });
+    let wanted = json!({
+        "command": whole_command(command)?,
+        "reads": reads,
+        "users": users,
+        "may_change": options.may_change,
+    });
     ensure_own_service(options).await?;
     let connected = connect_to_service(options)
         .await?

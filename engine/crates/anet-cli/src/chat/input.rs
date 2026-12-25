@@ -47,6 +47,15 @@ impl TerminalInput {
         })
     }
 
+    /// Forgets everything typed so far, so that it answers nothing that was
+    /// not on the screen yet.
+    pub fn forget_typed(&mut self) -> io::Result<()> {
+        if self.asked && self.lines.try_recv().is_ok() {
+            self.asked = false;
+        }
+        crate::screen::forget_typed_ahead()
+    }
+
     /// The next line. Safe to cancel: the line then comes on the next call.
     pub async fn next_line(&mut self) -> io::Result<TypedLine> {
         if !self.asked {

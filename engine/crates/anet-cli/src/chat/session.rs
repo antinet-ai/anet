@@ -123,7 +123,7 @@ impl Session<'_> {
                 ))?,
                 Command::Say(message) => {
                     if let Some(model) = self.model_for_message().await? {
-                        self.turn(&model, message).await?;
+                        self.turn(&model, message, &mut input).await?;
                     }
                 }
             }

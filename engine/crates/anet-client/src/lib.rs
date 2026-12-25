@@ -37,7 +37,7 @@ pub use chat::{
 pub use connection::{ConnectOptions, DEFAULT_SOCKET, ServiceStream, open_service};
 pub use decisions::{Action, Decision, Explanation};
 pub use errors::AnetError;
-pub use evidence::{Evidence, EvidenceSource};
+pub use evidence::{Evidence, EvidenceOfChange, EvidenceSource};
 pub use import::{ModelImport, ModelSource, ModelSourcePart};
 pub use rerank::{RerankDocument, RerankRequest, RerankResult, RerankUsage, Reranked};
 pub use site_home::{default_pulls_folder, default_site_home};
@@ -436,6 +436,63 @@ impl Client {
         )
         .await?;
         Ok(())
+    }
+
+    /// The changes that answers to this caller prepared, waiting, made or
+    /// over (specs/0177). Taken over the site's own socket only on a
+    /// personal site.
+    pub async fn changes(&mut self) -> Result<serde_json::Value, AnetError> {
+        self.request_json("GET", "/v1/changes", None).await
+    }
+
+    /// One waiting change with all its contents: its `text`, and the
+    /// `digest` that a decision on it names.
+    pub async fn change(&mut self, number: u64) -> Result<serde_json::Value, AnetError> {
+        let route = format!("/v1/changes/{number}");
+        self.request_json("GET", &route, None).await
+    }
+
+    /// What taking a made change back would do, as [`Self::change`] shows it.
+    pub async fn change_undo(&mut self, number: u64) -> Result<serde_json::Value, AnetError> {
+        let route = format!("/v1/changes/{number}/undo");
+        self.request_json("GET", &route, None).await
+    }
+
+    /// Makes the change that was shown under `digest`.
+    pub async fn approve_change(
+        &mut self,
+        number: u64,
+        digest: &str,
+    ) -> Result<serde_json::Value, AnetError> {
+        self.decide_on_change(number, "approve", digest).await
+    }
+
+    pub async fn decline_change(
+        &mut self,
+        number: u64,
+        digest: &str,
+    ) -> Result<serde_json::Value, AnetError> {
+        self.decide_on_change(number, "decline", digest).await
+    }
+
+    /// Takes back the made change that was shown under `digest`.
+    pub async fn undo_change(
+        &mut self,
+        number: u64,
+        digest: &str,
+    ) -> Result<serde_json::Value, AnetError> {
+        self.decide_on_change(number, "undo", digest).await
+    }
+
+    async fn decide_on_change(
+        &mut self,
+        number: u64,
+        decision: &str,
+        digest: &str,
+    ) -> Result<serde_json::Value, AnetError> {
+        let route = format!("/v1/changes/{number}/{decision}");
+        let shown = serde_json::json!({ "digest": digest });
+        self.request_json("POST", &route, Some(&shown)).await
     }
 
     /// Opens the address for editors on the service's machine, moves it to

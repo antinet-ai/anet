@@ -178,17 +178,21 @@ site key.",
         name: "connect",
         purpose: "let models answer from a folder, a database or a program",
         usage: &[
-            "connect <folder or database file> [--name <name>] [--for <who>]...",
+            "connect <folder or database file> [--name <name>] [--for <who>]... [--may-change]",
             "connect <name> [--read <folder>]... [--for <who>]... -- <program> [arguments]",
         ],
         explanation: "\
-Connects a folder of text files or a SQLite database file, to read and never to
-change. A model that can call tools then looks things up in it when a question
+Connects a folder of text files or a SQLite database file, to read and, unless
+you add --may-change, never to change. A model that can call tools then looks things up in it when a question
 needs it, from every app that uses this site, and nothing leaves this machine.
 The connection is named after the folder or file unless --name gives a name.
 It is yours alone unless --for names a person, a program or everyone; connecting
 the same folder again with --for changes who may use it. Hidden files, links and
 files that are not text are left out.
+
+With --may-change a model can prepare a new file or an edit in the folder.
+Nothing is changed until you have seen all of it in `anet changes` and said yes,
+and `anet undo` takes it back. Databases cannot be changed yet.
 
 What follows -- is a program of this computer that speaks the Model Context
 Protocol over its input and output. It runs without the network and reads only
@@ -211,6 +215,27 @@ it until `anet approve` shows you the change and you agree.",
         explanation: "\
 Forgets the connection and ends its program. The folder, database or program
 itself stays as it is.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "changes",
+        purpose: "see what a model wants to change, and decide",
+        usage: &["changes"],
+        explanation: "\
+Shows each change that waits for you, whole, and asks whether to make it. Only y
+or yes makes it; Enter declines it, and Ctrl-C leaves it for later. A change
+that nobody decides on ends after 7 days. Without a terminal it only lists what
+waits.",
+        in_prompt: true,
+    },
+    CommandHelp {
+        name: "undo",
+        purpose: "take back a change you said yes to",
+        usage: &["undo [number]"],
+        explanation: "\
+Lists the changes that were made; with a number it shows what taking that one
+back would do, and asks. A change can be taken back for 30 days, while nothing
+else has been written to the same file since.",
         in_prompt: true,
     },
     CommandHelp {

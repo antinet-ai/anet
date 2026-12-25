@@ -201,3 +201,34 @@ fn what_must_not_be_connected_is_refused_with_the_reason() {
     assert!(said.contains("notes"), "{said}");
     assert!(site.done(&["connections"]).lines().count() == 2);
 }
+
+/// CHG-1, CHG-14 of specs/0177, as far as it goes without a terminal.
+#[test]
+fn a_folder_is_connected_to_change_and_nothing_is_decided_without_a_terminal() {
+    let site = Site::new();
+    let notes = site.folder("notes");
+    std::fs::write(notes.join("shopping.txt"), "milk\n").unwrap();
+    let connected = site.done(&["connect", "notes", "--may-change"]);
+    let who = "a change is made only when you say yes to it in `anet changes`";
+    assert!(connected.contains(who), "{connected}");
+    assert!(site.done(&["connections"]).contains("with a yes"));
+
+    assert!(site.done(&["changes"]).contains("no changes wait"));
+    assert!(site.done(&["undo"]).contains("no change was made"));
+    assert!(
+        site.refused(&["undo", "1"])
+            .contains("there is no change 1")
+    );
+    assert!(site.refused(&["undo", "first"]).contains("not the number"));
+    assert!(site.refused(&["changes", "1"]).contains("takes no number"));
+
+    let read_only = site.done(&["connect", "notes"]);
+    assert!(!read_only.contains("anet changes"), "{read_only}");
+    let listed = site.done(&["connections"]);
+    assert!(listed.contains("never"), "{listed}");
+
+    let refused = site.refused(&["connect", text(site.workspace.path()), "--may-change"]);
+    assert!(refused.contains("anet's own files"), "{refused}");
+    let refused = site.refused(&["connect", "cat", "--may-change", "--", "/bin/cat"]);
+    assert!(refused.contains("folder"), "{refused}");
+}

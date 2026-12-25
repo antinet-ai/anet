@@ -11,7 +11,7 @@ use anet_connections::{HelperProgram, ProgramCap};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-const CONNECT_USAGE: &str = "anet connect takes one folder or database file: `anet connect <path> [--name <name>] [--for <who>]...`; a program follows `--`: `anet connect <name> -- <program> [arguments]`";
+const CONNECT_USAGE: &str = "anet connect takes one folder or database file: `anet connect <path> [--name <name>] [--for <who>]... [--may-change]`; a program follows `--`: `anet connect <name> -- <program> [arguments]`";
 const EVERYONE: &str = "everyone";
 /// The role this executable starts itself in to read a connected database.
 /// It is not for people, so no help names it.
@@ -89,7 +89,10 @@ pub async fn connect(arguments: &[String]) -> Result<(), CliError> {
     ensure_own_service(&options).await?;
     let connected = connect_to_service(&options)
         .await?
-        .set_connection(&name, &path, users.as_ref())
+        .put_connection(
+            &name,
+            &json!({ "path": path, "users": users, "may_change": options.may_change }),
+        )
         .await?;
     print_line(connected_text(
         &connected,
@@ -117,6 +120,11 @@ pub async fn connections(arguments: &[String]) -> Result<(), CliError> {
                 text_of(connection, "kind"),
                 users_of(connection),
                 tools_of(connection),
+                if connection["may_change"] == true {
+                    "with a yes".to_string()
+                } else {
+                    "never".to_string()
+                },
                 if connection["command"].is_array() {
                     connected_programs::command_of(connection)
                 } else {
@@ -125,7 +133,10 @@ pub async fn connections(arguments: &[String]) -> Result<(), CliError> {
             ]
         })
         .collect();
-    print_line(table(&["NAME", "KIND", "FOR", "TOOLS", "WHERE"], &rows))?;
+    print_line(table(
+        &["NAME", "KIND", "FOR", "TOOLS", "CHANGES", "WHERE"],
+        &rows,
+    ))?;
     for connection in &connections {
         if connection["problem"].is_string() {
             print_line(format!(
@@ -224,6 +235,17 @@ fn connected_text(connected: &Value, is_personal: bool) -> String {
         }
     }
     lines.push(users_line(connected, is_personal));
+    if connected["may_change"] == true {
+        let who = if is_personal {
+            "you say"
+        } else {
+            "the person who asked for it says"
+        };
+        lines.push(format!(
+            "models may prepare changes to it, and a change is made only when {who} yes to it in \
+             `anet changes`"
+        ));
+    }
     lines.join("\n")
 }
 

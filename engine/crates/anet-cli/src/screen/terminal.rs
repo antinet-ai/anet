@@ -77,7 +77,24 @@ fn steers_the_terminal(character: char) -> bool {
 /// The width of the terminal behind stdout; `None` for a pipe, a file or a
 /// terminal that reports no size.
 pub fn stdout_columns() -> Option<usize> {
-    platform::stdout_columns().filter(|columns| *columns > 0)
+    stdout_size().map(|size| size.columns)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalSize {
+    pub columns: usize,
+    pub rows: usize,
+}
+
+/// `None` as for [`stdout_columns`].
+pub fn stdout_size() -> Option<TerminalSize> {
+    platform::stdout_size().filter(|size| size.columns > 0)
+}
+
+/// Forgets what was typed and not read yet, so that it cannot answer a
+/// question that was not on the screen then.
+pub fn forget_typed_ahead() -> std::io::Result<()> {
+    platform::forget_typed_ahead()
 }
 
 #[cfg(unix)]
@@ -91,9 +108,17 @@ mod platform {
         true
     }
 
-    pub fn stdout_columns() -> Option<usize> {
+    pub fn stdout_size() -> Option<super::TerminalSize> {
         let size = rustix::termios::tcgetwinsize(std::io::stdout()).ok()?;
-        Some(usize::from(size.ws_col))
+        Some(super::TerminalSize {
+            columns: usize::from(size.ws_col),
+            rows: usize::from(size.ws_row),
+        })
+    }
+
+    pub fn forget_typed_ahead() -> std::io::Result<()> {
+        rustix::termios::tcflush(std::io::stdin(), rustix::termios::QueueSelector::IFlush)?;
+        Ok(())
     }
 }
 
@@ -101,9 +126,9 @@ mod platform {
 mod platform {
     use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Console::{
-        CONSOLE_SCREEN_BUFFER_INFO, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
-        GetConsoleScreenBufferInfo, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
-        SetConsoleMode,
+        CONSOLE_SCREEN_BUFFER_INFO, ENABLE_VIRTUAL_TERMINAL_PROCESSING, FlushConsoleInputBuffer,
+        GetConsoleMode, GetConsoleScreenBufferInfo, GetStdHandle, STD_ERROR_HANDLE,
+        STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode,
     };
 
     pub enum Stream {
@@ -134,7 +159,15 @@ mod platform {
         switched_on != 0
     }
 
-    pub fn stdout_columns() -> Option<usize> {
+    pub fn forget_typed_ahead() -> std::io::Result<()> {
+        let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        if unsafe { FlushConsoleInputBuffer(handle) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn stdout_size() -> Option<super::TerminalSize> {
         let handle = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             return None;
@@ -144,7 +177,11 @@ mod platform {
             return None;
         }
         let width = i32::from(info.srWindow.Right) - i32::from(info.srWindow.Left) + 1;
-        usize::try_from(width).ok()
+        let height = i32::from(info.srWindow.Bottom) - i32::from(info.srWindow.Top) + 1;
+        Some(super::TerminalSize {
+            columns: usize::try_from(width).ok()?,
+            rows: usize::try_from(height).ok()?,
+        })
     }
 }
 

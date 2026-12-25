@@ -7,7 +7,8 @@ use anet_client::{Evidence, EvidenceSource};
 /// place is named once, in the order the answer first read it.
 pub(super) fn sources_text(evidence: &[Evidence]) -> Option<String> {
     let mut places: Vec<(String, Found)> = Vec::new();
-    for call in evidence {
+    let reads = evidence.iter().filter(|call| call.change.is_none());
+    for call in reads {
         let name = &call.connection;
         if let Some(error) = &call.error {
             add(
@@ -126,6 +127,8 @@ mod tests {
             sources,
             result_sha256: String::new(),
             was_cut: false,
+            sees_prepared_change: false,
+            change: None,
             error: error.map(str::to_string),
         }
     }

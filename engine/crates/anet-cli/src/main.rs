@@ -5,6 +5,8 @@
 
 mod accounts;
 mod budget;
+mod change_question;
+mod changes;
 mod chat;
 mod code;
 mod connected_programs;
@@ -231,6 +233,8 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
         "connections" => connections::connections(rest).await,
         "approve" => connected_programs::approve(rest).await,
         "disconnect" => connections::disconnect(rest).await,
+        "changes" => changes::changes(rest).await,
+        "undo" => changes::undo(rest).await,
         "editor" => editor::editor(rest).await,
         "rerank" => rerank(rest).await,
         "board" => board(rest).await,
@@ -340,6 +344,8 @@ struct Options {
     account: Option<String>,
     /// `anet connect --for`: who may use the connection.
     users: Vec<String>,
+    /// `anet connect --may-change`: answers may prepare changes to it.
+    may_change: bool,
     /// Folders a connected program may read, with `anet connect`.
     reads: Vec<PathBuf>,
     /// Approves without asking, for `anet approve` in a script.
@@ -450,6 +456,7 @@ impl Options {
                 "--home" => options.home = Some(PathBuf::from(value("--home")?)),
                 "--admin" => options.admin = Some(value("--admin")?),
                 "--for" => options.users.push(value("--for")?),
+                "--may-change" => options.may_change = true,
                 "--read" => options.reads.push(PathBuf::from(value("--read")?)),
                 "--yes" => options.yes = true,
                 "--port" => options.port = Some(parse_number("--port", &value("--port")?)?),

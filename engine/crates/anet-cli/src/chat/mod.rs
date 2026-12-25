@@ -13,6 +13,7 @@ mod session;
 mod sources;
 mod turn;
 
+use crate::changes::is_at_a_terminal;
 use crate::output::stdout_error;
 use crate::screen::Output;
 use crate::service_control::ensure_site;
@@ -21,11 +22,13 @@ use anet_client::{Client, Evidence};
 use conversation::Conversation;
 pub use interrupts::Interrupts;
 use session::{Opening, Session};
+use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use turn::Reply;
 
-pub use input::PipedMessageError;
+pub use input::{PipedMessageError, TerminalInput, TypedLine};
+pub use turn::keeps_the_connection;
 
 enum Asking {
     /// `anet chat <model> <prompt>`.
@@ -131,11 +134,28 @@ async fn one_message(
         } => {
             session.say_notes(&answer, cut, reasoned);
             session.say_cache_notice(model).await;
-            say_sources(&evidence)
+            say_sources(&evidence)?;
+            if changes_to_decide_on(&evidence).is_empty() {
+                return Ok(());
+            }
+            let mut input = TerminalInput::start().map_err(terminal_error("read"))?;
+            session.decide_on_changes(&evidence, &mut input).await
         }
         Reply::Stopped { .. } => Err(CliError::Interrupted),
         Reply::Failed(error) => Err(error),
     }
+}
+
+/// The changes an answer prepared, where the person can be asked about them
+/// here.
+fn changes_to_decide_on(evidence: &[Evidence]) -> Vec<u64> {
+    if !is_at_a_terminal() {
+        return Vec::new();
+    }
+    let numbers = evidence
+        .iter()
+        .filter_map(|call| call.change.as_ref()?.number);
+    numbers.collect::<BTreeSet<u64>>().into_iter().collect()
 }
 
 /// The sources of an answer read from the site's connections, under it.
@@ -171,7 +191,7 @@ fn write_out(text: &str) -> Result<(), CliError> {
         .map_err(stdout_error)
 }
 
-fn terminal_error(action: &'static str) -> impl FnOnce(std::io::Error) -> CliError {
+pub fn terminal_error(action: &'static str) -> impl FnOnce(std::io::Error) -> CliError {
     move |source| CliError::Io {
         action,
         path: PathBuf::from("the terminal"),

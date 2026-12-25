@@ -1,10 +1,13 @@
 //! One message and its streamed answer (TCH-7 to TCH-10, TCH-13, TCH-16).
 
+use super::input::TerminalInput;
 use super::interrupts::Interrupts;
 use super::printer::ReplyPrinter;
 use super::session::Session;
-use super::{say_sources, stdout_error, terminal_error, write_out};
+use super::{changes_to_decide_on, say_sources, stdout_error, terminal_error, write_out};
 use crate::CliError;
+use crate::change_question::AtTerminal;
+use crate::changes::decide_on;
 use crate::models::cache_notice;
 use crate::screen::LiveLine;
 use anet_client::{AnetError, ChatRequest, Client, Evidence};
@@ -31,7 +34,12 @@ pub(super) enum Reply {
 impl Session<'_> {
     /// One message of the conversation to `model`. Only a broken terminal
     /// ends the chat; a failed request is said and the conversation goes on.
-    pub(super) async fn turn(&mut self, model: &str, message: &str) -> Result<(), CliError> {
+    pub(super) async fn turn(
+        &mut self,
+        model: &str,
+        message: &str,
+        input: &mut TerminalInput,
+    ) -> Result<(), CliError> {
         match self.ask(model, message).await? {
             Reply::Finished {
                 answer,
@@ -43,6 +51,7 @@ impl Session<'_> {
                 self.say_cache_notice(model).await;
                 say_sources(&evidence)?;
                 self.conversation.keep(message, answer);
+                self.decide_on_changes(&evidence, input).await?;
             }
             Reply::Stopped { answer } => {
                 if self.served_by_a_board {
@@ -71,6 +80,37 @@ impl Session<'_> {
             Reply::Failed(error) => eprintln!("anet: {error}"),
         }
         write_out("\n")
+    }
+
+    /// Asks about each change the answer prepared, right below it (specs/0177,
+    /// CHG-14). A failure is said, and the conversation goes on.
+    pub(super) async fn decide_on_changes(
+        &mut self,
+        evidence: &[Evidence],
+        input: &mut TerminalInput,
+    ) -> Result<(), CliError> {
+        let numbers = changes_to_decide_on(evidence);
+        if numbers.is_empty() {
+            return Ok(());
+        }
+        write_out("\n")?;
+        let mut client = match self.take_client().await {
+            Ok(client) => client,
+            Err(error) => {
+                eprintln!("anet: {error}");
+                return Ok(());
+            }
+        };
+        let mut person = AtTerminal {
+            input,
+            interrupts: &mut self.interrupts,
+        };
+        match decide_on(&mut client, &mut person, &numbers).await {
+            Ok(()) => self.client = Some(client),
+            Err(error @ CliError::Client(_)) => eprintln!("anet: {error}"),
+            Err(error) => return Err(error),
+        }
+        Ok(())
     }
 
     /// The request for `message` with the conversation so far, its answer
@@ -150,7 +190,7 @@ impl Session<'_> {
 
 /// A refusal, or an error found before anything was sent, leaves the
 /// connection usable; any other failure may have ended it.
-pub(super) fn keeps_the_connection(error: &CliError) -> bool {
+pub fn keeps_the_connection(error: &CliError) -> bool {
     matches!(
         error,
         CliError::Client(AnetError::Refused { .. } | AnetError::Request(_))

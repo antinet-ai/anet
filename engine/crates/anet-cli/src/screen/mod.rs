@@ -12,4 +12,6 @@ pub use layout::{ScreenFacts, write_chat_header, write_prompt_screen, write_star
 pub use live_line::LiveLine;
 pub use machine::machine_line;
 pub use progress::DownloadProgress;
-pub use terminal::{Output, printable, stdout_columns};
+pub use terminal::{
+    Output, TerminalSize, forget_typed_ahead, printable, stdout_columns, stdout_size,
+};
