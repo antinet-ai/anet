@@ -27,6 +27,7 @@ const LEAST_REUSED: u64 = 95;
 /// serves; others need the state that ends where the document does as well.
 const STATES_OF_A_DENSE_MODEL: u32 = 1;
 const STATES_OF_OTHER_MODELS: u32 = 3;
+const OWNER: &str = "coverage";
 
 /// An engine that answers one request at a time, with its cache at
 /// `precision`.
@@ -124,10 +125,28 @@ fn history_of(document: &Document) -> Vec<Message> {
     ]
 }
 
+/// The question as the model reads it. A model that goes on from a stored
+/// state only at its end needs one that ends where the questions part. A
+/// letter for each lets them all part at one place, where kinds of questions
+/// with a longer start in common would each need a state, and the store
+/// drops the document's for them.
+fn asked(document: &Document, number: usize, question: &Question) -> Result<String, CoverageError> {
+    if document.text.is_empty() {
+        return Ok(question.text.clone());
+    }
+    let letter = ('A'..='Z').nth(number).ok_or_else(|| {
+        site_error(
+            "questions",
+            format!("there is no letter for question {}", number + 1),
+        )
+    })?;
+    Ok(format!("Question {letter}: {}", question.text))
+}
+
 fn request_for(
     settings: TaskSettings,
     history: Vec<Message>,
-    question: &Question,
+    user_message: String,
 ) -> CompletionRequest {
     let sampler_config = SamplerConfig::new().sample(SampleStep::Greedy);
     let (sampler_config, template_variables) = match settings.thinking {
@@ -141,7 +160,7 @@ fn request_for(
     CompletionRequest {
         system_prompt: None,
         history,
-        user_message: question.text.clone(),
+        user_message,
         tools: None,
         media: Vec::new(),
         sampler_config,
@@ -149,7 +168,7 @@ fn request_for(
         template_variables,
         fresh_context: false,
         refuse_without_room_for: NonZeroU32::new(settings.longest_answer),
-        owner: "coverage".to_string(),
+        owner: OWNER.to_string(),
     }
 }
 
@@ -170,7 +189,11 @@ pub(super) async fn ensure_askable(
             Vec::new()
         };
         let tokens = engine
-            .count(request_for(settings, history, question))
+            .count(request_for(
+                settings,
+                history,
+                asked(document, number, question)?,
+            ))
             .await
             .map_err(|_| site_error("count", "the engine went away"))?
             .map_err(|error| site_error("count", error_kind(&error)))?;
@@ -202,10 +225,17 @@ pub(super) async fn answers(
     document_tokens: u32,
     document: &Document,
 ) -> Result<Vec<Answer>, CoverageError> {
+    // A short start in common with the last document would be stored in place
+    // of this one's state, and the second question would read it all again.
+    engine.forget_owner(OWNER);
     let history = history_of(document);
     let mut results = Vec::with_capacity(document.questions.len());
-    for question in &document.questions {
-        let request = request_for(settings, history.clone(), question);
+    for (number, question) in document.questions.iter().enumerate() {
+        let request = request_for(
+            settings,
+            history.clone(),
+            asked(document, number, question)?,
+        );
         let answer = answer(engine, request, question).await?;
         if results.len() >= QUESTIONS_THAT_MAY_READ
             && !is_reused(answer.cached_tokens, document_tokens)
@@ -284,6 +314,7 @@ async fn answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache_precision::documents::QUESTIONS_OF_A_DOCUMENT;
     use anet_explain::llm::WriteOutput;
 
     #[tokio::test]
@@ -326,6 +357,25 @@ mod tests {
         );
         assert!(failed(GenerationFailure::EndedUnfinished).is_err());
         assert!(failed(GenerationFailure::Interrupted("full".to_string())).is_err());
+    }
+
+    #[test]
+    fn questions_about_a_document_part_at_their_letter() {
+        let question = Question {
+            text: "What is it?".to_string(),
+            expected: crate::cache_precision::items::Expected::Numbers(vec![1]),
+        };
+        let mut document = Document {
+            text: "A text.".to_string(),
+            questions: Vec::new(),
+        };
+        let first = asked(&document, 0, &question).unwrap();
+        let last = asked(&document, QUESTIONS_OF_A_DOCUMENT - 1, &question).unwrap();
+        assert_eq!(first, "Question A: What is it?");
+        assert_eq!(last, "Question X: What is it?");
+        assert!(asked(&document, 26, &question).is_err());
+        document.text.clear();
+        assert_eq!(asked(&document, 26, &question).unwrap(), "What is it?");
     }
 
     #[test]
