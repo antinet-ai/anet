@@ -1,0 +1,26 @@
+[package]
+name = "anet-changes-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+anet-changes = { path = ".." }
+anet-connections = { path = "../../anet-connections" }
+chrono = { version = "0.4.39", default-features = false }
+libfuzzer-sys = "0.4.10"
+
+# The fuzz crate needs a nightly toolchain, so it stays out of the engine
+# workspace and its stable builds.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "change_view"
+path = "fuzz_targets/change_view.rs"
+test = false
+doc = false
+bench = false
