@@ -2,11 +2,12 @@
 //! reading order or stays unseen (specs/0177, CHG-16).
 
 use std::fmt::Write;
+use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_security::confusable_detection::skeleton;
 
 /// Characters that take no room, none that can be told from a space, or the
-/// room of the letter they are drawn over, and that the standard library
-/// counts as printable.
+/// room of the letter they are drawn over, though their category is one of
+/// letters, marks or symbols.
 const UNSEEN: [(u32, u32); 14] = [
     (0x0334, 0x0338),
     (0x034F, 0x034F),
@@ -48,13 +49,19 @@ fn is_seen(character: char) -> bool {
     {
         return false;
     }
-    if matches!(character, '\'' | '"' | '\\') {
-        return true;
-    }
-    // A character that follows a letter is escaped only where it cannot be printed, so marks that
-    // belong to a letter stay as they are.
-    let after_a_letter: String = ['a', character].iter().collect();
-    !after_a_letter.escape_debug().any(|shown| shown == '\\')
+    // Not the standard library's debug form: which marks it escapes differs between compilers.
+    character == ' '
+        || !matches!(
+            get_general_category(character),
+            GeneralCategory::Control
+                | GeneralCategory::Format
+                | GeneralCategory::Surrogate
+                | GeneralCategory::PrivateUse
+                | GeneralCategory::Unassigned
+                | GeneralCategory::LineSeparator
+                | GeneralCategory::ParagraphSeparator
+                | GeneralCategory::SpaceSeparator
+        )
 }
 
 fn push_code(shown: &mut String, character: char) {
@@ -124,6 +131,7 @@ mod tests {
             ("a\u{fe0f}\u{3164}", "a<U+FE0F><U+3164>"),
             ("\u{e0041}", "<U+E0041>"),
             ("a\u{336}\u{20dd}", "a<U+0336><U+20DD>"),
+            ("a\u{2028}\u{e000}\u{378}", "a<U+2028><U+E000><U+0378>"),
             ("pay\u{16fe4}\u{1d159}", "pay<U+16FE4><U+1D159>"),
         ] {
             assert_eq!(visible(text), shown);

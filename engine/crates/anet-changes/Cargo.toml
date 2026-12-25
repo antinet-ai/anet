@@ -16,6 +16,7 @@ chrono = { version = "0.4.39", default-features = false, features = ["clock", "s
 serde = { version = "1.0.215", features = ["derive"] }
 serde_json = "1.0.140"
 thiserror = "2.0.3"
+unicode-general-category = "1.1.0"
 # Tells characters apart that look alike, so that a person sees what they say yes to.
 unicode-security = "0.1.3"
 
