@@ -617,6 +617,7 @@ mod decode_tests {
             .active
             .insert(REQUEST, request_on(&model.language_model, output_tx));
         let plan = StepPlan {
+            most_drafter_reading: 0,
             entries: vec![PlannedEntry {
                 request: REQUEST,
                 sequence: 0,

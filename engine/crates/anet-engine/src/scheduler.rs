@@ -429,6 +429,11 @@ impl Scheduler {
             }
             plan.entries.push(entry);
         }
+        plan.most_drafter_reading = self
+            .settings
+            .prompt_chunk_beside_answers
+            .min(most_standard_prompt_tokens)
+            .saturating_sub(plan.prompt_tokens());
     }
 
     /// The prompt tokens one step may read (specs/0117, PRC-1 and PRC-2).

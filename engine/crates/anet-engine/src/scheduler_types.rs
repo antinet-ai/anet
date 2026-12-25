@@ -199,6 +199,21 @@ pub struct StepPlan {
     pub suspended: Vec<RequestId>,
     pub ended: Vec<EndedRequest>,
     pub entries: Vec<PlannedEntry>,
+    /// The tokens a drafter that reads the text itself may read in this
+    /// step to catch up with its answers (specs/0174, DRM-42).
+    pub most_drafter_reading: u32,
+}
+
+impl StepPlan {
+    pub fn prompt_tokens(&self) -> u32 {
+        self.entries
+            .iter()
+            .map(|entry| match entry.work {
+                PlannedWork::ReadPrompt { tokens } => tokens,
+                PlannedWork::DecodeNext { .. } => 0,
+            })
+            .sum()
+    }
 }
 
 /// What became of a planned entry.

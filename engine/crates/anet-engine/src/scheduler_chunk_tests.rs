@@ -121,3 +121,33 @@ fn an_exact_request_reads_its_prompt_by_the_same_rule() {
     assert_eq!(plan.entries[0].request, RequestId(1));
     assert_eq!(prompt_tokens_read_in(&plan), CHUNK_BESIDE_ANSWERS);
 }
+
+/// specs/0174, DRM-42: a drafter reads what the prompts of the step leave of
+/// its limit.
+#[test]
+fn a_drafter_reads_what_the_prompts_leave_of_the_step() {
+    let mut simulation = Simulation::new(settings(2, 8192));
+    simulation.submit(standard(0, 10, 400));
+    simulation.step().expect("the short prompt is read");
+    let alone = simulation.step().expect("a step");
+    assert_eq!(alone.most_drafter_reading, CHUNK_BESIDE_ANSWERS);
+
+    simulation.submit(standard(1, CHUNK_BESIDE_ANSWERS + 100, 4));
+    let beside_a_whole_chunk = simulation.step().expect("a step");
+    assert_eq!(beside_a_whole_chunk.most_drafter_reading, 0);
+    let beside_the_rest = simulation.step().expect("a step");
+    assert_eq!(
+        beside_the_rest.most_drafter_reading,
+        CHUNK_BESIDE_ANSWERS - 100
+    );
+}
+
+#[test]
+fn a_drafter_reads_short_pieces_while_another_model_has_a_completion() {
+    let mut simulation = Simulation::new(settings(1, 8192));
+    simulation.submit(standard(0, 10, 400));
+    simulation.step().expect("the short prompt is read");
+    simulation.scheduler.note_completions_of_other_models(true);
+    let beside = simulation.step().expect("a step");
+    assert_eq!(beside.most_drafter_reading, 128);
+}
