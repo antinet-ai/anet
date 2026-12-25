@@ -4,8 +4,8 @@
 
 use crate::common::Running;
 use crate::common::scripted_engine::{MODEL, Written};
-use crate::site::{EDITOR, Editor, Site, free_port, opened};
-use serde_json::{Value, json};
+use crate::site::{Editor, Site, free_port};
+use serde_json::json;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -84,6 +84,8 @@ async fn apps_do_not_share_the_limit_on_requests_at_once() {
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_program_with_a_socket_for_both_versions_of_ip_is_known_by_its_account() {
+    use crate::site::{EDITOR, opened};
+    use serde_json::Value;
     let site = Site::personal();
     let port = free_port();
     let running = start(&site, port, Vec::new()).await;

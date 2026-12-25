@@ -10,6 +10,7 @@ use anet_trust::{CachePrecisionSetting, ServeSettings};
 use common::{Connection, Running, events_named};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::Duration;
 
 const LARGE_BUDGET: u64 = 16 << 30;
