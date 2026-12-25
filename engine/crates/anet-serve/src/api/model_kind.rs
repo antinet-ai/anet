@@ -1,8 +1,10 @@
 //! What a GGUF model is, read from its header, so an import or a pull
-//! needs no role named (specs/0149, RRK-1), and a reranker without a
-//! usable scoring head never enters the store (RRK-2).
+//! needs no role named (specs/0149, RRK-1), and neither a reranker without a
+//! usable scoring head (RRK-2) nor a drafter that cannot draft for its model
+//! (specs/0174, DRM-10 and DRM-12) enters the store.
 
 use crate::errors::ServeError;
+use anet_explain::drafter_fit::drafter_kind;
 use anet_explain::rank::RankHead;
 use anet_gguf::GgufHeader;
 use anet_trust::ModelRole;
@@ -79,6 +81,16 @@ pub fn check_reranker_header(header: &GgufHeader) -> Result<(), ServeError> {
     check_reranker(&rank_head(header)?)
 }
 
+/// Whether the file `drafter` can draft for the model with the header
+/// `model`.
+pub fn check_drafter(model: &GgufHeader, drafter: &Path) -> Result<(), ServeError> {
+    let header = anet_gguf::read(drafter)
+        .map_err(|error| refused(format!("the drafter is not a GGUF file: {error}")))?;
+    drafter_kind(model, &header)
+        .map(drop)
+        .map_err(|error| refused(format!("the drafter cannot draft for the model: {error}")))
+}
+
 fn rank_head(header: &GgufHeader) -> Result<RankHead, ServeError> {
     RankHead::of(header).map_err(|error| refused(format!("the model's header: {error}")))
 }
@@ -93,7 +105,27 @@ fn check_reranker(head: &RankHead) -> Result<(), ServeError> {
 
 #[cfg(test)]
 mod tests {
-    use super::CATALOG_RERANKER;
+    use super::{CATALOG_RERANKER, check_drafter, read_header};
+
+    #[test]
+    fn a_drafter_that_writes_no_text_is_refused_by_name() {
+        let directory = anet_test_support::private_temp_dir_in(&std::env::temp_dir());
+        let model = directory.path().join("model.gguf");
+        anet_test_support::write_gguf_header(&model, "qwen3", &[]);
+        let drafter = directory.path().join("draft.gguf");
+        anet_test_support::write_gguf_header(&drafter, "bert", &[("bert.pooling_type", 1)]);
+        let header = read_header(&model).unwrap();
+        let refused = check_drafter(&header, &drafter).unwrap_err().to_string();
+        assert!(
+            refused.contains("bert, does not generate text"),
+            "{refused}"
+        );
+        anet_test_support::write_gguf_header(&drafter, "dflash", &[]);
+        check_drafter(&header, &drafter).unwrap();
+        std::fs::write(&drafter, b"no model").unwrap();
+        let refused = check_drafter(&header, &drafter).unwrap_err().to_string();
+        assert!(refused.contains("not a GGUF file"), "{refused}");
+    }
 
     /// The refusal's advice once named a reranker the catalog did not
     /// hold, so following it failed; the name must resolve alone.

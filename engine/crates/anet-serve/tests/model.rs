@@ -507,6 +507,46 @@ fn staged_imports(site: &Site) -> Vec<std::path::PathBuf> {
     }
 }
 
+/// specs/0174 DRM-12: a pair that cannot draft never enters the store.
+#[tokio::test]
+async fn a_model_with_a_drafter_that_does_not_fit_is_not_imported() {
+    let site = Site::prepare(|_| {});
+    let _running = Running::start(&site, 16 << 30).await;
+    let folder = anet_test_support::private_temp_dir_in(&std::env::temp_dir());
+    let drafter = folder.path().join("draft.gguf");
+    anet_test_support::write_gguf_header(&drafter, "bert", &[("bert.pooling_type", 1)]);
+    let options = anet_client::ConnectOptions {
+        socket: Some(site.socket_path.clone()),
+        ..anet_client::ConnectOptions::default()
+    };
+    let mut engineer = anet_client::Client::connect(&options).await.unwrap();
+    engineer
+        .login("engineer", anet_test_support::PERSON_PASSWORD)
+        .await
+        .unwrap();
+    let refused = engineer
+        .import_model(&anet_client::ModelImport {
+            model: site.model_path.clone(),
+            parts: Vec::new(),
+            name: "site-model".to_string(),
+            version: Some(1),
+            role: None,
+            projector: None,
+            drafter: Some(drafter),
+            for_board: false,
+            ports: None,
+            source: None,
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("bert, does not generate text"),
+        "{refused}"
+    );
+    assert!(staged_imports(&site).is_empty());
+}
+
 #[tokio::test]
 async fn a_site_import_is_signed_listed_and_served() {
     let site = Site::prepare(|_| {});

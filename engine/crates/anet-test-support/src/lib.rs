@@ -652,3 +652,29 @@ pub fn write_notes_program(folder: &std::path::Path) -> std::path::PathBuf {
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     program
 }
+
+/// Writes a GGUF file of the named architecture that holds these numbers
+/// and no tensor, for a test that needs no more of it than its header.
+pub fn write_gguf_header(path: &Path, architecture: &str, numbers: &[(&str, u32)]) {
+    const VERSION: u32 = 3;
+    const NUMBER: u32 = 4;
+    const TEXT: u32 = 8;
+    let sized = |text: &str| {
+        let mut bytes = (text.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(text.as_bytes());
+        bytes
+    };
+    let mut file = b"GGUF".to_vec();
+    file.extend(VERSION.to_le_bytes());
+    file.extend(0u64.to_le_bytes());
+    file.extend((1 + numbers.len() as u64).to_le_bytes());
+    file.extend(sized("general.architecture"));
+    file.extend(TEXT.to_le_bytes());
+    file.extend(sized(architecture));
+    for (key, value) in numbers {
+        file.extend(sized(key));
+        file.extend(NUMBER.to_le_bytes());
+        file.extend(value.to_le_bytes());
+    }
+    std::fs::write(path, file).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}

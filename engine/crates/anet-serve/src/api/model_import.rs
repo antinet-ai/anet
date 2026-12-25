@@ -402,6 +402,15 @@ pub(super) async fn import(
                     &staged_paths,
                 )?)?;
             }
+            if staged_entries
+                .iter()
+                .any(|file| file.name == DRAFTER_FILE_NAME)
+            {
+                super::model_kind::check_drafter(
+                    &super::model_kind::read_model_header(&staged_paths)?,
+                    &staged_directory.join(DRAFTER_FILE_NAME),
+                )?;
+            }
             if for_board {
                 let ports_path = staged_directory.join(PORTS_FILE);
                 let ports =
