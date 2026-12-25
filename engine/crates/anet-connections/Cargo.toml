@@ -24,12 +24,15 @@ tracing = "0.1.41"
 libc = "0.2.186"
 # The client of the protocol that connected programs speak, over a pipe only.
 rmcp = { version = "3.17.0", default-features = false, features = ["client", "transport-async-rw"] }
-rustix = { version = "1.1.6", features = ["event", "process", "stdio", "thread"] }
+rustix = { version = "1.1.6", features = ["event", "fs", "process", "stdio", "thread"] }
 tokio = { version = "1.43.0", features = ["macros", "net", "rt", "sync", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4.8"
 seccompiler = "0.5.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 anet-test-support = { path = "../anet-test-support" }

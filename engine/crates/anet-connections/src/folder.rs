@@ -3,6 +3,7 @@
 use crate::call::{
     CallError, CallLimits, CallResult, ConnectedTool, Source, StopSignal, cut_to, read_arguments,
 };
+use crate::folder_draft::{CREATE_TOOL, EDIT_TOOL, FolderDraft};
 use crate::folder_files::{FileList, FolderFiles};
 use crate::passages::{FoundPassage, PassageSearch};
 use serde::Deserialize;
@@ -150,10 +151,38 @@ impl Folder {
         arguments: &Value,
         limits: &CallLimits,
     ) -> Result<CallResult, CallError> {
+        self.read_with(tool, arguments, limits, &FolderDraft::default())
+    }
+
+    /// As [`Self::call`], for an answer that may prepare changes: `draft`
+    /// holds those so far, and the folder is read as they would leave it
+    /// (specs/0177, CHG-7).
+    pub fn call_preparing(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        limits: &CallLimits,
+        draft: &mut FolderDraft,
+    ) -> Result<CallResult, CallError> {
         limits.stop.check()?;
         match tool {
-            SEARCH_TOOL => self.search(&read_arguments(arguments)?, limits),
-            READ_TOOL => self.read(&read_arguments(arguments)?, limits),
+            CREATE_TOOL => draft.create(&FolderFiles::open(&self.path)?, arguments),
+            EDIT_TOOL => draft.edit(&FolderFiles::open(&self.path)?, arguments),
+            _ => self.read_with(tool, arguments, limits, draft),
+        }
+    }
+
+    fn read_with(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        limits: &CallLimits,
+        draft: &FolderDraft,
+    ) -> Result<CallResult, CallError> {
+        limits.stop.check()?;
+        match tool {
+            SEARCH_TOOL => self.search(&read_arguments(arguments)?, limits, draft),
+            READ_TOOL => self.read(&read_arguments(arguments)?, limits, draft),
             _ => Err(CallError::UnknownTool),
         }
     }
@@ -162,11 +191,13 @@ impl Folder {
         &self,
         arguments: &SearchArguments,
         limits: &CallLimits,
+        draft: &FolderDraft,
     ) -> Result<CallResult, CallError> {
         let mut search = PassageSearch::of(&arguments.query)
             .ok_or_else(|| CallError::Arguments("query holds no word".to_string()))?;
         let files = FolderFiles::open(&self.path)?;
-        let list = files.list(&limits.stop)?;
+        let mut list = files.list(&limits.stop)?;
+        draft.add_new_files_to(&mut list);
         let mut reach = SearchReach {
             left_files: !list.is_whole,
             ..SearchReach::default()
@@ -180,7 +211,7 @@ impl Folder {
             }
             // A file that is no text, or that went away since it was listed, is counted and
             // the model is told; it does not end the search of the others.
-            let Ok(text) = files.read_text(path) else {
+            let Ok(text) = draft.read_text(&files, path) else {
                 reach.unread_files += 1;
                 continue;
             };
@@ -199,6 +230,7 @@ impl Folder {
         &self,
         arguments: &ReadArguments,
         limits: &CallLimits,
+        draft: &FolderDraft,
     ) -> Result<CallResult, CallError> {
         let first_line = arguments.first_line.unwrap_or(1);
         let last_line = arguments.last_line.unwrap_or(usize::MAX);
@@ -207,7 +239,7 @@ impl Folder {
                 "first_line is at least 1 and last_line at least first_line".to_string(),
             ));
         }
-        let text = FolderFiles::open(&self.path)?.read_text(&arguments.file)?;
+        let text = draft.read_text(&FolderFiles::open(&self.path)?, &arguments.file)?;
         let line_count = text.lines().count();
         if first_line > line_count.max(1) {
             return Err(CallError::PastTheEnd { line_count });

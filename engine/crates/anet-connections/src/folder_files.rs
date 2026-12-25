@@ -8,8 +8,8 @@
 use crate::call::{CallError, StopSignal};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
-use cap_std::fs::{Dir, OpenOptions};
-use std::io::{ErrorKind, Read};
+use cap_std::fs::{Dir, File, OpenOptions};
+use std::io::{self, ErrorKind, Read};
 use std::path::Path;
 
 pub(crate) const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -69,8 +69,26 @@ impl FolderFiles {
         })
     }
 
+    pub(crate) fn root(&self) -> &Dir {
+        &self.root
+    }
+
+    /// The whole text of the file at `path`, a byte order mark included, or
+    /// `None` where there is no such file.
+    pub(crate) fn read_if_there(&self, path: &str) -> Result<Option<String>, CallError> {
+        let (folder, file_name) = self.folder_of(path)?;
+        match folder.symlink_metadata(file_name) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(unreadable(&error)),
+            Ok(_) => text_with_mark(&folder, file_name).map(Some),
+        }
+    }
+
     /// The open folder that holds the file at `path`, and the file's name.
-    fn folder_of<'path>(&self, path: &'path str) -> Result<(Dir, &'path str), CallError> {
+    pub(crate) fn folder_of<'path>(
+        &self,
+        path: &'path str,
+    ) -> Result<(Dir, &'path str), CallError> {
         let names: Vec<&str> = path.strip_prefix("./").unwrap_or(path).split('/').collect();
         let Some((file_name, folder_names)) = names.split_last() else {
             return Err(CallError::NoSuchFile);
@@ -93,7 +111,7 @@ impl FolderFiles {
 
 /// Whether a connection shows an entry of this name. It leaves out hidden
 /// entries, and with them `.` and `..`.
-fn is_shown(name: &str) -> bool {
+pub(crate) fn is_shown(name: &str) -> bool {
     let names_a_stream = cfg!(windows) && name.contains(':');
     !name.is_empty() && !name.starts_with('.') && !name.contains('\\') && !names_a_stream
 }
@@ -151,16 +169,7 @@ fn add_files_of(
 
 /// The first `max_bytes` of a regular file.
 fn read_up_to(folder: &Dir, file_name: &str, max_bytes: u64) -> Result<Vec<u8>, CallError> {
-    let mut options = OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No);
-    #[cfg(unix)]
-    {
-        // Opening a named pipe would otherwise wait for a writer.
-        use cap_fs_ext::OpenOptionsSyncExt;
-        options.nonblock(true);
-    }
-    let file = folder
-        .open_with(file_name, &options)
+    let file = open_no_follow(folder, file_name, OpenOptions::new().read(true))
         .map_err(|error| unreadable(&error))?;
     let metadata = file.metadata().map_err(|error| unreadable(&error))?;
     if !metadata.is_file() {
@@ -173,7 +182,26 @@ fn read_up_to(folder: &Dir, file_name: &str, max_bytes: u64) -> Result<Vec<u8>, 
     Ok(bytes)
 }
 
+pub(crate) fn open_no_follow(
+    folder: &Dir,
+    file_name: &str,
+    options: &mut OpenOptions,
+) -> io::Result<File> {
+    options.follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        // Opening a named pipe would otherwise wait for a writer.
+        use cap_fs_ext::OpenOptionsSyncExt;
+        options.nonblock(true);
+    }
+    folder.open_with(file_name, options)
+}
+
 fn read_text_of(folder: &Dir, file_name: &str) -> Result<String, CallError> {
+    text_with_mark(folder, file_name).map(|text| without_mark(&text).to_string())
+}
+
+pub(crate) fn text_with_mark(folder: &Dir, file_name: &str) -> Result<String, CallError> {
     let bytes = read_up_to(folder, file_name, MAX_FILE_BYTES + 1)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(CallError::FileTooLarge {
@@ -183,11 +211,11 @@ fn read_text_of(folder: &Dir, file_name: &str) -> Result<String, CallError> {
     if bytes.contains(&0) {
         return Err(CallError::NotText);
     }
-    let text = String::from_utf8(bytes).map_err(|_| CallError::NotText)?;
-    Ok(match text.strip_prefix('\u{feff}') {
-        Some(without_mark) => without_mark.to_string(),
-        None => text,
-    })
+    String::from_utf8(bytes).map_err(|_| CallError::NotText)
+}
+
+pub(crate) fn without_mark(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
 fn unreadable(error: &std::io::Error) -> CallError {

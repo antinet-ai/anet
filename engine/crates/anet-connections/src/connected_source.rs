@@ -5,6 +5,7 @@ use crate::connected_program::ProgramSlot;
 use crate::database::TABLES_TOOL;
 use crate::database_process::DatabaseProcess;
 use crate::folder::{Folder, FolderContents};
+use crate::source_draft::SourceDraft;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -47,6 +48,32 @@ impl ConnectedSource {
             Self::Folder(folder) => folder.call(tool, arguments, limits),
             Self::Database(database) => database.call(tool, arguments, limits),
             Self::Program(program) => program.call(tool, arguments, limits),
+        }
+    }
+
+    /// The tools that prepare a change, beside those that read
+    /// (specs/0177, CHG-4). A database and a program have none.
+    pub fn changing_tools(&self) -> Vec<ConnectedTool> {
+        match self {
+            Self::Folder(_) => crate::folder_draft::changing_tools(),
+            Self::Database(_) | Self::Program(_) => Vec::new(),
+        }
+    }
+
+    /// As [`Self::call`], for an answer that may prepare changes, which
+    /// `draft` gathers.
+    pub fn call_preparing(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        limits: &CallLimits,
+        draft: &mut SourceDraft,
+    ) -> Result<CallResult, CallError> {
+        match (self, draft) {
+            (Self::Folder(folder), SourceDraft::Folder(draft)) => {
+                folder.call_preparing(tool, arguments, limits, draft)
+            }
+            (Self::Database(_) | Self::Program(_), _) => self.call(tool, arguments, limits),
         }
     }
 

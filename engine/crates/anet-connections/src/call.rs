@@ -210,6 +210,23 @@ pub enum CallError {
          until its owner approves the change"
     )]
     ProgramChanged,
+    #[error("the folder holds a file of that name already; edit it, or choose another name")]
+    FileExists,
+    #[error("the folder holds no folder of that name; name a file in one that is there")]
+    NoSuchFolder,
+    #[error("that file may not be changed: {0}")]
+    FileNotChangeable(String),
+    #[error("old_text is not in the file; read the file and copy the text exactly")]
+    PassageNotFound,
+    #[error(
+        "old_text is in the file {times} times; copy more of the text around it, so that it is \
+         there once"
+    )]
+    PassageNotUnique { times: usize },
+    #[error("old_text and new_text are the same, so nothing would change")]
+    NothingChanged,
+    #[error("this is too much for one change: at most 100 files and 1 MiB of old and new text")]
+    ChangeTooLarge,
 }
 
 pub(crate) fn read_arguments<Arguments: DeserializeOwned>(
