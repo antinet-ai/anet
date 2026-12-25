@@ -125,13 +125,17 @@ impl StopSignal {
         self.is_stopped.store(true, Ordering::Relaxed);
     }
 
+    pub fn is_stopped(&self) -> bool {
+        self.is_stopped.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn time_left(&self) -> Duration {
         self.deadline.saturating_duration_since(Instant::now())
     }
 
     /// Fails once the call has to end.
     pub fn check(&self) -> Result<(), CallError> {
-        if self.is_stopped.load(Ordering::Relaxed) {
+        if self.is_stopped() {
             return Err(CallError::Stopped);
         }
         if self.is_retired.load(Ordering::Relaxed) {

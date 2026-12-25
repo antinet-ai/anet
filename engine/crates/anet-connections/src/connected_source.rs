@@ -5,6 +5,7 @@ use crate::connected_program::ProgramSlot;
 use crate::database::TABLES_TOOL;
 use crate::database_process::DatabaseProcess;
 use crate::folder::{Folder, FolderContents};
+use crate::folder_draft::FolderDraft;
 use crate::source_draft::SourceDraft;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -57,6 +58,15 @@ impl ConnectedSource {
         match self {
             Self::Folder(_) => crate::folder_draft::changing_tools(),
             Self::Database(_) | Self::Program(_) => Vec::new(),
+        }
+    }
+
+    /// Where an answer gathers the changes it prepares, or `None` where the
+    /// connection has no tool for that.
+    pub fn new_draft(&self) -> Option<SourceDraft> {
+        match self {
+            Self::Folder(_) => Some(SourceDraft::Folder(FolderDraft::default())),
+            Self::Database(_) | Self::Program(_) => None,
         }
     }
 

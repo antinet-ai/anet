@@ -35,7 +35,7 @@ pub enum StoreFailure {
 pub enum DecisionError {
     #[error("there is no change {0}")]
     Unknown(u64),
-    #[error("change {number} is over: {}", state_words(.state))]
+    #[error("this cannot be done with change {number}: {}", state_words(.state))]
     WrongState { number: u64, state: ChangeState },
     #[error("change {0} is not the one that was shown; look at it again")]
     OtherDigest(u64),

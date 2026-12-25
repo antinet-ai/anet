@@ -1,6 +1,7 @@
 //! The sealed store of changes, and the one place that makes them (specs/0177).
 
 use crate::failures::{DecisionError, StoreFailure};
+use crate::limits::StoreLimits;
 use crate::record::{ChangeRecord, ChangeState, ChangeSummary, Ending, FORMAT_VERSION, NewChange};
 use anet_connections::{ChangeFailure, Settled, SourceChange};
 use anet_records::sealing;
@@ -18,25 +19,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const KEY_INFO: &[u8] = b"anet changes v1";
 const FILE_ENDING: &str = ".change";
-
-#[derive(Debug, Clone, Copy)]
-pub struct StoreLimits {
-    pub waiting_for_one_person: usize,
-    pub waits: TimeDelta,
-    pub can_be_taken_back: TimeDelta,
-    pub undo_bytes: u64,
-}
-
-impl Default for StoreLimits {
-    fn default() -> Self {
-        Self {
-            waiting_for_one_person: 50,
-            waits: TimeDelta::days(7),
-            can_be_taken_back: TimeDelta::days(30),
-            undo_bytes: 1024 * 1024 * 1024,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -136,19 +118,29 @@ impl ChangeStore {
     /// so an answer that ended early left nothing here.
     pub fn prepare(&self, new: NewChange) -> Result<ChangeSummary, StoreFailure> {
         let mut entries = self.entries();
+        self.check_room(&entries, &new.person)?;
+        let record = ChangeRecord::new(entries.next_number(), self.clock.now(), new);
+        self.write(&mut entries, &record)?;
+        Ok(record.summary)
+    }
+
+    /// Fails where as many changes wait for this person as may (CHG-20).
+    pub fn check_room_for(&self, person: &str) -> Result<(), StoreFailure> {
+        self.check_room(&self.entries(), person)
+    }
+
+    fn check_room(&self, entries: &Entries, person: &str) -> Result<(), StoreFailure> {
         let waiting = entries
             .changes
             .values()
             .filter(|entry| {
-                entry.summary.person == new.person && entry.summary.state == ChangeState::Waiting
+                entry.summary.person == person && entry.summary.state == ChangeState::Waiting
             })
             .count();
         if waiting >= self.limits.waiting_for_one_person {
             return Err(StoreFailure::TooManyWaiting(waiting));
         }
-        let record = ChangeRecord::new(entries.next_number(), self.clock.now(), new);
-        self.write(&mut entries, &record)?;
-        Ok(record.summary)
+        Ok(())
     }
 
     pub fn summaries(&self) -> Vec<ChangeSummary> {
@@ -256,8 +248,9 @@ impl ChangeStore {
     }
 
     /// Finds out how far the changes got that were being made when the engine
-    /// stopped, and answers those it could settle (CHG-24).
-    pub fn settle_unfinished(&self) -> Result<Vec<ChangeSummary>, StoreFailure> {
+    /// stopped, and answers those it could settle, with what was being done
+    /// (CHG-24).
+    pub fn settle_unfinished(&self) -> Result<Vec<(ChangeSummary, Direction)>, StoreFailure> {
         let _making = self.hold_making();
         let unfinished: Vec<u64> = self
             .summaries()
@@ -285,9 +278,16 @@ impl ChangeStore {
                 Settled::NotReachable => continue,
             }
             self.write(&mut self.entries(), &record)?;
-            settled.push(record.summary);
+            settled.push((record.summary, direction));
         }
         Ok(settled)
+    }
+
+    /// Ends waiting changes that touch what has just been changed (CHG-20).
+    pub fn end_as_out_of_date(&self, numbers: &[u64]) -> Result<Vec<ChangeSummary>, StoreFailure> {
+        self.end_waiting(Ending::OutOfDate, |summary| {
+            numbers.contains(&summary.number)
+        })
     }
 
     /// Whether a change to `place` stopped half way and is not settled.
@@ -344,11 +344,19 @@ impl ChangeStore {
         &self,
         is_dropped: impl Fn(&ChangeSummary) -> bool,
     ) -> Result<Vec<ChangeSummary>, StoreFailure> {
+        self.end_waiting(Ending::Dropped, is_dropped)
+    }
+
+    fn end_waiting(
+        &self,
+        how: Ending,
+        is_meant: impl Fn(&ChangeSummary) -> bool,
+    ) -> Result<Vec<ChangeSummary>, StoreFailure> {
         let _making = self.hold_making();
         self.summaries()
             .into_iter()
-            .filter(|summary| summary.state == ChangeState::Waiting && is_dropped(summary))
-            .map(|summary| self.end(summary.number, Ending::Dropped))
+            .filter(|summary| summary.state == ChangeState::Waiting && is_meant(summary))
+            .map(|summary| self.end(summary.number, how))
             .collect()
     }
 
