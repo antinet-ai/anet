@@ -1,10 +1,10 @@
 //! What is known of drafting for each caller and each answer (specs/0174,
-//! DRM-13, DRM-14, DRM-16, DRM-43, DRM-44 and DRM-49).
+//! DRM-8, DRM-13, DRM-14, DRM-16, DRM-43, DRM-44, DRM-49 and DRM-51).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use crate::draft_shares::{Shares, TurnCost, Verdict};
-use crate::draft_tuner::DraftSource;
+use crate::draft_tuner::{DraftSource, ReadingGoal};
 use crate::scheduler_types::RequestId;
 
 /// Whose answers are judged together. A principal's chats and its text
@@ -27,10 +27,44 @@ pub(crate) struct SourceRecord {
 
 pub(crate) type SourceRecords = [SourceRecord; DraftSource::COUNT];
 
+/// What is known of a caller.
+#[derive(Debug, Clone, Default)]
+struct CallerRecord {
+    sources: SourceRecords,
+    /// The tokens of its last answers.
+    answer_lengths: VecDeque<u32>,
+}
+
+impl CallerRecord {
+    const LENGTHS_KEPT: usize = 64;
+    /// Fewer lengths say nothing of the next answer.
+    const FEWEST_LENGTHS: usize = 8;
+
+    fn add_length(&mut self, tokens: u32) {
+        if self.answer_lengths.len() == Self::LENGTHS_KEPT {
+            self.answer_lengths.pop_front();
+        }
+        self.answer_lengths.push_back(tokens);
+    }
+
+    /// The tokens its answers that got as far as `tokens` went on for, on
+    /// average.
+    fn average_rest_after(&self, tokens: u32) -> Option<f64> {
+        let rests: Vec<f64> = self
+            .answer_lengths
+            .iter()
+            .filter_map(|length| length.checked_sub(tokens))
+            .map(f64::from)
+            .collect();
+        (rests.len() >= Self::FEWEST_LENGTHS)
+            .then(|| rests.iter().sum::<f64>() / rests.len() as f64)
+    }
+}
+
 /// The callers seen last, the latest first.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Callers {
-    seen: Vec<(DraftCaller, SourceRecords)>,
+    seen: Vec<(DraftCaller, CallerRecord)>,
 }
 
 impl Callers {
@@ -39,7 +73,7 @@ impl Callers {
     fn note_seen(&mut self, caller: &DraftCaller) {
         let records = match self.seen.iter().position(|(seen, _)| seen == caller) {
             Some(place) => self.seen.remove(place).1,
-            None => SourceRecords::default(),
+            None => CallerRecord::default(),
         };
         self.seen.insert(0, (caller.clone(), records));
         self.seen.truncate(Self::MOST);
@@ -49,14 +83,14 @@ impl Callers {
         self.seen
             .iter()
             .find(|(seen, _)| seen == caller)
-            .map(|(_, records)| &records[source.index()])
+            .map(|(_, record)| &record.sources[source.index()])
     }
 
     fn of_mut(&mut self, caller: &DraftCaller, source: DraftSource) -> Option<&mut SourceRecord> {
         self.seen
             .iter_mut()
             .find(|(seen, _)| seen == caller)
-            .map(|(_, records)| &mut records[source.index()])
+            .map(|(_, record)| &mut record.sources[source.index()])
     }
 
     pub(crate) fn knows(&self, principal: &str) -> bool {
@@ -68,7 +102,7 @@ impl Callers {
     fn judged(&self, source: DraftSource) -> impl Iterator<Item = bool> + '_ {
         self.seen
             .iter()
-            .filter_map(move |(_, records)| records[source.index()].verdict.in_use())
+            .filter_map(move |(_, record)| record.sources[source.index()].verdict.in_use())
     }
 
     /// The state a caller starts with that was not judged yet.
@@ -80,6 +114,14 @@ impl Callers {
     pub(crate) fn somebody_uses(&self, source: DraftSource) -> bool {
         self.judged(source).any(|in_use| in_use)
     }
+}
+
+/// How an answer ended, for what its length says of its caller's next ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerEnding {
+    /// It ended, or its caller left it.
+    ReachedItsLength,
+    Failed,
 }
 
 /// One answer's own record. It goes on across a suspension.
@@ -97,6 +139,10 @@ struct AnswerRecord {
     /// What the drafter took to read its prompt, and was not yet counted
     /// where the drafter is judged as a whole.
     prompt_reading_seconds: f64,
+    /// Those its turns gave it so far.
+    tokens: u32,
+    /// Why the drafter is reading its text, while it is.
+    reading_goal: Option<ReadingGoal>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -125,12 +171,73 @@ impl DraftRecords {
             plain_seconds: 0.0,
             judging_seconds: 0.0,
             prompt_reading_seconds: 0.0,
+            tokens: 0,
+            reading_goal: None,
         };
         self.answers.insert(answer, record);
     }
 
-    pub(crate) fn end(&mut self, answer: RequestId) {
-        self.answers.remove(&answer);
+    pub(crate) fn end(&mut self, answer: RequestId, ending: AnswerEnding) {
+        let Some(record) = self.answers.remove(&answer) else {
+            return;
+        };
+        if ending == AnswerEnding::Failed || record.tokens == 0 {
+            return;
+        }
+        let of_its_caller = record.caller.and_then(|caller| {
+            self.callers
+                .seen
+                .iter_mut()
+                .find(|(seen, _)| *seen == caller)
+        });
+        if let Some((_, of_its_caller)) = of_its_caller {
+            of_its_caller.add_length(record.tokens);
+        }
+    }
+
+    pub(crate) fn add_tokens(&mut self, answer: RequestId, tokens: u32) {
+        if let Some(record) = self.answers.get_mut(&answer) {
+            record.tokens = record.tokens.saturating_add(tokens);
+        }
+    }
+
+    /// How many tokens `answer` is expected to go on for (DRM-8): as its
+    /// caller's answers did, and with too few of those as many as it has.
+    pub(crate) fn expected_rest(&self, answer: RequestId, tokens_left: u32) -> f64 {
+        let Some(record) = self.answers.get(&answer) else {
+            return 0.0;
+        };
+        let of_its_caller = record.caller.as_ref().and_then(|caller| {
+            let (_, of_its_caller) = self.callers.seen.iter().find(|(seen, _)| seen == caller)?;
+            of_its_caller.average_rest_after(record.tokens)
+        });
+        of_its_caller
+            .unwrap_or(f64::from(record.tokens))
+            .min(f64::from(tokens_left))
+    }
+
+    pub(crate) fn reading_goal(&self, answer: RequestId) -> Option<ReadingGoal> {
+        self.answers.get(&answer)?.reading_goal
+    }
+
+    pub(crate) fn set_reading_goal(&mut self, answer: RequestId, goal: Option<ReadingGoal>) {
+        if let Some(record) = self.answers.get_mut(&answer) {
+            record.reading_goal = goal;
+        }
+    }
+
+    /// The time `source` took for its last turns as a share of plain steps
+    /// for the same tokens, by the answer's own turns where there are
+    /// enough and else by its caller's.
+    pub(crate) fn measured_share_of_plain(
+        &self,
+        answer: RequestId,
+        source: DraftSource,
+    ) -> Option<f64> {
+        let (own, of_its_caller) = self.of_answer(answer, source)?;
+        own.verdict
+            .measured_share_of_plain()
+            .or_else(|| of_its_caller?.verdict.measured_share_of_plain())
     }
 
     /// Drops what is known of `principal`. Its answers that still run are

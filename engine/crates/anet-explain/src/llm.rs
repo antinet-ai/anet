@@ -1,6 +1,7 @@
 use crate::budget::{EngineBudget, MemoryReservation};
 use crate::cache_decision::{fits_on_gpu, CacheRequest};
 use crate::context_facts::CacheReport;
+use crate::drafter_fit::{drafter_kind, DrafterKind};
 use crate::errors::{
     GrammarEngineError, InitWorkerError, LoadModelError, MemoryError, ProjectorError,
 };
@@ -256,7 +257,7 @@ impl Model {
     }
 
     /// The projector the bundle carries, if any (specs/0026, VIS-8).
-    /// The block drafter the bundle carries, if any (specs/0146).
+    /// The drafter the bundle carries, if any (specs/0146 and specs/0174).
     pub fn drafter(&self) -> Option<&crate::drafter::DrafterModel> {
         self.drafter.as_ref()
     }
@@ -730,7 +731,8 @@ pub trait ModelFiles: Send + Sync + std::fmt::Debug + 'static {
         vec![self.entry_file()]
     }
     fn projector(&self) -> Option<ProjectorFile<'_>>;
-    /// The bundle's `draft.gguf`, a block drafter for the entry (specs/0146).
+    /// The bundle's `draft.gguf`, a drafter for the entry (specs/0146 and
+    /// specs/0174).
     /// Worker processes draft nothing, so their files carry none.
     fn drafter(&self) -> Option<ProjectorFile<'_>> {
         None
@@ -952,9 +954,9 @@ pub struct LoadedFacts {
     /// ACC-7), as `cpu_matrix_library` names it.
     pub matrix_library: String,
     pub projector: Option<ProjectorInfo>,
-    /// The digest and block size of the block drafter loaded beside the
-    /// model (specs/0146, BDS-11).
-    pub drafter: Option<(Sha256Digest, u32)>,
+    /// The digest of the drafter loaded beside the model, and the size of
+    /// its blocks where it drafts blocks (specs/0146, BDS-11).
+    pub drafter: Option<(Sha256Digest, Option<u32>)>,
     /// Where a GPU load put the weights (specs/0126, MOE-14).
     pub gpu_placement: Option<memory::placement::GpuPlacement>,
     /// Whether the load read the model file and let it go (specs/0126,
@@ -1062,9 +1064,13 @@ impl LoadRecord {
                 .field("audio", projector.capabilities.audio);
         }
         if let Some((digest, block_size)) = facts.drafter {
-            event = event
-                .field("drafter", digest)
-                .field("drafter_block", u64::from(block_size));
+            event = event.field("drafter", digest);
+            event = match block_size {
+                Some(block_size) => event
+                    .field("drafter_kind", "block")
+                    .field("drafter_block", u64::from(block_size)),
+                None => event.field("drafter_kind", "ordinary"),
+            };
         }
         if let Some(cache) = &facts.cache {
             event = event
@@ -1169,6 +1175,36 @@ pub fn load_files(
     let n_threads = validated_thread_count(n_threads)?;
     let plan = plan_model(files.as_ref(), device)?;
     load_planned(files, plan, n_threads, budget)
+}
+
+/// What the weights of a drafter reserve. An ordinary one is a whole model
+/// and is planned as the target is. A block drafter works with the target's
+/// own token tables and holds no more than its file.
+fn drafter_weight_bytes(
+    kind: &DrafterKind,
+    header: &anet_gguf::GgufHeader,
+    file: &std::path::Path,
+    device: PlannedDevice,
+) -> Result<u64, LoadModelError> {
+    let file_bytes = || {
+        std::fs::metadata(file)
+            .map(|file| file.len())
+            .map_err(|error| LoadModelError::DrafterRefused(format!("unreadable file: {error}")))
+    };
+    match (kind, device) {
+        (DrafterKind::Block, _) => file_bytes(),
+        (DrafterKind::Ordinary(_), PlannedDevice::Cpu { repack }) => {
+            let cpu = memory::RepackCpu::of_build();
+            Ok(memory::model_memory(header, &cpu, repack)?.kept_reservation())
+        }
+        (DrafterKind::Ordinary(_), PlannedDevice::Gpu { .. }) => {
+            let card = memory::gpu_card()?.facts;
+            Ok(memory::gpu_model_reservation(
+                file_bytes()?,
+                card.shares_host_memory,
+            ))
+        }
+    }
 }
 
 /// The load of `load_files` once its plan is made.
@@ -1289,14 +1325,20 @@ fn load_planned(
     };
     let drafter = match files.drafter() {
         Some(drafter_file) => {
+            let drafter_header = anet_gguf::read(drafter_file.path)
+                .map_err(crate::drafter_fit::DrafterMismatch::from)?;
+            let kind = drafter_kind(&read_header(files.as_ref())?, &drafter_header)?;
+            let weight_bytes =
+                drafter_weight_bytes(&kind, &drafter_header, drafter_file.path, planned_device)?;
             // The drafter runs where the model runs and reads its own file
             // into memory, so nothing maps it once the files are let go.
-            let drafter_params = match placement {
-                Placement::Cpu => LmModelParams::default()
+            let drafter_params = match planned_device {
+                PlannedDevice::Cpu { repack } => LmModelParams::default()
                     .with_devices(&[])?
                     .with_n_gpu_layers(0)
+                    .with_use_extra_bufts(repack)
                     .with_use_mmap(false),
-                Placement::Gpu { device_index } => LmModelParams::default()
+                PlannedDevice::Gpu { device_index, .. } => LmModelParams::default()
                     .with_devices(&[device_index])?
                     .with_n_gpu_layers(memory::ALL_LAYERS_ON_GPU)
                     .with_use_mmap(false),
@@ -1304,6 +1346,8 @@ fn load_planned(
             Some(crate::drafter::DrafterModel::load(
                 drafter_file.path,
                 drafter_file.digest,
+                kind,
+                weight_bytes,
                 &language_model,
                 &drafter_params,
                 budget,

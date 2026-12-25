@@ -1,5 +1,5 @@
 //! Keeps a drafter that fails from costing an answer more than its drafts
-//! (specs/0174, DRM-5, DRM-6 and DRM-41).
+//! (specs/0174, DRM-5, DRM-6, DRM-11 and DRM-41).
 
 use anet_lm::batch::LmBatch;
 use tracing::{info, warn};
@@ -20,8 +20,28 @@ pub(crate) trait Drafter {
     /// The most tokens it proposes for one request.
     fn longest_draft(&self) -> u32;
 
+    /// The tokens of the longest text it drafts for.
+    fn longest_text(&self) -> u32 {
+        u32::MAX
+    }
+
     /// The tokens proposed for each request, none where it has no proposal.
-    fn draft(&mut self, requests: &[DraftRequest]) -> Result<Vec<Vec<i32>>, SharedStepError>;
+    fn draft(&mut self, requests: &[DraftRequest<'_>]) -> Result<Vec<Vec<i32>>, SharedStepError>;
+
+    /// Whether it reads the text itself, and not what the target computed.
+    fn reads_the_text(&self) -> bool {
+        false
+    }
+
+    /// The tokens of `text` it has not read for `sequence`.
+    fn unread(&mut self, _sequence: u32, _text: &[i32]) -> Result<u32, SharedStepError> {
+        Ok(0)
+    }
+
+    /// Reads parts of texts it has not read, without drafting.
+    fn catch_up(&mut self, _parts: &[ReadPart<'_>]) -> Result<(), SharedStepError> {
+        Ok(())
+    }
 
     /// Removes what the drafter holds of `sequence` from `from_position` on.
     fn remove_from(&mut self, sequence: u32, from_position: u32) -> Result<(), SharedStepError>;
@@ -38,11 +58,25 @@ pub(crate) trait Drafter {
 
 /// One sequence that wants tokens drafted at its next position.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct DraftRequest {
+pub(crate) struct DraftRequest<'text> {
     pub sequence: u32,
     /// The position of `last_token`, which the target has not read yet.
     pub next_position: u32,
     pub last_token: i32,
+    /// The prompt and the answer up to `last_token`, by position.
+    pub text: &'text [i32],
+    /// The most tokens wanted.
+    pub length: u32,
+}
+
+/// What a drafter that reads the text itself is to read for a sequence.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ReadPart<'text> {
+    pub sequence: u32,
+    pub text: &'text [i32],
+    /// How many of the tokens it has not read. The newest token is left for
+    /// the drafting pass.
+    pub tokens: u32,
 }
 
 /// The answers in a row whose passes fail before the drafter is given up.
@@ -106,6 +140,16 @@ impl<'model> GuardedDrafter<'model> {
             Some(drafter) if self.drafts_for(sequence) => drafter.longest_draft(),
             _ => 0,
         }
+    }
+
+    /// The tokens a text of `tokens` tokens can grow by before the drafter
+    /// stops following it.
+    pub(crate) fn room_after(&self, tokens: usize) -> u32 {
+        let longest = self
+            .drafter
+            .as_ref()
+            .map_or(0, |drafter| drafter.longest_text());
+        longest.saturating_sub(u32::try_from(tokens).unwrap_or(u32::MAX))
     }
 
     /// Frees the drafter, which has helped no caller.
@@ -178,12 +222,50 @@ impl<'model> GuardedDrafter<'model> {
         let Some(drafter) = &mut self.drafter else {
             return;
         };
+        if drafter.reads_the_text() {
+            return;
+        }
         let read = drafter.read_target_step(batch, &followed);
         self.take_note(&followed, read);
     }
 
+    /// The tokens of `text` the drafter has to read before it can draft for
+    /// `sequence`, or `None` where it may not draft for it. A text with an
+    /// image, a sound or a token it does not know is one it cannot follow.
+    pub(crate) fn unread(&mut self, sequence: u32, text: &[i32]) -> Option<u32> {
+        if !self.drafts_for(sequence) {
+            return None;
+        }
+        match self.drafter.as_mut()?.unread(sequence, text) {
+            Ok(unread) => Some(unread),
+            Err(
+                error @ (SharedStepError::DrafterCannotRead { .. }
+                | SharedStepError::DrafterTextTooLong { .. }),
+            ) => {
+                self.cannot_follow(sequence, &error.to_string());
+                None
+            }
+            Err(error) => {
+                self.note_failure(&[sequence], &error);
+                None
+            }
+        }
+    }
+
+    /// Returns whether the drafter read them.
+    pub(crate) fn catch_up(&mut self, parts: &[ReadPart<'_>]) -> bool {
+        let Some(drafter) = &mut self.drafter else {
+            return false;
+        };
+        let sequences: Vec<u32> = parts.iter().map(|part| part.sequence).collect();
+        let read = drafter.catch_up(parts);
+        let has_read = read.is_ok();
+        self.take_note(&sequences, read);
+        has_read
+    }
+
     /// The drafts of one pass, none for any request where the pass failed.
-    pub(crate) fn draft(&mut self, requests: &[DraftRequest]) -> Vec<Vec<i32>> {
+    pub(crate) fn draft(&mut self, requests: &[DraftRequest<'_>]) -> Vec<Vec<i32>> {
         let nothing = vec![Vec::new(); requests.len()];
         let Some(drafter) = &mut self.drafter else {
             return nothing;

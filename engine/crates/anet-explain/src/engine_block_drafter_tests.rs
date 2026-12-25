@@ -26,6 +26,8 @@ fn fail_a_pass(engine: &mut Stepped<'_>, sequence: u32, next_position: u32) {
             sequence,
             next_position,
             last_token: 300,
+            text: &[],
+            length: SMALL_BLOCK,
         }])
         .expect("a failed pass is no error of the step");
     assert_eq!(drafts.blocks, vec![Vec::<i32>::new()]);
@@ -114,6 +116,8 @@ fn drafts_at_each_position(engine: &mut Stepped<'_>, sequence: u32) -> Vec<Vec<i
             sequence,
             next_position,
             last_token: 300,
+            text: &[],
+            length: SMALL_BLOCK,
         }]);
         drafts.extend(drafted.expect("a pass").blocks);
     }
@@ -145,6 +149,8 @@ fn the_drafter_has_room_for_a_block_until_the_context_is_full() {
                 sequence: 0,
                 next_position,
                 last_token: 300,
+                text: &[],
+                length: SMALL_BLOCK,
             }])
             .expect("a pass");
         assert!(!drafts.blocks[0].is_empty(), "no room at {next_position}");

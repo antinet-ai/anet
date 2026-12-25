@@ -2,7 +2,7 @@
 //! next tokens from it (specs/0063, SCH-3, SCH-4 and SPD-1 to SPD-5).
 
 use anet_engine::{
-    EndReason, EntryKind, EntryOutcome, PlannedWork, RequestId, Scheduler, StepPlan,
+    AnswerEnding, EndReason, EntryKind, EntryOutcome, PlannedWork, RequestId, Scheduler, StepPlan,
 };
 use tracing::{debug, info};
 
@@ -167,7 +167,8 @@ impl EngineThread<'_> {
             );
         }
         for ended in &plan.ended {
-            if let Some(request) = self.remove_active(ended.request) {
+            if let Some(request) = self.remove_active(ended.request, AnswerEnding::ReachedItsLength)
+            {
                 request.finish(ended.reason == EndReason::ContextFull);
             }
         }
@@ -180,7 +181,8 @@ impl EngineThread<'_> {
             .any(|entry| matches!(entry.work, PlannedWork::ReadPrompt { .. }));
         self.context.begin_step_clock();
         let mut entries = self.entries_to_run(plan, &mut outcomes, &mut answer_ends)?;
-        let drafting_seconds = self.add_drafts(&mut entries, reads_a_prompt)?;
+        let drafting_seconds =
+            self.add_drafts(&mut entries, reads_a_prompt, plan.most_drafter_reading)?;
         let step_entries: Vec<StepEntry<'_>> = entries
             .iter()
             .map(|entry| StepEntry {
@@ -247,7 +249,9 @@ impl EngineThread<'_> {
             return Err(error);
         }
         for ended_request in &ended_at_their_limit {
-            if let Some(request) = self.remove_active(ended_request.request) {
+            if let Some(request) =
+                self.remove_active(ended_request.request, AnswerEnding::ReachedItsLength)
+            {
                 request.finish(false);
             }
         }
@@ -478,7 +482,7 @@ impl EngineThread<'_> {
                 scheduler.cancel(id);
             }
         });
-        if let Some(request) = self.remove_active(id) {
+        if let Some(request) = self.remove_active(id, AnswerEnding::ReachedItsLength) {
             request.finish(false);
         }
         left
@@ -495,7 +499,7 @@ impl EngineThread<'_> {
         let left = self.leave_scheduler(|scheduler, keeper| {
             scheduler.abandon_request(id, keeper);
         });
-        self.remove_active(id);
+        self.remove_active(id, AnswerEnding::ReachedItsLength);
         left
     }
 
@@ -527,6 +531,10 @@ mod drafter_tests;
 #[cfg(test)]
 #[path = "engine_block_drafter_tests.rs"]
 mod block_drafter_tests;
+
+#[cfg(test)]
+#[path = "engine_ordinary_drafter_tests.rs"]
+mod ordinary_drafter_tests;
 
 #[cfg(test)]
 #[path = "engine_draft_cut_tests.rs"]

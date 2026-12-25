@@ -198,7 +198,8 @@ impl Simulation {
     fn answer(&mut self, principal: &str, world: World, tokens: u32) -> (f64, Vec<Turn>) {
         let request = self.begin(principal);
         let ran = self.go_on(request, world, tokens);
-        self.tuner.end_answer(request);
+        self.tuner
+            .end_answer(request, AnswerEnding::ReachedItsLength);
         ran
     }
 
@@ -407,7 +408,9 @@ fn completions_do_not_move_the_chats_of_the_same_principal() {
     for _ in 0..30 {
         let request = simulation.begin_kind("a", true);
         simulation.go_on(request, World::USELESS_DRAFTER, 60);
-        simulation.tuner.end_answer(request);
+        simulation
+            .tuner
+            .end_answer(request, AnswerEnding::ReachedItsLength);
     }
     let chat = simulation.begin("a");
     let completion = simulation.begin_kind("a", true);
@@ -431,7 +434,9 @@ fn nothing_of_a_removed_principal_is_left() {
 
     simulation.tuner.forget_principal("a");
     simulation.go_on(running, world, 100);
-    simulation.tuner.end_answer(running);
+    simulation
+        .tuner
+        .end_answer(running, AnswerEnding::ReachedItsLength);
 
     let caller = |principal: &str| DraftCaller {
         principal: principal.to_string(),
@@ -488,3 +493,6 @@ fn only_the_callers_seen_last_are_kept() {
 
 #[path = "draft_tuner_fault_tests.rs"]
 mod faults;
+
+#[path = "draft_reading_tests.rs"]
+mod reading;

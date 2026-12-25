@@ -192,7 +192,9 @@ fn a_drafter_that_never_earns_its_reading_of_prompts_is_given_up() {
             let request = simulation.begin(&format!("caller {answer}"));
             simulation.read_a_prompt(request, prompt_tokens, 0.001);
             simulation.go_on(request, World::GOOD_DRAFTER, 20);
-            simulation.tuner.end_answer(request);
+            simulation
+                .tuner
+                .end_answer(request, AnswerEnding::ReachedItsLength);
         }
         assert_eq!(simulation.tuner.drafter_helps_nobody(), is_given_up);
     }
@@ -302,7 +304,9 @@ fn a_drafter_whose_reading_alone_takes_a_tenth_is_given_up() {
             for _ in 0..30 {
                 step_with_feeding(&mut simulation, request, seconds_a_token, None);
             }
-            simulation.tuner.end_answer(request);
+            simulation
+                .tuner
+                .end_answer(request, AnswerEnding::ReachedItsLength);
         }
         assert_eq!(simulation.tuner.drafter_helps_nobody(), is_given_up);
     }
@@ -325,7 +329,9 @@ fn no_answer_among_several_loses_more_than_a_tenth() {
         }
         if running.len() > 1 && simulation.unit() < 0.01 {
             let (request, _) = running.remove(0);
-            simulation.tuner.end_answer(request);
+            simulation
+                .tuner
+                .end_answer(request, AnswerEnding::ReachedItsLength);
         }
         if running.is_empty() {
             continue;

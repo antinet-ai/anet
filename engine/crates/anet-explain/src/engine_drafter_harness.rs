@@ -110,7 +110,7 @@ impl Drafter for ScriptedDrafter {
         LONGEST_DRAFT
     }
 
-    fn draft(&mut self, requests: &[DraftRequest]) -> Result<Vec<Vec<i32>>, SharedStepError> {
+    fn draft(&mut self, requests: &[DraftRequest<'_>]) -> Result<Vec<Vec<i32>>, SharedStepError> {
         let mut script = self.0.borrow_mut();
         script
             .drafted_for

@@ -38,6 +38,13 @@ impl Recent {
         self.median()
     }
 
+    /// The median where it can be relied on, and otherwise what was measured
+    /// but no more than `assumed`.
+    fn relied_on_or_at_most(&self, now: u64, assumed: f64) -> f64 {
+        self.reliable_median(now)
+            .unwrap_or_else(|| self.median().map_or(assumed, |median| median.min(assumed)))
+    }
+
     fn add_at(&mut self, now: u64, value: f64) {
         if self.is_out_of_date(now) {
             self.values.clear();
@@ -209,6 +216,10 @@ pub struct DrafterFacts {
 pub(crate) struct PassTimes {
     facts: DrafterFacts,
     by_answers: BTreeMap<u32, BTreeMap<u32, Recent>>,
+    /// The seconds in which a drafter that reads the text itself reads a
+    /// token, and in which the target reads one of a prompt.
+    reading_a_token: Recent,
+    target_reading_a_token: Recent,
     steps_run: u64,
 }
 
@@ -217,8 +228,42 @@ impl PassTimes {
         Self {
             facts,
             by_answers: BTreeMap::new(),
+            reading_a_token: Recent::default(),
+            target_reading_a_token: Recent::default(),
             steps_run: 0,
         }
+    }
+
+    pub(crate) fn record_reading(&mut self, tokens: u32, seconds: f64) {
+        if tokens > 0 && seconds > 0.0 {
+            self.reading_a_token
+                .add_at(self.steps_run, seconds / f64::from(tokens));
+        }
+    }
+
+    /// Notes how long the target took to read `tokens` tokens of prompts.
+    pub(crate) fn record_target_reading(&mut self, tokens: u32, seconds: f64) {
+        if tokens > 0 && seconds > 0.0 {
+            self.target_reading_a_token
+                .add_at(self.steps_run, seconds / f64::from(tokens));
+        }
+    }
+
+    /// The seconds to read `tokens` tokens. Before any were read the
+    /// drafter is taken to be as much faster than the target as its weights
+    /// are smaller (DRM-9), and a target not seen reading a prompt to take
+    /// a whole `plain_step` for each token. A time that cannot be relied on
+    /// counts as no more than that (DRM-58): one that is too long for any
+    /// text to be read would never be measured again.
+    pub(crate) fn reading(&self, tokens: u32, plain_step: f64) -> f64 {
+        let of_the_target = self
+            .target_reading_a_token
+            .relied_on_or_at_most(self.steps_run, plain_step);
+        let assumed = of_the_target * self.facts.weight_ratio;
+        let a_token = self
+            .reading_a_token
+            .relied_on_or_at_most(self.steps_run, assumed);
+        a_token * f64::from(tokens)
     }
 
     pub(crate) fn drafts_whole_blocks(&self) -> bool {

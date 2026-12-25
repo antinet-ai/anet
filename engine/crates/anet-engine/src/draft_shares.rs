@@ -110,6 +110,12 @@ impl Verdict {
         });
     }
 
+    /// The time of its last turns as a share of plain steps for the same
+    /// tokens, or `None` with too few.
+    pub(crate) fn measured_share_of_plain(&self) -> Option<f64> {
+        self.in_use.map(|_| self.share_of_plain())
+    }
+
     fn share_of_plain(&self) -> f64 {
         let fading = 0.5f64.powf(1.0 / Self::HALF_LIFE);
         let mut weight = 1.0;

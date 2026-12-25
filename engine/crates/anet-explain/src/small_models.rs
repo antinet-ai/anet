@@ -20,7 +20,7 @@ const FEED_FORWARD: u64 = 96;
 const LAYERS: u32 = 4;
 const CONVOLUTION_LENGTH: u32 = 3;
 
-const NORMAL_TOKEN: i32 = 1;
+pub const NORMAL_TOKEN: i32 = 1;
 const UNKNOWN_TOKEN: i32 = 2;
 pub const CONTROL_TOKEN: i32 = 3;
 pub const USER_DEFINED_TOKEN: i32 = 4;
@@ -448,6 +448,35 @@ impl SmallModel {
         model
     }
 
+    /// [`Self::with_full_layers`] whose layers after the first change
+    /// nothing, so it answers as [`Self::ordinary_drafter`] does.
+    fn with_one_layer_that_counts() -> Self {
+        let mut model = Self::with_full_layers();
+        for tensor in &mut model.tensors {
+            let is_in_the_first = tensor.name.starts_with("blk.0.");
+            let adds_to_the_text =
+                tensor.name.contains("attn_output") || tensor.name.contains("ffn_down");
+            if adds_to_the_text && !is_in_the_first {
+                tensor.values.fill(0.0);
+            }
+        }
+        model
+    }
+
+    /// The first layer of [`Self::with_full_layers`] as a model of its own.
+    fn ordinary_drafter() -> Self {
+        let mut model = Self::with_full_layers();
+        model
+            .tensors
+            .retain(|tensor| !tensor.name.starts_with("blk.") || tensor.name.starts_with("blk.0."));
+        for (key, value) in &mut model.values {
+            if key == "qwen3.block_count" {
+                *value = Value::Unsigned(1);
+            }
+        }
+        model
+    }
+
     /// With an embedding of `token` that is not a number.
     fn with_faulty_token(mut self, token: i32) -> Self {
         let first = token as usize * EMBEDDING as usize;
@@ -529,12 +558,51 @@ pub fn model_with_tokens(further: &[(&str, i32)]) -> Arc<Model> {
 /// As [`model_with_tokens`] without further tokens, beside a block drafter
 /// whose blocks hold [`SMALL_BLOCK`] tokens.
 pub fn model_beside_block_drafter() -> Arc<Model> {
+    load_pair(SmallModel::with_full_layers(), SmallModel::block_drafter())
+}
+
+/// How often a small ordinary drafter chooses the token its target does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Agreement {
+    Always,
+    Seldom,
+}
+
+/// The model [`model_beside_ordinary_drafter`] gives, without its drafter.
+pub fn model_an_ordinary_drafter_fits(agreement: Agreement) -> Arc<Model> {
+    target_of_an_ordinary_drafter(agreement).load()
+}
+
+/// A model with full layers beside a smaller one with the same tokens.
+pub fn model_beside_ordinary_drafter(agreement: Agreement) -> Arc<Model> {
+    load_pair(
+        target_of_an_ordinary_drafter(agreement),
+        SmallModel::ordinary_drafter(),
+    )
+}
+
+/// As [`model_beside_ordinary_drafter`], with a drafter whose file says it
+/// was trained on texts of `tokens` tokens.
+pub fn model_beside_drafter_trained_on(tokens: u32) -> Arc<Model> {
+    let mut drafter = SmallModel::ordinary_drafter();
+    for (key, value) in &mut drafter.values {
+        if key == "qwen3.context_length" {
+            *value = Value::Unsigned(tokens);
+        }
+    }
+    load_pair(target_of_an_ordinary_drafter(Agreement::Always), drafter)
+}
+
+fn target_of_an_ordinary_drafter(agreement: Agreement) -> SmallModel {
+    match agreement {
+        Agreement::Always => SmallModel::with_one_layer_that_counts(),
+        Agreement::Seldom => SmallModel::with_full_layers(),
+    }
+}
+
+fn load_pair(model: SmallModel, drafter: SmallModel) -> Arc<Model> {
     let folder = anet_test_support::private_temp_dir_in(&std::env::temp_dir());
-    let [model, drafter] = [
-        ("model.gguf", SmallModel::with_full_layers()),
-        ("draft.gguf", SmallModel::block_drafter()),
-    ]
-    .map(|(name, model)| {
+    let [model, drafter] = [("model.gguf", model), ("draft.gguf", drafter)].map(|(name, model)| {
         let path = folder.path().join(name);
         small_model_file::write(&path, &model.values, &model.tensors);
         path
@@ -555,6 +623,25 @@ pub fn header_with(further: &[(&str, i32)], values: Vec<(String, Value)>) -> Ggu
     let mut model = SmallModel::with_full_layers_and_tokens(further);
     model.values.extend(values);
     model.header()
+}
+
+/// The header of a model whose file names `tokenizer` as its kind.
+pub fn header_with_tokenizer(tokenizer: &str) -> GgufHeader {
+    let mut model = SmallModel::with_full_layers();
+    for (key, value) in &mut model.values {
+        if key == "tokenizer.ggml.model" {
+            *value = Value::Text(tokenizer.to_string());
+        }
+    }
+    model.header()
+}
+
+pub fn header_of_architecture(architecture: &str) -> GgufHeader {
+    SmallModel::new(architecture).header()
+}
+
+pub fn block_drafter_header() -> GgufHeader {
+    SmallModel::block_drafter().header()
 }
 
 /// How the layers of a small model read what came before.

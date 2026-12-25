@@ -1,19 +1,25 @@
 //! What a step drafts for its answers and what the engine learns from it
-//! (specs/0174, DRM-13 to DRM-18, DRM-48 and DRM-50).
+//! (specs/0174, DRM-8, DRM-9, DRM-13 to DRM-18, DRM-42 and DRM-48 to
+//! DRM-51).
 
 use std::time::Instant;
 
 use anet_engine::{
-    DraftCaller, DraftChance, DraftSource, DraftedStep, DraftedTurn, PlannedDraft, RequestId,
+    AnswerEnding, DraftCaller, DraftChance, DraftSource, DraftedStep, DraftedTurn, DrafterReading,
+    PlannedDraft, ReadingChance, RequestId,
 };
 use anet_lm::token::LmToken;
 use tracing::warn;
 
 use super::{EntryRead, RunEntry};
-use crate::drafter_guard::DraftRequest;
+use crate::drafter_guard::{DraftRequest, ReadPart};
 use crate::engine_request::ActiveRequest;
 use crate::engine_thread::EngineThread;
 use crate::errors::SharedStepError;
+
+/// A drafter that reads the text itself reads this many tokens more than the
+/// longest draft as a part of its pass, and any more before it (DRM-42).
+const READ_IN_THE_PASS_BEYOND_A_DRAFT: u32 = 2;
 
 /// What was drafted for an answer in one step.
 pub(super) struct AnswerDraft {
@@ -57,6 +63,18 @@ impl AnswerDraft {
     }
 }
 
+/// How far the drafter is behind an answer.
+struct Behind {
+    unread: u32,
+    longest_draft: u32,
+}
+
+impl Behind {
+    fn is_too_far_to_draft(&self) -> bool {
+        self.unread > self.longest_draft + READ_IN_THE_PASS_BEYOND_A_DRAFT
+    }
+}
+
 impl EngineThread<'_> {
     pub(in crate::engine_thread) fn add_active(&mut self, id: RequestId, request: ActiveRequest) {
         self.draft_tuner.begin_answer(
@@ -72,8 +90,9 @@ impl EngineThread<'_> {
     pub(in crate::engine_thread) fn remove_active(
         &mut self,
         id: RequestId,
+        ending: AnswerEnding,
     ) -> Option<ActiveRequest> {
-        self.draft_tuner.end_answer(id);
+        self.draft_tuner.end_answer(id, ending);
         self.active.remove(&id)
     }
 
@@ -83,7 +102,9 @@ impl EngineThread<'_> {
         &mut self,
         entries: &mut [RunEntry],
         reads_a_prompt: bool,
+        most_drafter_reading: u32,
     ) -> Result<f64, SharedStepError> {
+        self.let_the_drafter_catch_up(entries, most_drafter_reading)?;
         let mut chances = Vec::new();
         let mut copies = Vec::new();
         for entry in entries.iter() {
@@ -94,12 +115,16 @@ impl EngineThread<'_> {
                 Some(request) => request.draft(draft.most),
                 None => Vec::new(),
             };
+            let from_drafter = match self.behind_the_answer(entry) {
+                Some(behind) if !behind.is_too_far_to_draft() => {
+                    draft.most.min(behind.longest_draft)
+                }
+                _ => 0,
+            };
             chances.push(DraftChance {
                 request: entry.request,
                 from_context: copy.len() as u32,
-                from_drafter: draft
-                    .most
-                    .min(self.context.longest_draft_for(entry.sequence)),
+                from_drafter,
             });
             copies.push(copy);
         }
@@ -126,6 +151,89 @@ impl EngineThread<'_> {
         Ok(seconds)
     }
 
+    /// How much of the text of an entry's answer the drafter has not read,
+    /// or `None` where it may not draft for the answer.
+    fn behind_the_answer(&mut self, entry: &RunEntry) -> Option<Behind> {
+        let request = self.active.get(&entry.request)?;
+        let unread = self
+            .context
+            .unread_by_the_drafter(entry.sequence, request.tokens_so_far())?;
+        Some(Behind {
+            unread,
+            longest_draft: self.context.longest_draft_for(entry.sequence),
+        })
+    }
+
+    /// Lets a drafter that reads the text itself read at most `most_tokens`
+    /// tokens of answers it is too far behind to draft for, where that is
+    /// expected to pay (DRM-8, DRM-9 and DRM-42).
+    fn let_the_drafter_catch_up(
+        &mut self,
+        entries: &[RunEntry],
+        most_tokens: u32,
+    ) -> Result<(), SharedStepError> {
+        if !self.context.has_drafter() {
+            return Ok(());
+        }
+        let mut answers = Vec::new();
+        let mut chances = Vec::new();
+        let mut sequences = Vec::new();
+        for entry in entries {
+            let Some(draft) = &entry.draft else {
+                continue;
+            };
+            answers.push(entry.request);
+            if draft.most == 0 {
+                continue;
+            }
+            let behind = self.behind_the_answer(entry);
+            let Some(behind) = behind.filter(Behind::is_too_far_to_draft) else {
+                continue;
+            };
+            let Some(request) = self.active.get(&entry.request) else {
+                continue;
+            };
+            chances.push(ReadingChance {
+                request: entry.request,
+                unread: behind.unread - 1,
+                tokens_left: request.answer_tokens_left.min(
+                    self.context
+                        .drafter_room_after(request.tokens_so_far().len()),
+                ),
+            });
+            sequences.push(entry.sequence);
+        }
+        let planned = self
+            .draft_tuner
+            .plan_reading(&answers, &chances, most_tokens);
+        let mut parts = Vec::new();
+        let mut tokens_read = Vec::new();
+        for ((chance, sequence), tokens) in chances.iter().zip(sequences).zip(planned) {
+            let Some(request) = self.active.get(&chance.request).filter(|_| tokens > 0) else {
+                continue;
+            };
+            parts.push(ReadPart {
+                sequence,
+                text: request.tokens_so_far(),
+                tokens,
+            });
+            tokens_read.push((chance.request, tokens));
+        }
+        if parts.is_empty() {
+            return Ok(());
+        }
+        let caught_up = self.context.catch_up_drafter(&parts)?;
+        self.draft_tuner.record_reading(
+            &answers,
+            &DrafterReading {
+                parts: &tokens_read,
+                seconds: caught_up.seconds,
+                has_failed: caught_up.has_failed,
+            },
+        );
+        Ok(())
+    }
+
     /// Drafts in one pass for every answer whose draft is to come from the
     /// drafter.
     fn ask_the_drafter(&mut self, entries: &mut [RunEntry]) -> Result<f64, SharedStepError> {
@@ -142,6 +250,11 @@ impl EngineThread<'_> {
                 sequence: entry.sequence,
                 next_position: entry.first_position,
                 last_token: entry.tokens[0],
+                text: self
+                    .active
+                    .get(&entry.request)
+                    .map_or(&[], |request| request.tokens_so_far()),
+                length: draft.planned.length,
             });
             asking.push(draft);
         }

@@ -18,10 +18,11 @@ mod scheduler_state;
 mod scheduler_types;
 
 pub use draft::propose_draft;
-pub use draft_callers::DraftCaller;
+pub use draft_callers::{AnswerEnding, DraftCaller};
 pub use draft_times::DrafterFacts;
 pub use draft_tuner::{
-    DraftChance, DraftSource, DraftTuner, DraftedStep, DraftedTurn, PlannedDraft,
+    DraftChance, DraftSource, DraftTuner, DraftedStep, DraftedTurn, DrafterReading, PlannedDraft,
+    ReadingChance,
 };
 pub use prefix_cache::{
     Continuation, FEWEST_POSITIONS_WORTH_RESTORING, PrefixCache, StoredPrefix, Storing,

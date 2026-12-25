@@ -149,7 +149,14 @@ impl DraftTuner {
         }
         let answers = step.turns.len() as u32;
         if answers == 0 {
+            if let Some(passes) = &mut self.passes {
+                let tokens = step.prompt_parts.iter().map(|(_, tokens)| tokens).sum();
+                passes.record_target_reading(tokens, step.target_seconds);
+            }
             return;
+        }
+        for turn in step.turns {
+            self.records.add_tokens(turn.request, 1 + turn.accepted);
         }
         self.record_times(step, answers);
         let Some((plain, target)) = self.plain_and_target_seconds(step, answers) else {

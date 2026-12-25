@@ -8,6 +8,7 @@ use super::*;
 
 #[derive(Default)]
 struct Script {
+    reads_the_text: bool,
     fails_to_draft: bool,
     refuses_to_clear: bool,
     passes: u32,
@@ -41,7 +42,15 @@ impl Drafter for ScriptedDrafter {
         4
     }
 
-    fn draft(&mut self, requests: &[DraftRequest]) -> Result<Vec<Vec<i32>>, SharedStepError> {
+    fn reads_the_text(&self) -> bool {
+        self.0.borrow().reads_the_text
+    }
+
+    fn catch_up(&mut self, _parts: &[ReadPart<'_>]) -> Result<(), SharedStepError> {
+        Err(failure())
+    }
+
+    fn draft(&mut self, requests: &[DraftRequest<'_>]) -> Result<Vec<Vec<i32>>, SharedStepError> {
         let mut script = self.0.borrow_mut();
         script.passes += 1;
         if script.fails_to_draft {
@@ -73,11 +82,13 @@ fn guarded(sequence_count: u32) -> (GuardedDrafter<'static>, Rc<RefCell<Script>>
     (GuardedDrafter::new(drafter, sequence_count), script)
 }
 
-fn wanted(sequence: u32) -> DraftRequest {
+fn wanted(sequence: u32) -> DraftRequest<'static> {
     DraftRequest {
         sequence,
         next_position: 5,
         last_token: 3,
+        text: &[],
+        length: 4,
     }
 }
 
@@ -244,4 +255,28 @@ fn an_answer_the_drafter_cannot_follow_is_not_a_failure() {
     assert!(!script.borrow().is_freed);
     guard.begin_answer(0, false);
     assert!(guard.drafts_for(0));
+}
+
+/// Such a drafter does nothing with the target's steps, so they must not
+/// count as passes that worked: it would never be freed.
+#[test]
+fn a_drafter_that_reads_the_text_and_always_fails_is_freed() {
+    let (mut guard, script) = guarded(1);
+    script.borrow_mut().reads_the_text = true;
+    let part = ReadPart {
+        sequence: 0,
+        text: &[1, 2, 3],
+        tokens: 2,
+    };
+    let batch = LmBatch::new(1, 1);
+    for answer in 0..5 {
+        guard.begin_answer(0, false);
+        guard.read_target_step(&batch, &[0]);
+        if answer % 2 == 0 {
+            guard.catch_up(&[part]);
+        }
+        guard.end_answer(0);
+        assert_eq!(script.borrow().is_freed, answer == 4, "after {answer}");
+    }
+    assert!(script.borrow().read_for.is_empty());
 }

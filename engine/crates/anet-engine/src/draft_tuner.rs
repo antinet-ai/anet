@@ -1,10 +1,10 @@
 //! Decides, step by step, which answers draft from which source and how
 //! many tokens, from what drafts have cost and given so far (specs/0174,
-//! DRM-13 to DRM-18 and DRM-48 to DRM-50).
+//! DRM-13 to DRM-18 and DRM-48 to DRM-51).
 
 use std::collections::BTreeMap;
 
-use crate::draft_callers::{DraftCaller, DraftRecords};
+use crate::draft_callers::{AnswerEnding, DraftCaller, DraftRecords};
 use crate::draft_choice::{Chooser, Offer};
 use crate::draft_shares::expected_accepted;
 use crate::draft_times::{DrafterFacts, PassTimes, StepTimes};
@@ -15,6 +15,12 @@ use crate::scheduler_types::RequestId;
 mod learning;
 
 pub use learning::{DraftedStep, DraftedTurn};
+
+#[path = "draft_reading.rs"]
+mod reading;
+
+pub(crate) use reading::ReadingGoal;
+pub use reading::{DrafterReading, ReadingChance};
 
 /// Where drafted tokens come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,8 +113,8 @@ impl DraftTuner {
         self.records.begin(answer, caller);
     }
 
-    pub fn end_answer(&mut self, answer: RequestId) {
-        self.records.end(answer);
+    pub fn end_answer(&mut self, answer: RequestId, ending: AnswerEnding) {
+        self.records.end(answer, ending);
     }
 
     /// Notes that the model's drafter was freed.
@@ -148,10 +154,8 @@ impl DraftTuner {
         if !reads_a_prompt && self.owes_a_plain_step(answers) {
             return nothing;
         }
-        let most_extra_seconds = chances
-            .iter()
-            .map(|chance| self.records.may_still_lose(chance.request))
-            .fold(f64::INFINITY, f64::min);
+        let most_extra_seconds =
+            self.least_that_may_be_lost(chances.iter().map(|chance| chance.request));
         self.begin_a_burst(chances, most_extra_seconds);
         let mut planned = self.choose(chances, most_extra_seconds, self.burst.as_ref());
         if self.burst.is_some() && planned.iter().all(|draft| draft.source.is_none()) {
@@ -161,6 +165,13 @@ impl DraftTuner {
         }
         self.note_what_was_passed_over(chances, &planned, most_extra_seconds);
         planned
+    }
+
+    /// The seconds a step of all `answers` may take beyond a plain one.
+    fn least_that_may_be_lost(&self, answers: impl Iterator<Item = RequestId>) -> f64 {
+        answers
+            .map(|answer| self.records.may_still_lose(answer))
+            .fold(f64::INFINITY, f64::min)
     }
 
     fn choose(
@@ -246,7 +257,9 @@ impl DraftTuner {
         for source in DraftSource::ALL {
             let tried: Vec<&DraftChance> = chances
                 .iter()
-                .filter(|chance| chance.most(source) > 0 && self.is_kept_off(chance, source))
+                .filter(|chance| {
+                    chance.most(source) > 0 && self.is_kept_off(chance.request, source)
+                })
                 .collect();
             if tried.is_empty() {
                 continue;
@@ -266,12 +279,12 @@ impl DraftTuner {
         }
     }
 
-    fn is_kept_off(&self, chance: &DraftChance, source: DraftSource) -> bool {
-        if !self.records.uses(chance.request, source) {
+    fn is_kept_off(&self, answer: RequestId, source: DraftSource) -> bool {
+        if !self.records.uses(answer, source) {
             return true;
         }
         self.records
-            .of_answer(chance.request, source)
+            .of_answer(answer, source)
             .is_some_and(|(own, of_its_caller)| {
                 own.turns_passed_over >= PASSED_OVER_BEFORE_A_TRY
                     || of_its_caller
@@ -287,24 +300,31 @@ impl DraftTuner {
         tried: &[&DraftChance],
         source: DraftSource,
     ) -> Option<f64> {
-        let answers = chances.len() as u32;
-        let lengths = tried
+        let lengths: Vec<u32> = tried
             .iter()
-            .map(|chance| chance.most(source).min(Burst::MOST_TOKENS));
-        let drafted: u32 = lengths.clone().sum();
-        let plain = self.steps.plain(answers)?;
-        let step = self.steps.step(answers, answers + drafted)?;
-        let pass = match (source, &self.passes) {
-            (DraftSource::Drafter, Some(passes)) => {
-                passes.pass(tried.len() as u32, lengths.max()?, plain)
-            }
-            _ => 0.0,
-        };
+            .map(|chance| chance.most(source).min(Burst::MOST_TOKENS))
+            .collect();
+        let drafting = self.extra_seconds(chances.len() as u32, &lengths, source)?;
         let judging: f64 = tried
             .iter()
             .map(|chance| self.records.judging_seconds(chance.request))
             .sum();
-        Some(step - plain + pass + judging)
+        Some(drafting + judging)
+    }
+
+    /// What a step of `answers` with drafts of `lengths` from `source` takes
+    /// beyond a plain one, without judging them.
+    fn extra_seconds(&self, answers: u32, lengths: &[u32], source: DraftSource) -> Option<f64> {
+        let drafted: u32 = lengths.iter().sum();
+        let plain = self.steps.plain(answers)?;
+        let step = self.steps.step(answers, answers + drafted)?;
+        let pass = match (source, &self.passes) {
+            (DraftSource::Drafter, Some(passes)) => {
+                passes.pass(lengths.len() as u32, *lengths.iter().max()?, plain)
+            }
+            _ => 0.0,
+        };
+        Some(step - plain + pass)
     }
 
     /// Counts the turns in which a source in use could have drafted and was

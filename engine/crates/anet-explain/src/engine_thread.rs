@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anet_engine::{
-    DraftTuner, NewRequest, RequestClass, RequestId, Scheduler, SchedulerSettings, SubmitError,
+    AnswerEnding, DraftTuner, NewRequest, RequestClass, RequestId, Scheduler, SchedulerSettings, SubmitError,
     WindowLayers,
 };
 use anet_host::CompletionShare;
@@ -834,14 +834,14 @@ impl<'model> EngineThread<'model> {
     fn drop_request(&mut self, id: RequestId) {
         self.scheduler.cancel(id);
         self.prefix_store.drop_pending_rewind_point(id);
-        self.remove_active(id);
+        self.remove_active(id, AnswerEnding::Failed);
     }
 
     fn fail_request(&mut self, id: RequestId, error: &(dyn std::error::Error + 'static)) {
         error!(request = id.0, "The request failed: {error}");
         self.scheduler.cancel(id);
         self.prefix_store.drop_pending_rewind_point(id);
-        if let Some(request) = self.remove_active(id) {
+        if let Some(request) = self.remove_active(id, AnswerEnding::Failed) {
             request.fail(error);
         }
     }

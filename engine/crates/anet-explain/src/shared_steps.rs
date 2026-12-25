@@ -14,8 +14,8 @@ use anet_lm::token::LmToken;
 
 use crate::budget::MemoryReservation;
 use crate::context_facts::{ContextFacts, PlannedCache};
-use crate::drafter::BlockDrafter;
-use crate::drafter_guard::{DraftRequest, GuardedDrafter};
+use crate::drafter::{Beside, DrafterModel};
+use crate::drafter_guard::{DraftRequest, GuardedDrafter, ReadPart};
 use crate::errors::{InitWorkerError, SharedStepError, TokenSelectionError};
 use crate::llm::{FlashAttention, Model, Placement, GLOBAL_INFERENCE_LOCK, LM_BACKEND};
 use crate::memory::{self, ContextLayout, WindowCells};
@@ -47,6 +47,13 @@ pub enum LogitsWanted {
 /// Where the logits of one entry of the last step are found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogitsRow(i32);
+
+/// How a drafter's reading of what it lacked went.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CatchUp {
+    pub(crate) seconds: f64,
+    pub(crate) has_failed: bool,
+}
 
 /// How long a step took once no other model held it up.
 #[derive(Debug, Clone, Copy, Default)]
@@ -164,10 +171,10 @@ impl<'model> SharedStepContext<'model> {
         }
         let context_memory = memory::context_memory(model.shape(), layout)?;
         memory::check_cache_fits(&context_memory, context_cells, model.placement)?;
+        let wanted_drafts = rollback_tokens;
         let rollback_tokens = if model.shape().recurrent_rollback_is_exact() {
-            model.drafter().map_or(rollback_tokens, |drafter| {
-                rollback_tokens.max(drafter.block_size())
-            })
+            let block_size = model.drafter().and_then(DrafterModel::block_size);
+            rollback_tokens.max(block_size.unwrap_or(0))
         } else {
             0
         };
@@ -212,20 +219,25 @@ impl<'model> SharedStepContext<'model> {
         let scores_memory = if facts.flash_attention {
             None
         } else {
-            reserve_attention_scores(model, layout, context_memory.compute)?
+            reserve_attention_scores(
+                model.shape(),
+                &model.budget,
+                layout,
+                context_memory.compute,
+            )?
         };
         let batch = LmBatch::new(ctx.n_ctx() as usize, 1);
         let drafter = match model.drafter() {
-            Some(drafter) => {
-                let drafter = BlockDrafter::new(
-                    drafter,
+            Some(drafter) => drafter
+                .start(
                     &ctx,
-                    sequence_count.get(),
-                    model.n_threads,
-                    &model.budget,
-                )?;
-                Some(GuardedDrafter::new(Box::new(drafter), sequence_count.get()))
-            }
+                    &Beside {
+                        model,
+                        sequence_count,
+                        longest_draft: wanted_drafts,
+                    },
+                )?
+                .map(|drafter| GuardedDrafter::new(drafter, sequence_count.get())),
             None => None,
         };
         Ok(Self {
@@ -350,15 +362,15 @@ impl<'model> SharedStepContext<'model> {
             drafter.read_target_step(&self.batch, &sequences);
         }
         self.last_step = StepSeconds {
-            target,
+            target: self.last_step.target + target,
             feeding: self.last_step.feeding + started_at.elapsed().as_secs_f64() - target,
         };
         drop(step_lock);
         Ok(rows)
     }
 
-    /// Starts the count of the drafter's reading, which may lie in several
-    /// runs of one engine step.
+    /// Starts the count of the time of one engine step, which may run the
+    /// context several times.
     pub(crate) fn begin_step_clock(&mut self) {
         self.last_step = StepSeconds::default();
     }
@@ -372,7 +384,7 @@ impl<'model> SharedStepContext<'model> {
         seconds
     }
 
-    /// The time of the last step, without the wait for another model.
+    /// The time of the last engine step, without the wait for another model.
     pub(crate) fn last_step_seconds(&self) -> StepSeconds {
         #[cfg(test)]
         if let Some(target) = self.fixed_step_seconds {
@@ -459,7 +471,7 @@ impl<'model> SharedStepContext<'model> {
     /// (specs/0146, BDS-5); none where it has nothing to propose.
     pub(crate) fn draft_blocks(
         &mut self,
-        requests: &[DraftRequest],
+        requests: &[DraftRequest<'_>],
     ) -> Result<DraftedBlocks, SharedStepError> {
         let Some(drafter) = &mut self.drafter else {
             return Err(SharedStepError::Drafter(
@@ -476,6 +488,43 @@ impl<'model> SharedStepContext<'model> {
         Ok(DraftedBlocks {
             blocks,
             seconds: self.as_measured(seconds),
+        })
+    }
+
+    /// The tokens of `text` the drafter has to read before it can draft for
+    /// `sequence`, or `None` where it may not draft for it.
+    pub(crate) fn unread_by_the_drafter(&mut self, sequence: u32, text: &[i32]) -> Option<u32> {
+        self.drafter.as_mut()?.unread(sequence, text)
+    }
+
+    /// The tokens a text of `tokens` tokens can grow by while the drafter
+    /// still drafts for it.
+    pub(crate) fn drafter_room_after(&self, tokens: usize) -> u32 {
+        self.drafter.as_ref().map_or(0, |drafter| drafter.room_after(tokens))
+    }
+
+    /// Lets the drafter read parts of texts it has not read (specs/0174,
+    /// DRM-9).
+    pub(crate) fn catch_up_drafter(
+        &mut self,
+        parts: &[ReadPart<'_>],
+    ) -> Result<CatchUp, SharedStepError> {
+        let Some(drafter) = &mut self.drafter else {
+            return Ok(CatchUp {
+                seconds: 0.0,
+                has_failed: true,
+            });
+        };
+        let step_lock = GLOBAL_INFERENCE_LOCK
+            .lock()
+            .map_err(|_| SharedStepError::LockPoisoned)?;
+        let started_at = Instant::now();
+        let has_read = drafter.catch_up(parts);
+        let seconds = started_at.elapsed().as_secs_f64();
+        drop(step_lock);
+        Ok(CatchUp {
+            seconds: self.as_measured(seconds),
+            has_failed: !has_read,
         })
     }
 
@@ -688,8 +737,9 @@ impl<'model> SharedStepContext<'model> {
 /// Reserves what a context without flash attention stores beyond the
 /// `planned_compute` bytes it was planned with, before its first step
 /// (specs/0173, KVC-2). None where it was planned with the scores.
-fn reserve_attention_scores(
-    model: &Model,
+pub(crate) fn reserve_attention_scores(
+    shape: &memory::ModelShape,
+    budget: &std::sync::Arc<crate::budget::EngineBudget>,
     layout: &ContextLayout,
     planned_compute: u64,
 ) -> Result<Option<MemoryReservation>, InitWorkerError> {
@@ -697,14 +747,13 @@ fn reserve_attention_scores(
         flash_attention: FlashAttention::Off,
         ..*layout
     };
-    let further_bytes = memory::context_memory(model.shape(), &with_scores)?
+    let further_bytes = memory::context_memory(shape, &with_scores)?
         .compute
         .saturating_sub(planned_compute);
     if further_bytes == 0 {
         return Ok(None);
     }
-    model
-        .budget
+    budget
         .reserve(
             memory::with_margin(further_bytes),
             "the attention scores of the context",

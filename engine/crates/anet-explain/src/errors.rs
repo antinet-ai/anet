@@ -75,8 +75,10 @@ pub enum MemoryError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadModelError {
-    #[error("The bundle's block drafter was refused: {0}")]
+    #[error("The bundle's drafter was refused: {0}")]
     DrafterRefused(String),
+    #[error("The bundle's drafter cannot draft for its model: {0}")]
+    DrafterDoesNotFit(#[from] crate::drafter_fit::DrafterMismatch),
     #[error(transparent)]
     Access(#[from] anet_trust::errors::AccessError),
     #[error("The bundle's projector was refused: {0}")]
@@ -143,7 +145,7 @@ pub enum InitWorkerError {
     #[error(transparent)]
     ToolCalls(#[from] ToolCallError),
 
-    #[error("The block drafter could not start: {0}")]
+    #[error("The drafter could not start: {0}")]
     Drafter(String),
     #[error("Context size must be greater than 0")]
     ContextSizeZero,
@@ -441,8 +443,13 @@ pub enum ToolCallError {
 /// holds, could not be done (specs/0063, SCH-3).
 #[derive(Debug, thiserror::Error)]
 pub enum SharedStepError {
-    #[error("The block drafter failed: {0}")]
+    #[error("The drafter failed: {0}")]
     Drafter(String),
+    #[error("Token {token} is not in the drafter's vocabulary")]
+    DrafterCannotRead { token: i32 },
+
+    #[error("the text has {tokens} tokens and the drafter was trained on {trained}")]
+    DrafterTextTooLong { tokens: usize, trained: u32 },
     #[error("Sequence {sequence} does not exist; the context has {sequence_count} sequences")]
     UnknownSequence { sequence: u32, sequence_count: u32 },
 
@@ -561,7 +568,9 @@ pub enum TokenizationError {
     #[error("{0}")]
     Refused(#[source] Refusal),
 
-    #[error("The model's vocabulary does not hold {mark}, which its fill-in-the-middle prompt needs")]
+    #[error(
+        "The model's vocabulary does not hold {mark}, which its fill-in-the-middle prompt needs"
+    )]
     MarkMissing { mark: &'static str },
 
     #[error("The model's vocabulary joins a character with the text after it, so the text after a mark cannot be read apart")]

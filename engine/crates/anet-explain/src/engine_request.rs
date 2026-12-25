@@ -327,7 +327,6 @@ impl ActiveRequest {
     }
 
     /// The tokens of the prompt and the answer so far, by position.
-    #[cfg(test)]
     pub(crate) fn tokens_so_far(&self) -> &[i32] {
         &self.history
     }
