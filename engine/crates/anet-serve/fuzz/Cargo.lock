@@ -63,6 +63,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "anet-changes"
+version = "0.1.0"
+dependencies = [
+ "anet-connections",
+ "anet-records",
+ "anet-trust",
+ "aws-lc-rs",
+ "chrono",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "unicode-security",
+]
+
+[[package]]
 name = "anet-connections"
 version = "0.1.0"
 dependencies = [
@@ -81,6 +96,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -258,6 +274,7 @@ name = "anet-serve"
 version = "0.1.0"
 dependencies = [
  "anet-catalog",
+ "anet-changes",
  "anet-connections",
  "anet-decide",
  "anet-explain",
