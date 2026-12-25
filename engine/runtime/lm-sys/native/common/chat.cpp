@@ -41,6 +41,12 @@ static std::string format_time(const std::chrono::system_clock::time_point & now
     return res;
 }
 
+// The variables that give a template the date, with their formats.
+static const std::map<std::string, std::string> DATE_VARIABLES = {
+    { "datetime",    "%b %d %Y" },
+    { "date_string", "%d %b %Y" },
+};
+
 static json safe_args_parse(const std::string & to_parse) {
     std::string stripped = to_parse;
     if (to_parse.at(0) == '"' && to_parse.at(to_parse.length() - 1) == '"') {
@@ -888,6 +894,10 @@ static std::string common_chat_template_direct_apply_impl(
     const std::optional<json> & tools_override = std::nullopt,
     const std::optional<json> & additional_context = std::nullopt) {
     jinja::context ctx(tmpl.source());
+    ctx.current_time = std::chrono::system_clock::to_time_t(inputs.now);
+    if (inputs.time_formats) {
+        ctx.time_formats = inputs.time_formats;
+    }
 
     nlohmann::ordered_json inp = nlohmann::ordered_json{
         {"messages", messages_override.has_value() ? *messages_override : inputs.messages},
@@ -916,6 +926,13 @@ static std::string common_chat_template_direct_apply_impl(
     if (inp.contains("preserve_reasoning") && inp["preserve_reasoning"].is_boolean()) {
         bool enabled = inp["preserve_reasoning"].get<bool>();
         jinja::caps_apply_preserve_reasoning(ctx, enabled);
+    }
+
+    // A variable the caller gave its own text is not a time that is read.
+    for (const auto & [name, format] : DATE_VARIABLES) {
+        if (inp.contains(name) && inp.at(name) == format_time(inputs.now, format)) {
+            ctx.time_variables[name] = format;
+        }
     }
 
     jinja::global_from_json(ctx, inp, inputs.mark_input);
@@ -2891,13 +2908,11 @@ static common_chat_params common_chat_params_init_minicpm5(const common_chat_tem
     return data;
 }
 
-static json common_chat_extra_context() {
+static json common_chat_extra_context(const std::chrono::system_clock::time_point & now) {
     json ctx = json::object();
-    std::chrono::system_clock::time_point now = std::chrono::system_clock::now();
-    std::string datetime_str = format_time(now, "%b %d %Y");
-    std::string date_str = format_time(now, "%d %b %Y");
-    ctx["datetime"] = datetime_str;
-    ctx["date_string"] = date_str;
+    for (const auto & [name, format] : DATE_VARIABLES) {
+        ctx[name] = format_time(now, format);
+    }
     return ctx;
 }
 
@@ -3028,6 +3043,7 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
     params.enable_thinking       = inputs.enable_thinking;
     params.grammar               = inputs.grammar;
     params.now                   = inputs.now;
+    params.time_formats          = inputs.time_formats;
     params.add_generation_prompt = inputs.add_generation_prompt;
     params.add_bos               = tmpls->add_bos;
     params.add_eos               = tmpls->add_eos;
@@ -3073,7 +3089,7 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
         workaround::func_args_not_string(params.messages);
     }
 
-    params.extra_context = common_chat_extra_context();
+    params.extra_context = common_chat_extra_context(params.now);
     for (auto el : inputs.chat_template_kwargs) {
         params.extra_context[el.first] = json::parse(el.second);
     }

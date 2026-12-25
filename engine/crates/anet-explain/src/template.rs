@@ -8,11 +8,22 @@ use crate::{
     chat::{Message, Role},
     errors::SelectTemplateError,
     sampler_config::ReasoningEffort,
+    template_clock::{RenderingTime, TemplateClock},
     template_markers::prepare_template_text,
 };
 
-fn strftime_now(format_str: &str) -> String {
-    chrono::Local::now().format(format_str).to_string()
+/// The function a template asks for the time with, which answers with
+/// `clock`'s (specs/0176, RDO-6).
+fn strftime_now(clock: &TemplateClock) -> Value {
+    let clock = clock.clone();
+    Value::from_function(move |format: String| {
+        clock.read(&format).ok_or_else(|| {
+            minijinja::Error::new(
+                minijinja::ErrorKind::InvalidOperation,
+                format!("strftime_now cannot write the time as {format:?}"),
+            )
+        })
+    })
 }
 
 static MINIJINJA_ENV: LazyLock<Environment> = LazyLock::new(|| {
@@ -26,7 +37,6 @@ static MINIJINJA_ENV: LazyLock<Environment> = LazyLock::new(|| {
             ))
         },
     );
-    env.add_function("strftime_now", strftime_now);
 
     // add a bunch of python-isms, like str.split() or dict.get()
     // was introduced in #106 to fix the deepseek chat template
@@ -171,7 +181,24 @@ impl ChatTemplate {
                 }
             )
         });
+        self.render_with_opening(messages, ctx, add_generation_prompt)
+    }
 
+    /// As [`Self::render`], without the opening of the answer (specs/0176).
+    pub(crate) fn render_without_opening(
+        &self,
+        messages: &[Message],
+        ctx: &ChatTemplateContext,
+    ) -> Result<String, minijinja::Error> {
+        self.render_with_opening(messages, ctx, false)
+    }
+
+    fn render_with_opening(
+        &self,
+        messages: &[Message],
+        ctx: &ChatTemplateContext,
+        add_generation_prompt: bool,
+    ) -> Result<String, minijinja::Error> {
         let template = self.get_template()?;
 
         // Build context with all template variables merged in
@@ -184,6 +211,7 @@ impl ChatTemplate {
             ),
             ("bos_token".to_string(), Value::from(self.bos_token.clone())),
             ("eos_token".to_string(), Value::from(self.eos_token.clone())),
+            ("strftime_now".to_string(), strftime_now(&ctx.clock)),
         ];
 
         // Add all template variables
@@ -214,15 +242,24 @@ pub struct ChatTemplateContext {
     /// The effort a template that reads `reasoning_effort` is given
     /// (specs/0139, RSN-9).
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// What the template takes for the present (specs/0176, RDO-6).
+    pub clock: TemplateClock,
 }
 
 impl ChatTemplateContext {
-    /// Create a new ChatTemplateContext with the given template variables.
+    /// Create a new ChatTemplateContext with the given template variables,
+    /// at the present time.
     pub fn new(template_variables: HashMap<String, bool>) -> Self {
         Self {
             template_variables,
             reasoning_effort: None,
+            clock: TemplateClock::at(RenderingTime::now()),
         }
+    }
+
+    pub fn at(mut self, clock: TemplateClock) -> Self {
+        self.clock = clock;
+        self
     }
 
     pub fn with_reasoning_effort(mut self, effort: Option<ReasoningEffort>) -> Self {
@@ -268,6 +305,11 @@ mod tests {
         // huggingface chat template docs say that `strftime_now(format_str)` should be equivalent to `datetime.now().strftime(format_str)`
         // https://huggingface.co/docs/transformers/main/chat_templating#callable-functions
 
+        let strftime_now = |format| {
+            TemplateClock::at(RenderingTime::now())
+                .read(format)
+                .expect("the time is written")
+        };
         let result = strftime_now("%Y-%m-%d");
         assert!(
             result.len() == 10,

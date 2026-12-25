@@ -3,7 +3,9 @@
 
 use std::time::Instant;
 
-use anet_engine::{EndReason, EntryKind, EntryOutcome, PlannedWork, RequestId, Scheduler, StepPlan};
+use anet_engine::{
+    EndReason, EntryKind, EntryOutcome, PlannedWork, RequestId, Scheduler, StepPlan,
+};
 use tracing::{debug, info};
 
 use super::EngineThread;
@@ -13,6 +15,7 @@ use crate::engine_request::{ActiveRequest, PromptPiece};
 use crate::errors::SharedStepError;
 use crate::prefix_store::{PrefixStore, Stored};
 use crate::shared_steps::{LogitsRow, LogitsWanted, SharedStepContext, StepEntry};
+use crate::stops_on_the_way::StopPurpose;
 
 /// Whether a plan that runs nothing leaves waiting requests that nothing
 /// will ever admit.
@@ -48,96 +51,60 @@ struct EntryRead {
     end: Option<AnswerEnd>,
 }
 
-/// Stores the sequence's state at the request's checkpoint position, where
-/// that position lies at the start of `tokens` or inside them, reading the
-/// tokens before it in a step of their own first (specs/0065, HPS-11).
-/// Returns the position and the tokens left for the shared step.
-fn store_checkpoint_on_the_way(
-    context: &mut SharedStepContext<'_>,
-    prefix_store: &mut PrefixStore,
-    request: &mut ActiveRequest,
-    kind: EntryKind,
+/// The tokens of a request's prompt that one step reads.
+struct PromptPart {
     sequence: u32,
     first_position: u32,
     tokens: Vec<i32>,
-) -> Result<(u32, Vec<i32>), SharedStepError> {
-    let Some(checkpoint) = request.checkpoint_at else {
-        return Ok((first_position, tokens));
-    };
-    let end_position = first_position + tokens.len() as u32;
-    if checkpoint >= end_position {
-        return Ok((first_position, tokens));
-    }
-    request.checkpoint_at = None;
-    // A checkpoint inside a medium was passed without a text position to
-    // stop at.
-    if checkpoint < first_position {
-        return Ok((first_position, tokens));
-    }
-    let tokens_before = (checkpoint - first_position) as usize;
-    if tokens_before > 0 {
-        context.run_step(&[StepEntry {
-            sequence,
-            first_position,
-            tokens: &tokens[..tokens_before],
-            logits: LogitsWanted::None,
-        }])?;
-    }
-    prefix_store.store(
-        Stored {
-            owner: &request.owner,
-            kind,
-        },
-        request.position_keys(checkpoint),
-        context,
-        sequence,
-    )?;
-    Ok((checkpoint, tokens[tokens_before..].to_vec()))
 }
 
-/// Saves the request's rewind point at its position, where that position
-/// lies at the start of `tokens` or inside them, reading the tokens before
-/// it in a step of their own first (specs/0129, RPR-2). Returns the
-/// position and the tokens left for the shared step.
-fn save_rewind_point_on_the_way(
+/// Makes the stops that lie in `part`, each after the tokens before it are
+/// read in a step of their own (specs/0176, RDO-12). Returns what is left
+/// of the part for the shared step, never less than its last token.
+fn stop_on_the_way(
     context: &mut SharedStepContext<'_>,
     prefix_store: &mut PrefixStore,
     request: &mut ActiveRequest,
     request_id: RequestId,
-    sequence: u32,
-    first_position: u32,
-    tokens: Vec<i32>,
-) -> Result<(u32, Vec<i32>), SharedStepError> {
-    let Some(rewind_point_at) = request.rewind_point_at else {
-        return Ok((first_position, tokens));
-    };
-    let end_position = first_position + tokens.len() as u32;
-    if rewind_point_at >= end_position {
-        return Ok((first_position, tokens));
+    kind: EntryKind,
+    mut part: PromptPart,
+) -> Result<PromptPart, SharedStepError> {
+    let end_position = part.first_position + part.tokens.len() as u32;
+    while let Some(stop) = request.stops.take_next(part.first_position, end_position) {
+        let tokens_after = part
+            .tokens
+            .split_off((stop.position - part.first_position) as usize);
+        if !part.tokens.is_empty() {
+            context.run_step(&[StepEntry {
+                sequence: part.sequence,
+                first_position: part.first_position,
+                tokens: &part.tokens,
+                logits: LogitsWanted::None,
+            }])?;
+        }
+        let stored = Stored {
+            owner: &request.owner,
+            kind,
+        };
+        match stop.purpose {
+            StopPurpose::StoreState => prefix_store.store(
+                stored,
+                request.position_keys(stop.position),
+                context,
+                part.sequence,
+            )?,
+            StopPurpose::TakeSavePoint => prefix_store.save_rewind_point(
+                request_id,
+                stored,
+                stop.position,
+                context,
+                part.sequence,
+            )?,
+        }
+        part.first_position = stop.position;
+        part.tokens = tokens_after;
     }
-    request.rewind_point_at = None;
-    // A position inside a medium was passed without a text position to
-    // stop at.
-    if rewind_point_at < first_position {
-        return Ok((first_position, tokens));
-    }
-    let tokens_before = (rewind_point_at - first_position) as usize;
-    if tokens_before > 0 {
-        context.run_step(&[StepEntry {
-            sequence,
-            first_position,
-            tokens: &tokens[..tokens_before],
-            logits: LogitsWanted::None,
-        }])?;
-    }
-    prefix_store.save_rewind_point(
-        request_id,
-        &request.owner,
-        rewind_point_at,
-        context,
-        sequence,
-    )?;
-    Ok((rewind_point_at, tokens[tokens_before..].to_vec()))
+    Ok(part)
 }
 
 impl EngineThread<'_> {
@@ -328,29 +295,23 @@ impl EngineThread<'_> {
                                 entry.first_position + read == request.positions_to_read();
                             outcomes
                                 .push((entry.request, EntryOutcome::PromptRead { tokens: read }));
-                            let (first_position, piece_tokens) = store_checkpoint_on_the_way(
-                                &mut self.context,
-                                &mut self.prefix_store,
-                                request,
-                                kind_of(entry.request, &self.completions),
-                                entry.sequence,
-                                entry.first_position,
-                                piece_tokens,
-                            )?;
-                            let (first_position, piece_tokens) = save_rewind_point_on_the_way(
+                            let left_to_read = stop_on_the_way(
                                 &mut self.context,
                                 &mut self.prefix_store,
                                 request,
                                 entry.request,
-                                entry.sequence,
-                                first_position,
-                                piece_tokens,
+                                kind_of(entry.request, &self.completions),
+                                PromptPart {
+                                    sequence: entry.sequence,
+                                    first_position: entry.first_position,
+                                    tokens: piece_tokens,
+                                },
                             )?;
                             entries.push(RunEntry {
                                 request: entry.request,
                                 sequence: entry.sequence,
-                                first_position,
-                                tokens: piece_tokens,
+                                first_position: left_to_read.first_position,
+                                tokens: left_to_read.tokens,
                                 logits: if reaches_the_end {
                                     LogitsWanted::AfterLastToken
                                 } else {
@@ -458,10 +419,8 @@ impl EngineThread<'_> {
         };
         let language_model = &self.context.model().language_model;
         for (index, row) in rows.iter().enumerate() {
-            // A request resumed after a suspension chose its next token
-            // before it was suspended, and an answer at its token limit
-            // has no next token.
-            if request.chosen_token.is_some() || request.answer_tokens_left == 0 {
+            // An answer at its token limit has no next token.
+            if request.answer_tokens_left == 0 {
                 break;
             }
             let selected = match self.context.select_token(&mut request.token_selector, *row) {

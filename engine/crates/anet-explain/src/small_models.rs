@@ -424,7 +424,10 @@ impl SmallModel {
         let folder = anet_test_support::private_temp_dir_in(&std::env::temp_dir());
         let path = folder.path().join("small-model.gguf");
         small_model_file::write(&path, &self.values, &self.tensors);
-        test_utils::load_model_on(device, &path, "a small test model")
+        // Tests run side by side, and threads that wait for one another over
+        // so little work lose more time than they save.
+        let threads = std::num::NonZeroU32::new(2).expect("two threads");
+        test_utils::load_model_with_threads(device, &path, "a small test model", threads)
     }
 
     fn load(&self) -> Arc<Model> {
@@ -493,6 +496,40 @@ pub fn header_with(further: &[(&str, i32)], values: Vec<(String, Value)>) -> Ggu
     let mut model = SmallModel::with_full_layers_and_tokens(further);
     model.values.extend(values);
     model.header()
+}
+
+/// How the layers of a small model read what came before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmallKind {
+    Full,
+    Window,
+    WindowAndRecurrent,
+    WindowAndExperts,
+}
+
+impl SmallKind {
+    /// Those that continue a stored state at its end only.
+    pub const AT_ITS_END_ONLY: [Self; 3] = [
+        Self::Window,
+        Self::WindowAndRecurrent,
+        Self::WindowAndExperts,
+    ];
+}
+
+/// A small model of `kind` whose file holds the chat template `template`.
+pub fn model_with_template(kind: SmallKind, template: &str) -> Arc<Model> {
+    let mut model = match kind {
+        SmallKind::Full => SmallModel::with_full_layers(),
+        SmallKind::Window => SmallModel::with_window_and_full_layers(),
+        SmallKind::WindowAndRecurrent => SmallModel::with_window_and_recurrent_layers(),
+        SmallKind::WindowAndExperts => SmallModel::with_window_and_experts(),
+    };
+    model.values.retain(|(key, _)| key != CHAT_TEMPLATE_KEY);
+    model.values.push((
+        CHAT_TEMPLATE_KEY.to_string(),
+        Value::Text(template.to_string()),
+    ));
+    model.load()
 }
 
 static WINDOW_MODEL: LazyLock<Arc<Model>> =

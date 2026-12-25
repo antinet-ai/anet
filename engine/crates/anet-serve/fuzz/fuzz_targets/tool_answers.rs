@@ -39,7 +39,8 @@ fn reader() -> Reader {
         "tool_choice": "auto",
         "parallel_tool_calls": true,
         "enable_thinking": true,
-        "template_variables": {}
+        "template_variables": {},
+        "time": 1_766_577_600
     });
     let rendered = format.render(&request.to_string()).expect("a prompt");
     let rendered: Value = serde_json::from_str(&rendered).expect("JSON");

@@ -217,6 +217,12 @@ impl<'model> SharedStepContext<'model> {
         })
     }
 
+    /// The runtime's context, for tests that read or change its cells.
+    #[cfg(test)]
+    pub(crate) fn raw(&self) -> *mut anet_lm_sys::lm_context {
+        self.ctx.as_ptr()
+    }
+
     /// How the runtime made the context.
     pub fn facts(&self) -> ContextFacts {
         self.facts

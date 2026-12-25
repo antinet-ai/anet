@@ -1,8 +1,11 @@
 #include "wrapper_chat.h"
 
+#include <chrono>
+#include <ctime>
 #include <exception>
 #include <memory>
 #include <new>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -77,6 +80,8 @@ extern "C" lm_ext_status lm_ext_chat_format_render(
         inputs.parallel_tool_calls = request.at("parallel_tool_calls").get<bool>();
         inputs.enable_thinking     = request.at("enable_thinking").get<bool>();
         inputs.reasoning_format    = COMMON_REASONING_FORMAT_DEEPSEEK;
+        inputs.now                 = std::chrono::system_clock::from_time_t(request.at("time").get<std::time_t>());
+        inputs.time_formats        = std::make_shared<std::set<std::string>>();
         for (const auto & variable : request.at("template_variables").items()) {
             inputs.chat_template_kwargs[variable.key()] = variable.value().dump();
         }
@@ -105,6 +110,7 @@ extern "C" lm_ext_status lm_ext_chat_format_render(
         return give_json(
             json{
                 { "prompt",             params.prompt },
+                { "time_formats",       *inputs.time_formats },
                 { "grammar",            params.grammar },
                 { "grammar_lazy",       params.grammar_lazy },
                 { "triggers",           triggers },

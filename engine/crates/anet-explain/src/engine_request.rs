@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use anet_engine::ConversationMark;
 use anet_lm::model::LmModel;
 use anet_lm::token::LmToken;
 
@@ -11,6 +12,7 @@ use crate::chat::{generated_token_bytes, CompletionStart};
 use crate::errors::{EmitError, GenerationFailure, RequestError};
 use crate::llm::WriteOutput;
 use crate::reasoning_split::{ReasoningReader, TokenPlace};
+use crate::stops_on_the_way::StopsOnTheWay;
 use crate::token_selection::{SelectedToken, TokenSelector};
 use crate::tokenizer::{is_control_token, MediaChunk, TokenizerChunk, TokenizerChunks};
 
@@ -36,6 +38,28 @@ pub(crate) enum PositionKey {
     },
 }
 
+/// The keys of every position of `prompt`.
+pub(crate) fn position_keys_of(prompt: &TokenizerChunks) -> Vec<PositionKey> {
+    let mut keys = Vec::with_capacity(prompt.n_tokens());
+    for chunk in prompt.iter() {
+        match chunk {
+            TokenizerChunk::Text(tokens, _) => {
+                keys.extend(tokens.iter().map(|token| PositionKey::Token(token.0)));
+            }
+            TokenizerChunk::Media(media, sha256) => {
+                let sha256: Arc<str> = Arc::from(sha256.as_str());
+                keys.extend((0..media.n_positions() as u32).map(|position_in_chunk| {
+                    PositionKey::Media {
+                        sha256: Arc::clone(&sha256),
+                        position_in_chunk,
+                    }
+                }));
+            }
+        }
+    }
+    keys
+}
+
 /// A decode was planned for a request that holds no chosen token to decode,
 /// a state no step leads to; the request fails rather than be planned
 /// again for ever (specs/0144, LCF-27).
@@ -49,6 +73,13 @@ pub(crate) struct CacheUse {
     pub(crate) owner: String,
     pub(crate) reads_from_cache: bool,
     pub(crate) shared_head_end: Option<u32>,
+    /// Where its save point is taken (specs/0176, RDO-2).
+    pub(crate) save_point_at: Option<u32>,
+    /// Kept with the state it leaves (specs/0176, RDO-7).
+    pub(crate) conversation: Option<ConversationMark>,
+    /// The day the conversation was rendered with, where it is not the
+    /// present one (specs/0176, RDO-10).
+    pub(crate) earlier_day: Option<String>,
 }
 
 /// What tells the tokens of an answer apart.
@@ -70,19 +101,21 @@ pub(crate) struct ActiveRequest {
     may_be_kept: bool,
     /// The prompt positions its sequence held when it first took one.
     cached_positions: Option<u32>,
-    /// The position at which the sequence's state is stored on the way
-    /// through the prompt, where the model could not continue a stored
-    /// prefix that parts from this prompt there (specs/0065, HPS-11).
-    pub(crate) checkpoint_at: Option<u32>,
+    /// Where the sequence stops on the way through the prompt for a later
+    /// request to start from.
+    pub(crate) stops: StopsOnTheWay,
     /// Where the conversation before the user message ends, with the user
     /// turn's opening, where the model's stored states continue only at
     /// their end: a later request with the same system prompt and history
     /// starts there (specs/0077, EFM-11).
     pub(crate) shared_head_end: Option<u32>,
-    /// The position at which the part of the sequence's state that
-    /// cannot be cut is saved on the way through the prompt, for a model
-    /// that keeps rewind points (specs/0129, RPR-2).
-    pub(crate) rewind_point_at: Option<u32>,
+    pub(crate) save_point_at: Option<u32>,
+    pub(crate) conversation: Option<ConversationMark>,
+    pub(crate) earlier_day: Option<String>,
+    /// Whether the prompt held the answer before it as the engine had
+    /// computed it, judged when the request first took a sequence
+    /// (specs/0176, RDO-4).
+    last_answer_came_back: bool,
     prompt: TokenizerChunks,
     /// The answer's tokens already decoded into the sequence. A suspended
     /// request reads them again after its prompt.
@@ -140,15 +173,21 @@ impl ActiveRequest {
             owner,
             reads_from_cache,
             shared_head_end,
+            save_point_at,
+            conversation,
+            earlier_day,
         } = cache_use;
         Self {
             owner,
             reads_from_cache,
             may_be_kept: true,
             cached_positions: None,
-            checkpoint_at: None,
+            stops: StopsOnTheWay::default(),
             shared_head_end,
-            rewind_point_at: None,
+            save_point_at,
+            conversation,
+            earlier_day,
+            last_answer_came_back: true,
             prompt,
             history,
             answer_tokens_left: answer_token_limit,
@@ -175,9 +214,9 @@ impl ActiveRequest {
     /// its principal is gone (specs/0063, PCH-8; specs/0172, FIM-28).
     pub(crate) fn keep_nothing(&mut self) {
         self.may_be_kept = false;
-        self.checkpoint_at = None;
+        self.stops.clear();
         self.shared_head_end = None;
-        self.rewind_point_at = None;
+        self.save_point_at = None;
     }
 
     pub(crate) fn prompt_positions(&self) -> u32 {
@@ -228,32 +267,44 @@ impl ActiveRequest {
     /// The keys of the first `positions` positions of the prompt followed
     /// by the decoded answer.
     pub(crate) fn position_keys(&self, positions: u32) -> Vec<PositionKey> {
-        let mut keys = Vec::with_capacity(positions as usize);
-        for chunk in self.prompt.iter() {
-            match chunk {
-                TokenizerChunk::Text(tokens, _) => {
-                    keys.extend(tokens.iter().map(|token| PositionKey::Token(token.0)));
-                }
-                TokenizerChunk::Media(media, sha256) => {
-                    let sha256: Arc<str> = Arc::from(sha256.as_str());
-                    keys.extend((0..media.n_positions() as u32).map(|position_in_chunk| {
-                        PositionKey::Media {
-                            sha256: Arc::clone(&sha256),
-                            position_in_chunk,
-                        }
-                    }));
-                }
-            }
-        }
+        let mut keys = position_keys_of(&self.prompt);
         keys.extend(self.decoded_answer.iter().copied().map(PositionKey::Token));
         keys.truncate(positions as usize);
         keys
+    }
+
+    /// Whether the request has not taken a sequence yet.
+    pub(crate) fn starts_for_the_first_time(&self) -> bool {
+        self.cached_positions.is_none()
+    }
+
+    pub(crate) fn note_whether_the_last_answer_came_back(&mut self, came_back: bool) {
+        self.last_answer_came_back = came_back;
+    }
+
+    pub(crate) fn last_answer_came_back(&self) -> bool {
+        self.last_answer_came_back
     }
 
     /// Notes the cached prefix the request started from, the first time it
     /// takes a sequence.
     pub(crate) fn note_cached_positions(&mut self, positions: u32) {
         self.cached_positions.get_or_insert(positions);
+    }
+
+    /// Counts the token chosen and not decoded to what the request reads
+    /// when it goes on. A state stored now then ends before the last
+    /// position to read, so the request goes on from its end also where a
+    /// state cannot be cut (specs/0176, RDO-12). Returns how many tokens
+    /// that is.
+    pub(crate) fn read_chosen_token_again(&mut self) -> u32 {
+        match self.chosen_token.take() {
+            Some(chosen) => {
+                self.record_decoded(chosen.token.0);
+                1
+            }
+            None => 0,
+        }
     }
 
     /// The token chosen from the last logits, taken to be decoded.

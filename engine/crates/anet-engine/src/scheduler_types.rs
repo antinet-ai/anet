@@ -134,6 +134,11 @@ pub trait SequenceKeeper {
     /// Takes `sequence`, holding `positions` positions, back from
     /// `request`, and leaves it empty.
     fn end_sequence(&mut self, request: RequestId, sequence: u32, positions: u32, how: Departure);
+    /// Counts the token that `request`, just suspended inside its answer,
+    /// chose and did not decode to what it reads when it goes on, so that
+    /// it goes on from the end of what its sequence held. Returns how many
+    /// tokens that is.
+    fn read_chosen_token_again(&mut self, request: RequestId) -> u32;
     /// Whether all of `leaving`, suspended now, would go on from what their
     /// sequences hold (specs/0172, FIM-32).
     fn can_keep_all(&mut self, leaving: &[LeavingSequence]) -> bool;

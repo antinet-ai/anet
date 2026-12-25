@@ -5,7 +5,9 @@
 
 #include <cassert>
 #include <ctime>
+#include <map>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -55,6 +57,8 @@ using visitor_fn = std::function<void(bool, statement *, std::vector<visitor_pai
 struct context {
     std::shared_ptr<std::string> src; // for debugging; use shared_ptr to avoid copying on scope creation
     std::time_t current_time; // for functions that need current time
+    std::map<std::string, std::string> time_variables; // variables that hold a time, with its format
+    std::shared_ptr<std::set<std::string>> time_formats = std::make_shared<std::set<std::string>>(); // formats a time was read in
 
     bool is_get_stats = false; // whether to collect stats
 
@@ -81,11 +85,17 @@ struct context {
             set_val(pair.first, pair.second);
         }
         current_time = parent.current_time;
+        time_variables = parent.time_variables;
+        time_formats = parent.time_formats;
         is_get_stats = parent.is_get_stats;
         src = parent.src;
     }
 
     value get_val(const std::string & name) {
+        const auto time_variable = time_variables.find(name);
+        if (time_variable != time_variables.end()) {
+            time_formats->insert(time_variable->second);
+        }
         value default_val = mk_val<value_undefined>(name);
         return env->at(name, default_val);
     }

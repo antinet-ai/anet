@@ -75,8 +75,11 @@ fn chats_have_the_whole_store_until_a_completion_is_kept_and_never_push_it_out()
     cache.store("app-a", text('3'), 800).expect("a chat");
     cache.store("app-b", text('4'), 800).expect("a chat");
     assert!(holds(&cache, "app-a", 'x'));
-    assert_eq!(cache.hold_pending("app-b", 801), None);
-    assert!(holds(&cache, "app-b", '4'), "nothing went for room that is not there");
+    assert_eq!(cache.hold_pending("app-b", EntryKind::Chat, 801), None);
+    assert!(
+        holds(&cache, "app-b", '4'),
+        "nothing went for room that is not there"
+    );
 }
 
 #[test]
@@ -161,11 +164,54 @@ fn a_hold_covers_an_entry_that_was_stored_before_or_replaced_since() {
 fn a_completion_starts_from_the_one_before_it() {
     let mut cache = cache(1000, 4);
     cache
-        .keep("app-a", "a function that adds |two|".chars().collect(), 10, completion())
+        .keep(
+            "app-a",
+            "a function that adds |two|".chars().collect(),
+            10,
+            completion(),
+        )
         .expect("the completion");
     let next: Vec<char> = "a function that adds num|two|".chars().collect();
     assert_eq!(
-        cache.longest_prefix("app-a", &next).map(|found| found.positions),
+        cache
+            .longest_prefix("app-a", &next)
+            .map(|found| found.positions),
         Some(21)
     );
+}
+
+/// specs/0172, FIM-29; specs/0176, RDO-11: the save point of a completion
+/// that is still read takes only room that is free.
+#[test]
+fn the_save_point_of_a_completion_pushes_nothing_out() {
+    let mut cache = cache(1000, 16);
+    cache.store("app-a", text('1'), 400).expect("a chat");
+    cache.store("app-a", text('2'), 450).expect("a chat");
+    assert_eq!(
+        cache.hold_pending("app-a", EntryKind::Completion, 151),
+        None,
+        "one byte more than is free"
+    );
+    assert!(holds(&cache, "app-a", '1') && holds(&cache, "app-a", '2'));
+    assert_eq!(cache.held_bytes(), 850);
+    assert_eq!(
+        cache.hold_pending("app-a", EntryKind::Completion, 150),
+        Some(Vec::new())
+    );
+    cache.release_pending(150);
+
+    // A chat's save point makes its room among chats as before.
+    let dropped = cache.hold_pending("app-a", EntryKind::Chat, 151);
+    assert_eq!(dropped.map(|dropped| dropped.len()), Some(1));
+}
+
+/// One larger than the completions' share could never be stored.
+#[test]
+fn a_save_point_beyond_the_completions_share_is_not_taken() {
+    let mut cache = cache(1000, 16);
+    assert_eq!(
+        cache.hold_pending("app-a", EntryKind::Completion, 251),
+        None
+    );
+    assert_eq!(cache.held_bytes(), 0);
 }

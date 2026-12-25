@@ -137,14 +137,7 @@ fn a_chat_older_than_the_waiting_limit_makes_room_and_then_ends_complete() {
     simulation.run_until_idle();
     assert_eq!(simulation.end_reason(0), Some(EndReason::OutputLimit));
     assert_eq!(simulation.end_reason(1), Some(EndReason::OutputLimit));
-    let decoded_for_the_chat = simulation
-        .plans
-        .iter()
-        .flat_map(|plan| &plan.entries)
-        .filter(|entry| entry.request == RequestId(0))
-        .filter(|entry| matches!(entry.work, PlannedWork::DecodeNext { .. }))
-        .count();
-    assert_eq!(decoded_for_the_chat, 100);
+    assert_eq!(simulation.answer_tokens_of(0), 100);
 }
 
 #[test]

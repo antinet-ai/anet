@@ -1,5 +1,5 @@
 //! What the index of stored prefixes keeps for each state, and how the
-//! store is divided (specs/0065; specs/0172, FIM-29).
+//! store is divided (specs/0065; specs/0172, FIM-29; specs/0176).
 
 use crate::scheduler_types::RequestId;
 
@@ -8,6 +8,17 @@ use crate::scheduler_types::RequestId;
 pub enum EntryKind {
     Chat,
     Completion,
+}
+
+/// What tells a later request that a stored state belongs to its
+/// conversation (specs/0176, RDO-4 and RDO-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConversationMark {
+    /// Where the newest message of the prompt ended, before the opening of
+    /// the answer.
+    pub message_end: u32,
+    /// The time the conversation was rendered with, in seconds since 1970.
+    pub rendered_at: i64,
 }
 
 /// How a sequence is to be kept.
@@ -19,6 +30,8 @@ pub struct Keeping {
     pub rewind_position: Option<u32>,
     /// The request that waits and goes on from it (specs/0172, FIM-32).
     pub held_for: Option<RequestId>,
+    /// `None` for a state stored on the way through a prompt.
+    pub conversation: Option<ConversationMark>,
 }
 
 impl Keeping {
@@ -27,6 +40,7 @@ impl Keeping {
             kind: EntryKind::Chat,
             rewind_position: None,
             held_for: None,
+            conversation: None,
         }
     }
 }
@@ -40,6 +54,9 @@ pub(crate) struct Entry<K> {
     pub(crate) bytes: u64,
     pub(crate) last_used: u64,
     pub(crate) rewind_position: Option<usize>,
+    pub(crate) conversation: Option<ConversationMark>,
+    /// What the engine had computed after `keys`, where the state was cut.
+    pub(crate) computed_after: Vec<K>,
 }
 
 /// What the store may hold in all, and how much of it completions may take.

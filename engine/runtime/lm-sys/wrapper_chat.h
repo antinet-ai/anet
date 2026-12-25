@@ -22,8 +22,9 @@ lm_ext_status lm_ext_chat_format_init(
 void lm_ext_chat_format_free(struct lm_ext_chat_format * format);
 
 // Renders a conversation with its tools. request_json holds messages, tools, tool_choice,
-// parallel_tool_calls, enable_thinking and template_variables; the result holds the prompt, the
-// grammar of the calls with its triggers, and what lm_ext_chat_reader_init needs.
+// parallel_tool_calls, enable_thinking, template_variables and time, the seconds since 1970 that
+// the template takes for the present; the result holds the prompt, the formats it reads the time
+// in, the grammar of the calls with its triggers, and what lm_ext_chat_reader_init needs.
 lm_ext_status lm_ext_chat_format_render(
     const struct lm_ext_chat_format * format,
     const char * request_json,

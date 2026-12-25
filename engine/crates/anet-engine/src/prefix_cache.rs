@@ -5,7 +5,7 @@
 //! is and which to drop. The longest stored prefix of a prompt is found by
 //! comparing it with each entry, position by position.
 
-use crate::prefix_entries::{Entry, EntryKind, Keeping, Limits};
+use crate::prefix_entries::{ConversationMark, Entry, EntryKind, Keeping, Limits};
 use crate::scheduler_types::RequestId;
 
 /// The most completions kept for one owner: the last and the one before
@@ -19,6 +19,10 @@ const FEWEST_POSITIONS_WORTH_RESTORING: usize = 16;
 /// shares, so an equal run shorter than this fraction of the entry is not
 /// worth the copy (HPS-4).
 const SMALLEST_SHARE_OF_AN_ENTRY_WORTH_RESTORING: usize = 64;
+
+/// The smallest share of a prompt that a state stored where the prompt
+/// parts from a stored one must save, as a fraction (specs/0176, RDO-5).
+const SMALLEST_SHARE_OF_A_PROMPT_WORTH_STORING: usize = 64;
 
 /// Where a model can continue from a stored state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,10 +46,13 @@ pub struct StoredPrefix {
 }
 
 /// The handle a finished sequence's state is to be kept under, and the
-/// handles of the states to drop first.
+/// handles of the states to release first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Storing {
     pub handle: u64,
+    /// The state the kept one extends and takes the place of.
+    pub replaced: Option<u64>,
+    /// The states dropped to make room.
     pub dropped: Vec<u64>,
 }
 
@@ -177,52 +184,134 @@ impl<K: PartialEq> PrefixCache<K> {
     /// in its first `equal_positions`, can start from an entry that
     /// continues at its end or at its rewind position only. The prompt's
     /// last position is always read, so an entry that is the whole prompt
-    /// serves it from its rewind position where it has one (specs/0129,
-    /// RPR-3).
+    /// serves it from its rewind position where it has one (specs/0176,
+    /// RDO-3).
     fn end_or_rewind_position(
         entry: &Entry<K>,
         equal_positions: usize,
         prompt_positions: usize,
     ) -> Option<usize> {
-        let entry_positions = entry.keys.len();
-        let rewind_position = entry.rewind_position.filter(|rewind_position| {
-            *rewind_position <= equal_positions && *rewind_position < prompt_positions
-        });
-        let end_position = (equal_positions == entry_positions).then_some(entry_positions);
-        let position = match (end_position, rewind_position) {
-            (Some(end_position), Some(rewind_position)) if end_position >= prompt_positions => {
-                rewind_position
-            }
-            (Some(end_position), _) => end_position,
-            (None, Some(rewind_position)) => rewind_position,
-            (None, None) => return None,
-        };
-        (position >= FEWEST_POSITIONS_WORTH_RESTORING).then_some(position)
+        [Some(entry.keys.len()), entry.rewind_position]
+            .into_iter()
+            .flatten()
+            .filter(|position| *position <= equal_positions && *position < prompt_positions)
+            .max()
+            .filter(|position| *position >= FEWEST_POSITIONS_WORTH_RESTORING)
     }
 
-    /// The position at which the state of a sequence reading `keys` is
-    /// worth storing on its way (HPS-11): the longest run `keys` shares
-    /// with a stored entry of `owner` that the model cannot continue from,
-    /// because the run ends inside the entry. The last position of `keys`
-    /// is left to read. `None` where the model continues at any position,
-    /// or a stored entry already ends at that run or past it.
-    pub fn fork_position(&self, owner: &str, keys: &[K]) -> Option<u32> {
+    /// The longest run `keys` shares with a stored entry of `owner`, the
+    /// last position of `keys` left to read. `None` where the owner has
+    /// nothing stored.
+    pub fn longest_shared_run(&self, owner: &str, keys: &[K]) -> Option<u32> {
+        let most_positions = keys.len().saturating_sub(1);
+        self.entries
+            .iter()
+            .filter(|entry| entry.owner == owner)
+            .map(|entry| common_prefix(&entry.keys, keys).min(most_positions) as u32)
+            .max()
+    }
+
+    /// Where the state of a sequence that reads `keys` from position
+    /// `start` is worth storing on its way (specs/0176, RDO-5): where
+    /// `keys` parts from a stored entry of `owner`, if a later prompt that
+    /// parts there too is spared enough of its reading. `None` where the
+    /// model continues at any position.
+    pub fn fork_position(&self, owner: &str, keys: &[K], start: u32) -> Option<u32> {
         if self.continuation == Continuation::AtAnyPosition {
             return None;
         }
-        let most_positions = keys.len().saturating_sub(1);
-        let longest_shared_run = self
+        let parting = self.longest_shared_run(owner, keys)?;
+        let saved = parting.saturating_sub(start) as usize;
+        (parting as usize >= FEWEST_POSITIONS_WORTH_RESTORING
+            && saved > 0
+            && saved.saturating_mul(SMALLEST_SHARE_OF_A_PROMPT_WORTH_STORING) >= keys.len())
+        .then_some(parting)
+    }
+
+    /// The entries of `owner` made for a conversation whose newest message
+    /// `keys` still holds.
+    fn entries_of_the_conversation<'cache>(
+        &'cache self,
+        owner: &'cache str,
+        keys: &'cache [K],
+    ) -> impl Iterator<Item = (&'cache Entry<K>, ConversationMark)> {
+        self.entries
+            .iter()
+            .filter(move |entry| entry.owner == owner)
+            .filter_map(|entry| Some((entry, entry.conversation?)))
+            .filter(move |(entry, mark)| {
+                common_prefix(&entry.keys, keys) >= mark.message_end as usize
+            })
+    }
+
+    /// Whether `owner` has a state made for the conversation `keys` goes
+    /// on with (specs/0176, RDO-7).
+    pub fn holds_the_conversation(&self, owner: &str, keys: &[K]) -> bool {
+        self.entries_of_the_conversation(owner, keys)
+            .next()
+            .is_some()
+    }
+
+    /// Whether `keys` holds the last answer of its conversation as the
+    /// engine computed it. True where no state tells (specs/0176, RDO-4).
+    pub fn holds_the_answer_as_computed(&self, owner: &str, keys: &[K]) -> bool {
+        self.entries_of_the_conversation(owner, keys)
+            .max_by_key(|(_, mark)| mark.message_end)
+            .is_none_or(|(entry, _)| {
+                let computed = entry.keys.iter().chain(&entry.computed_after);
+                entry.keys.len() + entry.computed_after.len() <= keys.len()
+                    && computed.zip(keys).all(|(computed, key)| computed == key)
+            })
+    }
+
+    /// The times `owner`'s conversations were rendered with, the one of
+    /// the state used last first (specs/0176, RDO-7).
+    pub fn conversation_times(&self, owner: &str) -> Vec<i64> {
+        let mut marked: Vec<(u64, i64)> = self
             .entries
             .iter()
             .filter(|entry| entry.owner == owner)
-            .map(|entry| common_prefix(&entry.keys, keys).min(most_positions))
-            .max()?;
-        let already_restorable = self
-            .longest_match(owner, keys)
-            .map_or(0, |(_, positions)| positions);
-        (longest_shared_run >= FEWEST_POSITIONS_WORTH_RESTORING
-            && longest_shared_run > already_restorable)
-            .then_some(longest_shared_run as u32)
+            .filter_map(|entry| Some((entry.last_used, entry.conversation?.rendered_at)))
+            .collect();
+        marked.sort_unstable_by_key(|(last_used, _)| std::cmp::Reverse(*last_used));
+        marked
+            .into_iter()
+            .map(|(_, rendered_at)| rendered_at)
+            .collect()
+    }
+
+    /// The handle of a state of `owner` whose rewind point serves a
+    /// sequence that holds the first `position` of `keys` (specs/0176,
+    /// RDO-12).
+    pub fn rewind_point_at(&self, owner: &str, keys: &[K], position: u32) -> Option<u64> {
+        let position = position as usize;
+        self.entries
+            .iter()
+            .find(|entry| {
+                entry.owner == owner
+                    && entry.rewind_position == Some(position)
+                    && common_prefix(&entry.keys, keys) >= position
+            })
+            .map(|entry| entry.handle)
+    }
+
+    /// The most bytes a state of `kind` can take now, whatever else has to
+    /// go for it.
+    pub fn most_room_for(&self, kind: EntryKind) -> u64 {
+        let staying = self.tally(|entry| !self.may_push_out(kind, entry));
+        if staying.entries >= self.limits.entries {
+            return 0;
+        }
+        let in_the_store = self
+            .limits
+            .bytes
+            .saturating_sub(staying.bytes)
+            .saturating_sub(self.pending_bytes);
+        match kind {
+            EntryKind::Chat => in_the_store,
+            EntryKind::Completion if self.limits.completion_entries == 0 => 0,
+            EntryKind::Completion => in_the_store.min(self.limits.completion_bytes),
+        }
     }
 
     /// Keeps a chat's sequence, as [`Self::keep`] does.
@@ -246,10 +335,24 @@ impl<K: PartialEq> PrefixCache<K> {
         bytes: u64,
         keeping: Keeping,
     ) -> Option<Storing> {
+        self.keep_cut(owner, keys, Vec::new(), bytes, keeping)
+    }
+
+    /// As [`Self::keep`], for a state that was cut to `keys` after the
+    /// engine had computed `computed_after` as well (specs/0176, RDO-4).
+    pub fn keep_cut(
+        &mut self,
+        owner: &str,
+        keys: Vec<K>,
+        computed_after: Vec<K>,
+        bytes: u64,
+        keeping: Keeping,
+    ) -> Option<Storing> {
         let Keeping {
             kind,
             rewind_position,
             held_for,
+            conversation,
         } = keeping;
         if keys.is_empty() {
             return None;
@@ -257,7 +360,8 @@ impl<K: PartialEq> PrefixCache<K> {
         let rewind_position = rewind_position
             .map(|position| position as usize)
             .filter(|position| *position < keys.len());
-        let already_stored = self.entries.iter().find(|entry| {
+        let conversation = conversation.filter(|mark| mark.message_end as usize <= keys.len());
+        let already_stored = self.entries.iter_mut().find(|entry| {
             entry.owner == owner
                 && entry.kind == kind
                 && common_prefix(&entry.keys, &keys) == keys.len()
@@ -265,6 +369,10 @@ impl<K: PartialEq> PrefixCache<K> {
                     || entry.keys.len() == keys.len())
         });
         if let Some(entry) = already_stored {
+            if conversation.is_some() && entry.keys.len() == keys.len() {
+                entry.conversation = conversation;
+                entry.computed_after = computed_after;
+            }
             self.holds
                 .extend(held_for.map(|request| (request, entry.handle)));
             return None;
@@ -274,7 +382,7 @@ impl<K: PartialEq> PrefixCache<K> {
         }
         let handle = self.next_handle;
         self.next_handle += 1;
-        let mut dropped = Vec::new();
+        let mut replaced = None;
         // Where a state serves only its end, the entry a longer one
         // extends still serves prompts that part from it there.
         if self.continuation == Continuation::AtAnyPosition {
@@ -284,16 +392,16 @@ impl<K: PartialEq> PrefixCache<K> {
                     && common_prefix(&entry.keys, &keys) == entry.keys.len()
             });
             if let Some(index) = extended {
-                let replaced = self.entries.remove(index).handle;
+                let extended = self.entries.remove(index).handle;
                 for (_, held) in &mut self.holds {
-                    if *held == replaced {
+                    if *held == extended {
                         *held = handle;
                     }
                 }
-                dropped.push(replaced);
+                replaced = Some(extended);
             }
         }
-        dropped.extend(self.make_room_for(owner, kind, bytes)?);
+        let dropped = self.make_room_for(owner, kind, bytes)?;
         self.uses += 1;
         self.entries.push(Entry {
             owner: owner.to_string(),
@@ -303,24 +411,27 @@ impl<K: PartialEq> PrefixCache<K> {
             bytes,
             last_used: self.uses,
             rewind_position,
+            conversation,
+            computed_after,
         });
         self.holds.extend(held_for.map(|request| (request, handle)));
-        Some(Storing { handle, dropped })
+        Some(Storing {
+            handle,
+            replaced,
+            dropped,
+        })
     }
 
     /// Whether states of `bytes` bytes each could all be held for requests
     /// that wait (specs/0172, FIM-32).
     pub fn can_hold_all(&self, bytes: &[u64]) -> bool {
-        let fixed = self.tally(|entry| {
-            entry.kind == EntryKind::Completion || self.is_held(entry.handle)
-        });
+        let fixed =
+            self.tally(|entry| entry.kind == EntryKind::Completion || self.is_held(entry.handle));
         fixed.entries + bytes.len() <= self.limits.entries
-            && bytes
-                .iter()
-                .fold(fixed.bytes.saturating_add(self.pending_bytes), |sum, bytes| {
-                    sum.saturating_add(*bytes)
-                })
-                <= self.limits.bytes
+            && bytes.iter().fold(
+                fixed.bytes.saturating_add(self.pending_bytes),
+                |sum, bytes| sum.saturating_add(*bytes),
+            ) <= self.limits.bytes
     }
 
     /// Ends the holds of every request that `still_waits` denies.
@@ -350,17 +461,11 @@ impl<K: PartialEq> PrefixCache<K> {
             && !self.is_held(entry.handle)
     }
 
-    fn can_make_room_for(&self, kind: EntryKind, bytes: u64) -> bool {
-        let staying = self.tally(|entry| !self.may_push_out(kind, entry));
-        let fits_the_store = staying.entries < self.limits.entries
-            && staying
-                .bytes
-                .saturating_add(self.pending_bytes)
-                .saturating_add(bytes)
-                <= self.limits.bytes;
-        let fits_the_share = kind == EntryKind::Chat
-            || (self.limits.completion_entries > 0 && bytes <= self.limits.completion_bytes);
-        fits_the_store && fits_the_share
+    /// Whether a state of `bytes` bytes can be kept, whatever else has to
+    /// go for it.
+    pub fn can_make_room_for(&self, kind: EntryKind, bytes: u64) -> bool {
+        let room = self.most_room_for(kind);
+        room > 0 && bytes <= room
     }
 
     /// Drops what stands in the way of an entry of `bytes` bytes. A
@@ -424,23 +529,23 @@ impl<K: PartialEq> PrefixCache<K> {
     }
 
     /// Counts `bytes` that the runtime is about to hold for a rewind
-    /// point of `owner`'s running request, and returns the handles of the
-    /// states to drop first so that they fit. `None`, with nothing
-    /// counted, when the store keeps nothing or cannot make the room
+    /// point of `owner`'s running request of `kind`, and returns the
+    /// handles of the states to drop first so that they fit. A chat makes
+    /// its room among chats. A completion pushes nothing out before it has
+    /// ended, or it would take more than its share (specs/0172, FIM-29).
+    /// `None`, with nothing counted, when the room cannot be made
     /// (specs/0129, RPR-4).
-    pub fn hold_pending(&mut self, owner: &str, bytes: u64) -> Option<Vec<u64>> {
-        let staying = self.tally(|entry| !self.may_push_out(EntryKind::Chat, entry));
-        let staying_bytes = staying.bytes.saturating_add(self.pending_bytes);
-        if self.limits.entries == 0
-            || staying_bytes.saturating_add(bytes) > self.limits.bytes
-        {
+    pub fn hold_pending(&mut self, owner: &str, kind: EntryKind, bytes: u64) -> Option<Vec<u64>> {
+        if !self.can_make_room_for(kind, bytes) {
             return None;
         }
         let mut dropped = Vec::new();
         while self.held_bytes().saturating_add(bytes) > self.limits.bytes {
-            dropped.push(
-                self.drop_least_recently_used(owner, |entry| entry.kind == EntryKind::Chat)?,
-            );
+            if kind == EntryKind::Completion {
+                return None;
+            }
+            dropped
+                .push(self.drop_least_recently_used(owner, |entry| entry.kind == EntryKind::Chat)?);
         }
         self.pending_bytes += bytes;
         Some(dropped)
@@ -477,6 +582,10 @@ impl<K: PartialEq> PrefixCache<K> {
 #[cfg(test)]
 #[path = "prefix_cache_rewind_tests.rs"]
 mod rewind_tests;
+
+#[cfg(test)]
+#[path = "prefix_cache_conversation_tests.rs"]
+mod conversation_tests;
 
 #[cfg(test)]
 #[path = "prefix_cache_share_tests.rs"]
@@ -573,7 +682,8 @@ mod tests {
         let first = stored(&mut cache, "app-a", SYSTEM_ONE, 10);
         let grown = stored(&mut cache, "app-a", &format!("{SYSTEM_ONE}answer"), 30);
 
-        assert_eq!(grown.dropped, vec![first.handle]);
+        assert_eq!(grown.replaced, Some(first.handle));
+        assert!(grown.dropped.is_empty());
         assert_eq!(cache.held_bytes(), 30);
         assert_eq!(cache.entry_count(), 1);
         assert_eq!(
@@ -661,10 +771,10 @@ mod tests {
 
         assert_eq!(positions_found(&cache, "app-a", &second_prompt), None);
         assert_eq!(
-            cache.fork_position("app-a", &keys(&second_prompt)),
+            cache.fork_position("app-a", &keys(&second_prompt), 0),
             Some(SYSTEM_ONE.len() as u32)
         );
-        assert_eq!(cache.fork_position("app-b", &keys(&second_prompt)), None);
+        assert_eq!(cache.fork_position("app-b", &keys(&second_prompt), 0), None);
 
         let checkpoint = stored(&mut cache, "app-a", SYSTEM_ONE, 10);
         assert!(checkpoint.dropped.is_empty());
@@ -676,7 +786,10 @@ mod tests {
                 entry_positions: SYSTEM_ONE.len() as u32,
             })
         );
-        assert_eq!(cache.fork_position("app-a", &keys(&second_prompt)), None);
+        assert_eq!(
+            cache.fork_position("app-a", &keys(&second_prompt), SYSTEM_ONE.len() as u32),
+            None
+        );
 
         let continued = format!("{first_prompt} answer and a follow-up");
         assert_eq!(
@@ -698,11 +811,11 @@ mod tests {
         stored(&mut cache, "app-a", &format!("{prompt} and its answer"), 10);
 
         assert_eq!(
-            cache.fork_position("app-a", &keys(prompt)),
+            cache.fork_position("app-a", &keys(prompt), 0),
             Some(prompt.len() as u32 - 1)
         );
         let any_cut: PrefixCache<char> = PrefixCache::new(1000, 8, Continuation::AtAnyPosition);
-        assert_eq!(any_cut.fork_position("app-a", &keys(prompt)), None);
+        assert_eq!(any_cut.fork_position("app-a", &keys(prompt), 0), None);
     }
 
     #[test]

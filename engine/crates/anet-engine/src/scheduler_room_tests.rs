@@ -9,16 +9,6 @@ use crate::scheduler_completion_tests::{
 use crate::scheduler_tests::{Simulation, request, requests_in, standard};
 use crate::scheduler_types::*;
 
-fn decoded_for(simulation: &Simulation, id: u64) -> usize {
-    simulation
-        .plans
-        .iter()
-        .flat_map(|plan| &plan.entries)
-        .filter(|entry| entry.request == RequestId(id))
-        .filter(|entry| matches!(entry.work, PlannedWork::DecodeNext { .. }))
-        .count()
-}
-
 fn departures_of(simulation: &Simulation, id: u64) -> Vec<Departure> {
     simulation
         .keeper
@@ -49,7 +39,7 @@ fn a_chat_waits_for_a_completion_that_outgrows_its_reserve_and_then_goes_on() {
     );
     for (id, tokens) in [(0, 60), (1, 60)] {
         assert_eq!(simulation.end_reason(id), Some(EndReason::OutputLimit));
-        assert_eq!(decoded_for(&simulation, id), tokens);
+        assert_eq!(simulation.answer_tokens_of(id), tokens);
     }
 }
 
@@ -59,7 +49,7 @@ fn what_cannot_be_moved_pauses_until_the_completion_ends_and_loses_nothing() {
         let mut simulation = Simulation::new(with_small_reserve(1, 200));
         simulation.keeper.keeps_nothing = true;
         simulation.submit(request(0, class, 80, 100));
-        while decoded_for(&simulation, 0) < 20 {
+        while simulation.answer_tokens_of(0) < 20 {
             simulation.step().expect("a step");
         }
         simulation.submit(completion(1, 80, 10));
@@ -67,7 +57,7 @@ fn what_cannot_be_moved_pauses_until_the_completion_ends_and_loses_nothing() {
         assert_eq!(departures_of(&simulation, 0), vec![Departure::Ended]);
         for (id, tokens) in [(0, 100), (1, 10)] {
             assert_eq!(simulation.end_reason(id), Some(EndReason::OutputLimit));
-            assert_eq!(decoded_for(&simulation, id), tokens);
+            assert_eq!(simulation.answer_tokens_of(id), tokens);
         }
     }
 }
@@ -101,7 +91,7 @@ fn of_two_completions_that_fill_the_context_only_one_ends_early() {
     simulation.run_until_idle();
     assert_eq!(simulation.end_reason(0), Some(EndReason::OutputLimit));
     assert_eq!(simulation.end_reason(1), Some(EndReason::ContextFull));
-    assert!(decoded_for(&simulation, 1) >= 10);
+    assert!(simulation.answer_tokens_of(1) >= 10);
 
     let mut simulation = Simulation::new(with_small_reserve(1, 200));
     simulation.submit(completion(0, 80, 60));
@@ -114,7 +104,7 @@ fn of_two_completions_that_fill_the_context_only_one_ends_early() {
 
     let mut simulation = Simulation::new(with_small_reserve(1, 200));
     simulation.submit(completion(0, 80, 60));
-    while decoded_for(&simulation, 0) < 25 {
+    while simulation.answer_tokens_of(0) < 25 {
         simulation.step().expect("a step");
     }
     simulation.submit(completion(1, 80, 10));
@@ -130,11 +120,11 @@ fn of_two_completions_that_fill_the_context_only_one_ends_early() {
 fn completions_do_not_wait_for_a_suspended_chat_that_another_chat_keeps_out() {
     let mut simulation = Simulation::new(with_small_reserve(2, 371));
     simulation.submit(standard(0, 150, 200));
-    while decoded_for(&simulation, 0) < 20 {
+    while simulation.answer_tokens_of(0) < 20 {
         simulation.step().expect("a step");
     }
     simulation.submit(standard(1, 150, 60));
-    while decoded_for(&simulation, 1) < 20 {
+    while simulation.answer_tokens_of(1) < 20 {
         simulation.step().expect("a step");
     }
     simulation.submit(completion(2, 80, 10));
@@ -152,7 +142,7 @@ fn completions_do_not_wait_for_a_suspended_chat_that_another_chat_keeps_out() {
     simulation.run_until_idle();
     for (id, tokens) in [(0, 200), (1, 60), (2, 10), (3, 10)] {
         assert_eq!(simulation.end_reason(id), Some(EndReason::OutputLimit));
-        assert_eq!(decoded_for(&simulation, id), tokens);
+        assert_eq!(simulation.answer_tokens_of(id), tokens);
     }
 }
 
@@ -251,14 +241,14 @@ fn mixed_requests_all_end_and_only_completions_past_their_reserve_end_early() {
         for (id, class, output) in submitted {
             let reason = simulation.end_reason(id);
             if class == RequestClass::Completion && reason == Some(EndReason::ContextFull) {
-                assert!(decoded_for(&simulation, id) >= output.min(10) as usize);
+                assert!(simulation.answer_tokens_of(id) >= output.min(10));
             } else {
                 assert_eq!(
                     reason,
                     Some(EndReason::OutputLimit),
                     "round {round}, {class:?}"
                 );
-                assert_eq!(decoded_for(&simulation, id), output as usize);
+                assert_eq!(simulation.answer_tokens_of(id), output);
             }
         }
     }

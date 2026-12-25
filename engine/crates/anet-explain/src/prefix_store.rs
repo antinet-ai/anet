@@ -16,26 +16,57 @@ use crate::errors::{InitWorkerError, SharedStepError};
 use crate::llm::Model;
 use crate::shared_steps::SharedStepContext;
 
+#[path = "prefix_store_save_points.rs"]
+mod save_points;
+
+pub(crate) use save_points::Leaving;
+
 /// The part of a sequence's state that cannot be cut at a position, saved
-/// when the sequence held `positions` positions (specs/0129, RPR-2).
+/// when the sequence held `positions` positions (specs/0176, RDO-2).
 struct RewindPoint {
+    /// What the request that took it is.
+    kind: EntryKind,
     positions: u32,
     state: SeqState,
     /// What the index counts for it.
     charged_bytes: u64,
 }
 
+struct StoredState {
+    positions: u32,
+    state: SeqState,
+}
+
+/// What a request found in the store when it took its sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Start {
+    /// The positions the sequence then holds.
+    pub(crate) positions: u32,
+    /// Whether a state was found that could not be put back or continued.
+    pub(crate) restore_failed: bool,
+}
+
+impl Start {
+    pub(crate) const FROM_NOTHING: Self = Self {
+        positions: 0,
+        restore_failed: false,
+    };
+    const AFTER_A_FAILED_RESTORE: Self = Self {
+        positions: 0,
+        restore_failed: true,
+    };
+}
+
 pub(crate) struct PrefixStore {
     index: PrefixCache<PositionKey>,
-    states: HashMap<u64, SeqState>,
+    states: HashMap<u64, StoredState>,
     /// The rewind point of a stored state, under the state's handle.
     rewind_points: HashMap<u64, RewindPoint>,
     /// The rewind points of requests whose sequences have not ended.
     pending_rewind_points: HashMap<RequestId, RewindPoint>,
     /// Whether a request's rewind point is saved on its way through the
-    /// prompt: on a model with recurrent layers. A sliding-window model
-    /// keeps none, because its states do not come back exactly
-    /// (specs/0129, RPR-2).
+    /// prompt: on a model that continues a state at its end only
+    /// (specs/0176, RDO-2).
     keeps_rewind_points: bool,
     /// Wiped buffers of states that left the store, kept for the next
     /// store instead of handed back to the allocator, within the store's
@@ -56,6 +87,16 @@ pub(crate) struct PrefixStore {
 pub(crate) struct Stored<'a> {
     pub(crate) owner: &'a str,
     pub(crate) kind: EntryKind,
+}
+
+/// A state about to be stored.
+struct ToStore<'a> {
+    owner: &'a str,
+    keys: Vec<PositionKey>,
+    /// What was computed past `keys`, where the state was cut.
+    computed_after: Vec<PositionKey>,
+    rewind_point: Option<RewindPoint>,
+    keeping: Keeping,
 }
 
 impl PrefixStore {
@@ -90,7 +131,7 @@ impl PrefixStore {
             states: HashMap::new(),
             rewind_points: HashMap::new(),
             pending_rewind_points: HashMap::new(),
-            keeps_rewind_points: keeps_anything && has_recurrent_layers && !has_window_layers,
+            keeps_rewind_points: keeps_anything && continuation == Continuation::AtItsEndOnly,
             spare_buffers: Vec::new(),
             byte_limit: if keeps_anything { byte_limit } else { 0 },
             stores_shared_heads: keeps_anything && continuation == Continuation::AtItsEndOnly,
@@ -119,10 +160,10 @@ impl PrefixStore {
         Ok(self.index.can_hold_all(&bytes))
     }
 
-    /// Whether a request that reads `positions_to_read` positions goes on
-    /// from a state that holds the first `positions` of them. Its last
-    /// position is always read again, which takes a cut where the state
-    /// holds it already.
+    /// Whether a request that has read the first `positions` of its
+    /// `positions_to_read` may wait for a completion. On a model that
+    /// continues a state at its end only, one that has begun its answer may
+    /// not (specs/0172, FIM-32).
     pub(crate) fn goes_on_from(&self, positions: u32, positions_to_read: u32) -> bool {
         self.continuation == Continuation::AtAnyPosition || positions < positions_to_read
     }
@@ -136,6 +177,31 @@ impl PrefixStore {
         self.stores_shared_heads
     }
 
+    /// Whether a later request is served by where a request's newest
+    /// message ends: always where a save point is taken there, and
+    /// elsewhere where the rendering depends on the time (specs/0176).
+    pub(crate) fn needs_the_message_end(&self, time_was_read: bool) -> bool {
+        self.byte_limit > 0 && (self.keeps_rewind_points || time_was_read)
+    }
+
+    /// Whether `owner` has a state made for the conversation `keys` goes
+    /// on with (specs/0176, RDO-7).
+    pub(crate) fn holds_the_conversation(&self, owner: &str, keys: &[PositionKey]) -> bool {
+        self.index.holds_the_conversation(owner, keys)
+    }
+
+    /// Whether `keys` holds the last answer of its conversation as the
+    /// engine computed it (specs/0176, RDO-4).
+    pub(crate) fn holds_the_answer_as_computed(&self, owner: &str, keys: &[PositionKey]) -> bool {
+        self.index.holds_the_answer_as_computed(owner, keys)
+    }
+
+    /// The times `owner`'s conversations were rendered with, in seconds
+    /// since 1970, the one used last first (specs/0176, RDO-7).
+    pub(crate) fn conversation_times(&self, owner: &str) -> Vec<i64> {
+        self.index.conversation_times(owner)
+    }
+
     pub(crate) fn reserved_bytes(&self) -> u64 {
         self.memory.as_ref().map_or(0, MemoryReservation::bytes)
     }
@@ -146,7 +212,7 @@ impl PrefixStore {
         let state_bytes: u64 = self
             .states
             .values()
-            .map(|state| state.capacity() as u64)
+            .map(|stored| stored.state.capacity() as u64)
             .sum();
         let rewind_point_bytes: u64 = self
             .rewind_points
@@ -155,71 +221,6 @@ impl PrefixStore {
             .map(|rewind_point| rewind_point.state.capacity() as u64)
             .sum();
         state_bytes + rewind_point_bytes
-    }
-
-    /// The position at which a request with a prompt of
-    /// `prompt_positions` positions saves its rewind point: one before
-    /// the prompt's end, so the same prompt sent again reads its last
-    /// position only (RPR-2).
-    pub(crate) fn rewind_position_for(&self, prompt_positions: u32) -> Option<u32> {
-        if !self.keeps_rewind_points {
-            return None;
-        }
-        prompt_positions
-            .checked_sub(1)
-            .filter(|position| *position > 0)
-    }
-
-    /// Saves the rewind point of `request`, whose `sequence` holds
-    /// `positions` positions, where the store has room for it. It is
-    /// counted from here on (RPR-4) and waits for the request's sequence
-    /// to end.
-    pub(crate) fn save_rewind_point(
-        &mut self,
-        request: RequestId,
-        owner: &str,
-        positions: u32,
-        context: &SharedStepContext<'_>,
-        sequence: u32,
-    ) -> Result<(), SharedStepError> {
-        if !self.keeps_rewind_points {
-            return Ok(());
-        }
-        self.drop_pending_rewind_point(request);
-        let bytes = context.rewind_point_bytes(sequence)?;
-        if bytes == 0 {
-            return Ok(());
-        }
-        let Some(dropped) = self.index.hold_pending(owner, bytes) else {
-            return Ok(());
-        };
-        for handle in dropped {
-            self.release(handle);
-        }
-        self.free_spares_beyond_the_limit();
-        let mut state = SeqState::empty();
-        if let Err(error) = context.save_rewind_point_into(sequence, &mut state) {
-            self.index.release_pending(bytes);
-            return Err(error);
-        }
-        self.pending_rewind_points.insert(
-            request,
-            RewindPoint {
-                positions,
-                state,
-                charged_bytes: bytes,
-            },
-        );
-        Ok(())
-    }
-
-    /// Drops the rewind point of a request whose state is not stored
-    /// (RPR-5). Its buffer is wiped as it is freed.
-    pub(crate) fn drop_pending_rewind_point(&mut self, request: RequestId) {
-        if let Some(mut rewind_point) = self.pending_rewind_points.remove(&request) {
-            self.index.release_pending(rewind_point.charged_bytes);
-            rewind_point.state.wipe();
-        }
     }
 
     /// Leaves only what later requests can start from: the rewind points of
@@ -251,15 +252,25 @@ impl PrefixStore {
             .map_or(0, |prefix| prefix.positions)
     }
 
-    /// The position at which a sequence reading `keys` should be stored
-    /// on its way (HPS-11).
-    pub(crate) fn fork_position(&self, owner: &str, keys: &[PositionKey]) -> Option<u32> {
-        self.index.fork_position(owner, keys)
+    /// The longest run `keys` shares with a stored state of `owner`.
+    pub(crate) fn longest_shared_run(&self, owner: &str, keys: &[PositionKey]) -> Option<u32> {
+        self.index.longest_shared_run(owner, keys)
+    }
+
+    /// The position at which a sequence that reads `keys` from `start`
+    /// should be stored on its way (specs/0176, RDO-5).
+    pub(crate) fn fork_position(
+        &self,
+        owner: &str,
+        keys: &[PositionKey],
+        start: u32,
+    ) -> Option<u32> {
+        self.index.fork_position(owner, keys, start)
     }
 
     /// Puts `owner`'s longest stored prefix of `keys` into the empty
-    /// `sequence`, at most `most_positions` of it, and returns how many
-    /// positions the sequence then holds (HPS-4). Where the state cannot be
+    /// `sequence`, at most `most_positions` of it, and returns what the
+    /// sequence then holds (HPS-4). Where the state cannot be
     /// put back, or the model cannot continue exactly at the cut (HPS-5),
     /// the sequence is left empty and the prompt is read anew.
     pub(crate) fn restore(
@@ -269,22 +280,22 @@ impl PrefixStore {
         most_positions: u32,
         context: &mut SharedStepContext<'_>,
         sequence: u32,
-    ) -> Result<u32, SharedStepError> {
+    ) -> Result<Start, SharedStepError> {
         let Some(prefix) = self.index.use_prefix(owner, keys) else {
-            return Ok(0);
+            return Ok(Start::FROM_NOTHING);
         };
         let positions = prefix.positions.min(most_positions);
         if positions == 0 {
-            return Ok(0);
+            return Ok(Start::FROM_NOTHING);
         }
-        let Some(state) = self.states.get(&prefix.handle) else {
+        let Some(StoredState { state, .. }) = self.states.get(&prefix.handle) else {
             self.index.forget(prefix.handle);
             self.rewind_points.remove(&prefix.handle);
-            return Ok(0);
+            return Ok(Start::AFTER_A_FAILED_RESTORE);
         };
         // Put over the whole state, the rewind point makes its position
         // the last the uncuttable part holds, so the cut below is accepted
-        // (specs/0129, RPR-3).
+        // (specs/0176, RDO-3).
         let rewind_point = self
             .rewind_points
             .get(&prefix.handle)
@@ -303,7 +314,7 @@ impl PrefixStore {
                 "A stored prefix could not be restored and the prompt is read anew"
             );
             context.remove_from(sequence, 0)?;
-            return Ok(0);
+            return Ok(Start::AFTER_A_FAILED_RESTORE);
         }
         let cut_is_exact = if positions < prefix.entry_positions {
             match context.remove_from(sequence, positions) {
@@ -320,9 +331,12 @@ impl PrefixStore {
                 positions, "A stored prefix could not be continued exactly and was not used"
             );
             context.remove_from(sequence, 0)?;
-            return Ok(0);
+            return Ok(Start::AFTER_A_FAILED_RESTORE);
         }
-        Ok(positions)
+        Ok(Start {
+            positions,
+            restore_failed: false,
+        })
     }
 
     /// Keeps what `sequence` holds, the positions `keys`, for `owner`,
@@ -340,100 +354,86 @@ impl PrefixStore {
         context: &SharedStepContext<'_>,
         sequence: u32,
     ) -> Result<(), SharedStepError> {
-        self.store_state(stored, keys, context, sequence, None, None)
-    }
-
-    /// As [`Self::store`], for the sequence `request` leaves: its rewind
-    /// point, where it saved one before the end of `keys`, is kept with
-    /// the state (specs/0129, RPR-2).
-    pub(crate) fn store_ended(
-        &mut self,
-        request: RequestId,
-        stored: Stored<'_>,
-        keys: Vec<PositionKey>,
-        context: &SharedStepContext<'_>,
-        sequence: u32,
-    ) -> Result<(), SharedStepError> {
-        let rewind_point = self.take_pending_rewind_point(request, keys.len());
-        self.store_state(stored, keys, context, sequence, rewind_point, None)
-    }
-
-    /// As [`Self::store_ended`], for a request that goes on from it later:
-    /// nothing pushes it out until then (specs/0172, FIM-32).
-    pub(crate) fn hold(
-        &mut self,
-        request: RequestId,
-        stored: Stored<'_>,
-        keys: Vec<PositionKey>,
-        context: &SharedStepContext<'_>,
-        sequence: u32,
-    ) -> Result<(), SharedStepError> {
-        let rewind_point = self.take_pending_rewind_point(request, keys.len());
-        self.store_state(stored, keys, context, sequence, rewind_point, Some(request))
-    }
-
-    fn take_pending_rewind_point(
-        &mut self,
-        request: RequestId,
-        positions: usize,
-    ) -> Option<RewindPoint> {
-        self.pending_rewind_points
-            .remove(&request)
-            .inspect(|rewind_point| self.index.release_pending(rewind_point.charged_bytes))
-            .filter(|rewind_point| (rewind_point.positions as usize) < positions)
+        let to_store = ToStore {
+            owner: stored.owner,
+            keys,
+            computed_after: Vec::new(),
+            rewind_point: None,
+            keeping: Keeping {
+                kind: stored.kind,
+                ..Keeping::chat()
+            },
+        };
+        self.store_state(to_store, context, sequence)
     }
 
     fn store_state(
         &mut self,
-        stored: Stored<'_>,
-        keys: Vec<PositionKey>,
+        to_store: ToStore<'_>,
         context: &SharedStepContext<'_>,
         sequence: u32,
-        rewind_point: Option<RewindPoint>,
-        held_for: Option<RequestId>,
     ) -> Result<(), SharedStepError> {
+        let ToStore {
+            owner,
+            keys,
+            computed_after,
+            rewind_point,
+            keeping,
+        } = to_store;
         if keys.is_empty() {
             return Ok(());
         }
+        let positions = keys.len();
         let bytes = context.sequence_state_bytes(sequence)?;
+        let rewind_point_bytes = rewind_point
+            .as_ref()
+            .map_or(0, |rewind_point| rewind_point.charged_bytes);
+        self.give_a_chat_the_room(keeping.kind, bytes.saturating_add(rewind_point_bytes));
         // A state that must stay is given a buffer of its own size, which is
         // what [`Self::can_hold_all`] counted.
-        let reused_spare = match held_for {
+        let reused_spare = match keeping.held_for {
             Some(_) => None,
-            None => self.take_spare_for(bytes),
+            None => {
+                let room = self.index.most_room_for(keeping.kind);
+                self.take_spare_for(bytes, room.saturating_sub(rewind_point_bytes))
+            }
         };
         let state_bytes = reused_spare
             .as_ref()
             .map_or(bytes, |state| state.capacity() as u64);
-        let charged_bytes = state_bytes
-            + rewind_point
-                .as_ref()
-                .map_or(0, |rewind_point| rewind_point.charged_bytes);
-        let rewind_position = rewind_point
-            .as_ref()
-            .map(|rewind_point| rewind_point.positions);
+        let charged_bytes = state_bytes.saturating_add(rewind_point_bytes);
         let keeping = Keeping {
-            kind: stored.kind,
-            rewind_position,
-            held_for,
+            rewind_position: rewind_point
+                .as_ref()
+                .map(|rewind_point| rewind_point.positions),
+            ..keeping
         };
-        let Some(storing) = self
-            .index
-            .keep(stored.owner, keys, charged_bytes, keeping)
+        let Some(storing) =
+            self.index
+                .keep_cut(owner, keys, computed_after, charged_bytes, keeping)
         else {
+            if !self.index.can_make_room_for(keeping.kind, charged_bytes) {
+                self.report_not_kept("A state", positions, charged_bytes);
+            }
             if let Some(state) = reused_spare {
                 self.keep_spare(state);
             }
             return Ok(());
         };
-        for dropped in storing.dropped {
-            self.release(dropped);
+        if let Some(replaced) = storing.replaced {
+            self.release(replaced);
         }
-        self.free_spares_beyond_the_limit();
+        self.release_for_room(storing.dropped);
         let mut state = reused_spare.unwrap_or_else(SeqState::empty);
         match context.save_sequence_into(sequence, &mut state) {
             Ok(()) => {
-                self.states.insert(storing.handle, state);
+                self.states.insert(
+                    storing.handle,
+                    StoredState {
+                        positions: positions as u32,
+                        state,
+                    },
+                );
                 if let Some(rewind_point) = rewind_point {
                     self.rewind_points.insert(storing.handle, rewind_point);
                 }
@@ -468,8 +468,8 @@ impl PrefixStore {
     /// Its rewind point is freed, wiped (RPR-5).
     fn release(&mut self, handle: u64) {
         self.rewind_points.remove(&handle);
-        if let Some(state) = self.states.remove(&handle) {
-            self.keep_spare(state);
+        if let Some(stored) = self.states.remove(&handle) {
+            self.keep_spare(stored.state);
         }
     }
 
@@ -501,9 +501,10 @@ impl PrefixStore {
 
     /// The smallest spare buffer that holds `bytes` and is at most a
     /// quarter larger, taken out of the spares (PSA-3). A larger one would
-    /// be charged for room the state does not use.
-    fn take_spare_for(&mut self, bytes: u64) -> Option<SeqState> {
-        let most_bytes = bytes.saturating_add(bytes / 4);
+    /// be charged for room the state does not use, and one beyond `room`
+    /// would keep a state that fits out of the store.
+    fn take_spare_for(&mut self, bytes: u64, room: u64) -> Option<SeqState> {
+        let most_bytes = bytes.saturating_add(bytes / 4).min(room);
         let best_fit = self
             .spare_buffers
             .iter()
@@ -520,8 +521,8 @@ impl PrefixStore {
 /// model or leaves the park (specs/0143, PRK-6).
 impl Drop for PrefixStore {
     fn drop(&mut self) {
-        for state in self.states.values_mut() {
-            state.wipe();
+        for stored in self.states.values_mut() {
+            stored.state.wipe();
         }
         for rewind_point in self
             .rewind_points
@@ -536,3 +537,7 @@ impl Drop for PrefixStore {
 #[cfg(test)]
 #[path = "prefix_store_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "prefix_store_room_tests.rs"]
+mod room_tests;

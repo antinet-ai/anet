@@ -16,7 +16,9 @@ pub use anet_engine::{RequestClass, RequestId};
 
 use crate::chat::{Completion, CompletionRequest, TokenStreamAsync};
 use crate::context_facts::CacheReport;
-use crate::engine_thread::{text_requests::TextCompletionRequest, EngineThread};
+use crate::engine_thread::{
+    system_clock, text_requests::TextCompletionRequest, EngineThread, WallClock,
+};
 use crate::errors::{InitWorkerError, RequestError};
 use crate::llm::{Model, WriteOutput};
 use crate::memory::CacheChoice;
@@ -158,6 +160,16 @@ impl ModelEngine {
         settings: EngineSettings,
         park: Option<(Arc<PrefixPark>, Option<ParkTag>)>,
     ) -> Result<Self, InitWorkerError> {
+        Self::start_with_clock(model, settings, park, system_clock())
+    }
+
+    /// As [`Self::start_with_park`], with the time `wall_clock` tells.
+    pub(crate) fn start_with_clock(
+        model: Arc<Model>,
+        settings: EngineSettings,
+        park: Option<(Arc<PrefixPark>, Option<ParkTag>)>,
+        wall_clock: WallClock,
+    ) -> Result<Self, InitWorkerError> {
         let (commands, command_queue) = std::sync::mpsc::channel();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
@@ -165,7 +177,15 @@ impl ModelEngine {
             .spawn({
                 let commands = commands.clone();
                 move || {
-                    run_engine_thread(&model, &settings, park, commands, &command_queue, &ready_tx)
+                    run_engine_thread(
+                        &model,
+                        &settings,
+                        park,
+                        wall_clock,
+                        commands,
+                        &command_queue,
+                        &ready_tx,
+                    )
                 }
             })
             .map_err(InitWorkerError::Spawn)?;
@@ -311,6 +331,7 @@ fn run_engine_thread(
     model: &Arc<Model>,
     settings: &EngineSettings,
     park: Option<(Arc<PrefixPark>, Option<ParkTag>)>,
+    wall_clock: WallClock,
     commands: Sender<Command>,
     command_queue: &Receiver<Command>,
     ready_tx: &std::sync::mpsc::SyncSender<Result<CacheReport, InitWorkerError>>,
@@ -323,7 +344,7 @@ fn run_engine_thread(
         None => (None, None),
     };
     let mut engine = match EngineThread::new(model, settings, commands, parked) {
-        Ok(engine) => engine,
+        Ok(engine) => engine.with_wall_clock(wall_clock),
         Err(error) => {
             let _ = ready_tx.send(Err(error));
             return;

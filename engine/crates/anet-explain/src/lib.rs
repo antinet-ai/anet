@@ -33,13 +33,21 @@ pub mod prefix_park;
 mod prefix_store;
 pub mod rank;
 mod reasoning_split;
+#[cfg(test)]
+mod restored_cells_model_tests;
+#[cfg(test)]
+mod restored_cells_tests;
 pub mod sampler_config;
 pub mod shared_steps;
 #[cfg(any(test, fuzzing))]
 mod small_model_file;
 #[cfg(test)]
 mod small_models;
+mod stops_on_the_way;
+#[cfg(test)]
+mod stored_state_layout;
 pub mod template;
+pub mod template_clock;
 mod template_markers;
 pub mod text_prompt;
 mod token_selection;
@@ -417,6 +425,16 @@ pub mod test_utils {
 
     /// As [`load_model_at`], on the device named.
     pub fn load_model_on(device: ComputeDevice, path: &std::path::Path, what: &str) -> Arc<Model> {
+        load_model_with_threads(device, path, what, test_thread_count())
+    }
+
+    /// As [`load_model_on`], computed with `threads` threads.
+    pub fn load_model_with_threads(
+        device: ComputeDevice,
+        path: &std::path::Path,
+        what: &str,
+        threads: std::num::NonZeroU32,
+    ) -> Arc<Model> {
         let test_store = signed_store_of(path);
         let bundle = test_store
             .store
@@ -426,7 +444,7 @@ pub mod test_utils {
             &test_store.access.product,
             bundle,
             device,
-            test_thread_count(),
+            threads,
             &test_budget(),
         )
         .unwrap_or_else(|e| panic!("Failed to load {what}: {e:?}"));

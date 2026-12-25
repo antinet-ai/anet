@@ -370,6 +370,7 @@ const func_builtins & global_builtins() {
         {"strftime_now", [](const func_args & args) -> value {
             args.ensure_vals<value_string>();
             std::string format = args.get_pos(0)->as_string().str();
+            args.ctx.time_formats->insert(format);
             // get current time
             // TODO: make sure this is the same behavior as Python's strftime
             char buf[100];

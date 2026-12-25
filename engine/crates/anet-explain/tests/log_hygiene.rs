@@ -140,7 +140,8 @@ fn refuse_an_answer() {
                 "tool_choice": "auto",
                 "parallel_tool_calls": false,
                 "enable_thinking": true,
-                "template_variables": {}
+                "template_variables": {},
+                "time": 1_766_577_600
             })
             .to_string(),
         )

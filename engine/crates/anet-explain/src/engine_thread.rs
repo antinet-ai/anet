@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anet_engine::{
-    DraftTuner, NewRequest, RequestClass, RequestId, Scheduler, SchedulerSettings,
-    SubmitError, WindowLayers,
+    DraftTuner, NewRequest, RequestClass, RequestId, Scheduler, SchedulerSettings, SubmitError,
+    WindowLayers,
 };
 use anet_host::CompletionShare;
 use anet_lm::token::LmToken;
@@ -23,7 +23,8 @@ use crate::context_shift::shifted_messages;
 use crate::engine_loop::{Command, EngineSettings, EngineStats};
 use crate::engine_request::{ActiveRequest, AnswerReaders, CacheUse};
 use crate::errors::{
-    EngineRequestError, InitWorkerError, Refusal, SelectTemplateError, SharedStepError, ToolCallError,
+    EngineRequestError, InitWorkerError, Refusal, SelectTemplateError, SharedStepError,
+    ToolCallError,
 };
 use crate::llm::{FlashAttention, Model};
 use crate::memory::ContextLayout;
@@ -34,9 +35,10 @@ use crate::reasoning_split::{
 };
 use crate::shared_steps::SharedStepContext;
 use crate::template::{select_template, ChatTemplate, ChatTemplateContext};
+use crate::template_clock::TemplateClock;
 use crate::text_prompt::VocabularyMarks;
 use crate::token_selection::{ThinkingGate, ThinkingMarkers};
-use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
+use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks, ToolConversationTokens};
 use crate::tool_conversation::{
     role_of, MessageRole, ToolConversation, CONTENT_KEY, REASONING_KEY,
 };
@@ -55,11 +57,17 @@ fn draft_limit(has_recurrent_layers: bool, rollback_tokens: u32, max_draft_token
     }
 }
 
+#[path = "conversation_rendering.rs"]
+mod rendering;
+
 #[path = "engine_steps.rs"]
 mod steps;
 
 #[path = "text_requests.rs"]
 pub mod text_requests;
+
+pub(crate) use rendering::{system_clock, WallClock};
+use rendering::{text_without_opening, RenderedConversation, RenderingToAnswer};
 
 /// A request the scheduler took, with what its answer is read with.
 struct AcceptedRequest {
@@ -68,7 +76,7 @@ struct AcceptedRequest {
     token_selector: crate::token_selection::TokenSelector,
     reasoning: ReasoningReader,
     calls: Option<CallReader>,
-    shared_head_end: Option<u32>,
+    cache_use: CacheUse,
 }
 
 /// The loaded model's own tool format, and the tokens only its template may
@@ -143,6 +151,8 @@ pub(crate) struct EngineThread<'model> {
     /// the next step, once the commands sent until then are carried out
     /// (specs/0172, FIM-27).
     unread: Vec<RequestId>,
+    /// The time each request is rendered with (specs/0176, RDO-6).
+    wall_clock: WallClock,
 }
 
 impl<'model> EngineThread<'model> {
@@ -155,9 +165,9 @@ impl<'model> EngineThread<'model> {
         let model: &'model Model = shared_model;
         let chat_template = match select_template(&model.language_model) {
             Ok(template) => Some(template),
-            Err(SelectTemplateError::ChatTemplate(
-                anet_lm::ChatTemplateError::MissingTemplate,
-            )) => None,
+            Err(SelectTemplateError::ChatTemplate(anet_lm::ChatTemplateError::MissingTemplate)) => {
+                None
+            }
             Err(error) => return Err(error.into()),
         };
         let infill_marks = VocabularyMarks::of(&model.language_model)
@@ -239,7 +249,23 @@ impl<'model> EngineThread<'model> {
             stats: EngineStats::default(),
             is_being_unloaded: false,
             unread: Vec::new(),
+            wall_clock: system_clock(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waits_for_its_grammar(&self, request: RequestId) -> bool {
+        self.compiling_grammar.contains(&request)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prefix_store(&mut self) -> &mut PrefixStore {
+        &mut self.prefix_store
+    }
+
+    pub(crate) fn with_wall_clock(mut self, wall_clock: WallClock) -> Self {
+        self.wall_clock = wall_clock;
+        self
     }
 
     pub(crate) fn context_facts(&self) -> ContextFacts {
@@ -297,8 +323,6 @@ impl<'model> EngineThread<'model> {
                 else {
                     return;
                 };
-                let owner = request.owner.clone();
-                let reads_from_cache = !request.fresh_context;
                 match self.accept(id, *request, class) {
                     Ok(AcceptedRequest {
                         prompt,
@@ -306,16 +330,12 @@ impl<'model> EngineThread<'model> {
                         token_selector,
                         reasoning,
                         calls,
-                        shared_head_end,
+                        cache_use,
                     }) => {
                         self.active.insert(
                             id,
                             ActiveRequest::new(
-                                CacheUse {
-                                    owner,
-                                    reads_from_cache,
-                                    shared_head_end,
-                                },
+                                cache_use,
                                 prompt,
                                 answer_token_limit,
                                 token_selector,
@@ -334,14 +354,14 @@ impl<'model> EngineThread<'model> {
             Command::CompleteText(command) => self.complete_text(*command),
             Command::Count { request, reply } => {
                 let counted = self
-                    .render(&request, false)
+                    .render_as_sent(&request, &self.present_clock())
                     .map(|prompt| prompt.n_tokens())
                     .map_err(EngineRequestError::into_request_error);
                 let _ = reply.send(counted);
             }
             Command::Tokens { request, reply } => {
                 let tokens = self
-                    .render(&request, false)
+                    .render_as_sent(&request, &self.present_clock())
                     .map(|prompt| prompt.token_ids())
                     .map_err(EngineRequestError::into_request_error);
                 let _ = reply.send(tokens);
@@ -449,14 +469,21 @@ impl<'model> EngineThread<'model> {
         request: CompletionRequest,
         class: RequestClass,
     ) -> Result<AcceptedRequest, EngineRequestError> {
-        let prompt = self.render(&request, true)?;
+        let rendering = self.render_to_answer(&request)?;
+        let conversation = rendering.conversation_mark();
+        let RenderingToAnswer {
+            prompt,
+            message_end,
+            clock,
+            earlier_day,
+        } = rendering;
         let prompt_tokens = prompt.n_tokens() as u32;
         let prompt_cells = prompt.n_cells() as u32;
         let shared_head_end = if self.prefix_store.stores_shared_heads()
             && !request.fresh_context
             && request.media.is_empty()
         {
-            self.shared_head_end(&request, prompt_tokens)?
+            self.shared_head_end(&request, prompt_tokens, &clock)?
         } else {
             None
         };
@@ -488,7 +515,7 @@ impl<'model> EngineThread<'model> {
                 let reading = format.format.call_reading(
                     language_model,
                     tools,
-                    &template_settings(&request),
+                    &template_settings(&request, &clock),
                 )?;
                 let selector = request.sampler_config.to_tool_call_selector(
                     language_model,
@@ -529,7 +556,14 @@ impl<'model> EngineThread<'model> {
             token_selector,
             reasoning,
             calls,
-            shared_head_end,
+            cache_use: CacheUse {
+                owner: request.owner,
+                reads_from_cache: !request.fresh_context,
+                shared_head_end,
+                save_point_at: self.prefix_store.save_point_for(message_end),
+                conversation,
+                earlier_day,
+            },
         })
     }
 
@@ -576,10 +610,11 @@ impl<'model> EngineThread<'model> {
         &self,
         request: &CompletionRequest,
         prompt_tokens: u32,
+        clock: &TemplateClock,
     ) -> Result<Option<u32>, EngineRequestError> {
         let probe = |user_message: &str| -> Result<Vec<Option<i32>>, EngineRequestError> {
             let probe_request = with_last_user_message(request, user_message);
-            Ok(self.render(&probe_request, false)?.token_ids())
+            Ok(self.render_as_sent(&probe_request, clock)?.token_ids())
         };
         let first = probe("A")?;
         let second = probe("B")?;
@@ -592,23 +627,35 @@ impl<'model> EngineThread<'model> {
         Ok((head_end > 0).then_some(head_end))
     }
 
+    /// The tokens of the conversation as it was sent.
+    fn render_as_sent(
+        &self,
+        request: &CompletionRequest,
+        clock: &TemplateClock,
+    ) -> Result<TokenizerChunks, EngineRequestError> {
+        Ok(self.render(request, false, clock)?.prompt)
+    }
+
     /// The request's conversation as the model reads it. A completion
     /// shortens one that would not leave room for one answer token
-    /// (specs/0052); a count reports the conversation as it was sent.
+    /// (specs/0052) and learns where the newest message ends; a count
+    /// reports the conversation as it was sent.
     fn render(
         &self,
         request: &CompletionRequest,
-        shorten_to_fit: bool,
-    ) -> Result<TokenizerChunks, EngineRequestError> {
+        to_answer: bool,
+        clock: &TemplateClock,
+    ) -> Result<RenderedConversation, EngineRequestError> {
         if let Some((format, tools)) = self.tool_conversation(request) {
-            return self.render_with_tools(format, tools, request, shorten_to_fit);
+            return self.render_with_tools(format, tools, request, to_answer, clock);
         }
         let Some(chat_template) = &self.chat_template else {
             return Err(EngineRequestError::Refused(Refusal::NoChatTemplate));
         };
         let template_context =
             ChatTemplateContext::new(request.template_variables.clone().unwrap_or_default())
-                .with_reasoning_effort(request.sampler_config.reasoning_effort());
+                .with_reasoning_effort(request.sampler_config.reasoning_effort())
+                .at(clock.clone());
         let render_messages = |messages: &[Message]| {
             self.tokenizer.tokenize_conversation(
                 chat_template,
@@ -622,10 +669,18 @@ impl<'model> EngineThread<'model> {
             self.history_with_reasoning_apart(&request.history)?,
             request.user_message.clone(),
         );
+        let with_message_end = |prompt: TokenizerChunks, messages: &[Message]| {
+            self.with_message_end(prompt, request, clock, || {
+                text_without_opening(chat_template, messages, &template_context)
+            })
+        };
         let prompt = render_messages(&messages)?;
+        if !to_answer {
+            return Ok(RenderedConversation::as_sent(prompt));
+        }
         let context_cells = self.context.context_cells();
-        if !shorten_to_fit || !must_be_shortened(&prompt, request, context_cells)? {
-            return Ok(prompt);
+        if !must_be_shortened(&prompt, request, context_cells)? {
+            return with_message_end(prompt, &messages);
         }
         let shortened = shifted_messages(
             &messages,
@@ -633,7 +688,7 @@ impl<'model> EngineThread<'model> {
             !request.media.is_empty(),
             |messages| Ok(render_messages(messages)?.n_cells()),
         )?;
-        Ok(render_messages(&shortened)?)
+        with_message_end(render_messages(&shortened)?, &shortened)
     }
 
     /// As [`Self::render`], for a conversation with tools in the model's own
@@ -643,9 +698,10 @@ impl<'model> EngineThread<'model> {
         format: &LoadedToolFormat,
         conversation: &ToolConversation,
         request: &CompletionRequest,
-        shorten_to_fit: bool,
-    ) -> Result<TokenizerChunks, EngineRequestError> {
-        let settings = template_settings(request);
+        to_answer: bool,
+        clock: &TemplateClock,
+    ) -> Result<RenderedConversation, EngineRequestError> {
+        let settings = template_settings(request, clock);
         let render_messages = |messages: &[Value]| {
             self.tokenizer.tokenize_tool_conversation(
                 &format.format,
@@ -662,18 +718,28 @@ impl<'model> EngineThread<'model> {
             .enumerate()
             .map(|(index, message)| self.with_reasoning_apart(index, message))
             .collect::<Result<Vec<Value>, EngineRequestError>>()?;
-        let prompt = render_messages(&messages)?;
+        let with_message_end = |conversation: ToolConversationTokens| {
+            let ToolConversationTokens {
+                prompt,
+                without_opening,
+            } = conversation;
+            self.with_message_end(prompt, request, clock, || without_opening)
+        };
+        let rendered = render_messages(&messages)?;
+        if !to_answer {
+            return Ok(RenderedConversation::as_sent(rendered.prompt));
+        }
         let context_cells = self.context.context_cells();
-        if !shorten_to_fit || !must_be_shortened(&prompt, request, context_cells)? {
-            return Ok(prompt);
+        if !must_be_shortened(&rendered.prompt, request, context_cells)? {
+            return with_message_end(rendered);
         }
         let shortened = shifted_messages(
             &messages,
             context_cells,
             !request.media.is_empty(),
-            |messages| Ok(render_messages(messages)?.n_cells()),
+            |messages| Ok(render_messages(messages)?.prompt.n_cells()),
         )?;
-        Ok(render_messages(&shortened)?)
+        with_message_end(render_messages(&shortened)?)
     }
 
     /// As [`Self::history_with_reasoning_apart`], for one message of a
@@ -738,12 +804,14 @@ impl<'model> EngineThread<'model> {
     /// Ends a request with its model; nothing of it is kept.
     fn drop_request(&mut self, id: RequestId) {
         self.scheduler.cancel(id);
+        self.prefix_store.drop_pending_rewind_point(id);
         self.active.remove(&id);
     }
 
     fn fail_request(&mut self, id: RequestId, error: &(dyn std::error::Error + 'static)) {
         error!(request = id.0, "The request failed: {error}");
         self.scheduler.cancel(id);
+        self.prefix_store.drop_pending_rewind_point(id);
         if let Some(request) = self.active.remove(&id) {
             request.fail(error);
         }
@@ -757,10 +825,14 @@ impl<'model> EngineThread<'model> {
     }
 }
 
-fn template_settings(request: &CompletionRequest) -> TemplateSettings<'_> {
+fn template_settings<'request>(
+    request: &'request CompletionRequest,
+    clock: &TemplateClock,
+) -> TemplateSettings<'request> {
     TemplateSettings {
         variables: request.template_variables.as_ref(),
         reasoning_effort: request.sampler_config.reasoning_effort(),
+        clock: clock.clone(),
     }
 }
 

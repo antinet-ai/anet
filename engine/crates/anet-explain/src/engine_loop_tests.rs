@@ -547,5 +547,23 @@ mod rewind_tests;
 #[path = "engine_store_tests.rs"]
 mod store_tests;
 
+#[path = "engine_save_point_tests.rs"]
+mod save_point_tests;
+
+#[path = "engine_date_tests.rs"]
+mod date_tests;
+
+#[path = "engine_replay_tests.rs"]
+mod replay_tests;
+
+#[path = "engine_suspension_tests.rs"]
+mod suspension_tests;
+
+#[path = "engine_tight_store_tests.rs"]
+mod tight_store_tests;
+
+#[path = "engine_start_log_tests.rs"]
+mod start_log_tests;
+
 #[path = "engine_leaving_tests.rs"]
 mod leaving_tests;

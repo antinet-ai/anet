@@ -49,6 +49,7 @@ pub(crate) struct RecordingKeeper {
     pub(crate) cached_prefixes: HashMap<RequestId, u32>,
     pub(crate) started: Vec<(RequestId, u32)>,
     pub(crate) departed: Vec<(RequestId, u32, u32, Departure)>,
+    pub(crate) chosen_tokens_read_again: Vec<RequestId>,
     pub(crate) cells_released: u64,
     pub(crate) keeps_nothing: bool,
 }
@@ -76,6 +77,11 @@ impl SequenceKeeper for RecordingKeeper {
 
     fn end_sequence(&mut self, request: RequestId, sequence: u32, positions: u32, how: Departure) {
         self.departed.push((request, sequence, positions, how));
+    }
+
+    fn read_chosen_token_again(&mut self, request: RequestId) -> u32 {
+        self.chosen_tokens_read_again.push(request);
+        1
     }
 
     fn can_keep_all(&mut self, _leaving: &[LeavingSequence]) -> bool {
@@ -114,8 +120,18 @@ impl Simulation {
             .expect("the request is accepted");
     }
 
+    /// The answer tokens the runtime has read into the request's sequence,
+    /// the one it read again after a suspension counted once.
+    pub(crate) fn answer_tokens_of(&self, id: u64) -> u32 {
+        self.decoded.get(&RequestId(id)).copied().unwrap_or(0)
+    }
+
     pub(crate) fn step(&mut self) -> Option<StepPlan> {
-        let plan = self.scheduler.plan_step(self.now, &mut self.keeper)?;
+        let plan = self.scheduler.plan_step(self.now, &mut self.keeper);
+        for request in self.keeper.chosen_tokens_read_again.drain(..) {
+            *self.decoded.entry(request).or_insert(0) += 1;
+        }
+        let plan = plan?;
         let mut outcomes = Vec::new();
         for entry in &plan.entries {
             if let PlannedWork::ReadPrompt { tokens, .. } = entry.work {
@@ -420,8 +436,8 @@ fn the_most_recently_admitted_request_is_suspended_when_cells_run_out_and_finish
     assert_eq!(resumed_read.first_position, 0);
     assert_eq!(
         resumed_read.work,
-        PlannedWork::ReadPrompt { tokens: 150 },
-        "it reads its prompt and the 50 tokens it had answered"
+        PlannedWork::ReadPrompt { tokens: 151 },
+        "it reads its prompt, the 50 tokens it had answered and the one it had chosen"
     );
     assert_eq!(simulation.end_reason(0), Some(EndReason::OutputLimit));
     assert_eq!(simulation.end_reason(1), Some(EndReason::OutputLimit));

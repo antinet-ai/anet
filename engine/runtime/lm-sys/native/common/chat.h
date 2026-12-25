@@ -13,6 +13,8 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -261,6 +263,7 @@ struct common_chat_templates_inputs {
     common_reasoning_format               reasoning_format    = COMMON_REASONING_FORMAT_NONE; // TODO: refactor this to "bool enable_thinking"
     bool                                  enable_thinking     = true;
     std::chrono::system_clock::time_point now                 = std::chrono::system_clock::now();
+    std::shared_ptr<std::set<std::string>> time_formats       = nullptr; // where given, gets the formats the template read `now` in
     std::map<std::string, std::string>    chat_template_kwargs;
     bool                                  add_bos = false;
     bool                                  add_eos = false;

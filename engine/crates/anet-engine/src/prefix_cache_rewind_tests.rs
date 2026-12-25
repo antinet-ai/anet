@@ -47,7 +47,8 @@ fn the_same_prompt_again_starts_from_the_rewind_position() {
             entry_positions: (PROMPT.len() + ANSWER.len()) as u32,
         })
     );
-    assert_eq!(cache.fork_position(OWNER, &keys(PROMPT)), None);
+    let start = PROMPT.len() as u32 - 1;
+    assert_eq!(cache.fork_position(OWNER, &keys(PROMPT), start), None);
 }
 
 #[test]
@@ -106,11 +107,9 @@ fn a_rewind_position_at_or_past_the_end_is_not_kept() {
         Some(PROMPT.len() as u32)
     );
     assert_eq!(
-        cache
-            .longest_prefix(OWNER, &keys(PROMPT))
-            .map(|prefix| prefix.positions),
-        Some(PROMPT.len() as u32),
-        "the whole prompt is found at its end, as before rewind points"
+        cache.longest_prefix(OWNER, &keys(PROMPT)),
+        None,
+        "nothing would be left to read for the logits"
     );
 }
 
@@ -118,7 +117,12 @@ fn a_rewind_position_at_or_past_the_end_is_not_kept() {
 fn a_model_that_continues_anywhere_ignores_the_rewind_position() {
     let mut cache = PrefixCache::new(1000, 4, Continuation::AtAnyPosition);
     cache
-        .keep(OWNER, keys(&format!("{PROMPT}{ANSWER}")), 100, rewound_from(20))
+        .keep(
+            OWNER,
+            keys(&format!("{PROMPT}{ANSWER}")),
+            100,
+            rewound_from(20),
+        )
         .expect("the state is stored");
 
     assert_eq!(
@@ -139,9 +143,15 @@ fn pending_bytes_are_counted_and_make_room_like_a_stored_state() {
         .store(OWNER, keys("the second stored prompt"), 100)
         .expect("stored");
 
-    assert_eq!(cache.hold_pending(OWNER, 40), Some(Vec::new()));
+    assert_eq!(
+        cache.hold_pending(OWNER, EntryKind::Chat, 40),
+        Some(Vec::new())
+    );
     assert_eq!(cache.held_bytes(), 240);
-    assert_eq!(cache.hold_pending(OWNER, 60), Some(vec![oldest.handle]));
+    assert_eq!(
+        cache.hold_pending(OWNER, EntryKind::Chat, 60),
+        Some(vec![oldest.handle])
+    );
     assert_eq!(cache.held_bytes(), 200);
     assert_eq!(cache.entry_count(), 1);
 
@@ -160,12 +170,15 @@ fn pending_bytes_are_counted_and_make_room_like_a_stored_state() {
 #[test]
 fn pending_bytes_that_cannot_fit_are_refused_and_not_counted() {
     let mut cache = PrefixCache::<char>::new(100, 4, Continuation::AtItsEndOnly);
-    assert_eq!(cache.hold_pending(OWNER, 101), None);
-    assert_eq!(cache.hold_pending(OWNER, 70), Some(Vec::new()));
-    assert_eq!(cache.hold_pending(OWNER, 40), None);
+    assert_eq!(cache.hold_pending(OWNER, EntryKind::Chat, 101), None);
+    assert_eq!(
+        cache.hold_pending(OWNER, EntryKind::Chat, 70),
+        Some(Vec::new())
+    );
+    assert_eq!(cache.hold_pending(OWNER, EntryKind::Chat, 40), None);
     assert_eq!(cache.held_bytes(), 70);
 
     let mut keeps_nothing = PrefixCache::<char>::new(100, 0, Continuation::AtItsEndOnly);
-    assert_eq!(keeps_nothing.hold_pending(OWNER, 10), None);
+    assert_eq!(keeps_nothing.hold_pending(OWNER, EntryKind::Chat, 10), None);
     assert_eq!(keeps_nothing.held_bytes(), 0);
 }

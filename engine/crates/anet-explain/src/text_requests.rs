@@ -5,8 +5,8 @@ use anet_engine::{NewRequest, RequestClass, RequestId};
 use serde::{Deserialize, Serialize};
 
 use super::{AcceptedRequest, EngineThread};
-use crate::engine_request::{ActiveRequest, AnswerReaders, CacheUse};
 use crate::engine_loop::TextCommand;
+use crate::engine_request::{ActiveRequest, AnswerReaders, CacheUse};
 use crate::errors::{EngineRequestError, Refusal};
 use crate::reasoning_split::{AnswerContent, ReasoningReader};
 use crate::sampler_config::SamplerConfig;
@@ -36,15 +36,8 @@ impl EngineThread<'_> {
             started_tx,
             output_tx,
         } = command;
-        let owner = request.owner.clone();
-        let reads_from_cache = !request.fresh_context;
         match self.accept_text(id, &request) {
             Ok(accepted) => {
-                let cache_use = CacheUse {
-                    owner,
-                    reads_from_cache,
-                    shared_head_end: None,
-                };
                 let readers = AnswerReaders {
                     reasoning: accepted.reasoning,
                     calls: None,
@@ -53,7 +46,7 @@ impl EngineThread<'_> {
                 self.active.insert(
                     id,
                     ActiveRequest::new(
-                        cache_use,
+                        accepted.cache_use,
                         accepted.prompt,
                         accepted.answer_token_limit,
                         accepted.token_selector,
@@ -101,6 +94,7 @@ impl EngineThread<'_> {
             prompt_cells: prompt_tokens,
             output_limit: request.max_response_tokens,
         })?;
+        let last_position = prompt_tokens.checked_sub(1).filter(|last| *last > 0);
         let mut prompt = TokenizerChunks::new();
         prompt.append(TokenizerChunk::new_text(tokens));
         Ok(AcceptedRequest {
@@ -109,7 +103,14 @@ impl EngineThread<'_> {
             token_selector,
             reasoning,
             calls: None,
-            shared_head_end: None,
+            cache_use: CacheUse {
+                owner: request.owner.clone(),
+                reads_from_cache: !request.fresh_context,
+                shared_head_end: None,
+                save_point_at: self.prefix_store.save_point_for(last_position),
+                conversation: None,
+                earlier_day: None,
+            },
         })
     }
 

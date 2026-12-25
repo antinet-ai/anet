@@ -153,10 +153,28 @@ fn ask(engine: &ModelEngine, question: &str) -> Answer {
     answered(engine, request, OWNER)
 }
 
-/// RPR-3: the prompt sent again reads its last token only, and each step
-/// then has the shape it had the first time, so the answer is the same.
+/// What the test model's template writes to open an answer without
+/// reasoning.
+const OPENING: &str = "<|im_start|>assistant\n<think>\n\n</think>\n\n";
+
+/// Counted after the line that comes before it, since a tokenizer may begin
+/// every text with a token of its own.
+fn opening_tokens() -> u32 {
+    let model = test_utils::load_test_recurrent_model();
+    let tokens_of = |text: &str| {
+        model
+            .language_model
+            .str_to_token(text, anet_lm::model::AddBos::Never)
+            .expect("the text is tokenized")
+            .len() as u32
+    };
+    tokens_of(&format!("\n{OPENING}")) - tokens_of("\n")
+}
+
+/// specs/0176, RDO-3: the prompt sent again starts at the save point and
+/// reads the opening of the answer.
 #[test]
-fn the_same_prompt_again_reads_only_its_last_token() {
+fn the_same_prompt_again_reads_only_the_opening_of_its_answer() {
     let engine = recurrent_engine();
     let first = ask(&engine, FIRST_QUESTION);
     assert_eq!(first.start.cached_tokens, 0);
@@ -168,12 +186,13 @@ fn the_same_prompt_again_reads_only_its_last_token() {
 
     let again = ask(&engine, FIRST_QUESTION);
     assert_eq!(again.start.prompt_tokens, first.start.prompt_tokens);
-    assert_eq!(again.start.cached_tokens, first.start.prompt_tokens - 1);
+    let save_point = first.start.prompt_tokens - opening_tokens();
+    assert_eq!(again.start.cached_tokens, save_point);
     assert_eq!(again.text, first.text);
 
-    // The second request's state carries the rewind point on.
+    // The second request's state carries the save point on.
     let third = ask(&engine, FIRST_QUESTION);
-    assert_eq!(third.start.cached_tokens, first.start.prompt_tokens - 1);
+    assert_eq!(third.start.cached_tokens, save_point);
     assert_eq!(third.text, first.text);
 }
 
@@ -203,7 +222,10 @@ fn an_answer_ended_by_its_caller_keeps_the_rewind_point() {
 
     let again = ask(&engine, FIRST_QUESTION);
 
-    assert_eq!(again.start.cached_tokens, start.prompt_tokens - 1);
+    assert_eq!(
+        again.start.cached_tokens,
+        start.prompt_tokens - opening_tokens()
+    );
 }
 
 /// RPR-1: the state stored where the conversation's head ends serves a
@@ -224,10 +246,9 @@ fn a_shared_system_prompt_is_read_once_on_a_recurrent_model() {
     assert!(!second.text.trim().is_empty());
 }
 
-/// RPR-1: a conversation that goes on starts from what is stored. The
-/// test model's template renders an answered turn's opening differently
-/// from an open one, so the stored head serves it, not the first prompt's
-/// rewind point.
+/// specs/0176, RDO-2: the test model's template writes an answered turn's
+/// opening differently from an open one, and a conversation that goes on
+/// starts where its first message ended all the same.
 #[test]
 fn a_continued_conversation_starts_from_what_is_stored() {
     let engine = recurrent_engine();
@@ -242,11 +263,9 @@ fn a_continued_conversation_starts_from_what_is_stored() {
         ..request_with_system(&long_system_prompt(), SECOND_QUESTION)
     };
     let second = answered(&engine, continued, OWNER);
-    assert!(
-        second.start.cached_tokens > 600,
-        "the continued conversation started from {} cached tokens of {}",
+    assert_eq!(
         second.start.cached_tokens,
-        second.start.prompt_tokens
+        first.start.prompt_tokens - opening_tokens()
     );
     assert!(!second.text.trim().is_empty());
 }

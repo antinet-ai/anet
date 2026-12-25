@@ -78,9 +78,10 @@ fn the_prompt_is_the_templates_own_with_reasoning_calls_and_failed_results() {
             .prompt(
                 &conversation.messages,
                 &conversation.tools,
-                &TemplateSettings::NONE,
+                &TemplateSettings::none(),
             )
-            .expect("the conversation is rendered");
+            .expect("the conversation is rendered")
+            .text;
         assert_eq!(prompt.contains("<tools>"), offers_tools, "{prompt}");
         assert!(prompt.contains("<think>\nThey want the invoice.\n</think>"));
         assert!(prompt.contains("Let me look."));
@@ -100,9 +101,10 @@ fn the_prompt_is_the_templates_own_with_reasoning_calls_and_failed_results() {
         .prompt(
             &succeeded.messages,
             &succeeded.tools,
-            &TemplateSettings::NONE,
+            &TemplateSettings::none(),
         )
-        .expect("the conversation is rendered");
+        .expect("the conversation is rendered")
+        .text;
     assert!(
         prompt.contains("<tool_response>\nno such invoice\n"),
         "{prompt}"
@@ -132,7 +134,7 @@ fn a_folder_of_templates_is_read_without_ending_the_process() {
                     &trial_tools(),
                     Choice::Free,
                     false,
-                    &TemplateSettings::NONE,
+                    &TemplateSettings::none(),
                 )
                 .map(|rendered| rendered.triggers)
         });

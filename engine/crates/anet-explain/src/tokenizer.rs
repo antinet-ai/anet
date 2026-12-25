@@ -403,6 +403,14 @@ pub fn find_chunks_prefix_difference(old: &TokenizerChunks, new: &TokenizerChunk
     new_start
 }
 
+/// A conversation with tools as the model reads it.
+pub(crate) struct ToolConversationTokens {
+    pub(crate) prompt: TokenizerChunks,
+    /// Its text without the opening of the answer, `None` where the text
+    /// does not end with the opening the format names (specs/0176).
+    pub(crate) without_opening: Option<String>,
+}
+
 #[derive(Debug)]
 pub struct Tokenizer<'a> {
     model: &'a LmModel,
@@ -461,7 +469,7 @@ impl<'a> Tokenizer<'a> {
         messages: &[Value],
         settings: &TemplateSettings<'_>,
         media: &[MediaItem],
-    ) -> Result<TokenizerChunks, RenderError> {
+    ) -> Result<ToolConversationTokens, RenderError> {
         for text in tool_texts(&conversation.tools, messages) {
             for token in self.model.str_to_token(text, AddBos::Never)? {
                 if is_control_token(self.model, token) {
@@ -475,7 +483,29 @@ impl<'a> Tokenizer<'a> {
         let rendered = format.prompt(messages, &conversation.tools, settings)?;
         let placeholders = with_placeholder_texts(messages, CONTENT_PLACEHOLDER);
         let skeleton = format.prompt(&placeholders, &conversation.tools, settings)?;
-        self.tokenize_beside_skeleton(&rendered, &skeleton, media)
+        Ok(ToolConversationTokens {
+            prompt: self.tokenize_beside_skeleton(&rendered.text, &skeleton.text, media)?,
+            without_opening: rendered
+                .text
+                .strip_suffix(rendered.opening.as_str())
+                .map(str::to_string),
+        })
+    }
+
+    /// How many tokens `prompt` and the rendered `text` share from their
+    /// start (specs/0176).
+    pub(crate) fn shared_tokens(
+        &self,
+        prompt: &TokenizerChunks,
+        text: &str,
+    ) -> Result<u32, RenderError> {
+        let shared = self
+            .tokenize_rendered(text)?
+            .iter()
+            .zip(prompt.token_ids())
+            .take_while(|(token, in_prompt)| Some(token.0) == *in_prompt)
+            .count();
+        Ok(shared as u32)
     }
 
     /// The tokens of `rendered`, whose control tokens must be those of

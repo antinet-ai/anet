@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use crate::call_constraint::CallConstraint;
 use crate::errors::ToolCallError;
 use crate::sampler_config::ReasoningEffort;
+use crate::template_clock::{RenderingTime, TemplateClock};
 use crate::tool_conversation::{
     role_of, MessageRole, ToolChoice, ToolConversation, CALLS_KEY, CONTENT_KEY, FAILED_RESULT_KEY,
     REASONING_KEY,
@@ -29,6 +30,8 @@ const REASONING_EFFORT_VARIABLE: &str = "reasoning_effort";
 #[derive(Debug, Deserialize)]
 struct RenderedConversation {
     prompt: String,
+    /// The formats the template read the time in.
+    time_formats: Vec<String>,
     grammar: String,
     grammar_lazy: bool,
     triggers: Vec<CallTrigger>,
@@ -52,6 +55,12 @@ pub(crate) struct RenderedCalls {
     pub(crate) generation_prompt: String,
 }
 
+/// The text of a conversation with tools, and the part of it that opens the answer.
+pub(crate) struct ToolPrompt {
+    pub(crate) text: String,
+    pub(crate) opening: String,
+}
+
 /// How an answer with tools in effect is generated and read.
 pub(crate) struct CallReading {
     /// `None` where the format has nothing that starts a call, so that nothing can bind it
@@ -67,13 +76,18 @@ pub(crate) struct CallReading {
 pub(crate) struct TemplateSettings<'request> {
     pub(crate) variables: Option<&'request HashMap<String, bool>>,
     pub(crate) reasoning_effort: Option<ReasoningEffort>,
+    /// What the template takes for the present (specs/0176, RDO-6).
+    pub(crate) clock: TemplateClock,
 }
 
 impl TemplateSettings<'_> {
-    const NONE: TemplateSettings<'static> = TemplateSettings {
-        variables: None,
-        reasoning_effort: None,
-    };
+    fn none() -> TemplateSettings<'static> {
+        TemplateSettings {
+            variables: None,
+            reasoning_effort: None,
+            clock: TemplateClock::at(RenderingTime::now()),
+        }
+    }
 }
 
 /// Whether the model of a file brings its own tool format, from the file's header alone (TCL-1).
@@ -120,7 +134,7 @@ impl OwnToolFormat {
                 &trial_tools(),
                 Choice::Required,
                 false,
-                &TemplateSettings::NONE,
+                &TemplateSettings::none(),
             )
             .ok()?;
         let has_one = rendered.prompt.contains(TRIAL_TOOL) && !rendered.grammar.is_empty();
@@ -153,12 +167,18 @@ impl OwnToolFormat {
             "parallel_tool_calls": several_calls,
             "enable_thinking": thinks,
             "template_variables": variables,
+            "time": settings.clock.time().seconds(),
         });
         let rendered = self
             .format
             .render(&request.to_string())
             .map_err(ToolCallError::from)?;
-        serde_json::from_str(&rendered).map_err(|_| ToolCallError::Render)
+        let rendered: RenderedConversation =
+            serde_json::from_str(&rendered).map_err(|_| ToolCallError::Render)?;
+        for format in &rendered.time_formats {
+            settings.clock.note_read(format.clone());
+        }
+        Ok(rendered)
     }
 
     /// The prompt of `messages` with the conversation's tools.
@@ -167,11 +187,13 @@ impl OwnToolFormat {
         messages: &[Value],
         tools: &[Value],
         settings: &TemplateSettings<'_>,
-    ) -> Result<String, ToolCallError> {
+    ) -> Result<ToolPrompt, ToolCallError> {
         let messages: Vec<Value> = messages.iter().map(as_the_template_reads_it).collect();
-        Ok(self
-            .rendered(&messages, tools, Choice::NoCall, false, settings)?
-            .prompt)
+        let rendered = self.rendered(&messages, tools, Choice::NoCall, false, settings)?;
+        Ok(ToolPrompt {
+            text: rendered.prompt,
+            opening: rendered.generation_prompt,
+        })
     }
 
     /// What binds and reads the calls of an answer. The tools' own schemas are tried first; where
@@ -277,7 +299,7 @@ impl OwnToolFormat {
             &trial_tools(),
             Choice::Free,
             false,
-            &TemplateSettings::NONE,
+            &TemplateSettings::none(),
         )?;
         let tokens_of = |text: &str| {
             model

@@ -242,12 +242,18 @@ impl Scheduler {
             }
         };
         self.remove_running(victim.request.id, how, keeper);
+        let answered = victim.decoded_tokens
+            + if victim.is_decoding() {
+                keeper.read_chosen_token_again(victim.request.id)
+            } else {
+                0
+            };
         plan.suspended.push(victim.request.id);
         self.waiting.push(Waiting {
             request: NewRequest {
-                prompt_tokens: victim.request.prompt_tokens + victim.decoded_tokens,
-                prompt_cells: victim.request.prompt_cells + victim.decoded_tokens,
-                output_limit: victim.request.output_limit - victim.decoded_tokens,
+                prompt_tokens: victim.request.prompt_tokens + answered,
+                prompt_cells: victim.request.prompt_cells + answered,
+                output_limit: victim.request.output_limit - answered,
                 ..victim.request
             },
             arrived_at: victim.arrived_at,

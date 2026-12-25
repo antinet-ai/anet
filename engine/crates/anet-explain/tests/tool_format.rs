@@ -39,7 +39,8 @@ fn request(parameters: Value, tool_choice: &str) -> String {
         "tool_choice": tool_choice,
         "parallel_tool_calls": false,
         "enable_thinking": true,
-        "template_variables": {}
+        "template_variables": {},
+        "time": 1_766_577_600
     })
     .to_string()
 }
