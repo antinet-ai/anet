@@ -21,6 +21,21 @@ fn the_rerankers_resolve_by_name() {
     }
 }
 
+/// FIM-46: both sizes complete code and are not offered for conversation.
+#[test]
+fn the_code_models_are_for_completion_only() {
+    let catalog = Catalog::embedded().unwrap();
+    for (tag, file) in [
+        ("1.5b", "Qwen2.5-Coder-1.5B.Q4_K_M.gguf"),
+        ("7b", "Qwen2.5-Coder-7B.Q4_K_M.gguf"),
+    ] {
+        let entry = catalog.entry("qwen2.5-coder", Some(tag)).unwrap();
+        assert_eq!(entry.file, file);
+        assert_eq!(entry.infill_format.as_deref(), Some("qwen-coder"));
+        assert!(entry.completion_only);
+    }
+}
+
 /// RRK-21: the short name gives the very file the full name gives, and
 /// the store keeps it under the full name.
 #[test]

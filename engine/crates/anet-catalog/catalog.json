@@ -52,6 +52,30 @@
       "licence": "apache-2.0"
     },
     {
+      "name": "qwen2.5-coder",
+      "tag": "1.5b",
+      "repository": "QuantFactory/Qwen2.5-Coder-1.5B-GGUF",
+      "revision": "73c3c696087d8d57a3005e31f2afe78f43059739",
+      "file": "Qwen2.5-Coder-1.5B.Q4_K_M.gguf",
+      "sha256": "a9ccb6be802412e61e1acbee6287a23b11e56e94718560f910075c64b6194910",
+      "size": 986048352,
+      "licence": "apache-2.0",
+      "infill_format": "qwen-coder",
+      "completion_only": true
+    },
+    {
+      "name": "qwen2.5-coder",
+      "tag": "7b",
+      "repository": "QuantFactory/Qwen2.5-Coder-7B-GGUF",
+      "revision": "16ba6b11abac189c8f28fa0ddfa5619c4243a0db",
+      "file": "Qwen2.5-Coder-7B.Q4_K_M.gguf",
+      "sha256": "06464f568e707c24e1decee3827a0fae01071734f054892a1f3ec071099f1794",
+      "size": 4683073824,
+      "licence": "apache-2.0",
+      "infill_format": "qwen-coder",
+      "completion_only": true
+    },
+    {
       "name": "bge-reranker-v2-m3",
       "tag": "f16",
       "repository": "sinjab/bge-reranker-v2-m3-F16-GGUF",
