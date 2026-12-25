@@ -218,9 +218,24 @@ impl Generation {
                 Some(piece) => return Some(self.earlier_rounds.piece_after_them(piece)),
                 None => {
                     if !self.start_next_round().await {
-                        return None;
+                        return self.closing_piece().await;
                     }
                 }
+            }
+        }
+    }
+
+    /// The engine's own last lines, given once where the answer asked to
+    /// change something (specs/0177, CHG-12).
+    async fn closing_piece(&mut self) -> Option<AnswerPiece> {
+        let ended_well = self.failure().is_none();
+        match self.connected.as_mut()?.close(ended_well).await {
+            Ok(lines) => {
+                lines.map(|lines| AnswerPiece::Answer(self.earlier_rounds.lines_below_them(&lines)))
+            }
+            Err(error) => {
+                self.earlier_rounds.failure = Some(RoundFailure::of(error));
+                None
             }
         }
     }

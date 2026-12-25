@@ -9,6 +9,7 @@ mod board;
 mod body;
 pub mod bounds;
 mod bundles;
+mod changes;
 mod completion_answer;
 mod completions;
 mod connected;
@@ -202,6 +203,17 @@ impl AppState {
             return Ok(Some(Arc::clone(connections)));
         }
         Ok(None)
+    }
+
+    /// Lets go of changes that nobody can decide on any more, which a person
+    /// or a connection that went may have left (specs/0177, CHG-30).
+    pub(crate) async fn tidy_changes(&self) -> Result<(), ServeError> {
+        let Some(connections) = self.connections.as_ref().map(Arc::clone) else {
+            return Ok(());
+        };
+        tokio::task::spawn_blocking(move || connections.changes().tidy())
+            .await
+            .map_err(|error| ServeError::Engine(format!("the change task failed: {error}")))?
     }
 
     pub(crate) fn with_connections(
@@ -460,9 +472,14 @@ pub fn router(state: AppState) -> Router {
             "/v1/connections/{name}/program",
             get(connections::program_now),
         )
+        .route("/v1/connections/{name}/approve", post(connections::approve))
+        .route("/v1/changes", get(changes::list))
+        .route("/v1/changes/{number}", get(changes::show))
+        .route("/v1/changes/{number}/approve", post(changes::approve))
+        .route("/v1/changes/{number}/decline", post(changes::decline))
         .route(
-            "/v1/connections/{name}/approve",
-            post(connections::approve),
+            "/v1/changes/{number}/undo",
+            get(changes::show_undo).post(changes::undo),
         )
         .route("/v1/editor", put(editor::open).delete(editor::close))
         .route("/console/", get(console::index))
@@ -949,12 +966,19 @@ async fn prepare_chat(
     state: &AppState,
     connection: &ConnectionInfo,
     session: &Session,
-    request: ChatCompletionRequest,
+    mut request: ChatCompletionRequest,
 ) -> Result<PreparedChat, ServeError> {
     let settings = state.settings_for(request.model.as_deref());
     let connections = state
         .connections_for(session, &request)
         .map_err(|error| state.settle(connection, error))?;
+    if let Some(connections) = &connections
+        && connections
+            .may_change_for(session)
+            .map_err(|error| state.settle(connection, error))?
+    {
+        connected::take_out_closing_lines(&mut request.messages);
+    }
     let holds_calls = bounds::holds_calls(&request.messages);
     let kept_messages = match &connections {
         Some(_) => KeptMessages::Always,

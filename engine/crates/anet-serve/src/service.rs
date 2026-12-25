@@ -19,7 +19,7 @@ use anet_explain::EngineBudget;
 use anet_records::DecisionRecords;
 use anet_trust::{
     AccessConfig, AccessControl, BundleKind, ModelRole, ModelStore, RolePatterns, SecurityEvent,
-    SecurityEventKind, SecurityLog, SecurityLogConfig, TrustAnchor, TrustAnchors,
+    SecurityEventKind, SecurityLog, SecurityLogConfig, SiteKey, TrustAnchor, TrustAnchors,
 };
 use aws_lc_rs::rand::SecureRandom;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,9 @@ use tokio::sync::mpsc;
 const SOURCE: &str = env!("CARGO_PKG_NAME");
 const IMPORTS_DIRECTORY: &str = "imports";
 const KEEP_ALIVE_TICK: Duration = Duration::from_secs(1);
+const CHANGES_DIRECTORY: &str = "changes";
+/// How often changes that nobody can decide on any more are let go of.
+const CHANGES_TIDIED_EVERY: Duration = Duration::from_secs(10 * 60);
 
 pub struct Service {
     state: AppState,
@@ -41,6 +44,10 @@ pub struct Service {
     network: Option<Network>,
     local_api: Option<std::net::SocketAddrV4>,
     site_folders: Vec<PathBuf>,
+    /// Where changes to what is connected wait, and what seals them
+    /// (specs/0177, CHG-27).
+    changes_directory: PathBuf,
+    site_key: SiteKey,
 }
 
 /// The network listener, checked and not yet bound.
@@ -244,6 +251,8 @@ impl Service {
             network,
             local_api: config.local_api,
             site_folders,
+            changes_directory: config.access_directory.join(CHANGES_DIRECTORY),
+            site_key: config.site_key,
         })
     }
 
@@ -254,8 +263,13 @@ impl Service {
         mut config: crate::connections::ConnectionsConfig,
     ) -> Result<Self, ServeError> {
         config.site_files.extend(self.site_folders.iter().cloned());
+        let changes = crate::site_changes::SiteChanges::open(
+            Arc::clone(&self.state.access),
+            &self.changes_directory,
+            &self.site_key,
+        )?;
         let connections =
-            crate::connections::Connections::new(Arc::clone(&self.state.access), config)?;
+            crate::connections::Connections::new(Arc::clone(&self.state.access), config, changes)?;
         Ok(Self {
             state: self.state.with_connections(Arc::new(connections)),
             ..self
@@ -302,6 +316,8 @@ impl Service {
             network,
             local_api,
             site_folders: _,
+            changes_directory: _,
+            site_key: _,
         } = self;
         let listener = bind(&listener_path, socket_group, &state)?;
         let settings = state.access.settings().serve;
@@ -614,8 +630,15 @@ fn stop_models(state: &AppState) -> Result<(), ServeError> {
 
 async fn keep_alive_loop(state: AppState) {
     let mut ticks = tokio::time::interval(KEEP_ALIVE_TICK);
+    let mut changes_tidied = std::time::Instant::now();
     loop {
         ticks.tick().await;
+        if changes_tidied.elapsed() >= CHANGES_TIDIED_EVERY {
+            changes_tidied = std::time::Instant::now();
+            if let Err(error) = state.tidy_changes().await {
+                tracing::error!(%error, "could not let go of old changes");
+            }
+        }
         let keep_alive = state.access.settings().serve.keep_alive_seconds;
         if let Err(error) = state.engine.unload_idle(keep_alive) {
             tracing::error!(%error, "could not unload an idle model");

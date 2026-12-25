@@ -240,5 +240,9 @@ async fn remove(
         access.remove_principal(&session, &name)
     })
     .await?;
+    state
+        .tidy_changes()
+        .await
+        .map_err(|error| state.settle(connection, error))?;
     Ok(StatusCode::NO_CONTENT)
 }

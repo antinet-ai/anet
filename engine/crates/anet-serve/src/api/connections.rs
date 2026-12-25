@@ -69,6 +69,9 @@ pub(super) struct WantedConnection {
     /// keeps its users.
     #[serde(default)]
     users: Option<Users>,
+    /// Whether answers may prepare changes to it (specs/0177, CHG-1).
+    #[serde(default)]
+    may_change: bool,
 }
 
 impl WantedConnection {
@@ -103,6 +106,7 @@ pub(super) struct ShownConnection {
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     program: Option<ShownProgram>,
     users: Users,
+    may_change: bool,
     tools: Vec<ShownTool>,
     /// Why it cannot be used now.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -198,6 +202,7 @@ impl From<DescribedConnection> for ShownConnection {
             kind,
             path,
             program,
+            may_change: described.connection.may_change,
             users: described.connection.users.into(),
             tools: described.tools.into_iter().map(ShownTool::from).collect(),
             problem: described.problem.map(|problem| problem.to_string()),
@@ -258,7 +263,7 @@ pub(super) async fn set(
         &headers,
         move |connections, session| {
             let users = wanted.users.map(ConnectionUsers::from);
-            connections.set(session, &name, source, users)
+            connections.set(session, &name, source, users, wanted.may_change)
         },
     )
     .await?;

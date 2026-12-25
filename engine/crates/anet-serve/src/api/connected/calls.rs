@@ -1,0 +1,327 @@
+//! One call of an answer to a connection: its result in the prompt within the room there is, and
+//! the evidence of it (specs/0170, CNX-5, CNX-11; specs/0177, CHG-6, CHG-7).
+
+use super::closing_line::{nothing_changed, waits};
+use super::evidence::{Evidence, EvidenceOfChange};
+use super::offer::OfferedTool;
+use super::rounds::{AskedCall, NotRun, Rounds};
+use crate::connections::ReadFailure;
+use crate::errors::ServeError;
+use anet_changes::{ReadBefore, StoreFailure};
+use anet_connections::{CallError, CallLimits, CallResult, StopSignal};
+use anet_explain::errors::Refusal;
+use anet_explain::tool_conversation::ToolCall;
+use anet_trust::Sha256Digest;
+use std::time::{Duration, Instant};
+
+const TIME_FOR_ONE_CALL: Duration = Duration::from_secs(30);
+const MOST_RESULT_BYTES: usize = 16 * 1024;
+/// A result smaller than this says too little to be worth a call.
+const LEAST_RESULT_BYTES: usize = 256;
+const MOST_FAILURE_BYTES: usize = 1024;
+/// A first guess at how much text fits into a token. The prompt is counted
+/// after every result, and a result that turns out too long is read again
+/// with a smaller limit.
+const BYTES_IN_A_TOKEN: usize = 3;
+const REFUSED_TEXT: &str =
+    "The result cannot be shown: it holds characters that only the engine may write.";
+
+/// What a call gave, as text for the model.
+struct Answered {
+    text: String,
+    /// `None` where the call failed, and `text` says why.
+    result: Option<CallResult>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResultInPrompt {
+    Fits,
+    TooLong,
+    /// It holds characters that only the engine may write.
+    Refused,
+}
+
+impl Rounds {
+    /// Marks a call that asks for a change, even one that is then not run,
+    /// since the model may go on as if it had been.
+    pub(super) fn note_if_asked_to_change(&mut self, call: &ToolCall) {
+        if let Some(tool) = self.offer.offered(&call.name)
+            && self.drafts.prepares(&tool.connection, &tool.tool)
+        {
+            self.drafts.note_asked(&tool.connection);
+        }
+    }
+
+    /// Runs one call and puts its result into the prompt.
+    pub(super) fn call_connection(
+        &mut self,
+        asked: &AskedCall<'_>,
+        prompt_tokens: u32,
+        stop: &StopSignal,
+    ) -> Result<Option<NotRun>, ServeError> {
+        let Some(tool) = self.offer.take_up(&asked.call.name) else {
+            return Ok(Some(NotRun::UnknownTool));
+        };
+        let room = self.most_prompt_tokens.saturating_sub(prompt_tokens) as usize;
+        let most_bytes = (room / asked.calls_left * BYTES_IN_A_TOKEN).min(MOST_RESULT_BYTES);
+        if self.drafts.prepares(&tool.connection, &tool.tool) {
+            self.prepare_change(asked, &tool, most_bytes, stop)
+        } else {
+            self.read_connection(asked, &tool, most_bytes, stop)
+        }
+    }
+
+    /// Reads again with a smaller limit while the prompt has no room for the
+    /// result.
+    fn read_connection(
+        &mut self,
+        asked: &AskedCall<'_>,
+        tool: &OfferedTool,
+        mut most_bytes: usize,
+        stop: &StopSignal,
+    ) -> Result<Option<NotRun>, ServeError> {
+        let mut was_read = false;
+        loop {
+            if let Some(not_run) = self.cannot_run(most_bytes) {
+                // A call that ran is evidence even where the model could not
+                // be given what it read.
+                if was_read {
+                    self.note_evidence(tool, asked, &not_run.to_string(), None);
+                }
+                return Ok(Some(not_run));
+            }
+            let Answered { text, result } = self.run(asked, tool, most_bytes, stop)?;
+            match self.put_in_prompt(asked, &text, result.is_none())? {
+                ResultInPrompt::Refused => {
+                    self.refuse_result(asked, tool)?;
+                    return Ok(None);
+                }
+                ResultInPrompt::TooLong if result.is_some() => {
+                    most_bytes /= 2;
+                    was_read = true;
+                }
+                fits => {
+                    self.note_evidence(tool, asked, &text, result);
+                    return Ok((fits != ResultInPrompt::Fits).then_some(NotRun::NoRoom));
+                }
+            }
+        }
+    }
+
+    /// Runs a changing call once and cuts its result to the room there is. A
+    /// call whose result the model cannot be given leaves nothing in the
+    /// change, so that the model never prepares what it does not know of.
+    fn prepare_change(
+        &mut self,
+        asked: &AskedCall<'_>,
+        tool: &OfferedTool,
+        most_bytes: usize,
+        stop: &StopSignal,
+    ) -> Result<Option<NotRun>, ServeError> {
+        if let Some(not_run) = self.cannot_run(most_bytes) {
+            return Ok(Some(not_run));
+        }
+        let earlier = self.drafts.clone();
+        let read_before = self.read_before();
+        let Answered { mut text, result } = self.run(asked, tool, most_bytes, stop)?;
+        self.drafts.note_read_before(&tool.connection, read_before);
+        let mut was_cut = false;
+        loop {
+            match self.put_in_prompt(asked, &text, result.is_none())? {
+                ResultInPrompt::Fits => {
+                    let result = result.map(|result| CallResult {
+                        was_cut: result.was_cut || was_cut,
+                        ..result
+                    });
+                    self.note_evidence(tool, asked, &text, result);
+                    return Ok(None);
+                }
+                ResultInPrompt::Refused => {
+                    self.drafts.go_back_to(earlier);
+                    self.refuse_result(asked, tool)?;
+                    return Ok(None);
+                }
+                ResultInPrompt::TooLong if result.is_none() || text.len() < LEAST_RESULT_BYTES => {
+                    self.drafts.go_back_to(earlier);
+                    self.note_evidence(tool, asked, &NotRun::NoRoom.to_string(), None);
+                    return Ok(Some(NotRun::NoRoom));
+                }
+                ResultInPrompt::TooLong => {
+                    text.truncate(text.floor_char_boundary(text.len() / 2));
+                    was_cut = true;
+                }
+            }
+        }
+    }
+
+    fn cannot_run(&self, most_bytes: usize) -> Option<NotRun> {
+        if self.time_left.is_zero() {
+            Some(NotRun::NoTime)
+        } else if most_bytes < LEAST_RESULT_BYTES {
+            Some(NotRun::NoRoom)
+        } else {
+            None
+        }
+    }
+
+    fn run(
+        &mut self,
+        asked: &AskedCall<'_>,
+        tool: &OfferedTool,
+        most_bytes: usize,
+        stop: &StopSignal,
+    ) -> Result<Answered, ServeError> {
+        let limits = CallLimits {
+            max_result_bytes: most_bytes,
+            stop: stop.within(TIME_FOR_ONE_CALL.min(self.time_left)),
+            deaths: self.program_deaths.clone(),
+        };
+        let started = Instant::now();
+        let read = self.connections.read(
+            &self.session,
+            &tool.connection,
+            (&tool.tool, &asked.call.arguments),
+            &limits,
+            &mut self.drafts,
+        )?;
+        self.time_left = self.time_left.saturating_sub(started.elapsed());
+        match read {
+            Err(ReadFailure::Call(CallError::Stopped)) => Err(ServeError::Engine(
+                "the caller left while a call ran".to_string(),
+            )),
+            Ok(result) => Ok(Answered {
+                text: result.text.clone(),
+                result: Some(result),
+            }),
+            Err(failure) => {
+                let mut text = format!("The call failed: {failure}");
+                text.truncate(text.floor_char_boundary(MOST_FAILURE_BYTES));
+                Ok(Answered { text, result: None })
+            }
+        }
+    }
+
+    fn put_in_prompt(
+        &mut self,
+        asked: &AskedCall<'_>,
+        text: &str,
+        failed: bool,
+    ) -> Result<ResultInPrompt, ServeError> {
+        // No model's tokenizer takes this character.
+        if text.contains('\0') {
+            return Ok(ResultInPrompt::Refused);
+        }
+        self.set_result(asked, text, failed)?;
+        match self.prompt_tokens() {
+            Ok(tokens) if tokens <= self.most_prompt_tokens => Ok(ResultInPrompt::Fits),
+            Ok(_) => Ok(ResultInPrompt::TooLong),
+            Err(ServeError::Refused(
+                Refusal::ControlTokenInContent
+                | Refusal::ToolMarkerInToolText
+                | Refusal::MediaMarkerInContent,
+            )) => Ok(ResultInPrompt::Refused),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Tells the model that there is a result it cannot be shown.
+    fn refuse_result(
+        &mut self,
+        asked: &AskedCall<'_>,
+        tool: &OfferedTool,
+    ) -> Result<(), ServeError> {
+        self.set_result(asked, REFUSED_TEXT, true)?;
+        self.note_evidence(tool, asked, REFUSED_TEXT, None);
+        Ok(())
+    }
+
+    /// `result` is what the call gave; without one, `text` says why.
+    fn note_evidence(
+        &mut self,
+        tool: &OfferedTool,
+        asked: &AskedCall<'_>,
+        text: &str,
+        result: Option<CallResult>,
+    ) {
+        let error = result.is_none().then(|| text.to_string());
+        let (sources, was_cut) = result
+            .map(|result| (result.sources, result.was_cut))
+            .unwrap_or_default();
+        let change = self
+            .drafts
+            .prepares(&tool.connection, &tool.tool)
+            .then_some(EvidenceOfChange::NOT_KEPT);
+        self.evidence.push(Evidence {
+            connection: tool.connection.clone(),
+            tool: tool.tool.clone(),
+            arguments: asked.call.arguments.clone(),
+            sources,
+            result_sha256: Sha256Digest::of_bytes(text.as_bytes()),
+            was_cut,
+            sees_prepared_change: change.is_none()
+                && self.drafts.holds_changes_to(&tool.connection),
+            change,
+            error,
+        });
+    }
+
+    /// Everything the answer has read so far, from any connection.
+    fn read_before(&self) -> Vec<ReadBefore> {
+        self.evidence
+            .iter()
+            .filter(|read| read.change.is_none())
+            .flat_map(|read| {
+                read.sources.iter().map(|source| ReadBefore {
+                    connection: read.connection.clone(),
+                    source: source.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Keeps the changes the answer prepared, puts their numbers into the
+    /// evidence, and gives the engine's line for each connection it asked to
+    /// change.
+    pub(super) fn keep_changes(&mut self, stop: &StopSignal) -> Result<String, ServeError> {
+        let changes = self.connections.changes();
+        let mut lines = Vec::new();
+        for finished in self.drafts.finish(&changes.person(&self.session)?) {
+            if stop.is_stopped() {
+                return Err(ServeError::Engine(
+                    "the caller left before the answer ended".to_string(),
+                ));
+            }
+            let connection = finished.connection;
+            let kept = match finished.change.map(|change| changes.keep(change)) {
+                None => None,
+                Some(Ok(kept)) => Some(kept),
+                // Other answers of the same person took the last places meanwhile.
+                Some(Err(error)) if is_too_many_waiting(&error) => None,
+                Some(Err(error)) => return Err(error),
+            };
+            lines.push(match &kept {
+                Some(_) => waits(&connection),
+                None => nothing_changed(&connection),
+            });
+            if let Some(kept) = kept {
+                let made_it = |evidence: &&mut Evidence| {
+                    evidence.connection == connection
+                        && evidence.change.is_some()
+                        && evidence.error.is_none()
+                };
+                for evidence in self.evidence.iter_mut().filter(made_it) {
+                    evidence.change = Some(EvidenceOfChange::waiting(kept.number));
+                }
+            }
+        }
+        Ok(lines.join("\n"))
+    }
+}
+
+fn is_too_many_waiting(error: &ServeError) -> bool {
+    use anet_changes::DecisionError;
+    matches!(
+        error,
+        ServeError::Change(DecisionError::Store(StoreFailure::TooManyWaiting(_)))
+    )
+}

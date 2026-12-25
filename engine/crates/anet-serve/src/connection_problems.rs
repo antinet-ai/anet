@@ -39,6 +39,19 @@ pub enum ConnectionProblem {
     ChangedAgain,
     #[error("Only a connected program is approved; this is a folder or a database")]
     NotAProgram,
+    /// The reason and what to do instead (specs/0177, CHG-2).
+    #[error("Answers cannot prepare changes to it. {0}")]
+    NotChangeable(&'static str),
+    #[error("Answers can prepare changes to a folder only; connect this without `--may-change`")]
+    OnlyFoldersChange,
+    #[error(
+        "It is started from files in a folder that was connected with `--may-change`, so an answer could change the program; keep its files somewhere else"
+    )]
+    StartsFromChangeable,
+    #[error(
+        "A change to it stopped half way and could not be settled; `anet changes` says what is in which state"
+    )]
+    HalfChanged,
 }
 
 impl ConnectionProblem {
@@ -65,6 +78,10 @@ pub enum ReadFailure {
     Gone,
     #[error("the connection cannot be used now. {0}")]
     Problem(ConnectionProblem),
+    #[error(
+        "{0} changes wait for this person's yes already, and no more can; they decide with `anet changes`"
+    )]
+    TooManyWaiting(usize),
     #[error(transparent)]
     Call(CallError),
 }
@@ -79,7 +96,7 @@ impl ReadFailure {
             Self::Call(CallError::TimedOut) => "timed_out",
             Self::Call(CallError::Stopped) => "stopped",
             Self::Call(CallError::ProgramChanged) => "waits_for_approval",
-            Self::Call(_) => "failed",
+            Self::TooManyWaiting(_) | Self::Call(_) => "failed",
         }
     }
 }

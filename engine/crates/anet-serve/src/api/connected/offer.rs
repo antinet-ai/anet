@@ -143,12 +143,20 @@ impl ToolOffer {
         definitions
     }
 
+    pub fn offered(&self, name: &str) -> Option<&OfferedTool> {
+        self.place_of(name).map(|place| &self.tools[place])
+    }
+
+    fn place_of(&self, name: &str) -> Option<usize> {
+        self.offered
+            .iter()
+            .copied()
+            .find(|&place| self.tools[place].name == name)
+    }
+
     /// The offered tool of that name, marked as called.
     pub fn take_up(&mut self, name: &str) -> Option<OfferedTool> {
-        let place = *self
-            .offered
-            .iter()
-            .find(|&&place| self.tools[place].name == name)?;
+        let place = self.place_of(name)?;
         self.tools[place].was_called = true;
         Some(self.tools[place].clone())
     }

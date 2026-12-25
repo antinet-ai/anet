@@ -3,23 +3,27 @@
 
 pub use crate::connection_problems::{ConnectionProblem, ReadFailure};
 
+mod changing;
+
+use crate::answer_drafts::AnswerDrafts;
 use crate::connected_programs::{ListedTool, changes, listed_tools};
 use crate::errors::ServeError;
+use crate::same_place::is_within;
+use crate::site_changes::SiteChanges;
 use anet_connections::{
-    CallError, CallLimits, CallResult, ConnectedPrograms, ConnectedSource, ConnectedTool, Contents,
-    DatabaseProcess, Folder, HelperProgram, ProgramCap, StopSignal, readable_places,
+    CallError, ConnectedPrograms, ConnectedSource, ConnectedTool, Contents, DatabaseProcess,
+    Folder, HelperProgram, ProgramCap, StopSignal, readable_places,
 };
 use anet_trust::errors::AccessError;
 use anet_trust::{
-    AccessControl, Action, ConnectedProgram, Connection, ConnectionSource, ConnectionUse,
-    ConnectionUsers, Resource, Session, Sha256Digest,
+    AccessControl, Action, ConnectedProgram, Connection, ConnectionSource, ConnectionUsers,
+    Resource, Session, Sha256Digest,
 };
-use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const DATABASE_FILE_START: &[u8] = b"SQLite format 3\0";
 /// How long a look at a new connection's contents may take.
@@ -57,6 +61,12 @@ pub enum WantedSource {
     },
 }
 
+/// What a model may be offered of the connections a caller may use.
+pub(crate) struct UsableTools {
+    pub tools: BTreeMap<String, Vec<ConnectedTool>>,
+    pub drafts: AnswerDrafts,
+}
+
 /// A connected program beside what was approved of it.
 pub struct ProgramNow {
     pub program: ConnectedProgram,
@@ -69,12 +79,14 @@ pub struct Connections {
     database_reader: HelperProgram,
     programs: ConnectedPrograms,
     site_files: Vec<PathBuf>,
+    changes: SiteChanges,
 }
 
 impl Connections {
     pub(crate) fn new(
         access: Arc<AccessControl>,
         config: ConnectionsConfig,
+        changes: SiteChanges,
     ) -> Result<Self, ServeError> {
         let site_files = config
             .site_files
@@ -89,18 +101,26 @@ impl Connections {
             database_reader: config.database_reader,
             programs: ConnectedPrograms::new(config.program_keeper, config.program_cap),
             site_files,
+            changes,
         })
     }
 
+    /// The changes answers prepared to what is connected.
+    pub fn changes(&self) -> &SiteChanges {
+        &self.changes
+    }
+
     /// Adds a connection, or changes who may use one. Without `users`, a new
-    /// connection is for the person who adds it and an earlier one stays as
-    /// it is.
+    /// connection is for the person who adds it and an earlier one keeps its
+    /// own. Whether it may change is as asked for each time (specs/0177,
+    /// CHG-1).
     pub fn set(
         &self,
         session: &Session,
         name: &str,
         wanted: WantedSource,
         users: Option<ConnectionUsers>,
+        may_change: bool,
     ) -> Result<(DescribedConnection, Contents), ServeError> {
         // Asked before anything is touched, so a refusal says nothing of it.
         self.access
@@ -109,6 +129,9 @@ impl Connections {
         let (source, contents) = match wanted {
             WantedSource::Path(path) => {
                 let source = self.recognise(&path)?;
+                if may_change {
+                    self.check_may_change(session, &source)?;
+                }
                 let contents = self
                     .reader_of(&source)
                     .contents(&StopSignal::after(TIME_TO_LOOK))
@@ -116,6 +139,10 @@ impl Connections {
                 (source, contents)
             }
             WantedSource::Program { command, readable } => {
+                if may_change {
+                    return Err(ConnectionProblem::OnlyFoldersChange.into());
+                }
+                self.check_starts_from_nothing_changeable(session, &command)?;
                 let program = self.look_at_program(command, readable)?;
                 // Connecting a program again must not pass over a change unseen.
                 if let Some(ConnectionSource::Program(approved)) =
@@ -136,8 +163,12 @@ impl Connections {
             (None, Some(earlier)) => earlier.users,
             (None, None) => ConnectionUsers::Named([session.principal().to_string()].into()),
         };
-        let described = self.keep(session, name, source, users)?;
-        Ok((described, contents))
+        let wanted = Connection {
+            source,
+            users,
+            may_change,
+        };
+        Ok((self.keep(session, name, wanted)?, contents))
     }
 
     /// Starts a connected program and says how it differs from what was
@@ -178,14 +209,16 @@ impl Connections {
         if now.program.fingerprint() != fingerprint {
             return Err(ConnectionProblem::ChangedAgain.into());
         }
-        let users = self
+        let connected = self
             .access
             .connections(session)?
             .remove(name)
-            .ok_or_else(|| AccessError::UnknownConnection(name.to_string()))?
-            .users;
-        let source = ConnectionSource::Program(now.program);
-        self.keep(session, name, source, users)
+            .ok_or_else(|| AccessError::UnknownConnection(name.to_string()))?;
+        let approved = Connection {
+            source: ConnectionSource::Program(now.program),
+            ..connected
+        };
+        self.keep(session, name, approved)
     }
 
     /// Records what the owner has just looked at. A program starts anew
@@ -194,11 +227,11 @@ impl Connections {
         &self,
         session: &Session,
         name: &str,
-        source: ConnectionSource,
-        users: ConnectionUsers,
+        wanted: Connection,
     ) -> Result<DescribedConnection, ServeError> {
-        let connection = self.access.set_connection(session, name, source, users)?;
+        let connection = self.access.set_connection(session, name, wanted)?;
         self.end_unconnected_programs(session)?;
+        self.changes.tidy()?;
         if let ConnectionSource::Program(program) = &connection.source {
             self.programs.forget(program);
         }
@@ -263,35 +296,33 @@ impl Connections {
     fn describe(&self, name: String, connection: Connection) -> DescribedConnection {
         DescribedConnection {
             name,
-            tools: self.tools_of(&connection.source),
+            tools: self.tools_of(&connection.source, connection.may_change),
             problem: self.problem_of(&connection.source),
             connection,
         }
     }
 
-    fn tools_of(&self, source: &ConnectionSource) -> Vec<ListedTool> {
-        match source {
-            ConnectionSource::Program(program) => {
-                listed_tools(&program.approved, &self.access.settings().serve)
-            }
-            other => self
-                .reader_of(other)
-                .tools()
-                .into_iter()
-                .map(ListedTool::from)
-                .collect(),
+    fn tools_of(&self, source: &ConnectionSource, may_change: bool) -> Vec<ListedTool> {
+        if let ConnectionSource::Program(program) = source {
+            return listed_tools(&program.approved, &self.access.settings().serve);
         }
+        let reader = self.reader_of(source);
+        let mut tools = reader.tools();
+        if may_change {
+            tools.extend(reader.changing_tools());
+        }
+        tools.into_iter().map(ListedTool::from).collect()
     }
 
     /// The tools a model may be offered, which are none while the connection
     /// waits for an approval.
-    fn offered_tools(&self, source: &ConnectionSource) -> Vec<ConnectedTool> {
+    fn offered_tools(&self, source: &ConnectionSource, may_change: bool) -> Vec<ConnectedTool> {
         if let ConnectionSource::Program(program) = source
             && self.programs.open(program).has_changed()
         {
             return Vec::new();
         }
-        self.tools_of(source)
+        self.tools_of(source, may_change)
             .into_iter()
             .filter(|listed| listed.unavailable.is_none())
             .map(|listed| listed.tool)
@@ -321,6 +352,7 @@ impl Connections {
 
     pub fn remove(&self, session: &Session, name: &str) -> Result<(), ServeError> {
         self.access.remove_connection(session, name)?;
+        self.changes.tidy()?;
         self.end_unconnected_programs(session)
     }
 
@@ -337,87 +369,24 @@ impl Connections {
             }))
     }
 
-    /// What each connection this caller may use lets a model call.
-    pub(crate) fn usable(
-        &self,
-        session: &Session,
-    ) -> Result<BTreeMap<String, Vec<ConnectedTool>>, ServeError> {
-        Ok(self
-            .access
-            .usable_connections(session)?
-            .into_iter()
-            .map(|(name, connection)| (name, self.offered_tools(&connection.source)))
-            .collect())
-    }
-
-    /// Runs one call and records it (CNX-13). Whether the caller may use the
-    /// connection, and whether it still is what was connected, is asked anew
-    /// for every call, since an answer can outlast either. The outer error is
-    /// the engine's own.
-    pub(crate) fn read(
-        &self,
-        session: &Session,
-        name: &str,
-        tool: &str,
-        arguments: &Value,
-        limits: &CallLimits,
-    ) -> Result<Result<CallResult, ReadFailure>, ServeError> {
-        let started = Instant::now();
-        let connection = self.access.usable_connections(session)?.remove(name);
-        let asked_of = connection
-            .as_ref()
-            .map(|connection| connection.source.clone());
-        let mut read = match connection {
-            None => Err(ReadFailure::Gone),
-            Some(connection) => match self.problem_of(&connection.source) {
-                Some(problem) => Err(ReadFailure::Problem(problem)),
-                None if !self
-                    .offered_tools(&connection.source)
-                    .iter()
-                    .any(|offered| offered.name == tool) =>
-                {
-                    Err(ReadFailure::Call(CallError::UnknownTool))
-                }
-                None => {
-                    let reader = self.reader_of(&connection.source);
-                    // Asked once the program is among those that a removal ends.
-                    if self.access.is_connected_to(&connection.source) {
-                        reader
-                            .call(tool, arguments, limits)
-                            .map_err(ReadFailure::Call)
-                    } else {
-                        Err(ReadFailure::Gone)
-                    }
-                }
-            },
-        };
-        if let Some(source) = &asked_of
-            && !self.access.is_connected_to(source)
-        {
-            read = Err(ReadFailure::Gone);
-            // The call can have started the program just after its connection was removed or
-            // approved anew, when what ends such programs had already looked.
-            if let ConnectionSource::Program(program) = source {
-                self.programs.forget(program);
+    /// What each connection this caller may use lets a model call, and where
+    /// the answer gathers the changes it prepares.
+    pub(crate) fn usable(&self, session: &Session) -> Result<UsableTools, ServeError> {
+        let mut tools = BTreeMap::new();
+        let mut changing = BTreeMap::new();
+        for (name, connection) in self.access.usable_connections(session)? {
+            let may_change = self.changes.may_prepare(session, &name, &connection)?;
+            if may_change {
+                let its_tools = self.reader_of(&connection.source).changing_tools();
+                let names: BTreeSet<String> = its_tools.into_iter().map(|tool| tool.name).collect();
+                changing.insert(name.clone(), names);
             }
+            tools.insert(name, self.offered_tools(&connection.source, may_change));
         }
-        let (result, result_bytes, outcome) = match &read {
-            Ok(result) => (result.digest(), result.text.len(), "answered"),
-            Err(failure) => (Sha256Digest::of_bytes(&[]), 0, failure.outcome()),
-        };
-        self.access.record_connection_use(
-            session,
-            &ConnectionUse {
-                connection: name,
-                tool,
-                arguments: Sha256Digest::of_bytes(arguments.to_string().as_bytes()),
-                result,
-                result_bytes,
-                took: started.elapsed(),
-                outcome,
-            },
-        )?;
-        Ok(read)
+        Ok(UsableTools {
+            tools,
+            drafts: AnswerDrafts::new(changing),
+        })
     }
 
     fn problem_of(&self, source: &ConnectionSource) -> Option<ConnectionProblem> {
@@ -493,28 +462,4 @@ fn starts_as_database(path: &Path) -> io::Result<bool> {
         .take(DATABASE_FILE_START.len() as u64)
         .read_to_end(&mut start)?;
     Ok(start == DATABASE_FILE_START)
-}
-
-/// Whether `inner` is `outer` or lies inside it. Folders are compared by
-/// their identity, since one folder can have several spellings.
-fn is_within(inner: &Path, outer: &Path) -> io::Result<bool> {
-    for ancestor in inner.ancestors() {
-        if is_same_file(ancestor, outer)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-#[cfg(unix)]
-fn is_same_file(one: &Path, other: &Path) -> io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-    let (one, other) = (one.metadata()?, other.metadata()?);
-    Ok((one.dev(), one.ino()) == (other.dev(), other.ino()))
-}
-
-/// Both are resolved paths, which Windows gives in one spelling.
-#[cfg(windows)]
-fn is_same_file(one: &Path, other: &Path) -> io::Result<bool> {
-    Ok(one == other)
 }

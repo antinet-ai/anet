@@ -81,6 +81,15 @@ impl EarlierRounds {
         }
     }
 
+    /// Lines of the engine's own, apart from what the model wrote.
+    pub fn lines_below_them(&self, lines: &str) -> String {
+        if self.have_text() {
+            format!("{BETWEEN_ROUNDS}{lines}")
+        } else {
+            lines.to_string()
+        }
+    }
+
     pub fn reasoning_with(&self, of_this_round: &str) -> String {
         if self.reasoning.is_empty() || of_this_round.is_empty() {
             return format!("{}{of_this_round}", self.reasoning);

@@ -4,11 +4,13 @@
 //! language models run in this process or, where the site asks for it, in
 //! a worker process (specs/0028).
 
+mod answer_drafts;
 pub mod api;
 pub mod board;
 mod cache_owners;
 pub mod caller_check;
 pub mod certificate_reload;
+mod changeable_places;
 pub mod config;
 mod connected_programs;
 mod connection_problems;
@@ -31,10 +33,12 @@ mod pipe_client;
 pub mod process;
 mod release_catalog;
 mod room;
+mod same_place;
 pub mod scheduler;
 pub mod service;
 pub mod sessions;
 mod shared_sessions;
+mod site_changes;
 pub mod text_completion;
 pub mod transcription;
 pub mod typed;

@@ -3,6 +3,8 @@
 //! object for every client.
 
 use crate::caller_check::CallerRefusal;
+use anet_changes::{DecisionError, StoreFailure};
+use anet_connections::ChangeFailure;
 use anet_decide::errors::{LoadDecisionModelError, LoadRuntimeError, WorkerSetupError};
 use anet_explain::errors::{EmbedError, InitWorkerError, LoadModelError, Refusal};
 use anet_pipeline::PipelineError;
@@ -241,6 +243,18 @@ pub enum ServeError {
     ConnectionsNotConfigured,
     #[error(transparent)]
     Connection(#[from] crate::connections::ConnectionProblem),
+    #[error(transparent)]
+    Change(#[from] DecisionError),
+    #[error(
+        "Changes on a personal site are seen and decided on the machine that runs it, with `anet changes`"
+    )]
+    ChangesOverPort,
+}
+
+impl From<StoreFailure> for ServeError {
+    fn from(failure: StoreFailure) -> Self {
+        Self::Change(DecisionError::Store(failure))
+    }
 }
 
 /// A caller without the permission is refused as such wherever the check
@@ -301,6 +315,7 @@ impl ServeError {
             | ServeError::CrossSiteRequest
             | ServeError::AccountsOverNetwork
             | ServeError::ConnectionsOverNetwork
+            | ServeError::ChangesOverPort
             | ServeError::EditorAddressOverNetwork
             | ServeError::EditorCaller(CallerRefusal::ForeignHost | CallerRefusal::WebPage)
             | ServeError::Access(AccessError::EditorAddressNotOffered) => 403,
@@ -330,6 +345,16 @@ impl ServeError {
             | ServeError::EditorPortTaken(_) => 409,
             ServeError::EditorPortNotAllowed(_) => 400,
             ServeError::EditorBodyLate(_) => 408,
+            ServeError::Change(error) => match error {
+                DecisionError::Unknown(_) => 404,
+                DecisionError::WrongState { .. }
+                | DecisionError::OtherDigest(_)
+                | DecisionError::LeadsElsewhere
+                | DecisionError::NotMade(ChangeFailure::OutOfDate { .. })
+                | DecisionError::Store(StoreFailure::TooManyWaiting(_)) => 409,
+                DecisionError::NotMade(ChangeFailure::Failed(_) | ChangeFailure::Mixed(_))
+                | DecisionError::Store(_) => 500,
+            },
             ServeError::Connection(problem) => {
                 if problem.is_ours() {
                     500
@@ -488,6 +513,17 @@ impl ServeError {
             ServeError::ConnectionsNotConfigured => "connections_not_configured",
             ServeError::Connection(problem) if problem.waits_for_approval() => "connection_changed",
             ServeError::Connection(_) => "connection_unusable",
+            ServeError::ChangesOverPort => "changes_over_port",
+            ServeError::Change(error) => match error {
+                DecisionError::Unknown(_) => "change_not_found",
+                DecisionError::WrongState { .. } => "change_is_over",
+                DecisionError::OtherDigest(_) => "change_is_another",
+                DecisionError::LeadsElsewhere => "change_leads_elsewhere",
+                DecisionError::NotMade(ChangeFailure::OutOfDate { .. }) => "change_out_of_date",
+                DecisionError::NotMade(ChangeFailure::Failed(_)) => "change_failed",
+                DecisionError::NotMade(ChangeFailure::Mixed(_)) => "change_made_in_part",
+                DecisionError::Store(_) => "change_store",
+            },
             ServeError::AccountsOverNetwork => "accounts_over_network",
             ServeError::AccountsOnPersonalSite => "accounts_on_personal_site",
             ServeError::Store(StoreError::BundleNotFound(_)) => "bundle_not_found",

@@ -77,12 +77,27 @@ impl Lab {
     }
 
     pub async fn connect(&self, name: &str, path: PathBuf) {
+        let wanted = json!({ "path": path, "users": ["operator"] });
+        let (status, answer) = self.manage("PUT", name, Some(wanted)).await;
+        assert_eq!(status, 200, "{answer}");
+    }
+
+    /// Asks as the administrator for something of a connection.
+    pub async fn manage(&self, method: &str, name: &str, wanted: Option<Value>) -> (u16, Value) {
         let mut admin = self.running.connect().await;
         admin.login("configure-admin").await;
-        let wanted = json!({ "path": path, "users": ["operator"] });
-        let route = format!("/v1/connections/{name}");
-        let (status, answer) = admin.request("PUT", &route, Some(wanted)).await;
+        admin
+            .request(method, &format!("/v1/connections/{name}"), wanted)
+            .await
+    }
+
+    /// Connects the folder as `notes`, so that answers may prepare changes
+    /// to it for these people.
+    pub async fn connect_to_change(&self, users: &[&str]) {
+        let wanted = json!({ "path": self.folder(), "users": users, "may_change": true });
+        let (status, answer) = self.manage("PUT", "notes", Some(wanted)).await;
         assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["may_change"], true);
     }
 
     pub async fn operator(&self) -> Connection {

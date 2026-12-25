@@ -3,29 +3,20 @@
 
 use super::evidence::Evidence;
 use super::fitting::{LEAST_ROOM_TOKENS, PromptVerdict};
-use super::offer::{FIND_TOOLS, OfferedTool, ToolOffer};
-use crate::connections::{Connections, ReadFailure};
+use super::offer::{FIND_TOOLS, ToolOffer};
+use crate::answer_drafts::AnswerDrafts;
+use crate::connections::{Connections, UsableTools};
 use crate::engine::{CompletionHandle, CompletionOptions, Conversation, Engine};
 use crate::errors::ServeError;
-use anet_connections::{CallError, CallLimits, CallResult, ProgramDeaths, StopSignal};
-use anet_explain::errors::Refusal;
+use anet_connections::{ProgramDeaths, StopSignal};
 use anet_explain::tool_conversation::ToolCall;
-use anet_trust::{Session, Sha256Digest};
+use anet_trust::Session;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const MOST_ROUNDS_OF_CALLS: u32 = 8;
-const TIME_FOR_ONE_CALL: Duration = Duration::from_secs(30);
 const TIME_FOR_ALL_CALLS: Duration = Duration::from_secs(120);
-const MOST_RESULT_BYTES: usize = 16 * 1024;
-/// A result smaller than this says too little to be worth a call.
-const LEAST_RESULT_BYTES: usize = 256;
-const MOST_FAILURE_BYTES: usize = 1024;
-/// A first guess at how much text fits into a token. The prompt is counted
-/// after every result, and a result that turns out too long is read again
-/// with a smaller limit.
-const BYTES_IN_A_TOKEN: usize = 3;
 /// The part of the context kept for the answer where `max_tokens` asks for
 /// more than that.
 const ANSWER_PART_OF_CONTEXT: u32 = 4;
@@ -42,7 +33,7 @@ pub struct WrittenRound {
 
 /// Why a call was not run. The model reads the message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-enum NotRun {
+pub(super) enum NotRun {
     #[error("There is no tool of that name.")]
     UnknownTool,
     #[error("Too many calls were made at once, so this one was not run. Make it again on its own.")]
@@ -56,9 +47,6 @@ enum NotRun {
     #[error("The tools that match these words do not fit into this conversation.")]
     FoundToolsDoNotFit,
 }
-
-const REFUSED_TEXT: &str =
-    "The result cannot be shown: it holds characters that only the engine may write.";
 
 /// An answer that may read the site's connections. Dropping it stops a call
 /// that is still running.
@@ -86,6 +74,8 @@ pub(super) struct Rounds {
     pub(super) may_call: bool,
     pub(super) program_deaths: ProgramDeaths,
     pub(super) evidence: Vec<Evidence>,
+    /// The changes the answer prepares (specs/0177, CHG-7).
+    pub(super) drafts: AnswerDrafts,
 }
 
 /// What an answer from connections needs from its request.
@@ -107,7 +97,7 @@ impl ConnectedAnswer {
     /// connection or the context has no room for their tools (CNX-2).
     /// Blocking: the engine counts the prompt.
     pub fn offer(request: ConnectedRequest) -> Result<Option<Self>, ServeError> {
-        let tools = request.connections.usable(&request.session)?;
+        let UsableTools { tools, drafts } = request.connections.usable(&request.session)?;
         let question = first_question(&request.conversation).to_string();
         let offer = ToolOffer::new(&tools, &question, request.most_offered_tools);
         if offer.is_empty() {
@@ -134,6 +124,7 @@ impl ConnectedAnswer {
             may_call: true,
             program_deaths: ProgramDeaths::default(),
             evidence: Vec::new(),
+            drafts,
         };
         if !rounds.is_answered_without_tools()
             || !rounds.offer_what_fits(tools, &question, request.most_offered_tools)?
@@ -181,6 +172,30 @@ impl ConnectedAnswer {
         self.rounds
             .as_ref()
             .map_or(&[], |rounds| rounds.evidence.as_slice())
+    }
+
+    /// Ends the answer: keeps what it prepared where it ended well, and gives
+    /// the engine's own last lines, once.
+    pub async fn close(&mut self, ended_well: bool) -> Result<Option<String>, ServeError> {
+        let Some(mut rounds) = self.rounds.take() else {
+            return Ok(None);
+        };
+        if !ended_well {
+            rounds.drafts.drop_all();
+        }
+        if !rounds.drafts.asked_to_change() {
+            self.rounds = Some(rounds);
+            return Ok(None);
+        }
+        let stop = self.stop.clone();
+        let (rounds, lines) = tokio::task::spawn_blocking(move || {
+            let lines = rounds.keep_changes(&stop);
+            (rounds, lines)
+        })
+        .await
+        .map_err(|error| ServeError::Engine(format!("the changes' task failed: {error}")))?;
+        self.rounds = Some(rounds);
+        lines.map(Some)
     }
 
     /// Runs the calls of the round that ended and starts the next one.
@@ -247,12 +262,13 @@ impl Rounds {
                 message: first_result + position,
                 calls_left: calls.len() - position,
             };
+            self.note_if_asked_to_change(call);
             let not_run = if position >= self.most_calls_in_a_round {
                 Some(NotRun::TooManyAtOnce)
             } else if call.name == FIND_TOOLS {
                 self.find_tools(&asked)?
             } else {
-                self.read_connection(&asked, prompt_tokens, stop)?
+                self.call_connection(&asked, prompt_tokens, stop)?
             };
             if let Some(not_run) = not_run {
                 if matches!(not_run, NotRun::NoRoom | NotRun::NoTime) {
@@ -291,131 +307,7 @@ impl Rounds {
         Ok(Some(NotRun::FoundToolsDoNotFit))
     }
 
-    /// Runs one call and puts its result into the prompt, read again with a
-    /// smaller limit while the prompt has no room for it.
-    fn read_connection(
-        &mut self,
-        asked: &AskedCall<'_>,
-        prompt_tokens: u32,
-        stop: &StopSignal,
-    ) -> Result<Option<NotRun>, ServeError> {
-        let Some(tool) = self.offer.take_up(&asked.call.name) else {
-            return Ok(Some(NotRun::UnknownTool));
-        };
-        let room = self.most_prompt_tokens.saturating_sub(prompt_tokens) as usize;
-        let mut most_bytes = (room / asked.calls_left * BYTES_IN_A_TOKEN).min(MOST_RESULT_BYTES);
-        let mut last_read = None;
-        loop {
-            if most_bytes < LEAST_RESULT_BYTES || self.time_left.is_zero() {
-                let not_run = if self.time_left.is_zero() {
-                    NotRun::NoTime
-                } else {
-                    NotRun::NoRoom
-                };
-                // A call that ran is evidence even where the model could not
-                // be given what it read.
-                self.evidence
-                    .extend(last_read.map(|_: CallResult| Evidence {
-                        connection: tool.connection.clone(),
-                        tool: tool.tool.clone(),
-                        arguments: asked.call.arguments.clone(),
-                        sources: Vec::new(),
-                        result_sha256: Sha256Digest::of_bytes(not_run.to_string().as_bytes()),
-                        was_cut: true,
-                        error: Some(not_run.to_string()),
-                    }));
-                return Ok(Some(not_run));
-            }
-            let limits = CallLimits {
-                max_result_bytes: most_bytes,
-                stop: stop.within(TIME_FOR_ONE_CALL.min(self.time_left)),
-                deaths: self.program_deaths.clone(),
-            };
-            let started = Instant::now();
-            let read = self.connections.read(
-                &self.session,
-                &tool.connection,
-                &tool.tool,
-                &asked.call.arguments,
-                &limits,
-            )?;
-            self.time_left = self.time_left.saturating_sub(started.elapsed());
-            if matches!(read, Err(ReadFailure::Call(CallError::Stopped))) {
-                return Err(ServeError::Engine(
-                    "the caller left while a call ran".to_string(),
-                ));
-            }
-            let (text, failed) = match &read {
-                Ok(result) => (result.text.clone(), false),
-                Err(failure) => {
-                    let mut text = format!("The call failed: {failure}");
-                    text.truncate(text.floor_char_boundary(MOST_FAILURE_BYTES));
-                    (text, true)
-                }
-            };
-            // No model's tokenizer takes this character.
-            if text.contains('\0') {
-                self.refuse_result(asked, &tool)?;
-                return Ok(None);
-            }
-            self.set_result(asked, &text, failed)?;
-            let fits = match self.prompt_tokens() {
-                Ok(tokens) => tokens <= self.most_prompt_tokens,
-                Err(ServeError::Refused(
-                    Refusal::ControlTokenInContent
-                    | Refusal::ToolMarkerInToolText
-                    | Refusal::MediaMarkerInContent,
-                )) => {
-                    self.refuse_result(asked, &tool)?;
-                    return Ok(None);
-                }
-                Err(error) => return Err(error),
-            };
-            if fits || failed {
-                self.note_evidence(&tool.connection, &tool.tool, asked, &text, read.ok());
-                return Ok((!fits).then_some(NotRun::NoRoom));
-            }
-            most_bytes /= 2;
-            last_read = read.ok();
-        }
-    }
-
-    /// Tells the model that there is a result it cannot be shown.
-    fn refuse_result(
-        &mut self,
-        asked: &AskedCall<'_>,
-        tool: &OfferedTool,
-    ) -> Result<(), ServeError> {
-        self.set_result(asked, REFUSED_TEXT, true)?;
-        self.note_evidence(&tool.connection, &tool.tool, asked, REFUSED_TEXT, None);
-        Ok(())
-    }
-
-    /// `result` is what the call gave; without one, `text` says why.
-    fn note_evidence(
-        &mut self,
-        connection: &str,
-        tool: &str,
-        asked: &AskedCall<'_>,
-        text: &str,
-        result: Option<CallResult>,
-    ) {
-        let error = result.is_none().then(|| text.to_string());
-        let (sources, was_cut) = result
-            .map(|result| (result.sources, result.was_cut))
-            .unwrap_or_default();
-        self.evidence.push(Evidence {
-            connection: connection.to_string(),
-            tool: tool.to_string(),
-            arguments: asked.call.arguments.clone(),
-            sources,
-            result_sha256: Sha256Digest::of_bytes(text.as_bytes()),
-            was_cut,
-            error,
-        });
-    }
-
-    fn set_result(
+    pub(super) fn set_result(
         &mut self,
         asked: &AskedCall<'_>,
         text: &str,
@@ -439,12 +331,12 @@ impl Rounds {
 }
 
 /// A call and the place of its result in the prompt.
-struct AskedCall<'round> {
-    call: &'round ToolCall,
+pub(super) struct AskedCall<'round> {
+    pub(super) call: &'round ToolCall,
     id: &'round str,
     message: usize,
     /// This call and those of the round that follow it, which share the room.
-    calls_left: usize,
+    pub(super) calls_left: usize,
 }
 
 /// Nine letters and digits, the one shape of an id that every template takes.

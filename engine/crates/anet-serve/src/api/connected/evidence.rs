@@ -18,7 +18,46 @@ pub struct Evidence {
     pub result_sha256: Sha256Digest,
     /// Whether the connection holds more than the model was given.
     pub was_cut: bool,
+    /// Whether the call saw the changes this answer had prepared, and not
+    /// only what is there (specs/0177, CHG-7).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sees_prepared_change: bool,
+    /// What became of the change a call asked for (CHG-12).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<EvidenceOfChange>,
     /// Why the call gave nothing, which the model was told as well (CNX-12).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// The change a call belongs to when the answer ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct EvidenceOfChange {
+    /// Its number in `anet changes`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
+    pub state: StateOfChange,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateOfChange {
+    /// Prepared, and made only if the person says yes.
+    Waiting,
+    /// Nothing of the call is left to decide on.
+    NotKept,
+}
+
+impl EvidenceOfChange {
+    pub const NOT_KEPT: Self = Self {
+        number: None,
+        state: StateOfChange::NotKept,
+    };
+
+    pub fn waiting(number: u64) -> Self {
+        Self {
+            number: Some(number),
+            state: StateOfChange::Waiting,
+        }
+    }
 }
