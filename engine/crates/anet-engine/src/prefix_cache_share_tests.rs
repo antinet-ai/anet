@@ -25,6 +25,14 @@ fn held_for(request: u64) -> Keeping {
     }
 }
 
+fn suspending(name: char, bytes: u64) -> Suspending<'static, char> {
+    Suspending {
+        owner: "app-a",
+        keys: text(name),
+        bytes,
+    }
+}
+
 fn holds(cache: &PrefixCache<char>, owner: &str, name: char) -> bool {
     cache.longest_prefix(owner, &text(name)).is_some()
 }
@@ -126,8 +134,8 @@ fn chats_always_have_an_entry_beside_completions() {
 #[test]
 fn what_a_waiting_request_goes_on_from_is_not_pushed_out() {
     let mut cache = cache(1000, 4);
-    assert!(cache.can_hold_all(&[900]));
-    assert!(!cache.can_hold_all(&[600, 600]));
+    assert!(cache.can_hold_all(&[suspending('h', 900)]));
+    assert!(!cache.can_hold_all(&[suspending('h', 600), suspending('i', 600)]));
     cache
         .keep("app-a", text('h'), 900, held_for(7))
         .expect("the suspended chat");
@@ -214,4 +222,151 @@ fn a_save_point_beyond_the_completions_share_is_not_taken() {
         None
     );
     assert_eq!(cache.held_bytes(), 0);
+}
+
+/// specs/0172, FIM-55: a chat that waits for a completion pushes stored
+/// completions out, after the other chats and its own owner's first.
+#[test]
+fn a_suspended_chat_pushes_completions_out_only_for_room_it_lacks() {
+    let mut cache = cache(1000, 16);
+    cache.keep("app-b", text('x'), 100, completion());
+    cache.keep("app-a", text('y'), 100, completion());
+    cache.store("app-a", text('1'), 300).expect("a chat");
+    assert_eq!(cache.store("app-a", text('h'), 801), None);
+    assert!(cache.can_hold_all(&[suspending('h', 1000)]));
+
+    cache
+        .keep("app-a", text('h'), 800, held_for(7))
+        .expect("the suspended chat");
+    assert!(!holds(&cache, "app-a", '1'), "the other chat goes first");
+    assert!(holds(&cache, "app-b", 'x') && holds(&cache, "app-a", 'y'));
+
+    cache.keep_holds_where(|_| false);
+    cache
+        .keep("app-a", text('i'), 900, held_for(8))
+        .expect("the suspended chat");
+    assert!(!holds(&cache, "app-a", 'y'), "its owner's own goes first");
+    assert!(holds(&cache, "app-b", 'x'));
+    assert_eq!(cache.keep("app-a", text('z'), 101, completion()), None);
+}
+
+/// A longer state of the same chat is held in the place of the shorter one.
+#[test]
+fn a_longer_state_that_is_held_instead_counts_whole() {
+    let mut cache = cache(1000, 16);
+    cache.store("app-a", text('h'), 600).expect("the chat");
+    let beginning = Suspending {
+        keys: text('h')[..30].to_vec(),
+        ..suspending('h', 450)
+    };
+    assert!(cache.can_hold_all(&[beginning.clone(), suspending('i', 400)]));
+    assert!(!cache.can_hold_all(&[beginning.clone(), suspending('i', 401)]));
+
+    assert_eq!(
+        cache.keep("app-a", beginning.keys.clone(), 450, held_for(7)),
+        None
+    );
+    assert!(cache.can_hold_all(&[beginning, suspending('i', 400)]));
+}
+
+/// Two conversations with the same beginning serve a third that has read no
+/// more than that, and the smaller one may be gone when it is held.
+#[test]
+fn the_larger_of_two_states_with_the_same_beginning_counts() {
+    let mut cache = cache(1000, 16);
+    for (tail, bytes) in [('1', 100), ('2', 500)] {
+        let keys: Vec<char> = text('h').into_iter().chain(text(tail)).collect();
+        cache.store("app-a", keys, bytes).expect("a chat");
+    }
+    let leaving = |of_the_last| {
+        [
+            suspending('x', 400),
+            suspending('h', 100),
+            suspending('y', of_the_last),
+        ]
+    };
+    assert!(!cache.can_hold_all(&leaving(101)));
+    assert!(cache.can_hold_all(&leaving(100)));
+    for (state, request) in leaving(100).into_iter().zip(1..) {
+        cache.keep(state.owner, state.keys, state.bytes, held_for(request));
+    }
+    assert_eq!(cache.holds.len(), 3);
+}
+
+/// A chat whose state was promised a place and did not get one would read
+/// everything again (specs/0172, FIM-32 and FIM-55).
+#[test]
+fn whatever_can_be_held_is_held() {
+    let mut random = 0x2545_f491_4f6c_dd1d_u64;
+    let mut below = |limit: u64| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        random % limit
+    };
+    let mut held_together = 0;
+    for continuation in [Continuation::AtAnyPosition, Continuation::AtItsEndOnly] {
+        for _ in 0..4000 {
+            let mut cache = PrefixCache::new(1000, 1 + below(8) as u32, continuation);
+            // Few names and lengths, so that states often hold one another
+            // or share a beginning.
+            let state = |below: &mut dyn FnMut(u64) -> u64| {
+                let name = ['a', 'b', 'c'][below(3) as usize];
+                let owner = ["app-a", "app-b"][below(2) as usize];
+                let length = 20 + 5 * below(5) as usize;
+                let bytes = (length as u64) * 10 + below(40);
+                let mut keys = text(name)[..length].to_vec();
+                if below(2) == 0 {
+                    keys.extend(std::iter::repeat_n(['x', 'y'][below(2) as usize], 10));
+                }
+                (owner, keys, bytes)
+            };
+            for step in 0..below(10) {
+                let (owner, keys, bytes) = state(&mut below);
+                match below(4) {
+                    0 => cache.keep(owner, keys, bytes / 4, completion()),
+                    1 => cache.keep(owner, keys, bytes, held_for(step)),
+                    2 => {
+                        cache.hold_pending(owner, EntryKind::Chat, below(150));
+                        None
+                    }
+                    _ => cache.store(owner, keys, bytes),
+                };
+            }
+            let leaving: Vec<_> = (0..1 + below(3))
+                .map(|_| {
+                    let (owner, keys, bytes) = state(&mut below);
+                    Suspending { owner, keys, bytes }
+                })
+                .collect();
+            if !cache.can_hold_all(&leaving) {
+                continue;
+            }
+            held_together += usize::from(leaving.len() > 1);
+            for (state, request) in leaving.iter().zip(100..) {
+                cache.keep(
+                    state.owner,
+                    state.keys.clone(),
+                    state.bytes,
+                    held_for(request),
+                );
+            }
+            for (state, request) in leaving.iter().zip(100..) {
+                let handle = cache
+                    .holds
+                    .iter()
+                    .find(|(held_for, _)| *held_for == RequestId(request))
+                    .map(|(_, handle)| *handle)
+                    .expect("the state is held");
+                let entry = cache
+                    .entries
+                    .iter()
+                    .find(|entry| entry.handle == handle)
+                    .expect("what is held is stored");
+                assert!(entry.keys.starts_with(&state.keys), "it goes on from there");
+            }
+            assert!(cache.held_bytes() <= 1000);
+        }
+    }
+    assert!(held_together > 500, "{held_together} times together");
 }

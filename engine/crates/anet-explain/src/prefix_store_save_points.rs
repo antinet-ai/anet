@@ -2,7 +2,10 @@
 //! and RDO-12): the part of a sequence's state that cannot be cut, taken
 //! while a prompt is read and kept with the state its request leaves.
 
-use anet_engine::{ConversationMark, EntryKind, Keeping, RequestId};
+use anet_engine::{
+    Claimant, Continuation, ConversationMark, EntryKind, Keeping, RequestId,
+    FEWEST_POSITIONS_WORTH_RESTORING,
+};
 use anet_lm::context::session::SeqState;
 use tracing::info;
 
@@ -203,6 +206,11 @@ impl PrefixStore {
         };
         let positions = to_store.keys.len();
         let Some(save_point) = self.take_pending_rewind_point(request, positions) else {
+            if stored.kind == EntryKind::Completion
+                && self.continuation == Continuation::AtAnyPosition
+            {
+                self.cut_to_the_room(&mut to_store.keys, context, sequence)?;
+            }
             return self.store_state(to_store, context, sequence);
         };
         let state_bytes = context.sequence_state_bytes(sequence)?;
@@ -210,7 +218,14 @@ impl PrefixStore {
             stored.kind,
             state_bytes.saturating_add(save_point.charged_bytes),
         );
-        let room = self.index.most_room_for(stored.kind);
+        // Completions go where the state of a chat that waits for one needs
+        // it, and not for its save point alone (specs/0172, FIM-55).
+        let claimant = if self.index.can_make_room_for(stored.kind, state_bytes) {
+            Claimant::from(stored.kind)
+        } else {
+            to_store.keeping.claimant()
+        };
+        let room = self.index.most_room_for(claimant);
         if state_bytes.saturating_add(save_point.charged_bytes) <= room {
             to_store.rewind_point = Some(save_point);
         } else if state_bytes <= room && !prefers_its_save_point {
@@ -228,6 +243,46 @@ impl PrefixStore {
             return Ok(());
         }
         self.store_state(to_store, context, sequence)
+    }
+
+    /// Cuts what a completion leaves in `sequence`, and its `keys`, to the
+    /// longest beginning completions have room for, or to nothing where that
+    /// is too short to start from (specs/0172, FIM-54).
+    ///
+    /// A state's size is a fixed part and the same amount for each position,
+    /// so the proportional cut never falls short of the longest beginning.
+    fn cut_to_the_room(
+        &self,
+        keys: &mut Vec<PositionKey>,
+        context: &mut SharedStepContext<'_>,
+        sequence: u32,
+    ) -> Result<(), SharedStepError> {
+        let room = self.index.most_room_for(EntryKind::Completion);
+        let whole_bytes = context.sequence_state_bytes(sequence)?;
+        if whole_bytes <= room {
+            return Ok(());
+        }
+        let positions = keys.len();
+        let mut kept_positions = positions as u64;
+        let mut bytes = whole_bytes;
+        while bytes > room {
+            kept_positions = kept_positions.saturating_mul(room) / bytes;
+            if kept_positions < FEWEST_POSITIONS_WORTH_RESTORING as u64 {
+                self.report_not_kept("A state", positions, whole_bytes);
+                keys.clear();
+                return Ok(());
+            }
+            context.remove_from(sequence, kept_positions as u32)?;
+            bytes = context.sequence_state_bytes(sequence)?;
+        }
+        keys.truncate(kept_positions as usize);
+        info!(
+            positions,
+            kept_positions,
+            room,
+            "A completion was cut to the room the prefix store has for completions"
+        );
+        Ok(())
     }
 
     pub(super) fn report_not_kept(&self, what: &'static str, positions: usize, bytes: u64) {

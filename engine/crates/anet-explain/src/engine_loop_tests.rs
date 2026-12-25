@@ -565,5 +565,8 @@ mod tight_store_tests;
 #[path = "engine_start_log_tests.rs"]
 mod start_log_tests;
 
+#[path = "engine_long_completion_tests.rs"]
+mod long_completion_tests;
+
 #[path = "engine_leaving_tests.rs"]
 mod leaving_tests;

@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use anet_engine::{Continuation, EntryKind, Keeping, PrefixCache, RequestId};
+use anet_engine::{Continuation, EntryKind, Keeping, PrefixCache, RequestId, Suspending};
 use anet_lm::context::session::SeqState;
 use tracing::info;
 
@@ -146,18 +146,10 @@ impl PrefixStore {
         self.index.set_completion_only(completion_only);
     }
 
-    /// Whether every sequence of `sequences`, stored now, stays until its
+    /// Whether every state of `leaving`, stored now, stays until its
     /// request goes on (specs/0172, FIM-32).
-    pub(crate) fn can_hold_all(
-        &self,
-        sequences: &[u32],
-        context: &SharedStepContext<'_>,
-    ) -> Result<bool, SharedStepError> {
-        let bytes = sequences
-            .iter()
-            .map(|sequence| context.sequence_state_bytes(*sequence))
-            .collect::<Result<Vec<u64>, SharedStepError>>()?;
-        Ok(self.index.can_hold_all(&bytes))
+    pub(crate) fn can_hold_all(&self, leaving: &[Suspending<'_, PositionKey>]) -> bool {
+        self.index.can_hold_all(leaving)
     }
 
     /// Whether a request that has read the first `positions` of its
@@ -394,7 +386,7 @@ impl PrefixStore {
         let reused_spare = match keeping.held_for {
             Some(_) => None,
             None => {
-                let room = self.index.most_room_for(keeping.kind);
+                let room = self.index.most_room_for(keeping.claimant());
                 self.take_spare_for(bytes, room.saturating_sub(rewind_point_bytes))
             }
         };
@@ -408,11 +400,14 @@ impl PrefixStore {
                 .map(|rewind_point| rewind_point.positions),
             ..keeping
         };
+        let has_room = self
+            .index
+            .can_make_room_for(keeping.claimant(), charged_bytes);
         let Some(storing) =
             self.index
                 .keep_cut(owner, keys, computed_after, charged_bytes, keeping)
         else {
-            if !self.index.can_make_room_for(keeping.kind, charged_bytes) {
+            if !has_room {
                 self.report_not_kept("A state", positions, charged_bytes);
             }
             if let Some(state) = reused_spare {
@@ -541,3 +536,7 @@ mod tests;
 #[cfg(test)]
 #[path = "prefix_store_room_tests.rs"]
 mod room_tests;
+
+#[cfg(test)]
+#[path = "prefix_store_long_completion_tests.rs"]
+mod long_completion_tests;

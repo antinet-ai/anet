@@ -3,10 +3,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use anet_engine::{Departure, EntryKind, LeavingSequence, RequestId, SequenceKeeper};
+use anet_engine::{Departure, EntryKind, LeavingSequence, RequestId, SequenceKeeper, Suspending};
 use tracing::info;
 
-use crate::engine_request::ActiveRequest;
+use crate::engine_request::{ActiveRequest, PositionKey};
 use crate::errors::SharedStepError;
 use crate::prefix_store::{Leaving, PrefixStore, Start, Stored};
 use crate::shared_steps::SharedStepContext;
@@ -86,9 +86,19 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
             return false;
         }
         self.let_go_of_requests_that_left();
-        let sequences: Vec<u32> = leaving.iter().map(|leaving| leaving.sequence).collect();
-        match self.prefix_store.can_hold_all(&sequences, self.context) {
-            Ok(can_hold) => can_hold,
+        let states: Result<Vec<Suspending<'_, PositionKey>>, SharedStepError> = leaving
+            .iter()
+            .filter_map(|leaving| Some((leaving, self.active.get(&leaving.request)?)))
+            .map(|(leaving, request)| {
+                Ok(Suspending {
+                    owner: &request.owner,
+                    keys: request.position_keys(leaving.positions),
+                    bytes: self.context.sequence_state_bytes(leaving.sequence)?,
+                })
+            })
+            .collect();
+        match states {
+            Ok(states) => self.prefix_store.can_hold_all(&states),
             Err(error) => {
                 self.first_error.get_or_insert(error);
                 false

@@ -1,6 +1,7 @@
 //! What the index of stored prefixes keeps for each state, and how the
 //! store is divided (specs/0065; specs/0172, FIM-29; specs/0176).
 
+use crate::prefix_cache::Continuation;
 use crate::scheduler_types::RequestId;
 
 /// What a stored state was computed for.
@@ -8,6 +9,33 @@ use crate::scheduler_types::RequestId;
 pub enum EntryKind {
     Chat,
     Completion,
+}
+
+/// For whom room is made in the store, which decides what may go for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Claimant {
+    Chat,
+    /// A chat whose request waits for a completion and goes on afterwards
+    /// (specs/0172, FIM-55).
+    SuspendedChat,
+    Completion,
+}
+
+impl From<EntryKind> for Claimant {
+    fn from(kind: EntryKind) -> Self {
+        match kind {
+            EntryKind::Chat => Self::Chat,
+            EntryKind::Completion => Self::Completion,
+        }
+    }
+}
+
+/// What a request that is about to be suspended would leave in the store.
+#[derive(Debug, Clone)]
+pub struct Suspending<'a, K> {
+    pub owner: &'a str,
+    pub keys: Vec<K>,
+    pub bytes: u64,
 }
 
 /// What tells a later request that a stored state belongs to its
@@ -43,6 +71,13 @@ impl Keeping {
             conversation: None,
         }
     }
+
+    pub fn claimant(&self) -> Claimant {
+        match (self.kind, self.held_for) {
+            (EntryKind::Chat, Some(_)) => Claimant::SuspendedChat,
+            (kind, _) => kind.into(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -57,6 +92,23 @@ pub(crate) struct Entry<K> {
     pub(crate) conversation: Option<ConversationMark>,
     /// What the engine had computed after `keys`, where the state was cut.
     pub(crate) computed_after: Vec<K>,
+}
+
+impl<K: PartialEq> Entry<K> {
+    /// Whether nothing has to be stored for a state of `owner` that holds
+    /// `keys`, because a request goes on from this entry as well.
+    pub(crate) fn serves_as(
+        &self,
+        owner: &str,
+        kind: EntryKind,
+        keys: &[K],
+        continuation: Continuation,
+    ) -> bool {
+        self.owner == owner
+            && self.kind == kind
+            && self.keys.starts_with(keys)
+            && (continuation == Continuation::AtAnyPosition || self.keys.len() == keys.len())
+    }
 }
 
 /// What the store may hold in all, and how much of it completions may take.

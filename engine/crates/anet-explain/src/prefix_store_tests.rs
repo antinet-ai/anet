@@ -104,7 +104,7 @@ impl<'model> StoreBench<'model> {
         bytes
     }
 
-    fn assert_within_limit(&self, byte_limit: u64, after: &str) {
+    pub(super) fn assert_within_limit(&self, byte_limit: u64, after: &str) {
         let held = self.store.held_bytes();
         let spare = self.store.spare_bytes();
         assert!(

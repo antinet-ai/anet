@@ -12,8 +12,10 @@ mod scheduler_state;
 mod scheduler_types;
 
 pub use draft::{DraftTuner, propose_draft};
-pub use prefix_cache::{Continuation, PrefixCache, StoredPrefix, Storing};
-pub use prefix_entries::{ConversationMark, EntryKind, Keeping};
+pub use prefix_cache::{
+    Continuation, FEWEST_POSITIONS_WORTH_RESTORING, PrefixCache, StoredPrefix, Storing,
+};
+pub use prefix_entries::{Claimant, ConversationMark, EntryKind, Keeping, Suspending};
 pub use scheduler::Scheduler;
 pub use scheduler_types::{
     Departure, EndReason, EndedRequest, EntryOutcome, LeavingSequence, NewRequest, PlannedEntry,

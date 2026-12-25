@@ -203,6 +203,56 @@ async fn a_warm_completion_reads_little_more_than_was_typed() {
     }
 }
 
+/// FIM-54, at the default context and with the longest prompt `anet editor`
+/// lets an editor send.
+#[tokio::test]
+async fn a_prompt_of_1024_tokens_is_read_again_only_from_the_cursor() {
+    let model = test_utils::load_test_model();
+    let bytes_of_one_context = 4096 * 28 * 2 * 1024 * 2;
+    let engine = engine_of(
+        Arc::clone(&model),
+        EngineSettings {
+            prefix_store_bytes: bytes_of_one_context,
+            ..settings(4096, 1)
+        },
+    );
+    let tokens_of = |text: &str| {
+        model
+            .language_model
+            .tokenize(text, false, false)
+            .expect("tokens")
+            .len() as u32
+    };
+    let line = |number: u32| format!("int value_{number} = read_value({number});\n");
+    let up_to = |limit: u32| {
+        (0..)
+            .map(line)
+            .scan(0, |tokens, line| {
+                *tokens += tokens_of(&line);
+                (*tokens <= limit).then_some(line)
+            })
+            .collect::<String>()
+    };
+    let (before, after) = (up_to(816), up_to(205));
+    let first = read(engine.complete_text(completion(around(&before, &after), 24)))
+        .await
+        .expect("an answer");
+    assert!(
+        (1000..=1024).contains(&first.start.prompt_tokens),
+        "{} tokens",
+        first.start.prompt_tokens
+    );
+    let next = read(engine.complete_text(completion(around(&format!("{before}int"), &after), 4)))
+        .await
+        .expect("an answer");
+    let tokens_before = tokens_of(&before);
+    assert!(
+        next.start.cached_tokens + 16 >= tokens_before,
+        "started at {} with {tokens_before} tokens before the cursor",
+        next.start.cached_tokens
+    );
+}
+
 /// FIM-29 and FIM-35: an editor's completions leave a person's chat stored.
 #[tokio::test]
 async fn a_chat_continued_after_a_hundred_completions_reads_only_what_is_new() {

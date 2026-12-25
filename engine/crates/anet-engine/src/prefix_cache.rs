@@ -5,7 +5,9 @@
 //! is and which to drop. The longest stored prefix of a prompt is found by
 //! comparing it with each entry, position by position.
 
-use crate::prefix_entries::{ConversationMark, Entry, EntryKind, Keeping, Limits};
+use crate::prefix_entries::{
+    Claimant, ConversationMark, Entry, EntryKind, Keeping, Limits, Suspending,
+};
 use crate::scheduler_types::RequestId;
 
 /// The most completions kept for one owner: the last and the one before
@@ -13,7 +15,7 @@ use crate::scheduler_types::RequestId;
 const MOST_COMPLETIONS_OF_ONE_OWNER: usize = 2;
 
 /// The fewest equal positions worth restoring a stored state for.
-const FEWEST_POSITIONS_WORTH_RESTORING: usize = 16;
+pub const FEWEST_POSITIONS_WORTH_RESTORING: usize = 16;
 
 /// Restoring copies a whole stored state, whatever part of it the prompt
 /// shares, so an equal run shorter than this fraction of the entry is not
@@ -295,10 +297,11 @@ impl<K: PartialEq> PrefixCache<K> {
             .map(|entry| entry.handle)
     }
 
-    /// The most bytes a state of `kind` can take now, whatever else has to
-    /// go for it.
-    pub fn most_room_for(&self, kind: EntryKind) -> u64 {
-        let staying = self.tally(|entry| !self.may_push_out(kind, entry));
+    /// The most bytes a state kept for `claimant` can take now, whatever
+    /// else has to go for it.
+    pub fn most_room_for(&self, claimant: impl Into<Claimant>) -> u64 {
+        let claimant = claimant.into();
+        let staying = self.tally(|entry| !self.may_push_out(claimant, entry));
         if staying.entries >= self.limits.entries {
             return 0;
         }
@@ -307,10 +310,10 @@ impl<K: PartialEq> PrefixCache<K> {
             .bytes
             .saturating_sub(staying.bytes)
             .saturating_sub(self.pending_bytes);
-        match kind {
-            EntryKind::Chat => in_the_store,
-            EntryKind::Completion if self.limits.completion_entries == 0 => 0,
-            EntryKind::Completion => in_the_store.min(self.limits.completion_bytes),
+        match claimant {
+            Claimant::Chat | Claimant::SuspendedChat => in_the_store,
+            Claimant::Completion if self.limits.completion_entries == 0 => 0,
+            Claimant::Completion => in_the_store.min(self.limits.completion_bytes),
         }
     }
 
@@ -361,14 +364,8 @@ impl<K: PartialEq> PrefixCache<K> {
             .map(|position| position as usize)
             .filter(|position| *position < keys.len());
         let conversation = conversation.filter(|mark| mark.message_end as usize <= keys.len());
-        let already_stored = self.entries.iter_mut().find(|entry| {
-            entry.owner == owner
-                && entry.kind == kind
-                && common_prefix(&entry.keys, &keys) == keys.len()
-                && (self.continuation == Continuation::AtAnyPosition
-                    || entry.keys.len() == keys.len())
-        });
-        if let Some(entry) = already_stored {
+        if let Some(index) = self.serving_entry(owner, kind, &keys) {
+            let entry = &mut self.entries[index];
             if conversation.is_some() && entry.keys.len() == keys.len() {
                 entry.conversation = conversation;
                 entry.computed_after = computed_after;
@@ -377,7 +374,8 @@ impl<K: PartialEq> PrefixCache<K> {
                 .extend(held_for.map(|request| (request, entry.handle)));
             return None;
         }
-        if !self.can_make_room_for(kind, bytes) {
+        let claimant = keeping.claimant();
+        if !self.can_make_room_for(claimant, bytes) {
             return None;
         }
         let handle = self.next_handle;
@@ -401,7 +399,7 @@ impl<K: PartialEq> PrefixCache<K> {
                 replaced = Some(extended);
             }
         }
-        let dropped = self.make_room_for(owner, kind, bytes)?;
+        let dropped = self.make_room_for(owner, claimant, bytes)?;
         self.uses += 1;
         self.entries.push(Entry {
             owner: owner.to_string(),
@@ -422,16 +420,37 @@ impl<K: PartialEq> PrefixCache<K> {
         })
     }
 
-    /// Whether states of `bytes` bytes each could all be held for requests
-    /// that wait (specs/0172, FIM-32).
-    pub fn can_hold_all(&self, bytes: &[u64]) -> bool {
-        let fixed =
-            self.tally(|entry| entry.kind == EntryKind::Completion || self.is_held(entry.handle));
-        fixed.entries + bytes.len() <= self.limits.entries
-            && bytes.iter().fold(
-                fixed.bytes.saturating_add(self.pending_bytes),
-                |sum, bytes| sum.saturating_add(*bytes),
-            ) <= self.limits.bytes
+    /// The entry that a request with a state of `keys` goes on from as well:
+    /// one that is held where there is one, and otherwise the largest, so
+    /// that [`Self::can_hold_all`] counts enough whichever is left later.
+    fn serving_entry(&self, owner: &str, kind: EntryKind, keys: &[K]) -> Option<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.serves_as(owner, kind, keys, self.continuation))
+            .max_by_key(|(_, entry)| (self.is_held(entry.handle), entry.bytes))
+            .map(|(index, _)| index)
+    }
+
+    /// Whether all of `leaving` could be held for requests that wait
+    /// (specs/0172, FIM-32). It counts the room [`Self::keep_cut`] makes for
+    /// them, and what is held in their place where the store has them already.
+    pub fn can_hold_all(&self, leaving: &[Suspending<'_, K>]) -> bool {
+        let held = self.tally(|entry| !self.may_push_out(Claimant::SuspendedChat, entry));
+        let mut entries = held.entries;
+        let mut bytes = held.bytes.saturating_add(self.pending_bytes);
+        for state in leaving {
+            let stored = self
+                .serving_entry(state.owner, EntryKind::Chat, &state.keys)
+                .map(|index| &self.entries[index]);
+            if stored.is_some_and(|entry| self.is_held(entry.handle)) {
+                continue;
+            }
+            let stored_bytes = stored.map_or(0, |entry| entry.bytes);
+            entries += 1;
+            bytes = bytes.saturating_add(state.bytes.max(stored_bytes));
+        }
+        entries <= self.limits.entries && bytes <= self.limits.bytes
     }
 
     /// Ends the holds of every request that `still_waits` denies.
@@ -453,27 +472,27 @@ impl<K: PartialEq> PrefixCache<K> {
             })
     }
 
-    /// Whether an entry of `kind` may push `entry` out: chats push out no
-    /// completion, and nothing pushes out what a waiting request goes on
-    /// from.
-    fn may_push_out(&self, kind: EntryKind, entry: &Entry<K>) -> bool {
-        (kind == EntryKind::Completion || entry.kind == EntryKind::Chat)
-            && !self.is_held(entry.handle)
+    /// Whether `claimant` may push `entry` out: a chat pushes a completion
+    /// out only where it waits for one, and nothing pushes out what a
+    /// waiting request goes on from (specs/0172, FIM-29 and FIM-55).
+    fn may_push_out(&self, claimant: Claimant, entry: &Entry<K>) -> bool {
+        (claimant != Claimant::Chat || entry.kind == EntryKind::Chat) && !self.is_held(entry.handle)
     }
 
     /// Whether a state of `bytes` bytes can be kept, whatever else has to
     /// go for it.
-    pub fn can_make_room_for(&self, kind: EntryKind, bytes: u64) -> bool {
-        let room = self.most_room_for(kind);
+    pub fn can_make_room_for(&self, claimant: impl Into<Claimant>, bytes: u64) -> bool {
+        let room = self.most_room_for(claimant);
         room > 0 && bytes <= room
     }
 
     /// Drops what stands in the way of an entry of `bytes` bytes. A
     /// completion first makes its room among completions, up to their
-    /// share, and then among chats.
-    fn make_room_for(&mut self, owner: &str, kind: EntryKind, bytes: u64) -> Option<Vec<u64>> {
+    /// share, and then among chats. A suspended chat makes it among chats
+    /// and only then among completions.
+    fn make_room_for(&mut self, owner: &str, claimant: Claimant, bytes: u64) -> Option<Vec<u64>> {
         let mut dropped = Vec::new();
-        if kind == EntryKind::Completion {
+        if claimant == Claimant::Completion {
             let is_completion = |entry: &Entry<K>| entry.kind == EntryKind::Completion;
             while self
                 .tally(|entry| is_completion(entry) && entry.owner == owner)
@@ -498,12 +517,12 @@ impl<K: PartialEq> PrefixCache<K> {
             let of_a_chat = self
                 .drop_least_recently_used(owner, |entry| entry.kind == EntryKind::Chat)
                 .or_else(|| {
-                    if kind == EntryKind::Completion {
+                    if claimant == Claimant::Chat {
+                        None
+                    } else {
                         self.drop_least_recently_used(owner, |entry| {
                             entry.kind == EntryKind::Completion
                         })
-                    } else {
-                        None
                     }
                 });
             dropped.push(of_a_chat?);

@@ -106,14 +106,19 @@ impl Asked {
             .map(|started| started.expect("the request started"))
     }
 
-    fn text(&mut self) -> String {
+    /// The whole answer, where the request has ended.
+    pub(super) fn text_if_ended(&mut self) -> Option<String> {
         let mut whole = None;
         while let Ok(written) = self.output.try_recv() {
             if let WriteOutput::Done(text) = written {
                 whole = Some(text);
             }
         }
-        whole.expect("the request was answered")
+        whole
+    }
+
+    fn text(&mut self) -> String {
+        self.text_if_ended().expect("the request was answered")
     }
 }
 
@@ -135,6 +140,25 @@ impl Asking<'_> {
             let compiled = self.command_queue.recv().expect("the grammar is compiled");
             self.thread.handle(compiled);
         }
+        self.requests += 1;
+        Asked {
+            id,
+            started,
+            output,
+        }
+    }
+
+    pub(super) fn submit_text(&mut self, request: TextCompletionRequest) -> Asked {
+        let id = RequestId(self.requests);
+        let (started_tx, started) = tokio::sync::oneshot::channel();
+        let (output_tx, output) = tokio::sync::mpsc::unbounded_channel();
+        self.thread
+            .handle(Command::CompleteText(Box::new(TextCommand {
+                id,
+                request,
+                started_tx,
+                output_tx,
+            })));
         self.requests += 1;
         Asked {
             id,
