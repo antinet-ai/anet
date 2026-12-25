@@ -32,10 +32,11 @@ pub enum Action {
     Embed,
     ManageConnections,
     UseConnection,
+    ApproveChange,
 }
 
 impl Action {
-    pub const ALL: [Action; 26] = [
+    pub const ALL: [Action; 27] = [
         Action::LoadModel,
         Action::Decide,
         Action::ReadExplanation,
@@ -62,6 +63,7 @@ impl Action {
         Action::Embed,
         Action::ManageConnections,
         Action::UseConnection,
+        Action::ApproveChange,
     ];
 
     /// Declared in the schema for the training-loop spec, with no
@@ -102,6 +104,7 @@ impl Action {
             Action::Embed => "Embed",
             Action::ManageConnections => "ManageConnections",
             Action::UseConnection => "UseConnection",
+            Action::ApproveChange => "ApproveChange",
         }
     }
 
@@ -109,7 +112,8 @@ impl Action {
     /// decision actions are carried by the decision records already, and a
     /// chat, an embedding, a models listing or the use of a connection happens
     /// per request (specs/0015, SRV-24; specs/0023, VEN-21; specs/0170,
-    /// CNX-13, which records each call instead).
+    /// CNX-13, which records each call instead). What is done with a change is
+    /// recorded as such (specs/0177, CHG-28).
     pub fn is_recorded_when_permitted(self) -> bool {
         !matches!(
             self,
@@ -121,6 +125,7 @@ impl Action {
                 | Action::ReadModels
                 | Action::Embed
                 | Action::UseConnection
+                | Action::ApproveChange
         )
     }
 }

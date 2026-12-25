@@ -263,6 +263,17 @@ pub enum SecurityEventKind {
     ConnectionRemoved,
     /// A model read a connection while it answered (specs/0170, CNX-13).
     ConnectionUsed,
+    /// What became of a change an answer prepared to a connection
+    /// (specs/0177, CHG-28).
+    ChangePrepared,
+    ChangeApproved,
+    ChangeDeclined,
+    ChangeExpired,
+    ChangeOutOfDate,
+    ChangeMade,
+    ChangeFailed,
+    ChangeTakenBack,
+    ChangeDropped,
     /// The address for editors was switched on or moved to another port, its
     /// key was replaced, or it was switched off (specs/0172, FIM-41).
     EditorAddressOpened,
@@ -351,6 +362,15 @@ impl SecurityEventKind {
             Self::ConnectionApproved => "connection_approved",
             Self::ConnectionRemoved => "connection_removed",
             Self::ConnectionUsed => "connection_used",
+            Self::ChangePrepared => "change_prepared",
+            Self::ChangeApproved => "change_approved",
+            Self::ChangeDeclined => "change_declined",
+            Self::ChangeExpired => "change_expired",
+            Self::ChangeOutOfDate => "change_out_of_date",
+            Self::ChangeMade => "change_made",
+            Self::ChangeFailed => "change_failed",
+            Self::ChangeTakenBack => "change_taken_back",
+            Self::ChangeDropped => "change_dropped",
             Self::EditorAddressOpened => "editor_address_opened",
             Self::EditorKeyReplaced => "editor_key_replaced",
             Self::EditorAddressClosed => "editor_address_closed",
@@ -426,6 +446,15 @@ impl SecurityEventKind {
             | Self::ConnectionApproved
             | Self::ConnectionRemoved
             | Self::ConnectionUsed
+            | Self::ChangePrepared
+            | Self::ChangeApproved
+            | Self::ChangeDeclined
+            | Self::ChangeExpired
+            | Self::ChangeOutOfDate
+            | Self::ChangeMade
+            | Self::ChangeFailed
+            | Self::ChangeTakenBack
+            | Self::ChangeDropped
             | Self::EditorAddressOpened
             | Self::EditorKeyReplaced
             | Self::EditorAddressClosed
@@ -486,6 +515,13 @@ impl SecurityEventKind {
             | Self::ConnectionApproved
             | Self::ConnectionRemoved
             | Self::ConnectionUsed
+            | Self::ChangePrepared
+            | Self::ChangeApproved
+            | Self::ChangeDeclined
+            | Self::ChangeExpired
+            | Self::ChangeMade
+            | Self::ChangeTakenBack
+            | Self::ChangeDropped
             | Self::EditorAddressOpened
             | Self::EditorKeyReplaced
             | Self::EditorAddressClosed
@@ -516,7 +552,9 @@ impl SecurityEventKind {
             | Self::LogRecovered
             | Self::LogStorageWarning
             | Self::PolicyError
-            | Self::WorkerExited => EventOutcome::Failed,
+            | Self::WorkerExited
+            | Self::ChangeOutOfDate
+            | Self::ChangeFailed => EventOutcome::Failed,
         }
     }
 
@@ -580,6 +618,19 @@ impl SecurityEventKind {
             Self::ConnectionApproved => "Approved a connected program as it now is",
             Self::ConnectionRemoved => "Removed a connection",
             Self::ConnectionUsed => "Read a connection for an answer",
+            Self::ChangePrepared => "An answer prepared a change that waits for a yes",
+            Self::ChangeApproved => "A person said yes to a change",
+            Self::ChangeDeclined => "A person said no to a change",
+            Self::ChangeExpired => "A change expired before anybody decided",
+            Self::ChangeOutOfDate => {
+                "A change was not made, since something it touches had changed"
+            }
+            Self::ChangeMade => "Made a change to a connection",
+            Self::ChangeFailed => "A change could not be made whole",
+            Self::ChangeTakenBack => "Took back a change to a connection",
+            Self::ChangeDropped => {
+                "Dropped a waiting change whose connection is no longer open to its person"
+            }
             Self::EditorAddressOpened => "Opened the address for editors on this computer",
             Self::EditorKeyReplaced => "Replaced the key of the address for editors",
             Self::EditorAddressClosed => "Closed the address for editors",

@@ -22,8 +22,8 @@ pub mod windows_security;
 pub use access::{
     AccessConfig, AccessControl, AccessLevel, Action, ApprovedProgram, Binding, CachePrecision,
     CachePrecisionSetting, Clock, ConnectedProgram, Connection, ConnectionSource, ConnectionUse,
-    ConnectionUsers, EditorAddress, ModelLimits, Password, PeerAccount, PeerIdentity, Permit,
-    PrincipalKind, ProgramPurpose, ProgramTool, Resource, Role, ServeDevice, ServePriority,
+    ConnectionUsers, EditorAddress, LoggedChange, ModelLimits, Password, PeerAccount, PeerIdentity,
+    Permit, PrincipalKind, ProgramPurpose, ProgramTool, Resource, Role, ServeDevice, ServePriority,
     ServeSettings, Session, SessionId, Settings, SiteProfile, SystemClock, TaskDevice,
     TaskSettings, client_authority_digest, role_words, roles_named,
 };

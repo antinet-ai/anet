@@ -45,8 +45,11 @@ impl Site {
     }
 
     fn connect(&self, name: &str, users: ConnectionUsers) -> Result<Connection, AccessError> {
-        self.control()
-            .set_connection(&self.fixture.configure_admin, name, folder(), users)
+        self.control().set_connection(
+            &self.fixture.configure_admin,
+            name,
+            reading(folder(), users),
+        )
     }
 
     fn usable_by(&self, session: &Session) -> Vec<String> {
@@ -68,6 +71,14 @@ impl Site {
 fn folder() -> ConnectionSource {
     ConnectionSource::Folder {
         path: PathBuf::from(PRIVATE_FOLDER),
+    }
+}
+
+fn reading(source: ConnectionSource, users: ConnectionUsers) -> Connection {
+    Connection {
+        source,
+        users,
+        may_change: false,
     }
 }
 
@@ -108,7 +119,7 @@ fn only_an_administrator_adds_lists_and_removes() {
     let control = site.control();
     let refusals = [
         control
-            .set_connection(operator, "mine", folder(), only(operator))
+            .set_connection(operator, "mine", reading(folder(), only(operator)))
             .map(drop),
         control.connections(operator).map(drop),
         control.remove_connection(operator, "notes"),
@@ -144,8 +155,7 @@ fn what_cannot_be_a_connection_is_refused() {
         site.control().set_connection(
             &site.fixture.configure_admin,
             "notes",
-            other,
-            ConnectionUsers::Everyone
+            reading(other, ConnectionUsers::Everyone)
         ),
         Err(AccessError::ConnectionExists(_))
     ));
@@ -237,4 +247,40 @@ fn connections_last_through_a_restart_and_an_edit_of_the_file_is_refused() {
     assert_ne!(edited, text);
     std::fs::write(&file, edited).unwrap();
     assert!(matches!(open(), Err(AccessError::Tampered { .. })));
+}
+
+/// specs/0177, CHG-1, CHG-30: whose changes a connection is open to follows
+/// the setting, its users and its place.
+#[test]
+fn a_connection_is_open_to_changes_only_as_it_is_set() {
+    let site = Site::new();
+    let (control, operator) = (site.control(), &site.fixture.operator);
+    let person = control.pseudonym(operator.principal()).unwrap();
+    let is_open = |place: &str| {
+        control
+            .is_open_to_changes_of(&person, "notes", place.as_ref())
+            .unwrap()
+    };
+    let set = |users, may_change| {
+        let wanted = Connection {
+            may_change,
+            ..reading(folder(), users)
+        };
+        control
+            .set_connection(&site.fixture.configure_admin, "notes", wanted)
+            .unwrap()
+    };
+    assert!(!is_open(PRIVATE_FOLDER));
+    set(only(operator), false);
+    assert!(!is_open(PRIVATE_FOLDER));
+    assert!(set(only(operator), true).may_change);
+    assert!(is_open(PRIVATE_FOLDER) && !is_open("/home/ada"));
+    set(only(&site.fixture.configure_admin), true);
+    assert!(!is_open(PRIVATE_FOLDER));
+    set(only(operator), true);
+    assert!(control.has_person(&person).unwrap());
+    control
+        .remove_principal(&site.fixture.security_admin, operator.principal())
+        .unwrap();
+    assert!(!is_open(PRIVATE_FOLDER) && !control.has_person(&person).unwrap());
 }

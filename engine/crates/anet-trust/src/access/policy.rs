@@ -560,7 +560,7 @@ mod tests {
                     kind: other.kind,
                 },
                 Action::Chat | Action::Embed => ResourceEntity::Model("assistant".to_string()),
-                Action::UseConnection => connection_for(true, &[], &[]),
+                Action::UseConnection | Action::ApproveChange => connection_for(true, &[], &[]),
                 Action::Decide
                 | Action::ReadExplanation
                 | Action::ActOnDecision
@@ -619,6 +619,36 @@ mod tests {
         assert!(!may_use(&admin, &for_two) && !may_use(&ada_program, &for_two));
         let for_nobody = connection_for(false, &[], &[]);
         assert!(!may_use(&admin, &for_nobody) && !may_use(&shop, &for_nobody));
+    }
+
+    /// specs/0177, CHG-18: a person who may use the connection decides, and
+    /// no program does, whatever a site's own rules say.
+    #[test]
+    fn a_change_is_decided_by_people_the_connection_is_for() {
+        let engine = PolicyEngine::new().unwrap();
+        let policies = engine
+            .combine("permit(principal, action, resource);")
+            .unwrap();
+        let may_approve = |principal: &PrincipalRecord, connection: &ResourceEntity| {
+            let action = Action::ApproveChange;
+            allowed(&engine, &policies, principal, action, connection, None)
+        };
+        let for_two = connection_for(false, &["ada"], &["shop"]);
+        let for_everyone = connection_for(true, &[], &[]);
+        for role in Role::ALL {
+            let (ada, ben) = (person("ada", &[role]), person("ben", &[role]));
+            assert!(may_approve(&ada, &for_two) && may_approve(&ada, &for_everyone));
+            assert!(!may_approve(&ben, &for_two) && may_approve(&ben, &for_everyone));
+        }
+        assert!(!may_approve(&person("admin", &Role::ALL), &for_two));
+        for purpose in [
+            ProgramPurpose::Product,
+            ProgramPurpose::Training,
+            ProgramPurpose::Audit,
+        ] {
+            let shop = program("shop", purpose);
+            assert!(!may_approve(&shop, &for_two) && !may_approve(&shop, &for_everyone));
+        }
     }
 
     /// ACC-17: sessions and passwords: one's own always, another's only as

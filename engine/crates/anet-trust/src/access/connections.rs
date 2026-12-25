@@ -13,7 +13,7 @@ use crate::{Sha256Digest, Sha256Stream};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const CONNECTIONS_FORMAT_VERSION: u32 = 1;
@@ -104,6 +104,15 @@ impl ConnectionSource {
         }
     }
 
+    /// The resolved path of the folder or database, which a program has none
+    /// of.
+    pub fn place(&self) -> Option<&Path> {
+        match self {
+            Self::Folder { path } | Self::Database { path } => Some(path),
+            Self::Program(_) => None,
+        }
+    }
+
     /// Whether both are the same place, or the same program started the same
     /// way, whatever was approved of it.
     fn is_same_place(&self, other: &Self) -> bool {
@@ -130,6 +139,9 @@ pub enum ConnectionUsers {
 pub struct Connection {
     pub source: ConnectionSource,
     pub users: ConnectionUsers,
+    /// Whether answers may prepare changes to it (specs/0177, CHG-1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_change: bool,
 }
 
 impl Connection {
@@ -210,19 +222,19 @@ fn validate_name(name: &str) -> Result<(), AccessError> {
 
 impl AccessControl {
     /// Adds a connection, changes who may use the one that already reads
-    /// `source` under this name, or approves its program as it now is.
+    /// the wanted source under this name or whether it may change, or approves
+    /// its program as it now is.
     /// Answers the connection as it now is.
     pub fn set_connection(
         &self,
         session: &Session,
         name: &str,
-        source: ConnectionSource,
-        users: ConnectionUsers,
+        wanted: Connection,
     ) -> Result<Connection, AccessError> {
         self.authorize(session, Action::ManageConnections, Resource::Engine)?;
         validate_name(name)?;
         let mut state = self.lock_state();
-        let users = match users {
+        let users = match wanted.users {
             ConnectionUsers::Everyone => ConnectionUsers::Everyone,
             ConnectionUsers::Named(mut names) => {
                 if state.settings.profile == SiteProfile::Personal {
@@ -237,7 +249,7 @@ impl AccessControl {
                 ConnectionUsers::Named(names)
             }
         };
-        let connection = Connection { source, users };
+        let connection = Connection { users, ..wanted };
         let kind = match state.connections.get(name) {
             Some(earlier) if *earlier == connection => return Ok(connection),
             Some(earlier) if !earlier.source.is_same_place(&connection.source) => {
@@ -405,7 +417,8 @@ impl AccessControl {
         let event = SecurityEvent::new(kind, SOURCE)
             .field("principal", self.pseudonym(actor.principal())?)
             .field("connection", name)
-            .field("kind", connection.source.kind());
+            .field("kind", connection.source.kind())
+            .field("may_change", connection.may_change.to_string());
         self.record(match &connection.users {
             ConnectionUsers::Everyone => event.field("users", "everyone"),
             ConnectionUsers::Named(names) => {

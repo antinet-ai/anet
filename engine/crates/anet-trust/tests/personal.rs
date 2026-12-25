@@ -7,8 +7,8 @@ use anet_test_support::private_directory;
 use anet_trust::access::{PrincipalKind, SiteProfile};
 use anet_trust::errors::AccessError;
 use anet_trust::{
-    AccessConfig, AccessControl, Action, ConnectionSource, ConnectionUsers, Password, PeerAccount,
-    PeerIdentity, Resource, Role, SecurityLog, SecurityLogConfig, Session, SiteKey,
+    AccessConfig, AccessControl, Action, Connection, ConnectionSource, ConnectionUsers, Password,
+    PeerAccount, PeerIdentity, Resource, Role, SecurityLog, SecurityLogConfig, Session, SiteKey,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,7 +23,15 @@ fn connect_notes(control: &AccessControl, session: &Session) {
     };
     let users = ConnectionUsers::Named([session.principal().to_string()].into());
     control
-        .set_connection(session, NOTES, source, users)
+        .set_connection(
+            session,
+            NOTES,
+            Connection {
+                source,
+                users,
+                may_change: false,
+            },
+        )
         .unwrap();
 }
 
@@ -87,7 +95,7 @@ fn assert_nothing_is_refused(control: &AccessControl, session: &Session) {
             | Action::ActOnDecision
             | Action::ChangeThreshold => Resource::Task("typed:largha:v1"),
             Action::Chat | Action::Embed => Resource::Model("assistant"),
-            Action::UseConnection => Resource::Connection(NOTES),
+            Action::UseConnection | Action::ApproveChange => Resource::Connection(NOTES),
             Action::EndSession | Action::ChangePassword => Resource::Principal(session.principal()),
             Action::LoadModel
             | Action::UnloadModel

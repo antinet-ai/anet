@@ -48,7 +48,7 @@ action Chat, Embed appliesTo {
     context: { time: Long },
 };
 
-action UseConnection appliesTo {
+action UseConnection, ApproveChange appliesTo {
     principal: [Person, Program],
     resource: [Connection],
     context: { time: Long },

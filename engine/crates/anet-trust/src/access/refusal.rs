@@ -46,6 +46,7 @@ impl AccessLevel {
             | Action::Chat
             | Action::Embed
             | Action::UseConnection
+            | Action::ApproveChange
             | Action::ReadModels => AccessLevel::Operator,
             Action::LoadModel
             | Action::UnloadModel
@@ -127,6 +128,7 @@ fn deed(action: Action) -> &'static str {
         Action::Embed => "make embeddings",
         Action::ManageConnections => "add or remove connections",
         Action::UseConnection => "use this connection",
+        Action::ApproveChange => "decide on changes to this connection",
     }
 }
 
@@ -139,6 +141,11 @@ pub(crate) fn message(
     resource: &OwnedResource,
 ) -> String {
     if let OwnedResource::Connection(connection) = resource {
+        if held.is_none() && action == Action::ApproveChange {
+            return format!(
+                "the program {principal:?} may not decide on changes; only the person whose answer prepared one does"
+            );
+        }
         return format!(
             "the connection {connection:?} is not for {principal:?}; an admin names who may use it with `--for` in `anet connect`"
         );

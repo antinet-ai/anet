@@ -113,6 +113,13 @@ when { resource.everyone || resource.people.contains(principal) };
 permit(principal is Program, action == Action::"UseConnection", resource is Connection)
 when { resource.everyone || resource.programs.contains(principal) };
 
+// Changes to what is connected (specs/0177, CHG-18): a person decides, who
+// may use the connection. The engine asks besides that it is the person
+// whose answer prepared the change.
+@id("person-named-for-connection-changes")
+permit(principal is Person, action == Action::"ApproveChange", resource is Connection)
+when { resource.everyone || resource.people.contains(principal) };
+
 // Every principal on itself.
 @id("person-own-session")
 permit(principal is Person, action == Action::"EndSession", resource is Person)
@@ -131,6 +138,11 @@ unless { resource.everyone || resource.people.contains(principal) };
 @id("forbid-program-not-named-for-connection")
 forbid(principal is Program, action == Action::"UseConnection", resource is Connection)
 unless { resource.everyone || resource.programs.contains(principal) };
+@id("forbid-person-not-named-changing-connection")
+forbid(principal is Person, action == Action::"ApproveChange", resource)
+unless { resource is Connection && (resource.everyone || resource.people.contains(principal)) };
+@id("forbid-program-approving-changes")
+forbid(principal is Program, action == Action::"ApproveChange", resource);
 @id("forbid-program-acting-on-decisions")
 forbid(principal is Program, action == Action::"ActOnDecision", resource);
 @id("forbid-security-actions-outside-security-admin")

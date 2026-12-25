@@ -8,6 +8,7 @@
 mod accounts;
 mod actions;
 mod bindings;
+mod changes;
 mod connections;
 mod editor;
 #[cfg(fuzzing)]
@@ -29,6 +30,7 @@ mod stored_settings;
 
 pub use actions::{Action, OwnedResource, Resource};
 pub use bindings::{Binding, PeerAccount, PeerIdentity, client_authority_digest};
+pub use changes::LoggedChange;
 pub use connections::{
     ApprovedProgram, ConnectedProgram, Connection, ConnectionSource, ConnectionUse,
     ConnectionUsers, ProgramTool,
