@@ -47,6 +47,9 @@ struct lm_sampler * lm_ext_sampler_init_grammar_lazy_patterns(
 
 lm_ext_status lm_ext_sampler_accept(struct lm_sampler * sampler, lm_token token);
 
+// A copy of `sampler` in the same state, or null where it could not be made.
+struct lm_sampler * lm_ext_sampler_clone(const struct lm_sampler * sampler);
+
 // Fit model/context params to device memory (wraps the runtime's common_fit_params).
 // Returns common_params_fit_status as an int: 0 = success, 1 = failure, 2 = error.
 int lm_ext_fit_params(

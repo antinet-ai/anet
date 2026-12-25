@@ -163,15 +163,64 @@ fn grammar_failed(_: impl std::error::Error) -> TokenSelectionError {
     TokenSelectionError::ToolCalls(ToolCallError::Grammar)
 }
 
+fn only(token: LmToken) -> LmTokenDataArray {
+    LmTokenDataArray::new(vec![LmTokenData::new(token, 0.0, 0.0)], false)
+}
+
+fn is_allowed(candidates: &LmTokenDataArray) -> bool {
+    candidates
+        .data
+        .iter()
+        .all(|candidate| candidate.logit() != f32::NEG_INFINITY)
+}
+
+/// How many of `tokens` the grammar takes one after the other. The grammar
+/// cannot go back, so a copy of it reads them, made only once the first is
+/// known to pass.
+fn run_of_grammar(grammar: &LmSampler, tokens: &[LmToken]) -> Result<usize, TokenSelectionError> {
+    let mut copy: Option<LmSampler> = None;
+    for (index, token) in tokens.iter().enumerate() {
+        let mut candidate = only(*token);
+        copy.as_ref()
+            .unwrap_or(grammar)
+            .try_apply(&mut candidate)
+            .map_err(grammar_failed)?;
+        if !is_allowed(&candidate) {
+            return Ok(index);
+        }
+        if index + 1 == tokens.len() {
+            break;
+        }
+        let reader = match copy.take() {
+            Some(reader) => reader,
+            None => grammar
+                .try_clone()
+                .ok_or(TokenSelectionError::ToolCalls(ToolCallError::Grammar))?,
+        };
+        // A token may start the grammar in its middle and not fit it from
+        // there. The grammar itself says so when the token is chosen.
+        if copy.insert(reader).try_accept(*token).is_err() {
+            return Ok(index);
+        }
+    }
+    Ok(tokens.len())
+}
+
 impl TokenConstraint for CallConstraint {
     fn accepts(&mut self, token: LmToken) -> Result<bool, TokenSelectionError> {
-        let mut only_candidate =
-            LmTokenDataArray::new(vec![LmTokenData::new(token, 0.0, 0.0)], false);
+        let mut only_candidate = only(token);
         self.mask(&mut only_candidate)?;
-        Ok(only_candidate
-            .data
-            .iter()
-            .all(|candidate| candidate.logit() != f32::NEG_INFINITY))
+        Ok(is_allowed(&only_candidate))
+    }
+
+    fn accepted_run(&mut self, tokens: &[LmToken]) -> Result<usize, TokenSelectionError> {
+        match &self.rule {
+            CallRule::Grammar(grammar) => run_of_grammar(grammar, tokens),
+            CallRule::NoCall(call_starts) => Ok(tokens
+                .iter()
+                .position(|token| call_starts.contains(token))
+                .unwrap_or(tokens.len())),
+        }
     }
 
     fn mask(&mut self, candidates: &mut LmTokenDataArray) -> Result<(), TokenSelectionError> {
@@ -221,6 +270,87 @@ mod tests {
             text.extend(model.token_to_piece_bytes(token, 64, true, None).unwrap());
         }
         String::from_utf8(text).unwrap()
+    }
+
+    /// specs/0174, DRM-2: a draft is judged without moving the grammar.
+    #[test]
+    fn a_run_of_tokens_is_judged_and_the_grammar_stays_where_it_was() {
+        let model = crate::small_models::model_with_tokens(&[]);
+        let language_model = &model.language_model;
+        let token = |letter: char| {
+            (0..language_model.n_vocab())
+                .map(LmToken)
+                .find(|token| {
+                    language_model
+                        .token_to_piece_bytes(*token, 64, true, None)
+                        .is_ok_and(|bytes| bytes == letter.to_string().as_bytes())
+                })
+                .expect("a token of one letter")
+        };
+        let tokens = |text: &str| text.chars().map(token).collect::<Vec<LmToken>>();
+        let mut constraint =
+            CallConstraint::from_grammar_text(language_model, r#"root ::= "ab" [0-9]+ "c""#)
+                .expect("a constraint");
+        for _ in 0..2 {
+            for (draft, accepted) in [
+                ("ab12c", 5),
+                ("ab1x", 3),
+                ("b", 0),
+                ("abc", 2),
+                ("ab1cc", 4),
+                ("", 0),
+            ] {
+                let run = constraint.accepted_run(&tokens(draft));
+                assert_eq!(run.expect("the grammar answers"), accepted, "{draft}");
+            }
+        }
+        constraint
+            .advance(token('a'))
+            .expect("the first letter is accepted");
+        assert_eq!(constraint.accepted_run(&tokens("b1c")).expect("a run"), 3);
+
+        let mut no_call = CallConstraint {
+            rule: CallRule::NoCall(tokens("c")),
+            call_start: Vec::new(),
+        };
+        assert_eq!(no_call.accepted_run(&tokens("abcab")).expect("a run"), 2);
+    }
+
+    /// A grammar that waits for its start takes any text before it. A token
+    /// that starts it and does not fit from there ends the run, as the
+    /// grammar then ends the answer.
+    #[test]
+    fn a_run_ends_where_a_waiting_grammar_starts_and_does_not_fit() {
+        let model = crate::small_models::model_with_tokens(&[]);
+        let language_model = &model.language_model;
+        let letters = |text: &str| {
+            text.chars()
+                .map(|letter| {
+                    (0..language_model.n_vocab())
+                        .map(LmToken)
+                        .find(|token| {
+                            language_model
+                                .token_to_piece_bytes(*token, 64, true, None)
+                                .is_ok_and(|bytes| bytes == letter.to_string().as_bytes())
+                        })
+                        .expect("a token of one letter")
+                })
+                .collect::<Vec<LmToken>>()
+        };
+        let grammar = LmSampler::grammar_lazy_patterns(
+            language_model,
+            r#"root ::= "ab" [0-9]+"#,
+            "root",
+            &["[\\s\\S]*?(a[bc])[\\s\\S]*".to_string()],
+            &[],
+        )
+        .expect("a grammar");
+        for _ in 0..2 {
+            for (draft, accepted) in [("xyx", 3), ("xab12", 5), ("xab1x", 4), ("xacx", 2)] {
+                let run = run_of_grammar(&grammar, &letters(draft));
+                assert_eq!(run.expect("the grammar answers"), accepted, "{draft}");
+            }
+        }
     }
 
     #[test]

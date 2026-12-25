@@ -43,7 +43,7 @@ impl EngineThread<'_> {
                     calls: None,
                 };
                 self.completions.insert(id);
-                self.active.insert(
+                self.add_active(
                     id,
                     ActiveRequest::new(
                         accepted.cache_use,

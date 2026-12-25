@@ -84,6 +84,16 @@ impl LmSampler {
         }
     }
 
+    /// A sampler in the same state that goes on by itself. `None` where the
+    /// runtime could not copy it.
+    #[cfg(feature = "common")]
+    #[must_use]
+    pub fn try_clone(&self) -> Option<Self> {
+        // SAFETY: the sampler is alive; the copy is freed by its own `Drop`.
+        let sampler = unsafe { anet_lm_sys::lm_ext_sampler_clone(self.sampler) };
+        (!sampler.is_null()).then_some(Self { sampler })
+    }
+
     /// Resets the internal state of the sampler.
     ///
     /// This can be useful when you want to start fresh with a sampler without creating a new instance.

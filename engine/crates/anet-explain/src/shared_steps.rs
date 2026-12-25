@@ -3,6 +3,7 @@
 //! and PCH-1). The global inference lock is held for one step at a time.
 
 use std::num::NonZeroU32;
+use std::time::Instant;
 
 use anet_lm::context::params::LmContextParams;
 use anet_lm::context::session::{LmStateSeqFlags, SeqState};
@@ -47,6 +48,21 @@ pub enum LogitsWanted {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogitsRow(i32);
 
+/// How long a step took once no other model held it up.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct StepSeconds {
+    pub(crate) target: f64,
+    /// The time the drafter took to read what the step computed.
+    pub(crate) feeding: f64,
+}
+
+/// What one drafting pass gave, and how long it took.
+pub(crate) struct DraftedBlocks {
+    /// The tokens for each request, none where the drafter proposes none.
+    pub(crate) blocks: Vec<Vec<i32>>,
+    pub(crate) seconds: f64,
+}
+
 pub struct SharedStepContext<'model> {
     // Declared first so it drops before the target context it reads.
     drafter: Option<GuardedDrafter<'model>>,
@@ -59,6 +75,9 @@ pub struct SharedStepContext<'model> {
     _memory: MemoryReservation,
     /// The attention scores of a context that turned out to store them.
     _scores_memory: Option<MemoryReservation>,
+    last_step: StepSeconds,
+    #[cfg(test)]
+    fixed_step_seconds: Option<f64>,
 }
 
 impl<'model> SharedStepContext<'model> {
@@ -218,6 +237,9 @@ impl<'model> SharedStepContext<'model> {
             facts,
             _memory: memory,
             _scores_memory: scores_memory,
+            last_step: StepSeconds::default(),
+            #[cfg(test)]
+            fixed_step_seconds: None,
         })
     }
 
@@ -311,13 +333,62 @@ impl<'model> SharedStepContext<'model> {
         let step_lock = GLOBAL_INFERENCE_LOCK
             .lock()
             .map_err(|_| SharedStepError::LockPoisoned)?;
+        let started_at = Instant::now();
         self.ctx.decode(&mut self.batch)?;
+        let is_read_next =
+            self.has_drafter() || rows.iter().any(|entry_rows| !entry_rows.is_empty());
+        if is_read_next {
+            // A GPU may still compute when the call returns, and the scores
+            // are read next in any case. A drafter waits for the target too,
+            // which must not count as the drafter's time.
+            // SAFETY: the context is alive.
+            unsafe { anet_lm_sys::lm_synchronize(self.ctx.as_ptr()) };
+        }
+        let target = started_at.elapsed().as_secs_f64();
         if let Some(drafter) = &mut self.drafter {
             let sequences: Vec<u32> = entries.iter().map(|entry| entry.sequence).collect();
             drafter.read_target_step(&self.batch, &sequences);
         }
+        self.last_step = StepSeconds {
+            target,
+            feeding: self.last_step.feeding + started_at.elapsed().as_secs_f64() - target,
+        };
         drop(step_lock);
         Ok(rows)
+    }
+
+    /// Starts the count of the drafter's reading, which may lie in several
+    /// runs of one engine step.
+    pub(crate) fn begin_step_clock(&mut self) {
+        self.last_step = StepSeconds::default();
+    }
+
+    /// `seconds`, or none where a test takes every step to last as long.
+    pub(crate) fn as_measured(&self, seconds: f64) -> f64 {
+        #[cfg(test)]
+        if self.fixed_step_seconds.is_some() {
+            return 0.0;
+        }
+        seconds
+    }
+
+    /// The time of the last step, without the wait for another model.
+    pub(crate) fn last_step_seconds(&self) -> StepSeconds {
+        #[cfg(test)]
+        if let Some(target) = self.fixed_step_seconds {
+            return StepSeconds {
+                target,
+                feeding: 0.0,
+            };
+        }
+        self.last_step
+    }
+
+    /// Takes every step to last `seconds`, and drafting to take no time, so
+    /// a test does not depend on how busy the machine is.
+    #[cfg(test)]
+    pub(crate) fn take_steps_to_last(&mut self, seconds: f64) {
+        self.fixed_step_seconds = Some(seconds);
     }
 
     /// The tokens a sequence can be cut back by after a step, which the
@@ -329,12 +400,29 @@ impl<'model> SharedStepContext<'model> {
         unsafe { anet_lm_sys::lm_n_rs_seq(self.ctx.as_ptr()) }
     }
 
-    /// Whether the model has a drafter that may draft for the answer
-    /// `sequence` computes (specs/0174, DRM-5).
-    pub(crate) fn drafter_drafts_for(&self, sequence: u32) -> bool {
+    /// The most tokens the model's drafter drafts for the answer `sequence`
+    /// computes, 0 where it may not draft (specs/0174, DRM-5).
+    pub(crate) fn longest_draft_for(&self, sequence: u32) -> u32 {
         self.drafter
             .as_ref()
-            .is_some_and(|drafter| drafter.drafts_for(sequence))
+            .map_or(0, |drafter| drafter.longest_draft_for(sequence))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drafter_drafts_for(&self, sequence: u32) -> bool {
+        self.longest_draft_for(sequence) > 0
+    }
+
+    /// Whether the model has a drafter that was not freed.
+    pub(crate) fn has_drafter(&self) -> bool {
+        self.drafter.as_ref().is_some_and(GuardedDrafter::is_loaded)
+    }
+
+    /// Frees the drafter until the model is loaded again.
+    pub(crate) fn give_up_drafter(&mut self) {
+        if let Some(drafter) = &mut self.drafter {
+            drafter.give_up();
+        }
     }
 
     /// Whether the drafter failed for the answer `sequence` computes.
@@ -372,7 +460,7 @@ impl<'model> SharedStepContext<'model> {
     pub(crate) fn draft_blocks(
         &mut self,
         requests: &[DraftRequest],
-    ) -> Result<Vec<Vec<i32>>, SharedStepError> {
+    ) -> Result<DraftedBlocks, SharedStepError> {
         let Some(drafter) = &mut self.drafter else {
             return Err(SharedStepError::Drafter(
                 "the model carries no drafter".to_string(),
@@ -381,9 +469,14 @@ impl<'model> SharedStepContext<'model> {
         let step_lock = GLOBAL_INFERENCE_LOCK
             .lock()
             .map_err(|_| SharedStepError::LockPoisoned)?;
-        let drafted = drafter.draft(requests);
+        let started_at = Instant::now();
+        let blocks = drafter.draft(requests);
+        let seconds = started_at.elapsed().as_secs_f64();
         drop(step_lock);
-        Ok(drafted)
+        Ok(DraftedBlocks {
+            blocks,
+            seconds: self.as_measured(seconds),
+        })
     }
 
     /// The logits of an entry of the last step.

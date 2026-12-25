@@ -5,18 +5,19 @@
 use std::ptr::NonNull;
 use std::sync::Arc;
 
-use anet_trust::Sha256Digest;
+use anet_engine::DrafterFacts;
+use anet_lm::batch::LmBatch;
 use anet_lm::context::params::LmContextParams;
 use anet_lm::context::LmContext;
-use anet_lm::batch::LmBatch;
 use anet_lm::model::params::LmModelParams;
 use anet_lm::model::LmModel;
 use anet_lm_sys as runtime;
+use anet_trust::Sha256Digest;
 
 use crate::budget::{EngineBudget, MemoryReservation};
 use crate::drafter_guard::{DraftRequest, Drafter};
 use crate::errors::{InitWorkerError, LoadModelError, SharedStepError};
-use crate::llm::LM_BACKEND;
+use crate::llm::{Model, LM_BACKEND};
 
 /// The runtime gives a context a multiple of this many cells.
 const CONTEXT_CELLS_STEP: u32 = 256;
@@ -126,6 +127,14 @@ impl DrafterModel {
 
     pub fn block_size(&self) -> u32 {
         self.block_size
+    }
+
+    /// What is known of its speed beside `target` before its first pass.
+    pub(crate) fn facts(&self, target: &Model) -> DrafterFacts {
+        DrafterFacts {
+            weight_ratio: self.model.size() as f64 / target.language_model.size() as f64,
+            drafts_whole_blocks: true,
+        }
     }
 
     /// The bytes a drafter context of `context_cells` cells for
@@ -249,7 +258,15 @@ impl Drafter for BlockDrafter<'_> {
                 sequences.len(),
             )
         };
+        // A GPU may still compute when the call returns, which would be
+        // counted as time of the next step.
+        // SAFETY: the context is alive.
+        unsafe { runtime::lm_synchronize(self.context.as_ptr()) };
         status_ok(status, "reading the target's step")
+    }
+
+    fn longest_draft(&self) -> u32 {
+        self.block_size
     }
 
     /// Drafts a block for every request in one pass, then drops the block's

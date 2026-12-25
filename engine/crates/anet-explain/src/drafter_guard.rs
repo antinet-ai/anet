@@ -17,6 +17,9 @@ pub(crate) trait Drafter {
         sequences: &[u32],
     ) -> Result<(), SharedStepError>;
 
+    /// The most tokens it proposes for one request.
+    fn longest_draft(&self) -> u32;
+
     /// The tokens proposed for each request, none where it has no proposal.
     fn draft(&mut self, requests: &[DraftRequest]) -> Result<Vec<Vec<i32>>, SharedStepError>;
 
@@ -82,6 +85,11 @@ impl<'model> GuardedDrafter<'model> {
         }
     }
 
+    /// Whether the drafter was not freed.
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.drafter.is_some()
+    }
+
     /// Whether the drafter may draft for the answer `sequence` computes.
     pub(crate) fn drafts_for(&self, sequence: u32) -> bool {
         self.drafter.is_some()
@@ -89,6 +97,22 @@ impl<'model> GuardedDrafter<'model> {
                 .sequences
                 .get(sequence as usize)
                 .is_some_and(|state| state.passes != Passes::Failed && !state.holds_old_cells)
+    }
+
+    /// The most tokens it drafts for the answer `sequence` computes, 0 where
+    /// it may not draft.
+    pub(crate) fn longest_draft_for(&self, sequence: u32) -> u32 {
+        match &self.drafter {
+            Some(drafter) if self.drafts_for(sequence) => drafter.longest_draft(),
+            _ => 0,
+        }
+    }
+
+    /// Frees the drafter, which has helped no caller.
+    pub(crate) fn give_up(&mut self) {
+        if self.drafter.take().is_some() {
+            info!("Freed the drafter: it makes nobody's answers faster");
+        }
     }
 
     pub(crate) fn failed_for(&self, sequence: u32) -> bool {

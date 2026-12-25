@@ -263,6 +263,9 @@ fn token_environment(model: &LmModel) -> Result<(TokEnv, Vec<u32>), GrammarEngin
 pub(crate) trait TokenConstraint {
     /// Whether `token` may come next.
     fn accepts(&mut self, token: LmToken) -> Result<bool, TokenSelectionError>;
+    /// How many of `tokens` may come next, one after the other. The
+    /// constraint does not move.
+    fn accepted_run(&mut self, tokens: &[LmToken]) -> Result<usize, TokenSelectionError>;
     /// Sets the logit of every candidate that may not come next to
     /// negative infinity.
     fn mask(&mut self, candidates: &mut LmTokenDataArray) -> Result<(), TokenSelectionError>;
@@ -306,6 +309,17 @@ impl TokenConstraint for GrammarConstraint {
             .validate_tokens(&[token_id])
             .map_err(grammar_failed)?;
         Ok(accepted == 1)
+    }
+
+    fn accepted_run(&mut self, tokens: &[LmToken]) -> Result<usize, TokenSelectionError> {
+        let token_ids: Vec<u32> = tokens
+            .iter()
+            .map(|token| token.0.unsigned_abs())
+            .take_while(|token_id| !self.ends_answer(*token_id))
+            .collect();
+        self.matcher
+            .validate_tokens(&token_ids)
+            .map_err(grammar_failed)
     }
 
     fn mask(&mut self, candidates: &mut LmTokenDataArray) -> Result<(), TokenSelectionError> {
@@ -401,5 +415,48 @@ mod tests {
         grammars
             .constraint(&schema)
             .expect("the compiled schema gives another constraint");
+    }
+
+    /// specs/0174, DRM-2: a draft is judged without moving the grammar.
+    #[test]
+    fn a_run_of_tokens_is_judged_and_the_grammar_stays_where_it_was() {
+        let model = crate::small_models::model_with_tokens(&[]);
+        let language_model = &model.language_model;
+        let token = |letter: char| {
+            (0..language_model.n_vocab())
+                .map(LmToken)
+                .find(|token| {
+                    piece_bytes(language_model, *token, false)
+                        .is_ok_and(|bytes| bytes == letter.to_string().as_bytes())
+                })
+                .expect("a token of one letter")
+        };
+        let tokens = |text: &str| text.chars().map(token).collect::<Vec<LmToken>>();
+        let schema = GrammarSource::JsonSchema(json!({
+            "type": "object",
+            "properties": { "a": { "type": "integer" } },
+            "required": ["a"],
+            "additionalProperties": false
+        }));
+        let mut constraint = model
+            .grammar_engine()
+            .expect("the vocabulary is read")
+            .constraint(&schema)
+            .expect("the schema compiles");
+        let mut accepted = |draft: &[LmToken]| constraint.accepted_run(draft).expect("a run");
+        for _ in 0..2 {
+            assert_eq!(accepted(&tokens(r#"{"a":12}"#)), 8);
+            assert_eq!(accepted(&tokens(r#"{"b":1}"#)), 2);
+            assert_eq!(accepted(&tokens("a")), 0);
+            assert_eq!(accepted(&[]), 0);
+        }
+        let mut ended = tokens(r#"{"a":1}"#);
+        ended.push(language_model.token_eos());
+        assert_eq!(accepted(&ended), 7);
+
+        for token in tokens(r#"{"a":"#) {
+            constraint.advance(token).expect("an accepted token");
+        }
+        assert_eq!(constraint.accepted_run(&tokens("7x")).expect("a run"), 1);
     }
 }

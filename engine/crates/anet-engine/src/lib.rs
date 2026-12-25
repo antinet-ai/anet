@@ -3,6 +3,12 @@
 //! runtime executes the steps it plans and reports what happened.
 
 mod draft;
+mod draft_callers;
+mod draft_choice;
+mod draft_shares;
+mod draft_times;
+mod draft_tries;
+mod draft_tuner;
 mod prefix_cache;
 mod prefix_entries;
 mod scheduler;
@@ -11,7 +17,12 @@ mod scheduler_room;
 mod scheduler_state;
 mod scheduler_types;
 
-pub use draft::{DraftTuner, propose_draft};
+pub use draft::propose_draft;
+pub use draft_callers::DraftCaller;
+pub use draft_times::DrafterFacts;
+pub use draft_tuner::{
+    DraftChance, DraftSource, DraftTuner, DraftedStep, DraftedTurn, PlannedDraft,
+};
 pub use prefix_cache::{
     Continuation, FEWEST_POSITIONS_WORTH_RESTORING, PrefixCache, StoredPrefix, Storing,
 };

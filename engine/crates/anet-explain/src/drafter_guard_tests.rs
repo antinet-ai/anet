@@ -37,6 +37,10 @@ impl Drafter for ScriptedDrafter {
         Ok(())
     }
 
+    fn longest_draft(&self) -> u32 {
+        4
+    }
+
     fn draft(&mut self, requests: &[DraftRequest]) -> Result<Vec<Vec<i32>>, SharedStepError> {
         let mut script = self.0.borrow_mut();
         script.passes += 1;

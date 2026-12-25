@@ -126,6 +126,17 @@ extern "C" lm_ext_status lm_ext_sampler_accept(struct lm_sampler * sampler, lm_t
     }
 }
 
+extern "C" struct lm_sampler * lm_ext_sampler_clone(const struct lm_sampler * sampler) {
+    if (!sampler) {
+        return nullptr;
+    }
+    try {
+        return lm_sampler_clone(sampler);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 // Thin pass-through to the runtime's common_fit_params (a C++ symbol in libcommon).
 // Returns common_params_fit_status as an int: 0 = success, 1 = failure, 2 = error.
 extern "C" int lm_ext_fit_params(

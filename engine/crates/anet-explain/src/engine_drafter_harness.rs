@@ -23,6 +23,7 @@ pub(super) const FIRST: RequestId = RequestId(1);
 pub(super) const SECOND: RequestId = RequestId(2);
 pub(super) const ANSWER_TOKENS: u32 = 24;
 pub(super) const CONTEXT_CELLS: u32 = 2048;
+const LONGEST_DRAFT: u32 = 4;
 const MOST_STEPS: usize = 400;
 
 #[derive(Default)]
@@ -31,6 +32,12 @@ pub(super) struct Script {
     pub(super) fails_to_draft: bool,
     /// What it proposes for each sequence.
     pub(super) proposals: Vec<Vec<i32>>,
+    /// Tokens by position. It proposes those that follow the request's
+    /// position, where this holds any.
+    pub(super) known_text: Vec<i32>,
+    /// The tokens of each step that ran right after a drafting pass.
+    pub(super) read_after_a_pass: Vec<Vec<i32>>,
+    pub(super) has_just_drafted: bool,
     /// The sequences of each pass that read, and of each that drafted.
     pub(super) read_for: Vec<Vec<u32>>,
     pub(super) drafted_for: Vec<Vec<u32>>,
@@ -61,6 +68,15 @@ fn positions_of(batch: &LmBatch<'_>) -> Vec<(u32, i32)> {
     }
 }
 
+fn tokens_of(batch: &LmBatch<'_>) -> Vec<i32> {
+    // SAFETY: the batch is alive and holds `n_tokens` tokens.
+    unsafe {
+        let raw = &*batch.as_ptr();
+        let count = batch.n_tokens().unsigned_abs() as usize;
+        std::slice::from_raw_parts(raw.token, count).to_vec()
+    }
+}
+
 impl Drafter for ScriptedDrafter {
     fn read_target_step(
         &mut self,
@@ -69,6 +85,9 @@ impl Drafter for ScriptedDrafter {
     ) -> Result<(), SharedStepError> {
         let mut script = self.0.borrow_mut();
         script.read_for.push(sequences.to_vec());
+        if std::mem::take(&mut script.has_just_drafted) {
+            script.read_after_a_pass.push(tokens_of(batch));
+        }
         if script.fails_to_read {
             return Err(failure());
         }
@@ -87,6 +106,10 @@ impl Drafter for ScriptedDrafter {
         Ok(())
     }
 
+    fn longest_draft(&self) -> u32 {
+        LONGEST_DRAFT
+    }
+
     fn draft(&mut self, requests: &[DraftRequest]) -> Result<Vec<Vec<i32>>, SharedStepError> {
         let mut script = self.0.borrow_mut();
         script
@@ -95,9 +118,15 @@ impl Drafter for ScriptedDrafter {
         if script.fails_to_draft {
             return Err(failure());
         }
+        script.has_just_drafted = true;
         Ok(requests
             .iter()
             .map(|request| {
+                if !script.known_text.is_empty() {
+                    let next = request.next_position as usize + 1;
+                    let following = script.known_text.iter().skip(next);
+                    return following.take(LONGEST_DRAFT as usize).copied().collect();
+                }
                 script
                     .proposals
                     .get(request.sequence as usize)
@@ -173,7 +202,9 @@ impl<'model> Stepped<'model> {
 
     pub(super) fn with_settings(model: &'model Arc<Model>, settings: &EngineSettings) -> Self {
         let (commands, command_queue) = std::sync::mpsc::channel();
-        let thread = EngineThread::new(model, settings, commands, None).expect("the engine thread");
+        let mut thread =
+            EngineThread::new(model, settings, commands, None).expect("the engine thread");
+        thread.context.take_steps_to_last(1.0);
         Self {
             thread,
             command_queue,
@@ -192,6 +223,17 @@ impl<'model> Stepped<'model> {
     }
 
     pub(super) fn submit_request(&mut self, id: RequestId, request: CompletionRequest) -> Output {
+        self.submit_request_and(id, request, |_| {})
+    }
+
+    /// Submits `request` and calls `meanwhile` while its grammar, if it has
+    /// one, is compiled.
+    pub(super) fn submit_request_and(
+        &mut self,
+        id: RequestId,
+        request: CompletionRequest,
+        meanwhile: impl FnOnce(&mut EngineThread<'model>),
+    ) -> Output {
         let (started_tx, _started) = tokio::sync::oneshot::channel();
         let (output_tx, output) = tokio::sync::mpsc::unbounded_channel();
         self.thread.handle(Command::Complete {
@@ -203,6 +245,7 @@ impl<'model> Stepped<'model> {
             output_tx,
         });
         if self.thread.waits_for_its_grammar(id) {
+            meanwhile(&mut self.thread);
             // The thread that compiles it sends the request back.
             let compiled = self.command_queue.recv().expect("the grammar is compiled");
             self.thread.handle(compiled);

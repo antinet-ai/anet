@@ -146,6 +146,9 @@ pub(crate) struct ActiveRequest {
     /// Whether the model's drafter failed for this answer, which then goes
     /// on without it, after a suspension too (specs/0174, DRM-5).
     pub(crate) drafter_failed: bool,
+    /// Whether the rules of the answer failed to judge a draft, so nothing
+    /// more is drafted for it.
+    pub(crate) drafts_cannot_be_judged: bool,
     /// Where the last token's text went, which is where bytes of a
     /// character it left unfinished go when the answer ends.
     last_token_place: Option<TokenPlace>,
@@ -206,6 +209,7 @@ impl ActiveRequest {
             answer_token_limit,
             answer_tokens: 0,
             drafter_failed: false,
+            drafts_cannot_be_judged: false,
             last_token_place: None,
         }
     }
@@ -320,6 +324,12 @@ impl ActiveRequest {
         self.decoded_answer.push(token);
         self.history.push(token);
         self.answer_tokens_left = self.answer_tokens_left.saturating_sub(1);
+    }
+
+    /// The tokens of the prompt and the answer so far, by position.
+    #[cfg(test)]
+    pub(crate) fn tokens_so_far(&self) -> &[i32] {
+        &self.history
     }
 
     /// At most `most_tokens` tokens that followed the longest earlier

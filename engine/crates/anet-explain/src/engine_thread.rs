@@ -117,6 +117,12 @@ impl LoadedToolFormat {
     }
 }
 
+/// What is kept of a request while its grammar is compiled.
+struct WaitingForItsGrammar {
+    owner: String,
+    owner_is_removed: bool,
+}
+
 pub(crate) struct EngineThread<'model> {
     context: SharedStepContext<'model>,
     scheduler: Scheduler,
@@ -126,7 +132,7 @@ pub(crate) struct EngineThread<'model> {
     /// The requests handed to a grammar thread and not back yet. Such a
     /// request is in neither `active` nor the scheduler, so a cancel finds
     /// it here (specs/0120, LCS-17).
-    compiling_grammar: HashSet<RequestId>,
+    compiling_grammar: HashMap<RequestId, WaitingForItsGrammar>,
     prefix_store: PrefixStore,
     tokenizer: Tokenizer<'model>,
     /// `None` for a model that answers text completions only (specs/0172,
@@ -232,7 +238,7 @@ impl<'model> EngineThread<'model> {
             scheduler,
             active: HashMap::new(),
             completions: HashSet::new(),
-            compiling_grammar: HashSet::new(),
+            compiling_grammar: HashMap::new(),
             prefix_store,
             tokenizer: Tokenizer::new(&model.language_model)
                 .with_projector(model.projector_context()),
@@ -245,7 +251,7 @@ impl<'model> EngineThread<'model> {
             started_at: Instant::now(),
             shared_model: Arc::clone(shared_model),
             commands,
-            draft_tuner: DraftTuner::new(),
+            draft_tuner: DraftTuner::new(model.drafter().map(|drafter| drafter.facts(model))),
             stats: EngineStats::default(),
             is_being_unloaded: false,
             unread: Vec::new(),
@@ -255,7 +261,7 @@ impl<'model> EngineThread<'model> {
 
     #[cfg(test)]
     pub(crate) fn waits_for_its_grammar(&self, request: RequestId) -> bool {
-        self.compiling_grammar.contains(&request)
+        self.compiling_grammar.contains_key(&request)
     }
 
     #[cfg(test)]
@@ -287,6 +293,8 @@ impl<'model> EngineThread<'model> {
                 started_tx,
                 output_tx,
             } => {
+                let owner = request.owner.clone();
+                let mut owner_is_removed = false;
                 let command = Command::Complete {
                     id,
                     request,
@@ -299,15 +307,22 @@ impl<'model> EngineThread<'model> {
                     // Only a grammar thread sends a request with its
                     // grammar ready; one cancelled meanwhile is dropped
                     // here, which closes its caller's channels.
-                    if !self.compiling_grammar.remove(&id) {
+                    let Some(waited) = self.compiling_grammar.remove(&id) else {
                         return;
-                    }
+                    };
+                    owner_is_removed = waited.owner_is_removed;
                     command
                 } else {
                     match self.compile_grammar_elsewhere(command) {
                         Some(command_to_handle_here) => command_to_handle_here,
                         None => {
-                            self.compiling_grammar.insert(id);
+                            self.compiling_grammar.insert(
+                                id,
+                                WaitingForItsGrammar {
+                                    owner,
+                                    owner_is_removed: false,
+                                },
+                            );
                             return;
                         }
                     }
@@ -332,7 +347,7 @@ impl<'model> EngineThread<'model> {
                         calls,
                         cache_use,
                     }) => {
-                        self.active.insert(
+                        self.add_active(
                             id,
                             ActiveRequest::new(
                                 cache_use,
@@ -344,6 +359,9 @@ impl<'model> EngineThread<'model> {
                                 output_tx,
                             ),
                         );
+                        if owner_is_removed {
+                            self.forget_owner(&owner);
+                        }
                     }
                     Err(error) => {
                         // The caller may have stopped waiting.
@@ -394,15 +412,26 @@ impl<'model> EngineThread<'model> {
                 }
             }
             Command::BeginUnload => self.is_being_unloaded = true,
-            Command::ForgetOwner(owner) => {
-                self.prefix_store.forget_owner(&owner);
-                for request in self.active.values_mut() {
-                    if request.owner == owner {
-                        request.keep_nothing();
-                    }
-                }
-            }
+            Command::ForgetOwner(owner) => self.forget_owner(&owner),
             Command::Shutdown => {}
+        }
+    }
+
+    /// Drops what is kept of a principal that was disabled or removed. Its
+    /// requests go on and leave nothing, those included whose grammar is
+    /// still being compiled.
+    fn forget_owner(&mut self, owner: &str) {
+        self.prefix_store.forget_owner(owner);
+        self.draft_tuner.forget_principal(owner);
+        for request in self.active.values_mut() {
+            if request.owner == owner {
+                request.keep_nothing();
+            }
+        }
+        for waiting in self.compiling_grammar.values_mut() {
+            if waiting.owner == owner {
+                waiting.owner_is_removed = true;
+            }
         }
     }
 
@@ -805,14 +834,14 @@ impl<'model> EngineThread<'model> {
     fn drop_request(&mut self, id: RequestId) {
         self.scheduler.cancel(id);
         self.prefix_store.drop_pending_rewind_point(id);
-        self.active.remove(&id);
+        self.remove_active(id);
     }
 
     fn fail_request(&mut self, id: RequestId, error: &(dyn std::error::Error + 'static)) {
         error!(request = id.0, "The request failed: {error}");
         self.scheduler.cancel(id);
         self.prefix_store.drop_pending_rewind_point(id);
-        if let Some(request) = self.active.remove(&id) {
+        if let Some(request) = self.remove_active(id) {
             request.fail(error);
         }
     }

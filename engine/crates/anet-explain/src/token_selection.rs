@@ -14,6 +14,9 @@ use crate::errors::{GenerationFailure, TokenSelectionError, ToolCallError};
 use crate::grammar_engine::TokenConstraint;
 use crate::tokenizer::is_control_token;
 
+#[path = "draft_limits.rs"]
+mod draft_limits;
+
 const THINKING_OPEN_TEXT: &str = "<think>";
 const THINKING_CLOSE_TEXT: &str = "</think>";
 
@@ -161,6 +164,10 @@ impl ThinkingBudget {
 
     fn is_spent(&self) -> bool {
         self.spent >= self.limit
+    }
+
+    fn tokens_left(&self) -> u32 {
+        self.limit.saturating_sub(self.spent)
     }
 
     fn count_thinking_token(&mut self) {

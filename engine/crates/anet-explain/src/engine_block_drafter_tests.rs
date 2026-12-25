@@ -6,8 +6,9 @@ use std::num::NonZeroU32;
 use super::drafter_harness::*;
 use super::*;
 use crate::chat::CompletionRequest;
+use crate::drafter_guard::DraftRequest;
 use crate::engine_loop::{Command, EngineSettings};
-use crate::small_models::{model_beside_block_drafter, model_with_tokens};
+use crate::small_models::{model_beside_block_drafter, model_with_tokens, SMALL_BLOCK};
 
 fn of_length(user_message: &str, answer_tokens: Option<u32>) -> CompletionRequest {
     CompletionRequest {
@@ -27,7 +28,7 @@ fn fail_a_pass(engine: &mut Stepped<'_>, sequence: u32, next_position: u32) {
             last_token: 300,
         }])
         .expect("a failed pass is no error of the step");
-    assert_eq!(drafts, vec![Vec::<i32>::new()]);
+    assert_eq!(drafts.blocks, vec![Vec::<i32>::new()]);
 }
 
 fn three_answers(engine: &mut Stepped<'_>) -> Vec<String> {
@@ -114,7 +115,7 @@ fn drafts_at_each_position(engine: &mut Stepped<'_>, sequence: u32) -> Vec<Vec<i
             next_position,
             last_token: 300,
         }]);
-        drafts.extend(drafted.expect("a pass"));
+        drafts.extend(drafted.expect("a pass").blocks);
     }
     drafts
 }
@@ -146,11 +147,11 @@ fn the_drafter_has_room_for_a_block_until_the_context_is_full() {
                 last_token: 300,
             }])
             .expect("a pass");
-        assert!(!drafts[0].is_empty(), "no room at {next_position}");
+        assert!(!drafts.blocks[0].is_empty(), "no room at {next_position}");
         last_position_drafted_at = next_position;
     }
     assert!(
-        last_position_drafted_at >= settings.context_cells - 1,
+        last_position_drafted_at + SMALL_BLOCK > settings.context_cells,
         "{last_position_drafted_at}"
     );
 }
