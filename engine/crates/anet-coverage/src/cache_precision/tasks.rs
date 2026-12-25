@@ -15,6 +15,7 @@ use anet_explain::engine_loop::ModelEngine;
 use anet_explain::llm::Model;
 use anet_explain::memory::precision::CachePrecision;
 use anet_explain::shared_steps::SharedStepContext;
+use anet_explain::template_clock::RenderingTime;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -149,12 +150,14 @@ impl Prepared {
         model: &Arc<Model>,
         settings: TaskSettings,
         precision: CachePrecision,
+        time: RenderingTime,
     ) -> Result<ModelEngine, CoverageError> {
         let engine = start_engine(
             model,
             self.context_cells,
             settings.longest_answer,
             precision,
+            time,
         )?;
         for (_, document) in &self.documents {
             self.runtime.block_on(ensure_askable(
@@ -187,9 +190,10 @@ pub(super) fn check(
     task: Task,
     settings: TaskSettings,
     run: Run,
+    time: RenderingTime,
 ) -> Result<(), CoverageError> {
     let prepared = Prepared::of(model, texts, task, settings, run)?;
-    prepared.engine(model, settings, CachePrecision::Full)?;
+    prepared.engine(model, settings, CachePrecision::Full, time)?;
     let lengths: Vec<String> = prepared
         .documents
         .iter()
@@ -209,6 +213,7 @@ pub(super) fn measure(
     model: &Arc<Model>,
     texts: &Texts,
     run: Run,
+    time: RenderingTime,
     result: &mut TaskResult,
     mut keep: impl FnMut(&TaskResult) -> Result<(), CoverageError>,
 ) -> Result<(), CoverageError> {
@@ -216,7 +221,7 @@ pub(super) fn measure(
     let prepared = Prepared::of(model, texts, result.task, settings, run)?;
     let documents = &prepared.documents;
     if result.documents.len() < documents.len() {
-        let engine = prepared.engine(model, settings, CachePrecision::Full)?;
+        let engine = prepared.engine(model, settings, CachePrecision::Full, time)?;
         for (tokens, document) in &documents[result.documents.len()..] {
             let answers = prepared
                 .runtime
@@ -263,7 +268,7 @@ pub(super) fn measure(
     if run == Run::Trial || !is_valid || result.is_complete() {
         return Ok(());
     }
-    let engine = prepared.engine(model, settings, CachePrecision::EightBit)?;
+    let engine = prepared.engine(model, settings, CachePrecision::EightBit, time)?;
     for (index, (tokens, document)) in documents.iter().enumerate() {
         if result.documents[index].eight_bit.is_some() {
             continue;

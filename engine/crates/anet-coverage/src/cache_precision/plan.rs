@@ -4,7 +4,8 @@
 //! can be anyone's choice.
 
 use super::items::Task;
-use super::record::Record;
+use super::prompt_time::PromptTime;
+use super::record::{Measured, Record};
 use super::settings::{Next, TaskPlan, TaskSettings, Thinking, next};
 use super::tasks::TaskResult;
 use crate::{CoverageError, io_error};
@@ -19,6 +20,12 @@ pub(super) struct Plan {
     pub(super) tasks: Vec<TaskPlan>,
     /// Of the trials the plan follows from.
     pub(super) trials_sha256: String,
+    /// At which the prompts of the trials were written. It is in neither
+    /// digest and is compared by itself: a model that was begun before there
+    /// was a fixed time is measured to its end by the program it was begun
+    /// with, and that one derives the plans of the other models too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) prompt_time: Option<PromptTime>,
 }
 
 /// The tasks a model is measured on: only the two large ones with experts
@@ -50,9 +57,32 @@ pub(super) fn step(record: &Record) -> Result<Step, CoverageError> {
         model_sha256: record.model_sha256.clone(),
         texts_sha256: record.texts_sha256.clone(),
         tasks,
-        trials_sha256: anet_trust::Sha256Digest::of_bytes(&serde_json::to_vec(&record.trials)?)
-            .to_string(),
+        trials_sha256: sha256_of(&trials_without_a_time(record))?,
+        prompt_time: prompt_time_of_the_trials(record)?,
     }))
+}
+
+fn sha256_of(value: &impl Serialize) -> Result<String, CoverageError> {
+    Ok(anet_trust::Sha256Digest::of_bytes(&serde_json::to_vec(value)?).to_string())
+}
+
+fn trials_without_a_time(record: &Record) -> Vec<Measured<TaskResult>> {
+    let mut trials = record.trials.clone();
+    for trial in &mut trials {
+        trial.with.prompt_time = None;
+    }
+    trials
+}
+
+fn prompt_time_of_the_trials(record: &Record) -> Result<Option<PromptTime>, CoverageError> {
+    let mut times = record.trials.iter().map(|trial| &trial.with.prompt_time);
+    let first = times.next().cloned().flatten();
+    if times.any(|time| *time != first) {
+        return Err(CoverageError::Usage(
+            "the record holds trials whose prompts were written at different times".to_string(),
+        ));
+    }
+    Ok(first)
 }
 
 impl Plan {
@@ -61,7 +91,11 @@ impl Plan {
     }
 
     pub(super) fn sha256(&self) -> Result<String, CoverageError> {
-        Ok(anet_trust::Sha256Digest::of_bytes(&self.bytes()?).to_string())
+        let without_a_time = Self {
+            prompt_time: None,
+            ..self.clone()
+        };
+        Ok(anet_trust::Sha256Digest::of_bytes(&without_a_time.bytes()?).to_string())
     }
 
     pub(super) fn write(&self, path: &Path) -> Result<(), CoverageError> {

@@ -7,6 +7,7 @@ use crate::cache_precision::documents::{
     QUESTIONS_OF_A_DOCUMENT, TEST_DOCUMENTS, TEST_PROBLEMS, first_documents,
 };
 use crate::cache_precision::plan::{self, Plan, Step};
+use crate::cache_precision::prompt_time::PromptTime;
 use crate::cache_precision::record::{Measured, Record, Setting};
 use crate::cache_precision::settings::Thinking;
 use crate::cache_precision::tasks::TaskResult;
@@ -53,6 +54,7 @@ pub(in crate::cache_precision) fn measured<T>(figures: T) -> Measured<T> {
             host_expert_layers: None,
             threads: 4,
             date: "2026-12-24".to_string(),
+            prompt_time: Some(PromptTime::on_the_day("2026-12-24".to_string()).unwrap()),
         },
         figures,
     }
@@ -151,7 +153,6 @@ fn stored(name: &str, attention: AttentionKind, has_experts: bool, billions: f64
             divergence: Some(measured(divergence(32_768, 0.001))),
             speed: None,
             ways_of_thinking: vec![Thinking::Off],
-            prompt_tells_the_time: false,
             trials: Vec::new(),
             tasks: Vec::new(),
             limits: Vec::new(),
@@ -357,6 +358,9 @@ fn a_test_that_was_not_asked_as_planned_is_refused() {
     }
     let mut records = whole_set();
     records[0].record.trials.pop();
+    assert!(verdict_of(&records).is_err());
+    let mut records = whole_set();
+    records[0].record.tasks[0].with.prompt_time = None;
     assert!(verdict_of(&records).is_err());
 }
 

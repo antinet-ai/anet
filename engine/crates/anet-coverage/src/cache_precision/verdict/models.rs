@@ -101,7 +101,7 @@ impl<'records> Model<'records> {
                 Step::Trial(..) => None,
             };
             for test in &tests {
-                ensure_as_planned(plan.as_ref(), &test.figures, &name)?;
+                ensure_as_planned(plan.as_ref(), test, &name)?;
                 if !test.with.is_of_a_commit() {
                     missing.push(format!("{name}, by a program built from a commit"));
                 }
@@ -188,14 +188,18 @@ impl<'records> Model<'records> {
 /// A test counts only with the settings its record's trials lead to.
 fn ensure_as_planned(
     plan: Option<&Plan>,
-    test: &TaskResult,
+    test: &Measured<TaskResult>,
     name: &str,
 ) -> Result<(), CoverageError> {
     let is_as_planned = match plan {
         Some(plan) => {
-            test.plan_sha256.as_deref() == Some(plan.sha256()?.as_str())
-                && plan.of_task(test.task).is_some_and(|of_task| {
-                    of_task.settings().any(|settings| settings == test.settings)
+            let figures = &test.figures;
+            figures.plan_sha256.as_deref() == Some(plan.sha256()?.as_str())
+                && test.with.prompt_time == plan.prompt_time
+                && plan.of_task(figures.task).is_some_and(|of_task| {
+                    of_task
+                        .settings()
+                        .any(|settings| settings == figures.settings)
                 })
         }
         None => false,

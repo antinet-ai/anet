@@ -12,6 +12,7 @@ use anet_explain::llm::{FlashAttention, Model};
 use anet_explain::memory::precision::{AttentionKind, CachePrecision, ModelKind, PrecisionReason};
 use anet_explain::memory::{CacheChoice, ContextLayout, context_memory};
 use anet_explain::sampler_config::{SampleStep, SamplerConfig};
+use anet_explain::template_clock::RenderingTime;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -30,12 +31,13 @@ const STATES_OF_OTHER_MODELS: u32 = 3;
 const OWNER: &str = "coverage";
 
 /// An engine that answers one request at a time, with its cache at
-/// `precision`.
+/// `precision` and every prompt written at `time`.
 pub(super) fn start_engine(
     model: &Arc<Model>,
     context_cells: u32,
     longest_answer: u32,
     precision: CachePrecision,
+    time: RenderingTime,
 ) -> Result<ModelEngine, CoverageError> {
     let cache = match precision {
         CachePrecision::Full => CacheChoice::FULL,
@@ -52,7 +54,7 @@ pub(super) fn start_engine(
     };
     let context = context_memory(model.shape(), &layout)
         .map_err(|error| site_error("memory of a stored state", error))?;
-    let engine = ModelEngine::start(
+    let engine = ModelEngine::start_at(
         Arc::clone(model),
         EngineSettings {
             context_cells,
@@ -67,6 +69,7 @@ pub(super) fn start_engine(
             cache,
             completion_only: false,
         },
+        time,
     )
     .map_err(|error| site_error("engine", error_kind(&error)))?;
     let made = engine.cache().precision;
@@ -127,9 +130,8 @@ fn history_of(document: &Document) -> Vec<Message> {
 
 /// The question as the model reads it. A model that goes on from a stored
 /// state only at its end needs one that ends where the questions part. A
-/// letter for each lets them all part at one place, where kinds of questions
-/// with a longer start in common would each need a state, and the store
-/// drops the document's for them.
+/// letter for each lets them all part at one place, so that no state is stored
+/// for a longer start that kinds of questions have in common.
 fn asked(document: &Document, number: usize, question: &Question) -> Result<String, CoverageError> {
     if document.text.is_empty() {
         return Ok(question.text.clone());

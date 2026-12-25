@@ -5,6 +5,7 @@ use super::Options;
 use super::divergence::DivergenceFigure;
 use super::items::Task;
 use super::limits::LimitCheck;
+use super::prompt_time::PromptTime;
 use super::settings::{Thinking, ways_of_thinking};
 use super::speeds::SpeedFigure;
 use super::tasks::TaskResult;
@@ -13,6 +14,7 @@ use crate::build_facts::{UNCOMMITTED, engine_commit, lm_binding_version};
 use crate::speed::site_error;
 use crate::{CoverageError, Loaded, io_error, machine};
 use anet_explain::memory::precision::ModelKind;
+use anet_explain::template_clock::RenderingTime;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -32,6 +34,10 @@ pub(super) struct Setting {
     pub(super) host_expert_layers: Option<u32>,
     pub(super) threads: u32,
     pub(super) date: String,
+    /// None in records of before the fixed time. That program ran no trial
+    /// and no test of a model whose template reads the time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) prompt_time: Option<PromptTime>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -56,9 +62,6 @@ pub(super) struct Record {
     /// How the model may answer about a document, in the order it is tried.
     #[serde(default)]
     pub(super) ways_of_thinking: Vec<Thinking>,
-    /// Whether the chat template writes the time into the prompt.
-    #[serde(default)]
-    pub(super) prompt_tells_the_time: bool,
     /// At full precision alone; the settings of the tasks follow from them.
     #[serde(default)]
     pub(super) trials: Vec<Measured<TaskResult>>,
@@ -95,7 +98,11 @@ fn processor_name() -> Result<String, CoverageError> {
 }
 
 impl Setting {
-    pub(super) fn of(loaded: &Loaded, threads: u32) -> Result<Self, CoverageError> {
+    pub(super) fn of(
+        loaded: &Loaded,
+        threads: u32,
+        prompt_time: PromptTime,
+    ) -> Result<Self, CoverageError> {
         let facts = loaded.model.loaded_facts();
         Ok(Self {
             engine_commit: engine_commit()?,
@@ -107,7 +114,17 @@ impl Setting {
                 .map(|placement| placement.host_expert_layers),
             threads,
             date: chrono::Utc::now().format("%Y-%m-%d").to_string(),
+            prompt_time: Some(prompt_time),
         })
+    }
+
+    pub(super) fn rendering_time(&self) -> Result<RenderingTime, CoverageError> {
+        self.prompt_time
+            .as_ref()
+            .map(PromptTime::rendering_time)
+            .ok_or_else(|| {
+                CoverageError::Usage("the setting has no time for the prompts".to_string())
+            })
     }
 
     pub(super) fn is_of_a_commit(&self) -> bool {
@@ -201,7 +218,6 @@ pub(super) fn record_of(
         speed: None,
         ways_of_thinking: ways_of_thinking(Task::Retrieval, loaded.model.shape(), chat_template)
             .into(),
-        prompt_tells_the_time: chat_template.contains("strftime_now"),
         trials: Vec::new(),
         tasks: Vec::new(),
         limits: Vec::new(),
@@ -220,7 +236,6 @@ pub(super) fn record_of(
     Ok(Record {
         parameters: new.parameters,
         ways_of_thinking: new.ways_of_thinking,
-        prompt_tells_the_time: new.prompt_tells_the_time,
         ..earlier
     })
 }

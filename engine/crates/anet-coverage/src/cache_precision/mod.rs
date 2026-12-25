@@ -11,6 +11,7 @@ mod documents;
 mod items;
 mod limits;
 mod plan;
+mod prompt_time;
 mod reasoning;
 mod record;
 #[cfg(test)]
@@ -29,9 +30,11 @@ use anet_explain::llm::{ComputeDevice, Model};
 use anet_explain::memory::ServingContext;
 use anet_explain::memory::precision::CachePrecision;
 use anet_explain::shared_steps::{KvCacheType, SharedStepContext};
+use anet_explain::template_clock::RenderingTime;
 use documents::Run;
 use items::Task;
-use plan::Step;
+use plan::{Plan, Step};
+use prompt_time::PromptTime;
 use record::{Measured, Record, Setting, record_of, record_path};
 use settings::TaskSettings;
 use std::num::NonZeroU32;
@@ -156,11 +159,13 @@ pub(crate) fn run(arguments: &[String]) -> Result<bool, CoverageError> {
     let options = parse(arguments)?;
     let texts = Texts::read(&options.texts)?;
     texts.ensure_expected()?;
+    let prompt_time = PromptTime::of_the_measurement()?;
+    let time = prompt_time.rendering_time();
     let loaded = load_model(&options)?;
     std::fs::create_dir_all(&options.out).map_err(io_error("create", &options.out))?;
     let path = record_path(&options)?;
     let mut record = record_of(&loaded, &options, &texts, &path)?;
-    let with = Setting::of(&loaded, options.threads)?;
+    let with = Setting::of(&loaded, options.threads, prompt_time)?;
     eprintln!("anet-coverage: measured with {with:?}");
     match options.part {
         Part::Divergence => {
@@ -174,7 +179,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<bool, CoverageError> {
             }
         }
         Part::Speed => {
-            let figures = speeds::measure(&loaded.model)?;
+            let figures = speeds::measure(&loaded.model, time)?;
             let chart = path.with_extension("speed.svg");
             std::fs::write(
                 &chart,
@@ -185,7 +190,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<bool, CoverageError> {
             record.write(&path)?;
         }
         Part::Check => {
-            check_questions(&loaded, &texts, &record)?;
+            check_questions(&loaded, &texts, &record, time)?;
             return Ok(true);
         }
         Part::Settings => settle(&loaded, &texts, &mut record, &with, &path)?,
@@ -202,7 +207,12 @@ pub(crate) fn run(arguments: &[String]) -> Result<bool, CoverageError> {
 const ADDED_DOCUMENTS_CHECKED: usize = 20;
 
 /// Asks nothing and tells whether a later part would be refused.
-fn check_questions(loaded: &Loaded, texts: &Texts, record: &Record) -> Result<(), CoverageError> {
+fn check_questions(
+    loaded: &Loaded,
+    texts: &Texts,
+    record: &Record,
+    time: RenderingTime,
+) -> Result<(), CoverageError> {
     for task in plan::tasks_of(record.kind) {
         for difficulty in settings::difficulties(*task).0 {
             for thinking in record.ways_of_thinking(*task) {
@@ -215,7 +225,7 @@ fn check_questions(loaded: &Loaded, texts: &Texts, record: &Record) -> Result<()
                     documents: documents::first_documents(*task) + ADDED_DOCUMENTS_CHECKED,
                 };
                 for run in [Run::Trial, test] {
-                    tasks::check(&loaded.model, texts, *task, settings, run)?;
+                    tasks::check(&loaded.model, texts, *task, settings, run, time)?;
                 }
             }
         }
@@ -234,15 +244,19 @@ fn ensure_named_by_the_spec(record: &Record) -> Result<(), CoverageError> {
     )))
 }
 
-/// Answers of two days would differ by their prompts and not only by the
-/// precision, and a document would be read again after midnight.
-fn ensure_the_prompt_stays_the_same(record: &Record) -> Result<(), CoverageError> {
-    if !record.prompt_tells_the_time {
+/// Answers whose prompts tell different days would differ by more than the
+/// precision, so trials, plan and tests all have one time.
+fn ensure_the_time_of(
+    what: &str,
+    asked_at: Option<&PromptTime>,
+    with: &Setting,
+) -> Result<(), CoverageError> {
+    if asked_at == with.prompt_time.as_ref() {
         return Ok(());
     }
     Err(CoverageError::Usage(format!(
-        "the chat template of {} writes the time into the prompt, and the engine cannot be given a fixed one yet",
-        record.model_file
+        "the prompts of {what} were written at another time ({asked_at:?}) than this program writes them at ({:?})",
+        with.prompt_time
     )))
 }
 
@@ -255,6 +269,31 @@ fn ensure_committed(with: &Setting) -> Result<(), CoverageError> {
     ))
 }
 
+/// Whether trials asked with this setting may be added to the record, and
+/// the time their prompts are written at.
+fn ensure_trials_go_on(record: &Record, with: &Setting) -> Result<RenderingTime, CoverageError> {
+    ensure_committed(with)?;
+    ensure_named_by_the_spec(record)?;
+    for trial in &record.trials {
+        ensure_the_time_of("an earlier trial", trial.with.prompt_time.as_ref(), with)?;
+    }
+    with.rendering_time()
+}
+
+/// The plan of the record's trials, where tests may be asked under it with
+/// this setting, and the time their prompts are written at.
+fn plan_to_ask(
+    record: &Record,
+    with: &Setting,
+    path: &Path,
+) -> Result<(Plan, RenderingTime), CoverageError> {
+    ensure_committed(with)?;
+    ensure_named_by_the_spec(record)?;
+    let plan = plan::settled_plan(record, path)?;
+    ensure_the_time_of("the plan", plan.prompt_time.as_ref(), with)?;
+    Ok((plan, with.rendering_time()?))
+}
+
 /// Runs the trials the record asks for one after the other, and writes the
 /// plan they lead to.
 fn settle(
@@ -264,9 +303,7 @@ fn settle(
     with: &Setting,
     path: &Path,
 ) -> Result<(), CoverageError> {
-    ensure_committed(with)?;
-    ensure_named_by_the_spec(record)?;
-    ensure_the_prompt_stays_the_same(record)?;
+    let time = ensure_trials_go_on(record, with)?;
     loop {
         let (task, settings) = match plan::step(record)? {
             Step::Trial(task, settings) => (task, settings),
@@ -303,10 +340,17 @@ fn settle(
             record.trials.len() - 1
         });
         let mut result = record.trials[index].figures.clone();
-        tasks::measure(&loaded.model, texts, Run::Trial, &mut result, |result| {
-            record.trials[index].figures = result.clone();
-            record.write(path)
-        })?;
+        tasks::measure(
+            &loaded.model,
+            texts,
+            Run::Trial,
+            time,
+            &mut result,
+            |result| {
+                record.trials[index].figures = result.clone();
+                record.write(path)
+            },
+        )?;
     }
 }
 
@@ -364,10 +408,7 @@ fn measure_task(
     with: Setting,
     path: &Path,
 ) -> Result<(), CoverageError> {
-    ensure_committed(&with)?;
-    ensure_named_by_the_spec(record)?;
-    ensure_the_prompt_stays_the_same(record)?;
-    let plan = plan::settled_plan(record, path)?;
+    let (plan, time) = plan_to_ask(record, &with, path)?;
     let plan_sha256 = plan.sha256()?;
     let documents = if options.with_added_items {
         verdict::documents_with_added(&options.out, task)?
@@ -389,6 +430,7 @@ fn measure_task(
             &loaded.model,
             texts,
             Run::Test { documents },
+            time,
             &mut result,
             |result| {
                 record.tasks[index].figures = result.clone();

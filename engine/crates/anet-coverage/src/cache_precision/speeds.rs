@@ -9,6 +9,7 @@ use crate::speed::{
 };
 use anet_explain::llm::Model;
 use anet_explain::memory::precision::CachePrecision;
+use anet_explain::template_clock::RenderingTime;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -24,7 +25,10 @@ pub(super) struct SpeedFigure {
     written_tokens_per_second: Summary,
 }
 
-pub(super) fn measure(model: &Arc<Model>) -> Result<Vec<SpeedFigure>, CoverageError> {
+pub(super) fn measure(
+    model: &Arc<Model>,
+    time: RenderingTime,
+) -> Result<Vec<SpeedFigure>, CoverageError> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -34,7 +38,7 @@ pub(super) fn measure(model: &Arc<Model>) -> Result<Vec<SpeedFigure>, CoverageEr
     for depth in DEPTHS {
         for precision in [CachePrecision::Full, CachePrecision::EightBit] {
             let cells = depth + 2 * CONTEXT_MARGIN + DECODED_TOKENS;
-            let engine = start_engine(model, cells, DECODED_TOKENS, precision)?;
+            let engine = start_engine(model, cells, DECODED_TOKENS, precision, time)?;
             let timings = runtime.block_on(async {
                 let prompt = prompt_of_depth(&engine, depth, PLAIN_INSTRUCTION).await?;
                 let mut timings = Vec::with_capacity(RUNS_PER_FIGURE);
