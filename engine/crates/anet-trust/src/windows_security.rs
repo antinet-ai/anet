@@ -339,6 +339,12 @@ pub(crate) fn link_count(handle: &impl AsRawHandle) -> io::Result<u32> {
     Ok(information.nNumberOfLinks)
 }
 
+/// Whether the open file or directory is owned by the account this process
+/// runs as.
+pub fn belongs_to_this_account(handle: &impl AsRawHandle) -> io::Result<bool> {
+    Ok(read_security(handle)?.owner_sid == current_account_sid()?)
+}
+
 pub(crate) fn read_security(handle: &impl AsRawHandle) -> io::Result<SecurityInfo> {
     let mut owner: PSID = null_mut();
     let mut dacl: *mut ACL = null_mut();

@@ -278,6 +278,23 @@ fn a_connection_is_open_to_changes_only_as_it_is_set() {
     set(only(&site.fixture.configure_admin), true);
     assert!(!is_open(PRIVATE_FOLDER));
     set(only(operator), true);
+    // A rule of the site that keeps a person from the connection keeps them from its changes.
+    let rule = format!(
+        "@id(\"not-notes\")\nforbid(principal == Person::{:?}, action == Action::\"UseConnection\", resource);",
+        operator.principal()
+    );
+    let security_admin = &site.fixture.security_admin;
+    let may_decide = || {
+        let place = PRIVATE_FOLDER.as_ref();
+        let may = control.may_decide_on_change(operator, "notes", place);
+        let asked = control.authorize_change(operator, "notes", place);
+        assert_eq!(may.unwrap(), asked.is_ok());
+        asked.is_ok()
+    };
+    assert!(is_open(PRIVATE_FOLDER) && may_decide());
+    control.set_site_policies(security_admin, &rule).unwrap();
+    assert!(!is_open(PRIVATE_FOLDER) && !may_decide());
+    control.set_site_policies(security_admin, "").unwrap();
     assert!(control.has_person(&person).unwrap());
     control
         .remove_principal(&site.fixture.security_admin, operator.principal())

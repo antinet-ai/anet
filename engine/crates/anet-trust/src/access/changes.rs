@@ -4,6 +4,7 @@
 use super::actions::{Action, Resource, ResourceEntity};
 use super::connections::Connection;
 use super::policy::Outcome;
+use super::principals::PrincipalRecord;
 use super::roles::PrincipalKind;
 use super::sessions::Session;
 use super::{AccessControl, SOURCE, State};
@@ -11,6 +12,9 @@ use crate::Sha256Digest;
 use crate::errors::AccessError;
 use crate::security_log::{SecurityEvent, SecurityEventKind};
 use std::path::Path;
+
+/// What a person needs on a connection to decide on a change to it.
+const TO_CHANGE: [Action; 2] = [Action::UseConnection, Action::ApproveChange];
 
 /// One change as the log keeps it: no path, no file or table, no contents.
 #[derive(Clone, Copy, Debug)]
@@ -61,15 +65,8 @@ impl AccessControl {
             let Some(principal) = state.principals.get(&summary.name) else {
                 return Ok(false);
             };
-            let outcome = self.engine.decide(
-                &state.policies,
-                principal,
-                Action::ApproveChange,
-                &connected.to_entity(connection, &state.principals),
-                None,
-                self.clock.now(),
-            )?;
-            return Ok(matches!(outcome, Outcome::Allowed { .. }));
+            let resource = connected.to_entity(connection, &state.principals);
+            return self.are_allowed(&state, principal, &TO_CHANGE, &resource);
         }
         Ok(false)
     }
@@ -90,17 +87,35 @@ impl AccessControl {
             .principals
             .get(session.principal())
             .ok_or_else(|| AccessError::UnknownPrincipal(session.principal().to_string()))?;
-        let (action, resource) = match connection_to(&state, connection, place) {
-            Some(connected) => (
-                Action::ApproveChange,
-                connected.to_entity(connection, &state.principals),
-            ),
-            None => (Action::ManageConnections, ResourceEntity::Engine),
-        };
-        let outcome =
-            self.engine
-                .decide(&state.policies, principal, action, &resource, None, now)?;
-        Ok(matches!(outcome, Outcome::Allowed { .. }))
+        match connection_to(&state, connection, place) {
+            Some(connected) => {
+                let resource = connected.to_entity(connection, &state.principals);
+                self.are_allowed(&state, principal, &TO_CHANGE, &resource)
+            }
+            None => {
+                let manages = [Action::ManageConnections];
+                self.are_allowed(&state, principal, &manages, &ResourceEntity::Engine)
+            }
+        }
+    }
+
+    fn are_allowed(
+        &self,
+        state: &State,
+        principal: &PrincipalRecord,
+        actions: &[Action],
+        resource: &ResourceEntity,
+    ) -> Result<bool, AccessError> {
+        for &action in actions {
+            let now = self.clock.now();
+            let outcome =
+                self.engine
+                    .decide(&state.policies, principal, action, resource, None, now)?;
+            if !matches!(outcome, Outcome::Allowed { .. }) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// As [`Self::may_decide_on_change`], for a caller who asked. Where the
@@ -114,11 +129,9 @@ impl AccessControl {
     ) -> Result<(), AccessError> {
         let is_connected = connection_to(&self.lock_state(), connection, place).is_some();
         if is_connected {
-            self.authorize(
-                session,
-                Action::ApproveChange,
-                Resource::Connection(connection),
-            )?;
+            for action in TO_CHANGE {
+                self.authorize(session, action, Resource::Connection(connection))?;
+            }
         } else {
             self.authorize(session, Action::ManageConnections, Resource::Engine)?;
         }
