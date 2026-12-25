@@ -3134,7 +3134,7 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
     try {
         LOG_DBG("%s: using differential autoparser\n", __func__);
         struct autoparser::autoparser autoparser;
-        autoparser.analyze_template(tmpl);
+        autoparser.analyze_template(tmpl, params.now);
         auto auto_params = autoparser::peg_generator::generate_parser(tmpl, params, autoparser);
 
         common_chat_msg_delimiters delimiters;

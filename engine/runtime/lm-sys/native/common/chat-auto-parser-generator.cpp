@@ -34,7 +34,7 @@ common_chat_params peg_generator::generate_parser(const common_chat_template &  
                                                   const struct generation_params & inputs) {
     // Run differential analysis to extract template structure
     struct autoparser autoparser;
-    autoparser.analyze_template(tmpl);
+    autoparser.analyze_template(tmpl, inputs.now);
     return generate_parser(tmpl, inputs, autoparser);
 }
 

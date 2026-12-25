@@ -21,7 +21,12 @@ class common_chat_peg_builder;
 // ============================================================================
 // Parameters for template application (low-level, used by diff analysis)
 // ============================================================================
+// What a trial rendering is made from. Trial renderings are compared with one another and their
+// markers with the conversation's own text, so all of them take the time the conversation has.
 struct template_params {
+    explicit template_params(std::chrono::system_clock::time_point now) : now(now) {}
+
+    std::chrono::system_clock::time_point now;
     json                messages;
     json                tools;
     bool                add_generation_prompt = false;
@@ -247,9 +252,10 @@ struct analyze_base {
 
   protected:
     const common_chat_template * tmpl = nullptr;
+    std::chrono::system_clock::time_point now;
 
     analyze_base() = default;
-    explicit analyze_base(const common_chat_template & tmpl) : tmpl(&tmpl) {}
+    analyze_base(const common_chat_template & tmpl, std::chrono::system_clock::time_point now) : tmpl(&tmpl), now(now) {}
 };
 
 // ============================================================================
@@ -263,7 +269,7 @@ struct analyze_reasoning : analyze_base {
     std::string end;    // e.g., "</think>", "[BEGIN FINAL RESPONSE]", "<|END_THINKING|>"
 
     analyze_reasoning() = default;
-    analyze_reasoning(const common_chat_template & tmpl, bool supports_tools);
+    analyze_reasoning(const common_chat_template & tmpl, std::chrono::system_clock::time_point now, bool supports_tools);
     analyze_reasoning(std::string start_, std::string end_) : start(std::move(start_)), end(std::move(end_)) {}
 
     common_peg_parser build_parser(parser_build_context & ctx) const override;
@@ -292,7 +298,7 @@ struct analyze_content : analyze_base {
     bool requires_nonnull_content = false;
 
     analyze_content() = default;
-    analyze_content(const common_chat_template & tmpl, const analyze_reasoning & reasoning);
+    analyze_content(const common_chat_template & tmpl, std::chrono::system_clock::time_point now, const analyze_reasoning & reasoning);
 
     common_peg_parser build_parser(parser_build_context & ctx) const override;
 
@@ -312,6 +318,7 @@ struct analyze_tools : analyze_base {
 
     analyze_tools() = default;
     analyze_tools(const common_chat_template & tmpl,
+                  std::chrono::system_clock::time_point now,
                   const jinja::caps &          caps,
                   const analyze_reasoning &    reasoning);
 
@@ -397,11 +404,11 @@ struct autoparser {
     autoparser() = default;
 
     // Find the starting marker for the user message and assistant message
-    std::string detect_user_start_marker(const common_chat_template & tmpl);
-    std::string detect_assistant_start_marker(const common_chat_template & tmpl);
+    std::string detect_user_start_marker(const common_chat_template & tmpl, std::chrono::system_clock::time_point now);
+    std::string detect_assistant_start_marker(const common_chat_template & tmpl, std::chrono::system_clock::time_point now);
 
     // Run full differential analysis on a template
-    void analyze_template(const common_chat_template & tmpl);
+    void analyze_template(const common_chat_template & tmpl, std::chrono::system_clock::time_point now);
 
     // Build the PEG parser for this template
     common_peg_arena build_parser(const generation_params & inputs, const std::string & generation_prompt) const;

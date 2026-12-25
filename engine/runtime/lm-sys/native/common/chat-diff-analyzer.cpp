@@ -246,13 +246,13 @@ static std::string mode_to_str(T mode) {
     return os.str();
 }
 
-void autoparser::analyze_template(const common_chat_template & tmpl) {
+void autoparser::analyze_template(const common_chat_template & tmpl, std::chrono::system_clock::time_point now) {
     jinja_caps = tmpl.original_caps();
-    reasoning = analyze_reasoning(tmpl, jinja_caps.supports_tool_calls);
-    content = analyze_content(tmpl, reasoning);
-    tools = analyze_tools(jinja_caps.supports_tool_calls ? analyze_tools(tmpl, jinja_caps, reasoning) : analyze_tools());
-    assistant_start = detect_assistant_start_marker(tmpl);
-    user_start = detect_user_start_marker(tmpl);
+    reasoning = analyze_reasoning(tmpl, now, jinja_caps.supports_tool_calls);
+    content = analyze_content(tmpl, now, reasoning);
+    tools = analyze_tools(jinja_caps.supports_tool_calls ? analyze_tools(tmpl, now, jinja_caps, reasoning) : analyze_tools());
+    assistant_start = detect_assistant_start_marker(tmpl, now);
+    user_start = detect_user_start_marker(tmpl, now);
     collect_preserved_tokens();
 
     for (auto & workaround : workarounds) {
@@ -336,7 +336,7 @@ void autoparser::collect_preserved_tokens() {
     add_token(tools.call_id.suffix);
 }
 
-std::string autoparser::detect_assistant_start_marker(const common_chat_template & tmpl) {
+std::string autoparser::detect_assistant_start_marker(const common_chat_template & tmpl, std::chrono::system_clock::time_point now) {
     json user_msg = json{
         { "role",    "user"   },
         { "content", USER_MSG }
@@ -347,7 +347,7 @@ std::string autoparser::detect_assistant_start_marker(const common_chat_template
         { "content", ASSISTANT_MSG }
     };
 
-    template_params params;
+    template_params params(now);
     params.messages              = json::array({ user_msg });
     params.add_generation_prompt = false;
     params.enable_thinking       = true;
@@ -378,7 +378,7 @@ std::string autoparser::detect_assistant_start_marker(const common_chat_template
     return trim_whitespace(ast_prefix);
 }
 
-std::string autoparser::detect_user_start_marker(const common_chat_template & tmpl) {
+std::string autoparser::detect_user_start_marker(const common_chat_template & tmpl, std::chrono::system_clock::time_point now) {
     json user_msg = json{
         { "role",    "user"   },
         { "content", USER_MSG }
@@ -394,7 +394,7 @@ std::string autoparser::detect_user_start_marker(const common_chat_template & tm
         { "content", USER_MSG_TWO }
     };
 
-    template_params params;
+    template_params params(now);
     params.messages              = json::array({});
     params.add_generation_prompt = false;
     params.enable_thinking       = true;
@@ -450,8 +450,8 @@ std::string autoparser::detect_user_start_marker(const common_chat_template & tm
     return trim_whitespace(result.str());
 }
 
-analyze_reasoning::analyze_reasoning(const common_chat_template & tmpl, bool supports_tools)
-    : analyze_base(tmpl) {
+analyze_reasoning::analyze_reasoning(const common_chat_template & tmpl, std::chrono::system_clock::time_point now, bool supports_tools)
+    : analyze_base(tmpl, now) {
     LOG_DBG(ANSI_PURPLE "=== Starting differential analysis ===\n" ANSI_RESET);
     LOG_DBG(ANSI_ORANGE "Phase 1: Reasoning analysis\n" ANSI_RESET);
 
@@ -479,7 +479,7 @@ void analyze_reasoning::compare_reasoning_presence() {
         { "reasoning_content", THINKING_CONTENT           }
     };
 
-    template_params params;
+    template_params params(now);
     params.messages              = json::array({ user_msg, assistant_no_reasoning });
     params.add_generation_prompt = false;
     params.enable_thinking       = true;
@@ -527,7 +527,7 @@ void analyze_reasoning::compare_thinking_enabled() {
         { "content", USER_MSG }
     };
 
-    template_params params;
+    template_params params(now);
     params.messages              = json::array({ user_msg });
     params.add_generation_prompt = true;
     params.enable_thinking       = false;
@@ -620,7 +620,7 @@ void analyze_reasoning::compare_reasoning_scope() {
          json::array({ build_tool_call(FUN_FIRST, json{ { ARG_FIRST, "VVVV" }, { ARG_SECOND, "XXXX" } }) }) }
     };
 
-    template_params params;
+    template_params params(now);
     params.messages              = json::array({ user_msg, assistant_reasoning_content });
     params.tools                 = tools;
     params.add_generation_prompt = false;
@@ -666,8 +666,8 @@ void analyze_reasoning::compare_reasoning_scope() {
     }
 }
 
-analyze_content::analyze_content(const common_chat_template & tmpl, const analyze_reasoning & reasoning)
-    : analyze_base(tmpl) {
+analyze_content::analyze_content(const common_chat_template & tmpl, std::chrono::system_clock::time_point now, const analyze_reasoning & reasoning)
+    : analyze_base(tmpl, now) {
     LOG_DBG(ANSI_ORANGE "Phase 2: Content analysis\n" ANSI_RESET);
 
     json assistant_content_only = json{
@@ -687,7 +687,7 @@ analyze_content::analyze_content(const common_chat_template & tmpl, const analyz
         { "reasoning_content", THINKING_CONTENT }
     };
 
-    template_params params_content_only;
+    template_params params_content_only(now);
     params_content_only.messages              = json::array({ user_msg, assistant_content_only });
     params_content_only.add_generation_prompt = false;
     params_content_only.enable_thinking       = true;
@@ -758,9 +758,10 @@ bool analyze_content::is_always_wrapped() const {
 }
 
 analyze_tools::analyze_tools(const common_chat_template & tmpl,
+                             std::chrono::system_clock::time_point now,
                              const jinja::caps &          caps,
                              const analyze_reasoning &    reasoning)
-    : analyze_base(tmpl) {
+    : analyze_base(tmpl, now) {
     LOG_DBG(ANSI_ORANGE "Phase 3: Tool call analysis\n" ANSI_RESET);
 
     analyze_tool_calls(reasoning, caps.supports_parallel_tool_calls);
@@ -794,7 +795,7 @@ void analyze_tools::analyze_tool_calls(const analyze_reasoning & reasoning, bool
         { "tool_calls", json::array({ first_tool_call }) }
     };
 
-    template_params params;
+    template_params params(now);
     params.messages              = json::array({ user_msg, assistant_no_tools });
     params.tools                 = tools;
     params.add_generation_prompt = false;
@@ -890,7 +891,7 @@ void analyze_tools::analyze_json_native_parallel_calls() {
         { "tool_calls", json::array({ first_tool_call, second_tool_call }) }
     };
 
-    template_params params;
+    template_params params(now);
     params.messages              = json::array({ user_msg, assistant_one_tool });
     params.tools                 = tools;
     params.add_generation_prompt = false;
@@ -1049,7 +1050,7 @@ void analyze_tools::check_per_call_markers() {
         { "tool_calls", json::array({ first_tool_call, second_tool_call }) }
     };
 
-    template_params params;
+    template_params params(now);
     params.messages              = json::array({ user_msg, assistant_one_tool });
     params.tools                 = tools;
     params.add_generation_prompt = false;
@@ -1110,7 +1111,7 @@ void analyze_tools::extract_function_markers() {
         { "tool_calls", json::array({ second_tool_call }) }
     };
 
-    template_params params;
+    template_params params(now);
     params.messages              = json::array({ user_msg, assistant_foofoo });
     params.tools                 = tools;
     params.add_generation_prompt = false;
@@ -1253,7 +1254,7 @@ void analyze_tools::extract_argument_name_markers() {
         { "tool_calls", json::array({ first_tool_call_other_arg }) }
     };
 
-    template_params params;
+    template_params params(now);
     params.messages              = json::array({ user_msg, assistant_first_arg });
     params.tools                 = tools;
     params.add_generation_prompt = false;
@@ -1327,7 +1328,7 @@ void analyze_tools::extract_argument_value_markers() {
         { "tool_calls", json::array({ first_tool_call_one_arg_other_val }) }
     };
 
-    template_params params;
+    template_params params(now);
     params.messages              = json::array({ user_msg, assistant_val_X });
     params.tools                 = tools;
     params.add_generation_prompt = false;
@@ -1392,7 +1393,7 @@ void analyze_tools::extract_argument_separator() {
         { "tool_calls", json::array({ first_tool_call }) }
     };
 
-    template_params params;
+    template_params params(now);
     params.messages              = json::array({ user_msg, assistant_one_arg });
     params.tools                 = tools;
     params.add_generation_prompt = false;
@@ -1427,7 +1428,7 @@ void analyze_tools::extract_args_markers() {
         { "tool_calls", json::array({ first_tool_call_one_arg }) }
     };
 
-    template_params params;
+    template_params params(now);
     params.messages              = json::array({ user_msg, assistant_no_args });
     params.tools                 = tools;
     params.add_generation_prompt = false;
@@ -1488,7 +1489,7 @@ void analyze_tools::extract_call_id_markers() {
         { "tool_calls", json::array({ first_tool_call_alt_id }) }
     };
 
-    template_params params;
+    template_params params(now);
     params.messages              = json::array({ user_msg, assistant_id1 });
     params.tools                 = tools;
     params.add_generation_prompt = false;

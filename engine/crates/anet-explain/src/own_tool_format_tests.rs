@@ -142,3 +142,50 @@ fn a_folder_of_templates_is_read_without_ending_the_process() {
     }
     println!("{} templates", names.len());
 }
+
+/// [`WITH_TOOLS`] with the time to the second in front of the conversation
+/// and in the marker of every call.
+fn with_the_time() -> String {
+    let marker = "'\\n<tool_call>\\n{\"name\"";
+    assert_eq!(WITH_TOOLS.matches(marker).count(), 1);
+    let dated = WITH_TOOLS.replace(
+        marker,
+        "'\\n<tool_call at=' + strftime_now('%H%M%S') + '>\\n{\"name\"",
+    );
+    format!("{{{{- strftime_now('%H:%M:%S') }}}}\n{dated}")
+}
+
+fn required_calls_at(format: &OwnToolFormat, time: RenderingTime) -> RenderedConversation {
+    let settings = TemplateSettings {
+        clock: TemplateClock::at(time),
+        ..TemplateSettings::none()
+    };
+    format
+        .rendered(
+            &trial_messages(),
+            &trial_tools(),
+            Choice::Required,
+            false,
+            &settings,
+        )
+        .expect("the conversation is rendered")
+}
+
+/// specs/0176, RDO-6: the library learns how a call is written from trial
+/// renderings of its own. They take the request's time too, so what binds
+/// a call is what the template writes in this conversation. With a time of
+/// its own each, two of them differed where the second changed between
+/// them, and a model then lost its tool format or did not start.
+#[test]
+fn the_librarys_own_renderings_take_the_time_of_the_request() {
+    let format = OwnToolFormat::of(&with_the_time(), "", "<|im_end|>").expect("a tool format");
+    for seconds in [1_000_000_000, 1_000_003_723] {
+        let time = RenderingTime::from_seconds(seconds);
+        let written = time.written_as("%H%M%S").expect("a time");
+        let grammar = required_calls_at(&format, time).grammar;
+        assert!(
+            grammar.contains(&written),
+            "the grammar does not hold {written}: {grammar}"
+        );
+    }
+}
