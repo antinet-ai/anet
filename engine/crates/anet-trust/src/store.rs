@@ -14,6 +14,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub const TEMPORARY_SUFFIX: &str = ".tmp";
 const SECURITY_EVENT_SOURCE: &str = env!("CARGO_PKG_NAME");
 
 const BUNDLES_DIRECTORY: &str = "bundles";
@@ -1160,7 +1161,8 @@ pub fn create_private_folder(path: &Path) -> Result<(), StoreError> {
     create_private_directory(path)
 }
 
-fn create_private_directory_if_missing(path: &Path) -> Result<(), StoreError> {
+/// As [`create_private_folder`], where it may be there already.
+pub fn create_private_directory_if_missing(path: &Path) -> Result<(), StoreError> {
     if path_exists(path)? {
         return Ok(());
     }
@@ -1192,6 +1194,26 @@ pub(crate) fn open_or_create_private_file(path: &Path) -> Result<fs::File, Store
     options.create(true).truncate(false).write(true);
     set_private_file_mode(&mut options);
     options.open(path).map_err(io_error("open", path))
+}
+
+/// Writes a file of a private directory whole: a private temporary file,
+/// synced, then renamed over the old one.
+pub fn write_private_file(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
+    let path = directory.join(name);
+    let temporary = directory.join(format!("{name}{TEMPORARY_SUFFIX}"));
+    // A temporary file left by a cut-off write is ours to replace.
+    match fs::remove_file(&temporary) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => return Err(io_error("remove", &temporary)(source)),
+    }
+    let mut file = create_private_file(&temporary)?;
+    std::io::Write::write_all(&mut file, bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(io_error("write", &temporary))?;
+    drop(file);
+    fs::rename(&temporary, &path).map_err(io_error("rename into place", &path))?;
+    sync_directory(directory)
 }
 
 #[cfg(windows)]

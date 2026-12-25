@@ -10,7 +10,6 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub(crate) const PRINCIPALS_FILE: &str = "principals.json";
@@ -20,7 +19,6 @@ pub(crate) const BINDINGS_FILE: &str = "bindings.json";
 pub(crate) const CONNECTIONS_FILE: &str = "connections.json";
 pub(crate) const EDITOR_FILE: &str = "editor.json";
 const LOCK_FILE: &str = "access.lock";
-const TEMPORARY_SUFFIX: &str = ".tmp";
 const TAGGED_FORMAT_VERSION: u32 = 1;
 
 /// The on-disk form of every store file: the tag sits with the content so
@@ -95,23 +93,8 @@ impl AccessStore {
             content: BASE64.encode(content),
         };
         let bytes = serde_json::to_vec_pretty(&tagged).map_err(AccessError::Serialize)?;
-        let path = self.directory.join(name);
-        let temporary = self.directory.join(format!("{name}{TEMPORARY_SUFFIX}"));
-        // A temporary file left by a cut-off write is ours to replace.
-        match fs::remove_file(&temporary) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(source) => return Err(io_error("remove", &temporary)(source)),
-        }
-        let mut file =
-            store::create_private_file(&temporary).map_err(protection_error(&temporary))?;
-        file.write_all(&bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(io_error("write", &temporary))?;
-        drop(file);
-        fs::rename(&temporary, &path).map_err(io_error("rename into place", &path))?;
-        store::sync_directory(&self.directory).map_err(protection_error(&self.directory))?;
-        Ok(())
+        store::write_private_file(&self.directory, name, &bytes)
+            .map_err(protection_error(&self.directory.join(name)))
     }
 }
 

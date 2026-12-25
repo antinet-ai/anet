@@ -8,7 +8,7 @@ use aws_lc_rs::rand;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
-pub(crate) fn seal(
+pub fn seal(
     key: &LessSafeKey,
     aad: &[u8],
     plaintext: &[u8],
@@ -27,7 +27,7 @@ pub(crate) fn seal(
 
 /// Opens what `seal` produced; any change to the bytes or the associated
 /// data makes the tag fail and returns `None`.
-pub(crate) fn open(key: &LessSafeKey, aad: &[u8], sealed: &str) -> Option<Vec<u8>> {
+pub fn open(key: &LessSafeKey, aad: &[u8], sealed: &str) -> Option<Vec<u8>> {
     let bytes = BASE64.decode(sealed).ok()?;
     if bytes.len() < NONCE_LEN {
         return None;

@@ -10,7 +10,7 @@ mod decision_index;
 pub mod errors;
 mod keys;
 pub mod records;
-mod sealing;
+pub mod sealing;
 pub mod store;
 
 pub use errors::RecordsError;
