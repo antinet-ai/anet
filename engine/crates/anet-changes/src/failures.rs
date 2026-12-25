@@ -41,6 +41,8 @@ pub enum DecisionError {
     OtherDigest(u64),
     #[error("the place of the change now leads to something else, so nothing was changed")]
     LeadsElsewhere,
+    #[error("the place of the change cannot be reached ({0}), so nothing was changed")]
+    PlaceUnreachable(std::io::ErrorKind),
     #[error(transparent)]
     NotMade(ChangeFailure),
     #[error(transparent)]

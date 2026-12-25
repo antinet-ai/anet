@@ -65,8 +65,12 @@ pub enum ChangeFailure {
         /// Files that hold what another program wrote at that very moment.
         kept: Vec<String>,
     },
-    #[error("it could not be made, and nothing was changed: {0}")]
-    Failed(String),
+    #[error("it could not be made, and nothing was changed: {}{reason}", file.as_ref().map(|file| format!("{file}: ")).unwrap_or_default())]
+    Failed {
+        file: Option<String>,
+        /// Names no file, so that it can be logged.
+        reason: String,
+    },
     #[error("it was made only in part, and taking that back failed")]
     Mixed(Vec<PlaceState>),
 }

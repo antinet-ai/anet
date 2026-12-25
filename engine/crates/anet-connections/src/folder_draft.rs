@@ -170,16 +170,21 @@ impl FolderDraft {
         };
         let text = text.ok_or(CallError::NoSuchFile)?;
         let edited = with_passage_replaced(&text, &old_text, &new_text)?;
+        let is_as_at_first = before.as_ref() == Some(&edited.text);
         self.keep(FileChange {
             file: file.clone(),
             before,
             after: Some(edited.text),
         })?;
         Ok(CallResult {
-            text: format!(
-                "Line {} of {file} is changed as you asked. {PREPARED}",
-                edited.first_line
-            ),
+            text: if is_as_at_first {
+                format!("With this, {file} is as it was before, so nothing in it will change.")
+            } else {
+                format!(
+                    "Line {} of {file} is changed as you asked. {PREPARED}",
+                    edited.first_line
+                )
+            },
             sources: vec![Source::FileLines {
                 file,
                 first_line: edited.first_line,

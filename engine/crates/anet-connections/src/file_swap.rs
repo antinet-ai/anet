@@ -32,7 +32,7 @@ pub(crate) fn remove_ours(folder: &Dir, name: &str) -> io::Result<()> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         #[cfg(target_os = "macos")]
         Err(error) if error.kind() == ErrorKind::PermissionDenied => {
-            on_unix::clear_access_list(folder, name)?;
+            on_unix::clear_access_list(&folder.open(name)?)?;
             folder.remove_file(name)
         }
         removed => removed,
@@ -85,6 +85,13 @@ mod on_unix {
                 "its owner and permissions cannot be kept",
             ));
         }
+        #[cfg(target_os = "macos")]
+        if access_list(original)? != access_list(new)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "its access list cannot be kept",
+            ));
+        }
         Ok(())
     }
 
@@ -94,6 +101,10 @@ mod on_unix {
             CopyfileFlags, Timespec, Timestamps, UTIME_NOW, copyfile_state_alloc,
             copyfile_state_free, fcopyfile, futimens,
         };
+        // The copy below adds to what the new file took over from its folder.
+        if access_list(new)?.is_some() {
+            clear_access_list(new)?;
+        }
         let flags = CopyfileFlags::STAT | CopyfileFlags::ACL | CopyfileFlags::XATTR;
         let state = copyfile_state_alloc()?;
         // SAFETY: the state was allocated above and is freed once, after its only use.
@@ -118,7 +129,7 @@ mod on_unix {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn clear_access_list(folder: &Dir, name: &str) -> io::Result<()> {
+    pub(super) fn clear_access_list(file: &File) -> io::Result<()> {
         use std::ffi::{c_int, c_void};
         use std::os::fd::AsRawFd;
         unsafe extern "C" {
@@ -126,7 +137,6 @@ mod on_unix {
             fn acl_set_fd(fd: c_int, acl: *mut c_void) -> c_int;
             fn acl_free(object: *mut c_void) -> c_int;
         }
-        let file = folder.open(name)?;
         // SAFETY: the list is checked, given to an open file and freed once.
         unsafe {
             let empty = acl_init(0);
@@ -141,6 +151,40 @@ mod on_unix {
             }
         }
         Ok(())
+    }
+
+    /// The file's access list in words, or `None` where it has none.
+    #[cfg(target_os = "macos")]
+    fn access_list(file: &File) -> io::Result<Option<String>> {
+        use rustix::io::Errno;
+        use std::ffi::{CStr, c_char, c_int, c_void};
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn acl_get_fd_np(fd: c_int, kind: c_int) -> *mut c_void;
+            fn acl_to_text(acl: *mut c_void, length: *mut isize) -> *mut c_char;
+            fn acl_free(object: *mut c_void) -> c_int;
+        }
+        const ACL_TYPE_EXTENDED: c_int = 0x100;
+        // SAFETY: the list and its text are checked before use and freed once.
+        unsafe {
+            let list = acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED);
+            if list.is_null() {
+                let failure = io::Error::last_os_error();
+                return match Errno::from_io_error(&failure) {
+                    Some(Errno::NOENT | Errno::NOTSUP) => Ok(None),
+                    _ => Err(failure),
+                };
+            }
+            let text = acl_to_text(list, std::ptr::null_mut());
+            let failure = io::Error::last_os_error();
+            acl_free(list);
+            if text.is_null() {
+                return Err(failure);
+            }
+            let words = CStr::from_ptr(text).to_string_lossy().into_owned();
+            acl_free(text.cast());
+            Ok(Some(words))
+        }
     }
 
     #[cfg(target_os = "linux")]

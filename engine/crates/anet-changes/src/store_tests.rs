@@ -1,6 +1,7 @@
 use super::*;
 use anet_connections::{FileChange, FolderChange};
 use anet_test_support::private_temp_dir;
+use chrono::TimeDelta;
 
 struct TestClock(Mutex<DateTime<Utc>>);
 
@@ -231,6 +232,24 @@ fn a_damaged_or_swapped_change_is_refused_and_the_others_stay() {
 }
 
 #[test]
+fn a_change_that_is_damaged_later_stops_no_other() {
+    let site = Site::new();
+    let store = site.open();
+    for file in ["a.txt", "b.txt"] {
+        store
+            .prepare(site.change("ada", file, "one", "two"))
+            .unwrap();
+    }
+    fs::write(site.stored(1), "x").unwrap();
+    site.clock.pass(TimeDelta::days(7));
+    let expired = store.give_up_old().unwrap();
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0].number, 2);
+    assert_eq!(store.damaged(), [1]);
+    assert_eq!(store.summary(1), None);
+}
+
+#[test]
 fn nothing_of_a_change_is_readable_in_the_store() {
     let site = Site::new();
     let store = site.open();
@@ -284,16 +303,24 @@ fn changes_expire_undo_ends_and_no_number_is_given_twice() {
 #[test]
 fn the_oldest_undo_goes_first_where_there_are_too_many() {
     let mut site = Site::new();
-    site.limits.undo_bytes = 1;
+    let prepare = |file| {
+        let store = site.open();
+        let prepared = store.prepare(site.change("ada", file, "one", "two"));
+        prepared.unwrap().digest
+    };
+    let digests = [prepare("a.txt"), prepare("b.txt")];
+    // Room for one of them, and the change prepared first is made last.
+    site.limits.undo_bytes = fs::metadata(site.stored(1)).unwrap().len() * 3 / 2;
     let store = site.open();
-    let digest = store
-        .prepare(site.change("ada", "a.txt", "one", "two"))
-        .unwrap()
-        .digest;
-    store.carry_out(1, digest, Direction::Make).unwrap();
+    for number in [2, 1] {
+        let digest = digests[number as usize - 1];
+        store.carry_out(number, digest, Direction::Make).unwrap();
+        site.clock.pass(TimeDelta::seconds(1));
+    }
     store.give_up_old().unwrap();
-    assert_eq!(ending(&store, 1), Ending::TooOldToTakeBack);
-    assert_eq!(site.text("a.txt"), "two");
+    assert_eq!(ending(&store, 2), Ending::TooOldToTakeBack);
+    assert!(matches!(state(&store, 1), ChangeState::Made { .. }));
+    assert_eq!(site.text("b.txt"), "two");
 }
 
 #[test]
@@ -353,9 +380,27 @@ fn dropped_changes_and_people_who_left_leave_nothing() {
         .unwrap();
     let dropped = store.drop_waiting(|change| change.person == "ben").unwrap();
     assert_eq!(dropped[0].number, 3);
-    store.forget_people(|person| person == "ada").unwrap();
+    store
+        .forget_people(|person| ["ada", "ben"].contains(&person))
+        .unwrap();
     for number in 1..=3 {
         assert_eq!(ending(&store, number), Ending::Dropped);
         assert!(store.record(number).unwrap().change.is_none());
+        assert_eq!(store.summary(number).unwrap().person, "");
     }
+}
+
+#[test]
+fn a_change_through_an_inner_folder_is_known_of() {
+    let site = Site::new();
+    fs::create_dir(site.notes().join("inner")).unwrap();
+    fs::write(site.notes().join("inner/c.txt"), "one").unwrap();
+    let store = site.open();
+    let outer = store
+        .prepare(site.change("ada", "inner/c.txt", "one", "two"))
+        .unwrap();
+    let mut inner = site.change("ada", "c.txt", "one", "three");
+    inner.place = site.notes().join("inner");
+    store.prepare(inner).unwrap();
+    assert_eq!(store.waiting_that_overlap(&outer), [2]);
 }

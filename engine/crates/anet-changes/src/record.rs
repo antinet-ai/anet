@@ -88,13 +88,20 @@ pub struct ChangeSummary {
 }
 
 impl ChangeSummary {
+    /// Whether both touch the same file or row, also where one was prepared
+    /// through a folder inside that of the other.
     pub(crate) fn overlaps(&self, other: &Self) -> bool {
+        let is_touched = |path: PathBuf| {
+            other
+                .touches
+                .iter()
+                .any(|touched| other.place.join(touched) == path)
+        };
         self.number != other.number
-            && self.place == other.place
             && self
                 .touches
                 .iter()
-                .any(|touched| other.touches.contains(touched))
+                .any(|touched| is_touched(self.place.join(touched)))
     }
 }
 
@@ -109,7 +116,7 @@ pub struct ChangeRecord {
 }
 
 impl ChangeRecord {
-    pub(crate) fn new(number: u64, prepared_at: DateTime<Utc>, new: NewChange) -> Self {
+    pub fn new(number: u64, prepared_at: DateTime<Utc>, new: NewChange) -> Self {
         let touches = new.change.places();
         Self {
             format_version: FORMAT_VERSION,

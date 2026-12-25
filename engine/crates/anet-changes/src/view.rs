@@ -5,9 +5,10 @@
 use crate::line_diff::{DiffLine, line_diff};
 use crate::record::{ChangeRecord, ReadBefore};
 use crate::store::Direction;
-use crate::visible::{hidden_difference, visible};
+use crate::visible::{as_seen, hidden_difference, visible};
 use anet_connections::{FileChange, Source, SourceChange};
 use chrono::Local;
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Equal lines shown around those that change.
@@ -80,10 +81,8 @@ fn read_before_line(read: &[ReadBefore]) -> String {
                 first_line,
                 last_line,
             } => format!("{} lines {first_line} to {last_line}", visible(file)),
-            Source::Query {
-                statement,
-                row_count,
-            } => format!("{} ({row_count} rows)", visible(statement)),
+            // The statement is the model's own text, which has no place among these lines.
+            Source::Query { row_count, .. } => format!("{row_count} rows"),
         };
         let line = format!("{:?}: {source}", read.connection);
         if !named.contains(&line) {
@@ -161,7 +160,7 @@ fn file_view(change: &FileChange) -> FileView {
         visible(line)
     };
     let mut was_shown = true;
-    let mut removed_here: Vec<usize> = Vec::new();
+    let mut removed_here: HashMap<String, usize> = HashMap::new();
     for (line, is_shown) in diff.iter().zip(is_shown) {
         if !is_shown {
             if was_shown {
@@ -182,7 +181,9 @@ fn file_view(change: &FileChange) -> FileView {
             }
             DiffLine::Removed { old: place } => {
                 view.removed += 1;
-                removed_here.push(place);
+                removed_here
+                    .entry(as_seen(old.lines[place]))
+                    .or_insert(place);
                 let text = shown(old.lines[place]);
                 view.lines.push(format!("  - {:>5}  {text}", place + 1));
             }
@@ -190,11 +191,11 @@ fn file_view(change: &FileChange) -> FileView {
                 view.added += 1;
                 let text = shown(new.lines[place]);
                 view.lines.push(format!("  + {:>5}  {text}", place + 1));
-                let alike = removed_here.iter().find_map(|&removed| {
-                    hidden_difference(old.lines[removed], new.lines[place])
-                        .map(|difference| (removed, difference))
-                });
-                if let Some((removed, difference)) = alike {
+                if !removed_here.is_empty()
+                    && let Some(&removed) = removed_here.get(&as_seen(new.lines[place]))
+                    && let Some(difference) =
+                        hidden_difference(old.lines[removed], new.lines[place])
+                {
                     view.lines.push(format!(
                         "  ! this looks like removed line {}, and differs: {difference}",
                         removed + 1

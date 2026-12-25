@@ -511,7 +511,7 @@ async fn serve_until_stopped(
         tokio::spawn(Arc::clone(&state.sessions).run_closer(closed_connections, closer_stop));
     running.session_closer = Some((stop_closer, closer));
 
-    running.keep_alive = Some(tokio::spawn(keep_alive_loop(state.clone())));
+    running.keep_alive = Some(tokio::spawn(housekeeping(state.clone())));
     let app = router(state.clone());
     let stop = running.stop.clone();
     let process = Arc::clone(&state.process);
@@ -628,17 +628,25 @@ fn stop_models(state: &AppState) -> Result<(), ServeError> {
     Ok(())
 }
 
+async fn housekeeping(state: AppState) {
+    tokio::join!(keep_alive_loop(state.clone()), tidy_changes_loop(state));
+}
+
+/// Apart from the other upkeep, since it waits while a change is being made,
+/// which can take long on a slow disk.
+async fn tidy_changes_loop(state: AppState) {
+    loop {
+        tokio::time::sleep(CHANGES_TIDIED_EVERY).await;
+        if let Err(error) = state.tidy_changes().await {
+            tracing::error!(%error, "could not let go of old changes");
+        }
+    }
+}
+
 async fn keep_alive_loop(state: AppState) {
     let mut ticks = tokio::time::interval(KEEP_ALIVE_TICK);
-    let mut changes_tidied = std::time::Instant::now();
     loop {
         ticks.tick().await;
-        if changes_tidied.elapsed() >= CHANGES_TIDIED_EVERY {
-            changes_tidied = std::time::Instant::now();
-            if let Err(error) = state.tidy_changes().await {
-                tracing::error!(%error, "could not let go of old changes");
-            }
-        }
         let keep_alive = state.access.settings().serve.keep_alive_seconds;
         if let Err(error) = state.engine.unload_idle(keep_alive) {
             tracing::error!(%error, "could not unload an idle model");

@@ -11,11 +11,14 @@ use anet_trust::store::{
 };
 use anet_trust::{Clock, Sha256Digest, SiteKey};
 use aws_lc_rs::aead::LessSafeKey;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+mod upkeep;
 
 const KEY_INFO: &[u8] = b"anet changes v1";
 const FILE_ENDING: &str = ".change";
@@ -107,8 +110,7 @@ impl ChangeStore {
                         },
                     );
                 }
-                Err(StoreFailure::Damaged(number)) => entries.damaged.push(number),
-                Err(failure) => return Err(failure),
+                Err(_) => entries.damaged.push(number),
             }
         }
         Ok(entries)
@@ -215,8 +217,12 @@ impl ChangeStore {
         let before = record.summary.state.clone();
         let change = stored_change(&record)?.clone();
         let place = record.summary.place.clone();
-        if fs::canonicalize(&place).ok().as_ref() != Some(&place) {
-            return Err(DecisionError::LeadsElsewhere);
+        match fs::canonicalize(&place) {
+            Ok(now) if now == place => {}
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return Err(DecisionError::PlaceUnreachable(error.kind()));
+            }
+            _ => return Err(DecisionError::LeadsElsewhere),
         }
         record.summary.state = match &before {
             ChangeState::Made { at } => ChangeState::BeingTakenBack { made_at: *at },
@@ -232,7 +238,7 @@ impl ChangeStore {
             Err(ChangeFailure::OutOfDate { .. }) if direction == Direction::Make => {
                 record.end(now, Ending::OutOfDate);
             }
-            Err(ChangeFailure::OutOfDate { .. } | ChangeFailure::Failed(_)) => {
+            Err(ChangeFailure::OutOfDate { .. } | ChangeFailure::Failed { .. }) => {
                 record.summary.state = before;
             }
             Err(ChangeFailure::Mixed(places)) => {
@@ -260,7 +266,9 @@ impl ChangeStore {
             .collect();
         let mut settled = Vec::new();
         for number in unfinished {
-            let (mut record, _) = self.read(number)?;
+            let Some(mut record) = self.read_or_set_aside(number) else {
+                continue;
+            };
             let (direction, unmade) = match record.summary.state.clone() {
                 ChangeState::BeingTakenBack { made_at } => {
                     (Direction::TakeBack, ChangeState::Made { at: made_at })
@@ -290,94 +298,14 @@ impl ChangeStore {
         })
     }
 
-    /// Whether a change to `place` stopped half way and is not settled.
+    /// Whether a change to `place`, or to one inside or around it, stopped
+    /// half way and is not settled.
     pub fn is_unfinished_at(&self, place: &Path) -> bool {
-        self.entries()
-            .changes
-            .values()
-            .any(|entry| entry.summary.place == place && entry.summary.state.is_unfinished())
-    }
-
-    /// Lets go of what has been kept long enough, and answers the changes
-    /// that waited in vain (CHG-20, CHG-26).
-    pub fn give_up_old(&self) -> Result<Vec<ChangeSummary>, StoreFailure> {
-        let _making = self.hold_making();
-        let now = self.clock.now();
-        let is_older = |at: DateTime<Utc>, than: TimeDelta| now.signed_duration_since(at) >= than;
-        let last = self.entries().changes.keys().max().copied();
-        let mut kept_bytes = 0;
-        let mut given_up = Vec::new();
-        for summary in self.summaries().into_iter().rev() {
-            let number = summary.number;
-            let how = match &summary.state {
-                ChangeState::Waiting if is_older(summary.prepared_at, self.limits.waits) => {
-                    Ending::Expired
-                }
-                ChangeState::Made { at } | ChangeState::Mixed { at, .. } => {
-                    kept_bytes += self.stored_bytes(number);
-                    if !is_older(*at, self.limits.can_be_taken_back)
-                        && kept_bytes <= self.limits.undo_bytes
-                    {
-                        continue;
-                    }
-                    Ending::TooOldToTakeBack
-                }
-                // The last number stays, so that no number is given twice.
-                ChangeState::Ended { at, .. }
-                    if is_older(*at, self.limits.can_be_taken_back) && Some(number) != last =>
-                {
-                    self.remove(number)?;
-                    continue;
-                }
-                _ => continue,
-            };
-            let ended = self.end(number, how)?;
-            if how == Ending::Expired {
-                given_up.push(ended);
-            }
-        }
-        Ok(given_up)
-    }
-
-    /// Ends the waiting changes that `is_dropped` names (CHG-30).
-    pub fn drop_waiting(
-        &self,
-        is_dropped: impl Fn(&ChangeSummary) -> bool,
-    ) -> Result<Vec<ChangeSummary>, StoreFailure> {
-        self.end_waiting(Ending::Dropped, is_dropped)
-    }
-
-    fn end_waiting(
-        &self,
-        how: Ending,
-        is_meant: impl Fn(&ChangeSummary) -> bool,
-    ) -> Result<Vec<ChangeSummary>, StoreFailure> {
-        let _making = self.hold_making();
-        self.summaries()
-            .into_iter()
-            .filter(|summary| summary.state == ChangeState::Waiting && is_meant(summary))
-            .map(|summary| self.end(summary.number, how))
-            .collect()
-    }
-
-    /// Removes every trace of a person who is no longer on the site, so that
-    /// nobody given the same name later finds it.
-    pub fn forget_people(&self, is_gone: impl Fn(&str) -> bool) -> Result<(), StoreFailure> {
-        let _making = self.hold_making();
-        for summary in self.summaries() {
-            let is_over = matches!(summary.state, ChangeState::Ended { .. });
-            if !is_over && !summary.state.is_unfinished() && is_gone(&summary.person) {
-                self.end(summary.number, Ending::Dropped)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn end(&self, number: u64, how: Ending) -> Result<ChangeSummary, StoreFailure> {
-        let (mut record, _) = self.read(number)?;
-        record.end(self.clock.now(), how);
-        self.write(&mut self.entries(), &record)?;
-        Ok(record.summary)
+        self.entries().changes.values().any(|entry| {
+            let other = &entry.summary.place;
+            entry.summary.state.is_unfinished()
+                && (other.starts_with(place) || place.starts_with(other))
+        })
     }
 
     fn checked(
@@ -399,17 +327,10 @@ impl ChangeStore {
         Ok(record)
     }
 
-    fn stored_bytes(&self, number: u64) -> u64 {
-        self.entries()
-            .changes
-            .get(&number)
-            .map_or(0, |entry| entry.stored_bytes)
-    }
-
     fn read(&self, number: u64) -> Result<(ChangeRecord, u64), StoreFailure> {
         let path = self.directory.join(file_name(number));
         let sealed = fs::read_to_string(&path).map_err(|source| match source.kind() {
-            std::io::ErrorKind::InvalidData => StoreFailure::Damaged(number),
+            ErrorKind::InvalidData => StoreFailure::Damaged(number),
             _ => StoreFailure::Unreadable { path, source },
         })?;
         let record = sealing::open(&self.key, &sealed_with(number), &sealed)
@@ -419,6 +340,20 @@ impl ChangeStore {
             })
             .ok_or(StoreFailure::Damaged(number))?;
         Ok((record, sealed.len() as u64))
+    }
+
+    /// `None` where the change does not open any more. It is then listed as
+    /// such, and the others go on (CHG-27).
+    fn read_or_set_aside(&self, number: u64) -> Option<ChangeRecord> {
+        match self.read(number) {
+            Ok((record, _)) => Some(record),
+            Err(_) => {
+                let mut entries = self.entries();
+                entries.changes.remove(&number);
+                entries.damaged.push(number);
+                None
+            }
+        }
     }
 
     fn write(&self, entries: &mut Entries, record: &ChangeRecord) -> Result<(), StoreFailure> {
@@ -433,13 +368,6 @@ impl ChangeStore {
                 stored_bytes: sealed.len() as u64,
             },
         );
-        Ok(())
-    }
-
-    fn remove(&self, number: u64) -> Result<(), StoreFailure> {
-        let path = self.directory.join(file_name(number));
-        fs::remove_file(&path).map_err(|source| StoreFailure::Unreadable { path, source })?;
-        self.entries().changes.remove(&number);
         Ok(())
     }
 

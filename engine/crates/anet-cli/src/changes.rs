@@ -17,6 +17,7 @@ const WAITING: &str = "waiting";
 const MADE: &str = "made";
 const MADE_LONG_AGO: &str = "made_long_ago";
 const MADE_IN_PART: &str = "made_in_part";
+const UNFINISHED: &str = "unfinished";
 const NO_TERMINAL: &str = "this needs your yes, and there is no terminal to ask in";
 
 pub async fn changes(arguments: &[String]) -> Result<(), CliError> {
@@ -37,6 +38,13 @@ pub async fn changes(arguments: &[String]) -> Result<(), CliError> {
         print_line(format!(
             "change {0} was made only in part; `anet undo {0}` shows it",
             change.number
+        ))?;
+    }
+    for change in all.iter().filter(|change| change.state == UNFINISHED) {
+        print_line(format!(
+            "change {} to {} stopped half way; anet finishes it or takes it back as soon as it \
+             can reach the place again",
+            change.number, change.connection
         ))?;
     }
     let waiting: Vec<&ListedChange> = all

@@ -3,46 +3,18 @@
 
 mod common;
 
+use common::changes::{
+    CHAT, LIST, NEW_LIST, NOTHING, REQUEST, WAITS, ask, decide, edit, listed, one_edit, read_list,
+    say_yes, states, text_of, with_list,
+};
 use common::connected_site::{CONTEXT, Lab, chat, with};
 use common::scripted_engine::{MARKER, MODEL, Written};
-use common::{Connection, records, sse_chunks, sse_events};
+use common::{records, sse_chunks, sse_events};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::SystemTime;
-
-const LIST: &str = "eggs\nmilk\nbread\n";
-const NEW_LIST: &str = "eggs\noat milk\nbread\n";
-const REQUEST: &str = "Put oat milk on my shopping list instead of milk.";
-const CHAT: &str = "/v1/chat/completions";
-const WAITS: &str =
-    "[A change to \"notes\" is waiting for your yes. See it and decide with: anet changes]";
-const NOTHING: &str = "[Nothing was changed in \"notes\".]";
-
-async fn with_list() -> Lab {
-    let lab = Lab::new(Some(true), CONTEXT).await;
-    lab.write("shopping.txt", LIST);
-    lab.connect_to_change(&["operator"]).await;
-    lab
-}
-
-fn edit(old_text: &str, new_text: &str) -> Written {
-    let arguments = json!({ "file": "shopping.txt", "old_text": old_text, "new_text": new_text });
-    Written::Call("notes_edit", arguments)
-}
-
-fn read_list() -> Written {
-    Written::Call("notes_read", json!({ "file": "shopping.txt" }))
-}
-
-fn one_edit() -> Vec<Vec<Written>> {
-    vec![
-        vec![read_list()],
-        vec![edit("milk", "oat milk")],
-        vec![Written::Text("I prepared it.")],
-    ]
-}
 
 /// Everything of a folder that a change could leave a trace in.
 fn everything_in(folder: &Path) -> BTreeMap<String, (Vec<u8>, SystemTime, bool)> {
@@ -64,44 +36,6 @@ fn everything_in(folder: &Path) -> BTreeMap<String, (Vec<u8>, SystemTime, bool)>
             )
         })
         .collect()
-}
-
-async fn ask(lab: &Lab, person: &mut Connection, rounds: Vec<Vec<Written>>) -> Value {
-    lab.engine.answer_with(rounds);
-    let (status, answer) = person.request("POST", CHAT, Some(chat(REQUEST))).await;
-    assert_eq!(status, 200, "{answer}");
-    answer
-}
-
-fn text_of(answer: &Value) -> &str {
-    answer["choices"][0]["message"]["content"].as_str().unwrap()
-}
-
-async fn listed(person: &mut Connection) -> Vec<Value> {
-    let (status, listed) = person.request("GET", "/v1/changes", None).await;
-    assert_eq!(status, 200, "{listed}");
-    listed["data"].as_array().unwrap().clone()
-}
-
-async fn states(person: &mut Connection) -> Vec<String> {
-    listed(person)
-        .await
-        .iter()
-        .map(|change| change["state"].as_str().unwrap().to_string())
-        .collect()
-}
-
-/// Reads the change as it is shown and answers it.
-async fn decide(person: &mut Connection, shown_at: &str, decision: &str) -> (u16, Value) {
-    let (status, shown) = person.request("GET", shown_at, None).await;
-    assert_eq!(status, 200, "{shown}");
-    let digest = json!({ "digest": shown["digest"] });
-    person.request("POST", decision, Some(digest)).await
-}
-
-async fn say_yes(person: &mut Connection, number: u64) -> (u16, Value) {
-    let shown_at = format!("/v1/changes/{number}");
-    decide(person, &shown_at, &format!("{shown_at}/approve")).await
 }
 
 fn is_waiting(evidence: &Value, number: u64) {
@@ -333,6 +267,23 @@ async fn an_answer_that_changed_nothing_says_so_and_keeps_nothing() {
     // Only a look at the list asks for no change, so the engine adds nothing.
     let answer = ask(&lab, &mut operator, vec![vec![read_list()], claims()]).await;
     assert_eq!(text_of(&answer), "Done, I changed it.");
+
+    // A change that was asked for too late to be tried is not left as done.
+    let late = || {
+        vec![
+            Written::Text("Done, I changed it."),
+            edit("milk", "oat milk"),
+        ]
+    };
+    let mut cut = late();
+    cut.push(Written::RoomEnds);
+    let mut no_more_calls = vec![vec![read_list()]; 8];
+    no_more_calls.push(late());
+    for rounds in [vec![cut], no_more_calls] {
+        let answer = ask(&lab, &mut operator, rounds).await;
+        let whole = format!("Done, I changed it.\n\n{NOTHING}");
+        assert_eq!(text_of(&answer), whole, "{answer}");
+    }
 
     // An answer that ends in an error leaves nothing.
     let mut rounds = vec![vec![edit("milk", "oat milk")]];

@@ -1,8 +1,9 @@
 //! Which lines two texts share, and which only one of them has.
 
-/// How many pairs of lines are compared at most. Where two texts differ by
-/// more, all the lines between their equal start and end are shown.
-const MOST_COMPARISONS: usize = 4_000_000;
+/// By how many lines two texts may differ for the equal ones among them to be
+/// found, since the memory grows with the square of it. Past that, all the
+/// lines between the equal start and end are shown.
+const MOST_DIFFERENCES: usize = 2_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffLine {
@@ -59,37 +60,90 @@ pub fn line_diff(old: &[&str], new: &[&str]) -> Vec<DiffLine> {
 }
 
 /// The places of the longest run of lines that both have in the same order.
+/// The work grows with the number of lines that differ, not with the texts.
 fn shared_lines(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
-    if old.len().saturating_mul(new.len()) > MOST_COMPARISONS {
+    if old.is_empty() || new.is_empty() {
         return Vec::new();
     }
-    // `longest[place(o, n)]` counts the lines that old[o..] and new[n..] share.
-    let width = new.len() + 1;
-    let place = |old_line: usize, new_line: usize| old_line * width + new_line;
-    let mut longest = vec![0_u32; (old.len() + 1) * width];
-    for (old_line, old_text) in old.iter().enumerate().rev() {
-        for (new_line, new_text) in new.iter().enumerate().rev() {
-            longest[place(old_line, new_line)] = if old_text == new_text {
-                longest[place(old_line + 1, new_line + 1)] + 1
-            } else {
-                longest[place(old_line + 1, new_line)].max(longest[place(old_line, new_line + 1)])
-            };
-        }
-    }
+    let Some(reached) = lines_reached(old, new) else {
+        return Vec::new();
+    };
     let mut shared = Vec::new();
-    let (mut old_line, mut new_line) = (0, 0);
-    while old_line < old.len() && new_line < new.len() {
-        if old[old_line] == new[new_line] {
+    let (mut old_line, mut new_line) = (old.len(), new.len());
+    for differences in (1..reached.len()).rev() {
+        let way = (differences + old_line - new_line) / 2;
+        let step = last_step(&reached[differences - 1], way);
+        while old_line > step.old_line {
+            old_line -= 1;
+            new_line -= 1;
             shared.push((old_line, new_line));
-            old_line += 1;
-            new_line += 1;
-        } else if longest[place(old_line + 1, new_line)] >= longest[place(old_line, new_line + 1)] {
-            old_line += 1;
+        }
+        if step.is_removal {
+            old_line -= 1;
         } else {
-            new_line += 1;
+            new_line -= 1;
         }
     }
+    while old_line > 0 {
+        old_line -= 1;
+        new_line -= 1;
+        shared.push((old_line, new_line));
+    }
+    shared.reverse();
     shared
+}
+
+/// How far into `old` one comes with 0, 1, 2 and more lines removed or added,
+/// up to the number that turns `old` into `new`. With `differences` of them
+/// there are that many ways and one more: `way` counts those that are
+/// removals, which also says how far into `new` one is. `None` where the
+/// texts differ by too much.
+fn lines_reached(old: &[&str], new: &[&str]) -> Option<Vec<Vec<usize>>> {
+    let mut reached: Vec<Vec<usize>> = Vec::new();
+    for differences in 0..=MOST_DIFFERENCES {
+        let mut furthest = Vec::with_capacity(differences + 1);
+        for way in 0..=differences {
+            let mut old_line = match reached.last() {
+                Some(before) => last_step(before, way).old_line,
+                None => 0,
+            };
+            let mut new_line = old_line + differences - 2 * way;
+            while old_line < old.len() && new_line < new.len() && old[old_line] == new[new_line] {
+                old_line += 1;
+                new_line += 1;
+            }
+            furthest.push(old_line);
+            if old_line == old.len() && new_line == new.len() {
+                reached.push(furthest);
+                return Some(reached);
+            }
+        }
+        reached.push(furthest);
+    }
+    None
+}
+
+struct Step {
+    is_removal: bool,
+    /// Where in the old text it ends.
+    old_line: usize,
+}
+
+/// The removal or addition that leads furthest on `way`, from the ways with
+/// one difference less.
+fn last_step(before: &[usize], way: usize) -> Step {
+    let by_removal = way.checked_sub(1).map(|way| before[way] + 1);
+    let by_addition = before.get(way).copied();
+    match (by_removal, by_addition) {
+        (Some(removal), addition) if addition.is_none_or(|addition| removal > addition) => Step {
+            is_removal: true,
+            old_line: removal,
+        },
+        (_, addition) => Step {
+            is_removal: false,
+            old_line: addition.unwrap_or_default(),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -128,6 +182,65 @@ mod tests {
         ] {
             assert_eq!(shown(old, new), expected);
         }
+    }
+
+    #[test]
+    fn as_few_lines_as_can_be_differ() {
+        fn most_shared(old: &[&str], new: &[&str]) -> usize {
+            match (old, new) {
+                ([a, old_rest @ ..], [b, new_rest @ ..]) if a == b => {
+                    1 + most_shared(old_rest, new_rest)
+                }
+                ([_, old_rest @ ..], [_, new_rest @ ..]) => {
+                    most_shared(old_rest, new).max(most_shared(old, new_rest))
+                }
+                _ => 0,
+            }
+        }
+        let texts: Vec<Vec<&str>> = (0..3_usize.pow(5))
+            .map(|text| {
+                let line = |place: u32| ["", "a", "b"][text / 3_usize.pow(place) % 3];
+                (0..5).map(line).filter(|line| !line.is_empty()).collect()
+            })
+            .collect();
+        for old in &texts {
+            for new in &texts {
+                let lines = line_diff(old, new);
+                let shared = lines
+                    .iter()
+                    .filter(|line| matches!(line, DiffLine::Both { .. }))
+                    .count();
+                assert_eq!(shared, most_shared(old, new), "{old:?} {new:?}");
+                assert_eq!(lines.len(), old.len() + new.len() - shared);
+            }
+        }
+    }
+
+    #[test]
+    fn two_edits_far_apart_are_two_edits() {
+        let old: Vec<String> = (0..100_000)
+            .map(|line| format!("line {}", line % 7))
+            .collect();
+        let mut new = old.clone();
+        new[0] = "first".to_string();
+        new[99_999] = "last".to_string();
+        let lines = |text: &[String]| -> Vec<String> { text.to_vec() };
+        let (old, new) = (lines(&old), lines(&new));
+        let old: Vec<&str> = old.iter().map(String::as_str).collect();
+        let new: Vec<&str> = new.iter().map(String::as_str).collect();
+        let differing: Vec<DiffLine> = line_diff(&old, &new)
+            .into_iter()
+            .filter(|line| !matches!(line, DiffLine::Both { .. }))
+            .collect();
+        assert_eq!(
+            differing,
+            [
+                DiffLine::Removed { old: 0 },
+                DiffLine::Added { new: 0 },
+                DiffLine::Removed { old: 99_999 },
+                DiffLine::Added { new: 99_999 },
+            ]
+        );
     }
 
     #[test]

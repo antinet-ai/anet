@@ -142,6 +142,10 @@ pub(crate) fn open_to_change(folder: &Dir, file_name: &str) -> Result<File, Call
             return Err(not_changeable("it belongs to another account"));
         }
     }
+    #[cfg(windows)]
+    if !anet_trust::windows_security::belongs_to_this_account(&file).map_err(unreadable)? {
+        return Err(not_changeable("it belongs to another account"));
+    }
     Ok(file)
 }
 

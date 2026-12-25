@@ -257,6 +257,19 @@ impl From<StoreFailure> for ServeError {
     }
 }
 
+impl ServeError {
+    /// What the service's own log says of it, which names no file of a
+    /// connected folder (specs/0177, CHG-28).
+    pub fn for_the_log(&self) -> String {
+        match self {
+            Self::Change(DecisionError::NotMade(ChangeFailure::Failed { reason, .. })) => {
+                format!("a change could not be made: {reason}")
+            }
+            other => other.to_string(),
+        }
+    }
+}
+
 /// A caller without the permission is refused as such wherever the check
 /// stands, instead of being told that a load or the store failed.
 impl From<LoadModelError> for ServeError {
@@ -350,9 +363,10 @@ impl ServeError {
                 DecisionError::WrongState { .. }
                 | DecisionError::OtherDigest(_)
                 | DecisionError::LeadsElsewhere
+                | DecisionError::PlaceUnreachable(_)
                 | DecisionError::NotMade(ChangeFailure::OutOfDate { .. })
                 | DecisionError::Store(StoreFailure::TooManyWaiting(_)) => 409,
-                DecisionError::NotMade(ChangeFailure::Failed(_) | ChangeFailure::Mixed(_))
+                DecisionError::NotMade(ChangeFailure::Failed { .. } | ChangeFailure::Mixed(_))
                 | DecisionError::Store(_) => 500,
             },
             ServeError::Connection(problem) => {
@@ -519,8 +533,9 @@ impl ServeError {
                 DecisionError::WrongState { .. } => "change_is_over",
                 DecisionError::OtherDigest(_) => "change_is_another",
                 DecisionError::LeadsElsewhere => "change_leads_elsewhere",
+                DecisionError::PlaceUnreachable(_) => "change_place_unreachable",
                 DecisionError::NotMade(ChangeFailure::OutOfDate { .. }) => "change_out_of_date",
-                DecisionError::NotMade(ChangeFailure::Failed(_)) => "change_failed",
+                DecisionError::NotMade(ChangeFailure::Failed { .. }) => "change_failed",
                 DecisionError::NotMade(ChangeFailure::Mixed(_)) => "change_made_in_part",
                 DecisionError::Store(_) => "change_store",
             },
@@ -594,5 +609,23 @@ impl ServeError {
             ServeError::TypedRuntimeMissing => "typed_runtime_missing",
             ServeError::TypedRunnerOverBudget { .. } => "typed_runner_over_budget",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_names_no_file_of_a_change_that_failed() {
+        let error = ServeError::Change(DecisionError::NotMade(ChangeFailure::Failed {
+            file: Some("health/results.txt".to_string()),
+            reason: "no space left".to_string(),
+        }));
+        assert!(error.to_string().contains("health/results.txt"));
+        assert_eq!(
+            error.for_the_log(),
+            "a change could not be made: no space left"
+        );
     }
 }

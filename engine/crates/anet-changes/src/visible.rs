@@ -4,17 +4,23 @@
 use std::fmt::Write;
 use unicode_security::confusable_detection::skeleton;
 
-/// Characters that take no room or none that can be told from a space, and
-/// that the standard library counts as printable.
-const UNSEEN: [(u32, u32); 9] = [
+/// Characters that take no room, none that can be told from a space, or the
+/// room of the letter they are drawn over, and that the standard library
+/// counts as printable.
+const UNSEEN: [(u32, u32); 14] = [
+    (0x0334, 0x0338),
     (0x034F, 0x034F),
     (0x115F, 0x1160),
     (0x17B4, 0x17B5),
     (0x180B, 0x180F),
+    (0x20D0, 0x20F0),
     (0x2800, 0x2800),
+    (0x2D7F, 0x2D7F),
     (0x3164, 0x3164),
     (0xFE00, 0xFE0F),
     (0xFFA0, 0xFFA0),
+    (0x16FE4, 0x16FE4),
+    (0x1D159, 0x1D159),
     (0xE0100, 0xE01EF),
 ];
 /// The most differing characters that are named one by one.
@@ -59,7 +65,7 @@ fn push_code(shown: &mut String, character: char) {
 /// What tells two lines apart that look the same, or `None` where they look
 /// different or are equal.
 pub fn hidden_difference(old: &str, new: &str) -> Option<String> {
-    if old == new || !look_alike(old, new) {
+    if old == new || as_seen(old) != as_seen(new) {
         return None;
     }
     let old: Vec<char> = old.chars().collect();
@@ -78,12 +84,10 @@ pub fn hidden_difference(old: &str, new: &str) -> Option<String> {
     ))
 }
 
-fn look_alike(old: &str, new: &str) -> bool {
-    let as_seen = |line: &str| -> String {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        skeleton(&words.join(" ")).collect()
-    };
-    as_seen(old) == as_seen(new)
+/// The same for all lines that look the same.
+pub(crate) fn as_seen(line: &str) -> String {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    skeleton(&words.join(" ")).collect()
 }
 
 fn named(characters: &[char]) -> String {
@@ -119,6 +123,8 @@ mod tests {
             ("a\u{a0}b", "a<U+00A0>b"),
             ("a\u{fe0f}\u{3164}", "a<U+FE0F><U+3164>"),
             ("\u{e0041}", "<U+E0041>"),
+            ("a\u{336}\u{20dd}", "a<U+0336><U+20DD>"),
+            ("pay\u{16fe4}\u{1d159}", "pay<U+16FE4><U+1D159>"),
         ] {
             assert_eq!(visible(text), shown);
         }

@@ -90,8 +90,22 @@ impl SiteChanges {
     /// Keeps a change until its person decides on it.
     pub(crate) fn keep(&self, new: NewChange) -> Result<ChangeSummary, ServeError> {
         let kept = self.store.prepare(new)?;
-        self.record(SecurityEventKind::ChangePrepared, &kept)?;
+        if let Err(error) = self.record(SecurityEventKind::ChangePrepared, &kept) {
+            self.let_go(&[kept.number])?;
+            return Err(error);
+        }
         Ok(kept)
+    }
+
+    /// Lets go of changes whose answer did not reach its end after all.
+    pub(crate) fn let_go(&self, numbers: &[u64]) -> Result<(), ServeError> {
+        let dropped = self
+            .store
+            .drop_waiting(|summary| numbers.contains(&summary.number))?;
+        for dropped in dropped {
+            self.record(SecurityEventKind::ChangeDropped, &dropped)?;
+        }
+        Ok(())
     }
 
     /// Whether `place` can be used: no change to it stopped half way, or how
@@ -126,7 +140,7 @@ impl SiteChanges {
             self.record(SecurityEventKind::ChangeExpired, &expired)?;
         }
         let mut closed = BTreeSet::new();
-        let mut gone = BTreeSet::new();
+        let mut people = BTreeSet::new();
         for summary in self.store.summaries() {
             if summary.state == ChangeState::Waiting
                 && !self.access.is_open_to_changes_of(
@@ -137,11 +151,14 @@ impl SiteChanges {
             {
                 closed.insert(summary.number);
             }
-            if !matches!(summary.state, ChangeState::Ended { .. })
-                && !gone.contains(&summary.person)
-                && !self.access.has_person(&summary.person)?
-            {
-                gone.insert(summary.person);
+            people.insert(summary.person);
+        }
+        // A change whose person was forgotten has no name any more.
+        people.remove("");
+        let mut gone = BTreeSet::new();
+        for person in people {
+            if !self.access.has_person(&person)? {
+                gone.insert(person);
             }
         }
         let dropped = self
@@ -301,7 +318,7 @@ impl SiteChanges {
         if let Err(DecisionError::NotMade(failure)) = &outcome {
             let kind = match failure {
                 ChangeFailure::OutOfDate { .. } => SecurityEventKind::ChangeOutOfDate,
-                ChangeFailure::Failed(_) | ChangeFailure::Mixed(_) => {
+                ChangeFailure::Failed { .. } | ChangeFailure::Mixed(_) => {
                     SecurityEventKind::ChangeFailed
                 }
             };

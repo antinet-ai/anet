@@ -265,6 +265,43 @@ fn a_file_in_neither_state_is_left_alone_after_a_stop() {
     assert_eq!(place.texts(), expected);
 }
 
+/// The same change made by hand after a stop is whole, and what the stop left
+/// is only its beginning.
+#[test]
+fn what_someone_finished_by_hand_after_a_stop_stays() {
+    let place = Place::new();
+    fs::write(place.path("a.txt"), "a after").unwrap();
+    fs::write(place.path(".anet-m-0"), "a af").unwrap();
+    let change = FolderChange {
+        files: vec![change_of("a.txt", Some("a before"), Some("a after"))],
+    };
+    assert_eq!(change.settle(place.0.path(), "m"), Settled::Made);
+    let mut expected = before();
+    expected.insert("a.txt".to_string(), "a after".to_string());
+    assert_eq!(place.texts(), expected);
+}
+
+#[test]
+fn a_file_that_goes_while_it_is_taken_back_stays_gone() {
+    let place = Place::new();
+    three_files().make(place.0.path(), "m").unwrap();
+    let new_file = place.path("new.txt");
+    let is_last = |place: &Place| place.texts()["inner/b.txt"] == "b before";
+    let failure = three_files()
+        .reversed()
+        .make_watched(place.0.path(), "m", &mut |_| {
+            if is_last(&place) && new_file.exists() {
+                fs::remove_file(&new_file).unwrap();
+            }
+        })
+        .unwrap_err();
+    assert!(
+        matches!(failure, ChangeFailure::OutOfDate { .. }),
+        "{failure:?}"
+    );
+    assert!(!new_file.exists());
+}
+
 #[test]
 fn a_folder_that_can_change_is_found_out_without_a_trace() {
     let place = Place::new();
@@ -315,6 +352,24 @@ fn a_changed_file_keeps_its_access_list_and_attributes() {
     assert_eq!(run("/usr/bin/xattr", &["-p", "org.example.tag"]), "blue\n");
 }
 
+/// What a folder gives its new files is not for the new version of a file
+/// that has it not.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_private_file_stays_private_in_a_folder_that_shares_its_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let place = Place::new();
+    let path = place.path("a.txt");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let shared = ["+a", "everyone allow read,file_inherit"];
+    run_on(place.0.path(), "/bin/chmod", &shared);
+    three_files().make(place.0.path(), "7").unwrap();
+    let list = run_on(&path, "/bin/ls", &["-le"]);
+    assert_eq!(list.lines().count(), 1, "{list}");
+    let made = run_on(&place.path("new.txt"), "/bin/ls", &["-le"]);
+    assert!(made.contains("everyone inherited allow read"), "{made}");
+}
+
 /// Such a file can be written, and neither moved nor removed.
 #[cfg(target_os = "macos")]
 #[test]
@@ -326,7 +381,10 @@ fn a_file_that_may_not_be_moved_is_not_changed_and_leaves_nothing_behind() {
         &["+a", "everyone deny delete"],
     );
     let failure = three_files().make(place.0.path(), "7").unwrap_err();
-    assert!(matches!(failure, ChangeFailure::Failed(_)), "{failure:?}");
+    assert!(
+        matches!(failure, ChangeFailure::Failed { .. }),
+        "{failure:?}"
+    );
     assert_eq!(place.texts(), before());
 }
 

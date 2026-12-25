@@ -279,10 +279,28 @@ impl Rounds {
             .collect()
     }
 
-    /// Keeps the changes the answer prepared, puts their numbers into the
-    /// evidence, and gives the engine's line for each connection it asked to
-    /// change.
+    /// Keeps the changes the answer prepared, all or none, puts their numbers
+    /// into the evidence, and gives the engine's line for each connection it
+    /// asked to change.
     pub(super) fn keep_changes(&mut self, stop: &StopSignal) -> Result<String, ServeError> {
+        let mut numbers = Vec::new();
+        let lines = self.keep_each_change(stop, &mut numbers);
+        if lines.is_err() && !numbers.is_empty() {
+            self.connections.changes().let_go(&numbers)?;
+            for evidence in self.evidence.iter_mut() {
+                if evidence.change.is_some() {
+                    evidence.change = Some(EvidenceOfChange::NOT_KEPT);
+                }
+            }
+        }
+        lines
+    }
+
+    fn keep_each_change(
+        &mut self,
+        stop: &StopSignal,
+        numbers: &mut Vec<u64>,
+    ) -> Result<String, ServeError> {
         let changes = self.connections.changes();
         let mut lines = Vec::new();
         for finished in self.drafts.finish(&changes.person(&self.session)?) {
@@ -304,6 +322,7 @@ impl Rounds {
                 None => nothing_changed(&connection),
             });
             if let Some(kept) = kept {
+                numbers.push(kept.number);
                 let made_it = |evidence: &&mut Evidence| {
                     evidence.connection == connection
                         && evidence.change.is_some()

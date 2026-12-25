@@ -33,6 +33,8 @@ pub enum Written {
     Reasoning(&'static str),
     Text(&'static str),
     Call(&'static str, Value),
+    /// The answer ends here because the context is full.
+    RoomEnds,
     /// The answer goes no further while the engine lives.
     Waits,
 }
@@ -152,6 +154,7 @@ impl ScriptedEngine {
         let waits = round
             .iter()
             .any(|written| matches!(written, Written::Waits));
+        let mut end = WriteOutput::Done(String::new());
         for written in round {
             outputs
                 .send(match written {
@@ -161,6 +164,10 @@ impl ScriptedEngine {
                         name: name.to_string(),
                         arguments,
                     }),
+                    Written::RoomEnds => {
+                        end = WriteOutput::DoneAtContextLimit(String::new());
+                        break;
+                    }
                     Written::Waits => break,
                 })
                 .unwrap();
@@ -168,7 +175,7 @@ impl ScriptedEngine {
         if waits {
             self.waiting.lock().unwrap().push(outputs);
         } else {
-            outputs.send(WriteOutput::Done(String::new())).unwrap();
+            outputs.send(end).unwrap();
         }
         CompletionHandle::new(
             Completion {

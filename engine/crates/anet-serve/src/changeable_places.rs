@@ -87,6 +87,9 @@ pub(crate) fn check_changeable(
         if is_within(folder, &system_folder).map_err(cannot_open)?
             || is_within(&system_folder, folder).map_err(cannot_open)?
         {
+            if is_on_a_persons_disk(folder).map_err(cannot_open)? {
+                continue;
+            }
             return Err(refused("It is a folder of the system"));
         }
     }
@@ -107,6 +110,18 @@ pub(crate) fn check_changeable(
         ),
         kind => ConnectionProblem::CannotOpen(kind),
     })
+}
+
+/// Linux shows the disks a person plugs in inside a folder of the system.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn is_on_a_persons_disk(folder: &Path) -> io::Result<bool> {
+    let disks = Path::new("/run/media");
+    Ok(folder.starts_with(disks) && is_on_another_disk(folder, disks)?)
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn is_on_a_persons_disk(_folder: &Path) -> io::Result<bool> {
+    Ok(false)
 }
 
 /// Whether the command names a file in `folder`, or `folder` lies in a place
@@ -198,6 +213,7 @@ fn is_on_another_disk(_folder: &Path, _parent: &Path) -> io::Result<bool> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn reason(folder: &Path) -> String {
         check_changeable(folder, &[]).unwrap_err().to_string()
     }

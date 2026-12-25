@@ -180,6 +180,10 @@ impl ConnectedAnswer {
         let Some(mut rounds) = self.rounds.take() else {
             return Ok(None);
         };
+        // Calls that came too late to be run asked for a change all the same.
+        for call in std::mem::take(&mut rounds.calls) {
+            rounds.note_if_asked_to_change(&call);
+        }
         if !ended_well {
             rounds.drafts.drop_all();
         }

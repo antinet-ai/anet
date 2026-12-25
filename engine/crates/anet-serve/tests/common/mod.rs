@@ -6,6 +6,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod card;
+pub mod changes;
 pub mod connected_site;
 pub mod embedding_site;
 pub mod rerank_site;

@@ -93,8 +93,10 @@ impl FolderChange {
         mark: &str,
         watch: &mut dyn FnMut(Step),
     ) -> Result<(), ChangeFailure> {
-        let files =
-            FolderFiles::open(folder).map_err(|error| ChangeFailure::Failed(error.to_string()))?;
+        let files = FolderFiles::open(folder).map_err(|error| ChangeFailure::Failed {
+            file: None,
+            reason: error.to_string(),
+        })?;
         let changed: Vec<String> = self
             .files
             .iter()
@@ -127,9 +129,10 @@ impl FolderChange {
                     places: vec![change.file.clone()],
                     kept: kept.into_iter().collect(),
                 },
-                NotPlaced::Failed(error) => {
-                    ChangeFailure::Failed(format!("{}: {error}", change.file))
-                }
+                NotPlaced::Failed(error) => ChangeFailure::Failed {
+                    file: Some(change.file.clone()),
+                    reason: error.to_string(),
+                },
             });
         }
         Ok(())
@@ -309,7 +312,10 @@ fn remove(
     before: &str,
     watch: &mut dyn FnMut(Step),
 ) -> Result<(), NotPlaced> {
-    move_without_replacing(folder, name, temporary)?;
+    move_without_replacing(folder, name, temporary).map_err(|error| match error.kind() {
+        ErrorKind::NotFound => NotPlaced::Changed { kept: None },
+        _ => error.into(),
+    })?;
     watch(Step::InPlace);
     if holds(folder, temporary, before)? {
         watch(Step::Compared);
@@ -382,8 +388,9 @@ fn clear_temporary(files: &FolderFiles, change: &FileChange, temporary: &str) ->
             show_under_free_name(&folder, temporary, name)?;
         }
     } else if change.before.is_some() && side_of(files, change) == Side::After {
-        // The two were exchanged, so this came out of the file's place.
-        if !is_before {
+        // The two were exchanged, so this came out of the file's place, or someone made the same
+        // change by hand and this is as far as ours got.
+        if !is_before && !is_start_of_after {
             swap(&folder, temporary, name)?;
         }
         remove_ours(&folder, temporary)?;
