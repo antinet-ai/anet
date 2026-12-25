@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use anet_lm::token::LmToken;
 use serde_json::{json, Value};
 
 use super::*;
@@ -283,4 +284,32 @@ fn a_fresh_context_is_rendered_with_the_present_time() {
         let next = site.ask(&["one?", "two?", "three?"]);
         assert!(next.start.cached_tokens >= message_end(&fresh));
     });
+}
+
+/// specs/0173: a measurement's prompts tell the time it gives, whatever the
+/// present one is.
+#[test]
+fn an_engine_started_at_a_time_writes_that_day() {
+    let model = model_with_template(SmallKind::Full, TEMPLATE);
+    let time = RenderingTime::from_seconds(FIRST_DAY);
+    let engine = ModelEngine::start_at(Arc::clone(&model), settings(1024, 1), time)
+        .expect("the engine starts");
+    let tokens = engine
+        .tokens(request("one?", 1))
+        .blocking_recv()
+        .expect("the engine is up")
+        .expect("the prompt is rendered");
+    let prompt: Vec<u8> = tokens
+        .into_iter()
+        .flat_map(|token| {
+            let token = LmToken::new(token.expect("a prompt of text"));
+            model
+                .language_model
+                .token_to_piece_bytes(token, 64, true, None)
+                .expect("a token of the vocabulary")
+        })
+        .collect();
+    let prompt = String::from_utf8(prompt).expect("a prompt of text");
+    let day = time.written_as("%Y-%m-%d").expect("a day");
+    assert!(prompt.contains(&format!("{day}\n[user]one?")), "{prompt}");
 }

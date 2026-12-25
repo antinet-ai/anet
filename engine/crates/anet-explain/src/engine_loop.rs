@@ -23,6 +23,7 @@ use crate::errors::{InitWorkerError, RequestError};
 use crate::llm::{Model, WriteOutput};
 use crate::memory::CacheChoice;
 use crate::prefix_park::{ParkPlace, ParkTag, PrefixPark};
+use crate::template_clock::RenderingTime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineSettings {
@@ -161,6 +162,16 @@ impl ModelEngine {
         park: Option<(Arc<PrefixPark>, Option<ParkTag>)>,
     ) -> Result<Self, InitWorkerError> {
         Self::start_with_clock(model, settings, park, system_clock())
+    }
+
+    /// As [`Self::start`], with every prompt rendered at `time`, for a
+    /// measurement whose prompts have to stay the same for days (specs/0173).
+    pub fn start_at(
+        model: Arc<Model>,
+        settings: EngineSettings,
+        time: RenderingTime,
+    ) -> Result<Self, InitWorkerError> {
+        Self::start_with_clock(model, settings, None, Arc::new(move || time))
     }
 
     /// As [`Self::start_with_park`], with the time `wall_clock` tells.
