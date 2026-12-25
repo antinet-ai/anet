@@ -14,9 +14,12 @@ use anet_lm::model::LmModel;
 use anet_lm_sys as runtime;
 
 use crate::budget::{EngineBudget, MemoryReservation};
+use crate::drafter_guard::{DraftRequest, Drafter};
 use crate::errors::{InitWorkerError, LoadModelError, SharedStepError};
 use crate::llm::LM_BACKEND;
 
+/// The runtime gives a context a multiple of this many cells.
+const CONTEXT_CELLS_STEP: u32 = 256;
 /// The only architecture a drafter file may declare.
 const DRAFTER_ARCHITECTURE: &str = "dflash";
 
@@ -150,15 +153,6 @@ fn target_layers_of(model: &LmModel) -> Vec<i32> {
     layers
 }
 
-/// One sequence that wants a block drafted at its next position.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct DraftRequest {
-    pub sequence: u32,
-    /// The position of `last_token`, which the target has not read yet.
-    pub next_position: u32,
-    pub last_token: i32,
-}
-
 /// A drafter context running beside a target context.
 pub(crate) struct BlockDrafter<'model> {
     driver: NonNull<runtime::lm_ext_block_drafter>,
@@ -176,12 +170,25 @@ impl<'model> BlockDrafter<'model> {
         n_threads: i32,
         budget: &Arc<EngineBudget>,
     ) -> Result<Self, InitWorkerError> {
-        let context_cells = target.n_ctx();
+        let out_of_range =
+            || InitWorkerError::Drafter("its block size is out of range".to_string());
+        let block = i32::try_from(drafter.block_size).map_err(|_| out_of_range())?;
+        let draft_batch = drafter
+            .block_size
+            .checked_mul(sequence_count)
+            .ok_or_else(out_of_range)?;
+        // The blocks lie behind what the target holds, so a full target
+        // still leaves room for them. The runtime rounds the cells up, and
+        // what it takes has to be reserved.
+        let context_cells = target
+            .n_ctx()
+            .checked_add(draft_batch)
+            .and_then(|cells| cells.checked_next_multiple_of(CONTEXT_CELLS_STEP))
+            .ok_or_else(out_of_range)?;
         let memory = budget.reserve(
             drafter.context_bytes(context_cells),
             "The block drafter's context",
         )?;
-        let draft_batch = drafter.block_size * sequence_count;
         // SAFETY: the target context outlives the drafter context, and the
         // engine thread uses both from one thread.
         let parameters = unsafe {
@@ -196,8 +203,6 @@ impl<'model> BlockDrafter<'model> {
                 .with_ctx_other(target.as_ptr())
         };
         let context = drafter.model.new_context(&LM_BACKEND, parameters)?;
-        let block = i32::try_from(drafter.block_size)
-            .map_err(|_| InitWorkerError::Drafter("its block size is out of range".to_string()))?;
         // SAFETY: both contexts are alive and outlive the driver, which is
         // freed first in `Drop`.
         let driver = unsafe {
@@ -219,30 +224,37 @@ impl<'model> BlockDrafter<'model> {
             _memory: memory,
         })
     }
+}
 
-    pub(crate) fn block_size(&self) -> u32 {
-        self.block_size
-    }
-
+impl Drafter for BlockDrafter<'_> {
     /// Feeds the drafter the target's layer inputs for the batch the target
     /// just decoded.
-    pub(crate) fn read_target_step(
+    fn read_target_step(
         &mut self,
         batch: &LmBatch<'_>,
+        sequences: &[u32],
     ) -> Result<(), SharedStepError> {
-        // SAFETY: the driver and the batch are alive for the call.
+        let sequences = sequences
+            .iter()
+            .map(|sequence| i32::try_from(*sequence))
+            .collect::<Result<Vec<i32>, _>>()
+            .map_err(|_| SharedStepError::PositionOutOfRange)?;
+        // SAFETY: the driver and the batch are alive for the call, and
+        // `sequences` holds as many entries as it is said to.
         let status = unsafe {
-            runtime::lm_ext_block_drafter_process(self.driver.as_ptr(), batch.as_ptr())
+            runtime::lm_ext_block_drafter_process(
+                self.driver.as_ptr(),
+                batch.as_ptr(),
+                sequences.as_ptr(),
+                sequences.len(),
+            )
         };
         status_ok(status, "reading the target's step")
     }
 
     /// Drafts a block for every request in one pass, then drops the block's
     /// cells, so the drafter's cache holds only positions the target read.
-    pub(crate) fn draft(
-        &mut self,
-        requests: &[DraftRequest],
-    ) -> Result<Vec<Vec<i32>>, SharedStepError> {
+    fn draft(&mut self, requests: &[DraftRequest]) -> Result<Vec<Vec<i32>>, SharedStepError> {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
@@ -287,11 +299,7 @@ impl<'model> BlockDrafter<'model> {
     }
 
     /// Removes what the drafter holds for `sequence` from `from_position` on.
-    pub(crate) fn remove_from(
-        &mut self,
-        sequence: u32,
-        from_position: u32,
-    ) -> Result<(), SharedStepError> {
+    fn remove_from(&mut self, sequence: u32, from_position: u32) -> Result<(), SharedStepError> {
         let removed = self
             .context
             .clear_kv_cache_seq(Some(sequence), Some(from_position), None)?;
@@ -305,12 +313,14 @@ impl<'model> BlockDrafter<'model> {
     }
 
     /// Makes `to` hold the drafter cells of `from` up to `end_position`.
-    pub(crate) fn share_prefix(
+    fn share_prefix(
         &mut self,
-        from: i32,
-        to: i32,
+        from: u32,
+        to: u32,
         end_position: u32,
     ) -> Result<(), SharedStepError> {
+        let from = i32::try_from(from).map_err(|_| SharedStepError::PositionOutOfRange)?;
+        let to = i32::try_from(to).map_err(|_| SharedStepError::PositionOutOfRange)?;
         self.context
             .kv_cache_seq_cp(from, to, Some(0), Some(end_position))?;
         Ok(())

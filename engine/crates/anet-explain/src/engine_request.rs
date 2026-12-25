@@ -143,6 +143,9 @@ pub(crate) struct ActiveRequest {
     /// The tokens the answer may have in all, and those it has so far.
     answer_token_limit: u32,
     answer_tokens: u32,
+    /// Whether the model's drafter failed for this answer, which then goes
+    /// on without it, after a suspension too (specs/0174, DRM-5).
+    pub(crate) drafter_failed: bool,
     /// Where the last token's text went, which is where bytes of a
     /// character it left unfinished go when the answer ends.
     last_token_place: Option<TokenPlace>,
@@ -202,6 +205,7 @@ impl ActiveRequest {
             calls: readers.calls,
             answer_token_limit,
             answer_tokens: 0,
+            drafter_failed: false,
             last_token_place: None,
         }
     }

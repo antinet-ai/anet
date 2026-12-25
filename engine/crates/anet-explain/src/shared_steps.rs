@@ -13,7 +13,8 @@ use anet_lm::token::LmToken;
 
 use crate::budget::MemoryReservation;
 use crate::context_facts::{ContextFacts, PlannedCache};
-use crate::drafter::{BlockDrafter, DraftRequest};
+use crate::drafter::BlockDrafter;
+use crate::drafter_guard::{DraftRequest, GuardedDrafter};
 use crate::errors::{InitWorkerError, SharedStepError, TokenSelectionError};
 use crate::llm::{FlashAttention, Model, Placement, GLOBAL_INFERENCE_LOCK, LM_BACKEND};
 use crate::memory::{self, ContextLayout, WindowCells};
@@ -48,7 +49,7 @@ pub struct LogitsRow(i32);
 
 pub struct SharedStepContext<'model> {
     // Declared first so it drops before the target context it reads.
-    drafter: Option<BlockDrafter<'model>>,
+    drafter: Option<GuardedDrafter<'model>>,
     ctx: LmContext<'model>,
     batch: LmBatch<'model>,
     model: &'model Model,
@@ -196,13 +197,16 @@ impl<'model> SharedStepContext<'model> {
         };
         let batch = LmBatch::new(ctx.n_ctx() as usize, 1);
         let drafter = match model.drafter() {
-            Some(drafter) => Some(BlockDrafter::new(
-                drafter,
-                &ctx,
-                sequence_count.get(),
-                model.n_threads,
-                &model.budget,
-            )?),
+            Some(drafter) => {
+                let drafter = BlockDrafter::new(
+                    drafter,
+                    &ctx,
+                    sequence_count.get(),
+                    model.n_threads,
+                    &model.budget,
+                )?;
+                Some(GuardedDrafter::new(Box::new(drafter), sequence_count.get()))
+            }
             None => None,
         };
         Ok(Self {
@@ -309,7 +313,8 @@ impl<'model> SharedStepContext<'model> {
             .map_err(|_| SharedStepError::LockPoisoned)?;
         self.ctx.decode(&mut self.batch)?;
         if let Some(drafter) = &mut self.drafter {
-            drafter.read_target_step(&self.batch)?;
+            let sequences: Vec<u32> = entries.iter().map(|entry| entry.sequence).collect();
+            drafter.read_target_step(&self.batch, &sequences);
         }
         drop(step_lock);
         Ok(rows)
@@ -324,13 +329,46 @@ impl<'model> SharedStepContext<'model> {
         unsafe { anet_lm_sys::lm_n_rs_seq(self.ctx.as_ptr()) }
     }
 
-    /// The most tokens the model's block drafter proposes, if it has one.
-    pub fn drafter_block(&self) -> Option<u32> {
-        self.drafter.as_ref().map(BlockDrafter::block_size)
+    /// Whether the model has a drafter that may draft for the answer
+    /// `sequence` computes (specs/0174, DRM-5).
+    pub(crate) fn drafter_drafts_for(&self, sequence: u32) -> bool {
+        self.drafter
+            .as_ref()
+            .is_some_and(|drafter| drafter.drafts_for(sequence))
     }
 
-    /// Drafts a block for each request from the model's block drafter, in
-    /// one pass (specs/0146, BDS-5).
+    /// Whether the drafter failed for the answer `sequence` computes.
+    pub(crate) fn drafter_failed_for(&self, sequence: u32) -> bool {
+        self.drafter
+            .as_ref()
+            .is_some_and(|drafter| drafter.failed_for(sequence))
+    }
+
+    /// Tells the drafter that `sequence` is given to an answer, for which
+    /// it may have failed before a suspension.
+    pub(crate) fn begin_answer(&mut self, sequence: u32, drafter_has_failed: bool) {
+        if let Some(drafter) = &mut self.drafter {
+            drafter.begin_answer(sequence, drafter_has_failed);
+        }
+    }
+
+    /// Tells the drafter that the answer has left `sequence`.
+    pub(crate) fn end_answer(&mut self, sequence: u32) {
+        if let Some(drafter) = &mut self.drafter {
+            drafter.end_answer(sequence);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_drafter(
+        &mut self,
+        drafter: Box<dyn crate::drafter_guard::Drafter + 'model>,
+    ) {
+        self.drafter = Some(GuardedDrafter::new(drafter, self.sequence_count));
+    }
+
+    /// The model's drafter's tokens for each request, from one pass
+    /// (specs/0146, BDS-5); none where it has nothing to propose.
     pub(crate) fn draft_blocks(
         &mut self,
         requests: &[DraftRequest],
@@ -345,7 +383,7 @@ impl<'model> SharedStepContext<'model> {
             .map_err(|_| SharedStepError::LockPoisoned)?;
         let drafted = drafter.draft(requests);
         drop(step_lock);
-        drafted
+        Ok(drafted)
     }
 
     /// The logits of an entry of the last step.
@@ -387,6 +425,7 @@ impl<'model> SharedStepContext<'model> {
             .model
             .projector_context()
             .ok_or(SharedStepError::MediaWithoutProjector)?;
+        let read_sequence = sequence;
         let sequence = i32::try_from(sequence).map_err(|_| SharedStepError::PositionOutOfRange)?;
         let first_position =
             i32::try_from(first_position).map_err(|_| SharedStepError::PositionOutOfRange)?;
@@ -404,6 +443,9 @@ impl<'model> SharedStepContext<'model> {
             false,
         )?;
         drop(step_lock);
+        if let Some(drafter) = &mut self.drafter {
+            drafter.cannot_follow(read_sequence, "it reads a medium");
+        }
         u32::try_from(position_after).map_err(|_| SharedStepError::PositionOutOfRange)
     }
 
@@ -421,12 +463,12 @@ impl<'model> SharedStepContext<'model> {
         if self.model.shape().has_window_layers() {
             return Err(SharedStepError::WindowCellsNotShared);
         }
-        let from = i32::try_from(from).map_err(|_| SharedStepError::PositionOutOfRange)?;
-        let to = i32::try_from(to).map_err(|_| SharedStepError::PositionOutOfRange)?;
+        let source = i32::try_from(from).map_err(|_| SharedStepError::PositionOutOfRange)?;
+        let destination = i32::try_from(to).map_err(|_| SharedStepError::PositionOutOfRange)?;
         self.ctx
-            .kv_cache_seq_cp(from, to, Some(0), Some(end_position))?;
+            .kv_cache_seq_cp(source, destination, Some(0), Some(end_position))?;
         if let Some(drafter) = &mut self.drafter {
-            drafter.share_prefix(from, to, end_position)?;
+            drafter.share_prefix(from, to, end_position);
         }
         Ok(())
     }
@@ -497,7 +539,7 @@ impl<'model> SharedStepContext<'model> {
     ) -> Result<(), SharedStepError> {
         if let Some(drafter) = &mut self.drafter {
             // The drafter read none of a restored sequence's positions.
-            drafter.remove_from(sequence, 0)?;
+            drafter.remove_from(sequence, 0);
         }
         let sequence = i32::try_from(sequence).map_err(|_| SharedStepError::PositionOutOfRange)?;
         self.ctx.state_seq_set(state, sequence)?;
@@ -538,7 +580,7 @@ impl<'model> SharedStepContext<'model> {
             .clear_kv_cache_seq(Some(sequence), Some(from_position), None)?;
         if removed {
             if let Some(drafter) = &mut self.drafter {
-                drafter.remove_from(sequence, from_position)?;
+                drafter.remove_from(sequence, from_position);
             }
             Ok(())
         } else {

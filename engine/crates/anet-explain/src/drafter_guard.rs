@@ -1,0 +1,281 @@
+//! Keeps a drafter that fails from costing an answer more than its drafts
+//! (specs/0174, DRM-5, DRM-6 and DRM-41).
+
+use anet_lm::batch::LmBatch;
+use tracing::{info, warn};
+
+use crate::errors::SharedStepError;
+
+/// A model beside the target that proposes an answer's next tokens.
+pub(crate) trait Drafter {
+    /// Reads what the target just computed for `sequences`, where the
+    /// drafter works from that. The batch may hold others too, which the
+    /// drafter must pass over.
+    fn read_target_step(
+        &mut self,
+        batch: &LmBatch<'_>,
+        sequences: &[u32],
+    ) -> Result<(), SharedStepError>;
+
+    /// The tokens proposed for each request, none where it has no proposal.
+    fn draft(&mut self, requests: &[DraftRequest]) -> Result<Vec<Vec<i32>>, SharedStepError>;
+
+    /// Removes what the drafter holds of `sequence` from `from_position` on.
+    fn remove_from(&mut self, sequence: u32, from_position: u32) -> Result<(), SharedStepError>;
+
+    /// Makes `to` hold what the drafter holds of `from` up to
+    /// `end_position`.
+    fn share_prefix(
+        &mut self,
+        from: u32,
+        to: u32,
+        end_position: u32,
+    ) -> Result<(), SharedStepError>;
+}
+
+/// One sequence that wants tokens drafted at its next position.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DraftRequest {
+    pub sequence: u32,
+    /// The position of `last_token`, which the target has not read yet.
+    pub next_position: u32,
+    pub last_token: i32,
+}
+
+/// The answers in a row whose passes fail before the drafter is given up.
+const FAILED_ANSWERS_BEFORE_FREEING: u32 = 3;
+
+/// How the drafter's passes went for the answer a sequence computes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Passes {
+    None,
+    Worked,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct GuardedSequence {
+    passes: Passes,
+    /// Whether the drafter still holds cells it refused to clear.
+    holds_old_cells: bool,
+}
+
+/// A drafter whose errors end here: each is logged and stops the drafting
+/// for the answers it hit, and those answers go on.
+pub(crate) struct GuardedDrafter<'model> {
+    /// `None` once it was freed.
+    drafter: Option<Box<dyn Drafter + 'model>>,
+    sequences: Vec<GuardedSequence>,
+    failed_answers_in_a_row: u32,
+}
+
+impl<'model> GuardedDrafter<'model> {
+    pub(crate) fn new(drafter: Box<dyn Drafter + 'model>, sequence_count: u32) -> Self {
+        let untouched = GuardedSequence {
+            passes: Passes::None,
+            holds_old_cells: false,
+        };
+        Self {
+            drafter: Some(drafter),
+            sequences: vec![untouched; sequence_count as usize],
+            failed_answers_in_a_row: 0,
+        }
+    }
+
+    /// Whether the drafter may draft for the answer `sequence` computes.
+    pub(crate) fn drafts_for(&self, sequence: u32) -> bool {
+        self.drafter.is_some()
+            && self
+                .sequences
+                .get(sequence as usize)
+                .is_some_and(|state| state.passes != Passes::Failed && !state.holds_old_cells)
+    }
+
+    pub(crate) fn failed_for(&self, sequence: u32) -> bool {
+        self.sequences
+            .get(sequence as usize)
+            .is_some_and(|state| state.passes == Passes::Failed)
+    }
+
+    /// Takes note that `sequence` now computes another answer, or one that
+    /// goes on after a suspension. `has_failed` says that the drafter
+    /// failed for that answer before.
+    pub(crate) fn begin_answer(&mut self, sequence: u32, has_failed: bool) {
+        let Some(state) = self.sequences.get_mut(sequence as usize) else {
+            return;
+        };
+        state.passes = if has_failed {
+            Passes::Failed
+        } else {
+            Passes::None
+        };
+        if state.holds_old_cells {
+            self.clear(sequence);
+        }
+    }
+
+    /// Takes note that the answer has left `sequence`, whose cells were
+    /// cleared.
+    pub(crate) fn end_answer(&mut self, sequence: u32) {
+        let Some(state) = self.sequences.get_mut(sequence as usize) else {
+            return;
+        };
+        if state.passes == Passes::Worked {
+            self.failed_answers_in_a_row = 0;
+        }
+        state.passes = Passes::None;
+    }
+
+    /// Ends the drafting for the answer `sequence` computes, which holds
+    /// something the drafter cannot read. No pass failed.
+    pub(crate) fn cannot_follow(&mut self, sequence: u32, cause: &str) {
+        if !self.drafts_for(sequence) {
+            return;
+        }
+        info!(sequence, "The drafter does not follow this answer: {cause}");
+        if let Some(state) = self.sequences.get_mut(sequence as usize) {
+            state.passes = Passes::Failed;
+        }
+        self.clear(sequence);
+    }
+
+    /// Lets the drafter read what the target computed for `sequences`. One
+    /// it no longer drafts for is left out: read in some steps and not in
+    /// others, it would leave a gap that fails the step of every answer.
+    pub(crate) fn read_target_step(&mut self, batch: &LmBatch<'_>, sequences: &[u32]) {
+        let followed: Vec<u32> = sequences
+            .iter()
+            .copied()
+            .filter(|sequence| self.drafts_for(*sequence))
+            .collect();
+        if followed.is_empty() {
+            return;
+        }
+        let Some(drafter) = &mut self.drafter else {
+            return;
+        };
+        let read = drafter.read_target_step(batch, &followed);
+        self.take_note(&followed, read);
+    }
+
+    /// The drafts of one pass, none for any request where the pass failed.
+    pub(crate) fn draft(&mut self, requests: &[DraftRequest]) -> Vec<Vec<i32>> {
+        let nothing = vec![Vec::new(); requests.len()];
+        let Some(drafter) = &mut self.drafter else {
+            return nothing;
+        };
+        let sequences: Vec<u32> = requests.iter().map(|request| request.sequence).collect();
+        match drafter.draft(requests) {
+            Ok(drafts) => {
+                self.take_note(&sequences, Ok(()));
+                drafts
+            }
+            Err(error) => {
+                self.take_note(&sequences, Err(error));
+                nothing
+            }
+        }
+    }
+
+    pub(crate) fn remove_from(&mut self, sequence: u32, from_position: u32) {
+        if from_position == 0 {
+            self.clear(sequence);
+            return;
+        }
+        let Some(drafter) = &mut self.drafter else {
+            return;
+        };
+        if let Err(error) = drafter.remove_from(sequence, from_position) {
+            self.note_failure(&[sequence], &error);
+        }
+    }
+
+    pub(crate) fn share_prefix(&mut self, from: u32, to: u32, end_position: u32) {
+        let Some(drafter) = &mut self.drafter else {
+            return;
+        };
+        if let Err(error) = drafter.share_prefix(from, to, end_position) {
+            self.note_failure(&[to], &error);
+        }
+    }
+
+    /// Empties what the drafter holds of `sequence`. How its passes went
+    /// stays known until the next answer begins there.
+    fn clear(&mut self, sequence: u32) {
+        let Some(drafter) = &mut self.drafter else {
+            return;
+        };
+        let cleared = drafter.remove_from(sequence, 0);
+        let Some(state) = self.sequences.get_mut(sequence as usize) else {
+            return;
+        };
+        match cleared {
+            Ok(()) => {
+                state.holds_old_cells = false;
+            }
+            Err(error) => {
+                state.holds_old_cells = true;
+                self.count_failure(&[sequence], &error);
+            }
+        }
+    }
+
+    fn take_note(&mut self, sequences: &[u32], pass: Result<(), SharedStepError>) {
+        match pass {
+            Ok(()) => {
+                for sequence in sequences {
+                    if let Some(state) = self.sequences.get_mut(*sequence as usize) {
+                        if state.passes == Passes::None {
+                            state.passes = Passes::Worked;
+                        }
+                    }
+                }
+            }
+            Err(error) => self.note_failure(sequences, &error),
+        }
+    }
+
+    /// Stops the drafting for the answers of `sequences` and empties what
+    /// the drafter holds of them.
+    fn note_failure(&mut self, sequences: &[u32], error: &SharedStepError) {
+        self.count_failure(sequences, error);
+        for sequence in sequences {
+            let Some(drafter) = &mut self.drafter else {
+                return;
+            };
+            let cleared = drafter.remove_from(*sequence, 0);
+            if let Some(state) = self.sequences.get_mut(*sequence as usize) {
+                state.holds_old_cells = cleared.is_err();
+            }
+            if let Err(error) = cleared {
+                warn!(sequence, "The drafter could not be cleared: {error}");
+            }
+        }
+    }
+
+    fn count_failure(&mut self, sequences: &[u32], error: &SharedStepError) {
+        let mut is_new = false;
+        for sequence in sequences {
+            if let Some(state) = self.sequences.get_mut(*sequence as usize) {
+                is_new |= state.passes != Passes::Failed;
+                state.passes = Passes::Failed;
+            }
+        }
+        warn!(
+            ?sequences,
+            "The drafter failed, and these answers go on without it: {error}"
+        );
+        if !is_new {
+            return;
+        }
+        self.failed_answers_in_a_row += 1;
+        if self.failed_answers_in_a_row >= FAILED_ANSWERS_BEFORE_FREEING {
+            warn!("The drafter failed for {FAILED_ANSWERS_BEFORE_FREEING} answers in a row and is freed until the model is loaded again");
+            self.drafter = None;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "drafter_guard_tests.rs"]
+mod tests;

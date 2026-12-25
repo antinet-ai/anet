@@ -12,6 +12,7 @@ use crate::small_model_file::{self, Tensor, Value};
 use crate::test_utils;
 
 pub const SMALL_WINDOW: u32 = 128;
+pub const SMALL_BLOCK: u32 = 5;
 const CONTEXT_LENGTH: u32 = 16_384;
 const EMBEDDING: u64 = 64;
 const HEAD: u64 = 64;
@@ -406,6 +407,47 @@ impl SmallModel {
         model
     }
 
+    /// A block drafter for [`Self::with_full_layers`], which reads two of
+    /// its layers.
+    fn block_drafter() -> Self {
+        const HEADS: u64 = 2;
+        const TARGET_LAYERS: [i32; 2] = [1, 3];
+        let mut model = Self::new("dflash");
+        // It embeds and scores tokens with the target's own weights.
+        model.without(&["token_embd"]);
+        model
+            .values
+            .retain(|(key, _)| key != "dflash.attention.sliding_window");
+        for (name, value) in [
+            ("dflash.attention.head_count", HEADS as u32),
+            ("dflash.attention.head_count_kv", 1),
+            ("dflash.attention.key_length", HEAD as u32),
+            ("dflash.attention.value_length", HEAD as u32),
+            ("dflash.block_size", SMALL_BLOCK),
+            ("tokenizer.ggml.mask_token_id", 0),
+        ] {
+            model
+                .values
+                .push((name.to_string(), Value::Unsigned(value)));
+        }
+        model.values.push((
+            "dflash.target_layers".to_string(),
+            Value::Integers(TARGET_LAYERS.to_vec()),
+        ));
+        model.matrix(
+            "fc.weight",
+            &[EMBEDDING * TARGET_LAYERS.len() as u64, EMBEDDING],
+        );
+        model.norm("enc.output_norm.weight", EMBEDDING);
+        for layer in 0..LAYERS {
+            model.norm(&format!("blk.{layer}.attn_norm.weight"), EMBEDDING);
+            model.attention(layer, HEADS);
+            model.feed_forward(layer);
+        }
+        model.norm("output_norm.weight", EMBEDDING);
+        model
+    }
+
     /// With an embedding of `token` that is not a number.
     fn with_faulty_token(mut self, token: i32) -> Self {
         let first = token as usize * EMBEDDING as usize;
@@ -484,6 +526,23 @@ pub fn model_with_tokens(further: &[(&str, i32)]) -> Arc<Model> {
     SmallModel::with_full_layers_and_tokens(further).load()
 }
 
+/// As [`model_with_tokens`] without further tokens, beside a block drafter
+/// whose blocks hold [`SMALL_BLOCK`] tokens.
+pub fn model_beside_block_drafter() -> Arc<Model> {
+    let folder = anet_test_support::private_temp_dir_in(&std::env::temp_dir());
+    let [model, drafter] = [
+        ("model.gguf", SmallModel::with_full_layers()),
+        ("draft.gguf", SmallModel::block_drafter()),
+    ]
+    .map(|(name, model)| {
+        let path = folder.path().join(name);
+        small_model_file::write(&path, &model.values, &model.tensors);
+        path
+    });
+    let threads = std::num::NonZeroU32::new(2).expect("two threads");
+    test_utils::load_model_beside_drafter(&model, &drafter, threads)
+}
+
 /// As [`model_with_tokens`], from a file without a chat template.
 pub fn model_without_template(further: &[(&str, i32)]) -> Arc<Model> {
     let mut model = SmallModel::with_full_layers_and_tokens(further);
@@ -538,6 +597,14 @@ static WINDOW_MODEL: LazyLock<Arc<Model>> =
 static WINDOW_AND_RECURRENT_MODEL: LazyLock<Arc<Model>> =
     LazyLock::new(|| SmallModel::with_window_and_recurrent_layers().load());
 
+static RECURRENT_MODEL: LazyLock<Arc<Model>> = LazyLock::new(|| {
+    let mut model = SmallModel::with_window_and_recurrent_layers();
+    model
+        .values
+        .retain(|(key, _)| key != "lfm2.attention.sliding_window");
+    model.load()
+});
+
 static EXPERT_MODEL: LazyLock<Arc<Model>> =
     LazyLock::new(|| SmallModel::with_window_and_experts().load());
 
@@ -556,6 +623,12 @@ pub fn window_model() -> Arc<Model> {
 /// and a recurrent state in the others.
 pub fn window_and_recurrent_model() -> Arc<Model> {
     Arc::clone(&WINDOW_AND_RECURRENT_MODEL)
+}
+
+/// A model with recurrent layers whose other layers attend to the whole
+/// context.
+pub fn recurrent_model() -> Arc<Model> {
+    Arc::clone(&RECURRENT_MODEL)
 }
 
 /// A model whose header names a window the runtime does not use, and one

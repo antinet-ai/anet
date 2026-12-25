@@ -106,13 +106,17 @@ struct lm_ext_block_drafter * lm_ext_block_drafter_init(
 
 void lm_ext_block_drafter_free(struct lm_ext_block_drafter * drafter);
 
-// Feeds the drafter the target layers' inputs of the batch the target just decoded.
+// Feeds the drafter the target layers' inputs of the batch the target just decoded, for the
+// listed sequences only. Every token of the batch belongs to one sequence.
 lm_ext_status lm_ext_block_drafter_process(
     struct lm_ext_block_drafter * drafter,
-    const struct lm_batch * batch);
+    const struct lm_batch * batch,
+    const lm_seq_id * seq_ids,
+    size_t count);
 
 // Drafts up to n_max tokens for each listed sequence in one drafter step. out_tokens holds
-// count * n_max tokens; out_counts[i] tokens of row i are valid.
+// count * n_max tokens; out_counts[i] tokens of row i are valid. A pass that drafts nothing for
+// a listed sequence failed.
 lm_ext_status lm_ext_block_drafter_draft(
     struct lm_ext_block_drafter * drafter,
     const lm_seq_id * seq_ids,

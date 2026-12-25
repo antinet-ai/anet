@@ -385,19 +385,48 @@ extern "C" void lm_ext_block_drafter_free(struct lm_ext_block_drafter * drafter)
     if (drafter->spec) {
         common_speculative_free(drafter->spec);
         drafter->spec = nullptr;
+
+        // The target may go on without a drafter, and copies these for nobody then.
+        const lm_model * model_dft = lm_get_model(drafter->params.draft.ctx_dft);
+        const int32_t * layers = lm_model_target_layer_ids(model_dft);
+        for (uint32_t i = 0; i < lm_model_target_layer_ids_n(model_dft); ++i) {
+            lm_set_embeddings_layer_inp(drafter->params.draft.ctx_tgt, (uint32_t) layers[i], false);
+        }
     }
     delete drafter;
 }
 
 extern "C" lm_ext_status lm_ext_block_drafter_process(
     struct lm_ext_block_drafter * drafter,
-    const struct lm_batch * batch) {
-    if (!drafter || !drafter->spec || !batch || !batch->token || batch->embd) {
+    const struct lm_batch * batch,
+    const lm_seq_id * seq_ids,
+    size_t count) {
+    if (!drafter || !drafter->spec || !batch || !batch->token || batch->embd || !seq_ids) {
         return LM_EXT_STATUS_INVALID_ARGUMENT;
     }
 
     try {
-        return common_speculative_process(drafter->spec, *batch)
+        // The driver finds the target's layer rows by their place in the batch, so the batch
+        // keeps its length. It passes over a token whose sequence it does not know.
+        std::vector<bool> is_read(drafter->n_seq, false);
+        for (size_t i = 0; i < count; ++i) {
+            if (seq_ids[i] < 0 || (uint32_t) seq_ids[i] >= drafter->n_seq) {
+                return LM_EXT_STATUS_INVALID_ARGUMENT;
+            }
+            is_read[seq_ids[i]] = true;
+        }
+        lm_seq_id no_sequence = -1;
+        std::vector<lm_seq_id *> sequences(batch->seq_id, batch->seq_id + batch->n_tokens);
+        for (auto & sequence : sequences) {
+            const lm_seq_id seq_id = sequence[0];
+            if (seq_id < 0 || (uint32_t) seq_id >= drafter->n_seq || !is_read[seq_id]) {
+                sequence = &no_sequence;
+            }
+        }
+        lm_batch read_batch = *batch;
+        read_batch.seq_id = sequences.data();
+
+        return common_speculative_process(drafter->spec, read_batch)
             ? LM_EXT_STATUS_OK
             : LM_EXT_STATUS_EXCEPTION;
     } catch (...) {
@@ -424,6 +453,9 @@ extern "C" lm_ext_status lm_ext_block_drafter_draft(
             if (seq_id < 0 || (uint32_t) seq_id >= drafter->n_seq || n_pasts[i] < 0) {
                 return LM_EXT_STATUS_INVALID_ARGUMENT;
             }
+        }
+        for (size_t i = 0; i < count; ++i) {
+            const lm_seq_id seq_id = seq_ids[i];
             drafter->results[seq_id].clear();
             auto & params = common_speculative_get_draft_params(drafter->spec, seq_id);
             params = {
@@ -438,6 +470,13 @@ extern "C" lm_ext_status lm_ext_block_drafter_draft(
 
         common_speculative_draft(drafter->spec);
 
+        // The driver says nothing of a decode that failed, it only drafts nothing.
+        for (size_t i = 0; i < count; ++i) {
+            if (drafter->results[seq_ids[i]].empty()) {
+                return LM_EXT_STATUS_EXCEPTION;
+            }
+        }
+
         const size_t n_max = (size_t) drafter->params.draft.n_max;
         for (size_t i = 0; i < count; ++i) {
             const auto & result = drafter->results[seq_ids[i]];
@@ -447,6 +486,11 @@ extern "C" lm_ext_status lm_ext_block_drafter_draft(
         }
         return LM_EXT_STATUS_OK;
     } catch (...) {
+        // A sequence still marked would be drafted for in the next pass too, with a prompt that
+        // no longer exists.
+        for (size_t i = 0; i < count; ++i) {
+            common_speculative_get_draft_params(drafter->spec, seq_ids[i]).drafting = false;
+        }
         return LM_EXT_STATUS_EXCEPTION;
     }
 }

@@ -12,6 +12,7 @@ mod context_facts;
 mod context_memory_tests;
 mod context_shift;
 pub mod drafter;
+mod drafter_guard;
 pub mod embed;
 mod engine_keeper;
 pub mod engine_loop;
@@ -511,13 +512,19 @@ pub mod test_utils {
             .expect("Set ANET_TEST_LFM3_MODEL to an LFM3 GGUF file");
         let drafter = std::env::var_os("ANET_TEST_LFM3_DRAFTER")
             .expect("Set ANET_TEST_LFM3_DRAFTER to its block drafter's GGUF file");
-        let test_store = signed_store_with(
+        load_model_beside_drafter(
             std::path::Path::new(&model),
-            &[(
-                std::path::Path::new(&drafter),
-                anet_trust::DRAFTER_FILE_NAME,
-            )],
-        );
+            std::path::Path::new(&drafter),
+            test_thread_count(),
+        )
+    }
+
+    pub fn load_model_beside_drafter(
+        model: &std::path::Path,
+        drafter: &std::path::Path,
+        threads: std::num::NonZeroU32,
+    ) -> Arc<Model> {
+        let test_store = signed_store_with(model, &[(drafter, anet_trust::DRAFTER_FILE_NAME)]);
         let bundle = test_store
             .store
             .verified_bundle(test_store.digest)
@@ -526,7 +533,7 @@ pub mod test_utils {
             &test_store.access.product,
             bundle,
             ComputeDevice::Cpu { repack: true },
-            test_thread_count(),
+            threads,
             &test_budget(),
         )
         .unwrap_or_else(|e| panic!("Failed to load the model with its drafter: {e:?}"));

@@ -110,6 +110,8 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
         let Some(active_request) = self.active.get_mut(&request) else {
             return 0;
         };
+        self.context
+            .begin_answer(sequence, active_request.drafter_failed);
         let owner = active_request.owner.as_str();
         let keys = active_request.position_keys(active_request.positions_to_read());
         let is_its_first_start = active_request.starts_for_the_first_time();
@@ -229,6 +231,12 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
         self.note(stored);
         let emptied = self.context.remove_from(sequence, 0);
         self.note(emptied);
+        if self.context.drafter_failed_for(sequence) {
+            if let Some(active_request) = self.active.get_mut(&request) {
+                active_request.drafter_failed = true;
+            }
+        }
+        self.context.end_answer(sequence);
     }
 }
 

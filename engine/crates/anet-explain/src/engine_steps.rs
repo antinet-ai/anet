@@ -9,7 +9,7 @@ use anet_engine::{
 use tracing::{debug, info};
 
 use super::EngineThread;
-use crate::drafter::DraftRequest;
+use crate::drafter_guard::DraftRequest;
 use crate::engine_keeper::{kind_of, EngineKeeper};
 use crate::engine_request::{ActiveRequest, PromptPiece};
 use crate::errors::SharedStepError;
@@ -225,6 +225,7 @@ impl EngineThread<'_> {
             }
         }
 
+        self.note_drafter_failures(plan);
         let mut keeper_error = None;
         let ended_at_their_limit = {
             let mut keeper = EngineKeeper {
@@ -265,7 +266,6 @@ impl EngineThread<'_> {
         answer_ends: &mut Vec<(RequestId, AnswerEnd)>,
     ) -> Result<(Vec<RunEntry>, f64), SharedStepError> {
         let mut entries = Vec::with_capacity(plan.entries.len());
-        let drafts_from_drafter = self.context.drafter_block().is_some();
         // The decode entries the drafter drafts for once every entry is
         // known, so all their blocks are drafted in one pass (BDS-5).
         let mut block_requests: Vec<(usize, DraftRequest, u32)> = Vec::new();
@@ -339,7 +339,7 @@ impl EngineThread<'_> {
                     let most_drafts = draft_budget.min(request.answer_tokens_left);
                     let draft_length = self.draft_tuner.draft_length(most_drafts);
                     let mut tokens = vec![chosen.token.0];
-                    if drafts_from_drafter && draft_length > 0 {
+                    if draft_length > 0 && self.context.drafter_drafts_for(entry.sequence) {
                         block_requests.push((
                             entries.len(),
                             DraftRequest {
@@ -388,6 +388,18 @@ impl EngineThread<'_> {
             }
         }
         Ok((entries, drafting_seconds))
+    }
+
+    /// Keeps with each answer that the drafter failed for it, since the
+    /// answer may go on in another sequence.
+    fn note_drafter_failures(&mut self, plan: &StepPlan) {
+        for entry in &plan.entries {
+            if self.context.drafter_failed_for(entry.sequence) {
+                if let Some(request) = self.active.get_mut(&entry.request) {
+                    request.drafter_failed = true;
+                }
+            }
+        }
     }
 
     /// Chooses the tokens that follow an entry from its logits of the step
@@ -461,7 +473,15 @@ impl EngineThread<'_> {
         }
         if (read.accepted_drafts as usize) < drafts.len() {
             let position = entry.first_position + 1 + read.accepted_drafts;
-            self.context.remove_from(entry.sequence, position)?;
+            if let Err(error) = self.context.remove_from(entry.sequence, position) {
+                // The refused drafts are still in this sequence, and in no
+                // other (specs/0174, DRM-52).
+                if !matches!(error, SharedStepError::CannotCutSequence { .. }) {
+                    return Err(error);
+                }
+                read.end = Some(AnswerEnd::Failed(Box::new(error)));
+                return Ok(read);
+            }
             // The scheduler's steps never lead here (specs/0173, KVC-4).
             // An answer that lost cells it attends to must not go on.
             if !self.context.can_continue_at(entry.sequence, position)? {
@@ -524,6 +544,18 @@ impl EngineThread<'_> {
         keeper_error.map_or(Ok(()), Err)
     }
 }
+
+#[cfg(test)]
+#[path = "engine_drafter_harness.rs"]
+mod drafter_harness;
+
+#[cfg(test)]
+#[path = "engine_drafter_tests.rs"]
+mod drafter_tests;
+
+#[cfg(test)]
+#[path = "engine_block_drafter_tests.rs"]
+mod block_drafter_tests;
 
 #[cfg(test)]
 mod stranded_tests {
