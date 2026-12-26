@@ -36,7 +36,7 @@ mod drawn;
 #[path = "engine_draft_equality_writing.rs"]
 mod writing;
 
-use choice::{largest_difference, Choosing};
+use choice::{largest_difference, Choosing, Differences};
 use writing::{drafts_of, settings_of, write, Step, Written};
 
 const ANSWER_TOKENS: u32 = 256;
@@ -48,6 +48,8 @@ const TEMPERATURE: f64 = 0.8;
 /// difference in the last digit after its first layer moves the scores of
 /// Qwen3-0.6B by up to 1.4 (specs/0174, D-33).
 const MOST_ROUNDING_OF_A_SMALL_MODEL: f32 = 0.1;
+/// A single position can lie far off on a real model, half of them cannot.
+const MOST_BEYOND_THE_MEDIAN: f32 = 1.25;
 
 #[derive(serde::Deserialize)]
 struct Prompts {
@@ -135,15 +137,15 @@ struct Departure {
 
 #[derive(Default)]
 struct Compared {
-    /// The largest difference between two readings without a draft, in the
-    /// scores and in the cumulative probability.
-    control: f32,
+    /// Between two readings without a draft, in the scores and, the largest,
+    /// in the cumulative probability.
+    control: Differences,
     control_probability: f64,
     control_departures: usize,
     /// The largest difference between the undrafted answer's own scores and
     /// those of the control.
     undrafted: f32,
-    drafted: f32,
+    drafted: Differences,
     departures: Vec<Departure>,
     tokens: usize,
     refused_drafts: u64,
@@ -153,8 +155,8 @@ struct Compared {
 impl Compared {
     fn judge(&self, choosing: &str) {
         println!(
-            "{choosing}: {} tokens, {} drafts refused, the drafter's {:?}; control: scores {:.5}, \
-             probability {:.6}, {} departures; undrafted: scores {:.5}; drafted: scores {:.5}, \
+            "{choosing}: {} tokens, {} drafts refused, the drafter's {:?}; control: scores {}, \
+             probability {:.6}, {} departures; undrafted: scores {:.5}; drafted: scores {}, \
              {} departures",
             self.tokens,
             self.refused_drafts,
@@ -182,13 +184,13 @@ impl Compared {
         assert!(self.refused_drafts > 0, "no draft was ever taken back");
         assert_eq!(self.undrafted, 0.0, "the undrafted answer is wrong");
         assert!(
-            self.drafted <= 2.0 * self.control,
+            self.drafted.largest() <= 2.0 * self.control.largest(),
             "a cut left the text wrong"
         );
         let nearest = if is_sampled {
             self.control_probability
         } else {
-            2.0 * f64::from(self.control)
+            2.0 * f64::from(self.control.largest())
         };
         for departure in &self.departures {
             assert!(departure.distance <= nearest, "no tie: {departure:?}");
@@ -200,30 +202,6 @@ impl Compared {
             drafted - control <= 2.0 * (drafted + control).sqrt(),
             "too many ties went apart"
         );
-    }
-}
-
-/// The differences between two readings of one answer, by position.
-#[derive(Default)]
-struct Differences(Vec<f32>);
-
-impl Differences {
-    fn largest(&self) -> f32 {
-        self.0.iter().copied().fold(0.0, f32::max)
-    }
-}
-
-impl std::fmt::Display for Differences {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let largest = self.largest();
-        let position = self.0.iter().position(|one| *one == largest);
-        let mut sorted = self.0.clone();
-        sorted.sort_by(f32::total_cmp);
-        let median = sorted.get(sorted.len() / 2);
-        write!(
-            formatter,
-            "{largest:.5} at {position:?}, median {median:.5?}"
-        )
     }
 }
 
@@ -341,8 +319,8 @@ fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared
             beside.refused_drafts(),
             beside.drafts_of_the_drafter(),
         );
-        compared.control = compared.control.max(of_the_control.largest());
-        compared.drafted = compared.drafted.max(of_the_drafted.largest());
+        compared.control.0.append(&mut of_the_control.0);
+        compared.drafted.0.append(&mut of_the_drafted.0);
         compared.tokens += plain.chosen.len();
         compared.refused_drafts += beside.refused_drafts();
         compared
@@ -401,7 +379,7 @@ fn an_answer_beside_a_small_drafter_equals_the_undrafted_one() {
             compared.judge(&format!("{agreement:?}, sampled: {is_sampled}"));
             compared.assert_equal(is_sampled);
             assert!(
-                compared.control <= MOST_ROUNDING_OF_A_SMALL_MODEL,
+                compared.control.largest() <= MOST_ROUNDING_OF_A_SMALL_MODEL,
                 "more than rounding differs"
             );
             drafts.add(compared.from_the_drafter);
@@ -429,6 +407,10 @@ fn an_answer_beside_a_real_drafter_equals_the_undrafted_one() {
     });
     for (compared, is_sampled) in &compared {
         compared.assert_equal(*is_sampled);
+        assert!(
+            compared.drafted.median() <= MOST_BEYOND_THE_MEDIAN * compared.control.median(),
+            "more differs than rounding moves"
+        );
         assert_the_drafter_took_part(compared.from_the_drafter);
     }
 }

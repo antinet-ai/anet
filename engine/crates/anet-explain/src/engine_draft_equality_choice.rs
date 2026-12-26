@@ -61,6 +61,32 @@ pub(super) fn largest_difference(one: &[f32], other: &[f32]) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// The largest difference of the scores at each position, between two
+/// readings of the same text.
+#[derive(Default)]
+pub(super) struct Differences(pub(super) Vec<f32>);
+
+impl Differences {
+    pub(super) fn largest(&self) -> f32 {
+        self.0.iter().copied().fold(0.0, f32::max)
+    }
+
+    pub(super) fn median(&self) -> f32 {
+        let mut sorted = self.0.clone();
+        sorted.sort_by(f32::total_cmp);
+        sorted.get(sorted.len() / 2).copied().unwrap_or(0.0)
+    }
+}
+
+impl std::fmt::Display for Differences {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let largest = self.largest();
+        let position = self.0.iter().position(|one| *one == largest).unwrap_or(0);
+        let median = self.median();
+        write!(formatter, "{largest:.5} at {position}, median {median:.5}")
+    }
+}
+
 impl Choosing {
     pub(super) fn choose(self, scores: &[f32], position: usize) -> LmToken {
         let index = match self {
