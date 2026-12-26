@@ -160,6 +160,91 @@ public sealed class AnetClient : IDisposable, IAsyncDisposable
         CancellationToken cancellationToken = default) =>
         SendAsync(Routes.ActTyped(model, decisionId, action, assignee, comment), cancellationToken);
 
+    /// <summary>Unloads the model unless it is answering a request, which the service refuses with 409 <c>model_answering</c>.</summary>
+    public Task<JsonElement> UnloadIdleModelAsync(string name, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.UnloadIdleModel(name), cancellationToken);
+
+    /// <summary>Removes every stored version of the model.</summary>
+    public Task<JsonElement> RemoveModelAsync(string name, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.RemoveModel(name), cancellationToken);
+
+    /// <summary>What the model would take of the site's memory with this context: <c>estimated_bytes</c> beside <c>budget_bytes</c>. Changes nothing.</summary>
+    public Task<JsonElement> JudgeModelContextAsync(string name, int contextTokens, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.JudgeModelContext(name, contextTokens), cancellationToken);
+
+    /// <summary>Gives the model limits of its own from its next load on; the answer holds the <c>earlier</c> ones.</summary>
+    public Task<JsonElement> SetModelLimitsAsync(string name, ModelLimits limits, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.SetModelLimits(name, limits), cancellationToken);
+
+    /// <summary>Goes back to the site's limits for the model.</summary>
+    public Task<JsonElement> ResetModelLimitsAsync(string name, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.ResetModelLimits(name), cancellationToken);
+
+    /// <summary>The folders, database files and programs the site's models answer from.</summary>
+    public Task<IReadOnlyList<JsonElement>> ConnectionsAsync(CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.Connections(), cancellationToken);
+
+    /// <summary>Connects a folder or a database file by its whole path on the service's machine. Without <paramref name="users"/>, a new connection is the caller's alone and an earlier one keeps its users.</summary>
+    public Task<JsonElement> ConnectPathAsync(string name, string path, ConnectionUsers? users = null, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.ConnectPath(name, path, users), cancellationToken);
+
+    /// <summary>Connects a program by its command with whole paths, and the folders it reads. It answers nothing until it is approved.</summary>
+    public Task<JsonElement> ConnectProgramAsync(
+        string name,
+        IReadOnlyList<string> command,
+        IReadOnlyList<string>? reads = null,
+        ConnectionUsers? users = null,
+        CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.ConnectProgram(name, command, reads, users), cancellationToken);
+
+    /// <summary>Starts a connected program and answers what it is now: its <c>fingerprint</c>, its <c>tools</c> and the <c>changes</c> since its approval.</summary>
+    public Task<JsonElement> ConnectedProgramAsync(string name, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.ConnectedProgram(name), cancellationToken);
+
+    /// <summary>Approves a connected program as it was shown under <paramref name="fingerprint"/>.</summary>
+    public Task<JsonElement> ApproveConnectionAsync(string name, string fingerprint, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.ApproveConnection(name, fingerprint), cancellationToken);
+
+    /// <summary>Removes a connection.</summary>
+    public Task<JsonElement> RemoveConnectionAsync(string name, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.RemoveConnection(name), cancellationToken);
+
+    /// <summary>The people of a company site and the roles each holds.</summary>
+    public Task<IReadOnlyList<JsonElement>> PeopleAsync(CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.People(), cancellationToken);
+
+    /// <summary>Adds a person; <paramref name="roles"/> are <c>operator</c>, <c>engineer</c>, <c>admin</c> or the standard role names.</summary>
+    public Task AddPersonAsync(string name, string password, IReadOnlyList<string> roles, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.AddPerson(name, password, roles), cancellationToken);
+
+    /// <summary>Replaces the roles the person holds.</summary>
+    public Task SetPersonRolesAsync(string name, IReadOnlyList<string> roles, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.SetPersonRoles(name, roles), cancellationToken);
+
+    /// <summary>Removes a person.</summary>
+    public Task RemovePersonAsync(string name, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.RemovePerson(name), cancellationToken);
+
+    /// <summary>The programs of a company site and the accounts that sign in as each.</summary>
+    public Task<IReadOnlyList<JsonElement>> ProgramsAsync(CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.Programs(), cancellationToken);
+
+    /// <summary>Whatever runs as <paramref name="account"/>, <c>{"os": "unix", "uid": 1000}</c> or <c>{"os": "windows", "sid": "S-1-..."}</c>, signs in as the program.</summary>
+    public Task AddProgramAsync(string name, JsonObject account, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.AddProgram(name, account), cancellationToken);
+
+    /// <summary>Removes a program.</summary>
+    public Task RemoveProgramAsync(string name, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.RemoveProgram(name), cancellationToken);
+
+    /// <summary>Opens the address for editors on a personal site's machine, moves it to <paramref name="port"/> or replaces its key; the answer holds the <c>key</c> when one was made.</summary>
+    public Task<JsonElement> OpenEditorAddressAsync(int? port = null, bool newKey = false, CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.OpenEditorAddress(port, newKey), cancellationToken);
+
+    /// <summary>Closes the address and forgets its key. Answers whether it was open.</summary>
+    public Task<bool> CloseEditorAddressAsync(CancellationToken cancellationToken = default) =>
+        SendAsync(Routes.CloseEditorAddress(), cancellationToken);
+
     private async Task<T> SendAsync<T>(Call<T> call, CancellationToken cancellationToken)
     {
         using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

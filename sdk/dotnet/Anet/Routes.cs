@@ -114,6 +114,108 @@ internal static class Routes
         return new(HttpMethod.Post, "v1/rerank", body, answer => Anet.Read.Reranked(Answer(answer)));
     }
 
+    internal static Call<JsonElement> UnloadIdleModel(string name) =>
+        new(HttpMethod.Post, "v1/models/unload", new JsonObject { ["model"] = name, ["only_when_idle"] = true }, Answer);
+
+    internal static Call<JsonElement> RemoveModel(string name) => new(HttpMethod.Delete, $"v1/models/{Segment(name)}", null, Answer);
+
+    internal static Call<JsonElement> JudgeModelContext(string name, int contextTokens)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(contextTokens);
+        return new(HttpMethod.Get, $"v1/models/{Segment(name)}/limits/{contextTokens}", null, Answer);
+    }
+
+    internal static Call<JsonElement> SetModelLimits(string name, ModelLimits limits)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+        var body = new JsonObject
+        {
+            ["context_tokens"] = limits.ContextTokens,
+            ["max_response_tokens"] = limits.MaxResponseTokens,
+            ["max_messages"] = limits.MaxMessages,
+            ["max_tools"] = limits.MaxTools,
+        };
+        return new(HttpMethod.Put, $"v1/models/{Segment(name)}/limits", body, Answer);
+    }
+
+    internal static Call<JsonElement> ResetModelLimits(string name) => new(HttpMethod.Delete, $"v1/models/{Segment(name)}/limits", null, Answer);
+
+    internal static Call<IReadOnlyList<JsonElement>> Connections() => new(HttpMethod.Get, "v1/connections", null, Listed);
+
+    internal static Call<JsonElement> ConnectPath(string name, string path, ConnectionUsers? users)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        return Connection(name, new JsonObject { ["path"] = path }, users);
+    }
+
+    internal static Call<JsonElement> ConnectProgram(string name, IReadOnlyList<string> command, IReadOnlyList<string>? reads, ConnectionUsers? users)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        var wanted = new JsonObject { ["command"] = Texts(command) };
+        if (reads is not null)
+        {
+            wanted["reads"] = Texts(reads);
+        }
+        return Connection(name, wanted, users);
+    }
+
+    private static Call<JsonElement> Connection(string name, JsonObject wanted, ConnectionUsers? users)
+    {
+        if (users is not null)
+        {
+            wanted["users"] = users.ToJson();
+        }
+        return new(HttpMethod.Put, $"v1/connections/{Segment(name)}", wanted, Answer);
+    }
+
+    internal static Call<JsonElement> ConnectedProgram(string name) => new(HttpMethod.Get, $"v1/connections/{Segment(name)}/program", null, Answer);
+
+    internal static Call<JsonElement> ApproveConnection(string name, string fingerprint) =>
+        new(HttpMethod.Post, $"v1/connections/{Segment(name)}/approve", new JsonObject { ["fingerprint"] = fingerprint }, Answer);
+
+    internal static Call<JsonElement> RemoveConnection(string name) => new(HttpMethod.Delete, $"v1/connections/{Segment(name)}", null, Answer);
+
+    internal static Call<IReadOnlyList<JsonElement>> People() => new(HttpMethod.Get, "v1/people", null, Listed);
+
+    internal static Call<bool> AddPerson(string name, string password, IReadOnlyList<string> roles)
+    {
+        ArgumentNullException.ThrowIfNull(roles);
+        return new(HttpMethod.Post, "v1/people", new JsonObject { ["name"] = name, ["password"] = password, ["roles"] = Texts(roles) }, Nothing);
+    }
+
+    internal static Call<bool> SetPersonRoles(string name, IReadOnlyList<string> roles)
+    {
+        ArgumentNullException.ThrowIfNull(roles);
+        return new(HttpMethod.Put, $"v1/people/{Segment(name)}/roles", new JsonObject { ["roles"] = Texts(roles) }, Nothing);
+    }
+
+    internal static Call<bool> RemovePerson(string name) => new(HttpMethod.Delete, $"v1/people/{Segment(name)}", null, Nothing);
+
+    internal static Call<IReadOnlyList<JsonElement>> Programs() => new(HttpMethod.Get, "v1/programs", null, Listed);
+
+    internal static Call<bool> AddProgram(string name, JsonObject account)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return new(HttpMethod.Post, "v1/programs", new JsonObject { ["name"] = name, ["account"] = account.DeepClone() }, Nothing);
+    }
+
+    internal static Call<bool> RemoveProgram(string name) => new(HttpMethod.Delete, $"v1/programs/{Segment(name)}", null, Nothing);
+
+    internal static Call<JsonElement> OpenEditorAddress(int? port, bool newKey)
+    {
+        var wanted = new JsonObject { ["new_key"] = newKey };
+        if (port is not null)
+        {
+            wanted["port"] = port;
+        }
+        return new(HttpMethod.Put, "v1/editor", wanted, Answer);
+    }
+
+    internal static Call<bool> CloseEditorAddress() =>
+        new(HttpMethod.Delete, "v1/editor", null, body => Answer(body).GetProperty("closed").GetBoolean());
+
+    private static JsonArray Texts(IReadOnlyList<string> texts) => new([.. texts.Select(text => JsonValue.Create(text))]);
+
     /// <summary>An operator's action, checked before anything is sent (CS-9).</summary>
     internal static JsonObject ActionBody(DecisionAction action, string? assignee, string? comment)
     {
