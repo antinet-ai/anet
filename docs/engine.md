@@ -78,6 +78,7 @@ A model that was trained to call tools is given them, and is read, in its own fo
 - While `tool_choice` is `auto`, the model writes freely until it starts a call, and from there it can only write a call to one of the offered tools. With `required` (`any` on `/v1/messages`) or a named tool, the call is started for it as soon as its thinking ends.
 - Every call is checked against the request's tools and the tool's own schema before it is sent. A call that does not pass ends the request with an error and is never passed on. References inside a tool's schema (`"$ref": "#/$defs/..."`) are followed.
 - In a stream, text and reasoning arrive as they are written and each call arrives whole. An answer that reaches `max_tokens` inside a call ends with `length` and carries the text before it, without the unfinished call.
+- An app that does not say how many calls it allows gets up to `serve.max_tool_calls` (4 on a new site) from a model with its own format, and one from any other. The answer ends in `tool_calls` with the last call the app allows; a further one is left out.
 - A stop string ends the answer's text and never cuts a call's arguments.
 - Text in a tool, a call or a result that spells one of the model's own markers is refused with `tool_marker_in_tool_text`, because the model could not tell it from a real call.
 
@@ -247,7 +248,7 @@ A request can cap how many tokens a reasoning model spends thinking before it an
 | OpenAI Chat Completions | `thinking_budget_tokens: N` | N tokens |
 | OpenAI Chat Completions | `reasoning_effort` | `none` and `minimal` 0, `low` 64, `medium` 256, `high`, `xhigh` and `max` no limit |
 
-A budget is at most the request's `max_tokens`, and any other value is refused with 400 naming the field. A worker without the engine's own token choice, such as an NPU card, refuses a budget by name. With a budget, an answer has at most one thinking block: once the block is closed, or the answer started without one, the model cannot open another.
+A budget is at most the request's `max_tokens`, and any other value is refused with 400 naming the field. A `max_tokens` above the model's own limit (`serve.max_response_tokens`, or the limit set for that model) is lowered to it, and a budget in tokens then takes at most three quarters of the answer. An answer cut at the limit ends with `length`. A worker without the engine's own token choice, such as an NPU card, refuses a budget by name. With a budget, an answer has at most one thinking block: once the block is closed, or the answer started without one, the model cannot open another.
 
 ## Reasoning apart from the answer
 
