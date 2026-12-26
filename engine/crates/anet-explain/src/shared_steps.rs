@@ -385,6 +385,17 @@ impl<'model> SharedStepContext<'model> {
         self.fixed_step_seconds = Some(seconds);
     }
 
+    /// Computes the tokens of a step one by one from here on, so that a
+    /// test gets the same scores however many tokens a step reads.
+    #[cfg(test)]
+    pub(crate) fn compute_one_token_at_a_time(&mut self) {
+        let one_by_one =
+            Self::for_comparison(self.model, self.context_cells(), KvCacheType::F16, 1)
+                .expect("the context of the test");
+        self.ctx = one_by_one.ctx;
+        self.facts = one_by_one.facts;
+    }
+
     /// The rows of the last step that scores were asked for.
     #[cfg(test)]
     pub(crate) fn rows_of_last_step(&self) -> Vec<LogitsRow> {

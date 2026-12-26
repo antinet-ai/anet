@@ -19,7 +19,7 @@ use crate::errors::TokenSelectionError;
 use crate::grammar_engine::TokenConstraint;
 use crate::llm::Model;
 use crate::sampler_config::{SampleStep, SamplerPresets};
-use crate::small_models::{model_beside_ordinary_drafter, model_with_tokens, Agreement};
+use crate::small_models::model_with_tokens;
 use crate::token_selection::{
     BudgetedThinking, GrammarOrder, GrammarScope, ThinkingBudget, ThinkingGate, ThinkingMarkers,
     TokenSelector,
@@ -282,58 +282,6 @@ fn the_target_reads_no_draft_the_grammar_refuses() {
             );
         }
     }
-}
-
-/// DRM-28: the engine's own sampler draws once for each token of an answer
-/// that is drawn with a seed, however many drafts were judged for it. The
-/// tokens are drawn again from the scores of the same steps, since rounding
-/// can turn a draw where the scores of an undrafted run are compared.
-#[test]
-fn the_sampler_draws_once_for_each_token_beside_drafts() {
-    let model = model_beside_ordinary_drafter(Agreement::Seldom);
-    let mut engine = Stepped::new(&model, 1);
-    let mut answers = Vec::new();
-    for seed in 1..=8 {
-        let sampler_config = SamplerPresets::temperature(0.8).with_seed(seed);
-        let mut again = sampler_config
-            .to_token_selector(&model, ThinkingGate::Closed)
-            .expect("the sampler is built");
-        let drawn = CompletionRequest {
-            sampler_config,
-            max_response_tokens: NonZeroU32::new(200),
-            ..request("a question")
-        };
-        let _output = engine.submit_request(FIRST, drawn);
-        let prompt_tokens = engine.thread.active[&FIRST].tokens_so_far().len();
-        let mut drawn_again = Vec::new();
-        let mut answer = Vec::new();
-        let mut accepted_before = engine.thread.stats.accepted_draft_tokens;
-        while engine.thread.step() {
-            let accepted = engine.thread.stats.accepted_draft_tokens;
-            let drawn_here = 1 + usize::try_from(accepted - accepted_before).expect("few drafts");
-            accepted_before = accepted;
-            let context = &engine.thread.context;
-            for row in context.rows_of_last_step().into_iter().take(drawn_here) {
-                let selected = context
-                    .select_token(&mut again, row)
-                    .expect("a token is drawn");
-                drawn_again.push(selected.token.0);
-            }
-            // The last step takes the request away.
-            if let Some(active) = engine.thread.active.get(&FIRST) {
-                answer = active.tokens_so_far()[prompt_tokens..].to_vec();
-                assert!(drawn_again.starts_with(&answer), "seed {seed}");
-                assert_eq!(drawn_again.len(), answer.len() + 1, "seed {seed}");
-            }
-        }
-        answers.push(answer);
-    }
-    assert!(answers.iter().any(|answer| answer.len() > 100));
-    answers.dedup();
-    assert!(answers.len() > 1, "every seed drew the same answer");
-    let drafts = engine.thread.stats.from_the_drafter;
-    assert!(drafts.accepted > 0, "{drafts:?}");
-    assert!(drafts.drafted > drafts.accepted, "{drafts:?}");
 }
 
 #[test]

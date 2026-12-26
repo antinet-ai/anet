@@ -37,7 +37,7 @@ fn most_likely(scores: &[f32]) -> usize {
 }
 
 /// The probability of all tokens up to each one, in the vocabulary's order.
-fn cumulative(scores: &[f32], temperature: f64) -> Vec<f64> {
+pub(super) fn cumulative(scores: &[f32], temperature: f64) -> Vec<f64> {
     let highest = f64::from(scores[most_likely(scores)]);
     let mut sum = 0.0;
     let mut sums: Vec<f64> = scores

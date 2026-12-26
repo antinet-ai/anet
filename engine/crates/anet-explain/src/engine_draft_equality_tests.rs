@@ -31,11 +31,13 @@ use crate::token_selection::{GrammarOrder, GrammarScope, ThinkingGate, TokenSele
 
 #[path = "engine_draft_equality_choice.rs"]
 mod choice;
+#[path = "engine_draft_equality_drawn.rs"]
+mod drawn;
 #[path = "engine_draft_equality_writing.rs"]
 mod writing;
 
 use choice::{largest_difference, Choosing};
-use writing::{drafts_of, settings_of, write, Step, Written};
+use writing::{drafts_of, settings_of, write, Step};
 
 const ANSWER_TOKENS: u32 = 256;
 /// Room for the longest question and its answer.
@@ -75,12 +77,13 @@ fn named_pair() -> Option<ModelBesideDrafter> {
     ))
 }
 
-/// Reads an answer back in steps of `widths`, repeated to its end, and calls
-/// `look_at` with the scores each of its tokens was chosen from. Nothing is
+/// Reads the answer `chosen` back in steps of `widths`, repeated to its end,
+/// and calls `look_at` with the scores each of its tokens was chosen from. Nothing is
 /// drafted and nothing is cut.
 fn read_back(
     context: &mut SharedStepContext<'_>,
-    written: &Written,
+    prompt: &[i32],
+    chosen: &[LmToken],
     widths: &[usize],
     mut look_at: impl FnMut(usize, &[f32]),
 ) {
@@ -89,13 +92,13 @@ fn read_back(
         .run_step(&[StepEntry {
             sequence: 0,
             first_position: 0,
-            tokens: &written.prompt,
+            tokens: prompt,
             logits: LogitsWanted::AfterLastToken,
         }])
         .expect("the prompt is read");
     look_at(0, context.logits(rows[0][0]));
     // Nothing was chosen from the scores after the last token.
-    let mut left: Vec<i32> = written.chosen.iter().map(|token| token.0).collect();
+    let mut left: Vec<i32> = chosen.iter().map(|token| token.0).collect();
     left.pop();
     let mut answered = 0;
     let mut widths = widths.iter().cycle();
@@ -105,7 +108,7 @@ fn read_back(
         let rows = context
             .run_step(&[StepEntry {
                 sequence: 0,
-                first_position: (written.prompt.len() + answered) as u32,
+                first_position: (prompt.len() + answered) as u32,
                 tokens: &left[answered..end],
                 logits: LogitsWanted::AfterEveryToken,
             }])
@@ -254,21 +257,33 @@ fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared
         beside.scores.clear();
 
         let mut one_by_one = Vec::with_capacity(plain.chosen.len());
-        read_back(&mut control, &plain, &[1], |position, row| {
-            let difference = largest_difference(&plain.scores[position], row);
-            compared.undrafted = compared.undrafted.max(difference);
-            one_by_one.push(row.to_vec());
-        });
+        read_back(
+            &mut control,
+            &plain.prompt,
+            &plain.chosen,
+            &[1],
+            |position, row| {
+                let difference = largest_difference(&plain.scores[position], row);
+                compared.undrafted = compared.undrafted.max(difference);
+                one_by_one.push(row.to_vec());
+            },
+        );
         let mut control_here = 0.0f32;
-        read_back(&mut control, &plain, &widths, |position, row| {
-            let alone = &one_by_one[position];
-            control_here = control_here.max(largest_difference(alone, row));
-            compared.control_probability = compared
-                .control_probability
-                .max(choosing.probability_difference(alone, row));
-            let differs = choosing.choose(alone, position) != choosing.choose(row, position);
-            compared.control_departures += usize::from(differs);
-        });
+        read_back(
+            &mut control,
+            &plain.prompt,
+            &plain.chosen,
+            &widths,
+            |position, row| {
+                let alone = &one_by_one[position];
+                control_here = control_here.max(largest_difference(alone, row));
+                compared.control_probability = compared
+                    .control_probability
+                    .max(choosing.probability_difference(alone, row));
+                let differs = choosing.choose(alone, position) != choosing.choose(row, position);
+                compared.control_departures += usize::from(differs);
+            },
+        );
         println!(
             "prompt {index}: {} tokens in {} steps, {} drafts refused, the drafter's {:?}; \
              control {control_here:.5}, drafted {largest_here:.5}",
