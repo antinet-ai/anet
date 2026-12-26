@@ -129,10 +129,10 @@ fn cut_back_reads_as_if_the_cut_tokens_were_never_read(model: &crate::llm::Model
     );
 }
 
-/// BDS-4: a drafter file whose architecture is not a block drafter is
-/// refused by name.
+/// BDS-4 and DRM-12: a drafter with recurrent layers cannot take back
+/// refused drafts and is refused by name.
 #[test]
-fn a_drafter_that_is_not_a_block_drafter_is_refused_by_name() {
+fn a_drafter_with_recurrent_layers_is_refused_by_name() {
     let Some(model_path) = std::env::var_os("ANET_TEST_LFM3_MODEL") else {
         return;
     };
@@ -153,7 +153,7 @@ fn a_drafter_that_is_not_a_block_drafter_is_refused_by_name() {
     .expect_err("a model file is no drafter");
     println!("refused with: {refused}");
     assert!(
-        refused.to_string().contains("architecture is lfm3"),
+        refused.to_string().contains("its architecture, lfm3"),
         "{refused}"
     );
 }
@@ -174,8 +174,9 @@ fn lfm3_answers_drafted_by_its_drafter_equal_the_undrafted_answers() {
         },
     )
     .expect("the undrafted engine starts");
+    let beside_drafter = test_utils::load_test_lfm3_model_with_drafter();
     let drafted = ModelEngine::start(
-        test_utils::load_test_lfm3_model_with_drafter(),
+        Arc::clone(&beside_drafter),
         EngineSettings {
             max_draft_tokens: ROLLBACK_TOKENS,
             ..settings(4096, 1)

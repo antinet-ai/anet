@@ -147,7 +147,6 @@ impl LoadReservation {
 pub struct CpuLoad {
     pub shape: ModelShape,
     pub has_experts: bool,
-    pub has_drafter: bool,
     pub weights: CpuWeights,
     /// What the projector's tensors take, where the bundle has one.
     pub projector_tensor_bytes: Option<u64>,

@@ -20,6 +20,7 @@ use crate::call_reader::{CallReader, CallStart};
 use crate::chat::{request_messages, CompletionRequest, Message, Role};
 use crate::context_facts::ContextFacts;
 use crate::context_shift::shifted_messages;
+use crate::drafter_plan::DrafterSetting;
 use crate::engine_loop::{Command, EngineSettings, EngineStats};
 use crate::engine_request::{ActiveRequest, AnswerReaders, CacheUse};
 use crate::errors::{
@@ -33,7 +34,7 @@ use crate::prefix_store::PrefixStore;
 use crate::reasoning_split::{
     split_earlier_answer, AnswerContent, ReasoningFormat, ReasoningReader,
 };
-use crate::shared_steps::SharedStepContext;
+use crate::shared_steps::{context_reservation, SharedStepContext};
 use crate::template::{select_template, ChatTemplate, ChatTemplateContext};
 use crate::template_clock::TemplateClock;
 use crate::text_prompt::VocabularyMarks;
@@ -188,7 +189,21 @@ impl<'model> EngineThread<'model> {
             flash_attention,
         )
         .with_precision(settings.cache.precision);
-        let context = SharedStepContext::with_layout(
+        let drafter_setting = DrafterSetting::of(shape, settings, model.placement);
+        let store_bytes = match &parked {
+            Some(_) => 0,
+            None => {
+                PrefixStore::reserved_for(settings.prefix_store_bytes, settings.stored_prefixes)
+            }
+        };
+        let target_bytes = context_reservation(shape, &layout, settings.max_draft_tokens)?;
+        model.drafter_slot().decide(
+            shape,
+            &drafter_setting,
+            model.budget.free_bytes(),
+            target_bytes.saturating_add(store_bytes),
+        );
+        let mut context = SharedStepContext::with_layout(
             model,
             &layout,
             settings.max_draft_tokens,
@@ -203,6 +218,7 @@ impl<'model> EngineThread<'model> {
             None => PrefixStore::new(model, settings.prefix_store_bytes, settings.stored_prefixes)?,
         };
         prefix_store.set_completion_only(settings.completion_only || chat_template.is_none());
+        context.start_drafter(&drafter_setting)?;
         let scheduler = Scheduler::new(SchedulerSettings {
             sequence_count: running_sequences,
             has_completion_sequence: context.sequence_count() > running_sequences,

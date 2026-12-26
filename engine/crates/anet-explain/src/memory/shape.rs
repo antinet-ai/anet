@@ -49,13 +49,10 @@ const RECURRENT_WHERE_NO_KV_HEADS: &[&str] = &[
 /// Architectures whose cache rules the estimator does not transcribe: the
 /// spec covers what the floor runs, and a model of one of these is
 /// refused with its name rather than estimated wrongly.
-const UNSUPPORTED: &[&str] = &[
-    "deepseek4",
-    "dflash",
-    "kimi-linear",
-    "nanbeige",
-    "qwen3next",
-];
+const UNSUPPORTED: &[&str] = &["deepseek4", "kimi-linear", "nanbeige", "qwen3next"];
+
+/// It works beside a model and is no model to load alone.
+pub(crate) const BLOCK_DRAFTER: &str = "dflash";
 
 const EXAONE4_LAYERS_WITH_WINDOW: u32 = 64;
 
@@ -100,6 +97,13 @@ pub struct ModelShape {
     pub holds_infill_marks: bool,
 }
 
+fn architecture_of(header: &GgufHeader) -> Result<String, MemoryError> {
+    Ok(header
+        .string("general.architecture")?
+        .ok_or_else(|| MemoryError::MissingMetadata("general.architecture".to_string()))?
+        .to_string())
+}
+
 /// `lm_hparams::set_swa_pattern`.
 fn swa_pattern(n_layer: u32, period: u32, dense_first: bool) -> Vec<bool> {
     (0..n_layer)
@@ -130,13 +134,24 @@ impl ModelShape {
     }
 
     pub fn from_header(header: &GgufHeader) -> Result<ModelShape, MemoryError> {
-        let architecture = header
-            .string("general.architecture")?
-            .ok_or_else(|| MemoryError::MissingMetadata("general.architecture".to_string()))?
-            .to_string();
-        if UNSUPPORTED.contains(&architecture.as_str()) {
+        let architecture = architecture_of(header)?;
+        if UNSUPPORTED.contains(&architecture.as_str()) || architecture == BLOCK_DRAFTER {
             return Err(MemoryError::UnsupportedArchitecture(architecture));
         }
+        Self::read(header, architecture)
+    }
+
+    /// The shape of a block drafter, which keeps a plain cache and answers
+    /// nobody alone (specs/0174, DRM-23).
+    pub(crate) fn of_block_drafter(header: &GgufHeader) -> Result<ModelShape, MemoryError> {
+        let architecture = architecture_of(header)?;
+        if architecture != BLOCK_DRAFTER {
+            return Err(MemoryError::UnsupportedArchitecture(architecture));
+        }
+        Self::read(header, architecture)
+    }
+
+    fn read(header: &GgufHeader, architecture: String) -> Result<ModelShape, MemoryError> {
         let keys = Keys {
             header,
             architecture: &architecture,

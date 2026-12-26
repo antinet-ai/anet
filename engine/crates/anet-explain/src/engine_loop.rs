@@ -112,6 +112,7 @@ pub(crate) enum Command {
     Finish(RequestId),
     CancelEvery,
     BeginUnload,
+    FreeDrafter(Sender<bool>),
     Stats(tokio::sync::oneshot::Sender<EngineStats>),
     ForgetOwner(String),
     Shutdown,
@@ -293,6 +294,21 @@ impl ModelEngine {
     /// FIM-28).
     pub fn begin_unload(&self) {
         let _ = self.shared.commands.send(Command::BeginUnload);
+    }
+
+    /// Frees the model's drafter for a model that needs the memory
+    /// (specs/0174, DRM-24), and returns once the memory is free: whether
+    /// there was one. The answers go on without it. Waits for the step that
+    /// runs, so not for async code.
+    pub fn free_drafter(&self) -> bool {
+        let (reply, freed) = std::sync::mpsc::channel();
+        let is_running = self
+            .shared
+            .commands
+            .send(Command::FreeDrafter(reply))
+            .is_ok();
+        // An engine that has ended holds no drafter.
+        is_running && freed.recv().unwrap_or(false)
     }
 
     /// What the engine has decoded and drafted so far.

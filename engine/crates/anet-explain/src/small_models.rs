@@ -9,7 +9,7 @@ use anet_gguf::GgufHeader;
 
 use crate::llm::{ComputeDevice, Model};
 use crate::small_model_file::{self, Tensor, Value};
-use crate::test_utils;
+use crate::test_utils::{self, ModelBesideDrafter};
 
 pub const SMALL_WINDOW: u32 = 128;
 pub const SMALL_BLOCK: u32 = 5;
@@ -557,7 +557,7 @@ pub fn model_with_tokens(further: &[(&str, i32)]) -> Arc<Model> {
 
 /// As [`model_with_tokens`] without further tokens, beside a block drafter
 /// whose blocks hold [`SMALL_BLOCK`] tokens.
-pub fn model_beside_block_drafter() -> Arc<Model> {
+pub fn model_beside_block_drafter() -> ModelBesideDrafter {
     load_pair(SmallModel::with_full_layers(), SmallModel::block_drafter())
 }
 
@@ -574,7 +574,7 @@ pub fn model_an_ordinary_drafter_fits(agreement: Agreement) -> Arc<Model> {
 }
 
 /// A model with full layers beside a smaller one with the same tokens.
-pub fn model_beside_ordinary_drafter(agreement: Agreement) -> Arc<Model> {
+pub fn model_beside_ordinary_drafter(agreement: Agreement) -> ModelBesideDrafter {
     load_pair(
         target_of_an_ordinary_drafter(agreement),
         SmallModel::ordinary_drafter(),
@@ -583,7 +583,7 @@ pub fn model_beside_ordinary_drafter(agreement: Agreement) -> Arc<Model> {
 
 /// As [`model_beside_ordinary_drafter`], with a drafter whose file says it
 /// was trained on texts of `tokens` tokens.
-pub fn model_beside_drafter_trained_on(tokens: u32) -> Arc<Model> {
+pub fn model_beside_drafter_trained_on(tokens: u32) -> ModelBesideDrafter {
     let mut drafter = SmallModel::ordinary_drafter();
     for (key, value) in &mut drafter.values {
         if key == "qwen3.context_length" {
@@ -600,7 +600,7 @@ fn target_of_an_ordinary_drafter(agreement: Agreement) -> SmallModel {
     }
 }
 
-fn load_pair(model: SmallModel, drafter: SmallModel) -> Arc<Model> {
+fn load_pair(model: SmallModel, drafter: SmallModel) -> ModelBesideDrafter {
     let folder = anet_test_support::private_temp_dir_in(&std::env::temp_dir());
     let [model, drafter] = [("model.gguf", model), ("draft.gguf", drafter)].map(|(name, model)| {
         let path = folder.path().join(name);
@@ -608,7 +608,7 @@ fn load_pair(model: SmallModel, drafter: SmallModel) -> Arc<Model> {
         path
     });
     let threads = std::num::NonZeroU32::new(2).expect("two threads");
-    test_utils::load_model_beside_drafter(&model, &drafter, threads)
+    test_utils::load_model_beside_drafter(&model, &drafter, threads).in_folder(folder.into())
 }
 
 /// As [`model_with_tokens`], from a file without a chat template.

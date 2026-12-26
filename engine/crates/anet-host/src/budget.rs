@@ -96,6 +96,11 @@ impl EngineBudget {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// What of the budget no reservation holds.
+    pub fn free_bytes(&self) -> u64 {
+        self.memory_bytes - self.reserved_bytes()
+    }
+
     pub fn check_threads(&self, requested: NonZeroU32) -> Result<(), BudgetError> {
         if requested > self.threads {
             return Err(BudgetError::ThreadsExceeded {

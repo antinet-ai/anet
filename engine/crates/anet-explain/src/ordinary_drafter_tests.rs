@@ -15,8 +15,15 @@ const NEAR_TIE: f32 = 0.01;
 fn drafter_for(model: &Arc<Model>, sequences: u32, target_vocabulary: i32) -> OrdinaryDrafter<'_> {
     let shape = ModelShape::from_header(&headers().dense).expect("its shape");
     let settings = OrdinaryDrafterSettings {
-        target_cells: 2_048,
-        sequence_count: NonZeroU32::new(sequences).expect("a sequence"),
+        layout: crate::memory::ContextLayout {
+            micro_batch: 128,
+            window_cells: crate::memory::WindowCells::WholeContext,
+            ..crate::memory::ContextLayout::chat(
+                2_048 + 256,
+                NonZeroU32::new(sequences).expect("a sequence"),
+                crate::llm::FlashAttention::for_placement(model.placement),
+            )
+        },
         longest_draft: LONGEST_DRAFT,
         placement: model.placement,
         n_threads: 2,

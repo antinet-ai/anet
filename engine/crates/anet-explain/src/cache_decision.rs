@@ -117,7 +117,7 @@ pub fn fits_in_eight_bits(
 
 /// What keeps a chat model in full precision on the CPU, if anything does.
 pub fn need_for_full_on_cpu(load: &CpuLoad) -> Option<PrecisionReason> {
-    need_for_full_precision(&load.shape, load.has_drafter, Some(CPU_BACKEND))
+    need_for_full_precision(&load.shape, Some(CPU_BACKEND))
 }
 
 pub fn decide_on_cpu(load: &CpuLoad, request: &CacheRequest) -> Result<CacheChoice, MemoryError> {

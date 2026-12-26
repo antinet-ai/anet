@@ -343,6 +343,28 @@ fn a_drafter_and_a_projector_are_listed_and_verified_with_the_bundle() {
     );
     drop(bundle);
 
+    let mut bundle = store.verified_bundle_chunked(digest).unwrap();
+    assert_eq!(bundle.entry_name(), "model.gguf");
+    let drafter = bundle.take_drafter().expect("the bundle lists a drafter");
+    assert!(bundle.drafter().is_none());
+    assert!(bundle.file_path(DRAFTER_FILE_NAME).is_none());
+    assert_eq!(
+        Some(bundle.entry_path()),
+        bundle.file_path("model.gguf"),
+        "taking the drafter moved no other file"
+    );
+    drop(bundle);
+    assert_eq!(drafter.digest(), Sha256Digest::of_bytes(b"drafter"));
+    assert_eq!(drafter.bytes(), 7);
+    assert_eq!(fs::read(drafter.path()).unwrap(), b"drafter");
+    assert!(
+        !drafter.is_sealed_in_memory(),
+        "a drafter read in chunks needs no copy in memory"
+    );
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    assert!(drafter.chunks().is_some());
+    drop(drafter);
+
     overwrite_read_only(&stored_file(&site, digest, DRAFTER_FILE_NAME), b"Drafter");
     assert!(matches!(
         store.verified_bundle(digest),

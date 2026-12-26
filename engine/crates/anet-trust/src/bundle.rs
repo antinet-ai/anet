@@ -3,7 +3,7 @@ use crate::digest::Sha256Digest;
 use crate::errors::{ManifestError, StoreError};
 use crate::manifest::{BundleKind, FileEntry, Manifest, ModelRole};
 use crate::security_log::SecurityLog;
-use crate::store::{check_file_contents, io_error};
+use crate::store::{DRAFTER_FILE_NAME, check_file_contents, io_error};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,12 +25,58 @@ pub struct VerifiedBundle {
     manifest: Manifest,
     signer: String,
     files: Vec<VerifiedFile>,
+    /// The drafter's file, apart from the others because it is loaded after
+    /// they are let go (specs/0174, DRM-23).
+    drafter: Option<VerifiedDrafter>,
     entry_index: usize,
     /// Indices into `files` of the model's weight files in order: the
     /// entry alone, or every part of a split model (specs/0154).
     part_indices: Vec<usize>,
     security_log: Arc<SecurityLog>,
     access: Arc<AccessControl>,
+}
+
+/// The drafter's file of a bundle, protected as the bundle's other files
+/// are for as long as this value lives.
+#[derive(Debug)]
+pub struct VerifiedDrafter {
+    file: VerifiedFile,
+    digest: Sha256Digest,
+    bytes: u64,
+}
+
+impl VerifiedDrafter {
+    pub fn digest(&self) -> Sha256Digest {
+        self.digest
+    }
+
+    /// The size of the file.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Valid only while `self` is alive, as a bundle's entry path is.
+    pub fn path(&self) -> &Path {
+        self.file.path()
+    }
+
+    /// The handle the file was verified through, which the loader must read
+    /// it through (specs/0002, WIN-10).
+    #[cfg(windows)]
+    pub fn handle(&self) -> &std::fs::File {
+        self.file.handle()
+    }
+
+    /// The file in the chunk-verified form, where it was verified in that
+    /// form.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn chunks(&self) -> Option<&crate::verified_chunks::VerifiedChunks> {
+        self.file.chunks()
+    }
+
+    pub fn is_sealed_in_memory(&self) -> bool {
+        self.file.is_sealed_copy()
+    }
 }
 
 #[derive(Debug)]
@@ -151,6 +197,14 @@ impl VerifiedFile {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn chunks(&self) -> Option<&crate::verified_chunks::VerifiedChunks> {
+        match &self.guard {
+            FileGuard::ChunkVerified(chunks) => Some(chunks),
+            _ => None,
+        }
+    }
+
     #[cfg(any(target_os = "linux", target_os = "android", windows))]
     fn handle(&self) -> &std::fs::File {
         match &self.guard {
@@ -222,6 +276,19 @@ impl VerifiedBundle {
         security_log: Arc<SecurityLog>,
         access: Arc<AccessControl>,
     ) -> Result<Self, ManifestError> {
+        let mut files = files;
+        let listed_drafter = manifest
+            .files
+            .iter()
+            .find(|file| file.name == DRAFTER_FILE_NAME && file.name != manifest.entry);
+        let drafter_index = files.iter().position(|file| file.name == DRAFTER_FILE_NAME);
+        let drafter = listed_drafter
+            .zip(drafter_index)
+            .map(|(listed, index)| VerifiedDrafter {
+                file: files.remove(index),
+                digest: listed.sha256,
+                bytes: listed.size,
+            });
         let entry_index = files
             .iter()
             .position(|file| file.name == manifest.entry)
@@ -241,6 +308,7 @@ impl VerifiedBundle {
             manifest,
             signer,
             files,
+            drafter,
             entry_index,
             part_indices,
             security_log,
@@ -350,10 +418,17 @@ impl VerifiedBundle {
     /// verified in that form (specs/0137, CVL-2).
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn entry_chunks(&self) -> Option<&crate::verified_chunks::VerifiedChunks> {
-        match &self.files[self.entry_index].guard {
-            FileGuard::ChunkVerified(chunks) => Some(chunks),
-            _ => None,
-        }
+        self.files[self.entry_index].chunks()
+    }
+
+    /// The bundle's `draft.gguf`, if it lists one and nobody took it.
+    pub fn drafter(&self) -> Option<&VerifiedDrafter> {
+        self.drafter.as_ref()
+    }
+
+    /// Takes the drafter's file out, so it outlives the bundle.
+    pub fn take_drafter(&mut self) -> Option<VerifiedDrafter> {
+        self.drafter.take()
     }
 
     /// The model's weight files in order (specs/0154): the entry alone, or
@@ -386,10 +461,7 @@ impl VerifiedBundle {
     pub fn model_part_chunks(&self) -> Option<Vec<&crate::verified_chunks::VerifiedChunks>> {
         self.part_indices
             .iter()
-            .map(|index| match &self.files[*index].guard {
-                FileGuard::ChunkVerified(chunks) => Some(chunks),
-                _ => None,
-            })
+            .map(|index| self.files[*index].chunks())
             .collect()
     }
 
@@ -403,6 +475,9 @@ impl VerifiedBundle {
     }
 
     fn verified_file(&self, name: &str) -> Option<&VerifiedFile> {
-        self.files.iter().find(|file| file.name == name)
+        self.files
+            .iter()
+            .chain(self.drafter.as_ref().map(|drafter| &drafter.file))
+            .find(|file| file.name == name)
     }
 }

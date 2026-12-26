@@ -78,10 +78,10 @@ fn automatic_gives_up_precision_only_where_nothing_else_fits() {
     assert_eq!(
         automatic(
             DENSE_IS_MEASURED,
-            Some(PrecisionReason::Drafter),
+            Some(PrecisionReason::Backend),
             &eight_bit
         ),
-        CacheChoice::full(PrecisionReason::Drafter)
+        CacheChoice::full(PrecisionReason::Backend)
     );
 }
 
@@ -109,7 +109,7 @@ fn a_model_is_of_the_kind_its_layers_make_it() {
 fn each_exclusion_keeps_the_model_in_full_precision() {
     let headers = small_models::headers();
     let sound = ModelShape::from_header(&headers.window).unwrap();
-    let need = |shape: &ModelShape| need_for_full_precision(shape, false, Some(CPU_BACKEND));
+    let need = |shape: &ModelShape| need_for_full_precision(shape, Some(CPU_BACKEND));
     for header in [
         &headers.dense,
         &headers.window,
@@ -149,16 +149,9 @@ fn each_exclusion_keeps_the_model_in_full_precision() {
         Some(PrecisionReason::NoAttentionCells)
     );
     assert_eq!(
-        need_for_full_precision(&sound, true, Some(CPU_BACKEND)),
-        Some(PrecisionReason::Drafter)
-    );
-    assert_eq!(
-        need_for_full_precision(&sound, false, Some("Vulkan")),
+        need_for_full_precision(&sound, Some("Vulkan")),
         Some(PrecisionReason::Backend)
     );
-    assert_eq!(
-        need_for_full_precision(&sound, false, Some(CUDA_BACKEND)),
-        None
-    );
-    assert_eq!(need_for_full_precision(&sound, false, None), None);
+    assert_eq!(need_for_full_precision(&sound, Some(CUDA_BACKEND)), None);
+    assert_eq!(need_for_full_precision(&sound, None), None);
 }

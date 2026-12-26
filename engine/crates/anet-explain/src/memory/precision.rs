@@ -171,7 +171,6 @@ pub(crate) fn passes_on_faults(backend: &str) -> bool {
 /// card.
 pub fn need_for_full_precision(
     shape: &ModelShape,
-    has_drafter: bool,
     backend: Option<&str>,
 ) -> Option<PrecisionReason> {
     let mut cell_layers = (0..shape.n_layer)
@@ -191,9 +190,6 @@ pub fn need_for_full_precision(
     if !cell_layers.all(|layer| is_rotated(shape.head_k(layer)) && is_rotated(shape.head_v(layer)))
     {
         return Some(PrecisionReason::HeadSize);
-    }
-    if has_drafter {
-        return Some(PrecisionReason::Drafter);
     }
     match backend {
         Some(name) if !passes_on_faults(name) => Some(PrecisionReason::Backend),

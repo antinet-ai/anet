@@ -4,12 +4,12 @@
 use anet_gguf::{GgufError, GgufHeader, MetadataArray, MetadataValue};
 
 use crate::errors::MemoryError;
+use crate::memory::shape::BLOCK_DRAFTER;
 use crate::memory::ModelShape;
 
 const ARCHITECTURE_KEY: &str = "general.architecture";
 const TOKENIZER_KEY: &str = "tokenizer.ggml.model";
 const TOKENS_KEY: &str = "tokenizer.ggml.tokens";
-const BLOCK_DRAFTER_ARCHITECTURE: &str = "dflash";
 /// These draft from what the target computed and cannot read a text alone.
 const PREDICTION_HEADS: [&str; 2] = ["eagle3", "gemma4-assistant"];
 /// These read a text with an encoder first and answer from what it gave.
@@ -19,9 +19,44 @@ const ENCODER_DECODERS: [&str; 2] = ["t5", "t5encoder"];
 #[derive(Debug, Clone, PartialEq)]
 pub enum DrafterKind {
     /// It works from what the target computed and drafts a block at once.
-    Block,
+    Block(Box<BlockDrafterShape>),
     /// It is a small language model that reads the text itself.
     Ordinary(Box<ModelShape>),
+}
+
+impl DrafterKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Block(_) => "block",
+            Self::Ordinary(_) => "ordinary",
+        }
+    }
+
+    /// The tokens of a block, or `None` for a drafter that drafts one token
+    /// after another.
+    pub fn block_size(&self) -> Option<u32> {
+        match self {
+            Self::Block(blocks) => Some(blocks.block_size),
+            Self::Ordinary(_) => None,
+        }
+    }
+
+    pub(crate) fn shape(&self) -> &ModelShape {
+        match self {
+            Self::Block(blocks) => &blocks.shape,
+            Self::Ordinary(shape) => shape,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockDrafterShape {
+    pub shape: ModelShape,
+    /// The most tokens the drafter proposes in one pass.
+    pub block_size: u32,
+    /// Whether the drafter predicts from the committed token at position 0
+    /// of its block rather than from the positions after it.
+    pub anchor_first: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +67,16 @@ pub enum DrafterMismatch {
     Memory(#[from] MemoryError),
     #[error("the {0} file names no {1}")]
     Missing(&'static str, &'static str),
+    #[error("its block size is not a positive number")]
+    BlockSize,
+    #[error("it reads features {drafter} wide, the model's are {target}")]
+    FeatureWidth { target: u32, drafter: u32 },
+    #[error("its vocabulary has {drafter} tokens, the model's {target}")]
+    VocabularySize { target: u32, drafter: u32 },
+    #[error("it names no layers of the model to read")]
+    NoTargetLayers,
+    #[error("it reads layer {layer} of the model, which has {layers}")]
+    TargetLayer { layer: i64, layers: u32 },
     #[error("its architecture, {0}, has recurrent layers, which cannot be cut back after a refused draft")]
     Recurrent(String),
     #[error("its architecture, {0}, does not generate text")]
@@ -49,8 +94,7 @@ pub enum DrafterMismatch {
 }
 
 /// The kind of the drafter with the header `drafter`, or why it cannot
-/// draft for the model with the header `target`. What a block drafter reads
-/// of its target is checked when it is loaded.
+/// draft for the model with the header `target`.
 pub fn drafter_kind(
     target: &GgufHeader,
     drafter: &GgufHeader,
@@ -58,8 +102,8 @@ pub fn drafter_kind(
     let architecture = drafter
         .string(ARCHITECTURE_KEY)?
         .ok_or(DrafterMismatch::Missing("drafter's", ARCHITECTURE_KEY))?;
-    if architecture == BLOCK_DRAFTER_ARCHITECTURE {
-        return Ok(DrafterKind::Block);
+    if architecture == BLOCK_DRAFTER {
+        return block_drafter(target, drafter).map(|blocks| DrafterKind::Block(Box::new(blocks)));
     }
     if PREDICTION_HEADS.contains(&architecture) {
         return Err(DrafterMismatch::PredictionHead(architecture.to_string()));
@@ -79,6 +123,56 @@ pub fn drafter_kind(
     }
     check_vocabularies(target, drafter)?;
     Ok(DrafterKind::Ordinary(Box::new(shape)))
+}
+
+/// A block drafter reads what `target` computed in the layers it names and
+/// uses its token tables (specs/0146, BDS-4).
+fn block_drafter(
+    target: &GgufHeader,
+    drafter: &GgufHeader,
+) -> Result<BlockDrafterShape, DrafterMismatch> {
+    let block_size = drafter
+        .u32("dflash.block_size")?
+        .filter(|block_size| *block_size > 0)
+        .ok_or(DrafterMismatch::BlockSize)?;
+    let target_shape = ModelShape::from_header(target)?;
+    let shape = ModelShape::of_block_drafter(drafter)?;
+    if shape.n_embd != target_shape.n_embd {
+        return Err(DrafterMismatch::FeatureWidth {
+            target: target_shape.n_embd,
+            drafter: shape.n_embd,
+        });
+    }
+    if shape.n_vocab != target_shape.n_vocab {
+        return Err(DrafterMismatch::VocabularySize {
+            target: target_shape.n_vocab,
+            drafter: shape.n_vocab,
+        });
+    }
+    let target_layers = match drafter.get("dflash.target_layers") {
+        Some(MetadataValue::Array(MetadataArray::I32(layers))) => {
+            layers.iter().map(|layer| i64::from(*layer)).collect()
+        }
+        Some(MetadataValue::Array(MetadataArray::U32(layers))) => {
+            layers.iter().map(|layer| i64::from(*layer)).collect()
+        }
+        _ => Vec::new(),
+    };
+    if target_layers.is_empty() {
+        return Err(DrafterMismatch::NoTargetLayers);
+    }
+    let readable = 0..i64::from(target_shape.n_layer);
+    if let Some(layer) = target_layers.iter().find(|layer| !readable.contains(layer)) {
+        return Err(DrafterMismatch::TargetLayer {
+            layer: *layer,
+            layers: target_shape.n_layer,
+        });
+    }
+    Ok(BlockDrafterShape {
+        shape,
+        block_size,
+        anchor_first: drafter.bool("dflash.sample_from_anchor")?.unwrap_or(false),
+    })
 }
 
 fn check_vocabularies(target: &GgufHeader, drafter: &GgufHeader) -> Result<(), DrafterMismatch> {
@@ -212,6 +306,40 @@ mod tests {
     fn a_block_drafter_is_known_by_its_architecture() {
         let drafter = crate::small_models::block_drafter_header();
         let kind = drafter_kind(&headers().dense, &drafter).expect("the pair fits");
-        assert_eq!(kind, DrafterKind::Block);
+        assert_eq!(kind.block_size(), Some(crate::small_models::SMALL_BLOCK));
+        assert_eq!(kind.as_str(), "block");
+    }
+
+    /// BDS-4: the runtime aborts the process on some of these, so they are
+    /// found in the header.
+    #[test]
+    fn a_block_drafter_that_does_not_fit_its_model_is_refused_by_name() {
+        use anet_gguf::{MetadataArray, MetadataValue};
+
+        let target = &headers().dense;
+        let drafter = crate::small_models::block_drafter_header();
+        let changed = |key: &str, value: MetadataValue| {
+            let mut changed = drafter.clone();
+            changed.metadata.insert(key.to_string(), value);
+            refusal(target, &changed)
+        };
+        let layers = |layers: &[i32]| MetadataValue::Array(MetadataArray::I32(layers.to_vec()));
+        for (key, value, reason) in [
+            ("dflash.block_size", MetadataValue::U32(0), "block size"),
+            (
+                "dflash.embedding_length",
+                MetadataValue::U32(128),
+                "128 wide",
+            ),
+            ("dflash.target_layers", layers(&[]), "names no layers"),
+            ("dflash.target_layers", layers(&[1, 99]), "layer 99"),
+            ("dflash.target_layers", layers(&[-1]), "layer -1"),
+        ] {
+            let refused = changed(key, value);
+            assert!(refused.contains(reason), "{key}: {refused}");
+        }
+        let longer = with_tokens(&[("aa", NORMAL_TOKEN)]);
+        let refused = refusal(&longer, &drafter);
+        assert!(refused.contains("its vocabulary has"), "{refused}");
     }
 }

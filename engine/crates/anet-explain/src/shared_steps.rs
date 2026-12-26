@@ -14,8 +14,9 @@ use anet_lm::token::LmToken;
 
 use crate::budget::MemoryReservation;
 use crate::context_facts::{ContextFacts, PlannedCache};
-use crate::drafter::Beside;
 use crate::drafter_guard::{DraftRequest, GuardedDrafter, ReadPart};
+use crate::drafter_plan::DrafterSetting;
+use crate::drafter_slot::DrafterFreed;
 use crate::errors::{InitWorkerError, SharedStepError, TokenSelectionError};
 use crate::llm::{FlashAttention, Model, Placement, GLOBAL_INFERENCE_LOCK, LM_BACKEND};
 use crate::memory::{self, ContextLayout, WindowCells};
@@ -171,9 +172,8 @@ impl<'model> SharedStepContext<'model> {
         }
         let context_memory = memory::context_memory(model.shape(), layout)?;
         memory::check_cache_fits(&context_memory, context_cells, model.placement)?;
-        let wanted_drafts = rollback_tokens;
         let rollback_tokens = if model.shape().recurrent_rollback_is_exact() {
-            let block_size = model.drafter().and_then(|drafter| drafter.block_size());
+            let block_size = model.drafter_slot().block_size();
             rollback_tokens.max(block_size.unwrap_or(0))
         } else {
             0
@@ -219,32 +219,11 @@ impl<'model> SharedStepContext<'model> {
         let scores_memory = if facts.flash_attention {
             None
         } else {
-            reserve_attention_scores(
-                model.shape(),
-                &model.budget,
-                layout,
-                context_memory.compute,
-            )?
+            reserve_attention_scores(model.shape(), &model.budget, layout, context_memory.compute)?
         };
         let batch = LmBatch::new(ctx.n_ctx() as usize, 1);
-        let drafter = match model.drafter() {
-            Some(drafter) => drafter
-                .start(
-                    &ctx,
-                    &Beside {
-                        model,
-                        sequence_count,
-                        longest_draft: wanted_drafts,
-                    },
-                )?
-                .map(|drafter| {
-                    let weights = model.drafter_slot().clone();
-                    GuardedDrafter::new(drafter, weights, sequence_count.get())
-                }),
-            None => None,
-        };
         Ok(Self {
-            drafter,
+            drafter: None,
             ctx,
             batch,
             model,
@@ -428,6 +407,19 @@ impl<'model> SharedStepContext<'model> {
         self.longest_draft_for(sequence) > 0
     }
 
+    /// Starts the model's drafter beside the context, once everything the
+    /// model itself needs is reserved (specs/0174, DRM-23 and DRM-24).
+    pub(crate) fn start_drafter(
+        &mut self,
+        setting: &DrafterSetting,
+    ) -> Result<(), InitWorkerError> {
+        let slot = self.model.drafter_slot();
+        self.drafter = slot
+            .start(self.model, &self.ctx, setting)?
+            .map(|drafter| GuardedDrafter::new(drafter, slot.clone(), self.sequence_count));
+        Ok(())
+    }
+
     /// Whether the model has a drafter that was not freed.
     pub(crate) fn has_drafter(&self) -> bool {
         self.drafter.as_ref().is_some_and(GuardedDrafter::is_loaded)
@@ -435,7 +427,7 @@ impl<'model> SharedStepContext<'model> {
 
     /// Frees the drafter and its weights until the model is loaded again.
     /// Returns whether there was one.
-    pub(crate) fn give_up_drafter(&mut self, reason: &str) -> bool {
+    pub(crate) fn give_up_drafter(&mut self, reason: DrafterFreed) -> bool {
         self.drafter
             .as_mut()
             .is_some_and(|drafter| drafter.give_up(reason))
@@ -464,12 +456,9 @@ impl<'model> SharedStepContext<'model> {
     }
 
     #[cfg(test)]
-    pub(crate) fn replace_drafter(
-        &mut self,
-        drafter: Box<dyn crate::drafter_guard::Drafter>,
-    ) {
+    pub(crate) fn replace_drafter(&mut self, drafter: Box<dyn crate::drafter_guard::Drafter>) {
         let drafter = crate::drafter::RunningDrafter::without_weights(drafter);
-        let weights = crate::drafter::DrafterSlot::default();
+        let weights = crate::drafter_slot::DrafterSlot::default();
         self.drafter = Some(GuardedDrafter::new(drafter, weights, self.sequence_count));
     }
 
@@ -506,7 +495,9 @@ impl<'model> SharedStepContext<'model> {
     /// The tokens a text of `tokens` tokens can grow by while the drafter
     /// still drafts for it.
     pub(crate) fn drafter_room_after(&self, tokens: usize) -> u32 {
-        self.drafter.as_ref().map_or(0, |drafter| drafter.room_after(tokens))
+        self.drafter
+            .as_ref()
+            .map_or(0, |drafter| drafter.room_after(tokens))
     }
 
     /// Lets the drafter read parts of texts it has not read (specs/0174,
@@ -766,6 +757,23 @@ pub(crate) fn reserve_attention_scores(
         )
         .map(Some)
         .map_err(InitWorkerError::FlashAttentionOff)
+}
+
+/// What a context made as `layout` says reserves of the budget with
+/// `rollback_tokens` tokens that can be taken back (specs/0146, BDS-1).
+pub(crate) fn context_reservation(
+    shape: &memory::ModelShape,
+    layout: &ContextLayout,
+    rollback_tokens: u32,
+) -> Result<u64, crate::errors::MemoryError> {
+    let snapshot_bytes = if shape.recurrent_rollback_is_exact() {
+        recurrent_snapshot_bytes(shape, layout.sequences.get(), rollback_tokens)
+    } else {
+        0
+    };
+    Ok(memory::context_memory(shape, layout)?
+        .reservation()
+        .saturating_add(snapshot_bytes))
 }
 
 /// The bytes the runtime keeps beside each recurrent layer's state for

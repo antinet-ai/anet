@@ -100,6 +100,15 @@ struct ToStore<'a> {
 }
 
 impl PrefixStore {
+    /// What a store with these limits reserves of the budget.
+    pub(crate) fn reserved_for(byte_limit: u64, entry_limit: u32) -> u64 {
+        if entry_limit > 0 {
+            byte_limit
+        } else {
+            0
+        }
+    }
+
     /// Reserves the store's whole byte limit from the model's budget
     /// (HPS-2). A limit or an entry count of 0 keeps nothing and reserves
     /// nothing.
@@ -108,9 +117,10 @@ impl PrefixStore {
         byte_limit: u64,
         entry_limit: u32,
     ) -> Result<Self, InitWorkerError> {
-        let keeps_anything = byte_limit > 0 && entry_limit > 0;
+        let reserved_bytes = Self::reserved_for(byte_limit, entry_limit);
+        let keeps_anything = reserved_bytes > 0;
         let memory = if keeps_anything {
-            Some(model.budget.reserve(byte_limit, "The prefix store")?)
+            Some(model.budget.reserve(reserved_bytes, "The prefix store")?)
         } else {
             None
         };

@@ -1,7 +1,9 @@
 use crate::budget::{EngineBudget, MemoryReservation};
 use crate::cache_decision::{fits_on_gpu, CacheRequest};
 use crate::context_facts::CacheReport;
-use crate::drafter_fit::{drafter_kind, DrafterKind};
+use crate::drafter_fit::DrafterMismatch;
+use crate::drafter_plan::{DrafterDevice, DrafterLeftOut, DrafterPlan, PlannedDrafter};
+use crate::drafter_slot::{DrafterReport, DrafterSlot, DrafterState};
 use crate::errors::{
     GrammarEngineError, InitWorkerError, LoadModelError, MemoryError, ProjectorError,
 };
@@ -20,7 +22,7 @@ use anet_lm::token::LmToken;
 use anet_trust::errors::SecurityLogError;
 use anet_trust::{
     Action, BundleKind, ModelRole, Resource, SecurityEvent, SecurityEventKind, SecurityLog,
-    Session, Sha256Digest, VerifiedBundle,
+    Session, Sha256Digest, VerifiedBundle, VerifiedDrafter,
 };
 use lazy_static::lazy_static;
 use std::num::NonZeroU32;
@@ -136,8 +138,9 @@ pub struct Model {
     pub(crate) language_model: LmModel,
     /// The bundle's `mmproj.gguf`, opened beside the model (specs/0026).
     projector: Option<Projector>,
-    /// The bundle's `draft.gguf`, loaded beside the model (specs/0146).
-    drafter: crate::drafter::DrafterSlot,
+    /// The bundle's `draft.gguf`, loaded beside the model's chat context
+    /// (specs/0146 and specs/0174).
+    drafter: DrafterSlot,
     digest: Sha256Digest,
     version: u64,
     pub(crate) placement: Placement,
@@ -259,10 +262,16 @@ impl Model {
     /// The drafter loaded beside the model and not freed since (specs/0146
     /// and specs/0174).
     pub fn drafter(&self) -> Option<Arc<crate::drafter::DrafterModel>> {
-        self.drafter.get()
+        self.drafter.loaded()
     }
 
-    pub(crate) fn drafter_slot(&self) -> &crate::drafter::DrafterSlot {
+    /// Starts the model's engine without the bundle's drafter, for `reason`
+    /// (specs/0174, DRM-24).
+    pub fn leave_out_drafter(&self, reason: DrafterLeftOut) {
+        self.drafter.leave_out(reason);
+    }
+
+    pub(crate) fn drafter_slot(&self) -> &DrafterSlot {
         &self.drafter
     }
 
@@ -293,9 +302,7 @@ impl Model {
                 .to_string(),
             matrix_library: cpu_matrix_library().to_string(),
             projector: self.projector().cloned(),
-            drafter: self
-                .drafter()
-                .map(|drafter| (drafter.digest(), drafter.block_size())),
+            drafter: self.drafter.report(),
             gpu_placement: self.gpu_placement,
             files_released: self.files_released,
             cache: None,
@@ -443,7 +450,7 @@ struct WeightsPlan {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PlannedDevice {
+pub(crate) enum PlannedDevice {
     Cpu {
         repack: bool,
     },
@@ -578,7 +585,6 @@ pub(crate) fn plan_cpu_load(
     Ok(CpuLoad {
         shape: memory::ModelShape::from_header(&header)?,
         has_experts: experts.is_some(),
-        has_drafter: files.drafter().is_some(),
         weights,
         projector_tensor_bytes: read_projector_header(files)?
             .map(|projector| projector.tensor_bytes),
@@ -602,11 +608,7 @@ pub(crate) fn decide_cache_on_gpu(
     let experts = anet_gguf::experts::expert_layout(&header).map_err(MemoryError::from)?;
     let shape = memory::ModelShape::from_header(&header)?;
     let card = memory::gpu_card()?;
-    let need_for_full = memory::precision::need_for_full_precision(
-        &shape,
-        files.drafter().is_some(),
-        Some(&card.backend),
-    );
+    let need_for_full = memory::precision::need_for_full_precision(&shape, Some(&card.backend));
     let kind = memory::ModelKind::of(&shape, experts.is_some());
     memory::precision::choose_precision(request.setting, kind, need_for_full, |precision| {
         fits_on_card(&header, files, card.facts.free_bytes, request, precision)
@@ -673,7 +675,7 @@ fn plan_on_card_from_header(
 /// bytes (specs/0137, CVL-2), and by its verified path elsewhere. A split
 /// model's parts are each read so, checked as the runtime will check them
 /// and merged into one header (specs/0154, SPL-6).
-fn read_header(files: &dyn ModelFiles) -> Result<anet_gguf::GgufHeader, LoadModelError> {
+pub(crate) fn read_header(files: &dyn ModelFiles) -> Result<anet_gguf::GgufHeader, LoadModelError> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     if let Some(part_chunks) = files.part_chunks() {
         let parts = part_chunks.len();
@@ -739,7 +741,12 @@ pub trait ModelFiles: Send + Sync + std::fmt::Debug + 'static {
     /// The bundle's `draft.gguf`, a drafter for the entry (specs/0146 and
     /// specs/0174).
     /// Worker processes draft nothing, so their files carry none.
-    fn drafter(&self) -> Option<ProjectorFile<'_>> {
+    fn drafter(&self) -> Option<&VerifiedDrafter> {
+        None
+    }
+    /// Takes the drafter's file out, which is read after the others were
+    /// let go.
+    fn take_drafter(&mut self) -> Option<VerifiedDrafter> {
         None
     }
     fn is_sealed_in_memory(&self) -> bool;
@@ -808,14 +815,12 @@ impl ModelFiles for VerifiedBundle {
         Some(ProjectorFile { path, digest })
     }
 
-    fn drafter(&self) -> Option<ProjectorFile<'_>> {
-        let path = self.file_path(anet_trust::DRAFTER_FILE_NAME)?;
-        let digest = self
-            .files()
-            .iter()
-            .find(|file| file.name == anet_trust::DRAFTER_FILE_NAME)?
-            .sha256;
-        Some(ProjectorFile { path, digest })
+    fn drafter(&self) -> Option<&VerifiedDrafter> {
+        VerifiedBundle::drafter(self)
+    }
+
+    fn take_drafter(&mut self) -> Option<VerifiedDrafter> {
+        VerifiedBundle::take_drafter(self)
     }
 
     fn is_sealed_in_memory(&self) -> bool {
@@ -848,6 +853,18 @@ fn verified_chunk_stream_bytes(files: &dyn ModelFiles) -> Option<u64> {
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn verified_chunk_stream_bytes(_files: &dyn ModelFiles) -> Option<u64> {
+    None
+}
+
+/// As [`verified_chunk_stream_bytes`], for a drafter's file.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn verified_chunk_stream_bytes_of(file: &VerifiedDrafter) -> Option<u64> {
+    let chunks = file.chunks()?;
+    Some(anet_trust::VerifiedChunks::memory_bytes_for(chunks.size()))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub(crate) fn verified_chunk_stream_bytes_of(_file: &VerifiedDrafter) -> Option<u64> {
     None
 }
 
@@ -959,9 +976,9 @@ pub struct LoadedFacts {
     /// ACC-7), as `cpu_matrix_library` names it.
     pub matrix_library: String,
     pub projector: Option<ProjectorInfo>,
-    /// The digest of the drafter loaded beside the model, and the size of
-    /// its blocks where it drafts blocks (specs/0146, BDS-11).
-    pub drafter: Option<(Sha256Digest, Option<u32>)>,
+    /// The bundle's drafter and what became of it (specs/0146, BDS-11;
+    /// specs/0174, DRM-25).
+    pub drafter: Option<DrafterReport>,
     /// Where a GPU load put the weights (specs/0126, MOE-14).
     pub gpu_placement: Option<memory::placement::GpuPlacement>,
     /// Whether the load read the model file and let it go (specs/0126,
@@ -979,6 +996,12 @@ impl LoadedFacts {
     pub fn with_cache(mut self, cache: CacheReport) -> Self {
         self.flash_attention = if cache.flash_attention { "on" } else { "off" }.to_string();
         self.cache = Some(cache);
+        self
+    }
+
+    /// With what became of the drafter once the chat context was made.
+    pub fn with_drafter(mut self, drafter: Option<DrafterReport>) -> Self {
+        self.drafter = drafter;
         self
     }
 }
@@ -1010,18 +1033,25 @@ impl LoadRecord {
         }
     }
 
-    /// Records `ModelLoadRefused` for a model file found changed after its
-    /// verification, naming the chunk (specs/0137, CVL-3), and returns the
-    /// refusal; other refusals pass through as they are.
+    /// Records `ModelLoadRefused` for a file of the bundle found changed
+    /// after its verification, naming the chunk (specs/0137, CVL-3), and
+    /// returns the refusal; other refusals pass through as they are.
     pub fn refusal_recorded(&self, refusal: LoadModelError) -> LoadModelError {
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if let LoadModelError::ChangedAfterVerification { part, failure, .. } = &refusal {
+        {
             let event =
                 SecurityEvent::new(SecurityEventKind::ModelLoadRefused, SECURITY_EVENT_SOURCE)
                     .field("bundle", self.digest)
-                    .field("part", *part as u64)
-                    .field("chunk", failure.chunk_index())
                     .display_field("error", &refusal);
+            let event = match &refusal {
+                LoadModelError::ChangedAfterVerification { part, failure, .. } => event
+                    .field("part", *part as u64)
+                    .field("chunk", failure.chunk_index()),
+                LoadModelError::DrafterChangedAfterVerification(failure) => event
+                    .field("file", anet_trust::DRAFTER_FILE_NAME)
+                    .field("chunk", failure.chunk_index()),
+                _ => return refusal,
+            };
             if let Err(log) = self.security_log.record(event) {
                 return LoadModelError::SecurityLogAfterRefusal {
                     refusal: Box::new(refusal),
@@ -1068,13 +1098,34 @@ impl LoadRecord {
                 .field("vision", projector.capabilities.vision)
                 .field("audio", projector.capabilities.audio);
         }
-        if let Some((digest, block_size)) = facts.drafter {
-            event = event.field("drafter", digest);
-            event = match block_size {
-                Some(block_size) => event
-                    .field("drafter_kind", "block")
-                    .field("drafter_block", u64::from(block_size)),
-                None => event.field("drafter_kind", "ordinary"),
+        if let Some(drafter) = &facts.drafter {
+            event = event
+                .field("drafter", drafter.digest)
+                .field("drafter_kind", drafter.kind);
+            if let Some(block_size) = drafter.block_size {
+                event = event.field("drafter_block", u64::from(block_size));
+            }
+            event = match &drafter.state {
+                DrafterState::Loaded => event.field("drafter_state", "loaded"),
+                DrafterState::Waiting => event.field("drafter_state", "waits_for_a_context"),
+                DrafterState::Freed(reason) => event
+                    .field("drafter_state", "freed")
+                    .field("drafter_reason", reason.as_str()),
+                DrafterState::LeftOut(reason) => {
+                    let event = event
+                        .field("drafter_state", "left_out")
+                        .field("drafter_reason", reason.as_str())
+                        .display_field("drafter_details", reason);
+                    match reason {
+                        DrafterLeftOut::NoRoom {
+                            needed_bytes,
+                            free_bytes,
+                        } => event
+                            .field("drafter_needs_bytes", *needed_bytes)
+                            .field("drafter_free_bytes", *free_bytes),
+                        _ => event,
+                    }
+                }
             };
         }
         if let Some(cache) = &facts.cache {
@@ -1182,36 +1233,6 @@ pub fn load_files(
     load_planned(files, plan, n_threads, budget)
 }
 
-/// What the weights of a drafter reserve. An ordinary one is a whole model
-/// and is planned as the target is. A block drafter works with the target's
-/// own token tables and holds no more than its file.
-fn drafter_weight_bytes(
-    kind: &DrafterKind,
-    header: &anet_gguf::GgufHeader,
-    file: &std::path::Path,
-    device: PlannedDevice,
-) -> Result<u64, LoadModelError> {
-    let file_bytes = || {
-        std::fs::metadata(file)
-            .map(|file| file.len())
-            .map_err(|error| LoadModelError::DrafterRefused(format!("unreadable file: {error}")))
-    };
-    match (kind, device) {
-        (DrafterKind::Block, _) => file_bytes(),
-        (DrafterKind::Ordinary(_), PlannedDevice::Cpu { repack }) => {
-            let cpu = memory::RepackCpu::of_build();
-            Ok(memory::model_memory(header, &cpu, repack)?.kept_reservation())
-        }
-        (DrafterKind::Ordinary(_), PlannedDevice::Gpu { .. }) => {
-            let card = memory::gpu_card()?.facts;
-            Ok(memory::gpu_model_reservation(
-                file_bytes()?,
-                card.shares_host_memory,
-            ))
-        }
-    }
-}
-
 /// The load of `load_files` once its plan is made.
 fn load_planned(
     files: Box<dyn ModelFiles>,
@@ -1219,6 +1240,17 @@ fn load_planned(
     n_threads: i32,
     budget: &Arc<EngineBudget>,
 ) -> Result<Model, LoadModelError> {
+    // Checked before any weight is read, and loaded after everything the
+    // model needs itself (specs/0174, DRM-23).
+    let mut files = files;
+    let drafter = match files.take_drafter() {
+        Some(file) => {
+            let device = DrafterDevice::from(plan.device);
+            let plan = DrafterPlan::of(&read_header(files.as_ref())?, &file, device)?;
+            Some(PlannedDrafter { file, plan })
+        }
+        None => None,
+    };
     let real_model_path = files.entry_path();
     // Reserved before any the runtime code runs, so a refused load costs
     // nothing (specs/0004, CAP-3; specs/0022, MEM-6).
@@ -1293,22 +1325,8 @@ fn load_planned(
     };
     #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
     let loaded = load_by_paths(&files.part_paths(), &model_params);
-    // A second open by path could be redirected by a junction, so Windows
-    // loads through the handles the files were verified and pinned through
-    // (specs/0002, WIN-10).
     #[cfg(windows)]
-    let loaded = {
-        let verified_streams = files
-            .part_files()
-            .into_iter()
-            .map(VerifiedCFile::open)
-            .collect::<Result<Vec<_>, _>>()?;
-        let pointers = verified_streams
-            .iter()
-            .map(|stream| stream.0.cast())
-            .collect::<Vec<_>>();
-        unsafe { LmModel::load_from_file_ptrs(&LM_BACKEND, &pointers, &model_params) }
-    };
+    let loaded = load_through_pinned_files(files.part_files(), &model_params)?;
     let language_model = loaded.map_err(|e| {
         let error_msg = format!(
             "Bad model path: {} - runtime error: {}",
@@ -1326,38 +1344,6 @@ fn load_planned(
             n_threads,
             projector_header,
         )?),
-        None => None,
-    };
-    let drafter = match files.drafter() {
-        Some(drafter_file) => {
-            let drafter_header = anet_gguf::read(drafter_file.path)
-                .map_err(crate::drafter_fit::DrafterMismatch::from)?;
-            let kind = drafter_kind(&read_header(files.as_ref())?, &drafter_header)?;
-            let weight_bytes =
-                drafter_weight_bytes(&kind, &drafter_header, drafter_file.path, planned_device)?;
-            // The drafter runs where the model runs and reads its own file
-            // into memory, so nothing maps it once the files are let go.
-            let drafter_params = match planned_device {
-                PlannedDevice::Cpu { repack } => LmModelParams::default()
-                    .with_devices(&[])?
-                    .with_n_gpu_layers(0)
-                    .with_use_extra_bufts(repack)
-                    .with_use_mmap(false),
-                PlannedDevice::Gpu { device_index, .. } => LmModelParams::default()
-                    .with_devices(&[device_index])?
-                    .with_n_gpu_layers(memory::ALL_LAYERS_ON_GPU)
-                    .with_use_mmap(false),
-            };
-            Some(crate::drafter::DrafterModel::load(
-                drafter_file.path,
-                drafter_file.digest,
-                kind,
-                weight_bytes,
-                &language_model,
-                &drafter_params,
-                budget,
-            )?)
-        }
         None => None,
     };
     let digest = files.digest();
@@ -1378,7 +1364,7 @@ fn load_planned(
     Ok(Model {
         language_model,
         projector,
-        drafter: crate::drafter::DrafterSlot::holding(drafter),
+        drafter: DrafterSlot::holding(drafter),
         digest,
         version,
         placement,
@@ -1431,6 +1417,70 @@ fn load_through_verified_chunks(
         }
     }
     Ok(loaded)
+}
+
+/// The header of a drafter's file, read as the model's is.
+pub(crate) fn read_drafter_header(
+    file: &VerifiedDrafter,
+) -> Result<anet_gguf::GgufHeader, LoadModelError> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if let Some(chunks) = file.chunks() {
+        let mut reader = chunks.reader();
+        let header = anet_gguf::read_reader(&mut reader, chunks.size());
+        if let Some(failure) = reader.take_failure() {
+            return Err(LoadModelError::DrafterChangedAfterVerification(failure));
+        }
+        return Ok(header.map_err(DrafterMismatch::from)?);
+    }
+    #[cfg(windows)]
+    let header = anet_gguf::read_file(file.handle());
+    #[cfg(not(windows))]
+    let header = anet_gguf::read(file.path());
+    Ok(header.map_err(DrafterMismatch::from)?)
+}
+
+/// The weights of a drafter's file, read as the model's are.
+pub(crate) fn load_drafter_weights(
+    file: &VerifiedDrafter,
+    model_params: &LmModelParams,
+) -> Result<LmModel, LoadModelError> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let loaded = match file.chunks() {
+        Some(chunks) => load_through_verified_chunks(&[chunks], model_params).map_err(
+            |refusal| match refusal {
+                LoadModelError::ChangedAfterVerification { failure, .. } => {
+                    LoadModelError::DrafterChangedAfterVerification(failure)
+                }
+                other => other,
+            },
+        )?,
+        None => load_by_paths(&[file.path()], model_params),
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+    let loaded = load_by_paths(&[file.path()], model_params);
+    #[cfg(windows)]
+    let loaded = load_through_pinned_files(vec![file.handle()], model_params)?;
+    loaded.map_err(LoadModelError::DrafterWeights)
+}
+
+/// Loads through the handles the files were verified and pinned through: a
+/// second open by path could be redirected by a junction (specs/0002,
+/// WIN-10).
+#[cfg(windows)]
+fn load_through_pinned_files(
+    files: Vec<&std::fs::File>,
+    model_params: &LmModelParams,
+) -> Result<Result<LmModel, anet_lm::LmModelLoadError>, LoadModelError> {
+    let verified_streams = files
+        .into_iter()
+        .map(VerifiedCFile::open)
+        .collect::<Result<Vec<_>, _>>()?;
+    let pointers = verified_streams
+        .iter()
+        .map(|stream| stream.0.cast())
+        .collect::<Vec<_>>();
+    // SAFETY: the streams stay open until the call returns.
+    Ok(unsafe { LmModel::load_from_file_ptrs(&LM_BACKEND, &pointers, model_params) })
 }
 
 /// A model in one file loads by its path; a split model loads from the

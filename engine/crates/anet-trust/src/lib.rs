@@ -27,7 +27,7 @@ pub use access::{
     ServeSettings, Session, SessionId, Settings, SiteProfile, SystemClock, TaskDevice,
     TaskSettings, client_authority_digest, role_words, roles_named,
 };
-pub use bundle::VerifiedBundle;
+pub use bundle::{VerifiedBundle, VerifiedDrafter};
 pub use digest::{Sha256Digest, Sha256Stream};
 pub use keys::{RolePatterns, SignerKeyPair, SignerPublicKeys, SiteKey, TrustAnchor, TrustAnchors};
 pub use manifest::{BundleKind, FileEntry, MAX_MODEL_PARTS, Manifest, ModelRole};

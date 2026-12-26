@@ -223,6 +223,18 @@ pub fn usable_cuda_card() -> Result<Option<String>, MemoryError> {
     }
 }
 
+/// What the device a model is placed on has free.
+pub(crate) fn free_on(placement: Placement) -> Result<u64, MemoryError> {
+    match placement {
+        Placement::Cpu => find_cpu_device()
+            .map(|d| device_free(&d))
+            .ok_or(MemoryError::NoCpuDevice),
+        Placement::Gpu { device_index } => find_device(device_index)
+            .map(|d| device_free(&d))
+            .ok_or(MemoryError::GpuDeviceMissing(device_index)),
+    }
+}
+
 /// Refuses a context of `n_ctx` tokens whose cache is larger than what the
 /// model's device has free.
 pub(crate) fn check_cache_fits(
@@ -230,15 +242,7 @@ pub(crate) fn check_cache_fits(
     n_ctx: u32,
     placement: Placement,
 ) -> Result<(), MemoryError> {
-    let available = match placement {
-        Placement::Cpu => find_cpu_device()
-            .map(|d| device_free(&d))
-            .ok_or(MemoryError::NoCpuDevice)?,
-        Placement::Gpu { device_index } => find_device(device_index)
-            .map(|d| device_free(&d))
-            .ok_or(MemoryError::GpuDeviceMissing(device_index))?,
-    };
-
+    let available = free_on(placement)?;
     let cache = memory.cache();
     if cache > available {
         let max_n_ctx = (available * n_ctx as u64 / cache) as u32;

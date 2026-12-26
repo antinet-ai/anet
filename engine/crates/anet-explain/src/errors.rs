@@ -75,8 +75,8 @@ pub enum MemoryError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadModelError {
-    #[error("The bundle's drafter was refused: {0}")]
-    DrafterRefused(String),
+    #[error("The runtime could not load the drafter: {0}")]
+    DrafterWeights(#[source] anet_lm::LmModelLoadError),
     #[error("The bundle's drafter cannot draft for its model: {0}")]
     DrafterDoesNotFit(#[from] crate::drafter_fit::DrafterMismatch),
     #[error(transparent)]
@@ -122,6 +122,9 @@ pub enum LoadModelError {
         failure: anet_trust::ChunkReadError,
     },
     #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[error("The drafter's file changed after it was verified: {0}")]
+    DrafterChangedAfterVerification(#[source] anet_trust::ChunkReadError),
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[error("Could not open a stream over the verified model file: {0}")]
     VerifiedStream(#[source] std::io::Error),
     #[error(
@@ -147,6 +150,9 @@ pub enum InitWorkerError {
 
     #[error("The drafter could not start: {0}")]
     Drafter(String),
+    /// Its file is not what was verified, so the model is not loaded either.
+    #[error(transparent)]
+    DrafterRefused(Box<LoadModelError>),
     #[error("Context size must be greater than 0")]
     ContextSizeZero,
 

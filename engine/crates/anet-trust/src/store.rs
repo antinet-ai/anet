@@ -464,7 +464,8 @@ impl ModelStore {
     }
 
     /// `verified_bundle` with the model's weight files (the entry, or every
-    /// part of a split model, specs/0154 SPL-3) in the chunk-verified form
+    /// part of a split model, specs/0154 SPL-3, and the drafter beside them,
+    /// specs/0174 DRM-23) in the chunk-verified form
     /// where the platform makes sealed copies, so a loader that reads the
     /// model once can read the stored file without a second copy of it in
     /// memory (specs/0137, CVL-1, CVL-2). Elsewhere it is `verified_bundle`.
@@ -663,7 +664,12 @@ impl ModelStore {
             .iter()
             .map(|file| {
                 let file_guard = match entry_guard {
-                    Some(entry_guard) if checked.manifest.is_model_part(&file.name) => entry_guard,
+                    Some(entry_guard)
+                        if checked.manifest.is_model_part(&file.name)
+                            || file.name == DRAFTER_FILE_NAME =>
+                    {
+                        entry_guard
+                    }
                     _ => guard,
                 };
                 verify_bundle_file(&directory.join(&file.name), file, file_guard)
@@ -955,7 +961,7 @@ enum FileGuardKind {
     SealedCopy,
     InPlace,
     /// Verified in place with a digest per chunk (specs/0137, CVL-1); asked
-    /// for only for a bundle's entry file.
+    /// for only for a model's weight files and its drafter.
     ChunkVerified,
 }
 

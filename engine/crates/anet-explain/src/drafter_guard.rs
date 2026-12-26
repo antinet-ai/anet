@@ -4,7 +4,8 @@
 use anet_lm::batch::LmBatch;
 use tracing::{info, warn};
 
-use crate::drafter::{DrafterSlot, RunningDrafter};
+use crate::drafter::RunningDrafter;
+use crate::drafter_slot::{DrafterFreed, DrafterSlot};
 use crate::errors::SharedStepError;
 
 /// A model beside the target that proposes an answer's next tokens.
@@ -158,18 +159,13 @@ impl GuardedDrafter {
 
     /// Frees the drafter with its weights, for `reason`. Returns whether
     /// there was one.
-    pub(crate) fn give_up(&mut self, reason: &str) -> bool {
-        let was_loaded = self.is_loaded();
+    pub(crate) fn give_up(&mut self, reason: DrafterFreed) -> bool {
+        let was_loaded = self.drafter.take().is_some();
         if was_loaded {
-            info!("Freed the drafter: {reason}");
-            self.free();
+            info!(reason = reason.as_str(), "Freed the drafter");
+            self.weights.free(reason);
         }
         was_loaded
-    }
-
-    fn free(&mut self) {
-        self.drafter = None;
-        self.weights.free();
     }
 
     pub(crate) fn failed_for(&self, sequence: u32) -> bool {
@@ -390,7 +386,7 @@ impl GuardedDrafter {
         self.failed_answers_in_a_row += 1;
         if self.failed_answers_in_a_row >= FAILED_ANSWERS_BEFORE_FREEING {
             warn!("The drafter failed for {FAILED_ANSWERS_BEFORE_FREEING} answers in a row and is freed until the model is loaded again");
-            self.free();
+            self.give_up(DrafterFreed::FailedRepeatedly);
         }
     }
 }

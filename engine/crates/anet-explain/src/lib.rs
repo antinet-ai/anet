@@ -14,6 +14,8 @@ mod context_shift;
 pub mod drafter;
 pub mod drafter_fit;
 mod drafter_guard;
+pub mod drafter_plan;
+pub mod drafter_slot;
 pub mod embed;
 mod engine_keeper;
 pub mod engine_loop;
@@ -509,7 +511,7 @@ pub mod test_utils {
 
     /// The LFM3 model with the block drafter named by
     /// `ANET_TEST_LFM3_DRAFTER` signed into its bundle (specs/0146).
-    pub fn load_test_lfm3_model_with_drafter() -> Arc<Model> {
+    pub fn load_test_lfm3_model_with_drafter() -> ModelBesideDrafter {
         let model = std::env::var_os("ANET_TEST_LFM3_MODEL")
             .expect("Set ANET_TEST_LFM3_MODEL to an LFM3 GGUF file");
         let drafter = std::env::var_os("ANET_TEST_LFM3_DRAFTER")
@@ -521,11 +523,37 @@ pub mod test_utils {
         )
     }
 
+    /// A model whose drafter is loaded from its store with the first chat
+    /// context, so the store stays as long as the model.
+    pub struct ModelBesideDrafter {
+        model: Arc<Model>,
+        _store: TestStore,
+        /// The folder the store lies in, where it is a temporary one.
+        _folder: Option<anet_test_support::TempWorkspace>,
+    }
+
+    impl ModelBesideDrafter {
+        pub fn in_folder(self, folder: anet_test_support::TempWorkspace) -> Self {
+            Self {
+                _folder: Some(folder),
+                ..self
+            }
+        }
+    }
+
+    impl std::ops::Deref for ModelBesideDrafter {
+        type Target = Arc<Model>;
+
+        fn deref(&self) -> &Arc<Model> {
+            &self.model
+        }
+    }
+
     pub fn load_model_beside_drafter(
         model: &std::path::Path,
         drafter: &std::path::Path,
         threads: std::num::NonZeroU32,
-    ) -> Arc<Model> {
+    ) -> ModelBesideDrafter {
         let test_store = signed_store_with(model, &[(drafter, anet_trust::DRAFTER_FILE_NAME)]);
         let bundle = test_store
             .store
@@ -539,8 +567,11 @@ pub mod test_utils {
             &test_budget(),
         )
         .unwrap_or_else(|e| panic!("Failed to load the model with its drafter: {e:?}"));
-        drop(test_store);
-        Arc::new(model)
+        ModelBesideDrafter {
+            model: Arc::new(model),
+            _store: test_store,
+            _folder: None,
+        }
     }
 
     pub fn load_test_sliding_window_model() -> Arc<Model> {

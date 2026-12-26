@@ -6,7 +6,7 @@
 
 use std::num::NonZeroU32;
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use anet_engine::DrafterFacts;
 use anet_lm::batch::LmBatch;
@@ -15,134 +15,96 @@ use anet_lm::context::LmContext;
 use anet_lm::model::params::LmModelParams;
 use anet_lm::model::LmModel;
 use anet_lm_sys as runtime;
-use anet_trust::Sha256Digest;
 
 use crate::budget::{EngineBudget, MemoryReservation};
-use crate::drafter_fit::DrafterKind;
+use crate::drafter_fit::{BlockDrafterShape, DrafterKind};
 use crate::drafter_guard::{DraftRequest, Drafter};
+use crate::drafter_plan::{DrafterDevice, DrafterSetting, PlannedDrafter};
 use crate::errors::{InitWorkerError, LoadModelError, SharedStepError};
-use crate::llm::{Model, LM_BACKEND};
-use crate::memory::ModelShape;
+use crate::llm::{self, Model, LM_BACKEND};
+use crate::memory::{self, ALL_LAYERS_ON_GPU};
 use crate::ordinary_drafter::{OrdinaryDrafter, OrdinaryDrafterSettings};
-
-/// The runtime gives a context a multiple of this many cells.
-pub(crate) const CONTEXT_CELLS_STEP: u32 = 256;
-
-/// Reserved for the drafter context's compute buffers beside its cache.
-const DRAFTER_COMPUTE_ALLOWANCE: u64 = 192 << 20;
 
 /// A drafter's weights, loaded beside the target they draft for.
 #[derive(Debug)]
 pub struct DrafterModel {
     model: LmModel,
-    digest: Sha256Digest,
-    drafting: Drafting,
+    kind: DrafterKind,
     // Dropped after the weights, so the bytes go back once they are free.
     _memory: MemoryReservation,
 }
 
-#[derive(Debug)]
-enum Drafting {
-    Blocks(Blocks),
-    /// With what its header says of its cache.
-    TokenByToken(Box<ModelShape>),
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Blocks {
-    /// The most tokens the drafter proposes in one pass.
-    size: u32,
-    /// Whether the drafter predicts from the committed token at position 0
-    /// of its block (DSpark) rather than from the positions after it.
-    anchor_first: bool,
-}
-
 impl DrafterModel {
-    /// Loads the drafter file of a verified bundle, whose header said it is
-    /// of `kind`, reserves `weight_bytes` for it, and checks a block drafter
-    /// against its target (specs/0146, BDS-4).
+    /// Loads the weights of a verified file. The file is read into memory
+    /// and let go.
     pub(crate) fn load(
-        path: &std::path::Path,
-        digest: Sha256Digest,
-        kind: DrafterKind,
-        weight_bytes: u64,
-        target: &LmModel,
-        params: &LmModelParams,
+        planned: PlannedDrafter,
         budget: &Arc<EngineBudget>,
     ) -> Result<Self, LoadModelError> {
-        let memory = budget.reserve(weight_bytes, "The drafter")?;
-        let model = LmModel::load_from_file(&LM_BACKEND, path, params).map_err(|error| {
-            LoadModelError::DrafterRefused(format!("the runtime could not load it: {error}"))
-        })?;
-        let drafting = match kind {
-            DrafterKind::Block => Drafting::Blocks(blocks_for(&model, target)?),
-            DrafterKind::Ordinary(shape) => Drafting::TokenByToken(shape),
+        let PlannedDrafter { file, plan } = planned;
+        let mut memory = budget.reserve(plan.weights.loading_bytes, "The drafter")?;
+        let params = match plan.device {
+            DrafterDevice::Cpu { repack } => LmModelParams::default()
+                .with_devices(&[])?
+                .with_n_gpu_layers(0)
+                .with_use_extra_bufts(repack)
+                .with_use_mmap(false),
+            DrafterDevice::Gpu { device_index } => LmModelParams::default()
+                .with_devices(&[device_index])?
+                .with_n_gpu_layers(ALL_LAYERS_ON_GPU)
+                .with_use_mmap(false),
         };
+        let model = llm::load_drafter_weights(&file, &params)?;
+        drop(file);
+        memory.shrink_to(plan.weights.held_bytes)?;
         Ok(Self {
             model,
-            digest,
-            drafting,
+            kind: plan.kind,
             _memory: memory,
         })
     }
 
-    pub fn digest(&self) -> Sha256Digest {
-        self.digest
+    pub(crate) fn block_size(&self) -> Option<u32> {
+        self.kind.block_size()
     }
 
-    /// The tokens of a block, or `None` for a drafter that drafts one token
-    /// after another.
-    pub fn block_size(&self) -> Option<u32> {
-        match &self.drafting {
-            Drafting::Blocks(blocks) => Some(blocks.size),
-            Drafting::TokenByToken(_) => None,
-        }
-    }
-
-    /// The drafter's context beside `target`, which must outlive it. `None`
-    /// for one that drafts token by token where none are wanted.
+    /// The drafter's context beside `target`'s, which must outlive it.
     pub(crate) fn start(
         self: &Arc<Self>,
-        target: &LmContext<'_>,
-        beside: &Beside<'_>,
-    ) -> Result<Option<RunningDrafter>, InitWorkerError> {
+        context: &LmContext<'_>,
+        target: &Model,
+        setting: &DrafterSetting,
+    ) -> Result<RunningDrafter, InitWorkerError> {
         // SAFETY: the weights stay where they are while an `Arc` holds them.
         // The context made from this reference goes into a `RunningDrafter`
         // beside such an `Arc`, which drops the context first and hands out
         // no reference to the weights.
         let weights: &'static Self = unsafe { &*Arc::as_ptr(self) };
-        let context = weights.start_context(target, beside)?;
-        Ok(context.map(|context| RunningDrafter {
+        let context: Box<dyn Drafter> = match &weights.kind {
+            DrafterKind::Block(blocks) => Box::new(BlockDrafter::new(
+                weights, blocks, context, target, setting,
+            )?),
+            DrafterKind::Ordinary(shape) => {
+                let settings = OrdinaryDrafterSettings {
+                    layout: setting.layout(&weights.kind)?,
+                    longest_draft: setting.longest_draft,
+                    placement: setting.placement,
+                    n_threads: target.n_threads,
+                    target_vocabulary: target.language_model.n_vocab(),
+                };
+                let budget = target.budget();
+                Box::new(OrdinaryDrafter::new(
+                    &weights.model,
+                    shape,
+                    &settings,
+                    budget,
+                )?)
+            }
+        };
+        Ok(RunningDrafter {
             context,
             _weights: Some(Arc::clone(self)),
-        }))
-    }
-
-    fn start_context(
-        &'static self,
-        target: &LmContext<'_>,
-        beside: &Beside<'_>,
-    ) -> Result<Option<Box<dyn Drafter>>, InitWorkerError> {
-        match &self.drafting {
-            Drafting::Blocks(blocks) => {
-                let drafter = BlockDrafter::new(self, *blocks, target, beside)?;
-                Ok(Some(Box::new(drafter)))
-            }
-            Drafting::TokenByToken(_) if beside.longest_draft == 0 => Ok(None),
-            Drafting::TokenByToken(shape) => {
-                let settings = OrdinaryDrafterSettings {
-                    target_cells: target.n_ctx(),
-                    sequence_count: beside.sequence_count,
-                    longest_draft: beside.longest_draft,
-                    placement: beside.model.placement,
-                    n_threads: beside.model.n_threads,
-                    target_vocabulary: beside.model.language_model.n_vocab(),
-                };
-                let budget = beside.model.budget();
-                let drafter = OrdinaryDrafter::new(&self.model, shape, &settings, budget)?;
-                Ok(Some(Box::new(drafter)))
-            }
-        }
+        })
     }
 
     /// What is known of its speed beside `target` before its first pass.
@@ -151,105 +113,6 @@ impl DrafterModel {
             weight_ratio: self.model.size() as f64 / target.language_model.size() as f64,
             drafts_whole_blocks: self.block_size().is_some(),
         }
-    }
-
-    /// The bytes a drafter context of `context_cells` cells for
-    /// `sequence_count` sequences reserves: every layer's keys and values
-    /// in F16 for every cell, and the compute buffers.
-    fn context_bytes(&self, context_cells: u32) -> u64 {
-        let head_size =
-            u64::from(self.model.n_embd().unsigned_abs()) / u64::from(self.model.n_head());
-        let per_cell_per_layer = 2 * u64::from(self.model.n_head_kv()) * head_size * 2;
-        u64::from(self.model.n_layer()) * u64::from(context_cells) * per_cell_per_layer
-            + DRAFTER_COMPUTE_ALLOWANCE
-    }
-}
-
-/// What the file says of a block drafter's blocks, once it is found to read
-/// what `target` computes.
-fn blocks_for(model: &LmModel, target: &LmModel) -> Result<Blocks, LoadModelError> {
-    let block_size = model
-        .meta_val_str("dflash.block_size")
-        .map_err(|error| LoadModelError::DrafterRefused(format!("no block size: {error}")))?
-        .parse::<u32>()
-        .ok()
-        .filter(|block_size| *block_size > 0)
-        .ok_or_else(|| {
-            LoadModelError::DrafterRefused("its block size is not a positive number".to_string())
-        })?;
-    let anchor_first = model
-        .meta_val_str("dflash.sample_from_anchor")
-        .is_ok_and(|value| value == "true");
-
-    if model.n_embd() != target.n_embd() {
-        return Err(LoadModelError::DrafterRefused(format!(
-            "it reads features {} wide, the model's are {}",
-            model.n_embd(),
-            target.n_embd()
-        )));
-    }
-    if model.n_vocab() != target.n_vocab() {
-        return Err(LoadModelError::DrafterRefused(format!(
-            "its vocabulary has {} tokens, the model's {}",
-            model.n_vocab(),
-            target.n_vocab()
-        )));
-    }
-    let target_layers = target_layers_of(model);
-    if target_layers.is_empty() {
-        return Err(LoadModelError::DrafterRefused(
-            "it names no target layers".to_string(),
-        ));
-    }
-    if let Some(layer) = target_layers
-        .iter()
-        .find(|layer| u32::try_from(**layer).map_or(true, |layer| layer >= target.n_layer()))
-    {
-        return Err(LoadModelError::DrafterRefused(format!(
-            "it reads layer {layer}, the model has {}",
-            target.n_layer()
-        )));
-    }
-
-    Ok(Blocks {
-        size: block_size,
-        anchor_first,
-    })
-}
-
-fn target_layers_of(model: &LmModel) -> Vec<i32> {
-    // SAFETY: the model is alive; a null output asks only for the count.
-    let count = unsafe {
-        runtime::lm_ext_model_target_layer_ids(model.as_ptr(), std::ptr::null_mut(), 0)
-    };
-    let mut layers = vec![0i32; count];
-    // SAFETY: `layers` holds `count` elements.
-    unsafe {
-        runtime::lm_ext_model_target_layer_ids(model.as_ptr(), layers.as_mut_ptr(), count);
-    }
-    layers
-}
-
-/// Where a model keeps its drafter's weights until they are freed. The
-/// clones share one place, so whoever frees the drafter frees the weights.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct DrafterSlot(Arc<Mutex<Option<Arc<DrafterModel>>>>);
-
-impl DrafterSlot {
-    pub(crate) fn holding(drafter: Option<DrafterModel>) -> Self {
-        Self(Arc::new(Mutex::new(drafter.map(Arc::new))))
-    }
-
-    pub(crate) fn get(&self) -> Option<Arc<DrafterModel>> {
-        self.lock().clone()
-    }
-
-    pub(crate) fn free(&self) {
-        self.lock().take();
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Option<Arc<DrafterModel>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -284,14 +147,6 @@ impl std::ops::DerefMut for RunningDrafter {
     }
 }
 
-/// What a drafter's context is made for.
-pub(crate) struct Beside<'target> {
-    pub(crate) model: &'target Model,
-    pub(crate) sequence_count: NonZeroU32,
-    /// The most tokens a drafter that drafts token by token proposes.
-    pub(crate) longest_draft: u32,
-}
-
 /// A block drafter's context running beside a target context.
 pub(crate) struct BlockDrafter<'model> {
     driver: NonNull<runtime::lm_ext_block_drafter>,
@@ -301,53 +156,43 @@ pub(crate) struct BlockDrafter<'model> {
 }
 
 impl<'model> BlockDrafter<'model> {
-    /// Makes the drafter context for `target`, which must outlive it.
+    /// Makes the drafter context beside the context `target_context`, which
+    /// must outlive it.
     fn new(
         drafter: &'model DrafterModel,
-        blocks: Blocks,
-        target: &LmContext<'_>,
-        beside: &Beside<'_>,
+        blocks: &BlockDrafterShape,
+        target_context: &LmContext<'_>,
+        target: &Model,
+        setting: &DrafterSetting,
     ) -> Result<Self, InitWorkerError> {
-        let sequence_count = beside.sequence_count.get();
-        let n_threads = beside.model.n_threads;
-        let out_of_range =
-            || InitWorkerError::Drafter("its block size is out of range".to_string());
-        let block = i32::try_from(blocks.size).map_err(|_| out_of_range())?;
-        let draft_batch = blocks
-            .size
-            .checked_mul(sequence_count)
-            .ok_or_else(out_of_range)?;
-        // The blocks lie behind what the target holds, so a full target
-        // still leaves room for them. The runtime rounds the cells up, and
-        // what it takes has to be reserved.
-        let context_cells = target
-            .n_ctx()
-            .checked_add(draft_batch)
-            .and_then(|cells| cells.checked_next_multiple_of(CONTEXT_CELLS_STEP))
-            .ok_or_else(out_of_range)?;
-        let memory = beside.model.budget().reserve(
-            drafter.context_bytes(context_cells),
-            "The block drafter's context",
-        )?;
+        let layout = setting.layout(&drafter.kind)?;
+        let sequence_count = layout.sequences.get();
+        let block = i32::try_from(blocks.block_size)
+            .map_err(|_| InitWorkerError::Drafter("its block size is out of range".to_string()))?;
+        let context_memory = memory::context_memory(&blocks.shape, &layout)?;
+        memory::check_cache_fits(&context_memory, layout.tokens, setting.placement)?;
+        let memory = target
+            .budget()
+            .reserve(context_memory.reservation(), "The block drafter's context")?;
         // SAFETY: the target context outlives the drafter context, and the
         // engine thread uses both from one thread.
         let parameters = unsafe {
             LmContextParams::default()
-                .with_n_ctx(NonZeroU32::new(context_cells))
-                .with_n_batch(context_cells.max(draft_batch))
-                .with_n_ubatch(target.n_ubatch().max(draft_batch))
+                .with_n_ctx(NonZeroU32::new(layout.tokens))
+                .with_n_batch(layout.tokens)
+                .with_n_ubatch(layout.micro_batch)
                 .with_n_seq_max(sequence_count)
                 .with_kv_unified(true)
-                .with_n_threads(n_threads)
-                .with_n_threads_batch(n_threads)
-                .with_ctx_other(target.as_ptr())
+                .with_n_threads(target.n_threads)
+                .with_n_threads_batch(target.n_threads)
+                .with_ctx_other(target_context.as_ptr())
         };
         let context = drafter.model.new_context(&LM_BACKEND, parameters)?;
         // SAFETY: both contexts are alive and outlive the driver, which is
         // freed first in `Drop`.
         let driver = unsafe {
             runtime::lm_ext_block_drafter_init(
-                target.as_ptr(),
+                target_context.as_ptr(),
                 context.as_ptr(),
                 sequence_count,
                 block,
@@ -360,7 +205,7 @@ impl<'model> BlockDrafter<'model> {
         Ok(Self {
             driver,
             context,
-            block_size: blocks.size,
+            block_size: blocks.block_size,
             _memory: memory,
         })
     }

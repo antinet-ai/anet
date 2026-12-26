@@ -11,54 +11,23 @@ use anet_lm::token::LmToken;
 
 use crate::budget::{EngineBudget, MemoryReservation};
 use crate::context_facts::ContextFacts;
-use crate::drafter::CONTEXT_CELLS_STEP;
 use crate::drafter_guard::{DraftRequest, Drafter, ReadPart};
 use crate::errors::{InitWorkerError, SharedStepError};
-use crate::llm::{FlashAttention, Placement, LM_BACKEND};
-use crate::memory::{self, ContextLayout, ModelShape, WindowCells};
+use crate::llm::{Placement, LM_BACKEND};
+use crate::memory::{self, ContextLayout, ModelShape};
 use crate::shared_steps::reserve_attention_scores;
 
-/// Small, so its buffers stay small beside the target's.
-const MICRO_BATCH: u32 = 128;
 /// The most tokens handed to the runtime in one call.
 const BATCH: u32 = 512;
 
 /// What a context for an ordinary drafter is made for.
 pub(crate) struct OrdinaryDrafterSettings {
-    pub(crate) target_cells: u32,
-    pub(crate) sequence_count: NonZeroU32,
+    pub(crate) layout: ContextLayout,
     pub(crate) longest_draft: u32,
     pub(crate) placement: Placement,
     pub(crate) n_threads: i32,
     /// The tokens of the target, which may be fewer than the drafter's.
     pub(crate) target_vocabulary: i32,
-}
-
-impl OrdinaryDrafterSettings {
-    /// The context's layout. Its window layers keep every cell, so refused
-    /// drafts can be cut without losing any that is still attended to. The
-    /// drafts lie behind what the target holds, so a full target still
-    /// leaves room for them. The runtime rounds the cells up, and what it
-    /// takes has to be reserved.
-    pub(crate) fn layout(&self) -> Result<ContextLayout, InitWorkerError> {
-        let cells = self
-            .longest_draft
-            .checked_mul(self.sequence_count.get())
-            .and_then(|drafts| drafts.checked_add(self.target_cells))
-            .and_then(|cells| cells.checked_next_multiple_of(CONTEXT_CELLS_STEP))
-            .ok_or_else(|| {
-                InitWorkerError::Drafter("its context would be out of range".to_string())
-            })?;
-        Ok(ContextLayout {
-            micro_batch: MICRO_BATCH,
-            window_cells: WindowCells::WholeContext,
-            ..ContextLayout::chat(
-                cells,
-                self.sequence_count,
-                FlashAttention::for_placement(self.placement),
-            )
-        })
-    }
 }
 
 pub(crate) struct OrdinaryDrafter<'model> {
@@ -87,8 +56,8 @@ impl<'model> OrdinaryDrafter<'model> {
         settings: &OrdinaryDrafterSettings,
         budget: &std::sync::Arc<EngineBudget>,
     ) -> Result<Self, InitWorkerError> {
-        let layout = settings.layout()?;
-        let context_memory = memory::context_memory(shape, &layout)?;
+        let layout = &settings.layout;
+        let context_memory = memory::context_memory(shape, layout)?;
         memory::check_cache_fits(&context_memory, layout.tokens, settings.placement)?;
         let memory = budget.reserve(context_memory.reservation(), "The drafter's context")?;
         let parameters = LmContextParams::default()
@@ -108,7 +77,7 @@ impl<'model> OrdinaryDrafter<'model> {
         let scores_memory = if ContextFacts::of(&context).flash_attention {
             None
         } else {
-            reserve_attention_scores(shape, budget, &layout, context_memory.compute)?
+            reserve_attention_scores(shape, budget, layout, context_memory.compute)?
         };
         Ok(Self {
             context,

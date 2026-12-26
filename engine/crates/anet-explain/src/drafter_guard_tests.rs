@@ -79,7 +79,11 @@ impl Drafter for ScriptedDrafter {
 fn guarded(sequence_count: u32) -> (GuardedDrafter, Rc<RefCell<Script>>) {
     let script = Rc::new(RefCell::new(Script::default()));
     let drafter = RunningDrafter::without_weights(Box::new(ScriptedDrafter(Rc::clone(&script))));
-    let guard = GuardedDrafter::new(drafter, DrafterSlot::default(), sequence_count);
+    let guard = GuardedDrafter::new(
+        drafter,
+        crate::drafter_slot::DrafterSlot::default(),
+        sequence_count,
+    );
     (guard, script)
 }
 
