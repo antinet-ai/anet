@@ -41,6 +41,10 @@ pub const RERANKER_NAME: &str = "reranker";
 /// The name of the test model with its drafter.
 pub const DRAFTED_MODEL_NAME: &str = "drafted";
 
+/// The site's own test model is version 1 of its role, and the store takes
+/// a version of a role from one signer only once.
+const FURTHER_MODEL_VERSION: u64 = 2;
+
 /// Signs `model` with the site's vendor keys, beside `drafter` where there
 /// is one, and imports it as `name` as an engineer, before the service opens
 /// the store.
@@ -68,7 +72,7 @@ fn import_further(
         &BundleSpec {
             role,
             kind: anet_trust::BundleKind::Base,
-            version: 1,
+            version: FURTHER_MODEL_VERSION,
             base_bundle: None,
             entry,
         },
