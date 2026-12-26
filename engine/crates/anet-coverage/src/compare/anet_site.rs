@@ -6,7 +6,7 @@
 use super::CompareError;
 use anet_serve::{ServeConfig, Service, TaskRegistry};
 use anet_test_support::SignedModelSite;
-use anet_trust::ServePriority;
+use anet_trust::{ModelRole, ServePriority};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
@@ -27,24 +27,46 @@ pub struct AnetSiteOptions {
     pub prefix_store_megabytes: Option<u32>,
     /// A reranker's GGUF file, imported as `RERANKER_NAME`.
     pub reranker: Option<PathBuf>,
+    /// A drafter's GGUF file. The test model is imported with it a second
+    /// time, as `DRAFTED_MODEL_NAME` (specs/0174, DRM-30).
+    pub drafter: Option<PathBuf>,
+    /// The most tokens drafted ahead; `None` keeps the site default, and 0
+    /// drafts nothing.
+    pub draft_tokens: Option<u32>,
 }
 
 /// The name a rerank run's requests give the reranker.
 pub const RERANKER_NAME: &str = "reranker";
 
-/// Signs the reranker with the site's vendor keys and imports it as an
-/// engineer, before the service opens the store.
-fn import_reranker(site: &SignedModelSite, reranker: &Path) -> Result<(), CompareError> {
+/// The name of the test model with its drafter.
+pub const DRAFTED_MODEL_NAME: &str = "drafted";
+
+/// Signs `model` with the site's vendor keys, beside `drafter` where there
+/// is one, and imports it as `name` as an engineer, before the service opens
+/// the store.
+fn import_further(
+    site: &SignedModelSite,
+    name: &str,
+    role: ModelRole,
+    model: &Path,
+    drafter: Option<&Path>,
+) -> Result<(), CompareError> {
     use anet_trust::sign::{BundleSpec, sign_bundle_directory};
-    let failed = |error: String| CompareError::AnetSite(format!("the reranker's import: {error}"));
-    let source = site.workspace.path().join("reranker-source");
+    let failed = |error: String| CompareError::AnetSite(format!("the import of {name}: {error}"));
+    let source = site.workspace.path().join(format!("{name}-source"));
     anet_test_support::private_directory(&source);
-    let entry = format!("{RERANKER_NAME}.gguf");
-    std::fs::hard_link(reranker, source.join(&entry)).map_err(|error| failed(error.to_string()))?;
+    let entry = format!("{name}.gguf");
+    let link = |from: &Path, to: &str| {
+        std::fs::hard_link(from, source.join(to)).map_err(|error| failed(error.to_string()))
+    };
+    link(model, &entry)?;
+    if let Some(drafter) = drafter {
+        link(drafter, anet_trust::DRAFTER_FILE_NAME)?;
+    }
     sign_bundle_directory(
         &source,
         &BundleSpec {
-            role: anet_trust::ModelRole::reranking(),
+            role,
             kind: anet_trust::BundleKind::Base,
             version: 1,
             base_bundle: None,
@@ -83,6 +105,9 @@ pub fn serve(options: &AnetSiteOptions) -> Result<(), CompareError> {
         if let Some(megabytes) = options.prefix_store_megabytes {
             settings.serve.prefix_store_megabytes = Some(megabytes);
         }
+        if let Some(tokens) = options.draft_tokens {
+            settings.serve.draft_tokens = tokens;
+        }
         if let Err(error) = fixture
             .control
             .set_settings(&fixture.configure_admin, settings)
@@ -94,7 +119,16 @@ pub fn serve(options: &AnetSiteOptions) -> Result<(), CompareError> {
         return Err(CompareError::AnetSite(error));
     }
     if let Some(reranker) = &options.reranker {
-        import_reranker(&site, reranker)?;
+        import_further(&site, RERANKER_NAME, ModelRole::reranking(), reranker, None)?;
+    }
+    if let Some(drafter) = &options.drafter {
+        import_further(
+            &site,
+            DRAFTED_MODEL_NAME,
+            ModelRole::explanation(),
+            &site.model_path,
+            Some(drafter),
+        )?;
     }
     let config = ServeConfig {
         listener_path: site.socket_path.clone(),

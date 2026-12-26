@@ -25,7 +25,8 @@ use std::time::Duration;
 const USAGE: &str = "\
 anet-coverage compare run <plan.json>
 anet-coverage compare serve-anet --socket-file <file> --ready-marker <file> --threads <n> --at-once <n> --context <tokens> \\
-    --priority <idle|normal> [--prefix-store-megabytes <n>] [--reranker <gguf>]
+    --priority <idle|normal> [--prefix-store-megabytes <n>] [--reranker <gguf>] \\
+    [--drafter <gguf>] [--draft-tokens <n>]
 anet-coverage compare table <folder>";
 
 const OUTPUT_TOKEN_LIMIT: u32 = 128;
@@ -148,6 +149,8 @@ pub fn run(arguments: &[String]) -> Result<(), CompareError> {
                 },
                 prefix_store_megabytes: flags.optional_number("prefix-store-megabytes")?,
                 reranker: flags.optional_text("reranker").map(PathBuf::from),
+                drafter: flags.optional_text("drafter").map(PathBuf::from),
+                draft_tokens: flags.optional_number("draft-tokens")?,
             })
         }
         Some("table") => {
