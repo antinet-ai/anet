@@ -88,6 +88,8 @@ pub(crate) struct Entry<K> {
     pub(crate) handle: u64,
     pub(crate) bytes: u64,
     pub(crate) last_used: u64,
+    /// When a completion last started from it, or when it was kept.
+    pub(crate) last_completion: u64,
     pub(crate) rewind_position: Option<usize>,
     pub(crate) conversation: Option<ConversationMark>,
     /// What the engine had computed after `keys`, where the state was cut.

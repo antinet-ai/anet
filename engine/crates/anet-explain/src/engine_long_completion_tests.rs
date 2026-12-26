@@ -90,7 +90,10 @@ fn a_completion_larger_than_its_share_leaves_the_longest_beginning() {
                 let next = answer(asking, completion(&typed, output_limit));
                 let tokens_before = next.prompt_tokens - ("typed".len() + after.len()) as u32;
                 assert_eq!(next.cached_tokens, tokens_before.min(SHARE));
-                assert_eq!(asking.stats().stored_prefixes, 1);
+                // The second is the first where the cut lies before the cursor.
+                // Otherwise the first stays in room nothing needs (FIM-56).
+                let stored = if tokens_before < SHARE { 2 } else { 1 };
+                assert_eq!(asking.stats().stored_prefixes, stored);
             });
             let cuts = lines_with(&log, CUT);
             assert_eq!(cuts.len(), 2, "{log}");
@@ -179,8 +182,9 @@ fn of_chats_that_exceed_three_quarters_the_oldest_goes() {
     });
 }
 
-/// What the design says is lost: a cut beginning fills the share, so a
-/// shorter completion goes, the caller's own and another's.
+/// What the design says is lost where chats leave no room: a cut beginning
+/// fills the share, so a shorter completion goes, the caller's own and
+/// another's.
 #[test]
 fn a_long_completion_takes_the_place_of_shorter_ones() {
     let model = model_with_template(SmallKind::Full, TEMPLATE);
@@ -190,6 +194,7 @@ fn a_long_completion_takes_the_place_of_shorter_ones() {
             owner: OTHER_OWNER.to_string(),
             ..completion(prompt, 1)
         };
+        answer_chat(asking, request(&text_of('q', 570), 2));
         for _ in 0..3 {
             assert_eq!(answer(asking, completion(&short, 1)).cached_tokens, 0);
             assert_eq!(answer(asking, of_another(&short)).cached_tokens, 0);
@@ -201,6 +206,67 @@ fn a_long_completion_takes_the_place_of_shorter_ones() {
             assert_eq!(answer(asking, completion(&long, 1)).cached_tokens, SHARE);
         }
     });
+}
+
+/// FIM-56: with room that no chat uses, two files and two callers take turns
+/// and each goes on from its own state. A chat then gets its room back.
+#[test]
+fn completions_by_turns_keep_their_states_in_room_no_chat_uses() {
+    let model = model_with_template(SmallKind::Full, TEMPLATE);
+    let (long, short) = (text_of('a', 300), text_of('b', 80));
+    log_with(&model, &settings_with_share(&model), |asking| {
+        let of_another = TextCompletionRequest {
+            owner: OTHER_OWNER.to_string(),
+            ..completion(&short, 1)
+        };
+        let turns = [completion(&long, 1), completion(&short, 1), of_another];
+        for turn in &turns {
+            assert_eq!(answer(asking, turn.clone()).cached_tokens, 0);
+        }
+        for _ in 0..3 {
+            for turn in &turns {
+                let start = answer(asking, turn.clone());
+                assert_eq!(start.cached_tokens, (start.prompt_tokens - 1).min(SHARE));
+            }
+        }
+        let question = text_of('q', 570);
+        let first = answer_chat(asking, request(&question, 2));
+        let again = answer_chat(asking, request(&question, 2));
+        assert_eq!(again.cached_tokens, first.prompt_tokens - 1);
+    });
+}
+
+/// FIM-56: a request whose file has only a borrowed state waits its turn as
+/// one that has nothing stored. One with a kept state goes before both.
+#[test]
+fn the_order_of_waiting_completions_does_not_depend_on_a_borrowed_state() {
+    let model = model_with_template(SmallKind::Full, TEMPLATE);
+    let (borrowed, kept, new) = (text_of('a', 80), text_of('b', 300), text_of('c', 90));
+    let mut started_at = 0;
+    let log = log_with(&model, &settings_with_share(&model), |asking| {
+        started_at = answer(asking, completion(&borrowed, 1)).prompt_tokens - 1;
+        answer(asking, completion(&kept, 1));
+        assert_eq!(asking.stats().stored_prefixes, 2);
+        let mut waiting =
+            [&new, &borrowed, &kept].map(|prompt| asking.submit_text(completion(prompt, 4)));
+        let mut order = Vec::new();
+        while asking.thread.step() {
+            for (index, asked) in waiting.iter_mut().enumerate() {
+                if let Some(start) = asked.start() {
+                    order.push((index, start.cached_tokens));
+                }
+            }
+        }
+        assert_eq!(order, vec![(2, SHARE), (0, 0), (1, started_at)]);
+    });
+    let starts = lines_with(&log, "The request took its sequence");
+    let from_the_borrowed: Vec<&&str> = starts
+        .iter()
+        .filter(|line| number_of(line, "started_at") == started_at)
+        .collect();
+    assert_eq!(from_the_borrowed.len(), 1);
+    let shared = number_of(from_the_borrowed[0], "longest_shared_run");
+    assert!(shared >= started_at, "{shared} of {started_at}");
 }
 
 #[test]

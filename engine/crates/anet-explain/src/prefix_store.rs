@@ -6,7 +6,9 @@
 
 use std::collections::HashMap;
 
-use anet_engine::{Continuation, EntryKind, Keeping, PrefixCache, RequestId, Suspending};
+use anet_engine::{
+    Continuation, EntryKind, Keeping, PrefixCache, RequestId, StoredPrefix, Suspending,
+};
 use anet_lm::context::session::SeqState;
 use tracing::info;
 
@@ -270,22 +272,59 @@ impl PrefixStore {
         self.index.fork_position(owner, keys, start)
     }
 
-    /// Puts `owner`'s longest stored prefix of `keys` into the empty
-    /// `sequence`, at most `most_positions` of it, and returns what the
-    /// sequence then holds (HPS-4). Where the state cannot be
-    /// put back, or the model cannot continue exactly at the cut (HPS-5),
-    /// the sequence is left empty and the prompt is read anew.
+    /// Puts the longest stored prefix of `keys` that a request of `kind` may
+    /// start from into the empty `sequence`, at most `most_positions` of it,
+    /// and returns what the sequence then holds (HPS-4). Where the state
+    /// cannot be put back, or the model cannot continue exactly at the cut
+    /// (HPS-5), the sequence is left empty and the prompt is read anew.
+    ///
+    /// A completion starts from a borrowed state where that holds more than
+    /// the kept ones, which are marked as used all the same (specs/0172,
+    /// FIM-56).
     pub(crate) fn restore(
         &mut self,
-        owner: &str,
+        Stored { owner, kind }: Stored<'_>,
         keys: &[PositionKey],
         most_positions: u32,
         context: &mut SharedStepContext<'_>,
         sequence: u32,
     ) -> Result<Start, SharedStepError> {
-        let Some(prefix) = self.index.use_prefix(owner, keys) else {
-            return Ok(Start::FROM_NOTHING);
+        let kept = self.index.use_prefix(owner, keys);
+        let kept_positions = kept.map_or(0, |prefix| prefix.positions.min(most_positions));
+        let borrowed = if kind == EntryKind::Completion && kept_positions < most_positions {
+            self.index
+                .longest_borrowed_prefix(owner, keys, kept_positions)
+        } else {
+            None
         };
+        let mut start = Start::FROM_NOTHING;
+        if let Some(borrowed) = borrowed {
+            start = self.put_back(borrowed, most_positions, context, sequence)?;
+            if !start.restore_failed {
+                self.index.note_completion_from(borrowed.handle);
+                return Ok(start);
+            }
+            self.index.forget(borrowed.handle);
+            self.release(borrowed.handle);
+            self.free_spares_beyond_the_limit();
+        }
+        let Some(kept) = kept else {
+            return Ok(start);
+        };
+        start = self.put_back(kept, most_positions, context, sequence)?;
+        if kind == EntryKind::Completion && start.positions > 0 {
+            self.index.note_completion_from(kept.handle);
+        }
+        Ok(start)
+    }
+
+    fn put_back(
+        &mut self,
+        prefix: StoredPrefix,
+        most_positions: u32,
+        context: &mut SharedStepContext<'_>,
+        sequence: u32,
+    ) -> Result<Start, SharedStepError> {
         let positions = prefix.positions.min(most_positions);
         if positions == 0 {
             return Ok(Start::FROM_NOTHING);
@@ -313,7 +352,7 @@ impl PrefixStore {
             info!(
                 sequence,
                 %error,
-                "A stored prefix could not be restored and the prompt is read anew"
+                "A stored prefix could not be restored and was not used"
             );
             context.remove_from(sequence, 0)?;
             return Ok(Start::AFTER_A_FAILED_RESTORE);
@@ -386,11 +425,14 @@ impl PrefixStore {
             return Ok(());
         }
         let positions = keys.len();
+        let is_stored = self.index.has_stored(owner, keeping.kind, &keys);
         let bytes = context.sequence_state_bytes(sequence)?;
         let rewind_point_bytes = rewind_point
             .as_ref()
             .map_or(0, |rewind_point| rewind_point.charged_bytes);
-        self.give_a_chat_the_room(keeping.kind, bytes.saturating_add(rewind_point_bytes));
+        if !is_stored {
+            self.give_a_chat_the_room(keeping.kind, bytes.saturating_add(rewind_point_bytes));
+        }
         // A state that must stay is given a buffer of its own size, which is
         // what [`Self::can_hold_all`] counted.
         let reused_spare = match keeping.held_for {
@@ -410,14 +452,11 @@ impl PrefixStore {
                 .map(|rewind_point| rewind_point.positions),
             ..keeping
         };
-        let has_room = self
-            .index
-            .can_make_room_for(keeping.claimant(), charged_bytes);
         let Some(storing) =
             self.index
                 .keep_cut(owner, keys, computed_after, charged_bytes, keeping)
         else {
-            if !has_room {
+            if !is_stored {
                 self.report_not_kept("A state", positions, charged_bytes);
             }
             if let Some(state) = reused_spare {
@@ -550,3 +589,15 @@ mod room_tests;
 #[cfg(test)]
 #[path = "prefix_store_long_completion_tests.rs"]
 mod long_completion_tests;
+
+#[cfg(test)]
+#[path = "prefix_store_waiting_chats_tests.rs"]
+mod waiting_chats_tests;
+
+#[cfg(test)]
+#[path = "prefix_store_abandoned_tests.rs"]
+mod abandoned_tests;
+
+#[cfg(test)]
+#[path = "prefix_store_lending_tests.rs"]
+mod lending_tests;

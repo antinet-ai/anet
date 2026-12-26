@@ -32,12 +32,21 @@ impl PrefixStore {
     /// Puts the state of a model of another shape in the place of every
     /// stored one, which the runtime refuses to restore.
     pub(crate) fn spoil_every_state(&mut self) {
-        let model = crate::small_models::model_with_tokens(&[]);
-        let mut bench = StoreBench::new(&model, STORE_LIMIT_BYTES, STORED_PREFIXES);
+        self.spoil_states_where(&crate::small_models::model_with_tokens(&[]), |_| true);
+    }
+
+    pub(super) fn spoil_states_where(
+        &mut self,
+        model_of_another_shape: &Model,
+        is_spoiled: impl Fn(u64) -> bool,
+    ) {
+        let mut bench = StoreBench::new(model_of_another_shape, STORE_LIMIT_BYTES, STORED_PREFIXES);
         read_tokens(&mut bench, 0, 40);
         let of_another_shape = bench.context.save_sequence(SEQUENCE).expect("a state");
-        for stored in self.states.values_mut() {
-            stored.state = of_another_shape.clone();
+        for (handle, stored) in &mut self.states {
+            if is_spoiled(*handle) {
+                stored.state = of_another_shape.clone();
+            }
         }
     }
 }
@@ -102,6 +111,18 @@ impl<'model> StoreBench<'model> {
             .remove_from(SEQUENCE, 0)
             .expect("the sequence is emptied");
         bytes
+    }
+
+    /// Reads `tokens` into the empty sequence.
+    pub(super) fn read(&mut self, tokens: &[i32]) {
+        self.context
+            .run_step(&[StepEntry {
+                sequence: SEQUENCE,
+                first_position: 0,
+                tokens,
+                logits: LogitsWanted::None,
+            }])
+            .expect("the tokens are read");
     }
 
     pub(super) fn assert_within_limit(&self, byte_limit: u64, after: &str) {
@@ -502,7 +523,7 @@ fn a_state_that_cannot_be_restored_leaves_an_empty_sequence() {
     let start = bench
         .store
         .restore(
-            "owner",
+            chat_of("owner"),
             &keys,
             ANSWER_END as u32 - 1,
             &mut bench.context,

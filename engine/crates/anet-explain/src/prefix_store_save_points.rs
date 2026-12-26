@@ -213,6 +213,18 @@ impl PrefixStore {
             }
             return self.store_state(to_store, context, sequence);
         };
+        // The room for a second copy says nothing about a state that is there.
+        let is_stored = self
+            .index
+            .has_stored(stored.owner, stored.kind, &to_store.keys);
+        let is_served_at_its_save_point = self
+            .index
+            .rewind_point_at(stored.owner, &to_store.keys, save_point.positions)
+            .is_some();
+        if is_stored && (!prefers_its_save_point || is_served_at_its_save_point) {
+            drop(save_point);
+            return self.store_state(to_store, context, sequence);
+        }
         let state_bytes = context.sequence_state_bytes(sequence)?;
         self.give_a_chat_the_room(
             stored.kind,
@@ -226,7 +238,8 @@ impl PrefixStore {
             to_store.keeping.claimant()
         };
         let room = self.index.most_room_for(claimant);
-        if state_bytes.saturating_add(save_point.charged_bytes) <= room {
+        // A state that is there takes no save point from a second one.
+        if !is_stored && state_bytes.saturating_add(save_point.charged_bytes) <= room {
             to_store.rewind_point = Some(save_point);
         } else if state_bytes <= room && !prefers_its_save_point {
             self.report_not_kept(

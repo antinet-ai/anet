@@ -49,7 +49,7 @@ fn a_hundred_completions_leave_a_stored_chat_in_place() {
         assert!(holds(&cache, "app-a", name));
     }
     assert!(holds(&cache, "app-a", 'c'));
-    assert_eq!(cache.entry_count(), 3);
+    assert_eq!(cache.entries.len(), 3);
 }
 
 #[test]
@@ -67,7 +67,8 @@ fn completions_push_chats_out_only_to_reach_their_share() {
     let storing = cache
         .keep("app-b", text('z'), 100, completion())
         .expect("the completion");
-    assert_eq!(storing.dropped.len(), 1, "the completion before it");
+    assert!(storing.dropped.is_empty());
+    assert_eq!(cache.borrowed.len(), 1, "the completion before it");
     assert!(holds(&cache, "app-a", '2') && holds(&cache, "app-a", '3'));
 }
 

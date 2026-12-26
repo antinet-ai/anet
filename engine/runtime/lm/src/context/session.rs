@@ -584,26 +584,9 @@ impl LmContext<'_> {
         seq_id: i32,
         flags: LmStateSeqFlags,
     ) -> Result<SeqState, crate::StateSeqError> {
-        let size = unsafe {
-            anet_lm_sys::lm_state_seq_get_size_ext(self.context.as_ptr(), seq_id, flags.0)
-        };
-        let mut bytes = vec![0u8; size];
-        let n = unsafe {
-            anet_lm_sys::lm_state_seq_get_data_ext(
-                self.context.as_ptr(),
-                bytes.as_mut_ptr(),
-                size,
-                seq_id,
-                flags.0,
-            )
-        };
-        if n != size {
-            return Err(crate::StateSeqError::SizeMismatch {
-                expected: size,
-                actual: n,
-            });
-        }
-        Ok(SeqState { bytes, flags })
+        let mut state = SeqState::empty();
+        self.state_seq_get_into(seq_id, flags, &mut state)?;
+        Ok(state)
     }
 
     /// As [`Self::state_seq_get`], into `state`'s buffer, which keeps its
@@ -624,8 +607,10 @@ impl LmContext<'_> {
         let size = unsafe {
             anet_lm_sys::lm_state_seq_get_size_ext(self.context.as_ptr(), seq_id, flags.0)
         };
+        state.wipe();
         state.bytes.clear();
         state.bytes.resize(size, 0);
+        state.needs_wiping = true;
         let n = unsafe {
             anet_lm_sys::lm_state_seq_get_data_ext(
                 self.context.as_ptr(),
@@ -701,6 +686,9 @@ impl LmContext<'_> {
 pub struct SeqState {
     bytes: Vec<u8>,
     flags: LmStateSeqFlags,
+    /// Whether anything was captured since the last wipe, so that a buffer
+    /// wiped already is freed without a second pass.
+    needs_wiping: bool,
 }
 
 impl SeqState {
@@ -710,6 +698,7 @@ impl SeqState {
         Self {
             bytes: Vec::new(),
             flags: LmStateSeqFlags::empty(),
+            needs_wiping: false,
         }
     }
 
@@ -723,11 +712,21 @@ impl SeqState {
     /// the prompts it was captured from, so it is wiped before its memory
     /// is freed.
     pub fn wipe(&mut self) {
-        for byte in &mut self.bytes {
-            // A plain fill before a free may be optimised away.
+        if !self.needs_wiping {
+            return;
+        }
+        // Whole words: byte by byte, a wipe takes longer than the copy that
+        // filled the buffer (specs/0172, FIM-56). Any bytes make a u64.
+        let (first, words, last) = unsafe { self.bytes.align_to_mut::<u64>() };
+        // A plain fill before a free may be optimised away.
+        for word in words {
+            unsafe { std::ptr::write_volatile(word, 0) };
+        }
+        for byte in first.iter_mut().chain(last) {
             unsafe { std::ptr::write_volatile(byte, 0) };
         }
         std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        self.needs_wiping = false;
     }
 
     /// Whether every byte of the snapshot is zero.

@@ -126,9 +126,17 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
         let start = if active_request.reads_from_cache {
             // The last position is always read, for its logits.
             let most_usable = (keys.len() as u32).saturating_sub(1);
-            let restored =
-                self.prefix_store
-                    .restore(owner, &keys, most_usable, self.context, sequence);
+            let of_the_caller = Stored {
+                owner,
+                kind: kind_of(request, self.completions),
+            };
+            let restored = self.prefix_store.restore(
+                of_the_caller,
+                &keys,
+                most_usable,
+                self.context,
+                sequence,
+            );
             // Its state is in the context again.
             self.prefix_store
                 .keep_holds_where(|waiting| waiting != request);
@@ -166,6 +174,9 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
             active_request.stops = StopsOnTheWay::new(head.into_iter().chain(fork), ahead);
         }
         if let Some(came_back) = came_back {
+            // A completion may start from a state lent its room, which is
+            // no part of the run above (specs/0172, FIM-56).
+            let longest_shared_run = longest_shared_run.max(start.positions);
             active_request.note_whether_the_last_answer_came_back(came_back);
             info!(
                 request = request.0,
