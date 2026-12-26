@@ -26,6 +26,7 @@ fn text(role: &str, text: &str) -> Value {
 fn third_step() -> Value {
     json!({
         "model": MODEL_NAME,
+        "temperature": 0,
         "instructions": "You are a careful assistant.",
         "input": [
             text("developer", "Work in this folder."),

@@ -41,6 +41,7 @@ fn document() -> Value {
 fn third_step() -> Value {
     json!({
         "model": MODEL_NAME,
+        "temperature": 0,
         "max_tokens": 24,
         "system": [{ "type": "text", "text": "You help with code.", "cache_control": { "type": "ephemeral" } }],
         "thinking": { "type": "adaptive", "display": "omitted" },

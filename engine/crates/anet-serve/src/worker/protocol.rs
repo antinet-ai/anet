@@ -37,8 +37,9 @@ pub use anet_worker_channel::framing::{
 /// version 15 the refusal of a conversation that keeps its turns
 /// (specs/0171, CDA-22); version 16 an answer that may hold no call
 /// (specs/0170, CNX-11); version 17 the precision of a chat model's cache
-/// (specs/0173, KVC-9 and KVC-11).
-pub const PROTOCOL_VERSION: u32 = 18;
+/// (specs/0173, KVC-9 and KVC-11); version 19 the seed an answer is drawn
+/// with (specs/0015, SRV-25).
+pub const PROTOCOL_VERSION: u32 = 19;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -921,6 +922,38 @@ mod tests {
         let back: WireCompletion = serde_json::from_slice(&json).unwrap();
         let decoded = decode_completion(back, blobs).unwrap();
         assert_eq!(decoded.sampler_config.thinking_budget(), Some(64));
+    }
+
+    /// specs/0015, SRV-25: the worker draws with the request's seed, and a
+    /// message that lost it is refused rather than drawn with another.
+    #[test]
+    fn a_seed_survives_the_wire() {
+        let sampler = SamplerConfig::default().with_seed(7);
+        let mut json = serde_json::to_value(&sampler).unwrap();
+        let back: SamplerConfig = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(back.seed(), 7);
+        json.as_object_mut().unwrap().remove("seed");
+        assert!(serde_json::from_value::<SamplerConfig>(json).is_err());
+    }
+
+    /// The fuzzer starts from requests that decode, or it never gets past
+    /// their parsing.
+    #[test]
+    fn the_fuzzers_requests_decode() {
+        const LIMITS: PacketLimits = PacketLimits {
+            max_bytes: 1 << 20,
+            max_parts: 4,
+        };
+        for mut seed in [
+            include_bytes!("../../fuzz/seeds/worker_protocol/complete").as_slice(),
+            include_bytes!("../../fuzz/seeds/worker_protocol/complete_with_reasoning").as_slice(),
+        ] {
+            let packet = read_packet(&mut seed, &LIMITS).unwrap();
+            let ServiceMessage::Complete { request, .. } = packet.parse().unwrap() else {
+                panic!("not a completion");
+            };
+            decode_completion(*request, packet.blobs).unwrap();
+        }
     }
 
     /// RRK-10: a rerank and its answer cross the wire unchanged, the score

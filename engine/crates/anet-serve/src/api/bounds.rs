@@ -29,6 +29,9 @@ pub const MAX_TEMPLATE_VARIABLES: usize = 16;
 pub const MAX_TEMPLATE_VARIABLE_NAME_BYTES: usize = 64;
 pub const MAX_MODEL_NAME_BYTES: usize = 128;
 const DEFAULT_TEMPERATURE: f32 = 0.8;
+/// The seed some runtimes read as "draw one yourself" and others as any seed,
+/// so none of them is ever given it.
+const RUNTIME_DRAWS_SEED: u32 = u32::MAX;
 const DEFAULT_TOP_P: f32 = 0.95;
 const DEFAULT_TOP_K: u32 = 40;
 
@@ -148,7 +151,7 @@ pub fn bound_request_for(
     };
     let reasoning_effort = thinking_request.as_ref().and_then(template_effort);
     let thinking_budget = bound_thinking_budget(thinking_request, max_tokens.get())?;
-    let mut sampler = build_sampler(temperature, top_p, top_k, request.seed, grammar);
+    let mut sampler = build_sampler(temperature, top_p, top_k, request.seed, grammar)?;
     if let Some(tokens) = thinking_budget {
         sampler = sampler.with_thinking_budget(tokens);
     }
@@ -785,13 +788,13 @@ pub(super) fn build_sampler(
     top_k: u32,
     seed: Option<u32>,
     grammar: Option<GrammarSource>,
-) -> SamplerConfig {
+) -> Result<SamplerConfig, ServeError> {
     let mut sampler = SamplerConfig::new();
     if let Some(source) = grammar {
         sampler = sampler.shift(ShiftStep::Grammar { source });
     }
     if temperature == 0.0 {
-        return sampler.sample(SampleStep::Greedy);
+        return Ok(sampler.sample(SampleStep::Greedy));
     }
     if top_k > 0 {
         sampler = sampler.shift(ShiftStep::TopK {
@@ -801,15 +804,38 @@ pub(super) fn build_sampler(
     sampler = sampler
         .shift(ShiftStep::TopP { min_keep: 1, top_p })
         .shift(ShiftStep::Temperature { temperature });
-    if let Some(seed) = seed {
-        sampler = sampler.with_seed(seed);
-    }
-    sampler.sample(SampleStep::Dist)
+    let seed = match seed {
+        Some(seed) if seed != RUNTIME_DRAWS_SEED => seed,
+        _ => drawn_seed()?,
+    };
+    Ok(sampler.with_seed(seed).sample(SampleStep::Dist))
+}
+
+/// A seed from the system's random source, for a request that names none
+/// (specs/0015, SRV-25). A failed source is an error, never a fixed seed.
+fn drawn_seed() -> Result<u32, ServeError> {
+    let mut bytes = [0u8; 4];
+    aws_lc_rs::rand::fill(&mut bytes)
+        .map_err(|_| ServeError::Engine("the random number source failed".to_string()))?;
+    Ok(u32::from_ne_bytes(bytes) % RUNTIME_DRAWS_SEED)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// specs/0015, SRV-25.
+    #[test]
+    fn a_seed_is_kept_and_a_request_without_one_draws_its_own() {
+        let seed_of = |seed| build_sampler(0.8, 1.0, 0, seed, None).unwrap().seed();
+        assert_eq!(seed_of(Some(7)), 7);
+        assert_eq!(seed_of(Some(0)), 0);
+        for unnamed in [None, Some(u32::MAX)] {
+            let drawn: std::collections::HashSet<u32> = (0..8).map(|_| seed_of(unnamed)).collect();
+            assert!(drawn.len() > 1, "every request drew {drawn:?}");
+            assert!(!drawn.contains(&u32::MAX));
+        }
+    }
 
     fn request(messages: Vec<(&str, &str)>) -> ChatCompletionRequest {
         ChatCompletionRequest {

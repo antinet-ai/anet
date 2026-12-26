@@ -84,7 +84,6 @@ impl SamplerPresets {
 pub struct SamplerConfig {
     steps: Vec<ShiftStep>,
     sample_step: Option<SampleStep>,
-    #[serde(skip, default = "default_seed")]
     seed: u32,
     /// The most tokens the answer may spend inside its thinking block
     /// before the engine closes it (specs/0136, TBG-1); `None` sets no
@@ -116,10 +115,6 @@ impl ReasoningEffort {
             Self::High => "high",
         }
     }
-}
-
-fn default_seed() -> u32 {
-    1234
 }
 
 impl SamplerConfig {

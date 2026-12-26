@@ -242,6 +242,49 @@ async fn both_engines_give_the_same_answer() {
     assert_eq!(answers[0], answers[1]);
 }
 
+/// specs/0015 SRV-25: both engines draw with the request's seed, and a
+/// request without one draws its own.
+#[tokio::test]
+async fn both_engines_draw_with_the_seed_of_the_request() {
+    let mut drawn_by_engine = Vec::new();
+    for worker in [false, true] {
+        let site = Site::prepare(|_| {});
+        let config = if worker {
+            worker_config(&site, LARGE_BUDGET)
+        } else {
+            in_process_config(&site, LARGE_BUDGET)
+        };
+        let running = Running::start(config).await;
+        let mut connection = running.connect().await;
+        let mut seeded = Vec::new();
+        let mut unseeded = Vec::new();
+        for seed in [Some(1), Some(2), Some(3), Some(4), None, None, None, None] {
+            let mut request = chat("Write one sentence about any animal.", 24);
+            request["temperature"] = serde_json::json!(1.5);
+            request["seed"] = serde_json::json!(seed);
+            let (status, body) = connection
+                .request("POST", "/v1/chat/completions", Some(request))
+                .await;
+            assert_eq!(status, 200, "{body}");
+            let answer = body["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            match seed {
+                Some(_) => seeded.push(answer),
+                None => unseeded.push(answer),
+            }
+        }
+        for answers in [&seeded, &unseeded] {
+            let different: std::collections::HashSet<&String> = answers.iter().collect();
+            assert!(different.len() > 1, "worker {worker}: {answers:?}");
+        }
+        drawn_by_engine.push(seeded);
+        running.stop().await;
+    }
+    assert_eq!(drawn_by_engine[0], drawn_by_engine[1]);
+}
+
 /// specs/0063 PCH-8: the worker drops a gone principal's cached prefixes
 /// when the service tells it to.
 #[tokio::test]

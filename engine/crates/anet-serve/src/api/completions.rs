@@ -203,7 +203,7 @@ fn bounded(
     let (top_p, top_k) = bound_nucleus(wanted.top_p, wanted.top_k)?;
     let most_tokens = settings.max_response_tokens;
     Ok(BoundedCompletion {
-        sampler: build_sampler(temperature, top_p, top_k, wanted.seed, None),
+        sampler: build_sampler(temperature, top_p, top_k, wanted.seed, None)?,
         max_tokens: wanted.max_tokens.unwrap_or(most_tokens).min(most_tokens),
         keep_alive_seconds: bound_keep_alive(wanted.keep_alive)?,
     })

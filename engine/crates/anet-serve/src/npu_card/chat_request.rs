@@ -300,6 +300,25 @@ mod tests {
         }
     }
 
+    /// specs/0015, SRV-25: a card draws with the request's seed, and a greedy
+    /// answer is given none.
+    #[test]
+    fn a_card_is_given_the_seed_of_a_request_that_samples() {
+        let seed_sent = |step| {
+            let mut asked = request(SamplerPresets::temperature(0.8).with_seed(7));
+            asked.sampler_config = asked.sampler_config.sample(step);
+            match generate_message(&asked, None, "an NPU card", CARD)
+                .unwrap()
+                .0
+            {
+                ToWorker::Generate { settings, .. } => settings.seed,
+                other => panic!("not a generation: {other:?}"),
+            }
+        };
+        assert_eq!(seed_sent(SampleStep::Dist), Some(7));
+        assert_eq!(seed_sent(SampleStep::Greedy), None);
+    }
+
     fn schema_of(message: &ToWorker) -> Option<String> {
         match message {
             ToWorker::Generate { json_schema, .. } => json_schema.clone(),

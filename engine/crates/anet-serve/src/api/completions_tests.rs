@@ -23,7 +23,7 @@ fn a_bare_request_gets_the_defaults() {
     assert_eq!(completion.suffix, None);
     let bounded = bounded(&completion, &ServeSettings::default()).unwrap();
     assert_eq!(bounded.max_tokens, 16);
-    let greedy = build_sampler(0.0, 1.0, 0, None, None);
+    let greedy = build_sampler(0.0, 1.0, 0, None, None).unwrap();
     let written = |sampler: &SamplerConfig| serde_json::to_value(sampler).unwrap();
     assert_eq!(written(&bounded.sampler), written(&greedy));
 }
