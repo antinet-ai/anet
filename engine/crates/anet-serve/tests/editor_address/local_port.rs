@@ -81,7 +81,6 @@ async fn apps_do_not_share_the_limit_on_requests_at_once() {
     running.stop().await;
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_program_with_a_socket_for_both_versions_of_ip_is_known_by_its_account() {
     use crate::site::{EDITOR, opened};
@@ -120,4 +119,30 @@ fn models_over_ipv6_socket(port: u16, credential: &str) -> String {
     let mut answer = String::new();
     stream.read_to_string(&mut answer).unwrap();
     answer
+}
+
+/// An IPv6 socket of this system reaches an IPv4 address only once it is told
+/// to serve both versions, which the standard library has no call for.
+#[cfg(windows)]
+fn models_over_ipv6_socket(port: u16, credential: &str) -> String {
+    const CLIENT: &str = "
+        $ErrorActionPreference = 'Stop'
+        $socket = [Net.Sockets.Socket]::new('InterNetworkV6', 'Stream', 'Tcp')
+        $socket.DualMode = $true
+        $socket.Connect([Net.IPAddress]::Parse('::ffff:127.0.0.1'), [int]$env:PORT)
+        if ($socket.LocalEndPoint.AddressFamily -ne 'InterNetworkV6') { throw 'not an IPv6 socket' }
+        $sent = $socket.Send([Text.Encoding]::ASCII.GetBytes($env:REQUEST))
+        [IO.StreamReader]::new([Net.Sockets.NetworkStream]::new($socket)).ReadToEnd()";
+    let request = format!(
+        "GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{credential}Connection: close\r\n\r\n"
+    );
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", CLIENT])
+        .env("PORT", port.to_string())
+        .env("REQUEST", request)
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+    String::from_utf8(output.stdout).unwrap()
 }
