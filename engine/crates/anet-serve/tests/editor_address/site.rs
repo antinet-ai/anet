@@ -92,6 +92,11 @@ impl Site {
         local_api: Option<SocketAddrV4>,
         answers: Vec<Vec<Written>>,
     ) -> Running {
+        self.run(self.service(local_api, answers)).await
+    }
+
+    /// The site's service before it listens, for a test that adds to it.
+    pub fn service(&self, local_api: Option<SocketAddrV4>, answers: Vec<Vec<Written>>) -> Service {
         let [store_root, access_directory, security_log_directory, _] = self.folders.clone();
         let config = ServeConfig {
             listener_path: self.socket_path.clone(),
@@ -121,7 +126,10 @@ impl Site {
             infill: Err(CannotFillIn::MarksMissing),
             is_completion_only: false,
         });
-        let service = Service::open_with(config, move |_| Ok(engine)).unwrap();
+        Service::open_with(config, move |_| Ok(engine)).unwrap()
+    }
+
+    pub async fn run(&self, service: Service) -> Running {
         let running = Running::run(service, self.socket_path.clone()).await;
         // The editors' port opens after the socket and before the first answer.
         let (status, _) = running
