@@ -26,6 +26,7 @@ class ScriptedService:
     def __init__(self, answers):
         self._answers = list(answers)
         self.connections: list[list[str]] = []
+        self.connection_closed = threading.Event()
         folder = tempfile.mkdtemp(prefix="anet")
         self.path = os.path.join(folder, "s.sock")
         self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -54,6 +55,7 @@ class ScriptedService:
                     )
                     if close:
                         break
+            self.connection_closed.set()
 
     @staticmethod
     def _read_request(connection):
@@ -83,6 +85,8 @@ def test_a_reconnect_drops_the_token_and_refuses_the_request_that_needed_it():
     )
     with anet.connect(service.path) as client:
         client.login("ana", "password")
+        # The service's close reaches the client before its next request.
+        assert service.connection_closed.wait(timeout=5)
         with pytest.raises(anet.AnetError) as refused:
             client.status()
         assert refused.value.code == "session_ended"
@@ -103,6 +107,8 @@ def test_an_async_reconnect_drops_the_token():
     async def run():
         async with anet.connect_async(service.path) as client:
             await client.login("ana", "password")
+            # The service's close reaches the client before its next request.
+            assert service.connection_closed.wait(timeout=5)
             with pytest.raises(anet.AnetError) as refused:
                 await client.status()
             assert refused.value.code == "session_ended"
