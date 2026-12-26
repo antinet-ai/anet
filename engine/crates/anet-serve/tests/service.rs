@@ -597,7 +597,7 @@ impl Engine for StubEngine {
         &self,
         _session: &Session,
         name: &str,
-        _inputs: &[String],
+        _part: anet_serve::engine::EmbeddingPart<'_>,
     ) -> Result<EmbeddingBatch, ServeError> {
         Err(ServeError::ModelRole {
             model: name.to_string(),

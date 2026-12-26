@@ -7,8 +7,8 @@ use anet_explain::llm::WriteOutput;
 use anet_explain::tool_conversation::{ToolCall, ToolConversation};
 use anet_serve::ServeError;
 use anet_serve::engine::{
-    CompletionHandle, CompletionOptions, Conversation, EmbeddingBatch, Engine, LoadedSummary,
-    ModelHost, ModelInfo, UnloadReason,
+    CompletionHandle, CompletionOptions, Conversation, EmbeddingBatch, EmbeddingPart, Engine,
+    LoadedSummary, ModelHost, ModelInfo, UnloadReason,
 };
 use anet_serve::text_completion::{TextCompletion, TextCompletionFacts};
 use anet_trust::{ModelLimits, ModelRole, Session, Sha256Digest};
@@ -39,7 +39,10 @@ pub enum Written {
     Waits,
 }
 
+type Embedder = Arc<dyn Fn(EmbeddingPart<'_>) -> Result<EmbeddingBatch, ServeError> + Send + Sync>;
+
 pub struct ScriptedEngine {
+    embedder: Mutex<Option<Embedder>>,
     rounds: Mutex<VecDeque<Vec<Written>>>,
     prompts: Mutex<Vec<(Conversation, CompletionOptions)>>,
     completions: Mutex<Vec<TextCompletion>>,
@@ -59,6 +62,7 @@ impl ScriptedEngine {
         rounds: Vec<Vec<Written>>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            embedder: Mutex::default(),
             rounds: Mutex::new(rounds.into()),
             prompts: Mutex::default(),
             completions: Mutex::default(),
@@ -70,6 +74,17 @@ impl ScriptedEngine {
             waiting: Mutex::default(),
             metrics: Arc::default(),
         })
+    }
+
+    /// Every part of an embeddings request is answered by `embedder`.
+    pub fn embed_with(
+        &self,
+        embedder: impl Fn(EmbeddingPart<'_>) -> Result<EmbeddingBatch, ServeError>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        *self.embedder.lock().unwrap() = Some(Arc::new(embedder));
     }
 
     /// The next requests are answered from these rounds.
@@ -326,9 +341,13 @@ impl Engine for ScriptedEngine {
         &self,
         _session: &Session,
         name: &str,
-        _inputs: &[String],
+        part: EmbeddingPart<'_>,
     ) -> Result<EmbeddingBatch, ServeError> {
-        Err(ServeError::UnknownModel(name.to_string()))
+        let embedder = self.embedder.lock().unwrap().clone();
+        embedder.map_or_else(
+            || Err(ServeError::UnknownModel(name.to_string())),
+            |embedder| embedder(part),
+        )
     }
 
     fn rerank(

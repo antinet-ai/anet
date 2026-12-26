@@ -74,6 +74,13 @@ impl ModelQueues {
         Ok(Turn { _permit: permit })
     }
 
+    /// Waits for a further turn of a request that has had one. Its place
+    /// among those waiting is new, but it is not refused for a full queue,
+    /// since what it has computed would be lost (specs/0180, CAR-11).
+    pub async fn further_turn(&self, name: &str) -> Result<Turn, ServeError> {
+        self.turn(name, u32::MAX).await
+    }
+
     pub fn waiting(&self) -> u32 {
         let queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
         queues

@@ -578,7 +578,17 @@ pub struct EmbeddingsRequest {
 pub struct EmbeddingObject {
     pub object: &'static str,
     pub index: u32,
-    pub embedding: serde_json::Value,
+    pub embedding: EmbeddingValue,
+}
+
+/// One vector as the caller asked for it, written into the answer from the
+/// vector itself: a JSON value for each number would take several times the
+/// vector's memory (specs/0180, CAR-12).
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum EmbeddingValue {
+    Numbers(Vec<f32>),
+    Base64(String),
 }
 
 #[derive(Debug, Serialize)]

@@ -8,6 +8,8 @@ mod reply;
 mod translate;
 
 use super::completions::{StartedCompletion, WantedCompletion, start_completion};
+use super::embeddings::Embedded;
+use super::types::EmbeddingsRequest;
 use super::{ApiError, AppState, parse_body, start_chat};
 use crate::errors::ServeError;
 use crate::peer::{ConnectionInfo, Entry};
@@ -22,7 +24,7 @@ use bytes::Bytes;
 use generate::LocalGenerateRequest;
 pub(super) use generate::WantedAnswer;
 use reply::Shape;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Instant;
 pub use translate::store_model_name;
@@ -489,27 +491,28 @@ struct EmbedRequest {
 }
 
 async fn run_embeddings(
-    state: AppState,
-    connection: ConnectionInfo,
-    headers: HeaderMap,
+    state: &AppState,
+    connection: &ConnectionInfo,
+    headers: &HeaderMap,
     model: &str,
     input: Value,
-) -> Result<(Vec<Value>, u32), LocalError> {
-    let body = json!({ "model": store_model_name(model), "input": input });
-    let response = super::embeddings::embeddings(
-        State(state),
-        ConnectInfo(connection),
-        headers,
-        Bytes::from(body.to_string()),
-    )
-    .await?
-    .0;
-    let vectors = response
-        .data
-        .into_iter()
-        .map(|object| object.embedding)
-        .collect();
-    Ok((vectors, response.usage.prompt_tokens))
+) -> Result<Embedded, ServeError> {
+    let session = state.authenticate(connection, headers)?;
+    let request = EmbeddingsRequest {
+        model: Some(store_model_name(model).to_string()),
+        input: Some(input),
+        encoding_format: None,
+        dimensions: None,
+    };
+    super::embeddings::embed(state, connection, &session, request).await
+}
+
+#[derive(Serialize)]
+struct EmbedResponse {
+    model: String,
+    embeddings: Vec<Vec<f32>>,
+    total_duration: u64,
+    prompt_eval_count: u32,
 }
 
 async fn embed(
@@ -517,7 +520,7 @@ async fn embed(
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Json<Value>, LocalError> {
+) -> Result<Json<EmbedResponse>, LocalError> {
     let started_at = Instant::now();
     let settings = state.settings();
     let request: EmbedRequest = parse_body(&body, &settings)?;
@@ -539,14 +542,19 @@ async fn embed(
         }
         .into());
     }
-    let (embeddings, prompt_tokens) =
-        run_embeddings(state, connection, headers, &request.model, request.input).await?;
-    Ok(Json(json!({
-        "model": request.model,
-        "embeddings": embeddings,
-        "total_duration": started_at.elapsed().as_nanos() as u64,
-        "prompt_eval_count": prompt_tokens,
-    })))
+    let embedded =
+        run_embeddings(&state, &connection, &headers, &request.model, request.input).await?;
+    Ok(Json(EmbedResponse {
+        model: request.model,
+        embeddings: embedded.vectors,
+        total_duration: started_at.elapsed().as_nanos() as u64,
+        prompt_eval_count: embedded.prompt_tokens,
+    }))
+}
+
+#[derive(Serialize)]
+struct SingleEmbeddingResponse {
+    embedding: Vec<f32>,
 }
 
 #[derive(Deserialize)]
@@ -561,19 +569,19 @@ async fn embeddings_single(
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Json<Value>, LocalError> {
+) -> Result<Json<SingleEmbeddingResponse>, LocalError> {
     let settings = state.settings();
     let request: SingleEmbeddingRequest = parse_body(&body, &settings)?;
-    let (mut embeddings, _) = run_embeddings(
-        state,
-        connection,
-        headers,
+    let mut embedded = run_embeddings(
+        &state,
+        &connection,
+        &headers,
         &request.model,
         Value::String(request.prompt),
     )
     .await?;
-    let embedding = embeddings.pop().ok_or_else(|| {
+    let embedding = embedded.vectors.pop().ok_or_else(|| {
         ServeError::Engine("the engine answered no embedding for one input".to_string())
     })?;
-    Ok(Json(json!({ "embedding": embedding })))
+    Ok(Json(SingleEmbeddingResponse { embedding }))
 }

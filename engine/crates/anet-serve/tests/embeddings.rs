@@ -125,7 +125,7 @@ async fn embeddings_answer_in_the_openai_shape() {
         .collect();
     assert_eq!(decoded, hello, "base64 decodes to the float answer");
 
-    let many: Vec<&str> = vec!["x"; 65];
+    let many: Vec<&str> = vec!["x"; 2049];
     assert!(
         refused_embedding(&mut client, embed_body(serde_json::json!(many)))
             .await
@@ -421,5 +421,45 @@ async fn the_rust_client_chats_and_embeds() {
         let status = client.await.unwrap().unwrap();
         assert!(status["threads"].as_u64().unwrap() >= 1, "{status}");
     }
+    running.stop().await;
+}
+
+/// specs/0180 CAR-5, CAR-11: the pieces of one document are embedded in one
+/// request, and each vector is the one its piece gets alone (KVM-1).
+#[tokio::test]
+async fn a_documents_pieces_are_embedded_in_one_request() {
+    const PIECES: usize = 78;
+    let site = site_with_embedding_model();
+    let running = Running::start(config(&site, 16 << 30)).await;
+    let mut client = running.connect().await;
+    let pieces: Vec<String> = (0..PIECES)
+        .map(|piece| {
+            format!(
+                "Section {piece}: pump {piece} is inspected every {} days.",
+                7 + piece
+            )
+        })
+        .collect();
+    let (status, answer) = client
+        .request(
+            "POST",
+            "/v1/embeddings",
+            Some(embed_body(serde_json::json!(pieces))),
+        )
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    let data = answer["data"].as_array().unwrap();
+    assert_eq!(data.len(), PIECES);
+    for (piece, object) in pieces.iter().zip(data) {
+        let alone = embed_one(&mut client, piece).await;
+        let likeness = cosine(&alone, &vector_of(&object["embedding"]));
+        assert!(likeness >= 0.9995, "{piece}: {likeness}");
+    }
+
+    let mut with_a_long_one = pieces;
+    with_a_long_one[70] = "word ".repeat(5000);
+    let reason =
+        refused_embedding(&mut client, embed_body(serde_json::json!(with_a_long_one))).await;
+    assert!(reason.contains("input 70"), "{reason}");
     running.stop().await;
 }

@@ -535,7 +535,7 @@ fn max_media_per_request_default() -> u32 {
 }
 
 fn max_embedding_inputs_default() -> u32 {
-    64
+    2048
 }
 
 fn typed_max_import_bytes_default() -> u64 {

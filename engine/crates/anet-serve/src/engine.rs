@@ -175,6 +175,18 @@ pub struct CompletionOptions {
 pub struct EmbeddingBatch {
     pub vectors: Vec<Vec<f32>>,
     pub prompt_tokens: u32,
+    /// The bundle that computed them. Vectors of two versions of a model
+    /// cannot be compared, so no answer holds both (specs/0180, CAR-11).
+    pub bundle: Sha256Digest,
+}
+
+/// Inputs of an embeddings request that are computed together.
+#[derive(Clone, Copy, Debug)]
+pub struct EmbeddingPart<'request> {
+    pub inputs: &'request [String],
+    /// The inputs of the request before these, by which a faulty one is
+    /// named.
+    pub inputs_before: usize,
 }
 
 /// What the engine reports about a loaded model.
@@ -375,7 +387,7 @@ pub trait Engine: Send + Sync {
         &self,
         session: &Session,
         name: &str,
-        inputs: &[String],
+        part: EmbeddingPart<'_>,
     ) -> Result<EmbeddingBatch, ServeError>;
     /// Each document's score against the query on a loaded reranker, in
     /// the request's order (specs/0149, RRK-4). Blocking.
@@ -1940,7 +1952,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         &self,
         _session: &Session,
         name: &str,
-        inputs: &[String],
+        part: EmbeddingPart<'_>,
     ) -> Result<EmbeddingBatch, ServeError> {
         let mut loaded = self.lock_loaded();
         let model = loaded
@@ -1956,17 +1968,19 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
                 });
             }
         };
+        let bundle = model.info.digest;
         let _in_flight = model.take_in_flight(None);
         drop(loaded);
-        let embeddings = embedding_model
-            .embed_many(inputs)
-            .map_err(|failure| match failure {
-                EmbedFailure::Input { index, reason } => ServeError::Bound {
-                    field: "input",
-                    reason: format!("input {index}: {reason}"),
-                },
-                EmbedFailure::Engine(error) => error,
-            })?;
+        let embeddings =
+            embedding_model
+                .embed_many(part.inputs)
+                .map_err(|failure| match failure {
+                    EmbedFailure::Input { index, reason } => ServeError::Bound {
+                        field: "input",
+                        reason: format!("input {}: {reason}", part.inputs_before + index),
+                    },
+                    EmbedFailure::Engine(error) => error,
+                })?;
         let mut vectors = Vec::with_capacity(embeddings.len());
         let mut prompt_tokens: u32 = 0;
         for embedding in embeddings {
@@ -1976,6 +1990,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         Ok(EmbeddingBatch {
             vectors,
             prompt_tokens,
+            bundle,
         })
     }
 
