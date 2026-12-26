@@ -56,7 +56,10 @@ fn every_way_of_asking_for_help_answers_on_stdout() {
     }
     let (ok, pull, _) = anet(&["help", "pull"]);
     assert!(ok);
-    assert!(pull.starts_with("usage:\n  anet pull <model>\n"), "{pull}");
+    assert!(
+        pull.starts_with("usage:\n  anet pull <model> [--no-drafter] [--no-projector]\n"),
+        "{pull}"
+    );
     assert!(!pull.contains("anet chat"), "{pull}");
     for arguments in [&["pull", "--help"][..], &["pull", "qwen3:4b", "-h"][..]] {
         assert_eq!(anet(arguments), (true, pull.clone(), String::new()));
