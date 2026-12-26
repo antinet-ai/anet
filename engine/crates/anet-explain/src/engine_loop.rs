@@ -18,7 +18,7 @@ use crate::budget::SpareMemory;
 use crate::chat::{Completion, CompletionRequest, TokenStreamAsync};
 use crate::context_facts::CacheReport;
 use crate::drafter_slot::{DrafterReport, DrafterSlot};
-use crate::drafting_report::{LastDraftingReport, PrincipalDrafting};
+use crate::drafting_report::{DraftedTokens, LastDraftingReport, PrincipalDrafting};
 use crate::engine_thread::{
     system_clock, text_requests::TextCompletionRequest, EngineThread, WallClock,
 };
@@ -66,6 +66,9 @@ pub struct EngineStats {
     pub decoded_tokens: u64,
     pub drafted_tokens: u64,
     pub accepted_draft_tokens: u64,
+    /// Those of both that the model's drafter wrote; the others were copied
+    /// from the text.
+    pub from_the_drafter: DraftedTokens,
     /// The finished sequences kept outside the context now, and the host
     /// memory they hold (specs/0065, HPS-2).
     pub stored_prefixes: u64,

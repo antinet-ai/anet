@@ -157,39 +157,34 @@ fn an_answer_goes_on_being_written_while_the_text_of_another_is_read() {
         let request = engine.thread.active.get(&id)?;
         Some(request.tokens_so_far().len())
     };
-    let read_of_the_long_text = |engine: &mut Stepped<'_>| {
-        let length = text_length(engine, FAR_BEHIND)?;
-        let unread = (0..2)
-            .filter_map(|sequence| unread(engine, FAR_BEHIND, sequence))
-            .min()?;
-        Some(length - unread as usize)
-    };
     let model = model_beside_ordinary_drafter(Agreement::Always);
     let mut engine = Stepped::with_settings(&model, &settings);
     let mut outputs = submit(&mut engine);
     let mut parts = 0;
     loop {
-        let before = (
-            text_length(&engine, FIRST),
-            read_of_the_long_text(&mut engine),
-        );
+        // Asked of its own sequence alone: of the other one the question
+        // itself would take back what the drafter read there.
+        let far_behind =
+            unread(&mut engine, FAR_BEHIND, 1).filter(|unread| *unread > LONGEST_DRAFT + 2);
+        let length = text_length(&engine, FIRST);
         if !engine.thread.step() {
             break;
         }
-        let after = (
-            text_length(&engine, FIRST),
-            read_of_the_long_text(&mut engine),
-        );
-        if let ((Some(length), Some(read)), (Some(length_after), Some(read_after))) =
-            (before, after)
-        {
-            if read_after > read {
+        let still_unread = unread(&mut engine, FAR_BEHIND, 1);
+        let (Some(before), Some(after)) = (far_behind, still_unread) else {
+            continue;
+        };
+        if let (Some(length), Some(length_after)) = (length, text_length(&engine, FIRST)) {
+            if after < before {
                 assert!(length_after > length, "the other answer waited");
                 parts += 1;
             }
         }
     }
-    assert!(parts > 0, "nothing was read beside the other answer");
+    assert!(
+        parts >= 4,
+        "{parts} parts were read beside the other answer"
+    );
 
     let alone = model_an_ordinary_drafter_fits(Agreement::Always);
     let mut undrafted = Stepped::with_settings(&alone, &settings);

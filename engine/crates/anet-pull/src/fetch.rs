@@ -131,8 +131,9 @@ async fn finished_earlier(
     Ok(None)
 }
 
-/// Removes what earlier pulls left of `pinned` in `staging`, unless another
-/// pull is fetching it now.
+/// Removes what earlier pulls left of `pinned` in `staging`, but for a part
+/// that another pull is fetching now. A finished file carries no lock, so
+/// it is removed even where another pull is about to hand it on.
 pub fn discard(pinned: &PinnedFile, staging: &Path) -> Result<(), PullError> {
     for ending in ["partial", "gguf"] {
         let path = staging.join(format!("{}.{ending}", pinned.sha256));
@@ -183,7 +184,7 @@ pub(crate) fn is_about_the_file(error: &PullError) -> bool {
 }
 
 /// Whether the connection is at fault rather than the file.
-fn is_interruption(error: &PullError) -> bool {
+pub(crate) fn is_interruption(error: &PullError) -> bool {
     match error {
         PullError::Connection { .. } | PullError::Stalled { .. } => true,
         PullError::Status { status, .. } => *status == 429 || *status >= 500,

@@ -16,6 +16,7 @@ use anet_lm::token::LmToken;
 
 use super::drafter_harness::*;
 use crate::chat::CompletionRequest;
+use crate::drafting_report::DraftedTokens;
 use crate::engine_loop::{Command, EngineSettings, TextCommand};
 use crate::engine_thread::text_requests::TextCompletionRequest;
 use crate::errors::TokenSelectionError;
@@ -30,8 +31,11 @@ use crate::token_selection::{GrammarOrder, GrammarScope, ThinkingGate, TokenSele
 
 #[path = "engine_draft_equality_choice.rs"]
 mod choice;
+#[path = "engine_draft_equality_writing.rs"]
+mod writing;
 
 use choice::{largest_difference, Choosing};
+use writing::{drafts_of, settings_of, write, Step, Written};
 
 const ANSWER_TOKENS: u32 = 256;
 /// Room for the longest question and its answer.
@@ -69,155 +73,6 @@ fn named_pair() -> Option<ModelBesideDrafter> {
         drafter.as_ref(),
         test_utils::test_thread_count(),
     ))
-}
-
-/// What an answer was chosen from, one row of scores for each of its
-/// tokens, the token that ended it included.
-struct Recording {
-    choosing: Choosing,
-    /// The answer to follow, whatever is chosen from the scores.
-    followed: Option<Vec<LmToken>>,
-    chosen: Vec<LmToken>,
-    scores: Vec<Vec<f32>>,
-}
-
-/// Puts the test's own choice, or the followed answer's token, in the place
-/// of the engine's, and keeps the scores the engine had.
-struct Recorder(Rc<RefCell<Recording>>);
-
-impl TokenConstraint for Recorder {
-    fn accepts(&mut self, token: LmToken) -> Result<bool, TokenSelectionError> {
-        Ok(self.accepted_run(&[token])? == 1)
-    }
-
-    fn accepted_run(&mut self, tokens: &[LmToken]) -> Result<usize, TokenSelectionError> {
-        // The engine reads a draft to its end and cuts what was refused, so
-        // every draft stands here.
-        Ok(tokens.len())
-    }
-
-    fn mask(&mut self, candidates: &mut LmTokenDataArray) -> Result<(), TokenSelectionError> {
-        let mut recording = self.0.borrow_mut();
-        let position = recording.chosen.len();
-        let scores: Vec<f32> = candidates.data.iter().map(|one| one.logit()).collect();
-        let token = match &recording.followed {
-            Some(followed) => followed[position],
-            None => recording.choosing.choose(&scores, position),
-        };
-        recording.scores.push(scores);
-        for candidate in &mut candidates.data {
-            if candidate.id() != token {
-                candidate.set_logit(f32::NEG_INFINITY);
-            }
-        }
-        Ok(())
-    }
-
-    fn advance(&mut self, token: LmToken) -> Result<(), TokenSelectionError> {
-        self.0.borrow_mut().chosen.push(token);
-        Ok(())
-    }
-}
-
-struct Written {
-    /// The tokens of the prompt.
-    prompt: Vec<i32>,
-    chosen: Vec<LmToken>,
-    scores: Vec<Vec<f32>>,
-    /// How many tokens each step read for the answer, drafts included.
-    widths: Vec<usize>,
-    refused_drafts: u64,
-}
-
-fn settings_of(max_draft_tokens: u32) -> EngineSettings {
-    EngineSettings {
-        context_cells: CONTEXT_CELLS,
-        max_draft_tokens,
-        ..settings(1)
-    }
-}
-
-fn submit(engine: &mut Stepped<'_>, prompt: &Prompt, tokens: u32) -> Output {
-    let text = match prompt {
-        Prompt::Question(question) => {
-            let request = CompletionRequest {
-                max_response_tokens: NonZeroU32::new(tokens),
-                ..request(question)
-            };
-            return engine.submit_request(FIRST, request);
-        }
-        Prompt::TextToContinue(text) => text.clone(),
-    };
-    let (started_tx, _started) = tokio::sync::oneshot::channel();
-    let (output_tx, output) = tokio::sync::mpsc::unbounded_channel();
-    engine
-        .thread
-        .handle(Command::CompleteText(Box::new(TextCommand {
-            id: FIRST,
-            request: TextCompletionRequest {
-                owner: OWNER.to_string(),
-                prompt: TextPrompt::Raw { text },
-                sampler_config: SamplerPresets::greedy(),
-                max_response_tokens: tokens,
-                fresh_context: true,
-            },
-            started_tx,
-            output_tx,
-        })));
-    output
-}
-
-fn write(
-    engine: &mut Stepped<'_>,
-    prompt: &Prompt,
-    tokens: u32,
-    choosing: Choosing,
-    followed: Option<&[LmToken]>,
-) -> Written {
-    let recording = Rc::new(RefCell::new(Recording {
-        choosing,
-        followed: followed.map(<[LmToken]>::to_vec),
-        chosen: Vec::new(),
-        scores: Vec::new(),
-    }));
-    let mut output = submit(engine, prompt, tokens);
-    let active = engine.thread.active.get_mut(&FIRST).expect("it runs");
-    active.token_selector = TokenSelector::constrained(
-        LmSampler::greedy(),
-        Box::new(Recorder(Rc::clone(&recording))),
-        GrammarScope::WholeAnswer,
-        GrammarOrder::MaskFirst,
-        ThinkingGate::Closed,
-        None,
-    );
-    let prompt = active.tokens_so_far().to_vec();
-    let before = engine.thread.stats;
-    let mut last = before;
-    let mut widths = Vec::new();
-    while engine.thread.step() {
-        let stats = engine.thread.stats;
-        if stats.decode_turns > last.decode_turns {
-            let drafted = stats.drafted_tokens - last.drafted_tokens;
-            widths.push(1 + usize::try_from(drafted).expect("a draft"));
-        }
-        last = stats;
-    }
-    whole_answer(&mut output).expect("the request was answered");
-    let drafted = last.drafted_tokens - before.drafted_tokens;
-    let accepted = last.accepted_draft_tokens - before.accepted_draft_tokens;
-    let recording = recording.replace(Recording {
-        choosing,
-        followed: None,
-        chosen: Vec::new(),
-        scores: Vec::new(),
-    });
-    Written {
-        prompt,
-        chosen: recording.chosen,
-        scores: recording.scores,
-        widths,
-        refused_drafts: drafted - accepted,
-    }
 }
 
 /// Reads an answer back in steps of `widths`, repeated to its end, and calls
@@ -281,22 +136,29 @@ struct Compared {
     control: f32,
     control_probability: f64,
     control_departures: usize,
+    /// The largest difference between the undrafted answer's own scores and
+    /// those of the control.
+    undrafted: f32,
     drafted: f32,
     departures: Vec<Departure>,
     tokens: usize,
     refused_drafts: u64,
+    from_the_drafter: DraftedTokens,
 }
 
 impl Compared {
     fn judge(&self, choosing: &str) {
         println!(
-            "{choosing}: {} tokens, {} drafts refused; control: scores {:.5}, probability {:.6}, \
-             {} departures; drafted: scores {:.5}, {} departures",
+            "{choosing}: {} tokens, {} drafts refused, the drafter's {:?}; control: scores {:.5}, \
+             probability {:.6}, {} departures; undrafted: scores {:.5}; drafted: scores {:.5}, \
+             {} departures",
             self.tokens,
             self.refused_drafts,
+            self.from_the_drafter,
             self.control,
             self.control_probability,
             self.control_departures,
+            self.undrafted,
             self.drafted,
             self.departures.len(),
         );
@@ -316,6 +178,10 @@ impl Compared {
         assert!(self.refused_drafts > 0, "no draft was ever taken back");
         assert!(self.control <= MOST_ROUNDING, "more than rounding differs");
         assert!(
+            self.undrafted <= MOST_ROUNDING,
+            "the undrafted answer is wrong"
+        );
+        assert!(
             self.drafted <= 2.0 * self.control,
             "a cut left the text wrong"
         );
@@ -330,6 +196,13 @@ impl Compared {
         let most = self.control_departures + DEPARTURES_BEYOND_THE_CONTROL;
         assert!(self.departures.len() <= most, "too many ties went apart");
     }
+}
+
+/// Without this an answer that only copies from its text would pass.
+fn assert_the_drafter_took_part(drafts: DraftedTokens) {
+    let DraftedTokens { drafted, accepted } = drafts;
+    assert!(accepted > 0, "no draft of the drafter was ever right");
+    assert!(drafted > accepted, "none of its drafts was taken back");
 }
 
 fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared {
@@ -350,7 +223,7 @@ fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared
             Choosing::MostLikely
         };
         let plain = write(&mut undrafted, prompt, ANSWER_TOKENS, choosing, None);
-        let beside = write(
+        let mut beside = write(
             &mut drafted,
             prompt,
             ANSWER_TOKENS,
@@ -359,6 +232,10 @@ fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared
         );
         assert_eq!(beside.prompt, plain.prompt);
         assert_eq!(beside.chosen, plain.chosen);
+        assert_eq!(plain.refused_drafts(), 0);
+        let context = &drafted.thread.context;
+        assert!(context.has_drafter(), "the drafter was freed");
+        assert!(!context.drafter_failed_for(0), "the drafter failed");
         let mut largest_here = 0.0f32;
         for (position, (one, other)) in plain.scores.iter().zip(&beside.scores).enumerate() {
             largest_here = largest_here.max(largest_difference(one, other));
@@ -373,14 +250,17 @@ fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared
                 });
             }
         }
-        drop(beside.scores);
+        let widths = beside.widths();
+        beside.scores.clear();
 
         let mut one_by_one = Vec::with_capacity(plain.chosen.len());
-        read_back(&mut control, &plain, &[1], |_, row| {
+        read_back(&mut control, &plain, &[1], |position, row| {
+            let difference = largest_difference(&plain.scores[position], row);
+            compared.undrafted = compared.undrafted.max(difference);
             one_by_one.push(row.to_vec());
         });
         let mut control_here = 0.0f32;
-        read_back(&mut control, &plain, &beside.widths, |position, row| {
+        read_back(&mut control, &plain, &widths, |position, row| {
             let alone = &one_by_one[position];
             control_here = control_here.max(largest_difference(alone, row));
             compared.control_probability = compared
@@ -390,16 +270,20 @@ fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared
             compared.control_departures += usize::from(differs);
         });
         println!(
-            "prompt {index}: {} tokens in {} steps, {} drafts refused; \
+            "prompt {index}: {} tokens in {} steps, {} drafts refused, the drafter's {:?}; \
              control {control_here:.5}, drafted {largest_here:.5}",
             plain.chosen.len(),
-            beside.widths.len(),
-            beside.refused_drafts,
+            beside.steps.len(),
+            beside.refused_drafts(),
+            beside.drafts_of_the_drafter(),
         );
         compared.control = compared.control.max(control_here);
         compared.drafted = compared.drafted.max(largest_here);
         compared.tokens += plain.chosen.len();
-        compared.refused_drafts += beside.refused_drafts;
+        compared.refused_drafts += beside.refused_drafts();
+        compared
+            .from_the_drafter
+            .add(beside.drafts_of_the_drafter());
     }
     compared
 }
@@ -407,14 +291,21 @@ fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared
 /// The comparison itself, on a pair small enough for every run.
 #[test]
 fn an_answer_beside_a_small_drafter_equals_the_undrafted_one() {
-    let model = model_beside_ordinary_drafter(Agreement::Seldom);
     let prompts = [
         Prompt::Question("a question".to_string()),
         Prompt::TextToContinue("a text".to_string()),
     ];
-    for is_sampled in [false, true] {
-        compare(&model, &prompts, is_sampled).assert_equal(is_sampled);
+    let mut drafts = DraftedTokens::default();
+    for agreement in [Agreement::Always, Agreement::Seldom] {
+        let model = model_beside_ordinary_drafter(agreement);
+        for is_sampled in [false, true] {
+            let compared = compare(&model, &prompts, is_sampled);
+            compared.judge(&format!("{agreement:?}, sampled: {is_sampled}"));
+            compared.assert_equal(is_sampled);
+            drafts.add(compared.from_the_drafter);
+        }
     }
+    assert_the_drafter_took_part(drafts);
 }
 
 #[test]
@@ -430,6 +321,7 @@ fn an_answer_beside_a_real_drafter_equals_the_undrafted_one() {
     });
     for (compared, is_sampled) in &compared {
         compared.assert_equal(*is_sampled);
+        assert_the_drafter_took_part(compared.from_the_drafter);
     }
 }
 
@@ -462,10 +354,16 @@ fn an_answer_goes_on_past_the_length_a_real_drafter_was_trained_on() {
     let length = written.prompt.len() + written.chosen.len();
     println!(
         "{length} tokens, the drafter trained on {TRAINED}; {} steps",
-        written.widths.len()
+        written.steps.len()
     );
     assert!(length > TRAINED as usize + 64, "the answer was too short");
-    assert!(engine.thread.stats.accepted_draft_tokens > 0);
-    let last_steps = &written.widths[written.widths.len() - 32..];
-    assert!(last_steps.iter().all(|width| *width == 1), "{last_steps:?}");
+    let (within, past): (Vec<&Step>, Vec<&Step>) = written
+        .steps
+        .iter()
+        .partition(|step| step.text_length < TRAINED as usize);
+    let [within, past] = [within, past].map(drafts_of);
+    println!("the drafter's drafts within that length: {within:?}, past it: {past:?}");
+    assert!(within.accepted > 0, "it never drafted");
+    assert_eq!(past, DraftedTokens::default(), "it drafted too far");
+    assert!(engine.thread.context.has_drafter(), "it was freed");
 }

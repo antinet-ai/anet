@@ -43,6 +43,10 @@ impl AnswerDraft {
         }
     }
 
+    pub(super) fn is_from_the_drafter(&self) -> bool {
+        self.planned.source == Some(DraftSource::Drafter)
+    }
+
     /// What the tuner learns of the turn. The first token left out before
     /// the target read it is a miss, unless the model then chose it.
     fn turn(&self, request: RequestId, drafted: u32, read: &EntryRead) -> DraftedTurn {
@@ -248,7 +252,7 @@ impl EngineThread<'_> {
             let Some(draft) = &mut entry.draft else {
                 continue;
             };
-            if draft.planned.source != Some(DraftSource::Drafter) {
+            if !draft.is_from_the_drafter() {
                 continue;
             }
             requests.push(DraftRequest {

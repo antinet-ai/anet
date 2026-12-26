@@ -214,7 +214,7 @@ impl EngineThread<'_> {
         let mut reads = Vec::with_capacity(entries.len());
         for (entry, entry_rows) in entries.iter().zip(&rows) {
             let mut read = self.read_answer_tokens(entry, entry_rows)?;
-            if entry.draft.is_some() {
+            if let Some(draft) = &entry.draft {
                 let drafted = entry.tokens.len() as u32 - 1;
                 outcomes.push((
                     entry.request,
@@ -230,6 +230,9 @@ impl EngineThread<'_> {
                 };
                 self.stats.drafted_tokens += drafts.drafted;
                 self.stats.accepted_draft_tokens += drafts.accepted;
+                if draft.is_from_the_drafter() {
+                    self.stats.from_the_drafter.add(drafts);
+                }
                 if let Some(request) = self.active.get_mut(&entry.request) {
                     request.drafts.add(drafts);
                 }

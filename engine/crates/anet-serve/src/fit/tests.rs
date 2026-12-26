@@ -49,3 +49,26 @@ fn a_card_that_shares_the_hosts_memory_needs_the_weights_twice() {
     };
     assert_eq!(needed_on(true) - needed_on(false), file_bytes);
 }
+
+/// specs/0174, DRM-19: a command takes the settings of a later service,
+/// whose kind of machine it does not know, and offers no drafter there.
+#[test]
+fn a_kind_of_machine_of_a_later_release_has_no_drafters() {
+    let mut stated = serde_json::to_value(LoadSettings::of(
+        &ServeSettings::default(),
+        WeightReading::VerifiedChunks,
+    ))
+    .unwrap();
+    for (kind, known) in [
+        (
+            serde_json::to_value(MachineKind::X86_64Cpu).unwrap(),
+            Some(MachineKind::X86_64Cpu),
+        ),
+        ("a-later-kind".into(), None),
+        (serde_json::Value::Null, None),
+    ] {
+        stated["machine"] = kind;
+        let settings: LoadSettings = serde_json::from_value(stated.clone()).unwrap();
+        assert_eq!(settings.machine, known);
+    }
+}

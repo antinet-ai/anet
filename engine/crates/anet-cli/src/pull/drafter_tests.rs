@@ -169,6 +169,44 @@ fn a_drafter_that_cannot_be_had_does_not_fail_the_pull() {
     assert!(!is_about_the_source(&here));
 }
 
+/// DRM-60: only what may pass is worth another try, with what arrived kept.
+#[test]
+fn a_drafter_that_is_gone_for_good_is_not_tried_again() {
+    let status = |status| PullError::Status {
+        url: "https://hub.example/d".to_string(),
+        status,
+    };
+    for passing in [status(503), PullError::UnderWay("d".to_string())] {
+        assert!(passing.may_pass(), "{passing}");
+    }
+    assert!(!status(404).may_pass());
+}
+
+/// DRM-60: the model the store holds stays as it is where the service would
+/// not add the drafter to it.
+#[test]
+fn a_refused_drafter_does_not_fail_the_pull_of_a_held_model() {
+    let refusal = |status, code: &str| {
+        CliError::Client(AnetError::Refused {
+            status,
+            code: Some(code.to_string()),
+            message: "no".to_string(),
+        })
+    };
+    for about_it in [
+        refusal(400, "model_import_refused"),
+        refusal(409, "not_the_served_version"),
+    ] {
+        assert!(is_about_the_drafter(&about_it), "{about_it}");
+    }
+    for other in [
+        refusal(401, "unbound_peer"),
+        refusal(409, "import_under_way"),
+    ] {
+        assert!(!is_about_the_drafter(&other), "{other}");
+    }
+}
+
 /// DRM-24: a person reads how much is needed and how much there is.
 #[test]
 fn what_is_left_out_is_told_with_both_sizes() {

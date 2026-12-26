@@ -64,10 +64,16 @@ pub(super) async fn import(
     )
     .await?;
     let source = description.source;
-    let held = match held_model(&state.store, &session, &description.bundle) {
+    let asked: Result<Sha256Digest, _> = description.bundle.parse();
+    let held = match held_model(&state.store, &session, &asked) {
         Ok(held) => held,
         Err(error) => {
-            record_pull(&state, &session, &source, &description.bundle, Err(&error))?;
+            // The caller's own text goes into no record.
+            let named = asked.map_or_else(
+                |_| "a bundle without a digest".to_string(),
+                |digest| digest.to_string(),
+            );
+            record_pull(&state, &session, &source, &named, Err(&error))?;
             return Err(state.settle(&connection, error).into());
         }
     };
@@ -108,15 +114,15 @@ pub(super) async fn import(
     }))
 }
 
-fn held_model(
+fn held_model<E: std::fmt::Display>(
     store: &ModelStore,
     session: &Session,
-    bundle: &str,
+    asked: &Result<Sha256Digest, E>,
 ) -> Result<BundleSummary, ServeError> {
-    let digest: Sha256Digest = bundle
-        .parse()
+    let digest = asked
+        .as_ref()
         .map_err(|error| refused(format!("the bundle to add the drafter to: {error}")))?;
-    served_bundle(store.list(session)?, digest)
+    served_bundle(store.list(session)?, *digest)
 }
 
 /// The bundle with `digest`, if it is the one its name is served from. The

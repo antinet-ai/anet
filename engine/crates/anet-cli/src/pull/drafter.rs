@@ -146,16 +146,35 @@ pub(super) async fn update_held(
         return Ok(());
     };
     let imported = import_next_version(client, model, name, pinned, &fetched).await;
+    if let Err(refusal) = &imported
+        && is_about_the_drafter(refusal)
+    {
+        leave_out(&fetched.pinned, &refusal.to_string(), &staging)?;
+        eprintln!("anet: {name} is up to date");
+        return Ok(());
+    }
     if imported.as_ref().map_or_else(was_judged, |_| true) {
         remove_downloads(std::slice::from_ref(&fetched.path))?;
     }
     eprintln!(
-        "anet: {name} v{} has a drafter now, from {}. A model that is loaded gets it when it is loaded again. The version before it stays in the store, {} MiB",
+        "anet: {name} v{} has a drafter now, from {}. A model that is loaded gets it when it is loaded again. The version before it stays in the store, {} MiB, and can be removed once it is no longer loaded",
         imported?.version,
         fetched.pinned.repository,
         model_bytes >> 20
     );
     Ok(())
+}
+
+/// Whether the service would not add the drafter to the model, which stays
+/// as good as it was.
+fn is_about_the_drafter(refusal: &CliError) -> bool {
+    match refusal {
+        CliError::Client(refusal) => matches!(
+            refusal.code(),
+            Some("model_import_refused" | "not_the_served_version")
+        ),
+        _ => false,
+    }
 }
 
 async fn import_next_version(
@@ -268,12 +287,13 @@ async fn fetch_where_it_fits(
     needs: &StoreNeeds,
     (name, staging): (&str, &Path),
 ) -> Result<Option<FetchedDrafter>, CliError> {
-    let here = anet_host::free_disk_bytes(staging).map_err(io_error("measure", staging))?;
     let needed_here = drafter.size.saturating_add(KEPT_FREE_BYTES);
-    let room = if needed_here > here {
-        Err(no_disk("this machine's disk", needed_here, here))
-    } else {
-        needs.check(&client.status().await?, drafter.size)
+    let room = match anet_host::free_disk_bytes(staging) {
+        Err(error) => Err(format!(
+            "this machine's disk could not be measured: {error}"
+        )),
+        Ok(here) if needed_here > here => Err(no_disk("this machine's disk", needed_here, here)),
+        Ok(_) => needs.check(&client.status().await?, drafter.size),
     };
     if let Err(reason) = room {
         return leave_out(&drafter, &reason, staging);
@@ -285,6 +305,9 @@ async fn fetch_where_it_fits(
         Ok(mut paths) => paths.remove(0),
         Err(CliError::Pull(PullError::DoesNotFit(reason))) => {
             return leave_out(&drafter, &reason, staging);
+        }
+        Err(CliError::Pull(error)) if is_about_the_source(&error) && !error.may_pass() => {
+            return leave_out(&drafter, &error.to_string(), staging);
         }
         Err(CliError::Pull(error)) if is_about_the_source(&error) => {
             say_left_out(

@@ -180,6 +180,14 @@ pub enum PullError {
     },
 }
 
+impl PullError {
+    /// Whether the same pull may succeed later, so that what arrived is
+    /// worth keeping.
+    pub fn may_pass(&self) -> bool {
+        matches!(self, PullError::UnderWay(_)) || fetch::is_interruption(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

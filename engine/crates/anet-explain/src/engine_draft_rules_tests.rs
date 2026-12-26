@@ -19,7 +19,9 @@ use crate::errors::TokenSelectionError;
 use crate::grammar_engine::TokenConstraint;
 use crate::llm::Model;
 use crate::sampler_config::{SampleStep, SamplerPresets};
-use crate::small_models::model_with_tokens;
+use crate::small_models::{
+    model_an_ordinary_drafter_fits, model_beside_ordinary_drafter, model_with_tokens, Agreement,
+};
 use crate::token_selection::{
     BudgetedThinking, GrammarOrder, GrammarScope, ThinkingBudget, ThinkingGate, ThinkingMarkers,
     TokenSelector,
@@ -282,6 +284,36 @@ fn the_target_reads_no_draft_the_grammar_refuses() {
             );
         }
     }
+}
+
+/// DRM-28: the engine's own sampler draws once for each token of an answer
+/// that is drawn with a seed, however many drafts were judged for it.
+#[test]
+fn an_answer_drawn_with_a_seed_is_the_undrafted_one() {
+    let beside = model_beside_ordinary_drafter(Agreement::Seldom);
+    let alone = model_an_ordinary_drafter_fits(Agreement::Seldom);
+    let mut drafted = Stepped::new(&beside, 1);
+    let mut undrafted = Stepped::new(&alone, 1);
+    let mut answers = Vec::new();
+    for seed in 1..=8 {
+        let drawn = || CompletionRequest {
+            sampler_config: SamplerPresets::temperature(0.8).with_seed(seed),
+            max_response_tokens: NonZeroU32::new(200),
+            ..request("a question")
+        };
+        let [one, other] = [&mut drafted, &mut undrafted].map(|engine| {
+            let mut output = engine.submit_request(FIRST, drawn());
+            engine.step_until_idle();
+            whole_answer(&mut output).expect("it is answered")
+        });
+        assert_eq!(one, other, "seed {seed}");
+        answers.push(one);
+    }
+    answers.dedup();
+    assert!(answers.len() > 1, "every seed drew the same answer");
+    let drafts = drafted.thread.stats.from_the_drafter;
+    assert!(drafts.accepted > 0, "{drafts:?}");
+    assert!(drafts.drafted > drafts.accepted, "{drafts:?}");
 }
 
 #[test]
