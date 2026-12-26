@@ -10,4 +10,4 @@ The sub-engine for plug-in accelerator cards. Today it holds one card family, in
 | `npu-card/fuzz/` | Fuzz target for the model-file parser |
 | `scripts/` | Fetching pinned externals, building each line and the card worker, and fuzzing |
 
-`anet` starts the card worker from the `anet-npu-card` crate in `engine/crates/` and passes it only verified model files (specs/0082, 0088).
+`anet` starts the card worker from the `anet-npu-card` crate in `engine/crates/` and passes it only verified model files.

@@ -1,6 +1,6 @@
-# engine/runtime
+# runtime: the libraries anet builds in
 
-The libraries `anet` builds in, as opposed to the specialist runtimes beside this folder that run as separate workers.
+The specialist runtimes beside this folder run as separate workers; these are compiled into `anet` itself.
 
 | Folder | What it is |
 |---|---|

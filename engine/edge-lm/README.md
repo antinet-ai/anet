@@ -1,5 +1,5 @@
-# engine/edge-lm
+# edge-lm: the runtime for NVIDIA Jetson Thor
 
-The specialist runtime for NVIDIA Jetson Thor. It runs language and vision-language models through TensorRT and loads a model from memory, so it reads only what `anet` has verified.
+It runs language and vision-language models through TensorRT and loads a model from memory, so it reads only what `anet` has verified.
 
-Build it with `scripts/build-edge-lm` (specs/0109).
+Build it with `scripts/build-edge-lm`.
