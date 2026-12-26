@@ -14,6 +14,7 @@ use tracing::error;
 
 pub use anet_engine::{RequestClass, RequestId};
 
+use crate::budget::SpareMemory;
 use crate::chat::{Completion, CompletionRequest, TokenStreamAsync};
 use crate::context_facts::CacheReport;
 use crate::drafter_slot::{DrafterReport, DrafterSlot};
@@ -124,7 +125,26 @@ struct EngineShared {
     next_request: AtomicU64,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     cache: CacheReport,
-    drafter: DrafterSlot,
+    drafter: Arc<SpareDrafter>,
+}
+
+/// A model's drafter as memory another model can have (specs/0174, DRM-24).
+struct SpareDrafter {
+    slot: DrafterSlot,
+    commands: Sender<Command>,
+}
+
+impl SpareMemory for SpareDrafter {
+    /// Between two steps, and the answers go on without the drafter.
+    fn give_back(&self) -> bool {
+        if self.slot.loaded().is_none() {
+            return false;
+        }
+        let (reply, freed) = std::sync::mpsc::channel();
+        let is_running = self.commands.send(Command::FreeDrafter(reply)).is_ok();
+        // An engine that has ended holds no drafter.
+        is_running && freed.recv().unwrap_or(false)
+    }
 }
 
 impl Drop for EngineShared {
@@ -184,7 +204,8 @@ impl ModelEngine {
         park: Option<(Arc<PrefixPark>, Option<ParkTag>)>,
         wall_clock: WallClock,
     ) -> Result<Self, InitWorkerError> {
-        let drafter = model.drafter_slot().clone();
+        let slot = model.drafter_slot().clone();
+        let budget = Arc::clone(model.budget());
         let (commands, command_queue) = std::sync::mpsc::channel();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
@@ -205,6 +226,14 @@ impl ModelEngine {
             })
             .map_err(InitWorkerError::Spawn)?;
         let cache = ready_rx.recv().map_err(|_| InitWorkerError::NoResponse)??;
+        let drafter = Arc::new(SpareDrafter {
+            slot,
+            commands: commands.clone(),
+        });
+        if drafter.slot.loaded().is_some() {
+            let spare: Arc<dyn SpareMemory> = drafter.clone();
+            budget.add_spare(&spare);
+        }
         Ok(Self {
             shared: Arc::new(EngineShared {
                 commands,
@@ -224,7 +253,7 @@ impl ModelEngine {
     /// The drafter of the model's bundle and what became of it (specs/0174,
     /// DRM-25 and DRM-26).
     pub fn drafter(&self) -> Option<DrafterReport> {
-        self.shared.drafter.report()
+        self.shared.drafter.slot.report()
     }
 
     /// Starts a completion. Only the cached prefixes of the request's
@@ -304,21 +333,6 @@ impl ModelEngine {
     /// FIM-28).
     pub fn begin_unload(&self) {
         let _ = self.shared.commands.send(Command::BeginUnload);
-    }
-
-    /// Frees the model's drafter for a model that needs the memory
-    /// (specs/0174, DRM-24), and returns once the memory is free: whether
-    /// there was one. The answers go on without it. Waits for the step that
-    /// runs, so not for async code.
-    pub fn free_drafter(&self) -> bool {
-        let (reply, freed) = std::sync::mpsc::channel();
-        let is_running = self
-            .shared
-            .commands
-            .send(Command::FreeDrafter(reply))
-            .is_ok();
-        // An engine that has ended holds no drafter.
-        is_running && freed.recv().unwrap_or(false)
     }
 
     /// What the engine has decoded and drafted so far.

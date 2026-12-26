@@ -7,7 +7,7 @@ use crate::completions::OpenCompletions;
 use crate::errors::BudgetError;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 /// The scheduling class the engine computes in (specs/0065, PRI-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -19,6 +19,15 @@ pub enum ComputePriority {
     Normal,
 }
 
+/// Something that holds memory it can do without, such as the drafter of a
+/// language model (specs/0174, DRM-24).
+pub trait SpareMemory: Send + Sync {
+    /// Gives the memory back to the budget and answers whether there was
+    /// any. It returns once the memory is free, and may wait for a running
+    /// step of a model.
+    fn give_back(&self) -> bool;
+}
+
 #[derive(Debug)]
 pub struct EngineBudget {
     memory_bytes: u64,
@@ -26,6 +35,17 @@ pub struct EngineBudget {
     reserved_bytes: Mutex<u64>,
     computes_at_normal_priority: AtomicBool,
     open_completions: OpenCompletions,
+    spare: SpareHolders,
+}
+
+/// Who holds memory they can do without, longest first.
+#[derive(Default)]
+struct SpareHolders(Mutex<Vec<Weak<dyn SpareMemory>>>);
+
+impl std::fmt::Debug for SpareHolders {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SpareHolders")
+    }
 }
 
 impl EngineBudget {
@@ -50,6 +70,7 @@ impl EngineBudget {
             reserved_bytes: Mutex::new(0),
             computes_at_normal_priority: AtomicBool::new(false),
             open_completions: OpenCompletions::default(),
+            spare: SpareHolders::default(),
         }))
     }
 
@@ -109,6 +130,50 @@ impl EngineBudget {
             });
         }
         Ok(())
+    }
+
+    /// Lets loads that need room ask `holder` for its memory while it lives.
+    pub fn add_spare(&self, holder: &Arc<dyn SpareMemory>) {
+        let mut holders = self.spare.0.lock().unwrap_or_else(PoisonError::into_inner);
+        holders.retain(|holder| holder.strong_count() > 0);
+        holders.push(Arc::downgrade(holder));
+    }
+
+    /// Frees what one holder can do without, and answers whether any had
+    /// something left. It may wait for a running step, so no thread that
+    /// runs the steps of a model may call it.
+    pub fn free_spare(&self) -> bool {
+        // A holder reserves and frees by itself, so the list is not locked
+        // while one is asked.
+        let holders = self
+            .spare
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        holders
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|holder| holder.give_back())
+    }
+
+    /// As [`Self::reserve`], and frees what others can do without, one
+    /// after the other, while that is what the reservation lacks. Under the
+    /// same rule as [`Self::free_spare`].
+    pub fn reserve_making_room(
+        self: &Arc<Self>,
+        bytes: u64,
+        purpose: &'static str,
+    ) -> Result<MemoryReservation, BudgetError> {
+        loop {
+            match self.reserve(bytes, purpose) {
+                Err(refusal) if bytes > self.memory_bytes || !self.free_spare() => {
+                    return Err(refusal);
+                }
+                Err(_) => {}
+                Ok(reservation) => return Ok(reservation),
+            }
+        }
     }
 
     /// The only way to take memory from the budget. The bytes come back
@@ -253,6 +318,44 @@ pub fn enter_idle_class() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Holds a reservation until it is asked for it.
+    struct Spare(Mutex<Option<MemoryReservation>>);
+
+    impl SpareMemory for Spare {
+        fn give_back(&self) -> bool {
+            self.0.lock().unwrap().take().is_some()
+        }
+    }
+
+    fn spare(budget: &Arc<EngineBudget>, bytes: u64) -> Arc<dyn SpareMemory> {
+        let held = budget.reserve(bytes, "spare").unwrap();
+        let holder: Arc<dyn SpareMemory> = Arc::new(Spare(Mutex::new(Some(held))));
+        budget.add_spare(&holder);
+        holder
+    }
+
+    /// DRM-24 (specs/0174)
+    #[test]
+    fn a_load_that_needs_room_gets_as_much_spare_memory_as_it_lacks() {
+        let budget = EngineBudget::new(100, threads(1)).unwrap();
+        let _model = budget.reserve(40, "a model").unwrap();
+        let first = spare(&budget, 20);
+        let second = spare(&budget, 20);
+
+        assert!(budget.reserve(30, "a step's memory").is_err());
+        assert_eq!(budget.free_bytes(), 20, "a plain reservation frees nothing");
+        assert!(budget.reserve_making_room(101, "too large").is_err());
+        assert_eq!(budget.free_bytes(), 20, "no room would be enough");
+
+        let load = budget.reserve_making_room(30, "a load").unwrap();
+        assert_eq!(budget.free_bytes(), 10, "one of the two was enough");
+        assert!(!first.give_back());
+        assert!(budget.reserve_making_room(40, "another load").is_err());
+        assert!(!second.give_back(), "it was asked before the refusal");
+        drop((load, second));
+        assert!(!budget.free_spare());
+    }
 
     fn cores() -> u32 {
         u32::try_from(std::thread::available_parallelism().unwrap().get()).unwrap()

@@ -272,7 +272,7 @@ impl TypedModels {
             .max(settings.typed_model_allowance_bytes);
         let reservation = self
             .budget
-            .reserve(memory_bytes, "typed-decision model")
+            .reserve_making_room(memory_bytes, "typed-decision model")
             .map_err(|error| ServeError::Budget(error.to_string()))?;
         let threads = anet_decide::cpu_thread_limit(&self.budget)
             .map_err(ServeError::DecisionModelLoad)?

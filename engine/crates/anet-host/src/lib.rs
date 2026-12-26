@@ -13,7 +13,7 @@ pub mod installed;
 pub mod memory;
 pub mod process;
 
-pub use budget::{ComputePriority, EngineBudget, MemoryReservation, enter_idle_class};
+pub use budget::{ComputePriority, EngineBudget, MemoryReservation, SpareMemory, enter_idle_class};
 pub use completions::CompletionShare;
 pub use cores::{cpu_inference_thread_cap, physical_cores};
 pub use cpu::ensure_supported_cpu;

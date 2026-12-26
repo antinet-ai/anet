@@ -213,7 +213,7 @@ impl Transcriptions {
         let memory_bytes = summary.bytes.saturating_mul(2);
         let reservation = self
             .budget
-            .reserve(memory_bytes, "A speech-to-text model on an NPU card")
+            .reserve_making_room(memory_bytes, "A speech-to-text model on an NPU card")
             .map_err(|error| ServeError::Budget(error.to_string()))?;
         let source = CardModelSource {
             runtime_digest: workers.digest,

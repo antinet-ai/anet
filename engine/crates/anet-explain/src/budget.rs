@@ -2,7 +2,7 @@
 //! shares it (specs/0005); the tests that need the explanation model stay
 //! here.
 
-pub use anet_host::{ComputePriority, EngineBudget, MemoryReservation};
+pub use anet_host::{ComputePriority, EngineBudget, MemoryReservation, SpareMemory};
 
 #[cfg(test)]
 mod tests {

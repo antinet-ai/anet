@@ -518,6 +518,10 @@ pub trait ModelRuntime: Send + Sync + 'static {
     /// What of it is held now.
     fn reserved_bytes(&self) -> u64;
 
+    /// Frees one drafter of a loaded model and answers whether there was one
+    /// (specs/0174, DRM-24). Its model goes on without it.
+    fn free_spare_memory(&self) -> bool;
+
     /// Whether a CPU language-model load reads the stored file through
     /// verified chunks instead of a sealed copy (specs/0137, CVL-2), which
     /// decides what the listing states as its peak (CVL-5).
@@ -821,6 +825,10 @@ impl ModelRuntime for InProcessRuntime {
 
     fn reserved_bytes(&self) -> u64 {
         self.budget.reserved_bytes()
+    }
+
+    fn free_spare_memory(&self) -> bool {
+        self.budget.free_spare()
     }
 
     fn reads_verified_chunks(&self) -> bool {
@@ -1181,9 +1189,10 @@ impl<R: ModelRuntime> ManagedEngine<R> {
     }
 
     /// The runtime's load of `info`, making room while the budget refuses
-    /// it: first the prefixes parked for a model that is not loaded, which
-    /// nothing uses (specs/0143, PRK-3), then idle models, longest idle
-    /// first (specs/0162, MST-2).
+    /// it: first the drafters, without which their models answer all the
+    /// same (specs/0174, DRM-24), then the prefixes parked for a model that
+    /// is not loaded, which nothing uses (specs/0143, PRK-3), then idle
+    /// models, longest idle first (specs/0162, MST-2).
     fn load_making_room(
         &self,
         session: &Session,
@@ -1193,7 +1202,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         let outcome = crate::room::load_making_room(
             || self.runtime.load(session, info, settings),
             || {
-                if self.release_parked_prefixes() {
+                if self.runtime.free_spare_memory() || self.release_parked_prefixes() {
                     return Ok(true);
                 }
                 match self.unload_one_idle(session) {
@@ -1928,6 +1937,10 @@ mod tests {
 
         fn reserved_bytes(&self) -> u64 {
             0
+        }
+
+        fn free_spare_memory(&self) -> bool {
+            false
         }
 
         fn reads_verified_chunks(&self) -> bool {

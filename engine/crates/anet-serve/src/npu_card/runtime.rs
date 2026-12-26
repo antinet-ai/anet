@@ -175,6 +175,10 @@ impl<R: ModelRuntime> ModelRuntime for WithCard<R> {
         self.inner.reserved_bytes()
     }
 
+    fn free_spare_memory(&self) -> bool {
+        self.inner.free_spare_memory()
+    }
+
     fn reads_verified_chunks(&self) -> bool {
         self.inner.reads_verified_chunks()
     }

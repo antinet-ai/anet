@@ -171,6 +171,10 @@ impl ModelRuntime for WorkerRuntime {
         self.budget.reserved_bytes()
     }
 
+    fn free_spare_memory(&self) -> bool {
+        self.budget.free_spare()
+    }
+
     /// A worker receives sealed copies (specs/0028, WRK-5), which this
     /// spec leaves as they are (specs/0137, CVL-8).
     fn reads_verified_chunks(&self) -> bool {

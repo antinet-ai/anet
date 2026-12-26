@@ -1,14 +1,16 @@
 //! When a model's drafter is loaded, left out or refused (specs/0174,
 //! DRM-23 to DRM-25, DRM-27 and DRM-39).
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use super::drafter_harness::*;
 use super::*;
 use crate::budget::MemoryReservation;
 use crate::drafter_plan::DrafterLeftOut;
+use crate::drafter_slot::DrafterFreed;
 use crate::drafter_slot::{DrafterReport, DrafterState};
-use crate::engine_loop::EngineSettings;
+use crate::engine_loop::{EngineSettings, ModelEngine};
 use crate::errors::{BudgetError, InitWorkerError};
 use crate::llm::Model;
 use crate::memory::{CacheChoice, PrecisionReason};
@@ -140,6 +142,45 @@ fn a_site_that_drafts_nothing_or_caches_in_eight_bits_loads_no_drafter() {
                 alone.budget().reserved_bytes()
             );
         }
+    }
+}
+
+/// DRM-24: a load that lacks room gets the drafter's, and the model it was
+/// taken from answers as before.
+#[test]
+fn another_load_gets_the_drafter_s_memory_and_the_model_goes_on() {
+    use crate::test_utils::greedy_answer;
+
+    for pair in PAIRS {
+        let (model, alone) = ((pair.beside_drafter)(), (pair.alone)());
+        let engine = ModelEngine::start(Arc::clone(&model), settings(1)).expect("it starts");
+        let plain = ModelEngine::start(Arc::clone(&alone), settings(1)).expect("it starts");
+        let expected = greedy_answer(&plain, "a question", NonZeroU32::new(32));
+        assert_eq!(
+            greedy_answer(&engine, "a question", NonZeroU32::new(32)),
+            expected
+        );
+        assert_eq!(report(&model).state, DrafterState::Loaded);
+
+        let budget = model.budget();
+        let free_beside_the_drafter = budget.free_bytes();
+        let fits = budget
+            .reserve_making_room(free_beside_the_drafter, "a load that fits")
+            .expect("it is free");
+        assert_eq!(report(&model).state, DrafterState::Loaded);
+        drop(fits);
+        let _load = budget
+            .reserve_making_room(free_beside_the_drafter + 1, "a load that lacks a byte")
+            .expect("the drafter's memory is enough");
+        assert_eq!(
+            engine.drafter().map(|drafter| drafter.state),
+            Some(DrafterState::Freed(DrafterFreed::RoomForAnotherModel))
+        );
+        assert!(!budget.free_spare(), "the drafter was freed already");
+        assert_eq!(
+            greedy_answer(&engine, "a question", NonZeroU32::new(32)),
+            expected
+        );
     }
 }
 
