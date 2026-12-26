@@ -17,8 +17,10 @@ import {
   rerankBody,
 } from "./types.ts";
 
+type Method = "GET" | "POST" | "PUT" | "DELETE";
+
 export interface Call<T> {
-  readonly method: "GET" | "POST";
+  readonly method: Method;
   readonly path: string;
   readonly body: JsonObject | null;
   readonly read: (body: unknown) => T;
@@ -29,11 +31,8 @@ export async function answer<T>(call: Call<T>, response: Response): Promise<T> {
   if (!response.ok) {
     throw await errorFromResponse(response);
   }
-  if (response.status === 204) {
-    await response.body?.cancel();
-    return call.read(null);
-  }
-  return call.read(await response.json());
+  const text = await response.text();
+  return call.read(text === "" ? null : JSON.parse(text));
 }
 
 function segment(name: string): string {
@@ -65,7 +64,7 @@ function token(body: unknown): string {
   return value;
 }
 
-const call = <T>(method: "GET" | "POST", path: string, body: JsonObject | null, read: (body: unknown) => T): Call<T> => ({
+const call = <T>(method: Method, path: string, body: JsonObject | null, read: (body: unknown) => T): Call<T> => ({
   method,
   path,
   body,
@@ -78,6 +77,39 @@ export const logout = () => call("POST", "/v1/logout", null, nothing);
 export const models = () => call("GET", "/v1/models", null, listed);
 export const loadModel = (name: string) => call("POST", "/v1/models/load", { model: name }, json);
 export const unloadModel = (name: string) => call("POST", "/v1/models/unload", { model: name }, json);
+export const unloadIdleModel = (name: string) =>
+  call("POST", "/v1/models/unload", { model: name, only_when_idle: true }, json);
+export const removeModel = (name: string) => call("DELETE", `/v1/models/${segment(name)}`, null, json);
+
+/** One model's own limits; all four are set together. */
+export interface ModelLimits {
+  contextTokens: number;
+  maxResponseTokens: number;
+  maxMessages: number;
+  maxTools: number;
+}
+
+export function judgeModelContext(name: string, contextTokens: number): Call<JsonObject> {
+  if (!Number.isInteger(contextTokens) || contextTokens < 0) {
+    throw new TypeError("contextTokens must be a whole number of tokens");
+  }
+  return call("GET", `/v1/models/${segment(name)}/limits/${contextTokens}`, null, json);
+}
+
+export const setModelLimits = (name: string, limits: ModelLimits) =>
+  call(
+    "PUT",
+    `/v1/models/${segment(name)}/limits`,
+    {
+      context_tokens: limits.contextTokens,
+      max_response_tokens: limits.maxResponseTokens,
+      max_messages: limits.maxMessages,
+      max_tools: limits.maxTools,
+    },
+    json,
+  );
+export const resetModelLimits = (name: string) => call("DELETE", `/v1/models/${segment(name)}/limits`, null, json);
+
 export const status = () => call("GET", "/v1/status", null, json);
 
 export const rerank = (query: string, documents: string[], options?: RerankOptions): Call<Reranked> =>
@@ -132,3 +164,67 @@ export const actTyped = (model: string, decisionId: string, action: Action, opti
     { model, ...actionBody(action, options) },
     nothing,
   );
+
+/** Who a connection answers for; left out, a new one is the caller's alone and an earlier one keeps its users. */
+export type ConnectionUsers = "everyone" | string[];
+
+export interface ConnectionOptions {
+  users?: ConnectionUsers;
+}
+
+export interface ProgramConnectionOptions extends ConnectionOptions {
+  /** Folders and files the program may read beside those in its command. */
+  reads?: string[];
+}
+
+function connection(name: string, wanted: JsonObject, users: ConnectionUsers | undefined): Call<JsonObject> {
+  if (users !== undefined) {
+    wanted["users"] = users;
+  }
+  return call("PUT", `/v1/connections/${segment(name)}`, wanted, json);
+}
+
+export const connections = () => call("GET", "/v1/connections", null, listed);
+export const connectPath = (name: string, path: string, options: ConnectionOptions = {}) =>
+  connection(name, { path }, options.users);
+
+export function connectProgram(name: string, command: string[], options: ProgramConnectionOptions = {}): Call<JsonObject> {
+  const wanted: JsonObject = { command };
+  if (options.reads !== undefined) {
+    wanted["reads"] = options.reads;
+  }
+  return connection(name, wanted, options.users);
+}
+
+export const connectedProgram = (name: string) => call("GET", `/v1/connections/${segment(name)}/program`, null, json);
+export const approveConnection = (name: string, fingerprint: string) =>
+  call("POST", `/v1/connections/${segment(name)}/approve`, { fingerprint }, json);
+export const removeConnection = (name: string) => call("DELETE", `/v1/connections/${segment(name)}`, null, json);
+
+export const people = () => call("GET", "/v1/people", null, listed);
+export const addPerson = (name: string, password: string, roles: string[]) =>
+  call("POST", "/v1/people", { name, password, roles }, nothing);
+export const setPersonRoles = (name: string, roles: string[]) =>
+  call("PUT", `/v1/people/${segment(name)}/roles`, { roles }, nothing);
+export const removePerson = (name: string) => call("DELETE", `/v1/people/${segment(name)}`, null, nothing);
+
+export const programs = () => call("GET", "/v1/programs", null, listed);
+export const addProgram = (name: string, account: JsonObject) => call("POST", "/v1/programs", { name, account }, nothing);
+export const removeProgram = (name: string) => call("DELETE", `/v1/programs/${segment(name)}`, null, nothing);
+
+export interface EditorAddressOptions {
+  /** The port to open or move to; left out, the service keeps or chooses one. */
+  port?: number;
+  /** Replaces the key, which ends the old one at once. */
+  newKey?: boolean;
+}
+
+export function openEditorAddress(options: EditorAddressOptions = {}): Call<JsonObject> {
+  const wanted: JsonObject = { new_key: options.newKey ?? false };
+  if (options.port !== undefined) {
+    wanted["port"] = options.port;
+  }
+  return call("PUT", "/v1/editor", wanted, json);
+}
+
+export const closeEditorAddress = () => call("DELETE", "/v1/editor", null, (body) => json(body)["closed"] === true);

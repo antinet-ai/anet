@@ -11,7 +11,14 @@
  */
 export { Client, type ConnectOptions, connect } from "./client.ts";
 export { AnetError } from "./errors.ts";
-export type { RecordRange } from "./routes.ts";
+export type {
+  ConnectionOptions,
+  ConnectionUsers,
+  EditorAddressOptions,
+  ModelLimits,
+  ProgramConnectionOptions,
+  RecordRange,
+} from "./routes.ts";
 export type { Timeouts } from "./transport.ts";
 export {
   type Action,

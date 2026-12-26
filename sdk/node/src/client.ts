@@ -190,6 +190,103 @@ export class Client {
     await this.#send(routes.actTyped(model, decisionId, action, options));
   }
 
+  /** Unloads the model unless it is answering a request, which the service refuses with 409 `model_answering`. */
+  unloadIdleModel(name: string): Promise<JsonObject> {
+    return this.#send(routes.unloadIdleModel(name));
+  }
+
+  /** Removes every stored version of the model. */
+  removeModel(name: string): Promise<JsonObject> {
+    return this.#send(routes.removeModel(name));
+  }
+
+  /** What the model would take of the site's memory with this context: `estimated_bytes` beside `budget_bytes`. Changes nothing. */
+  judgeModelContext(name: string, contextTokens: number): Promise<JsonObject> {
+    return this.#send(routes.judgeModelContext(name, contextTokens));
+  }
+
+  /** Gives the model limits of its own from its next load on; the answer holds the `earlier` ones. */
+  setModelLimits(name: string, limits: routes.ModelLimits): Promise<JsonObject> {
+    return this.#send(routes.setModelLimits(name, limits));
+  }
+
+  /** Goes back to the site's limits for the model. */
+  resetModelLimits(name: string): Promise<JsonObject> {
+    return this.#send(routes.resetModelLimits(name));
+  }
+
+  /** The folders, database files and programs the site's models answer from. */
+  connections(): Promise<JsonObject[]> {
+    return this.#send(routes.connections());
+  }
+
+  /** Connects a folder or a database file by its whole path on the service's machine. */
+  connectPath(name: string, path: string, options?: routes.ConnectionOptions): Promise<JsonObject> {
+    return this.#send(routes.connectPath(name, path, options));
+  }
+
+  /** Connects a program by its command with whole paths. It answers nothing until it is approved. */
+  connectProgram(name: string, command: string[], options?: routes.ProgramConnectionOptions): Promise<JsonObject> {
+    return this.#send(routes.connectProgram(name, command, options));
+  }
+
+  /** Starts a connected program and answers what it is now: its `fingerprint`, its `tools` and the `changes` since its approval. */
+  connectedProgram(name: string): Promise<JsonObject> {
+    return this.#send(routes.connectedProgram(name));
+  }
+
+  /** Approves a connected program as it was shown under `fingerprint`. */
+  approveConnection(name: string, fingerprint: string): Promise<JsonObject> {
+    return this.#send(routes.approveConnection(name, fingerprint));
+  }
+
+  removeConnection(name: string): Promise<JsonObject> {
+    return this.#send(routes.removeConnection(name));
+  }
+
+  /** The people of a company site and the roles each holds. */
+  people(): Promise<JsonObject[]> {
+    return this.#send(routes.people());
+  }
+
+  /** `roles` are `operator`, `engineer`, `admin` or the standard role names. */
+  async addPerson(name: string, password: string, roles: string[]): Promise<void> {
+    await this.#send(routes.addPerson(name, password, roles));
+  }
+
+  /** Replaces the roles the person holds. */
+  async setPersonRoles(name: string, roles: string[]): Promise<void> {
+    await this.#send(routes.setPersonRoles(name, roles));
+  }
+
+  async removePerson(name: string): Promise<void> {
+    await this.#send(routes.removePerson(name));
+  }
+
+  /** The programs of a company site and the accounts that sign in as each. */
+  programs(): Promise<JsonObject[]> {
+    return this.#send(routes.programs());
+  }
+
+  /** Whatever runs as `account`, `{ os: "unix", uid: 1000 }` or `{ os: "windows", sid: "S-1-..." }`, signs in as the program. */
+  async addProgram(name: string, account: JsonObject): Promise<void> {
+    await this.#send(routes.addProgram(name, account));
+  }
+
+  async removeProgram(name: string): Promise<void> {
+    await this.#send(routes.removeProgram(name));
+  }
+
+  /** Opens the address for editors on a personal site's machine, moves it or replaces its key; the answer holds the `key` when one was made. */
+  openEditorAddress(options?: routes.EditorAddressOptions): Promise<JsonObject> {
+    return this.#send(routes.openEditorAddress(options));
+  }
+
+  /** Closes the address and forgets its key. Answers whether it was open. */
+  closeEditorAddress(): Promise<boolean> {
+    return this.#send(routes.closeEditorAddress());
+  }
+
   /** Closes the connection, which ends a logged-in person's session. */
   async close(): Promise<void> {
     await this.#connection.agent.close();

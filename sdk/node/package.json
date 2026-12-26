@@ -24,7 +24,7 @@
     "build": "tsc -p tsconfig.build.json",
     "prepack": "npm run build",
     "check": "tsc -p tsconfig.json",
-    "test:unit": "node --test test/unit.test.ts test/session.test.ts"
+    "test:unit": "node --test test/unit.test.ts test/session.test.ts test/site-routes.test.ts"
   },
   "dependencies": {
     "undici": "^8.12.4"
