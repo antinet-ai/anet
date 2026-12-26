@@ -61,6 +61,8 @@ pub mod tokenizer;
 pub mod tool_conversation;
 mod tool_schema;
 #[cfg(test)]
+mod tool_templates;
+#[cfg(test)]
 mod window_cell_tests;
 
 pub use budget::{ComputePriority, EngineBudget, MemoryReservation};

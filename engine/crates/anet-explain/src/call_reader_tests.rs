@@ -7,34 +7,7 @@ use serde_json::json;
 use super::*;
 use crate::engine_request::read_with_calls;
 use crate::reasoning_split::TokenPlace;
-
-const MARKED_TEMPLATE: &str = r#"{%- if tools %}
-{{- '<|im_start|>system\n<tools>' }}
-{%- for tool in tools %}{{- '\n' + (tool | tojson) }}{%- endfor %}
-{{- '\n</tools><|im_end|>\n' }}
-{%- endif %}
-{%- for message in messages %}
-{{- '<|im_start|>' + message.role + '\n' + (message.content or '') }}
-{%- for tool_call in message.tool_calls or [] %}
-{{- '\n<tool_call>\n{"name": "' + tool_call.function.name + '", "arguments": ' + (tool_call.function.arguments | tojson) + '}\n</tool_call>' }}
-{%- endfor %}
-{{- '<|im_end|>\n' }}
-{%- endfor %}
-{%- if add_generation_prompt %}{{- '<|im_start|>assistant\n' }}{%- endif %}"#;
-
-/// Calls are bare JSON objects, as some widely used models write them.
-const UNMARKED_TEMPLATE: &str = r#"{%- if tools %}
-{{- '<|system|>\n' }}
-{%- for tool in tools %}{{- (tool | tojson) + '\n' }}{%- endfor %}
-{%- endif %}
-{%- for message in messages %}
-{{- '<|' + message.role + '|>\n' + (message.content or '') }}
-{%- for tool_call in message.tool_calls or [] %}
-{{- '{"name": "' + tool_call.function.name + '", "parameters": ' + (tool_call.function.arguments | tojson) + '}' }}
-{%- endfor %}
-{{- '<|end|>\n' }}
-{%- endfor %}
-{%- if add_generation_prompt %}{{- '<|assistant|>\n' }}{%- endif %}"#;
+use crate::tool_templates::{MARKED_TEMPLATE, PYTHON_STYLE_TEMPLATE, UNMARKED_TEMPLATE};
 
 fn reader_of(template: &str) -> CallReader {
     let format = ToolFormat::new(template, "", "<|end|>").expect("the template is read");
@@ -50,7 +23,10 @@ fn reader_of(template: &str) -> CallReader {
                             "description": "Finds an invoice",
                             "parameters": {
                                 "type": "object",
-                                "properties": { "item": { "type": "string" } },
+                                "properties": {
+                                    "item": { "type": "string" },
+                                    "line": { "type": "integer" }
+                                },
                                 "required": ["item"]
                             }
                         }
@@ -285,4 +261,92 @@ fn calls_in_published_formats_are_read() {
             "{model}"
         );
     }
+}
+
+/// The one argument of the call that `answer` holds.
+fn item_of(template: &str, answer: &str) -> Value {
+    let calls = read(template, answer, false).calls;
+    assert_eq!(calls.len(), 1, "{answer:?}");
+    calls[0].arguments["item"].clone()
+}
+
+/// specs/0170, TCL-4: models write a text of several lines with real line
+/// breaks as well as with escaped ones, and both mean the same text.
+#[test]
+fn a_line_break_in_an_argument_is_one_line_break_however_it_is_written() {
+    let python =
+        |text: &str| format!("<|tool_call_start|>[find_invoice(item={text})]<|tool_call_end|>");
+    let marked = |text: &str| {
+        format!("<tool_call>\n{{\"name\": \"find_invoice\", \"arguments\": {{\"item\": {text}}}}}\n</tool_call>")
+    };
+    for (written, meant) in [
+        ("\"eggs\nmilk\"", "eggs\nmilk"),
+        (r#""eggs\nmilk""#, "eggs\nmilk"),
+        ("\"eggs\r\n\tmilk\"", "eggs\r\n\tmilk"),
+        (r#""eggs\r\n\tmilk""#, "eggs\r\n\tmilk"),
+        (r#""eggs\\nmilk""#, r"eggs\nmilk"),
+        ("\"eggs\\\\\nmilk\"", "eggs\\\nmilk"),
+        ("\"\u{1}\u{1f}\"", "\u{1}\u{1f}"),
+        (r#""\ud83d\ude42""#, "🙂"),
+    ] {
+        assert_eq!(
+            item_of(PYTHON_STYLE_TEMPLATE, &python(written)),
+            meant,
+            "{written:?}"
+        );
+        assert_eq!(
+            item_of(MARKED_TEMPLATE, &marked(written)),
+            meant,
+            "{written:?}"
+        );
+    }
+    for (written, meant) in [
+        ("'eggs\nmilk'", "eggs\nmilk"),
+        (r"'eggs\nmilk'", "eggs\nmilk"),
+        ("'a \"rye\" loaf\n'", "a \"rye\" loaf\n"),
+        (r"'the baker\'s'", "the baker's"),
+    ] {
+        assert_eq!(
+            item_of(PYTHON_STYLE_TEMPLATE, &python(written)),
+            meant,
+            "{written:?}"
+        );
+    }
+}
+
+/// specs/0170, TCL-4: a longer integer would reach the tool rounded.
+#[test]
+fn an_integer_is_read_whole_or_not_at_all() {
+    for (integer, is_whole) in [
+        ("18446744073709551615", true),
+        ("-9223372036854775808", true),
+        ("18446744073709551617", false),
+        ("-9223372036854775809", false),
+    ] {
+        for (template, answer) in [
+            (
+                PYTHON_STYLE_TEMPLATE,
+                format!("<|tool_call_start|>[find_invoice(line={integer})]<|tool_call_end|>"),
+            ),
+            (
+                MARKED_TEMPLATE,
+                format!(
+                    "<tool_call>\n{{\"name\": \"find_invoice\", \"arguments\": {{\"line\": {integer}}}}}\n</tool_call>"
+                ),
+            ),
+        ] {
+            let mut reader = reader_of(template);
+            reader.push_written(&answer);
+            reader.note_call_message();
+            let read = reader.finish(false).map(|rest| rest.calls);
+            if is_whole {
+                assert_eq!(read.unwrap_or_else(|failure| panic!("{answer}: {failure}"))[0].arguments["line"].to_string(), integer);
+            } else {
+                assert_eq!(read.err(), Some(GenerationFailure::UnreadableToolCall), "{answer}");
+            }
+        }
+    }
+    assert!(!has_an_integer_beyond_64_bits(
+        r#"{"text": "99999999999999999999 \" 99999999999999999999", "share": 99999999999999999999.5}"#
+    ));
 }

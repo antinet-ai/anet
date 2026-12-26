@@ -253,7 +253,11 @@ impl CallReader {
             .take(certain_calls)
             .skip(self.sent_calls)
             .map(|call| {
-                let arguments: Value = serde_json::from_str(&call.arguments)
+                let arguments = with_control_characters_escaped(&call.arguments);
+                if has_an_integer_beyond_64_bits(&arguments) {
+                    return Err(GenerationFailure::UnreadableToolCall);
+                }
+                let arguments: Value = serde_json::from_str(&arguments)
                     .map_err(|_| GenerationFailure::UnreadableToolCall)?;
                 Ok(ToolCall {
                     name: call.name,
@@ -264,6 +268,52 @@ impl CallReader {
         self.sent_calls += new_calls.len();
         Ok(new_calls)
     }
+}
+
+/// A JSON value would hold such an integer rounded, so a call would name another line or record
+/// than the model did.
+fn has_an_integer_beyond_64_bits(json: &str) -> bool {
+    outside_texts(json)
+        .split(|character: char| !matches!(character, '0'..='9' | '-' | '+' | '.' | 'e' | 'E'))
+        .filter(|number| number.ends_with(|character: char| character.is_ascii_digit()))
+        .filter(|number| !number.contains(['.', 'e', 'E']))
+        .any(|integer| integer.parse::<i64>().is_err() && integer.parse::<u64>().is_err())
+}
+
+/// `json` with each of its texts left out.
+fn outside_texts(json: &str) -> String {
+    let mut outside = String::with_capacity(json.len());
+    let mut is_in_text = false;
+    let mut follows_backslash = false;
+    for character in json.chars() {
+        if character == '"' && !follows_backslash {
+            is_in_text = !is_in_text;
+            outside.push('"');
+        } else if !is_in_text {
+            outside.push(character);
+        }
+        follows_backslash = character == '\\' && is_in_text && !follows_backslash;
+    }
+    outside
+}
+
+/// Models write line breaks and tabs into a text as they are, which JSON does not allow.
+fn with_control_characters_escaped(json: &str) -> String {
+    let mut escaped = String::with_capacity(json.len());
+    let mut is_in_text = false;
+    let mut follows_backslash = false;
+    for character in json.chars() {
+        if is_in_text && character < ' ' {
+            escaped.push_str(&format!("\\u{:04x}", u32::from(character)));
+        } else {
+            escaped.push(character);
+        }
+        if character == '"' && !follows_backslash {
+            is_in_text = !is_in_text;
+        }
+        follows_backslash = character == '\\' && is_in_text && !follows_backslash;
+    }
+    escaped
 }
 
 fn first_occurrence(text: &str, words: &[String]) -> Option<usize> {
