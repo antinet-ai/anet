@@ -197,7 +197,7 @@ fn differences_of_the_control(answers: &[DrawnTwice]) -> (f32, f64) {
 fn a_drawn_answer_is_the_same_to_the_last_bit_with_and_without_drafts() {
     for answer in with_and_without_drafts(|context| context.compute_one_token_at_a_time()) {
         let seed = answer.seed;
-        assert_eq!(answer.largest_difference(), 0.0, "seed {seed}");
+        assert_eq!(answer.with.scores, answer.without.scores, "seed {seed}");
         assert_eq!(answer.with.tokens, answer.without.tokens, "seed {seed}");
         assert_eq!(answer.with.text, answer.without.text, "seed {seed}");
     }

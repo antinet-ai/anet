@@ -389,6 +389,11 @@ impl<'model> SharedStepContext<'model> {
     /// test gets the same scores however many tokens a step reads.
     #[cfg(test)]
     pub(crate) fn compute_one_token_at_a_time(&mut self) {
+        // A block drafter reads the context this frees, and a model with
+        // recurrent layers needs the snapshots the new one does not keep.
+        let drafter = self.model.drafter();
+        assert!(drafter.is_none_or(|drafter| drafter.block_size().is_none()));
+        assert_eq!(self.rollback_tokens(), 0);
         let one_by_one =
             Self::for_comparison(self.model, self.context_cells(), KvCacheType::F16, 1)
                 .expect("the context of the test");

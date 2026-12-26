@@ -55,6 +55,11 @@ pub(super) fn cumulative(scores: &[f32], temperature: f64) -> Vec<f64> {
 
 pub(super) fn largest_difference(one: &[f32], other: &[f32]) -> f32 {
     assert_eq!(one.len(), other.len());
+    let is_number = |score: &f32| !score.is_nan();
+    assert!(
+        one.iter().chain(other).all(is_number),
+        "a score is no number"
+    );
     one.iter()
         .zip(other)
         .map(|(one, other)| (one - other).abs())
@@ -71,10 +76,12 @@ impl Differences {
         self.0.iter().copied().fold(0.0, f32::max)
     }
 
-    pub(super) fn median(&self) -> f32 {
+    /// The difference that `share` of the positions do not exceed.
+    pub(super) fn percentile(&self, share: f64) -> f32 {
         let mut sorted = self.0.clone();
         sorted.sort_by(f32::total_cmp);
-        sorted.get(sorted.len() / 2).copied().unwrap_or(0.0)
+        let index = (share * sorted.len() as f64) as usize;
+        sorted.get(index).copied().unwrap_or_else(|| self.largest())
     }
 }
 
@@ -82,8 +89,10 @@ impl std::fmt::Display for Differences {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let largest = self.largest();
         let position = self.0.iter().position(|one| *one == largest).unwrap_or(0);
-        let median = self.median();
-        write!(formatter, "{largest:.5} at {position}, median {median:.5}")
+        let [median, ninetieth, ninety_ninth] =
+            [0.5, 0.9, 0.99].map(|share| self.percentile(share));
+        write!(formatter, "{largest:.5} at {position}, median {median:.5}, 90% within {ninetieth:.5}, 99% within \
+             {ninety_ninth:.5}")
     }
 }
 

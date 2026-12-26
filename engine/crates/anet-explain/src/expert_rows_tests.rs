@@ -22,7 +22,7 @@ const LARGEST_RELATIVE_DIFFERENCE: f32 = 1e-4;
 const REPACK_BUFFER_TYPE_NAME: &str = "CPU_REPACK";
 pub(super) const STEP_MEMORY_BYTES: usize = 16 << 20;
 
-const WEIGHT_TYPES: [(runtime::anet_type, TensorType); 8] = [
+pub(super) const WEIGHT_TYPES: [(runtime::anet_type, TensorType); 8] = [
     (runtime::ANET_TYPE_Q4_0, TensorType::Q4_0),
     (runtime::ANET_TYPE_Q8_0, TensorType::Q8_0),
     (runtime::ANET_TYPE_Q2_K, TensorType::Q2K),

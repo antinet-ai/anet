@@ -5,7 +5,7 @@
 use super::expert_rows_tests::{
     expert_multiply, largest_difference_of, logits_in_one_step_and_token_by_token, most_likely,
     CpuBackend, NumberSource, RepackedExperts, EXPERTS, EXPERTS_USED, INPUT_WIDTH, OUTPUT_WIDTH,
-    STEP_MEMORY_BYTES,
+    STEP_MEMORY_BYTES, WEIGHT_TYPES,
 };
 use anet_lm_sys as runtime;
 
@@ -62,6 +62,49 @@ fn repacked_q4_k(
     backend.repack_buffer_type().and_then(|buffer_type| {
         RepackedExperts::of_type(buffer_type, runtime::ANET_TYPE_Q4_K, matrices, numbers)
     })
+}
+
+/// Four rows of a dense multiply go through one kernel and the rows left
+/// over through another, in a chunk for each thread. Every row must be the
+/// one computed alone, or a step of several tokens reads its text wrong
+/// (specs/0174, DRM-62).
+#[test]
+fn dense_rows_side_by_side_equal_rows_multiplied_alone() {
+    let backend = CpuBackend::with_threads(THREADS);
+    let mut numbers = NumberSource(0x5851_F42D_4C95_7F2D);
+    let width = usize::try_from(INPUT_WIDTH).expect("a count");
+    let out_width = usize::try_from(OUTPUT_WIDTH).expect("a count");
+    let mut types_checked = 0;
+    for (weight_type, estimator_type) in WEIGHT_TYPES {
+        let weights = backend.repack_buffer_type().and_then(|buffer_type| {
+            RepackedExperts::of_type(buffer_type, weight_type, 1, &mut numbers)
+        });
+        let Some(weights) = weights else {
+            println!("{estimator_type:?}: this build has no kernel for it");
+            continue;
+        };
+        for rows in [2, 3, 4, 5, 7, 8, 13] {
+            let input = numbers.numbers(INPUT_WIDTH * rows);
+            let together = dense_multiply(&backend, &weights, &input);
+            let mut largest = 0.0f32;
+            for (row, (input, side_by_side)) in input
+                .chunks(width)
+                .zip(together.chunks(out_width))
+                .enumerate()
+            {
+                let alone = dense_multiply(&backend, &weights, input);
+                let distance = relative_distance(&alone, side_by_side);
+                assert!(
+                    distance <= LARGEST_RELATIVE_DISTANCE_EXACT,
+                    "{estimator_type:?}, row {row} of {rows} is {distance} of its length away"
+                );
+                largest = largest.max(distance);
+            }
+            println!("{estimator_type:?}, {rows} rows: at most {largest:e} of its length away");
+        }
+        types_checked += 1;
+    }
+    println!("{types_checked} packed weight types checked");
 }
 
 #[test]

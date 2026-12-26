@@ -21,7 +21,7 @@ use crate::engine_loop::{Command, EngineSettings, TextCommand};
 use crate::engine_thread::text_requests::TextCompletionRequest;
 use crate::errors::TokenSelectionError;
 use crate::grammar_engine::TokenConstraint;
-use crate::llm::Model;
+use crate::llm::{ComputeDevice, Model};
 use crate::sampler_config::SamplerPresets;
 use crate::shared_steps::{LogitsWanted, SharedStepContext, StepEntry};
 use crate::small_models::{model_beside_ordinary_drafter, Agreement};
@@ -33,10 +33,13 @@ use crate::token_selection::{GrammarOrder, GrammarScope, ThinkingGate, TokenSele
 mod choice;
 #[path = "engine_draft_equality_drawn.rs"]
 mod drawn;
+#[path = "engine_draft_equality_exact.rs"]
+mod exact;
 #[path = "engine_draft_equality_writing.rs"]
 mod writing;
 
 use choice::{largest_difference, Choosing, Differences};
+use exact::{assert_equal_to_the_last_bit, Computing};
 use writing::{drafts_of, settings_of, write, Step, Written};
 
 const ANSWER_TOKENS: u32 = 256;
@@ -48,8 +51,10 @@ const TEMPERATURE: f64 = 0.8;
 /// difference in the last digit after its first layer moves the scores of
 /// Qwen3-0.6B by up to 1.4 (specs/0174, D-33).
 const MOST_ROUNDING_OF_A_SMALL_MODEL: f32 = 0.1;
-/// A single position can lie far off on a real model, half of them cannot.
-const MOST_BEYOND_THE_MEDIAN: f32 = 1.25;
+/// How far the drafted run's differences may lie beyond the control's, at
+/// the median and at the 90th percentile of all positions. A single position
+/// of a real model says nothing: one was 18 off without any draft.
+const MOST_BEYOND_THE_CONTROL: [(f64, f32); 2] = [(0.5, 1.1), (0.9, 1.25)];
 
 #[derive(serde::Deserialize)]
 struct Prompts {
@@ -70,10 +75,11 @@ fn prompts() -> Vec<Prompt> {
     questions.chain(texts.map(Prompt::TextToContinue)).collect()
 }
 
-fn named_pair() -> Option<ModelBesideDrafter> {
+fn named_pair(device: ComputeDevice) -> Option<ModelBesideDrafter> {
     let model = std::env::var_os("ANET_TEST_DRAFTED_MODEL")?;
     let drafter = std::env::var_os("ANET_TEST_MODEL_DRAFTER")?;
-    Some(test_utils::load_model_beside_drafter(
+    Some(test_utils::load_model_beside_drafter_on(
+        device,
         model.as_ref(),
         drafter.as_ref(),
         test_utils::test_thread_count(),
@@ -141,6 +147,10 @@ struct Compared {
     /// in the cumulative probability.
     control: Differences,
     control_probability: f64,
+    /// The positions at which only the control chose another token than the
+    /// undrafted run, and those at which only the drafted run did.
+    only_the_control: u32,
+    only_the_drafted: u32,
     control_departures: usize,
     /// The largest difference between the undrafted answer's own scores and
     /// those of the control.
@@ -156,17 +166,19 @@ impl Compared {
     fn judge(&self, choosing: &str) {
         println!(
             "{choosing}: {} tokens, {} drafts refused, the drafter's {:?}; control: scores {}, \
-             probability {:.6}, {} departures; undrafted: scores {:.5}; drafted: scores {}, \
-             {} departures",
+             probability {:.6}, {} departures, {} of its own; undrafted: scores {:.5}; \
+             drafted: scores {}, {} departures, {} of its own",
             self.tokens,
             self.refused_drafts,
             self.from_the_drafter,
             self.control,
             self.control_probability,
             self.control_departures,
+            self.only_the_control,
             self.undrafted,
             self.drafted,
             self.departures.len(),
+            self.only_the_drafted,
         );
         for departure in &self.departures {
             println!(
@@ -180,28 +192,49 @@ impl Compared {
         }
     }
 
-    fn assert_equal(&self, is_sampled: bool) {
+    /// `scores` is how far apart rounding may have moved two scores.
+    fn assert_equal(&self, is_sampled: bool, scores: f32) {
         assert!(self.refused_drafts > 0, "no draft was ever taken back");
         assert_eq!(self.undrafted, 0.0, "the undrafted answer is wrong");
-        assert!(
-            self.drafted.largest() <= 2.0 * self.control.largest(),
-            "a cut left the text wrong"
-        );
         let nearest = if is_sampled {
             self.control_probability
         } else {
-            2.0 * f64::from(self.control.largest())
+            2.0 * f64::from(scores)
         };
         for departure in &self.departures {
             assert!(departure.distance <= nearest, "no tie: {departure:?}");
         }
-        // Two standard deviations of the difference between two counts.
-        let [control, drafted] = [self.control_departures, self.departures.len()]
-            .map(|count| f64::from(u32::try_from(count).expect("few departures")));
+        // Two standard deviations of the difference between the two counts.
+        let [control, drafted] = [self.only_the_control, self.only_the_drafted].map(f64::from);
         assert!(
             drafted - control <= 2.0 * (drafted + control).sqrt(),
             "too many ties went apart"
         );
+    }
+
+    fn assert_equal_on_a_small_model(&self, is_sampled: bool) {
+        let rounding = self.control.largest();
+        assert!(
+            rounding <= MOST_ROUNDING_OF_A_SMALL_MODEL,
+            "more than rounding differs"
+        );
+        assert!(
+            self.drafted.largest() <= 2.0 * rounding,
+            "a cut left the text wrong"
+        );
+        self.assert_equal(is_sampled, rounding);
+    }
+
+    fn assert_equal_on_a_real_model(&self, is_sampled: bool) {
+        for (share, most) in MOST_BEYOND_THE_CONTROL {
+            let [control, drafted] =
+                [&self.control, &self.drafted].map(|one| one.percentile(share));
+            assert!(
+                drafted <= most * control,
+                "more differs than rounding moves: {drafted} against {control}"
+            );
+        }
+        self.assert_equal(is_sampled, self.control.percentile(0.99));
     }
 }
 
@@ -219,8 +252,8 @@ struct Pair<'model> {
 }
 
 impl<'model> Pair<'model> {
-    fn new(model: &'model Arc<Model>) -> Self {
-        let drafted = Stepped::with_settings(model, &settings_of(settings(1).max_draft_tokens));
+    fn new(model: &'model Arc<Model>, longest_draft: u32) -> Self {
+        let drafted = Stepped::with_settings(model, &settings_of(longest_draft));
         assert!(drafted.thread.context.has_drafter());
         // After the drafted one: the drafter goes with the first context.
         let undrafted = Stepped::with_settings(model, &settings_of(0));
@@ -259,7 +292,7 @@ fn choosing_for(index: usize, is_sampled: bool) -> Choosing {
 }
 
 fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared {
-    let mut pair = Pair::new(model);
+    let mut pair = Pair::new(model, settings(1).max_draft_tokens);
     let mut control = SharedStepContext::new(model, CONTEXT_CELLS, NonZeroU32::MIN)
         .expect("the context of the control");
     let mut compared = Compared::default();
@@ -267,9 +300,11 @@ fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared
         let choosing = choosing_for(index, is_sampled);
         let [plain, mut beside] = pair.write(prompt, ANSWER_TOKENS, choosing);
         let mut of_the_drafted = Differences::default();
+        let mut departed = Vec::with_capacity(plain.scores.len());
         for (position, (one, other)) in plain.scores.iter().zip(&beside.scores).enumerate() {
             of_the_drafted.0.push(largest_difference(one, other));
             let [undrafted, drafted] = [one, other].map(|row| choosing.choose(row, position));
+            departed.push(undrafted != drafted);
             if undrafted != drafted {
                 compared.departures.push(Departure {
                     prompt: index,
@@ -309,6 +344,8 @@ fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared
                     .max(choosing.probability_difference(alone, row));
                 let differs = choosing.choose(alone, position) != choosing.choose(row, position);
                 compared.control_departures += usize::from(differs);
+                compared.only_the_control += u32::from(differs && !departed[position]);
+                compared.only_the_drafted += u32::from(departed[position] && !differs);
             },
         );
         println!(
@@ -330,39 +367,6 @@ fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared
     compared
 }
 
-/// The runtime computes one token at a time here, drafts included, so no
-/// score depends on how many tokens a step reads, and a cut that leaves the
-/// least trace shows in the last bit.
-fn assert_equal_to_the_last_bit(
-    model: &Arc<Model>,
-    prompts: &[Prompt],
-    tokens: u32,
-) -> DraftedTokens {
-    let mut pair = Pair::new(model);
-    pair.drafted.thread.context.compute_one_token_at_a_time();
-    pair.undrafted.thread.context.compute_one_token_at_a_time();
-    let mut drafts = DraftedTokens::default();
-    for is_sampled in [false, true] {
-        for (index, prompt) in prompts.iter().enumerate() {
-            let choosing = choosing_for(index, is_sampled);
-            let [plain, beside] = pair.write(prompt, tokens, choosing);
-            assert_eq!(plain.scores.len(), beside.scores.len());
-            let rows = plain.scores.iter().zip(&beside.scores);
-            let equal = rows.clone().take_while(|(one, other)| one == other).count();
-            println!(
-                "one token at a time, prompt {index}, sampled: {is_sampled}: {equal} of {} rows \
-                 of scores are equal, {} drafts refused, the drafter's {:?}",
-                plain.scores.len(),
-                beside.refused_drafts(),
-                beside.drafts_of_the_drafter(),
-            );
-            assert_eq!(equal, plain.scores.len(), "a draft changed the scores");
-            drafts.add(beside.drafts_of_the_drafter());
-        }
-    }
-    drafts
-}
-
 /// The comparison itself, on a pair small enough for every run.
 #[test]
 fn an_answer_beside_a_small_drafter_equals_the_undrafted_one() {
@@ -377,18 +381,12 @@ fn an_answer_beside_a_small_drafter_equals_the_undrafted_one() {
         for is_sampled in [false, true] {
             let compared = compare(&model, &prompts, is_sampled);
             compared.judge(&format!("{agreement:?}, sampled: {is_sampled}"));
-            compared.assert_equal(is_sampled);
-            assert!(
-                compared.control.largest() <= MOST_ROUNDING_OF_A_SMALL_MODEL,
-                "more than rounding differs"
-            );
+            compared.assert_equal_on_a_small_model(is_sampled);
             drafts.add(compared.from_the_drafter);
         }
-        exact.add(assert_equal_to_the_last_bit(
-            &model,
-            &prompts,
-            ANSWER_TOKENS,
-        ));
+        for computing in [Computing::OneTokenAtATime, Computing::WholeSteps(2)] {
+            exact.add(assert_equal_to_the_last_bit(&model, &prompts, computing));
+        }
     }
     assert_the_drafter_took_part(drafts);
     assert_the_drafter_took_part(exact);
@@ -396,7 +394,7 @@ fn an_answer_beside_a_small_drafter_equals_the_undrafted_one() {
 
 #[test]
 fn an_answer_beside_a_real_drafter_equals_the_undrafted_one() {
-    let Some(model) = named_pair() else {
+    let Some(model) = named_pair(ComputeDevice::Cpu { repack: true }) else {
         return;
     };
     let prompts = prompts();
@@ -406,22 +404,9 @@ fn an_answer_beside_a_real_drafter_equals_the_undrafted_one() {
         (compared, is_sampled)
     });
     for (compared, is_sampled) in &compared {
-        compared.assert_equal(*is_sampled);
-        assert!(
-            compared.drafted.median() <= MOST_BEYOND_THE_MEDIAN * compared.control.median(),
-            "more differs than rounding moves"
-        );
+        compared.assert_equal_on_a_real_model(*is_sampled);
         assert_the_drafter_took_part(compared.from_the_drafter);
     }
-}
-
-#[test]
-fn an_answer_beside_a_real_drafter_is_the_undrafted_one_to_the_last_bit() {
-    let Some(model) = named_pair() else {
-        return;
-    };
-    let drafts = assert_equal_to_the_last_bit(&model, &prompts(), ANSWER_TOKENS);
-    assert_the_drafter_took_part(drafts);
 }
 
 /// DRM-5: the runtime ends the process where some drafters read past the

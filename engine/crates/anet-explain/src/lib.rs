@@ -533,6 +533,11 @@ pub mod test_utils {
             not(any(target_os = "linux", target_os = "android")),
             expect(dead_code)
         )]
+        device: ComputeDevice,
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "android")),
+            expect(dead_code)
+        )]
         threads: std::num::NonZeroU32,
         store: TestStore,
         /// The folder the store lies in, where it is a temporary one.
@@ -566,7 +571,7 @@ pub mod test_utils {
                 .store
                 .verified_bundle_chunked(self.store.digest)
                 .expect("the bundle verifies");
-            let (model, record) = load_from(&self.store, bundle, self.threads);
+            let (model, record) = load_from(&self.store, bundle, self.device, self.threads);
             Self {
                 model,
                 record,
@@ -605,15 +610,26 @@ pub mod test_utils {
         drafter: &std::path::Path,
         threads: std::num::NonZeroU32,
     ) -> ModelBesideDrafter {
+        let device = ComputeDevice::Cpu { repack: true };
+        load_model_beside_drafter_on(device, model, drafter, threads)
+    }
+
+    pub fn load_model_beside_drafter_on(
+        device: ComputeDevice,
+        model: &std::path::Path,
+        drafter: &std::path::Path,
+        threads: std::num::NonZeroU32,
+    ) -> ModelBesideDrafter {
         let store = signed_store_with(model, &[(drafter, anet_trust::DRAFTER_FILE_NAME)]);
         let bundle = store
             .store
             .verified_bundle(store.digest)
             .unwrap_or_else(|e| panic!("Failed to verify the bundle with a drafter: {e:?}"));
-        let (model, record) = load_from(&store, bundle, threads);
+        let (model, record) = load_from(&store, bundle, device, threads);
         ModelBesideDrafter {
             model,
             record,
+            device,
             threads,
             store,
             _folder: None,
@@ -623,12 +639,13 @@ pub mod test_utils {
     fn load_from(
         store: &TestStore,
         bundle: anet_trust::VerifiedBundle,
+        device: ComputeDevice,
         threads: std::num::NonZeroU32,
     ) -> (Arc<Model>, LoadRecord) {
         let (model, record) = load_unrecorded(
             &store.access.product,
             bundle,
-            ComputeDevice::Cpu { repack: true },
+            device,
             threads,
             &test_budget(),
         )
