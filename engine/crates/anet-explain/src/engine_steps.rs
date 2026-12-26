@@ -228,6 +228,13 @@ impl EngineThread<'_> {
                     drafted: u64::from(drafted),
                     accepted: u64::from(read.accepted_drafts),
                 };
+                debug!(
+                    request = entry.request.0,
+                    drafts.drafted,
+                    drafts.accepted,
+                    from_the_drafter = draft.is_from_the_drafter(),
+                    "Drafts judged"
+                );
                 self.stats.drafted_tokens += drafts.drafted;
                 self.stats.accepted_draft_tokens += drafts.accepted;
                 if draft.is_from_the_drafter() {

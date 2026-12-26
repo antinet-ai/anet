@@ -57,6 +57,8 @@ pub(super) struct Written {
     pub(super) chosen: Vec<LmToken>,
     pub(super) scores: Vec<Vec<f32>>,
     pub(super) steps: Vec<Step>,
+    /// Whether the drafter failed for the answer, seen after each step.
+    pub(super) drafter_failed: bool,
 }
 
 impl Written {
@@ -155,7 +157,9 @@ pub(super) fn write(
     let mut last = engine.thread.stats;
     let mut text_length = prompt.len();
     let mut steps = Vec::new();
+    let mut drafter_failed = false;
     while engine.thread.step() {
+        drafter_failed |= engine.thread.context.drafter_failed_for(0);
         let stats = engine.thread.stats;
         if stats.decode_turns > last.decode_turns {
             let drafted = stats.drafted_tokens - last.drafted_tokens;
@@ -189,5 +193,6 @@ pub(super) fn write(
         chosen: recording.chosen,
         scores: recording.scores,
         steps,
+        drafter_failed,
     }
 }

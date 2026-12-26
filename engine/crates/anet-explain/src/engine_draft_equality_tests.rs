@@ -233,9 +233,9 @@ fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared
         assert_eq!(beside.prompt, plain.prompt);
         assert_eq!(beside.chosen, plain.chosen);
         assert_eq!(plain.refused_drafts(), 0);
-        let context = &drafted.thread.context;
-        assert!(context.has_drafter(), "the drafter was freed");
-        assert!(!context.drafter_failed_for(0), "the drafter failed");
+        let has_drafter = drafted.thread.context.has_drafter();
+        assert!(has_drafter, "the drafter was freed");
+        assert!(!beside.drafter_failed, "the drafter failed");
         let mut largest_here = 0.0f32;
         for (position, (one, other)) in plain.scores.iter().zip(&beside.scores).enumerate() {
             largest_here = largest_here.max(largest_difference(one, other));
