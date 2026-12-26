@@ -17,6 +17,9 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[path = "vision/leaving.rs"]
+mod leaving;
+
 const VISION_MODEL_VARIABLE: &str = "ANET_TEST_VISION_MODEL";
 
 fn vision_model_path() -> PathBuf {
@@ -91,11 +94,15 @@ fn load(opened: &OpenedSite, digest: Sha256Digest) -> Result<Model, LoadModelErr
 
 /// A 32 by 32 gradient, the same bytes every run.
 fn image() -> MediaItem {
+    image_with_blue(128)
+}
+
+fn image_with_blue(blue: u8) -> MediaItem {
     let side = 32u32;
     let mut rgb = Vec::with_capacity((side * side * 3) as usize);
     for y in 0..side {
         for x in 0..side {
-            rgb.extend_from_slice(&[(x * 8) as u8, (y * 8) as u8, 128]);
+            rgb.extend_from_slice(&[(x * 8) as u8, (y * 8) as u8, blue]);
         }
     }
     MediaItem {
@@ -109,13 +116,22 @@ fn image() -> MediaItem {
 }
 
 fn engine(model: Arc<Model>, context_cells: u32) -> ModelEngine {
+    engine_with_store(model, context_cells, 0, 0)
+}
+
+fn engine_with_store(
+    model: Arc<Model>,
+    context_cells: u32,
+    stored_prefixes: u32,
+    prefix_store_bytes: u64,
+) -> ModelEngine {
     ModelEngine::start(
         model,
         EngineSettings {
             context_cells,
             sequence_count: NonZeroU32::MIN,
-            stored_prefixes: 0,
-            prefix_store_bytes: 0,
+            stored_prefixes,
+            prefix_store_bytes,
             max_waiting: 4,
             waiting_limit: std::time::Duration::from_secs(30),
             output_reserve_cells: 6,

@@ -570,3 +570,6 @@ mod long_completion_tests;
 
 #[path = "engine_leaving_tests.rs"]
 mod leaving_tests;
+
+#[path = "engine_stopped_answer_tests.rs"]
+mod stopped_answer_tests;
