@@ -36,7 +36,10 @@ fn config(site: &Site) -> ServeConfig {
     config
 }
 
-async fn engineer(site: &Site) -> Client {
+/// Signed in on a connection of its own. An upload may be refused before all
+/// of it was read, which ends the connection it came on and the sign-in with
+/// it, so a test asks for another one after every refused upload.
+async fn connect_engineer(site: &Site) -> Client {
     let options = ConnectOptions {
         socket: Some(site.socket_path.clone()),
         ..ConnectOptions::default()
@@ -135,7 +138,7 @@ async fn loaded_status(connection: &mut Connection) -> Value {
 async fn a_stored_model_gets_a_drafter_and_keeps_the_version_before() {
     let site = site_with(|_| {});
     let running = Running::start(config(&site)).await;
-    let mut client = engineer(&site).await;
+    let mut client = connect_engineer(&site).await;
     let sha256 = digest_of(&site.model_path);
     let first = import(&mut client, &site.model_path, None, pulled(&sha256, None))
         .await
@@ -190,6 +193,7 @@ async fn a_stored_model_gets_a_drafter_and_keeps_the_version_before() {
     // Nor is anything made of it: the result would replace what is served.
     let refused = client.import_drafter(&addition).await.unwrap_err();
     assert!(refused.to_string().contains("newer version"), "{refused}");
+    let mut client = connect_engineer(&site).await;
     assert_eq!(listed(&mut client).await["digest"], after["digest"]);
 
     // The bundle that answers now has its drafter.
@@ -208,11 +212,12 @@ async fn a_stored_model_gets_a_drafter_and_keeps_the_version_before() {
 async fn a_drafter_that_was_not_named_is_not_stored() {
     let site = site_with(|_| {});
     let running = Running::start(config(&site)).await;
-    let mut client = engineer(&site).await;
+    let mut client = connect_engineer(&site).await;
     let sha256 = digest_of(&site.model_path);
     let other = "f".repeat(64);
     for source in [pulled(&sha256, Some(&other)), pulled(&sha256, None)] {
         let drafter = Some(site.model_path.clone());
+        let mut client = connect_engineer(&site).await;
         import(&mut client, &site.model_path, drafter, source)
             .await
             .unwrap_err();
@@ -230,7 +235,8 @@ async fn a_drafter_that_was_not_named_is_not_stored() {
         (pulled(&other, Some(&sha256)), "the pulled model's SHA-256"),
         (pulled(&sha256, None), "does not name"),
     ] {
-        let refused = client
+        let refused = connect_engineer(&site)
+            .await
             .import_drafter(&DrafterImport {
                 bundle: before["digest"].as_str().unwrap().to_string(),
                 drafter: site.model_path.clone(),
@@ -276,7 +282,7 @@ async fn a_site_that_loads_no_drafter_says_so_before_and_after() {
             cgroup_directory: None,
         });
         let running = Running::start(config).await;
-        let mut client = engineer(&site).await;
+        let mut client = connect_engineer(&site).await;
         let sha256 = digest_of(&site.model_path);
         let drafter = Some(site.model_path.clone());
         import(
@@ -312,7 +318,7 @@ async fn a_site_that_loads_no_drafter_says_so_before_and_after() {
 async fn each_caller_is_told_of_its_own_drafting() {
     let site = site_with(|_| {});
     let running = Running::start(config(&site)).await;
-    let mut client = engineer(&site).await;
+    let mut client = connect_engineer(&site).await;
     let sha256 = digest_of(&site.model_path);
     let drafter = Some(site.model_path.clone());
     import(

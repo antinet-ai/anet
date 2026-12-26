@@ -74,11 +74,13 @@ fn dense_rows_side_by_side_equal_rows_multiplied_alone() {
     let mut numbers = NumberSource(0x5851_F42D_4C95_7F2D);
     let width = usize::try_from(INPUT_WIDTH).expect("a count");
     let out_width = usize::try_from(OUTPUT_WIDTH).expect("a count");
+    let Some(buffer_type) = backend.repack_buffer_type() else {
+        println!("this build packs no weights");
+        return;
+    };
     let mut types_checked = 0;
     for (weight_type, estimator_type) in WEIGHT_TYPES {
-        let weights = backend.repack_buffer_type().and_then(|buffer_type| {
-            RepackedExperts::of_type(buffer_type, weight_type, 1, &mut numbers)
-        });
+        let weights = RepackedExperts::of_type(buffer_type, weight_type, 1, &mut numbers);
         let Some(weights) = weights else {
             println!("{estimator_type:?}: this build has no kernel for it");
             continue;
@@ -105,6 +107,7 @@ fn dense_rows_side_by_side_equal_rows_multiplied_alone() {
         types_checked += 1;
     }
     println!("{types_checked} packed weight types checked");
+    assert!(types_checked > 0, "no weight type was packed");
 }
 
 #[test]
