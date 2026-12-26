@@ -1,0 +1,26 @@
+{
+  "questions": [
+    "Write a Python function that merges overlapping time intervals given as a list of (start, end) tuples, with a docstring and three unit tests.",
+    "Write a TypeScript class for a least-recently-used cache with get, set and delete, and explain nothing.",
+    "Write a Rust function that reads a CSV file and returns the sum of a named column, with a typed error for every failure.",
+    "Write a SQL schema for a small library with books, members and loans, then a query that lists overdue loans with the member's name.",
+    "Make remove raise a KeyError when the name is not in the cart. Return the whole code and nothing else.\n\n```\nclass Cart:\n    def __init__(self):\n        self.items = []\n\n    def add(self, name, price, count):\n        self.items.append({\"name\": name, \"price\": price, \"count\": count})\n\n    def remove(self, name):\n        for item in self.items:\n            if item[\"name\"] == name:\n                self.items.remove(item)\n\n    def total(self):\n        total = 0\n        for item in self.items:\n            total = total + item[\"price\"] * item[\"count\"]\n        return total\n```",
+    "Turn var into const or let, and skip empty lines in parseFile. Return the whole code and nothing else.\n\n```\nfunction parseLine(line) {\n  var parts = line.split(\",\");\n  var result = {};\n  result.id = parts[0];\n  result.name = parts[1];\n  result.amount = parts[2];\n  result.date = parts[3];\n  return result;\n}\n\nfunction parseFile(text) {\n  var lines = text.split(\"\\n\");\n  var results = [];\n  for (var i = 0; i < lines.length; i++) {\n    results.push(parseLine(lines[i]));\n  }\n  return results;\n}\n```",
+    "Open the files with a with statement so that they are always closed. Return the whole code and nothing else.\n\n```\ndef load_settings(path):\n    file = open(path)\n    text = file.read()\n    settings = json.loads(text)\n    host = settings[\"host\"]\n    port = settings[\"port\"]\n    timeout = settings[\"timeout\"]\n    return host, port, timeout\n\ndef save_settings(path, host, port, timeout):\n    settings = {\"host\": host, \"port\": port, \"timeout\": timeout}\n    file = open(path, \"w\")\n    file.write(json.dumps(settings))\n```",
+    "Use the entry API in count_words. Return the whole code and nothing else.\n\n```\nfn count_words(text: &str) -> HashMap<String, usize> {\n    let mut counts = HashMap::new();\n    for word in text.split_whitespace() {\n        let word = word.to_string();\n        if counts.contains_key(&word) {\n            let count = counts.get(&word).unwrap() + 1;\n            counts.insert(word, count);\n        } else {\n            counts.insert(word, 1);\n        }\n    }\n    counts\n}\n\nfn longest_word(text: &str) -> String {\n    let mut longest = String::new();\n    for word in text.split_whitespace() {\n        if word.len() > longest.len() {\n            longest = word.to_string();\n        }\n    }\n    longest\n}\n```",
+    "Explain in plain words why bread dough rises, and what goes wrong when it is left too long.",
+    "Write a short, polite email asking a supplier to confirm the delivery date of an order that is two weeks late.",
+    "Describe a walk through a harbour town early in the morning, in two paragraphs.",
+    "Compare renting and buying a home for someone who may move within five years.",
+    "Extract the order: Hello, this is Maria Lopez. Please send me 12 oak shelves at 34.50 each, 4 steel brackets at 7.25 each and 2 tins of wood oil at 18 each, by 14 March 2027. Leave the parcel with the neighbour if nobody is home.",
+    "Extract the order: Bakery Nord needs 25 bags of rye flour at 21.90, 10 bags of sugar at 16.40, 6 boxes of yeast at 9.75 and 3 rolls of baking paper at 12.10 by 2 February 2027. Deliver before seven in the morning at the back door.",
+    "List what to prepare before moving a small office to a new building.",
+    "List the first improvements to make to a slow website.",
+    "Find every place in the src folder that uses the text 'connect_timeout', only in Rust and TOML files.",
+    "Book a 45 minute design review on 18 January 2027 at 14:00 with ana@example.com and joe@example.com, and say in the description that we go through the new settings page."
+  ],
+  "texts_to_continue": [
+    "def is_leap_year(year):\n    \"\"\"Return whether the year has 366 days.\"\"\"\n",
+    "The first railway of the valley was built for the quarry. It carried stone in the morning and, from 1891 on, passengers in the afternoon. "
+  ]
+}

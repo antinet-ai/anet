@@ -144,6 +144,8 @@ async fn a_stored_model_gets_a_drafter_and_keeps_the_version_before() {
     assert!(before["drafter"]["sha256"].is_null(), "{before}");
     assert!(before["drafter"]["room"]["free_bytes"].as_u64().unwrap() > 0);
 
+    let mut product = running.connect().await;
+    answer(&mut product, "Say hello.", 8).await;
     let addition = DrafterImport {
         bundle: before["digest"].as_str().unwrap().to_string(),
         drafter: site.model_path.clone(),
@@ -172,10 +174,23 @@ async fn a_stored_model_gets_a_drafter_and_keeps_the_version_before() {
     assert!(pulls[0]["fields"]["drafter_sha256"].is_null());
     assert_eq!(pulls[1]["fields"]["drafter_sha256"], sha256.as_str());
 
-    let mut product = running.connect().await;
+    // The version before is still loaded, so it cannot be removed.
+    let mut engineer = running.connect().await;
+    engineer.login("engineer").await;
+    let first_bundle = format!("/v1/bundles/{}", first["digest"].as_str().unwrap());
+    let (status, body) = engineer.request("DELETE", &first_bundle, None).await;
+    assert_eq!(status, 409, "{body}");
+    let unload = Some(json!({ "model": NAME }));
+    let (status, body) = engineer.request("POST", "/v1/models/unload", unload).await;
+    assert_eq!(status, 200, "{body}");
     answer(&mut product, "Say hello.", 8).await;
     let status = loaded_status(&mut product).await;
     assert_eq!(status["drafter"]["state"], "loaded", "{status}");
+
+    // Nor is anything made of it: the result would replace what is served.
+    let refused = client.import_drafter(&addition).await.unwrap_err();
+    assert!(refused.to_string().contains("newer version"), "{refused}");
+    assert_eq!(listed(&mut client).await["digest"], after["digest"]);
 
     // The bundle that answers now has its drafter.
     let again = DrafterImport {

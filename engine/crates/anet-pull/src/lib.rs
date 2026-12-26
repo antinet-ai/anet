@@ -16,7 +16,7 @@ mod reference;
 mod test_files;
 
 pub use download::{Progress, download};
-pub use fetch::Admission;
+pub use fetch::{Admission, discard};
 pub use https::HttpsClient;
 pub use hub::resolve_hub;
 pub use reference::ModelReference;

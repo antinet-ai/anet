@@ -302,3 +302,24 @@ async fn a_finished_file_is_hashed_and_used_again() {
     assert_eq!(std::fs::read(&path).unwrap(), line.file);
     assert_eq!(line.asked_from(), [0, 0]);
 }
+
+/// What a pull leaves out it leaves nowhere, unless another pull is at it.
+#[test]
+fn what_is_discarded_leaves_nothing_but_another_pulls_file() {
+    let staging = tempfile::tempdir().unwrap();
+    let pinned = pinned_as(b"a drafter");
+    let [partial, checked] = ["partial", "gguf"]
+        .map(|ending| staging.path().join(format!("{}.{ending}", pinned.sha256)));
+    let other = staging.path().join("other.gguf");
+    for path in [&partial, &checked, &other] {
+        std::fs::write(path, b"bytes").unwrap();
+    }
+    let under_way = std::fs::File::open(&partial).unwrap();
+    under_way.lock().unwrap();
+    discard(&pinned, staging.path()).unwrap();
+    assert!(partial.exists() && !checked.exists());
+    drop(under_way);
+    discard(&pinned, staging.path()).unwrap();
+    assert!(!partial.exists() && other.exists());
+    discard(&pinned, staging.path()).unwrap();
+}

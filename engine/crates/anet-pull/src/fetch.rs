@@ -131,6 +131,32 @@ async fn finished_earlier(
     Ok(None)
 }
 
+/// Removes what earlier pulls left of `pinned` in `staging`, unless another
+/// pull is fetching it now.
+pub fn discard(pinned: &PinnedFile, staging: &Path) -> Result<(), PullError> {
+    for ending in ["partial", "gguf"] {
+        let path = staging.join(format!("{}.{ending}", pinned.sha256));
+        let failed = |source| PullError::Io {
+            path: path.clone(),
+            source,
+        };
+        let file = match std::fs::OpenOptions::new().write(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(failed(error)),
+        };
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => continue,
+            Err(std::fs::TryLockError::Error(error)) => return Err(failed(error)),
+        }
+        // Windows removes no file that is open.
+        drop(file);
+        std::fs::remove_file(&path).map_err(failed)?;
+    }
+    Ok(())
+}
+
 /// Removes `path` because of `cause` and answers with it, naming a file
 /// that could not be removed beside it.
 pub(crate) async fn remove_file(cause: PullError, path: PathBuf) -> PullError {

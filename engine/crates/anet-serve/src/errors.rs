@@ -164,6 +164,8 @@ pub enum ServeError {
     TypedImportRefused(String),
     #[error("The model import was refused: {0}")]
     ModelImportRefused(String),
+    #[error("{0} has a newer version in the store than the one this request names; pull it again")]
+    NotTheServedVersion(String),
     #[error("Another model is being imported; try again when it is done")]
     ModelImportBusy,
     #[error("The bundle is refused: {0}")]
@@ -355,6 +357,7 @@ impl ServeError {
                 | AccessError::TooManyConnections(_),
             )
             | ServeError::AccountsOnPersonalSite
+            | ServeError::NotTheServedVersion(_)
             | ServeError::EditorPortTaken(_) => 409,
             ServeError::EditorPortNotAllowed(_) => 400,
             ServeError::EditorBodyLate(_) => 408,
@@ -598,6 +601,7 @@ impl ServeError {
             ServeError::TypedBundle(_) => "typed_bundle",
             ServeError::TypedImportRefused(_) => "typed_import_refused",
             ServeError::ModelImportRefused(_) => "model_import_refused",
+            ServeError::NotTheServedVersion(_) => "not_the_served_version",
             ServeError::ModelImportBusy => "model_import_in_progress",
             ServeError::BundleRefused(_) => "bundle_refused",
             ServeError::BundleTooLarge { .. } => "body_too_large",

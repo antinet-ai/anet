@@ -553,6 +553,10 @@ mod drafter_room_tests;
 mod draft_cut_tests;
 
 #[cfg(test)]
+#[path = "engine_draft_equality_tests.rs"]
+mod draft_equality_tests;
+
+#[cfg(test)]
 #[path = "engine_draft_rules_tests.rs"]
 mod draft_rules_tests;
 

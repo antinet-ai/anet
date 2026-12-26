@@ -86,7 +86,12 @@ pub fn check_reranker_header(header: &GgufHeader) -> Result<(), ServeError> {
 pub fn check_drafter(model: &GgufHeader, drafter: &Path) -> Result<(), ServeError> {
     let header = anet_gguf::read(drafter)
         .map_err(|error| refused(format!("the drafter is not a GGUF file: {error}")))?;
-    drafter_kind(model, &header)
+    check_drafter_header(model, &header)
+}
+
+/// As [`check_drafter`], for a drafter of which only the header arrived.
+pub fn check_drafter_header(model: &GgufHeader, drafter: &GgufHeader) -> Result<(), ServeError> {
+    drafter_kind(model, drafter)
         .map(drop)
         .map_err(|error| refused(format!("the drafter cannot draft for the model: {error}")))
 }

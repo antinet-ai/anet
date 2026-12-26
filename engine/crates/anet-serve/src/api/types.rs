@@ -510,8 +510,11 @@ pub struct StatusResponse {
     /// a pull as the service will (specs/0161, PFR-3).
     pub load: crate::fit::LoadSettings,
     /// What the store's disk has free, so the command knows whether it holds
-    /// a drafter beside the model (specs/0174, DRM-24).
-    pub store_free_bytes: u64,
+    /// a drafter beside the model (specs/0174, DRM-24); `None` where the
+    /// disk could not be measured.
+    pub store_free_bytes: Option<u64>,
+    /// The most bytes the files of one imported model may have.
+    pub model_max_import_bytes: u64,
     /// The signed release the service runs from; `None` for a development
     /// build (specs/0156, CMD-15).
     pub release: Option<u64>,

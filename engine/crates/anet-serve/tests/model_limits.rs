@@ -155,7 +155,8 @@ async fn a_loaded_model_keeps_its_limits_until_it_is_loaded_again() {
     let mut engineer = as_person(&running, "engineer").await;
     let path = limits_path(MODEL_NAME);
     let agent = limits(8192, 1024, 100, 40);
-    let site_limits = details(&mut engineer, MODEL_NAME).await["limits"].clone();
+    let before = details(&mut engineer, MODEL_NAME).await;
+    let site_limits = before["limits"].clone();
     let load = || Some(json!({ "model": MODEL_NAME }));
 
     let (status, body) = admin.request("PUT", &path, Some(agent.clone())).await;
@@ -172,6 +173,10 @@ async fn a_loaded_model_keeps_its_limits_until_it_is_loaded_again() {
     let served = details(&mut engineer, MODEL_NAME).await;
     assert_eq!(served["limits"], agent);
     assert_eq!(served["limits_when_loaded_again"], site_limits);
+    assert_eq!(
+        served["drafter"]["room"], before["drafter"]["room"],
+        "a drafter is loaded with the next load"
+    );
     let (_, body) = engineer.request("POST", "/v1/models/load", load()).await;
     assert_eq!(body["limits"], agent, "a loaded model is left as it is");
 

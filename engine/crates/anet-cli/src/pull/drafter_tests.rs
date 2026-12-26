@@ -84,26 +84,29 @@ fn a_held_model_is_up_to_date_where_no_drafter_is_loaded() {
     }
 }
 
+/// What is wanted where the catalog names [`drafter`] for x86-64 CPUs only.
 fn wanted_with(arguments: &[&str], status: &Value) -> Option<PinnedFile> {
     let arguments: Vec<String> = arguments.iter().map(|text| text.to_string()).collect();
     let options = Options::parse(&arguments).unwrap();
-    let reference = ModelReference::parse("qwen3:4b").unwrap();
-    wanted(&options, &reference, status).unwrap()
+    wanted_of(&options, status, |machine| {
+        Ok((machine == MachineKind::X86_64Cpu).then(drafter))
+    })
+    .unwrap()
 }
 
 /// DRM-19 to DRM-21 and DRM-46: what the release's catalog names for a kind
 /// of machine is wanted there, and nowhere else.
 #[test]
 fn the_catalogs_drafter_is_wanted_unless_the_person_or_the_site_wants_none() {
-    let reference = ModelReference::parse("qwen3:4b").unwrap();
-    for machine in [MachineKind::X86_64Cpu, MachineKind::Cuda] {
-        let named = anet_pull::drafter_for(&reference, machine).unwrap();
-        let status = json!({ "load": { "machine": machine } });
-        assert_eq!(wanted_with(&["qwen3:4b"], &status), named);
-        assert_eq!(wanted_with(&["qwen3:4b", "--no-drafter"], &status), None);
-        let workers = json!({ "load": { "machine": machine }, "runs_models_in_workers": true });
-        assert_eq!(wanted_with(&["qwen3:4b"], &workers), None);
-    }
+    let on = |machine: &str| json!({ "load": { "machine": machine } });
+    let status = on("x86-64-cpu");
+    assert_eq!(wanted_with(&["qwen3:4b"], &status), Some(drafter()));
+    assert_eq!(wanted_with(&["qwen3:4b", "--no-drafter"], &status), None);
+    assert_eq!(wanted_with(&["qwen3:4b"], &on("cuda")), None);
+    assert_eq!(wanted_with(&["qwen3:4b"], &on("a-later-kind")), None);
+    let mut workers = status;
+    workers["runs_models_in_workers"] = json!(true);
+    assert_eq!(wanted_with(&["qwen3:4b"], &workers), None);
 }
 
 #[test]
@@ -119,6 +122,51 @@ fn a_service_from_before_drafters_is_sent_none() {
         serde_json::from_value(stated).unwrap()
     };
     assert_eq!(settings.machine, None);
+}
+
+/// DRM-24: the site's limit and the store's disk are asked before anything
+/// is fetched, and the disk keeps some room for everything else.
+#[test]
+fn a_drafter_the_service_would_not_take_is_left_out_with_the_reason() {
+    let needs = StoreNeeds {
+        import_bytes: 3 << 30,
+        disk_bytes: 6 << 30,
+    };
+    let status = |free: Option<u64>, limit: u64| json!({ "store_free_bytes": free, "model_max_import_bytes": limit });
+    let enough = (6 << 30) + KEPT_FREE_BYTES;
+    assert_eq!(needs.check(&status(Some(enough), 3 << 30), 0), Ok(()));
+    let refused = |status: &Value, still_to_come| needs.check(status, still_to_come).unwrap_err();
+    assert_eq!(
+        refused(&status(Some(enough), 3 << 30), 1),
+        "the store's disk needs 7169 MiB for it and has 7168 MiB free"
+    );
+    assert_eq!(
+        refused(&status(Some(u64::MAX), (3 << 30) - 1), 0),
+        "with it the model has 3072 MiB, and the site takes 3071 MiB (model_max_import_bytes)"
+    );
+    assert!(refused(&status(None, u64::MAX), 0).contains("could not measure"));
+}
+
+/// Where the drafter is published decides nothing about the model; a fault
+/// of this machine does.
+#[test]
+fn a_drafter_that_cannot_be_had_does_not_fail_the_pull() {
+    let gone = PullError::Status {
+        url: "https://hub.example/d".to_string(),
+        status: 404,
+    };
+    let changed = PullError::Digest {
+        expected: "a".to_string(),
+        actual: "b".to_string(),
+    };
+    for error in [gone, changed] {
+        assert!(is_about_the_source(&error), "{error}");
+    }
+    let here = PullError::Io {
+        path: PathBuf::from("d.partial"),
+        source: std::io::Error::other("the disk failed"),
+    };
+    assert!(!is_about_the_source(&here));
 }
 
 /// DRM-24: a person reads how much is needed and how much there is.

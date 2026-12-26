@@ -85,13 +85,21 @@ pub struct LoadSettings {
     #[serde(default)]
     pub gpu: Option<GpuTraits>,
     /// What models run on here, where drafters are measured on it
-    /// (specs/0174, DRM-19).
-    #[serde(default)]
+    /// (specs/0174, DRM-19). A kind this release does not know has none.
+    #[serde(default, deserialize_with = "known_machine")]
     pub machine: Option<MachineKind>,
     /// Whether the store of finished prompts takes what one context of the
     /// model needs, because the site set no size for it (specs/0077).
     #[serde(default)]
     pub prefix_store_follows_the_model: bool,
+}
+
+fn known_machine<'de, D>(stated: D) -> Result<Option<MachineKind>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let kind = Option::<String>::deserialize(stated)?;
+    Ok(kind.and_then(|kind| serde_json::from_value(kind.into()).ok()))
 }
 
 /// What a model's bundle holds beside its weight files.
@@ -367,6 +375,20 @@ impl LoadSettings {
                 .saturating_sub(reservation.kept())
                 .saturating_sub(store_bytes),
         })
+    }
+
+    /// What a drafter would find beside the model once it is loaded with
+    /// these settings.
+    pub fn room_in_the_next_load(
+        &self,
+        header: &GgufHeader,
+        companions: Companions,
+        budget_bytes: u64,
+    ) -> Result<RoomForDrafter, MemoryError> {
+        let precision = self
+            .outlook(header, companions, budget_bytes)?
+            .listed_precision();
+        self.room_for_drafter(header, companions, precision, budget_bytes)
     }
 
     fn drafter_place(&self, room: &RoomForDrafter) -> DrafterPlace<'_> {

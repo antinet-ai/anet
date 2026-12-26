@@ -631,6 +631,7 @@ impl Engine for StubEngine {
         if *self.loaded.lock().unwrap() {
             vec![LoadedSummary {
                 name: MODEL.to_string(),
+                digest: Sha256Digest::of_bytes(MODEL.as_bytes()),
                 in_flight: 0,
                 idle: Duration::ZERO,
                 pinned: false,

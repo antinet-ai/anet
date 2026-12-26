@@ -181,6 +181,8 @@ pub struct EmbeddingBatch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadedSummary {
     pub name: String,
+    /// The loaded bundle, which need not be the listed version of the name.
+    pub digest: Sha256Digest,
     pub in_flight: u32,
     pub idle: Duration,
     /// Held by a loaded task, so never unloaded for idleness or room
@@ -1044,19 +1046,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
 
     /// The language-model bundles by name, highest version per name.
     fn catalogue(&self, session: &Session) -> Result<Vec<(String, BundleSummary)>, ServeError> {
-        let mut by_name: HashMap<String, BundleSummary> = HashMap::new();
-        for summary in self.store.list(session)? {
-            if !summary.role.is_language_model() && !summary.role.is_micro_chat() {
-                continue;
-            }
-            let name = model_name(&summary.entry);
-            match by_name.get(&name) {
-                Some(existing) if existing.version >= summary.version => {}
-                _ => {
-                    by_name.insert(name, summary);
-                }
-            }
-        }
+        let by_name = served_versions(self.store.list(session)?);
         let mut entries: Vec<(String, BundleSummary)> = by_name.into_iter().collect();
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(entries)
@@ -1073,11 +1063,13 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             .into_iter()
             .find(|(candidate, _)| candidate == name)
             .ok_or_else(|| ServeError::UnknownModel(name.to_string()))?;
-        self.info_of(name, summary, false, None, settings)
+        self.info_of(name, summary, false, None, settings, settings)
     }
 
     /// The listing's view of one bundle, with the estimate of what loading
-    /// it at `settings`, the model's own, reserves (MEM-10).
+    /// it at `settings`, the model's own, reserves (MEM-10). A drafter is
+    /// loaded with the next load, so its room follows from
+    /// `when_loaded_again`.
     fn info_of(
         &self,
         name: &str,
@@ -1085,6 +1077,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         loaded: bool,
         report: Option<CacheReport>,
         settings: &ServeSettings,
+        when_loaded_again: &ServeSettings,
     ) -> Result<ModelInfo, ServeError> {
         if summary.role.is_micro_chat() {
             return Ok(board_model_info(name, summary, loaded));
@@ -1154,8 +1147,8 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             let budget_bytes = self.runtime.budget_bytes();
             let drafter = StoredDrafter {
                 digest: summary.drafter_digest,
-                room: load_settings
-                    .room_for_drafter(&header, companions, precision, budget_bytes)
+                room: LoadSettings::of(when_loaded_again, self.weight_reading())
+                    .room_in_the_next_load(&header, companions, budget_bytes)
                     .map_err(unreadable)?,
             };
             (bytes, megabytes, Some(cache), Some(drafter))
@@ -1640,6 +1633,25 @@ fn projector_media(path: &Path) -> Result<Vec<&'static str>, anet_gguf::GgufErro
     Ok(media)
 }
 
+/// The bundle served under each name: of the language models among
+/// `bundles`, the one with the highest version.
+pub(crate) fn served_versions(bundles: Vec<BundleSummary>) -> HashMap<String, BundleSummary> {
+    let mut by_name: HashMap<String, BundleSummary> = HashMap::new();
+    for summary in bundles {
+        if !summary.role.is_language_model() && !summary.role.is_micro_chat() {
+            continue;
+        }
+        let name = model_name(&summary.entry);
+        match by_name.get(&name) {
+            Some(existing) if existing.version >= summary.version => {}
+            _ => {
+                by_name.insert(name, summary);
+            }
+        }
+    }
+    by_name
+}
+
 /// The name a bundle is served under: its entry file without the
 /// extension, as `anet import --name` writes it.
 pub fn model_name(entry: &str) -> String {
@@ -1677,11 +1689,20 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
                 .get(&name)
                 .filter(|_| is_loaded)
                 .and_then(|model| model.runtime_model.cache());
+            let when_loaded_again = site.clone().for_model(&name);
             let settings = match loaded_limits {
                 Some(limits) => site.clone().with_limits(limits),
-                None => site.clone().for_model(&name),
+                None => when_loaded_again.clone(),
             };
-            match self.info_of(&name, summary, is_loaded, report, &settings) {
+            let info = self.info_of(
+                &name,
+                summary,
+                is_loaded,
+                report,
+                &settings,
+                &when_loaded_again,
+            );
+            match info {
                 Ok(info) => models.push(info),
                 Err(
                     error @ (ServeError::Estimate { .. }
@@ -2009,6 +2030,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             .iter()
             .map(|(name, model)| LoadedSummary {
                 name: name.clone(),
+                digest: model.info.digest,
                 in_flight: model.in_flight.load(Ordering::SeqCst),
                 idle: model.idle().unwrap_or(Duration::ZERO),
                 pinned: model.pinned(),

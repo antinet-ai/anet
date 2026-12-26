@@ -8,7 +8,7 @@ use super::model_import::{MODEL_IMPORT_HEADER_BYTES, record_pull};
 use super::pull_check::{self, PullSource};
 use super::types::ImportResponse;
 use super::{AppState, model_kind};
-use crate::engine::model_name;
+use crate::engine::{model_name, served_versions};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use anet_trust::errors::StoreError;
@@ -63,9 +63,15 @@ pub(super) async fn import(
         ServeError::ModelImportRefused,
     )
     .await?;
-    let held = held_model(&state.store, &session, &description.bundle)?;
-    let name = model_name(&held.entry);
     let source = description.source;
+    let held = match held_model(&state.store, &session, &description.bundle) {
+        Ok(held) => held,
+        Err(error) => {
+            record_pull(&state, &session, &source, &description.bundle, Err(&error))?;
+            return Err(state.settle(&connection, error).into());
+        }
+    };
+    let name = model_name(&held.entry);
     let staging = crate::service::StagingDirectory::create(&state.import_directory)?;
     let outcome = async {
         let settings = state.settings();
@@ -110,11 +116,26 @@ fn held_model(
     let digest: Sha256Digest = bundle
         .parse()
         .map_err(|error| refused(format!("the bundle to add the drafter to: {error}")))?;
-    store
-        .list(session)?
-        .into_iter()
+    served_bundle(store.list(session)?, digest)
+}
+
+/// The bundle with `digest`, if it is the one its name is served from. The
+/// next version made of any other would take the served one's place.
+fn served_bundle(
+    bundles: Vec<BundleSummary>,
+    digest: Sha256Digest,
+) -> Result<BundleSummary, ServeError> {
+    let asked = bundles
+        .iter()
         .find(|held| held.digest == digest)
-        .ok_or_else(|| StoreError::BundleNotFound(digest).into())
+        .cloned()
+        .ok_or(StoreError::BundleNotFound(digest))?;
+    let name = model_name(&asked.entry);
+    match served_versions(bundles).remove(&name) {
+        Some(served) if served.digest != digest => Err(ServeError::NotTheServedVersion(name)),
+        // A role that is never served by name is refused by `check_held`.
+        _ => Ok(asked),
+    }
 }
 
 fn check_held(held: &BundleSummary, source: &PullSource) -> Result<(), ServeError> {
@@ -156,8 +177,8 @@ fn check_drafter(
 }
 
 /// Signs and imports the model with the drafter in `folder`. The version is
-/// above every one of the site's and above the held one, which another
-/// signer may have numbered higher: the listing shows the highest.
+/// above every one of the site's and above the served one, which another
+/// signer may have numbered higher.
 fn import_next_version(
     store: &ModelStore,
     session: &Session,
@@ -243,6 +264,31 @@ mod tests {
             refusal(|held| held.part_digests = vec![Sha256Digest::of_bytes(b"other")])
                 .contains("SHA-256")
         );
+    }
+
+    /// DRM-22: a model that was imported while the drafter was on its way
+    /// is not replaced by the one before it.
+    #[test]
+    fn only_the_served_version_of_a_name_gets_a_drafter() {
+        let of_version = |version: u64, entry: &str| BundleSummary {
+            digest: Sha256Digest::of_bytes(format!("{entry} {version}").as_bytes()),
+            version,
+            entry: entry.to_string(),
+            ..held()
+        };
+        let bundles = [
+            of_version(1, "m.gguf"),
+            of_version(9, "other.gguf"),
+            of_version(2, "m.gguf"),
+        ];
+        let served = |bundle: &BundleSummary| served_bundle(bundles.to_vec(), bundle.digest);
+        assert_eq!(served(&bundles[2]).unwrap().version, 2);
+        assert_eq!(served(&bundles[1]).unwrap().version, 9);
+        let refused = served(&bundles[0]).unwrap_err();
+        assert_eq!(refused.status(), 409);
+        assert!(refused.to_string().contains("newer version"), "{refused}");
+        let unknown = served(&of_version(3, "m.gguf")).unwrap_err();
+        assert_eq!(unknown.status(), 404);
     }
 
     #[test]

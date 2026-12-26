@@ -86,6 +86,9 @@ pub(super) fn bundles_in_use(
         .filter(|model| model.loaded)
         .map(|model| model.digest)
         .collect();
+    // The listing has the highest version of each name, and a model stays
+    // loaded after a higher one arrived.
+    in_use.extend(state.engine.loaded().into_iter().map(|model| model.digest));
     let typed_loaded: Vec<Sha256Digest> = state
         .typed
         .list(session)?

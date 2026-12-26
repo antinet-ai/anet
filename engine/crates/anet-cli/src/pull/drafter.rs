@@ -1,7 +1,7 @@
 //! The drafter `anet pull` brings with a model (specs/0174, DRM-20 to
 //! DRM-22, DRM-24 and DRM-46): a second, small model that lets the first
 //! answer faster, where the catalog names one for this kind of machine.
-//! A pull never fails for want of room for it; it goes on without.
+//! A pull never fails for want of it; it goes on without.
 
 use super::{
     Fit, Imported, fetch, model_source, remove_downloads, staging_folder, stored_as, was_judged,
@@ -16,6 +16,10 @@ use anet_serve::fit::{Companions, DrafterLeftOut, RoomForDrafter};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+/// What a disk keeps free beside a drafter, for the logs and records that
+/// are written on it.
+const KEPT_FREE_BYTES: u64 = 1 << 30;
+
 /// A drafter on this machine's disk, ready to be sent to the service.
 pub(super) struct FetchedDrafter {
     pub(super) pinned: PinnedFile,
@@ -29,16 +33,25 @@ pub(super) fn wanted(
     reference: &ModelReference,
     status: &Value,
 ) -> Result<Option<PinnedFile>, CliError> {
+    wanted_of(options, status, |machine| {
+        Ok(anet_pull::drafter_for(reference, machine)?)
+    })
+}
+
+fn wanted_of(
+    options: &Options,
+    status: &Value,
+    named_for: impl FnOnce(MachineKind) -> Result<Option<PinnedFile>, CliError>,
+) -> Result<Option<PinnedFile>, CliError> {
     if options.no_drafter || runs_workers(status) {
         return Ok(None);
     }
     // A service from before specs/0174 names no machine and adds no drafter
-    // to a model it holds.
-    let machine: Option<MachineKind> = serde_json::from_value(status["load"]["machine"].clone())
-        .map_err(|error| AnetError::Answer(format!("the service's kind of machine: {error}")))?;
-    match machine {
-        Some(machine) => Ok(anet_pull::drafter_for(reference, machine)?),
-        None => Ok(None),
+    // to a model it holds, and a later one may name a kind this command does
+    // not know.
+    match serde_json::from_value::<MachineKind>(status["load"]["machine"].clone()) {
+        Ok(machine) => named_for(machine),
+        Err(_) => Ok(None),
     }
 }
 
@@ -114,20 +127,20 @@ pub(super) async fn update_held(
     let model_bytes = model["bytes"]
         .as_u64()
         .ok_or_else(|| AnetError::Answer("a model is listed without its size".to_string()))?;
-    // The drafter arrives, and then the next version is made of a copy of
-    // each file.
-    let store_needs = model_bytes.saturating_add(drafter.size.saturating_mul(2));
+    let needs = StoreNeeds {
+        import_bytes: model_bytes.saturating_add(drafter.size),
+        // The drafter arrives, and then the next version is made of a copy
+        // of each file.
+        disk_bytes: model_bytes.saturating_add(drafter.size.saturating_mul(2)),
+    };
     let staging = staging_folder(options)?;
-    let Some(fetched) = fetch_where_it_fits(
-        client,
-        https,
-        &fit,
-        &room,
-        drafter,
-        store_needs,
-        (name, &staging),
-    )
-    .await?
+    let judged = |header: &GgufHeader, file_bytes| {
+        fit.load
+            .check_drafter(&room, header, file_bytes)
+            .map_err(|reason| in_mebibytes(&reason))
+    };
+    let Some(fetched) =
+        fetch_where_it_fits(client, https, &judged, drafter, &needs, (name, &staging)).await?
     else {
         eprintln!("anet: {name} is up to date");
         return Ok(());
@@ -137,8 +150,10 @@ pub(super) async fn update_held(
         remove_downloads(std::slice::from_ref(&fetched.path))?;
     }
     eprintln!(
-        "anet: {name} v{} has a drafter now, from {}; the version before it stays in the store",
-        imported?.version, fetched.pinned.repository
+        "anet: {name} v{} has a drafter now, from {}. A model that is loaded gets it when it is loaded again. The version before it stays in the store, {} MiB",
+        imported?.version,
+        fetched.pinned.repository,
+        model_bytes >> 20
     );
     Ok(())
 }
@@ -186,77 +201,104 @@ pub(super) async fn fetch_for_new(
         let metadata = std::fs::metadata(path).map_err(io_error("inspect", path))?;
         model_bytes = model_bytes.saturating_add(metadata.len());
     }
-    // The service takes the files in and then copies them into the store.
-    let store_needs = model_bytes.saturating_add(drafter.size).saturating_mul(2);
-    fetch_where_it_fits(
-        client,
-        https,
-        fit,
-        &room,
-        drafter,
-        store_needs,
-        (name, staging),
-    )
-    .await
+    let import_bytes = model_bytes.saturating_add(drafter.size);
+    let needs = StoreNeeds {
+        import_bytes,
+        // The service takes the files in and then copies them into the
+        // store.
+        disk_bytes: import_bytes.saturating_mul(2),
+    };
+    let judged = |drafter: &GgufHeader, file_bytes| {
+        model_kind::check_drafter_header(&header, drafter).map_err(|error| error.to_string())?;
+        fit.load
+            .check_drafter(&room, drafter, file_bytes)
+            .map_err(|reason| in_mebibytes(&reason))
+    };
+    fetch_where_it_fits(client, https, &judged, drafter, &needs, (name, staging)).await
 }
 
 fn room_beside(fit: &Fit, header: &GgufHeader) -> Result<RoomForDrafter, CliError> {
-    let companions = Companions::default();
     fit.load
-        .outlook(header, companions, fit.budget_bytes)
-        .and_then(|outlook| {
-            fit.load.room_for_drafter(
-                header,
-                companions,
-                outlook.listed_precision(),
-                fit.budget_bytes,
-            )
-        })
+        .room_in_the_next_load(header, Companions::default(), fit.budget_bytes)
         .map_err(|error| CliError::Failed(error.to_string()))
 }
+
+/// What the service needs to take a model with its drafter.
+struct StoreNeeds {
+    /// The files of the import.
+    import_bytes: u64,
+    /// What they take of the store's disk until the import is done.
+    disk_bytes: u64,
+}
+
+impl StoreNeeds {
+    /// Why the service would not take them. `still_to_come` counts the
+    /// drafter's download, which may go to the same disk.
+    fn check(&self, status: &Value, still_to_come: u64) -> Result<(), String> {
+        if let Some(limit) = status["model_max_import_bytes"].as_u64()
+            && self.import_bytes > limit
+        {
+            return Err(format!(
+                "with it the model has {} MiB, and the site takes {} MiB (model_max_import_bytes)",
+                self.import_bytes.div_ceil(1 << 20),
+                limit >> 20
+            ));
+        }
+        let Some(free_bytes) = status["store_free_bytes"].as_u64() else {
+            return Err("the service could not measure the store's disk".to_string());
+        };
+        let needed_bytes = self
+            .disk_bytes
+            .saturating_add(still_to_come)
+            .saturating_add(KEPT_FREE_BYTES);
+        if needed_bytes > free_bytes {
+            return Err(no_disk("the store's disk", needed_bytes, free_bytes));
+        }
+        Ok(())
+    }
+}
+
+type Judged<'a> = dyn Fn(&GgufHeader, u64) -> Result<(), String> + Sync + 'a;
 
 async fn fetch_where_it_fits(
     client: &mut Client,
     https: &HttpsClient,
-    fit: &Fit,
-    room: &RoomForDrafter,
+    judged: &Judged<'_>,
     drafter: PinnedFile,
-    store_needs: u64,
+    needs: &StoreNeeds,
     (name, staging): (&str, &Path),
 ) -> Result<Option<FetchedDrafter>, CliError> {
     let here = anet_host::free_disk_bytes(staging).map_err(io_error("measure", staging))?;
-    if drafter.size > here {
-        say_left_out(
-            &drafter,
-            &no_disk("this machine's disk", drafter.size, here),
-        );
-        return Ok(None);
-    }
-    if let Err(reason) = check_store_disk(client, store_needs).await? {
-        say_left_out(&drafter, &reason);
-        return Ok(None);
-    }
-    let admission = |header: &GgufHeader, _further_bytes: u64| {
-        fit.load
-            .check_drafter(room, header, drafter.size)
-            .map_err(|reason| in_mebibytes(&reason))
+    let needed_here = drafter.size.saturating_add(KEPT_FREE_BYTES);
+    let room = if needed_here > here {
+        Err(no_disk("this machine's disk", needed_here, here))
+    } else {
+        needs.check(&client.status().await?, drafter.size)
     };
+    if let Err(reason) = room {
+        return leave_out(&drafter, &reason, staging);
+    }
+    let admission = |header: &GgufHeader, _further_bytes: u64| judged(header, drafter.size);
     let label = format!("{name}, its drafter");
     let files = std::slice::from_ref(&drafter);
     let path = match fetch(https, files, staging, &label, &admission).await {
         Ok(mut paths) => paths.remove(0),
         Err(CliError::Pull(PullError::DoesNotFit(reason))) => {
-            say_left_out(&drafter, &reason);
+            return leave_out(&drafter, &reason, staging);
+        }
+        Err(CliError::Pull(error)) if is_about_the_source(&error) => {
+            say_left_out(
+                &drafter,
+                &format!("{error}. The next pull of the model tries again"),
+            );
             return Ok(None);
         }
         Err(error) => return Err(error),
     };
     // Where the store shares this machine's disk, the drafter now takes some
     // of the room.
-    if let Err(reason) = check_store_disk(client, store_needs).await? {
-        say_left_out(&drafter, &reason);
-        remove_downloads(&[path])?;
-        return Ok(None);
+    if let Err(reason) = needs.check(&client.status().await?, 0) {
+        return leave_out(&drafter, &reason, staging);
     }
     Ok(Some(FetchedDrafter {
         pinned: drafter,
@@ -264,20 +306,24 @@ async fn fetch_where_it_fits(
     }))
 }
 
-async fn check_store_disk(
-    client: &mut Client,
-    needed_bytes: u64,
-) -> Result<Result<(), String>, CliError> {
-    let free_bytes = client.status().await?["store_free_bytes"]
-        .as_u64()
-        .ok_or_else(|| {
-            AnetError::Answer("the service's status has no free disk space".to_string())
-        })?;
-    Ok(if needed_bytes > free_bytes {
-        Err(no_disk("the store's disk", needed_bytes, free_bytes))
-    } else {
-        Ok(())
-    })
+/// Whether the drafter could not be had from where it is published. What
+/// goes wrong on this machine would go wrong for the model too.
+fn is_about_the_source(error: &PullError) -> bool {
+    !matches!(
+        error,
+        PullError::Io { .. } | PullError::Cleanup { .. } | PullError::Tls(_)
+    )
+}
+
+/// Goes on without the drafter and keeps nothing of it on the disk.
+fn leave_out(
+    drafter: &PinnedFile,
+    reason: &str,
+    staging: &Path,
+) -> Result<Option<FetchedDrafter>, CliError> {
+    say_left_out(drafter, reason);
+    anet_pull::discard(drafter, staging)?;
+    Ok(None)
 }
 
 fn no_disk(which: &str, needed_bytes: u64, free_bytes: u64) -> String {

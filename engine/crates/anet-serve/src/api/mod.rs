@@ -879,14 +879,25 @@ async fn status(
         waiting: state.queues.waiting(),
         allow_pull: state.settings().allow_pull,
         load: crate::fit::LoadSettings::of(&state.settings(), state.engine.weight_reading()),
-        store_free_bytes: anet_host::free_disk_bytes(state.store.folder())
-            .map_err(ServeError::io("measure", state.store.folder()))?,
+        store_free_bytes: free_store_bytes(&state.store),
+        model_max_import_bytes: state.settings().model_max_import_bytes,
         release: state.process.release,
         build: state.process.build.clone(),
         background: state.process.background,
         profile: state.access.settings().profile.name(),
         editor: state.editor.status(&state.access).await,
     }))
+}
+
+/// Only the pull of a drafter needs the figure, so the status goes on
+/// without it.
+fn free_store_bytes(store: &anet_trust::ModelStore) -> Option<u64> {
+    let folder = store.folder();
+    anet_host::free_disk_bytes(folder)
+        .inspect_err(|error| {
+            tracing::warn!(folder = %folder.display(), %error, "the store's disk could not be measured");
+        })
+        .ok()
 }
 
 /// A site's own model becomes a signed base explanation or embedding
