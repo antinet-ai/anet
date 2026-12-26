@@ -1,5 +1,5 @@
 //! Answers drawn with a seed by the engine's own sampler, with and without
-//! drafts, on a small pair (specs/0174, DRM-28).
+//! drafts, on a small pair (specs/0174, DRM-62).
 
 use anet_lm::token::data::LmTokenData;
 
