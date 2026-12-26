@@ -133,7 +133,7 @@ fn images_formats_tool_choices_and_settings_translate() {
     assert!(chat.chat_template_kwargs.is_some());
     assert_eq!(echo.text["format"]["type"], "json_schema");
     assert_eq!(echo.metadata, json!({ "a": "b" }));
-    assert!(!echo.parallel_tool_calls);
+    assert!(echo.parallel_tool_calls);
 
     let (chat, _) = translated(
         json!({ "model": "m", "input": "x", "text": { "format": { "type": "json_object" } } }),

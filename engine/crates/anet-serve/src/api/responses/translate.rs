@@ -249,8 +249,8 @@ pub(super) fn translate(
             .clone()
             .filter(|choice| !choice.is_null())
             .unwrap_or_else(|| json!("auto")),
-        // The chat path makes one call at a time unless asked (specs/0023).
-        parallel_tool_calls: request.parallel_tool_calls.unwrap_or(false),
+        // The default of this API, whatever kind the model is (specs/0180, CAR-8).
+        parallel_tool_calls: request.parallel_tool_calls.unwrap_or(true),
         text: echoed_text,
         metadata,
         reasoning,

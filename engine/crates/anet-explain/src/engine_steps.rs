@@ -9,7 +9,7 @@ use tracing::{debug, info};
 use super::EngineThread;
 use crate::drafting_report::DraftedTokens;
 use crate::engine_keeper::{kind_of, EngineKeeper};
-use crate::engine_request::{ActiveRequest, PromptPiece};
+use crate::engine_request::{ActiveRequest, AnswerClose, PromptPiece};
 use crate::errors::SharedStepError;
 use crate::prefix_store::{PrefixStore, Stored};
 use crate::shared_steps::{LogitsRow, LogitsWanted, SharedStepContext, StepEntry};
@@ -170,7 +170,11 @@ impl EngineThread<'_> {
         for ended in &plan.ended {
             if let Some(request) = self.remove_active(ended.request, AnswerEnding::ReachedItsLength)
             {
-                request.finish(ended.reason == EndReason::ContextFull);
+                request.finish(if ended.reason == EndReason::ContextFull {
+                    AnswerClose::AtFullContext
+                } else {
+                    AnswerClose::AtItsEnd
+                });
             }
         }
 
@@ -270,12 +274,12 @@ impl EngineThread<'_> {
             if let Some(request) =
                 self.remove_active(ended_request.request, AnswerEnding::ReachedItsLength)
             {
-                request.finish(false);
+                request.finish(AnswerClose::AtItsEnd);
             }
         }
         for (id, end) in answer_ends {
             match end {
-                AnswerEnd::Finished => self.finish_request(id)?,
+                AnswerEnd::Finished => self.finish_request(id, AnswerClose::AtItsEnd)?,
                 AnswerEnd::Failed(error) => self.fail_request(id, error.as_ref()),
                 AnswerEnd::CallerGone => self.unread.push(id),
             }
@@ -492,7 +496,11 @@ impl EngineThread<'_> {
     /// Ends a request whose answer the model finished or its caller found
     /// complete: its sequence goes back to the scheduler, which parks what
     /// it holds, and the caller gets the whole answer.
-    pub(super) fn finish_request(&mut self, id: RequestId) -> Result<(), SharedStepError> {
+    pub(super) fn finish_request(
+        &mut self,
+        id: RequestId,
+        close: AnswerClose,
+    ) -> Result<(), SharedStepError> {
         let left = self.leave_scheduler(|scheduler, keeper| {
             // A suspended request waits, and what it had computed was
             // stored when it was suspended.
@@ -501,7 +509,7 @@ impl EngineThread<'_> {
             }
         });
         if let Some(request) = self.remove_active(id, AnswerEnding::ReachedItsLength) {
-            request.finish(false);
+            request.finish(close);
         }
         left
     }

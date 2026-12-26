@@ -609,7 +609,7 @@ fn bound_messages(
         messages,
         tools: tool_plan.map_or_else(Vec::new, tools::template_tool_definitions),
         choice: tool_plan.map_or(ToolChoice::Auto, tools::tool_choice_of),
-        several_calls: tool_plan.is_some_and(|plan| plan.max_calls > 1),
+        several_calls: tool_plan.is_some_and(|plan| plan.max_own_format_calls > 1),
     });
     Ok(Conversation {
         system_prompt,

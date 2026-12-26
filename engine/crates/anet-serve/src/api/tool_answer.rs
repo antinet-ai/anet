@@ -35,6 +35,9 @@ pub struct ToolAnswerStream {
     id_prefix: &'static str,
     ready: VecDeque<ToolAnswerPiece>,
     call_count: u32,
+    /// The answer was closed after the last call the request allows
+    /// (specs/0180, CAR-9).
+    is_closed: bool,
     /// How an answer in the engine's own JSON format ended, once it is read.
     json_answer_ended: Option<FinishReason>,
 }
@@ -51,6 +54,7 @@ impl ToolAnswerStream {
             id_prefix,
             ready: VecDeque::new(),
             call_count: 0,
+            is_closed: false,
             json_answer_ended: None,
         }
     }
@@ -123,13 +127,20 @@ impl ToolAnswerStream {
     }
 
     async fn next_as_written(&mut self) -> Result<Option<ToolAnswerPiece>, ServeError> {
+        if self.call_count >= self.plan.max_own_format_calls {
+            if !self.is_closed {
+                self.generation.close_as_complete().await;
+                self.is_closed = true;
+            }
+            return Ok(None);
+        }
         match self.generation.next_piece().await {
             Some(AnswerPiece::Reasoning(text)) => Ok(Some(ToolAnswerPiece::Reasoning(text))),
             Some(AnswerPiece::Answer(text) | AnswerPiece::HeldAnswer(text)) => {
                 Ok(Some(ToolAnswerPiece::Text(text)))
             }
             Some(AnswerPiece::ToolCall(call)) => {
-                check_call(&self.plan, self.call_count, &call.name, &call.arguments)?;
+                check_call(&self.plan, &call.name, &call.arguments)?;
                 let call = self.named(call.name, &call.arguments)?;
                 Ok(Some(ToolAnswerPiece::Call(call)))
             }

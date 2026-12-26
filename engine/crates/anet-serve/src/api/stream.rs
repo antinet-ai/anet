@@ -418,6 +418,19 @@ impl Generation {
             })
     }
 
+    /// Ends an answer its caller has all of and reads on to its close, for
+    /// the tokens it took alone: neither what the model still writes nor
+    /// how that ends is any part of the answer (specs/0180, CAR-9).
+    pub(super) async fn close_as_complete(&mut self) {
+        self.handle.end(EarlyEnd::AnswerComplete);
+        while let Some(piece) = self.handle.completion.stream.next_token().await {
+            if matches!(piece, AnswerPiece::Reasoning(_) | AnswerPiece::Answer(_)) {
+                self.note_token();
+            }
+        }
+        self.finished = Some(FinishReason::Stop);
+    }
+
     /// Ends a generation whose answer nobody will use (specs/0023, VEN-7).
     pub fn stop(&mut self) {
         if self.finished.is_none() {

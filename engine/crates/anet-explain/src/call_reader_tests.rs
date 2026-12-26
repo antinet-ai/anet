@@ -53,6 +53,14 @@ fn reader_of(template: &str) -> CallReader {
     CallReader::new(reader, CallStart::of(&triggers, false))
 }
 
+/// A reader of the marked format after the model wrote `answer`.
+pub(crate) fn marked_reader_after(answer: &str) -> CallReader {
+    let mut reader = reader_of(MARKED_TEMPLATE);
+    reader.push_written(answer);
+    reader.push_answer_text(answer, answer);
+    reader
+}
+
 struct Read {
     sent_before_the_end: String,
     calls_before_the_end: Vec<ToolCall>,

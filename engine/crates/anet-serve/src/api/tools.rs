@@ -11,6 +11,7 @@ use crate::errors::ServeError;
 use anet_explain::tool_conversation::ToolChoice;
 use anet_trust::ServeSettings;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 pub const MAX_TOOL_NAME_BYTES: usize = 64;
 pub const MAX_TOOL_DESCRIPTION_BYTES: usize = 16_384;
@@ -45,7 +46,13 @@ pub enum ToolMode {
 pub struct ToolPlan {
     pub tools: Vec<Tool>,
     pub mode: ToolMode,
+    /// The most calls a model that answers in the engine's JSON is asked
+    /// for, by its prompt and its grammar.
     pub max_calls: u32,
+    /// The most calls taken from a model that writes them in a format of
+    /// its own. It is above `max_calls` where the caller did not say how
+    /// many it allows (specs/0180, CAR-8).
+    pub max_own_format_calls: u32,
     pub schema: Value,
 }
 
@@ -213,9 +220,11 @@ pub fn bound_tools(
         parsed.push(tool);
     }
     let mode = read_tool_choice(tool_choice, &parsed)?;
-    let max_calls = match (&mode, parallel_tool_calls.unwrap_or(false)) {
-        (ToolMode::Named(_), _) | (_, false) => 1,
-        (_, true) => settings.max_tool_calls,
+    let several = settings.max_tool_calls;
+    let (max_calls, max_own_format_calls) = match (&mode, parallel_tool_calls) {
+        (ToolMode::Named(_), _) | (_, Some(false)) => (1, 1),
+        (_, Some(true)) => (several, several),
+        (_, None) => (1, several),
     };
     let schema = answer_schema(&parsed, &mode, max_calls);
     let bytes = serde_json::to_vec(&schema).map_err(|error| bound("tools", error.to_string()))?;
@@ -250,6 +259,7 @@ pub fn bound_tools(
         tools: parsed,
         mode,
         max_calls,
+        max_own_format_calls,
         schema,
     }))
 }
@@ -576,11 +586,23 @@ pub enum ToolAnswer {
 
 /// The JSON the grammar produced, checked against the schema it was built
 /// from (VEN-16); a mismatch is the engine's fault, never the client's.
+/// A model on a card writes its calls without a grammar, so it can exceed
+/// the limit, and the calls beyond it are left out (specs/0180, CAR-9).
 pub fn parse_tool_answer(text: &str, plan: &ToolPlan) -> Result<ToolAnswer, ServeError> {
     let engine = |reason: String| ServeError::Engine(format!("the tool answer {reason}"));
-    let value: Value =
+    let mut value: Value =
         serde_json::from_str(text).map_err(|error| engine(format!("is not JSON: {error}")))?;
-    let validator = jsonschema::validator_for(&plan.schema)
+    let calls_kept = keep_allowed_calls(&mut value, plan.max_own_format_calls as usize);
+    let schema = if calls_kept > plan.max_calls as usize {
+        Cow::Owned(answer_schema(
+            &plan.tools,
+            &plan.mode,
+            plan.max_own_format_calls,
+        ))
+    } else {
+        Cow::Borrowed(&plan.schema)
+    };
+    let validator = jsonschema::validator_for(&schema)
         .map_err(|error| engine(format!("schema does not compile: {error}")))?;
     // Masked, since the error is logged and the value is the model's answer.
     if let Err(error) = validator.validate(&value) {
@@ -620,20 +642,25 @@ pub fn parse_tool_answer(text: &str, plan: &ToolPlan) -> Result<ToolAnswer, Serv
     Ok(ToolAnswer::Calls(parsed))
 }
 
+/// Leaves out the calls beyond `most` and returns how many the answer has.
+fn keep_allowed_calls(answer: &mut Value, most: usize) -> usize {
+    let Some(calls) = answer.get_mut("tool_calls").and_then(Value::as_array_mut) else {
+        return 0;
+    };
+    let left_out = calls.len().saturating_sub(most);
+    if left_out > 0 {
+        tracing::warn!(left_out, "left out tool calls beyond the request's limit");
+        calls.truncate(most);
+    }
+    calls.len()
+}
+
 /// Whether a call the model wrote in its own format may reach the caller:
-/// within the call limit, to an allowed tool, with the arguments that
+/// to an allowed tool, with the arguments that
 /// tool's schema asks for (specs/0170, TCL-4). The error is the engine's
 /// and quotes nothing of the call.
-pub fn check_call(
-    plan: &ToolPlan,
-    calls_before: u32,
-    name: &str,
-    arguments: &Value,
-) -> Result<(), ServeError> {
+pub fn check_call(plan: &ToolPlan, name: &str, arguments: &Value) -> Result<(), ServeError> {
     let engine = |reason: &str| ServeError::Engine(format!("the model's tool call {reason}"));
-    if calls_before >= plan.max_calls {
-        return Err(engine("is one more than the request allows"));
-    }
     let tool = plan
         .tools
         .iter()
@@ -716,7 +743,9 @@ mod tests {
         let text_of = |plan: &ToolPlan| serde_json::to_string(&plan.schema).unwrap();
         let one = plan(weather(), None, None);
         assert_eq!(one.mode, ToolMode::Auto);
-        assert_eq!(one.max_calls, 1);
+        assert_eq!((one.max_calls, one.max_own_format_calls), (1, 4));
+        let refused = plan(weather(), None, Some(false));
+        assert_eq!((refused.max_calls, refused.max_own_format_calls), (1, 1));
         let one_schema = text_of(&one);
         assert!(one_schema.contains("\"response\""), "{one_schema}");
         assert!(one_schema.contains("\"tool_calls\""), "{one_schema}");
@@ -724,7 +753,7 @@ mod tests {
         assert!(one_schema.contains("\"maxItems\":1"), "{one_schema}");
 
         let two = plan(two_tools(), None, Some(true));
-        assert_eq!(two.max_calls, 4);
+        assert_eq!((two.max_calls, two.max_own_format_calls), (4, 4));
         let two_schema = text_of(&two);
         assert!(two_schema.contains("\"get_time\""), "{two_schema}");
         assert!(two_schema.contains("\"maxItems\":4"), "{two_schema}");
@@ -743,7 +772,7 @@ mod tests {
             Some(true),
         );
         assert_eq!(named.mode, ToolMode::Named("get_time".to_string()));
-        assert_eq!(named.max_calls, 1);
+        assert_eq!((named.max_calls, named.max_own_format_calls), (1, 1));
         let named_schema = text_of(&named);
         assert!(!named_schema.contains("\"get_weather\""), "{named_schema}");
         assert!(!named_schema.contains("\"response\""), "{named_schema}");
@@ -974,7 +1003,7 @@ mod tests {
             }
         }]);
         let plan = plan(tools, None, None);
-        let check = |arguments: Value| check_call(&plan, 0, "file_invoice", &arguments);
+        let check = |arguments: Value| check_call(&plan, "file_invoice", &arguments);
         check(json!({ "number": "INV-2041", "shop": { "town": "Leeds" } })).unwrap();
         check(json!({ "number": "2041", "note": "a".repeat(5000) })).unwrap();
         for (secret, arguments) in [
@@ -993,15 +1022,6 @@ mod tests {
         }
 
         check(json!({ "number": "2041" })).unwrap();
-        assert!(check_call(&plan, 0, "delete_invoice", &json!({})).is_err());
-        assert!(
-            check_call(
-                &plan,
-                plan.max_calls,
-                "file_invoice",
-                &json!({ "number": "2041" })
-            )
-            .is_err()
-        );
+        assert!(check_call(&plan, "delete_invoice", &json!({})).is_err());
     }
 }

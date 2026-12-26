@@ -1,6 +1,7 @@
 //! A request's end on the test model (specs/0144, LCF-27).
 
 use super::*;
+use crate::call_reader::tests::marked_reader_after;
 use crate::reasoning_split::AnswerContent;
 use crate::test_utils;
 use crate::tokenizer::TokenizerChunks;
@@ -84,7 +85,7 @@ fn an_unfinished_character_is_flushed_when_the_answer_ends() {
             },
         )
         .unwrap());
-    request.finish(false);
+    request.finish(AnswerClose::AtItsEnd);
 
     let mut outputs = Vec::new();
     while let Ok(output) = output_rx.try_recv() {
@@ -101,5 +102,40 @@ fn an_unfinished_character_is_flushed_when_the_answer_ends() {
     assert!(
         matches!(outputs.last(), Some(WriteOutput::Done(answer)) if answer == "\u{FFFD}"),
         "{outputs:?}"
+    );
+}
+
+/// specs/0180, CAR-9: a caller that has all the calls it allows ends the
+/// answer while the model writes a further one. That one is left out and is
+/// no error, and the answer's counts still arrive.
+#[test]
+fn a_call_begun_when_the_caller_closes_the_answer_is_no_error() {
+    let model = test_utils::load_test_model();
+    let half_a_call = |close: AnswerClose| {
+        let (output_tx, mut output_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut request = request_on(&model.language_model, output_tx);
+        request.started_tx = None;
+        request.calls = Some(marked_reader_after(
+            "<tool_call>\n{\"name\": \"find_invoice\", \"arguments\": {\"item\": \"bi",
+        ));
+        request.finish(close);
+        std::iter::from_fn(move || output_rx.try_recv().ok()).collect::<Vec<_>>()
+    };
+
+    let closed_by_the_model = half_a_call(AnswerClose::AtItsEnd);
+    assert!(
+        matches!(
+            closed_by_the_model[..],
+            [WriteOutput::Failed(GenerationFailure::UnreadableToolCall)]
+        ),
+        "{closed_by_the_model:?}"
+    );
+    let closed_by_its_caller = half_a_call(AnswerClose::ByItsCaller);
+    assert!(
+        matches!(
+            closed_by_its_caller[..],
+            [WriteOutput::ReasoningTokens(_), WriteOutput::Done(_)]
+        ),
+        "{closed_by_its_caller:?}"
     );
 }

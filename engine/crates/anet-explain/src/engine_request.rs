@@ -20,6 +20,17 @@ use crate::tokenizer::{is_control_token, MediaChunk, TokenizerChunk, TokenizerCh
 /// What a position of a medium holds in a request's token history.
 const NO_TOKEN: i32 = i32::MIN;
 
+/// What closes an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnswerClose {
+    /// The model ended it, or it reached its length.
+    AtItsEnd,
+    AtFullContext,
+    /// Its caller has all it wants of it, so what the model was writing is
+    /// cut and no fault of the answer (specs/0180, CAR-9).
+    ByItsCaller,
+}
+
 /// The next part of a request's prompt to read.
 pub(crate) enum PromptPiece {
     Tokens(Vec<i32>),
@@ -448,11 +459,12 @@ impl ActiveRequest {
     /// Sends what the end of the answer makes certain: the text that was
     /// held back and turned out to be no call, and the last calls
     /// (specs/0170, TCL-4 and TCL-5).
-    fn send_rest_of_calls(&mut self, at_context_limit: bool) -> Result<(), GenerationFailure> {
+    fn send_rest_of_calls(&mut self, close: AnswerClose) -> Result<(), GenerationFailure> {
         let Some(reader) = self.calls.take() else {
             return Ok(());
         };
-        let was_cut = at_context_limit || self.answer_tokens >= self.answer_token_limit;
+        let was_cut =
+            close != AnswerClose::AtItsEnd || self.answer_tokens >= self.answer_token_limit;
         let NewlyRead { text, calls } = reader.finish(was_cut)?;
         if !text.is_empty() {
             self.response.push_str(&text);
@@ -466,12 +478,12 @@ impl ActiveRequest {
         Ok(())
     }
 
-    pub(crate) fn finish(mut self, at_context_limit: bool) {
+    pub(crate) fn finish(mut self, close: AnswerClose) {
         if let Some(flushed) = self.flush_unfinished_character() {
             // The caller may have stopped listening.
             let _ = self.output_tx.send(flushed);
         }
-        if let Err(failure) = self.send_rest_of_calls(at_context_limit) {
+        if let Err(failure) = self.send_rest_of_calls(close) {
             self.fail(&failure);
             return;
         }
@@ -479,7 +491,7 @@ impl ActiveRequest {
         let _ = self.output_tx.send(WriteOutput::ReasoningTokens(
             self.reasoning.reasoning_tokens(),
         ));
-        let output = if at_context_limit {
+        let output = if close == AnswerClose::AtFullContext {
             WriteOutput::DoneAtContextLimit(self.response)
         } else {
             WriteOutput::Done(self.response)

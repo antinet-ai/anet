@@ -23,7 +23,7 @@ use crate::context_shift::shifted_messages;
 use crate::drafter_plan::DrafterSetting;
 use crate::drafting_report::{DraftedTokens, LastDraftingReport};
 use crate::engine_loop::{Command, EngineSettings, EngineStats};
-use crate::engine_request::{ActiveRequest, AnswerReaders, CacheUse};
+use crate::engine_request::{ActiveRequest, AnswerClose, AnswerReaders, CacheUse};
 use crate::errors::{
     EngineRequestError, InitWorkerError, Refusal, SelectTemplateError, SharedStepError,
     ToolCallError,
@@ -439,7 +439,7 @@ impl<'model> EngineThread<'model> {
                 }
             }
             Command::Finish(id) => {
-                if let Err(error) = self.finish_request(id) {
+                if let Err(error) = self.finish_request(id, AnswerClose::ByItsCaller) {
                     self.fail_every_request(&error);
                 }
             }

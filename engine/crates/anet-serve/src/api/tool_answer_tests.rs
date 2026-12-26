@@ -9,7 +9,7 @@ use super::super::stream::generation_still_writing;
 use super::super::tools::bound_tools;
 use super::*;
 
-fn plan(choice: Option<Value>, several_calls: bool) -> ToolPlan {
+fn plan(choice: Option<Value>, several_calls: impl Into<Option<bool>>) -> ToolPlan {
     let tools = json!([
         {
             "type": "function",
@@ -31,7 +31,7 @@ fn plan(choice: Option<Value>, several_calls: bool) -> ToolPlan {
     bound_tools(
         Some(&tools),
         choice.as_ref(),
-        Some(several_calls),
+        several_calls.into(),
         &ServeSettings::default(),
     )
     .expect("the tools are within their bounds")
@@ -146,9 +146,71 @@ async fn a_call_the_request_does_not_allow_ends_the_answer_with_an_error_that_qu
         assert!(error.contains(reason), "{error}");
         assert!(!error.to_lowercase().contains("secret"), "{error}");
     }
-    let (pieces, ended) = read(vec![bike(), bike()], plan(None, false), &[]).await;
-    assert_eq!(pieces.len(), 1);
-    assert!(ended.expect_err("two calls").contains("one more than"));
+}
+
+/// specs/0180, CAR-8 and CAR-9.
+#[tokio::test]
+async fn an_answer_ends_well_with_the_last_call_the_request_allows() {
+    let written = || {
+        let mut outputs = vec![token("Let me look."), bike()];
+        for _ in 0..5 {
+            outputs.push(call("delete_secret", json!({})));
+        }
+        outputs
+    };
+    let unreadable =
+        WriteOutput::Failed(anet_explain::errors::GenerationFailure::UnreadableToolCall);
+    for close in [done(), unreadable] {
+        let mut outputs = written();
+        outputs.push(token("more"));
+        outputs.push(WriteOutput::ReasoningTokens(1));
+        outputs.push(close);
+        let (generation, _runtime) = generation_still_writing(outputs, true, Vec::new()).await;
+        let mut answer = ToolAnswerStream::new(generation, plan(None, false), "call_");
+        let outcome = answer.collect().await.unwrap();
+        assert_eq!(outcome.finish_reason, FinishReason::ToolCalls);
+        assert_eq!(outcome.content.as_deref(), Some("Let me look."));
+        assert_eq!(outcome.tool_calls.len(), 1);
+        assert_eq!(outcome.tool_calls[0].function.name, "find_invoice");
+        let usage = answer.generation().usage();
+        assert_eq!(usage.completion_tokens, 2);
+        assert_eq!(usage.completion_tokens_details.reasoning_tokens, 1);
+        assert!(answer.next().await.unwrap().is_none());
+    }
+
+    // `max_tool_calls` is 4, and a request that does not say allows them.
+    let outputs = || (0..6).map(|_| bike()).chain([done()]).collect();
+    for (allows, wanted) in [(None, 4), (Some(true), 4), (Some(false), 1)] {
+        let (pieces, ended) = read(outputs(), plan(None, allows), &[]).await;
+        assert_eq!(pieces.len(), wanted, "{allows:?}");
+        assert_eq!(ended, Ok(FinishReason::ToolCalls));
+    }
+}
+
+/// specs/0180, CAR-8 and CAR-9: a model on a card writes its own format and
+/// hands its calls over in the engine's JSON, all at once.
+#[tokio::test]
+async fn a_cards_calls_beyond_the_limit_are_left_out() {
+    let six_calls = || {
+        let mut calls = vec![json!({ "name": "find_invoice", "arguments": { "item": "bike" } }); 4];
+        calls.push(json!({ "name": "delete_secret", "arguments": {} }));
+        calls.push(json!({ "name": "list_shops", "arguments": {} }));
+        vec![token(&json!({ "tool_calls": calls }).to_string()), done()]
+    };
+    let named = json!({ "type": "function", "function": { "name": "find_invoice" } });
+    for (choice, allows, wanted) in [
+        (None, None, 4),
+        (None, Some(true), 4),
+        (None, Some(false), 1),
+        (Some(json!("required")), None, 4),
+        (Some(named), None, 1),
+    ] {
+        let (generation, _runtime) = generation_still_writing(six_calls(), false, Vec::new()).await;
+        let mut answer = ToolAnswerStream::new(generation, plan(choice, allows), "call_");
+        let outcome = answer.collect().await.unwrap();
+        assert_eq!(outcome.tool_calls.len(), wanted, "{allows:?}");
+        assert_eq!(outcome.finish_reason, FinishReason::ToolCalls);
+    }
 }
 
 #[tokio::test]

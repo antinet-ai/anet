@@ -340,4 +340,4 @@ fn longest_unfinished_word(text: &str, words: &[String]) -> usize {
 
 #[cfg(test)]
 #[path = "call_reader_tests.rs"]
-mod tests;
+pub(crate) mod tests;
