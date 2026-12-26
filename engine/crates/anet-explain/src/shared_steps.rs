@@ -385,6 +385,22 @@ impl<'model> SharedStepContext<'model> {
         self.fixed_step_seconds = Some(seconds);
     }
 
+    /// The rows of the last step that scores were asked for.
+    #[cfg(test)]
+    pub(crate) fn rows_of_last_step(&self) -> Vec<LogitsRow> {
+        // SAFETY: the batch is alive and holds a flag for each of its
+        // `n_tokens` tokens.
+        let wanted = unsafe {
+            let raw = &*self.batch.as_ptr();
+            std::slice::from_raw_parts(raw.logits, raw.n_tokens.unsigned_abs() as usize)
+        };
+        (0..)
+            .zip(wanted)
+            .filter(|(_, is_wanted)| **is_wanted != 0)
+            .map(|(index, _)| LogitsRow(index))
+            .collect()
+    }
+
     /// The tokens a sequence can be cut back by after a step, which the
     /// runtime kept recurrent-state snapshots for; 0 for a model without
     /// recurrent layers, which can be cut anywhere, and for one whose
