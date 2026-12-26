@@ -1,6 +1,7 @@
 //! Reads a generated answer, token by token, into the model's reasoning and
 //! its answer text, for models that think in `<think>` blocks and for
-//! models that write channel messages (specs/0139, RSN-1 to RSN-4, RSN-10).
+//! models that write channel messages (specs/0139, RSN-1 to RSN-3, RSN-10,
+//! RSN-14).
 //! Markers are recognised by token id, so marker text a user typed or a
 //! model spelled out of ordinary tokens is never taken for one.
 
@@ -10,12 +11,12 @@ use anet_lm::token::LmToken;
 use crate::errors::{GenerationFailure, TokenSelectionError};
 use crate::token_selection::{ThinkingGate, ThinkingMarkers};
 
-const CHANNEL_START_TEXT: &str = "<|start|>";
-const CHANNEL_TEXT: &str = "<|channel|>";
-const CHANNEL_MESSAGE_TEXT: &str = "<|message|>";
-const CHANNEL_END_TEXT: &str = "<|end|>";
-const CHANNEL_RETURN_TEXT: &str = "<|return|>";
-const CHANNEL_CONSTRAIN_TEXT: &str = "<|constrain|>";
+pub(crate) const CHANNEL_START_TEXT: &str = "<|start|>";
+pub(crate) const CHANNEL_TEXT: &str = "<|channel|>";
+pub(crate) const CHANNEL_MESSAGE_TEXT: &str = "<|message|>";
+pub(crate) const CHANNEL_END_TEXT: &str = "<|end|>";
+pub(crate) const CHANNEL_RETURN_TEXT: &str = "<|return|>";
+pub(crate) const CHANNEL_CONSTRAIN_TEXT: &str = "<|constrain|>";
 
 /// The longest header a channel message may have before `<|message|>`.
 pub(crate) const MAX_CHANNEL_HEADER_BYTES: usize = 256;
@@ -24,7 +25,10 @@ pub(crate) const MAX_CHANNEL_HEADER_BYTES: usize = 256;
 const RECIPIENT_TEXT: &str = " to=";
 
 /// The role every generated channel message carries.
-const ASSISTANT_ROLE: &str = "assistant";
+pub(crate) const ASSISTANT_ROLE: &str = "assistant";
+
+/// The channel of the message that is the answer itself.
+pub(crate) const FINAL_CHANNEL: &str = "final";
 
 /// The channel that a stray header before the real one may name, with or
 /// without this recipient; the reference reader accepts both.
@@ -112,7 +116,7 @@ pub(crate) enum TokenPlace {
 enum ChannelBody {
     Analysis,
     Answer,
-    /// A message to a tool (specs/0170, TCL-9).
+    /// A message to a tool (specs/0170, TCL-15).
     Call,
 }
 
@@ -198,6 +202,25 @@ impl ReasoningReader {
             reasoning_tokens: 0,
             reads_calls: false,
         }
+    }
+
+    /// Whether the next token stands in a `<think>` block.
+    pub(crate) fn is_in_thinking_block(&self) -> bool {
+        self.state == ReaderState::ThinkBlock
+    }
+
+    /// Reads one of the tokens the engine writes itself to close the message
+    /// a refused call began in and to open the final one. An unfinished
+    /// header is dropped, and the next token the model writes is answer text
+    /// (specs/0170, TCL-18).
+    pub(crate) fn read_closing_token(&mut self, kind: TokenKind) -> TokenPlace {
+        let ends_the_reasoning = self.state == ReaderState::ChannelBody(ChannelBody::Analysis)
+            && kind == TokenKind::ChannelEnd;
+        if ends_the_reasoning {
+            self.reasoning_tokens = self.reasoning_tokens.saturating_add(1);
+        }
+        self.state = ReaderState::ChannelBody(ChannelBody::Answer);
+        TokenPlace::Hidden
     }
 
     /// What `token` is to this reader's format.
@@ -359,16 +382,50 @@ impl ReasoningReader {
     }
 }
 
-/// Whether a header sends its message to a tool: it names a recipient other
-/// than the assistant itself (specs/0170, TCL-9).
-fn names_a_tool(header: &str) -> bool {
-    header.split(RECIPIENT_TEXT).skip(1).any(|after| {
-        let recipient: &str = after
-            .split(|character: char| character.is_whitespace() || character == '<')
-            .next()
-            .unwrap_or_default();
-        !recipient.is_empty() && recipient != ASSISTANT_ROLE
+/// The recipients a header names, each with whether its name is over.
+fn recipients(header: &str) -> impl Iterator<Item = (&str, bool)> {
+    header.split(RECIPIENT_TEXT).skip(1).map(|after| {
+        match after.find(|character: char| character.is_whitespace() || character == '<') {
+            Some(end) => (&after[..end], true),
+            None => (after, false),
+        }
     })
+}
+
+/// Whether a header sends its message to a tool: it names a recipient other
+/// than the assistant itself (specs/0170, TCL-15).
+fn names_a_tool(header: &str) -> bool {
+    recipients(header).any(|(name, _)| !name.is_empty() && name != ASSISTANT_ROLE)
+}
+
+/// Whether an unfinished header can no longer be one without a recipient or
+/// with the assistant as its recipient (specs/0170, TCL-16).
+pub(crate) fn comes_to_name_a_tool(header: &str) -> bool {
+    recipients(header).any(|(name, is_over)| {
+        if is_over {
+            name != ASSISTANT_ROLE
+        } else {
+            !ASSISTANT_ROLE.starts_with(name)
+        }
+    })
+}
+
+/// Whether a header opens the message that is the answer itself.
+pub(crate) fn opens_the_final_message(header: &str) -> bool {
+    header
+        .rsplit_once(CHANNEL_TEXT)
+        .is_some_and(|(_, channel)| name_and_constraint(channel).0 == FINAL_CHANNEL)
+}
+
+/// The name of a channel, and the format its body is written in.
+fn name_and_constraint(channel: &str) -> (&str, Option<&str>) {
+    match channel.split_once(' ') {
+        Some((name, rest)) => (name, Some(rest)),
+        None => match channel.split_once(CHANNEL_CONSTRAIN_TEXT) {
+            Some((name, rest)) => (name, Some(rest)),
+            None => (channel, None),
+        },
+    }
 }
 
 fn unreadable_header(header: &str) -> GenerationFailure {
@@ -378,7 +435,7 @@ fn unreadable_header(header: &str) -> GenerationFailure {
 }
 
 /// The body a header opens: `analysis` is reasoning; `final`, and
-/// `commentary` without a recipient, are answer text (RSN-2, RSN-4).
+/// `commentary` without a recipient, are answer text (RSN-2, RSN-14).
 fn read_channel_header(header: &str) -> Result<ChannelBody, GenerationFailure> {
     let unreadable = || unreadable_header(header);
     let after_role = header.strip_prefix(ASSISTANT_ROLE).unwrap_or(header);
@@ -396,19 +453,13 @@ fn read_channel_header(header: &str) -> Result<ChannelBody, GenerationFailure> {
     {
         return Err(unreadable());
     }
-    let (name, constraint) = match channel.split_once(' ') {
-        Some((name, rest)) => (name, Some(rest)),
-        None => match channel.split_once(CHANNEL_CONSTRAIN_TEXT) {
-            Some((name, rest)) => (name, Some(rest)),
-            None => (*channel, None),
-        },
-    };
+    let (name, constraint) = name_and_constraint(channel);
     if constraint.is_some_and(|constraint| !is_constraint(constraint)) {
         return Err(unreadable());
     }
     match name {
         "analysis" => Ok(ChannelBody::Analysis),
-        "final" | "commentary" => Ok(ChannelBody::Answer),
+        FINAL_CHANNEL | "commentary" => Ok(ChannelBody::Answer),
         _ => Err(unreadable()),
     }
 }

@@ -314,20 +314,57 @@ impl OwnToolFormat {
                 markers.insert(token);
             }
         }
-        for word in rendered
-            .triggers
-            .iter()
-            .filter_map(|trigger| trigger.word.as_deref())
-        {
-            if let [token] = tokens_of(word.trim())?.as_slice() {
-                markers.insert(*token);
-            }
-        }
+        markers.extend(single_tokens_of(model, &rendered.triggers)?);
         for marker in reasoning_markers {
             markers.remove(marker);
         }
         Ok(markers)
     }
+
+    /// The single tokens that start a call and that no ordinary text holds (TCL-16).
+    pub(crate) fn call_start_tokens(&self, model: &LmModel) -> Result<Vec<LmToken>, ToolCallError> {
+        let rendered = self.rendered(
+            &trial_messages(),
+            &trial_tools(),
+            Choice::Free,
+            false,
+            &TemplateSettings::none(),
+        )?;
+        call_starts_among(model, &rendered.triggers)
+    }
+}
+
+/// Of the words of `triggers` those that are one token no ordinary text holds.
+pub(crate) fn call_starts_among(
+    model: &LmModel,
+    triggers: &[CallTrigger],
+) -> Result<Vec<LmToken>, ToolCallError> {
+    let mut starts = single_tokens_of(model, triggers)?;
+    starts.retain(|token| {
+        let attributes = model.token_attr(*token);
+        attributes.contains(LmTokenAttr::Control) || attributes.contains(LmTokenAttr::UserDefined)
+    });
+    Ok(starts)
+}
+
+/// The words of `triggers` that are one token each.
+fn single_tokens_of(
+    model: &LmModel,
+    triggers: &[CallTrigger],
+) -> Result<Vec<LmToken>, ToolCallError> {
+    let mut single_tokens = Vec::new();
+    for word in triggers
+        .iter()
+        .filter_map(|trigger| trigger.word.as_deref())
+    {
+        let tokens = model
+            .str_to_token(word.trim(), AddBos::Never)
+            .map_err(|_| ToolCallError::Tokens)?;
+        if let [token] = tokens.as_slice() {
+            single_tokens.push(*token);
+        }
+    }
+    Ok(single_tokens)
 }
 
 fn is_whitespace(model: &LmModel, token: LmToken) -> Result<bool, ToolCallError> {

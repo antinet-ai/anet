@@ -2,6 +2,8 @@ pub mod budget;
 pub mod cache_decision;
 mod call_constraint;
 mod call_reader;
+#[cfg(test)]
+mod captured_log;
 pub mod chat;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod chunk_stream;
@@ -39,6 +41,7 @@ pub mod prefix_park;
 mod prefix_store;
 pub mod rank;
 mod reasoning_split;
+mod refused_calls;
 #[cfg(test)]
 mod restored_cells_model_tests;
 #[cfg(test)]

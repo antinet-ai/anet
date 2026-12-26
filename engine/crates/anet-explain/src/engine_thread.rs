@@ -35,6 +35,7 @@ use crate::prefix_store::PrefixStore;
 use crate::reasoning_split::{
     split_earlier_answer, AnswerContent, ReasoningFormat, ReasoningReader,
 };
+use crate::refused_calls::{CallStarts, RefusedCalls};
 use crate::shared_steps::{context_reservation, SharedStepContext};
 use crate::template::{select_template, ChatTemplate, ChatTemplateContext};
 use crate::template_clock::TemplateClock;
@@ -146,6 +147,9 @@ pub(crate) struct EngineThread<'model> {
     thinking_markers: Option<ThinkingMarkers>,
     reasoning_format: Option<ReasoningFormat>,
     tool_format: Option<LoadedToolFormat>,
+    /// What starts a call in the model's format, which an answer without
+    /// tools may not hold (specs/0170, TCL-16).
+    call_starts: Option<Arc<CallStarts>>,
     started_at: Instant,
     /// The model again, to hand to a thread that compiles a grammar, and
     /// the engine's own queue, where that thread puts the request back.
@@ -255,6 +259,11 @@ impl<'model> EngineThread<'model> {
             ),
             None => (None, None),
         };
+        let call_starts = CallStarts::of(
+            &model.language_model,
+            reasoning_format,
+            tool_format.as_ref().map(|loaded| &loaded.format),
+        )?;
         Ok(Self {
             context,
             scheduler,
@@ -270,6 +279,7 @@ impl<'model> EngineThread<'model> {
             thinking_markers,
             reasoning_format,
             tool_format,
+            call_starts: call_starts.map(Arc::new),
             started_at: Instant::now(),
             shared_model: Arc::clone(shared_model),
             commands,
@@ -596,11 +606,13 @@ impl<'model> EngineThread<'model> {
                 let selector = request
                     .sampler_config
                     .to_token_selector(self.context.model(), thinking_gate)?;
-                let content = match request.sampler_config.grammar_source()? {
-                    Some(_) => AnswerContent::UnderGrammar,
-                    None => AnswerContent::Text,
-                };
-                (selector, read_answer_as(content), None)
+                if request.sampler_config.grammar_source()?.is_some() {
+                    (selector, read_answer_as(AnswerContent::UnderGrammar), None)
+                } else {
+                    let reasoning = read_answer_as(AnswerContent::Text);
+                    let refused_calls = self.refused_calls(&request, &reasoning);
+                    (selector.refusing_calls(refused_calls), reasoning, None)
+                }
             }
         };
         let cells_after_prompt = self.context.context_cells().saturating_sub(prompt_cells);
@@ -663,6 +675,25 @@ impl<'model> EngineThread<'model> {
     ) -> Option<(&LoadedToolFormat, &'request ToolConversation)> {
         self.tool_conversation(request)
             .filter(|(_, tools)| tools.offers_tools())
+    }
+
+    /// The rule against calls in the answer to a request in which the model
+    /// may call no tool; `None` where the request offers some, or nothing
+    /// starts a call by itself in the model's format (specs/0170, TCL-16).
+    fn refused_calls(
+        &self,
+        request: &CompletionRequest,
+        reasoning: &ReasoningReader,
+    ) -> Option<RefusedCalls> {
+        let offers_tools = request
+            .tools
+            .as_ref()
+            .is_some_and(ToolConversation::offers_tools);
+        let starts = self.call_starts.as_ref().filter(|_| !offers_tools)?;
+        Some(RefusedCalls::new(
+            Arc::clone(starts),
+            reasoning.is_in_thinking_block(),
+        ))
     }
 
     /// Where the rendered conversation stops being the same whatever the

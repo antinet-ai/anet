@@ -1,10 +1,10 @@
 //! What the diagnostic log says of where a request started and of states
 //! that were not kept (specs/0176, RDO-10).
 
-use std::io::Write;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use super::*;
+use crate::captured_log::log_while;
 use crate::engine_thread::WallClock;
 use crate::llm::Model;
 use crate::small_models::{model_with_template, SmallKind};
@@ -14,23 +14,6 @@ const TEMPLATE: &str = "{% for message in messages %}[{{ message.role }}]{{ mess
 const SECRET: &str = "the.marked.word.of.the.prompt";
 /// Noon in UTC, on 24 December 2025.
 const NOON: i64 = 1_766_577_600;
-
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
 
 /// The log of an engine thread with one sequence while `act` uses it.
 pub(super) fn log_of(
@@ -52,14 +35,7 @@ pub(super) fn log_with(
     settings: &EngineSettings,
     act: impl FnOnce(&mut Asking<'_>),
 ) -> String {
-    let captured = Captured::default();
-    let writer = captured.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    tracing::subscriber::with_default(subscriber, || {
+    log_while(|| {
         let (commands, command_queue) = std::sync::mpsc::channel();
         let now = Arc::new(AtomicI64::new(NOON));
         let wall_clock: WallClock = {
@@ -75,13 +51,7 @@ pub(super) fn log_with(
             now,
             requests: 0,
         });
-    });
-    let bytes = captured
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    String::from_utf8(bytes).expect("the log is text")
+    })
 }
 
 pub(super) struct Asking<'model> {

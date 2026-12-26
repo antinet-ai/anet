@@ -137,6 +137,14 @@ impl SmallModel {
         model
     }
 
+    fn replace_template(&mut self, template: &str) {
+        self.values.retain(|(key, _)| key != CHAT_TEMPLATE_KEY);
+        self.values.push((
+            CHAT_TEMPLATE_KEY.to_string(),
+            Value::Text(template.to_string()),
+        ));
+    }
+
     fn matrix(&mut self, name: &str, shape: &[u64]) {
         let count = shape.iter().product();
         let spread = 1.0 / (shape[0] as f32).sqrt();
@@ -555,6 +563,13 @@ pub fn model_with_tokens(further: &[(&str, i32)]) -> Arc<Model> {
     SmallModel::with_full_layers_and_tokens(further).load()
 }
 
+/// As [`model_with_tokens`], with `template` as its chat template.
+pub fn model_with_tokens_and_template(further: &[(&str, i32)], template: &str) -> Arc<Model> {
+    let mut model = SmallModel::with_full_layers_and_tokens(further);
+    model.replace_template(template);
+    model.load()
+}
+
 /// As [`model_with_tokens`] without further tokens, beside a block drafter
 /// whose blocks hold [`SMALL_BLOCK`] tokens.
 pub fn model_beside_block_drafter() -> ModelBesideDrafter {
@@ -670,11 +685,7 @@ pub fn model_with_template(kind: SmallKind, template: &str) -> Arc<Model> {
         SmallKind::WindowAndRecurrent => SmallModel::with_window_and_recurrent_layers(),
         SmallKind::WindowAndExperts => SmallModel::with_window_and_experts(),
     };
-    model.values.retain(|(key, _)| key != CHAT_TEMPLATE_KEY);
-    model.values.push((
-        CHAT_TEMPLATE_KEY.to_string(),
-        Value::Text(template.to_string()),
-    ));
+    model.replace_template(template);
     model.load()
 }
 

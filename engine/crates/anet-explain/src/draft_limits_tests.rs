@@ -1,12 +1,15 @@
 //! Drafts cut by an answer's rules (specs/0174, DRM-2 and DRM-3), without
 //! a model.
 
+use std::sync::Arc;
+
 use anet_lm::sampling::LmSampler;
 use anet_lm::token::data_array::LmTokenDataArray;
 
 use super::super::GrammarOrder;
 use super::*;
 use crate::grammar_engine::TokenConstraint;
+use crate::refused_calls::CallStarts;
 
 const OPEN: LmToken = LmToken(1);
 const CLOSE: LmToken = LmToken(2);
@@ -133,6 +136,20 @@ fn a_draft_does_not_pass_the_thinking_budget() {
         assert!(spent.sets_the_next_token());
         assert_eq!(stands(&mut spent, &[CLOSE]), 0);
     }
+}
+
+/// specs/0170, TCL-20: the start of a refused call cuts no draft.
+#[test]
+fn a_rule_against_calls_cuts_no_draft() {
+    let starts = CallStarts::Tokens {
+        starts: vec![CALL],
+        thinking: Some(markers()),
+    };
+    let rule = RefusedCalls::new(Arc::new(starts), false);
+    let mut selector =
+        TokenSelector::unconstrained(LmSampler::greedy(), None).refusing_calls(Some(rule));
+    assert!(!selector.sets_the_next_token());
+    assert_eq!(stands(&mut selector, &[WORD, CALL, WORD, CLOSE]), 4);
 }
 
 #[test]

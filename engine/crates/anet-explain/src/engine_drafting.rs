@@ -9,7 +9,7 @@ use anet_engine::{
     PlannedDraft, ReadingChance, RequestId,
 };
 use anet_lm::token::LmToken;
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::{EntryRead, RunEntry};
 use crate::drafter_guard::{DraftRequest, ReadPart};
@@ -101,6 +101,13 @@ impl EngineThread<'_> {
         self.draft_tuner.end_answer(id, ending);
         let request = self.active.remove(&id)?;
         self.finished_drafts.add(request.drafts);
+        let refused_calls = request.token_selector.refused_calls();
+        if refused_calls > 0 {
+            info!(
+                request = id.0,
+                refused_calls, "An answer without tools tried to call one"
+            );
+        }
         self.report_drafting();
         Some(request)
     }

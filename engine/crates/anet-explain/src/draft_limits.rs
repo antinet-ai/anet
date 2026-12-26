@@ -8,6 +8,7 @@ use super::{
     ThinkingMarkers, TokenSelector,
 };
 use crate::errors::TokenSelectionError;
+use crate::refused_calls::RefusedCalls;
 
 /// The start of a draft that stays inside a thinking block or closes it.
 struct ThinkingPart {
@@ -40,8 +41,15 @@ impl TokenSelector {
     /// own rules, whatever the model prefers. A draft is wasted there.
     pub(crate) fn sets_the_next_token(&self) -> bool {
         match self {
-            Self::Unconstrained { thinking, .. } => {
-                thinking.as_ref().is_some_and(BudgetedThinking::is_spent)
+            Self::Unconstrained(selector) => {
+                selector
+                    .thinking
+                    .as_ref()
+                    .is_some_and(BudgetedThinking::is_spent)
+                    || selector
+                        .refused_calls
+                        .as_ref()
+                        .is_some_and(RefusedCalls::is_closing_a_message)
             }
             Self::Constrained(selector) => selector.sets_the_next_token(),
         }
@@ -54,7 +62,8 @@ impl TokenSelector {
         draft: &[LmToken],
     ) -> Result<usize, TokenSelectionError> {
         match self {
-            Self::Unconstrained { thinking, .. } => Ok(thinking
+            Self::Unconstrained(selector) => Ok(selector
+                .thinking
                 .as_ref()
                 .map_or(draft.len(), |thinking| thinking.drafts_that_stand(draft))),
             Self::Constrained(selector) => selector.drafts_that_stand(draft),

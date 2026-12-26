@@ -57,6 +57,7 @@ fn a_request_without_a_chosen_token_refuses_a_decode() {
     let chosen = SelectedToken {
         token: LmToken(0),
         withheld: false,
+        closes_a_refused_call: false,
     };
     request.chosen_token = Some(chosen);
     assert_eq!(request.take_chosen_token().unwrap(), chosen);
@@ -79,6 +80,7 @@ fn an_unfinished_character_is_flushed_when_the_answer_ends() {
             SelectedToken {
                 token,
                 withheld: false,
+                closes_a_refused_call: false,
             },
         )
         .unwrap());

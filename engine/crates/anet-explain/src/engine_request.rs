@@ -377,10 +377,13 @@ impl ActiveRequest {
             self.text_decoder
                 .decode_to_string(&token_bytes, &mut text, false);
         let kind = self.reasoning.kind_of(selected.token);
-        let place = self
-            .reasoning
-            .read(kind, &text)
-            .map_err(EmitError::Reasoning)?;
+        let place = if selected.closes_a_refused_call {
+            self.reasoning.read_closing_token(kind)
+        } else {
+            self.reasoning
+                .read(kind, &text)
+                .map_err(EmitError::Reasoning)?
+        };
         self.last_token_place = Some(place);
         self.answer_tokens = self.answer_tokens.saturating_add(1);
         let NewlyRead { text, calls } = match &mut self.calls {

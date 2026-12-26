@@ -12,6 +12,7 @@ use anet_lm::token::LmToken;
 
 use crate::errors::{GenerationFailure, TokenSelectionError, ToolCallError};
 use crate::grammar_engine::TokenConstraint;
+use crate::refused_calls::{RefusedCalls, Verdict};
 use crate::tokenizer::is_control_token;
 
 #[path = "draft_limits.rs"]
@@ -185,7 +186,6 @@ pub(crate) struct BudgetedThinking {
     /// a second block would think outside the budget, so its open marker
     /// is never chosen again (specs/0140, TBR-1).
     block_over: Option<ThinkingMarkers>,
-    candidates: LmTokenDataArray,
 }
 
 impl BudgetedThinking {
@@ -194,7 +194,6 @@ impl BudgetedThinking {
             gate,
             budget,
             block_over: None,
-            candidates: LmTokenDataArray::new(Vec::new(), false),
         }
     }
 }
@@ -205,6 +204,10 @@ impl BudgetedThinking {
 pub(crate) struct SelectedToken {
     pub(crate) token: LmToken,
     pub(crate) withheld: bool,
+    /// Whether the engine wrote it to close the message a refused call began
+    /// in and to open the final one, so the caller is shown nothing of it
+    /// (specs/0170, TCL-18).
+    pub(crate) closes_a_refused_call: bool,
 }
 
 impl SelectedToken {
@@ -229,20 +232,39 @@ pub(crate) struct SelectionCounts {
 }
 
 pub(crate) enum TokenSelector {
-    Unconstrained {
-        chain: LmSampler,
-        counts: SelectionCounts,
-        thinking: Option<BudgetedThinking>,
-    },
+    Unconstrained(UnconstrainedSelector),
     Constrained(ConstrainedSelector),
 }
 
 impl TokenSelector {
     pub(crate) fn unconstrained(chain: LmSampler, thinking: Option<BudgetedThinking>) -> Self {
-        Self::Unconstrained {
+        Self::Unconstrained(UnconstrainedSelector {
             chain,
             counts: SelectionCounts::default(),
             thinking,
+            refused_calls: None,
+            candidates: LmTokenDataArray::new(Vec::new(), false),
+        })
+    }
+
+    /// Adds the rule against calls to an answer without a grammar; one with
+    /// a grammar holds what its grammar says.
+    pub(crate) fn refusing_calls(mut self, rule: Option<RefusedCalls>) -> Self {
+        if let Self::Unconstrained(selector) = &mut self {
+            selector.refused_calls = rule;
+        }
+        self
+    }
+
+    /// How many calls the answer tried to make where it may make none
+    /// (specs/0170, TCL-22).
+    pub(crate) fn refused_calls(&self) -> u32 {
+        match self {
+            Self::Unconstrained(selector) => selector
+                .refused_calls
+                .as_ref()
+                .map_or(0, RefusedCalls::refused),
+            Self::Constrained(_) => 0,
         }
     }
 
@@ -269,10 +291,19 @@ impl TokenSelector {
         })
     }
 
+    /// Lets a test decide what the model prefers for the next token.
+    #[cfg(test)]
+    pub(crate) fn replace_chain(&mut self, chain: LmSampler) {
+        match self {
+            Self::Unconstrained(selector) => selector.chain = chain,
+            Self::Constrained(selector) => selector.chain = chain,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn counts(&self) -> SelectionCounts {
         match self {
-            Self::Unconstrained { counts, .. } => *counts,
+            Self::Unconstrained(selector) => selector.counts,
             Self::Constrained(selector) => selector.counts,
         }
     }
@@ -285,66 +316,36 @@ impl TokenSelector {
         logits_at: LogitsAt,
     ) -> Result<SelectedToken, TokenSelectionError> {
         match self {
-            Self::Unconstrained {
-                chain,
-                counts,
-                thinking,
-            } => {
-                let token = match thinking {
-                    Some(thinking) => thinking.select(chain, ctx, logits_at)?,
-                    None => chain.sample(ctx, logits_at.sampler_index()),
-                };
-                counts.kept_tokens += 1;
-                Ok(SelectedToken {
-                    token,
-                    withheld: false,
-                })
-            }
+            Self::Unconstrained(selector) => selector.select(ctx, logits_at),
             Self::Constrained(selector) => selector.select(ctx, logits_at),
         }
     }
 }
 
 impl BudgetedThinking {
-    /// The next token of an answer without a grammar: the chain's choice,
-    /// except that a spent budget inside the thinking block gives the
-    /// close marker, and a block that is over is never opened again. The
-    /// thinking text stays in the answer's content as it does without a
-    /// budget.
-    fn select(
-        &mut self,
-        chain: &mut LmSampler,
-        ctx: &LmContext,
-        logits_at: LogitsAt,
-    ) -> Result<LmToken, TokenSelectionError> {
+    /// The close marker, where a spent budget gives it whatever the model
+    /// prefers.
+    fn required_token(&self) -> Option<LmToken> {
         match self.gate {
-            ThinkingGate::Open(markers) => {
-                if self.budget.is_spent() {
-                    chain.accept(markers.close);
-                    self.close_block(markers);
-                    return Ok(markers.close);
-                }
-                let token = chain.sample(ctx, logits_at.sampler_index());
-                if token == markers.close {
-                    self.close_block(markers);
-                } else {
-                    self.budget.count_thinking_token();
-                }
-                Ok(token)
+            ThinkingGate::Open(markers) if self.budget.is_spent() => Some(markers.close),
+            _ => None,
+        }
+    }
+
+    /// The open marker, once the block is over.
+    fn banned_token(&self) -> Option<LmToken> {
+        self.block_over.map(|markers| markers.open)
+    }
+
+    fn note(&mut self, token: LmToken) {
+        match self.gate {
+            ThinkingGate::Open(markers) if token == markers.close => self.close_block(markers),
+            ThinkingGate::Open(_) => self.budget.count_thinking_token(),
+            ThinkingGate::MayOpen(markers) if token == markers.open => {
+                self.gate = ThinkingGate::Open(markers);
             }
-            ThinkingGate::MayOpen(markers) => {
-                let token = chain.sample(ctx, logits_at.sampler_index());
-                if token == markers.open {
-                    self.gate = ThinkingGate::Open(markers);
-                } else {
-                    self.close_block(markers);
-                }
-                Ok(token)
-            }
-            ThinkingGate::Closed => match self.block_over {
-                Some(markers) => self.select_without(chain, ctx, logits_at, markers.open),
-                None => Ok(chain.sample(ctx, logits_at.sampler_index())),
-            },
+            ThinkingGate::MayOpen(markers) => self.close_block(markers),
+            ThinkingGate::Closed => {}
         }
     }
 
@@ -352,35 +353,179 @@ impl BudgetedThinking {
         self.gate = ThinkingGate::Closed;
         self.block_over = Some(markers);
     }
+}
 
-    /// The chain's choice with `banned` taken out of the vocabulary, then
-    /// accepted by the chain, as `LmSampler::sample` does for its own
-    /// choice.
-    fn select_without(
+fn refill(candidates: &mut LmTokenDataArray, ctx: &LmContext, logits_at: LogitsAt) {
+    candidates.data.clear();
+    match logits_at {
+        LogitsAt::Row(row) => candidates.data.extend(ctx.candidates_ith(row)),
+    }
+    candidates.selected = None;
+    candidates.sorted = false;
+}
+
+/// The chain's choice over the full logits, without advancing the chain.
+fn chain_choice(
+    chain: &LmSampler,
+    candidates: &mut LmTokenDataArray,
+    ctx: &LmContext,
+    logits_at: LogitsAt,
+) -> Result<LmToken, TokenSelectionError> {
+    refill(candidates, ctx, logits_at);
+    chain.apply(candidates);
+    candidates
+        .selected_token()
+        .ok_or(TokenSelectionError::ChainSelectedNothing)
+}
+
+/// As [`chain_choice`], with `banned` taken out of the vocabulary.
+fn choice_without(
+    chain: &LmSampler,
+    candidates: &mut LmTokenDataArray,
+    ctx: &LmContext,
+    logits_at: LogitsAt,
+    banned: LmToken,
+) -> Result<LmToken, TokenSelectionError> {
+    refill(candidates, ctx, logits_at);
+    for candidate in &mut candidates.data {
+        if candidate.id() == banned {
+            candidate.set_logit(f32::NEG_INFINITY);
+        }
+    }
+    chain.apply(candidates);
+    candidates
+        .selected_token()
+        .ok_or(TokenSelectionError::ChainSelectedNothing)
+}
+
+/// As [`chain_choice`], among the tokens that are `allowed`. The others are
+/// left out rather than given no chance, because typical sampling cannot
+/// compute with a chance of nothing.
+fn choice_among(
+    chain: &LmSampler,
+    candidates: &mut LmTokenDataArray,
+    ctx: &LmContext,
+    logits_at: LogitsAt,
+    allowed: impl Fn(LmToken) -> bool,
+) -> Result<LmToken, TokenSelectionError> {
+    refill(candidates, ctx, logits_at);
+    apply_to_allowed(chain, candidates, allowed)
+}
+
+fn apply_to_allowed(
+    chain: &LmSampler,
+    candidates: &mut LmTokenDataArray,
+    allowed: impl Fn(LmToken) -> bool,
+) -> Result<LmToken, TokenSelectionError> {
+    candidates.data.retain(|candidate| allowed(candidate.id()));
+    if candidates.data.is_empty() {
+        return Err(TokenSelectionError::ChainSelectedNothing);
+    }
+    chain.apply(candidates);
+    candidates
+        .selected_token()
+        .ok_or(TokenSelectionError::ChainSelectedNothing)
+}
+
+/// Chooses the tokens of an answer without a grammar. The thinking text
+/// stays in the answer's content whether or not it has a budget.
+pub(crate) struct UnconstrainedSelector {
+    chain: LmSampler,
+    counts: SelectionCounts,
+    thinking: Option<BudgetedThinking>,
+    refused_calls: Option<RefusedCalls>,
+    candidates: LmTokenDataArray,
+}
+
+impl UnconstrainedSelector {
+    fn select(
         &mut self,
-        chain: &mut LmSampler,
         ctx: &LmContext,
         logits_at: LogitsAt,
-        banned: LmToken,
-    ) -> Result<LmToken, TokenSelectionError> {
-        self.candidates.data.clear();
-        match logits_at {
-            LogitsAt::Row(row) => self.candidates.data.extend(ctx.candidates_ith(row)),
+    ) -> Result<SelectedToken, TokenSelectionError> {
+        let closing_token = self
+            .refused_calls
+            .as_mut()
+            .and_then(RefusedCalls::next_closing_token);
+        if let Some(token) = closing_token {
+            self.chain.accept(token);
+            return Ok(self.keep(token, true));
         }
-        self.candidates.selected = None;
-        self.candidates.sorted = false;
-        for candidate in self.candidates.data.iter_mut() {
-            if candidate.id() == banned {
-                candidate.set_logit(f32::NEG_INFINITY);
+        let (required, banned) = match &self.thinking {
+            Some(thinking) => (thinking.required_token(), thinking.banned_token()),
+            None => (None, None),
+        };
+        if let Some(token) = required {
+            self.chain.accept(token);
+            self.follow(ctx.model, token);
+            return Ok(self.keep(token, false));
+        }
+        if self.refused_calls.is_none() && banned.is_none() {
+            let token = self.chain.sample(ctx, logits_at.sampler_index());
+            return Ok(self.keep(token, false));
+        }
+        self.select_by_the_rules(ctx, logits_at, banned)
+    }
+
+    /// The chain's choice, unless it starts a call the answer may not hold.
+    /// The choice is made before the rule is asked, so an answer that starts
+    /// none is chosen as without the rule (specs/0170, TCL-20).
+    fn select_by_the_rules(
+        &mut self,
+        ctx: &LmContext,
+        logits_at: LogitsAt,
+        banned: Option<LmToken>,
+    ) -> Result<SelectedToken, TokenSelectionError> {
+        let (chain, candidates) = (&self.chain, &mut self.candidates);
+        let mut token = match banned {
+            Some(banned) => choice_without(chain, candidates, ctx, logits_at, banned)?,
+            None => chain_choice(chain, candidates, ctx, logits_at)?,
+        };
+        let mut closes_a_refused_call = false;
+        if let Some(rule) = &mut self.refused_calls {
+            loop {
+                match rule.judge(ctx.model, token) {
+                    Verdict::Stands => break,
+                    Verdict::ChooseAgain => {
+                        token = choice_among(chain, candidates, ctx, logits_at, |token| {
+                            Some(token) != banned && rule.allows(ctx.model, token)
+                        })?;
+                    }
+                    Verdict::Replaced(replacement) => {
+                        token = replacement;
+                        break;
+                    }
+                    Verdict::MessageClosed(first) => {
+                        token = first;
+                        closes_a_refused_call = true;
+                        break;
+                    }
+                }
             }
         }
-        chain.apply(&mut self.candidates);
-        let token = self
-            .candidates
-            .selected_token()
-            .ok_or(TokenSelectionError::ChainSelectedNothing)?;
-        chain.accept(token);
-        Ok(token)
+        self.chain.accept(token);
+        if !closes_a_refused_call {
+            self.follow(ctx.model, token);
+        }
+        Ok(self.keep(token, closes_a_refused_call))
+    }
+
+    fn follow(&mut self, model: &LmModel, token: LmToken) {
+        if let Some(rule) = &mut self.refused_calls {
+            rule.note(model, token);
+        }
+    }
+
+    fn keep(&mut self, token: LmToken, closes_a_refused_call: bool) -> SelectedToken {
+        if let Some(thinking) = &mut self.thinking {
+            thinking.note(token);
+        }
+        self.counts.kept_tokens += 1;
+        SelectedToken {
+            token,
+            withheld: false,
+            closes_a_refused_call,
+        }
     }
 }
 
@@ -424,7 +569,11 @@ impl ConstrainedSelector {
                     budget.count_thinking_token();
                 }
                 self.counts.kept_tokens += 1;
-                Ok(SelectedToken { token, withheld })
+                Ok(SelectedToken {
+                    token,
+                    withheld,
+                    closes_a_refused_call: false,
+                })
             }
             ThinkingGate::MayOpen(markers) => {
                 let chain_choice = self.chain_choice(ctx, logits_at)?;
@@ -435,6 +584,7 @@ impl ConstrainedSelector {
                     return Ok(SelectedToken {
                         token: chain_choice,
                         withheld,
+                        closes_a_refused_call: false,
                     });
                 }
                 self.gate = ThinkingGate::Closed;
@@ -482,26 +632,12 @@ impl ConstrainedSelector {
         }
     }
 
-    fn refill_candidates(&mut self, ctx: &LmContext, logits_at: LogitsAt) {
-        self.candidates.data.clear();
-        match logits_at {
-            LogitsAt::Row(row) => self.candidates.data.extend(ctx.candidates_ith(row)),
-        }
-        self.candidates.selected = None;
-        self.candidates.sorted = false;
-    }
-
-    /// The chain's choice over the full logits, without advancing the chain.
     fn chain_choice(
         &mut self,
         ctx: &LmContext,
         logits_at: LogitsAt,
     ) -> Result<LmToken, TokenSelectionError> {
-        self.refill_candidates(ctx, logits_at);
-        self.chain.apply(&mut self.candidates);
-        self.candidates
-            .selected_token()
-            .ok_or(TokenSelectionError::ChainSelectedNothing)
+        chain_choice(&self.chain, &mut self.candidates, ctx, logits_at)
     }
 
     fn select_under_grammar(
@@ -569,6 +705,7 @@ impl ConstrainedSelector {
         Ok(SelectedToken {
             token,
             withheld: false,
+            closes_a_refused_call: false,
         })
     }
 
@@ -578,7 +715,7 @@ impl ConstrainedSelector {
         ctx: &LmContext,
         logits_at: LogitsAt,
     ) -> Result<LmToken, TokenSelectionError> {
-        self.refill_candidates(ctx, logits_at);
+        refill(&mut self.candidates, ctx, logits_at);
         self.grammar.mask(&mut self.candidates)?;
         self.counts.full_vocabulary_masks += 1;
         let grammar_accepts_nothing = self
@@ -595,3 +732,7 @@ impl ConstrainedSelector {
             .ok_or(TokenSelectionError::ChainSelectedNothing)
     }
 }
+
+#[cfg(test)]
+#[path = "token_choice_tests.rs"]
+mod choice_tests;

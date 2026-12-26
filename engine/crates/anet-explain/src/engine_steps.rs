@@ -571,6 +571,10 @@ mod draft_equality_tests;
 mod draft_rules_tests;
 
 #[cfg(test)]
+#[path = "engine_refused_call_tests.rs"]
+mod refused_call_tests;
+
+#[cfg(test)]
 mod stranded_tests {
     use super::requests_are_stranded;
 

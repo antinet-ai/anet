@@ -68,8 +68,16 @@ fn an_answer_without_markup_is_left_as_it_is() {
 
 #[test]
 fn an_old_channel_answer_that_cannot_be_read_is_an_error() {
-    let unknown_channel = "<|channel|>notes<|message|>x<|end|>";
-    assert!(split_earlier_answer(channel_format(), unknown_channel).is_err());
+    for content in [
+        "<|channel|>notes<|message|>x<|end|>",
+        "<|channel|>commentary to=functions.read<|message|>{}",
+        " to=functions.read<|channel|>commentary<|message|>{}",
+    ] {
+        assert!(
+            split_earlier_answer(channel_format(), content).is_err(),
+            "{content}"
+        );
+    }
 }
 
 #[test]
