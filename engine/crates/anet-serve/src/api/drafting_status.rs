@@ -13,7 +13,7 @@ pub struct DraftingStatus {
     /// Left out for a bundle without a drafter.
     #[serde(skip_serializing_if = "Option::is_none")]
     drafter: Option<DrafterStatus>,
-    /// Left out for a model whose answers are not drafted here.
+    /// Left out for a model that drafts nothing and before its first answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     drafting: Option<SourcesStatus>,
 }
@@ -62,7 +62,7 @@ impl DrafterStatus {
 
 #[derive(Debug, Serialize)]
 struct SourcesStatus {
-    /// Of all callers together.
+    /// Of all callers' answers that have ended, together.
     drafted_tokens: u64,
     accepted_tokens: u64,
     /// How each source stands with the caller's own chats and with its own
@@ -109,8 +109,8 @@ impl DraftingStatus {
                     .map(states)
             };
             SourcesStatus {
-                drafted_tokens: drafting.drafted_tokens,
-                accepted_tokens: drafting.accepted_draft_tokens,
+                drafted_tokens: drafting.finished.drafted,
+                accepted_tokens: drafting.finished.accepted,
                 your_chats: of(false),
                 your_text_completions: of(true),
             }
@@ -126,7 +126,7 @@ impl DraftingStatus {
 mod tests {
     use super::*;
     use anet_explain::drafter_slot::DrafterFreed;
-    use anet_explain::drafting_report::{DraftCaller, PrincipalDrafting};
+    use anet_explain::drafting_report::{DraftCaller, DraftedTokens, PrincipalDrafting};
     use anet_trust::Sha256Digest;
     use serde_json::json;
 
@@ -148,8 +148,10 @@ mod tests {
         let status = DraftingStatus::of(ModelDrafting {
             drafter: Some(drafter),
             of_the_caller: Some(PrincipalDrafting {
-                drafted_tokens: 40,
-                accepted_draft_tokens: 30,
+                finished: DraftedTokens {
+                    drafted: 40,
+                    accepted: 30,
+                },
                 sources,
             }),
         });

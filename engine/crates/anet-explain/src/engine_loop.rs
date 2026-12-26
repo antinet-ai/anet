@@ -267,9 +267,11 @@ impl ModelEngine {
         self.shared.drafter.slot.report()
     }
 
-    /// How drafting goes, as `principal` may see it (DRM-26).
-    pub fn drafting_of(&self, principal: &str) -> PrincipalDrafting {
-        self.shared.drafting.get().for_principal(principal)
+    /// How drafting goes, as `principal` may see it (DRM-26); `None` until
+    /// the first answer and for a model that drafts nothing.
+    pub fn drafting_of(&self, principal: &str) -> Option<PrincipalDrafting> {
+        let report = self.shared.drafting.get()?;
+        Some(report.for_principal(principal))
     }
 
     /// Starts a completion. Only the cached prefixes of the request's

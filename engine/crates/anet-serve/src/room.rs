@@ -300,6 +300,15 @@ mod tests {
         );
     }
 
+    /// MST-2 takes no model away for the card.
+    #[test]
+    fn a_full_card_frees_the_drafters_and_nothing_else() {
+        let held = others(20, 10, vec![30]);
+        assert!(free_one(Lacking::Card, &held).unwrap());
+        assert!(!free_one(Lacking::Card, &held).unwrap());
+        assert_eq!(held.freed.into_inner(), ["drafters"]);
+    }
+
     #[test]
     fn drafters_stay_where_nothing_could_let_the_load_through() {
         assert_eq!(others(20, 0, vec![]).freed_for(31), (false, vec![]));

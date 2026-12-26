@@ -9,6 +9,7 @@ use anet_lm::token::LmToken;
 
 use crate::call_reader::{CallReader, NewlyRead};
 use crate::chat::{generated_token_bytes, CompletionStart};
+use crate::drafting_report::DraftedTokens;
 use crate::errors::{EmitError, GenerationFailure, RequestError};
 use crate::llm::WriteOutput;
 use crate::reasoning_split::{ReasoningReader, TokenPlace};
@@ -149,6 +150,7 @@ pub(crate) struct ActiveRequest {
     /// Whether the rules of the answer failed to judge a draft, so nothing
     /// more is drafted for it.
     pub(crate) drafts_cannot_be_judged: bool,
+    pub(crate) drafts: DraftedTokens,
     /// Where the last token's text went, which is where bytes of a
     /// character it left unfinished go when the answer ends.
     last_token_place: Option<TokenPlace>,
@@ -210,6 +212,7 @@ impl ActiveRequest {
             answer_tokens: 0,
             drafter_failed: false,
             drafts_cannot_be_judged: false,
+            drafts: DraftedTokens::default(),
             last_token_place: None,
         }
     }

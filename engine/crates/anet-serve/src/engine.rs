@@ -679,7 +679,7 @@ impl ChatModel for ModelEngine {
     }
 
     fn drafting_of(&self, owner: &str) -> Option<PrincipalDrafting> {
-        Some(ModelEngine::drafting_of(self, owner))
+        ModelEngine::drafting_of(self, owner)
     }
 }
 
@@ -1239,8 +1239,6 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         Ok(())
     }
 
-    /// Drops the store parked for an unloaded model, and says whether that
-    /// freed memory.
     fn free_bytes(&self) -> u64 {
         self.runtime
             .budget_bytes()
@@ -1344,6 +1342,7 @@ impl<R: ModelRuntime> HeldMemory for OtherModels<'_, R> {
             .map_or(0, PrefixPark::reserved_bytes)
     }
 
+    /// Drops the store parked for an unloaded model.
     fn release_parked_prefixes(&self) -> bool {
         self.engine
             .runtime

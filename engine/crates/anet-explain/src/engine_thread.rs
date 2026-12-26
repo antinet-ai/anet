@@ -21,7 +21,7 @@ use crate::chat::{request_messages, CompletionRequest, Message, Role};
 use crate::context_facts::ContextFacts;
 use crate::context_shift::shifted_messages;
 use crate::drafter_plan::DrafterSetting;
-use crate::drafting_report::LastDraftingReport;
+use crate::drafting_report::{DraftedTokens, LastDraftingReport};
 use crate::engine_loop::{Command, EngineSettings, EngineStats};
 use crate::engine_request::{ActiveRequest, AnswerReaders, CacheUse};
 use crate::errors::{
@@ -152,7 +152,11 @@ pub(crate) struct EngineThread<'model> {
     shared_model: Arc<Model>,
     commands: Sender<Command>,
     draft_tuner: DraftTuner,
+    /// Whether anything is ever drafted: the site may draft nothing, and
+    /// some models cannot take a refused draft back.
+    drafts_answers: bool,
     drafting: LastDraftingReport,
+    finished_drafts: DraftedTokens,
     stats: EngineStats,
     is_being_unloaded: bool,
     /// The requests a step found nobody reading. Their caller may have said
@@ -221,6 +225,11 @@ impl<'model> EngineThread<'model> {
         };
         prefix_store.set_completion_only(settings.completion_only || chat_template.is_none());
         context.start_drafter(&drafter_setting)?;
+        let max_draft_tokens = draft_limit(
+            has_recurrent_layers,
+            context.rollback_tokens(),
+            settings.max_draft_tokens,
+        );
         let scheduler = Scheduler::new(SchedulerSettings {
             sequence_count: running_sequences,
             has_completion_sequence: context.sequence_count() > running_sequences,
@@ -230,11 +239,7 @@ impl<'model> EngineThread<'model> {
             output_reserve_cells: settings.output_reserve_cells,
             prompt_chunk_beside_answers: settings.prompt_chunk_beside_answers,
             prompt_chunk_without_answers: context.micro_batch_tokens(),
-            max_draft_tokens: draft_limit(
-                has_recurrent_layers,
-                context.rollback_tokens(),
-                settings.max_draft_tokens,
-            ),
+            max_draft_tokens,
             window_layers,
         });
         let thinking_markers = ThinkingMarkers::of(&model.language_model)
@@ -270,7 +275,9 @@ impl<'model> EngineThread<'model> {
             shared_model: Arc::clone(shared_model),
             commands,
             draft_tuner: DraftTuner::new(model.drafter().map(|drafter| drafter.facts(model))),
+            drafts_answers: max_draft_tokens > 0,
             drafting: LastDraftingReport::default(),
+            finished_drafts: DraftedTokens::default(),
             stats: EngineStats::default(),
             is_being_unloaded: false,
             unread: Vec::new(),

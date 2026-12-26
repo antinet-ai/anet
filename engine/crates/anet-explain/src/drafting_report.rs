@@ -5,35 +5,43 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub use anet_engine::{CallerStates, DraftCaller, SourceState};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DraftedTokens {
+    pub drafted: u64,
+    pub accepted: u64,
+}
+
+impl DraftedTokens {
+    pub(crate) fn add(&mut self, further: Self) {
+        self.drafted += further.drafted;
+        self.accepted += further.accepted;
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct DraftingReport {
-    pub drafted_tokens: u64,
-    pub accepted_draft_tokens: u64,
+    finished: DraftedTokens,
     callers: Vec<CallerStates>,
 }
 
 impl DraftingReport {
-    pub(crate) fn new(
-        drafted_tokens: u64,
-        accepted_draft_tokens: u64,
-        callers: Vec<CallerStates>,
-    ) -> Self {
-        Self {
-            drafted_tokens,
-            accepted_draft_tokens,
-            callers,
-        }
+    /// `finished` are the tokens of answers that have ended: how often the
+    /// drafts of a running answer stand tells how predictable its text is.
+    pub(crate) fn new(finished: DraftedTokens, callers: Vec<CallerStates>) -> Self {
+        Self { finished, callers }
     }
 
-    /// Leaves only what belongs to `principal`, so no caller is shown how
-    /// drafting goes for another.
-    pub fn for_principal(mut self, principal: &str) -> PrincipalDrafting {
-        self.callers
-            .retain(|states| states.caller.principal == principal);
+    /// Only what belongs to `principal`, so no caller is shown how drafting
+    /// goes for another.
+    pub fn for_principal(&self, principal: &str) -> PrincipalDrafting {
         PrincipalDrafting {
-            drafted_tokens: self.drafted_tokens,
-            accepted_draft_tokens: self.accepted_draft_tokens,
-            sources: self.callers,
+            finished: self.finished,
+            sources: self
+                .callers
+                .iter()
+                .filter(|states| states.caller.principal == principal)
+                .cloned()
+                .collect(),
         }
     }
 }
@@ -41,28 +49,29 @@ impl DraftingReport {
 /// The engine's drafting as one principal may see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrincipalDrafting {
-    /// Of all principals together.
-    pub drafted_tokens: u64,
-    pub accepted_draft_tokens: u64,
+    /// Of all principals' answers that have ended, together.
+    pub finished: DraftedTokens,
     /// The principal's chats and its text completions, those of the two
     /// that were seen lately.
     pub sources: Vec<CallerStates>,
 }
 
-/// The last report, shared between an engine's thread and its handle.
+/// The last report, shared between an engine's thread and its handle; none
+/// from an engine that drafts nothing.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct LastDraftingReport(Arc<Mutex<DraftingReport>>);
+pub(crate) struct LastDraftingReport(Arc<Mutex<Option<Arc<DraftingReport>>>>);
 
 impl LastDraftingReport {
     pub(crate) fn publish(&self, report: DraftingReport) {
-        *self.lock() = report;
+        let earlier = self.lock().replace(Arc::new(report));
+        drop(earlier);
     }
 
-    pub(crate) fn get(&self) -> DraftingReport {
+    pub(crate) fn get(&self) -> Option<Arc<DraftingReport>> {
         self.lock().clone()
     }
 
-    fn lock(&self) -> MutexGuard<'_, DraftingReport> {
+    fn lock(&self) -> MutexGuard<'_, Option<Arc<DraftingReport>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

@@ -95,7 +95,10 @@ impl EngineThread<'_> {
         ending: AnswerEnding,
     ) -> Option<ActiveRequest> {
         self.draft_tuner.end_answer(id, ending);
-        self.active.remove(&id)
+        let request = self.active.remove(&id)?;
+        self.finished_drafts.add(request.drafts);
+        self.report_drafting();
+        Some(request)
     }
 
     /// Adds to each answer's entry the tokens drafted for it, all chosen
@@ -354,11 +357,12 @@ impl EngineThread<'_> {
 
     /// Lets the engine's handle tell how drafting stands (DRM-26).
     pub(in crate::engine_thread) fn report_drafting(&self) {
-        self.drafting.publish(DraftingReport::new(
-            self.stats.drafted_tokens,
-            self.stats.accepted_draft_tokens,
-            self.draft_tuner.states(),
-        ));
+        if !self.drafts_answers {
+            return;
+        }
+        let states = self.draft_tuner.states();
+        self.drafting
+            .publish(DraftingReport::new(self.finished_drafts, states));
     }
 
     /// Frees the drafter for another model (DRM-24).

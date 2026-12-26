@@ -426,7 +426,6 @@ impl<'model> SharedStepContext<'model> {
     }
 
     /// Frees the drafter and its weights until the model is loaded again.
-    /// Returns whether there was one.
     pub(crate) fn give_up_drafter(&mut self, reason: DrafterFreed) {
         if let Some(drafter) = &mut self.drafter {
             drafter.give_up(reason);

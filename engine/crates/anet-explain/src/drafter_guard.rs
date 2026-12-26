@@ -160,8 +160,7 @@ impl GuardedDrafter {
         longest.saturating_sub(u32::try_from(tokens).unwrap_or(u32::MAX))
     }
 
-    /// Frees the drafter with its weights, for `reason`. Returns whether
-    /// there was one.
+    /// Frees the drafter with its weights, for `reason`.
     pub(crate) fn give_up(&mut self, reason: DrafterFreed) {
         if self.drafter.take().is_some() {
             info!(reason = reason.as_str(), "Freed the drafter");

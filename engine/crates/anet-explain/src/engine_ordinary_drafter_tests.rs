@@ -8,6 +8,7 @@ use super::drafter_harness::*;
 use super::*;
 use crate::chat::CompletionRequest;
 use crate::drafter_guard::DraftRequest;
+use crate::drafting_report::DraftedTokens;
 use crate::engine_loop::Command;
 use crate::llm::Model;
 use crate::small_models::{
@@ -371,27 +372,52 @@ fn a_freed_drafter_gives_back_its_weights_and_its_context() {
 }
 
 /// DRM-26: a principal sees the tokens of all and the states of its own
-/// sources alone.
+/// sources alone, and what stood of an answer only once it has ended.
 #[test]
 fn a_principal_is_shown_its_own_drafting() {
     let model = model_beside_ordinary_drafter(Agreement::Always);
     let mut engine = Stepped::new(&model, 1);
     let request = long_answer_to("a question");
     let (owner, other) = (request.owner.clone(), "someone else");
+    let drafting = engine.thread.drafting();
+    assert!(drafting.get().is_none());
+    let of = |principal: &str| {
+        let report = drafting.get().expect("the engine drafts");
+        report.for_principal(principal)
+    };
+
     let _output = engine.submit_request(FIRST, request);
+    while engine.thread.stats.accepted_draft_tokens == 0 {
+        assert!(engine.thread.step(), "the answer ended without a draft");
+    }
+    assert_eq!(of(other).finished, DraftedTokens::default());
     engine.step_until_idle();
 
-    let drafting = engine.thread.drafting();
-    let of = |principal: &str| drafting.get().for_principal(principal);
     let its_own = of(&owner);
     assert_eq!(its_own.sources.len(), 1);
     assert_eq!(its_own.sources[0].caller.principal, owner);
     assert!(!its_own.sources[0].caller.completes_text);
-    assert_eq!(its_own.drafted_tokens, engine.thread.stats.drafted_tokens);
-    assert!(its_own.accepted_draft_tokens > 0);
+    let counted = DraftedTokens {
+        drafted: engine.thread.stats.drafted_tokens,
+        accepted: engine.thread.stats.accepted_draft_tokens,
+    };
+    assert_eq!(its_own.finished, counted);
     assert_eq!(of(other).sources, []);
-    assert_eq!(of(other).drafted_tokens, its_own.drafted_tokens);
+    assert_eq!(of(other).finished, counted);
 
     engine.thread.handle(Command::ForgetOwner(owner.clone()));
     assert_eq!(of(&owner).sources, []);
+}
+
+#[test]
+fn an_engine_that_drafts_nothing_tells_of_no_drafting() {
+    let model = model_beside_ordinary_drafter(Agreement::Always);
+    let settings = crate::engine_loop::EngineSettings {
+        max_draft_tokens: 0,
+        ..settings(1)
+    };
+    let mut engine = Stepped::with_settings(&model, &settings);
+    let _output = engine.submit_request(FIRST, long_answer_to("a question"));
+    engine.step_until_idle();
+    assert!(engine.thread.drafting().get().is_none());
 }

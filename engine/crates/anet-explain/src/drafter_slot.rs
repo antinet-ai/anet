@@ -2,6 +2,7 @@
 //! loaded once the model's context and prefix store exist, and freed or
 //! left out without stopping the model (specs/0174, DRM-23 to DRM-25).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anet_lm::context::LmContext;
@@ -104,8 +105,6 @@ enum Held {
 #[derive(Debug, Default)]
 struct Slot {
     held: Held,
-    /// What the budget gets back once a loaded drafter is freed.
-    held_bytes: u64,
     report: Option<DrafterReport>,
 }
 
@@ -116,22 +115,25 @@ impl Slot {
         }
     }
 
-    fn let_go(&mut self) {
-        self.held = Held::Nothing;
-        self.held_bytes = 0;
-    }
-
     fn leave_out(&mut self, reason: DrafterLeftOut) {
         info!("The model goes on without its drafter: {reason}");
-        self.let_go();
+        self.held = Held::Nothing;
         self.set_state(DrafterState::LeftOut(reason));
     }
+}
+
+#[derive(Debug, Default)]
+struct SharedSlot {
+    slot: Mutex<Slot>,
+    /// What the budget gets back once a loaded drafter is freed. It stands
+    /// beside the lock, which is held while a drafter loads.
+    held_bytes: AtomicU64,
 }
 
 /// The clones share one slot, so whoever frees the drafter frees its
 /// weights.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct DrafterSlot(Arc<Mutex<Slot>>);
+pub(crate) struct DrafterSlot(Arc<SharedSlot>);
 
 impl DrafterSlot {
     pub(crate) fn holding(drafter: Option<PlannedDrafter>) -> Self {
@@ -140,11 +142,13 @@ impl DrafterSlot {
         };
         let digest = drafter.file.digest();
         let report = DrafterReport::of(digest, &drafter.plan.kind, DrafterState::Waiting);
-        Self(Arc::new(Mutex::new(Slot {
-            held: Held::Planned(drafter),
-            held_bytes: 0,
-            report: Some(report),
-        })))
+        Self(Arc::new(SharedSlot {
+            slot: Mutex::new(Slot {
+                held: Held::Planned(drafter),
+                report: Some(report),
+            }),
+            held_bytes: AtomicU64::new(0),
+        }))
     }
 
     pub(crate) fn loaded(&self) -> Option<Arc<DrafterModel>> {
@@ -155,9 +159,9 @@ impl DrafterSlot {
     }
 
     /// What a loaded drafter holds of the budget with its context; 0 once
-    /// it is free.
+    /// it is free. It never waits.
     pub(crate) fn held_bytes(&self) -> u64 {
-        self.lock().held_bytes
+        self.0.held_bytes.load(Ordering::Acquire)
     }
 
     pub(crate) fn report(&self) -> Option<DrafterReport> {
@@ -244,7 +248,9 @@ impl DrafterSlot {
         match drafter.start(context, target, setting) {
             Ok(running) => {
                 slot.held = Held::Loaded(drafter);
-                slot.held_bytes = running.held_bytes();
+                self.0
+                    .held_bytes
+                    .store(running.held_bytes(), Ordering::Release);
                 slot.set_state(DrafterState::Loaded);
                 Ok(Some(running))
             }
@@ -258,15 +264,22 @@ impl DrafterSlot {
     }
 
     pub(crate) fn free(&self, reason: DrafterFreed) {
-        let mut slot = self.lock();
-        if matches!(slot.held, Held::Loaded(_)) {
-            slot.let_go();
+        let freed = {
+            let mut slot = self.lock();
+            if !matches!(slot.held, Held::Loaded(_)) {
+                return;
+            }
             slot.set_state(DrafterState::Freed(reason));
-        }
+            std::mem::take(&mut slot.held)
+        };
+        // Letting go of the weights can take long on a busy machine, and a
+        // status request that waited for it would hold up every new answer.
+        drop(freed);
+        self.0.held_bytes.store(0, Ordering::Release);
     }
 
     fn lock(&self) -> MutexGuard<'_, Slot> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

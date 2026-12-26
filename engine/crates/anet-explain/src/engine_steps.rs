@@ -7,6 +7,7 @@ use anet_engine::{
 use tracing::{debug, info};
 
 use super::EngineThread;
+use crate::drafting_report::DraftedTokens;
 use crate::engine_keeper::{kind_of, EngineKeeper};
 use crate::engine_request::{ActiveRequest, PromptPiece};
 use crate::errors::SharedStepError;
@@ -223,8 +224,15 @@ impl EngineThread<'_> {
                 ));
                 self.stats.decode_turns += 1;
                 self.stats.decoded_tokens += u64::from(1 + read.accepted_drafts);
-                self.stats.drafted_tokens += u64::from(drafted);
-                self.stats.accepted_draft_tokens += u64::from(read.accepted_drafts);
+                let drafts = DraftedTokens {
+                    drafted: u64::from(drafted),
+                    accepted: u64::from(read.accepted_drafts),
+                };
+                self.stats.drafted_tokens += drafts.drafted;
+                self.stats.accepted_draft_tokens += drafts.accepted;
+                if let Some(request) = self.active.get_mut(&entry.request) {
+                    request.drafts.add(drafts);
+                }
             }
             if let Some(end) = read.end.take() {
                 answer_ends.push((entry.request, end));
