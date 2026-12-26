@@ -133,6 +133,13 @@ impl ModelShape {
         SHORT_CONVOLUTION.contains(&self.architecture.as_str())
     }
 
+    /// Whether tokens it read can be cut out again. A model with recurrent
+    /// layers needs the state it had before them for that.
+    pub(crate) fn takes_drafts_back(&self) -> bool {
+        self.recurrent_rollback_is_exact()
+            || !self.recurrent_layers.iter().any(|recurrent| *recurrent)
+    }
+
     pub fn from_header(header: &GgufHeader) -> Result<ModelShape, MemoryError> {
         let architecture = architecture_of(header)?;
         if UNSUPPORTED.contains(&architecture.as_str()) || architecture == BLOCK_DRAFTER {

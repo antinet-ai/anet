@@ -108,6 +108,8 @@ pub struct WorkerModel {
     /// long as it takes: a listing waits for no load, and a request is
     /// recorded with its precision whatever became of the worker since.
     cache: OnceLock<CacheReport>,
+    /// Why the bundle's drafter is not used, where it has one.
+    drafter: OnceLock<DrafterReport>,
     this: Weak<WorkerModel>,
 }
 
@@ -150,6 +152,7 @@ impl ModelRuntime for WorkerRuntime {
             supervisor: Arc::clone(&self.supervisor),
             held: Mutex::new(None),
             cache: OnceLock::new(),
+            drafter: OnceLock::new(),
             this: this.clone(),
         });
         // Held across the load, so a worker that ends before the model is
@@ -172,7 +175,15 @@ impl ModelRuntime for WorkerRuntime {
     }
 
     fn free_spare_memory(&self) -> bool {
-        self.budget.free_spare()
+        self.budget.free_every_spare()
+    }
+
+    fn spare_bytes(&self) -> u64 {
+        self.budget.spare_bytes()
+    }
+
+    fn runs_in_workers(&self) -> bool {
+        true
     }
 
     /// A worker receives sealed copies (specs/0028, WRK-5), which this
@@ -295,6 +306,9 @@ impl WorkerModel {
         let bundle = (!facts.files_released).then_some(bundle);
         if let Some(report) = facts.cache {
             self.cache.get_or_init(|| report);
+        }
+        if let Some(report) = facts.drafter {
+            self.drafter.get_or_init(|| report);
         }
         Ok(Held {
             connection,
@@ -452,6 +466,10 @@ impl ChatModel for WorkerModel {
 
     fn cache(&self) -> Option<CacheReport> {
         self.cache.get().copied()
+    }
+
+    fn drafter(&self) -> Option<DrafterReport> {
+        self.drafter.get().cloned()
     }
 
     fn ensure_ready(&self) -> Result<(), ServeError> {

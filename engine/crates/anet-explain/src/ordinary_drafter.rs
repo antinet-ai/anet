@@ -39,8 +39,8 @@ pub(crate) struct OrdinaryDrafter<'model> {
     target_vocabulary: i32,
     longest_draft: u32,
     trained_length: u32,
-    _memory: MemoryReservation,
-    _scores_memory: Option<MemoryReservation>,
+    memory: MemoryReservation,
+    scores_memory: Option<MemoryReservation>,
 }
 
 /// A row to draw the next token from.
@@ -87,8 +87,8 @@ impl<'model> OrdinaryDrafter<'model> {
             target_vocabulary: settings.target_vocabulary,
             longest_draft: settings.longest_draft,
             trained_length: shape.context_length,
-            _memory: memory,
-            _scores_memory: scores_memory,
+            memory,
+            scores_memory,
         })
     }
 
@@ -192,6 +192,14 @@ impl Drafter for OrdinaryDrafter<'_> {
         _sequences: &[u32],
     ) -> Result<(), SharedStepError> {
         Ok(())
+    }
+
+    fn reserved_bytes(&self) -> u64 {
+        self.memory.bytes()
+            + self
+                .scores_memory
+                .as_ref()
+                .map_or(0, MemoryReservation::bytes)
     }
 
     fn longest_draft(&self) -> u32 {

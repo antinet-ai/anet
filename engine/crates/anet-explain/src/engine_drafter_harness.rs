@@ -106,6 +106,10 @@ impl Drafter for ScriptedDrafter {
         Ok(())
     }
 
+    fn reserved_bytes(&self) -> u64 {
+        0
+    }
+
     fn longest_draft(&self) -> u32 {
         LONGEST_DRAFT
     }

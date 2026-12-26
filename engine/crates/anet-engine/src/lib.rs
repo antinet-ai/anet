@@ -18,7 +18,7 @@ mod scheduler_state;
 mod scheduler_types;
 
 pub use draft::propose_draft;
-pub use draft_callers::{AnswerEnding, DraftCaller};
+pub use draft_callers::{AnswerEnding, CallerStates, DraftCaller, SourceState};
 pub use draft_times::DrafterFacts;
 pub use draft_tuner::{
     DraftChance, DraftSource, DraftTuner, DraftedStep, DraftedTurn, DrafterReading, PlannedDraft,

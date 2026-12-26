@@ -4,6 +4,7 @@
 //! ignored, never passed on.
 
 use super::connected::Evidence;
+use super::drafting_status::DraftingStatus;
 use super::long_conversation::AnswerRoom;
 use super::stream::FinishReason;
 use super::thinking_budget::MessagesThinking;
@@ -466,12 +467,17 @@ pub struct LoadedModelStatus {
     pub in_flight: u32,
     pub idle_seconds: u64,
     pub pinned: bool,
+    #[serde(flatten)]
+    pub drafting: DraftingStatus,
 }
 
 #[derive(Debug, Serialize)]
 pub struct StatusResponse {
     pub uptime_seconds: u64,
     pub loaded: Vec<LoadedModelStatus>,
+    /// Whether language models run in worker processes, where no drafter
+    /// is used (specs/0174, DRM-46).
+    pub runs_models_in_workers: bool,
     pub budget_bytes: u64,
     pub reserved_bytes: u64,
     pub threads: u32,

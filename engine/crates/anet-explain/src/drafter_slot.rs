@@ -16,10 +16,13 @@ use crate::llm::{self, Model, ModelFiles};
 use crate::memory::ModelShape;
 
 /// Why a drafter that was loaded is there no longer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum DrafterFreed {
+    #[error("it made nobody's answers faster")]
     HelpedNobody,
+    #[error("it failed for several answers in a row")]
     FailedRepeatedly,
+    #[error("another model needed its memory")]
     RoomForAnotherModel,
 }
 
@@ -40,6 +43,17 @@ pub enum DrafterState {
     Loaded,
     LeftOut(DrafterLeftOut),
     Freed(DrafterFreed),
+}
+
+impl DrafterState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Waiting => "waits_for_a_context",
+            Self::Loaded => "loaded",
+            Self::LeftOut(_) => "left_out",
+            Self::Freed(_) => "freed",
+        }
+    }
 }
 
 /// The drafter of a model's bundle and what became of it.
@@ -90,6 +104,8 @@ enum Held {
 #[derive(Debug, Default)]
 struct Slot {
     held: Held,
+    /// What the budget gets back once a loaded drafter is freed.
+    held_bytes: u64,
     report: Option<DrafterReport>,
 }
 
@@ -100,9 +116,14 @@ impl Slot {
         }
     }
 
+    fn let_go(&mut self) {
+        self.held = Held::Nothing;
+        self.held_bytes = 0;
+    }
+
     fn leave_out(&mut self, reason: DrafterLeftOut) {
         info!("The model goes on without its drafter: {reason}");
-        self.held = Held::Nothing;
+        self.let_go();
         self.set_state(DrafterState::LeftOut(reason));
     }
 }
@@ -121,6 +142,7 @@ impl DrafterSlot {
         let report = DrafterReport::of(digest, &drafter.plan.kind, DrafterState::Waiting);
         Self(Arc::new(Mutex::new(Slot {
             held: Held::Planned(drafter),
+            held_bytes: 0,
             report: Some(report),
         })))
     }
@@ -130,6 +152,12 @@ impl DrafterSlot {
             Held::Loaded(drafter) => Some(Arc::clone(drafter)),
             Held::Nothing | Held::Planned(_) => None,
         }
+    }
+
+    /// What a loaded drafter holds of the budget with its context; 0 once
+    /// it is free.
+    pub(crate) fn held_bytes(&self) -> u64 {
+        self.lock().held_bytes
     }
 
     pub(crate) fn report(&self) -> Option<DrafterReport> {
@@ -216,6 +244,7 @@ impl DrafterSlot {
         match drafter.start(context, target, setting) {
             Ok(running) => {
                 slot.held = Held::Loaded(drafter);
+                slot.held_bytes = running.held_bytes();
                 slot.set_state(DrafterState::Loaded);
                 Ok(Some(running))
             }
@@ -231,7 +260,7 @@ impl DrafterSlot {
     pub(crate) fn free(&self, reason: DrafterFreed) {
         let mut slot = self.lock();
         if matches!(slot.held, Held::Loaded(_)) {
-            slot.held = Held::Nothing;
+            slot.let_go();
             slot.set_state(DrafterState::Freed(reason));
         }
     }

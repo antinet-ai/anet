@@ -31,7 +31,7 @@ pub struct DrafterModel {
     model: LmModel,
     kind: DrafterKind,
     // Dropped after the weights, so the bytes go back once they are free.
-    _memory: MemoryReservation,
+    memory: MemoryReservation,
 }
 
 impl DrafterModel {
@@ -60,7 +60,7 @@ impl DrafterModel {
         Ok(Self {
             model,
             kind: plan.kind,
-            _memory: memory,
+            memory,
         })
     }
 
@@ -103,7 +103,7 @@ impl DrafterModel {
         };
         Ok(RunningDrafter {
             context,
-            _weights: Some(Arc::clone(self)),
+            weights: Some(Arc::clone(self)),
         })
     }
 
@@ -120,15 +120,24 @@ impl DrafterModel {
 pub(crate) struct RunningDrafter {
     // Fields drop in order: the context reads the weights.
     context: Box<dyn Drafter>,
-    _weights: Option<Arc<DrafterModel>>,
+    weights: Option<Arc<DrafterModel>>,
 }
 
 impl RunningDrafter {
+    /// What the budget gets back once it is freed with its weights.
+    pub(crate) fn held_bytes(&self) -> u64 {
+        let weights_bytes = self
+            .weights
+            .as_ref()
+            .map_or(0, |weights| weights.memory.bytes());
+        weights_bytes.saturating_add(self.context.reserved_bytes())
+    }
+
     #[cfg(test)]
     pub(crate) fn without_weights(context: Box<dyn Drafter>) -> Self {
         Self {
             context,
-            _weights: None,
+            weights: None,
         }
     }
 }
@@ -152,7 +161,7 @@ pub(crate) struct BlockDrafter<'model> {
     driver: NonNull<runtime::lm_ext_block_drafter>,
     context: LmContext<'model>,
     block_size: u32,
-    _memory: MemoryReservation,
+    memory: MemoryReservation,
 }
 
 impl<'model> BlockDrafter<'model> {
@@ -206,7 +215,7 @@ impl<'model> BlockDrafter<'model> {
             driver,
             context,
             block_size: blocks.block_size,
-            _memory: memory,
+            memory,
         })
     }
 }
@@ -239,6 +248,10 @@ impl Drafter for BlockDrafter<'_> {
         // SAFETY: the context is alive.
         unsafe { runtime::lm_synchronize(self.context.as_ptr()) };
         status_ok(status, "reading the target's step")
+    }
+
+    fn reserved_bytes(&self) -> u64 {
+        self.memory.bytes()
     }
 
     fn longest_draft(&self) -> u32 {

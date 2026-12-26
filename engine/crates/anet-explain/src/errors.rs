@@ -5,10 +5,10 @@ use anet_lm::TokenToStringError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MemoryError {
-    #[error("Not enough memory for context. Required: ~{required_gb:.1} GB, available: ~{available_gb:.1} GB. {suggestion}")]
+    #[error("Not enough memory for context. Required: ~{:.1} GB, available: ~{:.1} GB. {suggestion}", *required_bytes as f64 / 1e9, *available_bytes as f64 / 1e9)]
     InsufficientMemory {
-        required_gb: f64,
-        available_gb: f64,
+        required_bytes: u64,
+        available_bytes: u64,
         suggestion: String,
     },
 

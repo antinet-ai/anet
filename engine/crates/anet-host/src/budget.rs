@@ -22,9 +22,12 @@ pub enum ComputePriority {
 /// Something that holds memory it can do without, such as the drafter of a
 /// language model (specs/0174, DRM-24).
 pub trait SpareMemory: Send + Sync {
-    /// Gives the memory back to the budget and answers whether there was
-    /// any. It returns once the memory is free, and may wait for a running
-    /// step of a model.
+    /// What the budget would get back now. It never waits.
+    fn spare_bytes(&self) -> u64;
+
+    /// Gives the memory back to the budget and answers whether it is free,
+    /// whoever freed it: two loads may ask for the same memory. It may wait
+    /// for a running step of a model.
     fn give_back(&self) -> bool;
 }
 
@@ -139,39 +142,67 @@ impl EngineBudget {
         holders.push(Arc::downgrade(holder));
     }
 
+    /// The holders that live. One reserves and frees by itself, so the list
+    /// is not locked while one is asked.
+    fn spare_holders(&self) -> Vec<Arc<dyn SpareMemory>> {
+        self.spare
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect()
+    }
+
+    /// What the budget would have back if every holder gave its memory.
+    pub fn spare_bytes(&self) -> u64 {
+        self.spare_holders()
+            .iter()
+            .fold(0, |sum, holder| sum.saturating_add(holder.spare_bytes()))
+    }
+
     /// Frees what one holder can do without, and answers whether any had
     /// something left. It may wait for a running step, so no thread that
     /// runs the steps of a model may call it.
     pub fn free_spare(&self) -> bool {
-        // A holder reserves and frees by itself, so the list is not locked
-        // while one is asked.
-        let holders = self
-            .spare
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        holders
+        self.spare_holders()
             .iter()
-            .filter_map(Weak::upgrade)
-            .any(|holder| holder.give_back())
+            .any(|holder| holder.spare_bytes() > 0 && holder.give_back())
+    }
+
+    /// Frees all that others can do without, under the same rule, and
+    /// answers whether there was any.
+    pub fn free_every_spare(&self) -> bool {
+        let mut has_freed = false;
+        while self.free_spare() {
+            has_freed = true;
+        }
+        has_freed
     }
 
     /// As [`Self::reserve`], and frees what others can do without, one
-    /// after the other, while that is what the reservation lacks. Under the
-    /// same rule as [`Self::free_spare`].
+    /// after the other, while the reservation lacks it. Where all of it
+    /// would not be enough, nothing is freed. Under the same rule as
+    /// [`Self::free_spare`].
     pub fn reserve_making_room(
         self: &Arc<Self>,
         bytes: u64,
         purpose: &'static str,
     ) -> Result<MemoryReservation, BudgetError> {
         loop {
-            match self.reserve(bytes, purpose) {
-                Err(refusal) if bytes > self.memory_bytes || !self.free_spare() => {
-                    return Err(refusal);
-                }
-                Err(_) => {}
+            let refusal = match self.reserve(bytes, purpose) {
                 Ok(reservation) => return Ok(reservation),
+                Err(refusal) => refusal,
+            };
+            // Read in this order, memory that is freed in between counts
+            // twice and never not at all.
+            let spare_bytes = self.spare_bytes();
+            if bytes > self.free_bytes().saturating_add(spare_bytes) {
+                return Err(refusal);
+            }
+            if !self.free_spare() {
+                // Another load may have had it freed since the refusal.
+                return self.reserve(bytes, purpose);
             }
         }
     }
@@ -323,8 +354,29 @@ mod tests {
     struct Spare(Mutex<Option<MemoryReservation>>);
 
     impl SpareMemory for Spare {
+        fn spare_bytes(&self) -> u64 {
+            let held = self.0.lock().unwrap();
+            held.as_ref().map_or(0, MemoryReservation::bytes)
+        }
+
         fn give_back(&self) -> bool {
-            self.0.lock().unwrap().take().is_some()
+            self.0.lock().unwrap().take();
+            true
+        }
+    }
+
+    /// Its memory is freed by somebody else just before it is asked for it.
+    struct FreedByAnother(Spare);
+
+    impl SpareMemory for FreedByAnother {
+        fn spare_bytes(&self) -> u64 {
+            let bytes = self.0.spare_bytes();
+            self.0.give_back();
+            bytes
+        }
+
+        fn give_back(&self) -> bool {
+            self.0.give_back()
         }
     }
 
@@ -350,11 +402,23 @@ mod tests {
 
         let load = budget.reserve_making_room(30, "a load").unwrap();
         assert_eq!(budget.free_bytes(), 10, "one of the two was enough");
-        assert!(!first.give_back());
+        assert_eq!((first.spare_bytes(), second.spare_bytes()), (0, 20));
         assert!(budget.reserve_making_room(40, "another load").is_err());
-        assert!(!second.give_back(), "it was asked before the refusal");
-        drop((load, second));
+        assert_eq!(second.spare_bytes(), 20, "it would not have been enough");
+        drop(load);
+        assert!(budget.free_spare());
         assert!(!budget.free_spare());
+    }
+
+    /// DRM-24 (specs/0174): of two loads that ask for the same memory, the
+    /// second finds it free already.
+    #[test]
+    fn memory_another_load_had_freed_is_enough() {
+        let budget = EngineBudget::new(100, threads(1)).unwrap();
+        let held = budget.reserve(60, "spare").unwrap();
+        let holder: Arc<dyn SpareMemory> = Arc::new(FreedByAnother(Spare(Mutex::new(Some(held)))));
+        budget.add_spare(&holder);
+        assert!(budget.reserve_making_room(50, "the second load").is_ok());
     }
 
     fn cores() -> u32 {

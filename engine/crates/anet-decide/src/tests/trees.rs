@@ -9,9 +9,10 @@ use crate::{
     DecisionModel, Device, ElementKind, EntryFormat, FEATURES_INPUT, InputShape, NamedTensor,
     SCORES_OUTPUT, TensorValue,
 };
+use anet_host::{EngineBudget, MemoryReservation, SpareMemory};
 use anet_trust::{ModelRole, Sha256Digest};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const ALLOWANCE: u64 = 64 << 20;
 
@@ -35,6 +36,16 @@ fn load(
     shapes: &[InputShape],
     device: Device,
 ) -> Result<DecisionModel, LoadDecisionModelError> {
+    load_under(site, digest, shapes, device, &big_budget())
+}
+
+fn load_under(
+    site: &Site,
+    digest: Sha256Digest,
+    shapes: &[InputShape],
+    device: Device,
+    budget: &Arc<EngineBudget>,
+) -> Result<DecisionModel, LoadDecisionModelError> {
     DecisionModel::load_trees(
         &site.access.product,
         site.verified(digest),
@@ -42,8 +53,39 @@ fn load(
         ALLOWANCE,
         shapes,
         device,
-        &big_budget(),
+        budget,
     )
+}
+
+/// A language model's drafter, as the budget sees it.
+struct Drafter(Mutex<Option<MemoryReservation>>);
+
+impl SpareMemory for Drafter {
+    fn spare_bytes(&self) -> u64 {
+        let held = self.0.lock().unwrap();
+        held.as_ref().map_or(0, MemoryReservation::bytes)
+    }
+
+    fn give_back(&self) -> bool {
+        self.0.lock().unwrap().take();
+        true
+    }
+}
+
+/// DRM-24 (specs/0174): a drafter is freed before a decision model is
+/// refused.
+#[test]
+fn a_decision_model_gets_the_room_a_drafter_holds() {
+    let site = Site::new();
+    let digest = import_trees(&site, "xgboost-classifier");
+    let budget = EngineBudget::new(ALLOWANCE, test_thread_count()).unwrap();
+    let held = budget.reserve(ALLOWANCE / 2, "The drafter").unwrap();
+    let drafter: Arc<dyn SpareMemory> = Arc::new(Drafter(Mutex::new(Some(held))));
+    budget.add_spare(&drafter);
+
+    let _model = load_under(&site, digest, &[], Device::Cpu, &budget).expect("there is room");
+    assert_eq!(drafter.spare_bytes(), 0);
+    assert_eq!(budget.reserved_bytes(), ALLOWANCE);
 }
 
 #[test]

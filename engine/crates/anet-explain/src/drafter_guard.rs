@@ -22,6 +22,9 @@ pub(crate) trait Drafter {
     /// The most tokens it proposes for one request.
     fn longest_draft(&self) -> u32;
 
+    /// What its context holds of the engine's budget.
+    fn reserved_bytes(&self) -> u64;
+
     /// The tokens of the longest text it drafts for.
     fn longest_text(&self) -> u32 {
         u32::MAX
@@ -159,13 +162,11 @@ impl GuardedDrafter {
 
     /// Frees the drafter with its weights, for `reason`. Returns whether
     /// there was one.
-    pub(crate) fn give_up(&mut self, reason: DrafterFreed) -> bool {
-        let was_loaded = self.drafter.take().is_some();
-        if was_loaded {
+    pub(crate) fn give_up(&mut self, reason: DrafterFreed) {
+        if self.drafter.take().is_some() {
             info!(reason = reason.as_str(), "Freed the drafter");
             self.weights.free(reason);
         }
-        was_loaded
     }
 
     pub(crate) fn failed_for(&self, sequence: u32) -> bool {

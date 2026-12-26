@@ -180,7 +180,7 @@ impl DecisionRuntime {
             .ok_or_else(|| DescriptorError::FileNotListed(bundle.entry_name().to_string()))?;
         let registry_path = directory.join(&descriptor.plugins_registry);
         let runtime_bytes: u64 = bundle.files().iter().map(|file| file.size).sum();
-        let memory = budget.reserve(runtime_bytes, "The decision runtime")?;
+        let memory = budget.reserve_making_room(runtime_bytes, "The decision runtime")?;
 
         let (c_api_name, dependencies) = descriptor
             .load_order

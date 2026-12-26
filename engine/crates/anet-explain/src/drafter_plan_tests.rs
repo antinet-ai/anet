@@ -43,6 +43,21 @@ fn a_site_without_drafts_or_with_eight_bit_cells_loads_no_drafter() {
     assert_eq!(reason(|_| {}), Ok(()));
 }
 
+/// DRM-4: a drafter would hold its memory and never be asked.
+#[test]
+fn a_model_that_cannot_take_drafts_back_gets_no_drafter() {
+    let target = headers().dense;
+    let mut shape = ModelShape::from_header(&target).expect("a shape");
+    let plan = plan(&target, &headers().dense);
+    let outcome = |shape: &ModelShape| plan.check_room(shape, &setting(shape, |_| {}), u64::MAX, 0);
+    assert_eq!(outcome(&shape), Ok(()));
+    shape.recurrent_layers = vec![true; shape.recurrent_layers.len().max(1)];
+    assert_eq!(
+        outcome(&shape),
+        Err(DrafterLeftOut::DraftsCannotBeTakenBack)
+    );
+}
+
 /// DRM-23 and DRM-24: the target's own bytes come first, and one byte too
 /// few leaves the drafter out with both sizes.
 #[test]

@@ -14,6 +14,7 @@ use tracing::warn;
 use super::{EntryRead, RunEntry};
 use crate::drafter_guard::{DraftRequest, ReadPart};
 use crate::drafter_slot::DrafterFreed;
+use crate::drafting_report::DraftingReport;
 use crate::engine_request::ActiveRequest;
 use crate::engine_thread::EngineThread;
 use crate::errors::SharedStepError;
@@ -348,16 +349,24 @@ impl EngineThread<'_> {
         if !self.context.has_drafter() {
             self.draft_tuner.note_drafter_is_gone();
         }
+        self.report_drafting();
     }
 
-    /// Frees the drafter for another model (DRM-24). Returns whether there
-    /// was one.
-    pub(in crate::engine_thread) fn free_drafter_for_room(&mut self) -> bool {
-        let was_loaded = self
-            .context
+    /// Lets the engine's handle tell how drafting stands (DRM-26).
+    pub(in crate::engine_thread) fn report_drafting(&self) {
+        self.drafting.publish(DraftingReport::new(
+            self.stats.drafted_tokens,
+            self.stats.accepted_draft_tokens,
+            self.draft_tuner.states(),
+        ));
+    }
+
+    /// Frees the drafter for another model (DRM-24).
+    pub(in crate::engine_thread) fn free_drafter_for_room(&mut self) {
+        self.context
             .give_up_drafter(DrafterFreed::RoomForAnotherModel);
         self.draft_tuner.note_drafter_is_gone();
-        was_loaded
+        self.report_drafting();
     }
 }
 

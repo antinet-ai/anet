@@ -16,6 +16,7 @@ pub mod drafter_fit;
 mod drafter_guard;
 pub mod drafter_plan;
 pub mod drafter_slot;
+pub mod drafting_report;
 pub mod embed;
 mod engine_keeper;
 pub mod engine_loop;

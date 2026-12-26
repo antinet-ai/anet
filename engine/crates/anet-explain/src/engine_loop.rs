@@ -18,6 +18,7 @@ use crate::budget::SpareMemory;
 use crate::chat::{Completion, CompletionRequest, TokenStreamAsync};
 use crate::context_facts::CacheReport;
 use crate::drafter_slot::{DrafterReport, DrafterSlot};
+use crate::drafting_report::{LastDraftingReport, PrincipalDrafting};
 use crate::engine_thread::{
     system_clock, text_requests::TextCompletionRequest, EngineThread, WallClock,
 };
@@ -114,7 +115,7 @@ pub(crate) enum Command {
     Finish(RequestId),
     CancelEvery,
     BeginUnload,
-    FreeDrafter(Sender<bool>),
+    FreeDrafter(Sender<()>),
     Stats(tokio::sync::oneshot::Sender<EngineStats>),
     ForgetOwner(String),
     Shutdown,
@@ -126,6 +127,13 @@ struct EngineShared {
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     cache: CacheReport,
     drafter: Arc<SpareDrafter>,
+    drafting: LastDraftingReport,
+}
+
+/// What an engine's thread tells once it runs.
+struct Started {
+    cache: CacheReport,
+    drafting: LastDraftingReport,
 }
 
 /// A model's drafter as memory another model can have (specs/0174, DRM-24).
@@ -135,15 +143,17 @@ struct SpareDrafter {
 }
 
 impl SpareMemory for SpareDrafter {
+    fn spare_bytes(&self) -> u64 {
+        self.slot.held_bytes()
+    }
+
     /// Between two steps, and the answers go on without the drafter.
     fn give_back(&self) -> bool {
-        if self.slot.loaded().is_none() {
-            return false;
-        }
         let (reply, freed) = std::sync::mpsc::channel();
-        let is_running = self.commands.send(Command::FreeDrafter(reply)).is_ok();
-        // An engine that has ended holds no drafter.
-        is_running && freed.recv().unwrap_or(false)
+        let was_asked = self.commands.send(Command::FreeDrafter(reply)).is_ok();
+        // The engine may have given the drafter up by itself before it was
+        // asked. One that has ended answers nothing.
+        was_asked && freed.recv().is_ok() && self.slot.held_bytes() == 0
     }
 }
 
@@ -225,7 +235,7 @@ impl ModelEngine {
                 }
             })
             .map_err(InitWorkerError::Spawn)?;
-        let cache = ready_rx.recv().map_err(|_| InitWorkerError::NoResponse)??;
+        let started = ready_rx.recv().map_err(|_| InitWorkerError::NoResponse)??;
         let drafter = Arc::new(SpareDrafter {
             slot,
             commands: commands.clone(),
@@ -239,8 +249,9 @@ impl ModelEngine {
                 commands,
                 next_request: AtomicU64::new(0),
                 thread: Mutex::new(Some(thread)),
-                cache,
+                cache: started.cache,
                 drafter,
+                drafting: started.drafting,
             }),
         })
     }
@@ -254,6 +265,11 @@ impl ModelEngine {
     /// DRM-25 and DRM-26).
     pub fn drafter(&self) -> Option<DrafterReport> {
         self.shared.drafter.slot.report()
+    }
+
+    /// How drafting goes, as `principal` may see it (DRM-26).
+    pub fn drafting_of(&self, principal: &str) -> PrincipalDrafting {
+        self.shared.drafting.get().for_principal(principal)
     }
 
     /// Starts a completion. Only the cached prefixes of the request's
@@ -385,7 +401,7 @@ fn run_engine_thread(
     wall_clock: WallClock,
     commands: Sender<Command>,
     command_queue: &Receiver<Command>,
-    ready_tx: &std::sync::mpsc::SyncSender<Result<CacheReport, InitWorkerError>>,
+    ready_tx: &std::sync::mpsc::SyncSender<Result<Started, InitWorkerError>>,
 ) {
     let (place, parked) = match park {
         Some((park, tag)) => {
@@ -402,7 +418,11 @@ fn run_engine_thread(
         }
     };
     let cache = CacheReport::of(settings.cache, &engine.context_facts());
-    if ready_tx.send(Ok(cache)).is_err() {
+    let started = Started {
+        cache,
+        drafting: engine.drafting(),
+    };
+    if ready_tx.send(Ok(started)).is_err() {
         return;
     }
     let mut has_work = false;

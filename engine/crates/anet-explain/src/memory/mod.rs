@@ -247,8 +247,8 @@ pub(crate) fn check_cache_fits(
     if cache > available {
         let max_n_ctx = (available * n_ctx as u64 / cache) as u32;
         return Err(MemoryError::InsufficientMemory {
-            required_gb: cache as f64 / 1e9,
-            available_gb: available as f64 / 1e9,
+            required_bytes: cache,
+            available_bytes: available,
             suggestion: format!("reduce n_ctx to {max_n_ctx}"),
         });
     }

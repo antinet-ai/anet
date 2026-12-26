@@ -21,6 +21,7 @@ use crate::chat::{request_messages, CompletionRequest, Message, Role};
 use crate::context_facts::ContextFacts;
 use crate::context_shift::shifted_messages;
 use crate::drafter_plan::DrafterSetting;
+use crate::drafting_report::LastDraftingReport;
 use crate::engine_loop::{Command, EngineSettings, EngineStats};
 use crate::engine_request::{ActiveRequest, AnswerReaders, CacheUse};
 use crate::errors::{
@@ -151,6 +152,7 @@ pub(crate) struct EngineThread<'model> {
     shared_model: Arc<Model>,
     commands: Sender<Command>,
     draft_tuner: DraftTuner,
+    drafting: LastDraftingReport,
     stats: EngineStats,
     is_being_unloaded: bool,
     /// The requests a step found nobody reading. Their caller may have said
@@ -268,11 +270,16 @@ impl<'model> EngineThread<'model> {
             shared_model: Arc::clone(shared_model),
             commands,
             draft_tuner: DraftTuner::new(model.drafter().map(|drafter| drafter.facts(model))),
+            drafting: LastDraftingReport::default(),
             stats: EngineStats::default(),
             is_being_unloaded: false,
             unread: Vec::new(),
             wall_clock: system_clock(),
         })
+    }
+
+    pub(crate) fn drafting(&self) -> LastDraftingReport {
+        self.drafting.clone()
     }
 
     #[cfg(test)]
@@ -428,8 +435,9 @@ impl<'model> EngineThread<'model> {
                 }
             }
             Command::FreeDrafter(reply) => {
+                self.free_drafter_for_room();
                 // The asker may have stopped waiting.
-                let _ = reply.send(self.free_drafter_for_room());
+                let _ = reply.send(());
             }
             Command::BeginUnload => self.is_being_unloaded = true,
             Command::ForgetOwner(owner) => self.forget_owner(&owner),
@@ -443,6 +451,7 @@ impl<'model> EngineThread<'model> {
     fn forget_owner(&mut self, owner: &str) {
         self.prefix_store.forget_owner(owner);
         self.draft_tuner.forget_principal(owner);
+        self.report_drafting();
         for request in self.active.values_mut() {
             if request.owner == owner {
                 request.keep_nothing();

@@ -1,31 +1,109 @@
 //! Making room in the engine's memory for a load (specs/0162, MST-2 and
-//! MST-3).
+//! MST-3; specs/0174, DRM-24).
 
 use crate::errors::ServeError;
-use anet_explain::errors::{BudgetError, LoadModelError};
+use anet_explain::errors::{BudgetError, LoadModelError, MemoryError};
 
-/// Whether unloading other models could let the refused load through. A
-/// load larger than the whole budget, or one asking for more threads than
-/// the engine has, fails with every other model gone too.
-fn room_would_help(refusal: &BudgetError) -> bool {
-    matches!(
-        refusal,
-        BudgetError::MemoryExceeded { requested, limit, .. } if requested <= limit
-    )
+/// What a refused load needs that others hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lacking {
+    /// The bytes the budget would have to have free.
+    Budget { bytes: u64 },
+    /// Memory on the graphics card.
+    Card,
 }
 
-/// Calls `load` until the budget lets it through, freeing something with
+impl Lacking {
+    /// `None` where no other model's memory would let the load through: one
+    /// larger than the whole budget, or one asking for more threads than the
+    /// engine has.
+    fn of(refusal: &BudgetError) -> Option<Self> {
+        match refusal {
+            BudgetError::MemoryExceeded {
+                requested, limit, ..
+            } if requested <= limit => Some(Self::Budget { bytes: *requested }),
+            _ => None,
+        }
+    }
+}
+
+fn is_for_a_full_card(refusal: &ServeError) -> bool {
+    match refusal {
+        ServeError::MemoryRefusal { refusal, .. } => is_for_a_full_card(refusal),
+        ServeError::Load(LoadModelError::Memory(refusal)) => matches!(
+            refusal,
+            MemoryError::InsufficientGpuMemory { .. }
+                | MemoryError::CardTooSmallForNonExperts { .. }
+        ),
+        _ => false,
+    }
+}
+
+/// The memory others hold beside a load.
+pub(crate) trait HeldMemory {
+    fn free_bytes(&self) -> u64;
+
+    fn drafter_bytes(&self) -> u64;
+
+    /// Answers whether there was a drafter to free.
+    fn free_drafters(&self) -> bool;
+
+    fn parked_prefix_bytes(&self) -> u64;
+
+    /// Answers whether they held any memory.
+    fn release_parked_prefixes(&self) -> bool;
+
+    fn has_idle_model(&self) -> bool;
+
+    /// Answers whether there was one.
+    fn unload_one_idle(&self) -> Result<bool, ServeError>;
+}
+
+/// Frees what a refused load lacks, first what costs the least to do
+/// without: the drafters, without which their models answer all the same
+/// (specs/0174, DRM-24), then the prefixes parked for a model that is not
+/// loaded (specs/0143, PRK-3), then the model longest idle (specs/0162,
+/// MST-2). Drafters stay where even without them nothing could let the load
+/// through.
+pub(crate) fn free_one(lacking: Lacking, held: &impl HeldMemory) -> Result<bool, ServeError> {
+    let bytes = match lacking {
+        // No model is unloaded for the card.
+        Lacking::Card => return Ok(held.free_drafters()),
+        Lacking::Budget { bytes } => bytes,
+    };
+    // Read before the free bytes, so that what another load frees in
+    // between is counted at least once.
+    let drafter_bytes = held.drafter_bytes();
+    let drafters_are_enough = bytes <= held.free_bytes().saturating_add(drafter_bytes);
+    let others_can_go = held.parked_prefix_bytes() > 0 || held.has_idle_model();
+    if (drafters_are_enough || others_can_go) && held.free_drafters() {
+        return Ok(true);
+    }
+    Ok(held.release_parked_prefixes() || held.unload_one_idle()?)
+}
+
+/// Calls `load` until there is memory for it, freeing something with
 /// `free_one` before each further try. `free_one` answers false once it has
-/// nothing left to free, and the budget's last refusal is then the answer.
+/// nothing left to free that would help, and the last refusal is then the
+/// answer.
 pub(crate) fn load_making_room<T>(
     mut load: impl FnMut() -> Result<T, ServeError>,
-    mut free_one: impl FnMut() -> Result<bool, ServeError>,
+    mut free_one: impl FnMut(Lacking) -> Result<bool, ServeError>,
 ) -> Result<T, ServeError> {
     loop {
         match load() {
             Err(ServeError::Load(LoadModelError::Budget(refusal))) => {
-                if !room_would_help(&refusal) || !free_one()? {
+                let has_freed = match Lacking::of(&refusal) {
+                    Some(lacking) => free_one(lacking)?,
+                    None => false,
+                };
+                if !has_freed {
                     return Err(ServeError::Budget(refusal.to_string()));
+                }
+            }
+            Err(refusal) if is_for_a_full_card(&refusal) => {
+                if !free_one(Lacking::Card)? {
+                    return Err(refusal);
                 }
             }
             outcome => return outcome,
@@ -64,7 +142,7 @@ mod tests {
                     Err(refusal(requested, reserved))
                 }
             },
-            || Ok(idle.borrow_mut().pop().is_some()),
+            |_| Ok(idle.borrow_mut().pop().is_some()),
         );
         (outcome, idle.into_inner())
     }
@@ -101,9 +179,133 @@ mod tests {
                 tries.set(tries.get() + 1);
                 Err(ServeError::Engine("the file is damaged".to_string()))
             },
-            || panic!("nothing may be freed"),
+            |_| panic!("nothing may be freed"),
         );
         assert!(matches!(outcome, Err(ServeError::Engine(_))));
         assert_eq!(tries.get(), 1);
+    }
+
+    #[test]
+    fn a_full_card_is_told_apart_and_its_own_refusal_is_the_answer() {
+        let full_card = || {
+            ServeError::Load(LoadModelError::Memory(
+                MemoryError::CardTooSmallForNonExperts {
+                    needed_bytes: 90,
+                    free_bytes: 70,
+                },
+            ))
+        };
+        let with_a_hint = || ServeError::MemoryRefusal {
+            refusal: Box::new(full_card()),
+            needs: String::new(),
+        };
+        for refusal in [&full_card as &dyn Fn() -> ServeError, &with_a_hint] {
+            let drafters = Cell::new(1);
+            let free_one = |lacking| {
+                assert_eq!(lacking, Lacking::Card);
+                Ok(drafters.replace(0) > 0)
+            };
+            let load = || match drafters.get() {
+                0 => Ok(()),
+                _ => Err(refusal()),
+            };
+            assert!(load_making_room(load, free_one).is_ok());
+
+            let refused: Result<(), _> = load_making_room(|| Err(refusal()), |_| Ok(false));
+            assert_eq!(refused.unwrap_err().to_string(), refusal().to_string());
+        }
+    }
+
+    #[derive(Default)]
+    struct Others {
+        free: Cell<u64>,
+        drafters: Cell<u64>,
+        parked: Cell<u64>,
+        idle: RefCell<Vec<u64>>,
+        freed: RefCell<Vec<&'static str>>,
+    }
+
+    impl Others {
+        fn give(&self, name: &'static str, bytes: u64) -> bool {
+            if bytes > 0 {
+                self.free.set(self.free.get() + bytes);
+                self.freed.borrow_mut().push(name);
+            }
+            bytes > 0
+        }
+
+        fn freed_for(self, bytes: u64) -> (bool, Vec<&'static str>) {
+            let outcome = load_making_room(
+                || match self.free.get() {
+                    free if bytes <= free => Ok(()),
+                    free => Err(refusal(bytes, 100 - free)),
+                },
+                |lacking| free_one(lacking, &self),
+            );
+            (outcome.is_ok(), self.freed.into_inner())
+        }
+    }
+
+    impl HeldMemory for Others {
+        fn free_bytes(&self) -> u64 {
+            self.free.get()
+        }
+
+        fn drafter_bytes(&self) -> u64 {
+            self.drafters.get()
+        }
+
+        fn free_drafters(&self) -> bool {
+            self.give("drafters", self.drafters.take())
+        }
+
+        fn parked_prefix_bytes(&self) -> u64 {
+            self.parked.get()
+        }
+
+        fn release_parked_prefixes(&self) -> bool {
+            self.give("prefixes", self.parked.take())
+        }
+
+        fn has_idle_model(&self) -> bool {
+            !self.idle.borrow().is_empty()
+        }
+
+        fn unload_one_idle(&self) -> Result<bool, ServeError> {
+            let idle = self.idle.borrow_mut().pop();
+            Ok(idle.is_some_and(|bytes| self.give("idle model", bytes)))
+        }
+    }
+
+    fn others(drafters: u64, parked: u64, idle: Vec<u64>) -> Others {
+        Others {
+            free: Cell::new(10),
+            drafters: Cell::new(drafters),
+            parked: Cell::new(parked),
+            idle: RefCell::new(idle),
+            freed: RefCell::default(),
+        }
+    }
+
+    /// DRM-24 (specs/0174), PRK-3 (specs/0143) and MST-2.
+    #[test]
+    fn drafters_go_first_then_parked_prefixes_then_idle_models() {
+        let all = || others(20, 10, vec![30, 20]);
+        assert_eq!(all().freed_for(10), (true, vec![]));
+        assert_eq!(all().freed_for(30), (true, vec!["drafters"]));
+        assert_eq!(all().freed_for(40), (true, vec!["drafters", "prefixes"]));
+        assert_eq!(
+            all().freed_for(60),
+            (true, vec!["drafters", "prefixes", "idle model"])
+        );
+    }
+
+    #[test]
+    fn drafters_stay_where_nothing_could_let_the_load_through() {
+        assert_eq!(others(20, 0, vec![]).freed_for(31), (false, vec![]));
+        assert_eq!(
+            others(20, 0, vec![]).freed_for(30),
+            (true, vec!["drafters"])
+        );
     }
 }

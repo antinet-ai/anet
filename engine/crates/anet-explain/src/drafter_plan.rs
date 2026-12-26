@@ -29,6 +29,9 @@ pub enum DrafterLeftOut {
     EightBitCells,
     #[error("models run in worker processes")]
     WorkerProcesses,
+    /// DRM-4
+    #[error("the model cannot take back a refused draft")]
+    DraftsCannotBeTakenBack,
     #[error("it needs {needed_bytes} bytes and {free_bytes} are free beside the model")]
     NoRoom { needed_bytes: u64, free_bytes: u64 },
     #[error("it could not be started: {0}")]
@@ -41,6 +44,7 @@ impl DrafterLeftOut {
             Self::DraftingIsOff => "drafting_is_off",
             Self::EightBitCells => "eight_bit_cells",
             Self::WorkerProcesses => "worker_processes",
+            Self::DraftsCannotBeTakenBack => "drafts_cannot_be_taken_back",
             Self::NoRoom { .. } => "no_room",
             Self::NotStarted(_) => "not_started",
         }
@@ -68,6 +72,7 @@ impl From<InitWorkerError> for DrafterLeftOut {
             InitWorkerError::Budget(refusal) | InitWorkerError::FlashAttentionOff(refusal) => {
                 Self::for_budget(&refusal)
             }
+            InitWorkerError::Memory(refusal) => refusal.into(),
             other => Self::NotStarted(other.to_string()),
         }
     }
@@ -84,7 +89,17 @@ impl From<LoadModelError> for DrafterLeftOut {
 
 impl From<MemoryError> for DrafterLeftOut {
     fn from(error: MemoryError) -> Self {
-        Self::NotStarted(error.to_string())
+        match error {
+            MemoryError::InsufficientMemory {
+                required_bytes,
+                available_bytes,
+                ..
+            } => Self::NoRoom {
+                needed_bytes: required_bytes,
+                free_bytes: available_bytes,
+            },
+            other => Self::NotStarted(other.to_string()),
+        }
     }
 }
 
@@ -95,6 +110,7 @@ pub(crate) struct DrafterSetting {
     pub(crate) target_micro_batch: u32,
     pub(crate) target_precision: CachePrecision,
     pub(crate) sequences: NonZeroU32,
+    pub(crate) target_takes_drafts_back: bool,
     /// The most tokens drafted ahead; 0 where the site drafts none.
     pub(crate) longest_draft: u32,
     pub(crate) placement: Placement,
@@ -107,18 +123,21 @@ impl DrafterSetting {
             target_micro_batch: memory::runtime_ubatch(settings.context_cells),
             target_precision: settings.cache.precision,
             sequences: target.context_sequences(settings.sequence_count),
+            target_takes_drafts_back: target.takes_drafts_back(),
             longest_draft: settings.max_draft_tokens,
             placement,
         }
     }
 
-    /// Why no drafter of any size is loaded, if there is a reason (DRM-27
-    /// and DRM-39).
+    /// Why no drafter of any size is loaded, if there is a reason (DRM-4,
+    /// DRM-27 and DRM-39).
     pub(crate) fn rules_out_a_drafter(&self) -> Option<DrafterLeftOut> {
         if self.longest_draft == 0 {
             Some(DrafterLeftOut::DraftingIsOff)
         } else if self.target_precision == CachePrecision::EightBit {
             Some(DrafterLeftOut::EightBitCells)
+        } else if !self.target_takes_drafts_back {
+            Some(DrafterLeftOut::DraftsCannotBeTakenBack)
         } else {
             None
         }

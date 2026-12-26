@@ -270,6 +270,11 @@ impl TypedModels {
             .saturating_mul(RUNNER_FILE_FACTOR)
             .saturating_add(RUNNER_OVERHEAD_BYTES)
             .max(settings.typed_model_allowance_bytes);
+        let runtime_digest = self.runtime_digest(session)?;
+        let (runtime, runtime_entry) = self.verified_runtime(runtime_digest)?;
+        let device = runner::runner_device(settings.device, &runtime_entry)?;
+        // Last of what can refuse the load, for it may free the drafters of
+        // other models.
         let reservation = self
             .budget
             .reserve_making_room(memory_bytes, "typed-decision model")
@@ -277,9 +282,6 @@ impl TypedModels {
         let threads = anet_decide::cpu_thread_limit(&self.budget)
             .map_err(ServeError::DecisionModelLoad)?
             .get();
-        let runtime_digest = self.runtime_digest(session)?;
-        let (runtime, runtime_entry) = self.verified_runtime(runtime_digest)?;
-        let device = runner::runner_device(settings.device, &runtime_entry)?;
         let (runner, peak_bytes) = RunnerProcess::start(
             executable,
             bundle,

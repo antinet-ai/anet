@@ -357,7 +357,7 @@ fn a_freed_drafter_gives_back_its_weights_and_its_context() {
     let (reply, freed) = std::sync::mpsc::channel();
     engine.thread.handle(Command::FreeDrafter(reply));
 
-    assert_eq!(freed.recv(), Ok(true));
+    assert_eq!(freed.recv(), Ok(()));
     assert!(model.drafter().is_none());
     assert!(held_for(&model) < with_the_drafter);
     assert_eq!(held_for(&model), held_for(&undrafted));
@@ -367,5 +367,31 @@ fn a_freed_drafter_gives_back_its_weights_and_its_context() {
     assert_eq!(whole_answer(&mut output), whole_answer(&mut expected));
     let (reply, freed) = std::sync::mpsc::channel();
     engine.thread.handle(Command::FreeDrafter(reply));
-    assert_eq!(freed.recv(), Ok(false));
+    assert_eq!(freed.recv(), Ok(()), "nothing is left to free");
+}
+
+/// DRM-26: a principal sees the tokens of all and the states of its own
+/// sources alone.
+#[test]
+fn a_principal_is_shown_its_own_drafting() {
+    let model = model_beside_ordinary_drafter(Agreement::Always);
+    let mut engine = Stepped::new(&model, 1);
+    let request = long_answer_to("a question");
+    let (owner, other) = (request.owner.clone(), "someone else");
+    let _output = engine.submit_request(FIRST, request);
+    engine.step_until_idle();
+
+    let drafting = engine.thread.drafting();
+    let of = |principal: &str| drafting.get().for_principal(principal);
+    let its_own = of(&owner);
+    assert_eq!(its_own.sources.len(), 1);
+    assert_eq!(its_own.sources[0].caller.principal, owner);
+    assert!(!its_own.sources[0].caller.completes_text);
+    assert_eq!(its_own.drafted_tokens, engine.thread.stats.drafted_tokens);
+    assert!(its_own.accepted_draft_tokens > 0);
+    assert_eq!(of(other).sources, []);
+    assert_eq!(of(other).drafted_tokens, its_own.drafted_tokens);
+
+    engine.thread.handle(Command::ForgetOwner(owner.clone()));
+    assert_eq!(of(&owner).sources, []);
 }

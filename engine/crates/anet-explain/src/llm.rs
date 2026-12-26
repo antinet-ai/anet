@@ -1110,28 +1110,23 @@ impl LoadRecord {
             if let Some(block_size) = drafter.block_size {
                 event = event.field("drafter_block", u64::from(block_size));
             }
+            event = event.field("drafter_state", drafter.state.as_str());
             event = match &drafter.state {
-                DrafterState::Loaded => event.field("drafter_state", "loaded"),
-                DrafterState::Waiting => event.field("drafter_state", "waits_for_a_context"),
-                DrafterState::Freed(reason) => event
-                    .field("drafter_state", "freed")
-                    .field("drafter_reason", reason.as_str()),
-                DrafterState::LeftOut(reason) => {
-                    let event = event
-                        .field("drafter_state", "left_out")
-                        .field("drafter_reason", reason.as_str())
-                        .display_field("drafter_details", reason);
-                    match reason {
-                        DrafterLeftOut::NoRoom {
-                            needed_bytes,
-                            free_bytes,
-                        } => event
-                            .field("drafter_needs_bytes", *needed_bytes)
-                            .field("drafter_free_bytes", *free_bytes),
-                        _ => event,
-                    }
-                }
+                DrafterState::Waiting | DrafterState::Loaded => event,
+                DrafterState::Freed(reason) => event.field("drafter_reason", reason.as_str()),
+                DrafterState::LeftOut(reason) => event
+                    .field("drafter_reason", reason.as_str())
+                    .display_field("drafter_details", reason),
             };
+            if let DrafterState::LeftOut(DrafterLeftOut::NoRoom {
+                needed_bytes,
+                free_bytes,
+            }) = &drafter.state
+            {
+                event = event
+                    .field("drafter_needs_bytes", *needed_bytes)
+                    .field("drafter_free_bytes", *free_bytes);
+            }
         }
         if let Some(cache) = &facts.cache {
             event = event

@@ -15,6 +15,7 @@ mod completions;
 mod connected;
 mod connections;
 mod console;
+mod drafting_status;
 pub(crate) mod editor;
 pub mod embeddings;
 #[cfg(fuzzing)]
@@ -69,6 +70,7 @@ use axum::{Json, Router};
 use bounds::KeptMessages;
 use bytes::Bytes;
 use connected::{ConnectedAnswer, ConnectedRequest};
+use drafting_status::DraftingStatus;
 use in_flight::{InFlight, InFlightSlot, RequestKind};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -849,6 +851,7 @@ async fn status(
         .access
         .authorize(&session, Action::ReadModels, Resource::Engine)
         .map_err(|error| state.settle(&connection, error.into()))?;
+    let mut drafting = state.engine.drafting(&session);
     Ok(Json(StatusResponse {
         uptime_seconds: state.started.elapsed().as_secs(),
         loaded: state
@@ -856,12 +859,14 @@ async fn status(
             .loaded()
             .into_iter()
             .map(|model| LoadedModelStatus {
+                drafting: DraftingStatus::of(drafting.remove(&model.name).unwrap_or_default()),
                 name: model.name,
                 in_flight: model.in_flight,
                 idle_seconds: model.idle.as_secs(),
                 pinned: model.pinned,
             })
             .collect(),
+        runs_models_in_workers: state.engine.runs_models_in_workers(),
         budget_bytes: state.budget.memory_bytes(),
         reserved_bytes: state.budget.reserved_bytes(),
         threads: state.budget.threads().get(),

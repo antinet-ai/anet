@@ -483,7 +483,7 @@ impl DecisionModel {
                 floor,
             });
         }
-        let memory = budget.reserve(memory_bytes, "A decision model")?;
+        let memory = budget.reserve_making_room(memory_bytes, "A decision model")?;
         let entry_bytes = bundle.read_file(&entry_name)?;
         let (source, onnx_header) = match weights_name {
             Some(weights_name) => {
@@ -598,7 +598,7 @@ impl DecisionModel {
                 floor,
             });
         }
-        let memory = budget.reserve(memory_bytes, "A decision model")?;
+        let memory = budget.reserve_making_room(memory_bytes, "A decision model")?;
         let bytes = bundle.read_file(entry_name)?;
         let declared_shapes = shapes.to_vec();
         let (setup_sender, setup_receiver) = mpsc::channel::<Result<Ports, WorkerSetupError>>();
@@ -832,7 +832,7 @@ impl DecisionModel {
                 floor,
             });
         }
-        let memory = budget.reserve(memory_bytes, "A decision model")?;
+        let memory = budget.reserve_making_room(memory_bytes, "A decision model")?;
         let digest = bundle.digest();
         let role = bundle.role();
         let version = bundle.version();

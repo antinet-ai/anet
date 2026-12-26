@@ -111,9 +111,46 @@ impl Callers {
         2 * in_use >= self.judged(source).count()
     }
 
+    pub(crate) fn states(&self) -> Vec<CallerStates> {
+        self.seen
+            .iter()
+            .map(|(caller, record)| {
+                let state =
+                    |source: DraftSource| match record.sources[source.index()].verdict.in_use() {
+                        None => SourceState::NotJudged,
+                        Some(true) => SourceState::InUse,
+                        Some(false) => SourceState::Stopped,
+                    };
+                CallerStates {
+                    caller: caller.clone(),
+                    context: state(DraftSource::Context),
+                    drafter: state(DraftSource::Drafter),
+                }
+            })
+            .collect()
+    }
+
     pub(crate) fn somebody_uses(&self, source: DraftSource) -> bool {
         self.judged(source).any(|in_use| in_use)
     }
+}
+
+/// How a source of drafts stands with one caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceState {
+    /// Too few of its turns were measured.
+    NotJudged,
+    InUse,
+    /// It took longer than writing without it.
+    Stopped,
+}
+
+/// How both sources stand with one caller (specs/0174, DRM-26).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallerStates {
+    pub caller: DraftCaller,
+    pub context: SourceState,
+    pub drafter: SourceState,
 }
 
 /// How an answer ended, for what its length says of its caller's next ones.

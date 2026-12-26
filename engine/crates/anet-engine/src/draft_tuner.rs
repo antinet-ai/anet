@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::draft_callers::{AnswerEnding, DraftCaller, DraftRecords};
+use crate::draft_callers::{AnswerEnding, CallerStates, DraftCaller, DraftRecords};
 use crate::draft_choice::{Chooser, Offer};
 use crate::draft_shares::expected_accepted;
 use crate::draft_times::{DrafterFacts, PassTimes, StepTimes};
@@ -135,6 +135,11 @@ impl DraftTuner {
     /// Whether anything is kept of `principal`.
     pub fn knows(&self, principal: &str) -> bool {
         self.records.callers.knows(principal)
+    }
+
+    /// How the sources stand with each caller that is followed.
+    pub fn states(&self) -> Vec<CallerStates> {
+        self.records.callers.states()
     }
 
     /// Whether the drafter was tried long enough without helping anybody

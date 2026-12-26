@@ -127,6 +127,24 @@ impl<C: ChatModel> ChatModel for MixedChat<C> {
         }
     }
 
+    fn drafter(&self) -> Option<anet_explain::drafter_slot::DrafterReport> {
+        match self {
+            Self::Base(chat) => chat.drafter(),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Self::Card(chat) => chat.drafter(),
+            Self::Board(chat) => chat.drafter(),
+        }
+    }
+
+    fn drafting_of(&self, owner: &str) -> Option<anet_explain::drafting_report::PrincipalDrafting> {
+        match self {
+            Self::Base(chat) => chat.drafting_of(owner),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Self::Card(chat) => chat.drafting_of(owner),
+            Self::Board(chat) => chat.drafting_of(owner),
+        }
+    }
+
     fn ensure_ready(&self) -> Result<(), ServeError> {
         match self {
             Self::Base(chat) => chat.ensure_ready(),
@@ -177,6 +195,14 @@ impl<R: ModelRuntime> ModelRuntime for WithCard<R> {
 
     fn free_spare_memory(&self) -> bool {
         self.inner.free_spare_memory()
+    }
+
+    fn spare_bytes(&self) -> u64 {
+        self.inner.spare_bytes()
+    }
+
+    fn runs_in_workers(&self) -> bool {
+        self.inner.runs_in_workers()
     }
 
     fn reads_verified_chunks(&self) -> bool {

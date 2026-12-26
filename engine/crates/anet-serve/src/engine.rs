@@ -12,9 +12,12 @@ use crate::fit::{CacheOutlook, Companions, LoadSettings, WeightReading};
 use crate::load_plan::{plan_chat_load, plan_pooled_load};
 use crate::npu_card::CardWorkers;
 use crate::npu_card::runtime::WithCard;
+use crate::room::HeldMemory;
 use crate::text_completion::{TextCompletion, TextCompletionFacts};
 use crate::worker::protocol::{WireEngineSettings, WirePriority, prefix_store_megabytes_for};
 use anet_explain::chat::{Completion, CompletionRequest, MediaItem, Message};
+use anet_explain::drafter_slot::DrafterReport;
+use anet_explain::drafting_report::PrincipalDrafting;
 use anet_explain::embed::{Embedding, EmbeddingHandle};
 use anet_explain::engine_loop::{EngineCompletion, ModelEngine, RequestClass};
 use anet_explain::errors::{EmbedError, LoadModelError, RequestError};
@@ -31,7 +34,7 @@ use anet_trust::{
     SecurityEvent, SecurityEventKind, SecurityLog, ServeDevice, ServeSettings, Session,
     Sha256Digest,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -381,6 +384,22 @@ pub trait Engine: Send + Sync {
     fn weight_reading(&self) -> WeightReading {
         WeightReading::default()
     }
+    /// The drafters of the loaded chat models and how drafting goes for the
+    /// caller, by the models' names (specs/0174, DRM-26).
+    fn drafting(&self, _session: &Session) -> BTreeMap<String, ModelDrafting> {
+        BTreeMap::new()
+    }
+    /// Whether language models run in worker processes (DRM-46).
+    fn runs_models_in_workers(&self) -> bool {
+        false
+    }
+}
+
+/// What the status tells of a chat model's drafting.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelDrafting {
+    pub drafter: Option<DrafterReport>,
+    pub of_the_caller: Option<PrincipalDrafting>,
 }
 
 /// A completion a runtime has started.
@@ -423,6 +442,18 @@ pub trait ChatModel: Send + Sync + 'static {
     /// How the model's cache was made; `None` for a model whose device
     /// keeps a cache of its own (specs/0173, KVC-11).
     fn cache(&self) -> Option<CacheReport> {
+        None
+    }
+
+    /// The drafter of the model's bundle and what became of it; `None` for
+    /// a bundle without one (specs/0174, DRM-26).
+    fn drafter(&self) -> Option<DrafterReport> {
+        None
+    }
+
+    /// How drafting goes for `owner`; `None` for a model whose answers are
+    /// not drafted in this engine (DRM-26).
+    fn drafting_of(&self, _owner: &str) -> Option<PrincipalDrafting> {
         None
     }
 
@@ -518,9 +549,15 @@ pub trait ModelRuntime: Send + Sync + 'static {
     /// What of it is held now.
     fn reserved_bytes(&self) -> u64;
 
-    /// Frees one drafter of a loaded model and answers whether there was one
-    /// (specs/0174, DRM-24). Its model goes on without it.
+    /// Frees the drafters of the loaded models and answers whether there was
+    /// one (specs/0174, DRM-24). Their models go on without them.
     fn free_spare_memory(&self) -> bool;
+
+    /// What that would give back to the budget.
+    fn spare_bytes(&self) -> u64;
+
+    /// Whether its language models run in worker processes.
+    fn runs_in_workers(&self) -> bool;
 
     /// Whether a CPU language-model load reads the stored file through
     /// verified chunks instead of a sealed copy (specs/0137, CVL-2), which
@@ -636,6 +673,14 @@ impl ChatModel for ModelEngine {
     fn cache(&self) -> Option<CacheReport> {
         Some(ModelEngine::cache(self))
     }
+
+    fn drafter(&self) -> Option<DrafterReport> {
+        ModelEngine::drafter(self)
+    }
+
+    fn drafting_of(&self, owner: &str) -> Option<PrincipalDrafting> {
+        Some(ModelEngine::drafting_of(self, owner))
+    }
 }
 
 fn running_in(engine: &ModelEngine, running: EngineCompletion) -> RunningCompletion {
@@ -706,11 +751,13 @@ impl InProcessRuntime {
     /// Refuses a load whose weights, context and stored prefixes do not fit
     /// together, before any weight is read. They are reserved one after the
     /// other, so without this a context that does not fit would be refused
-    /// only once the weights were in memory (specs/0162, MST-2).
+    /// only once the weights were in memory (specs/0162, MST-2). Drafters
+    /// that are in the way go here, so the files are not verified again for
+    /// them (specs/0174, DRM-24).
     fn ensure_room(&self, peak_bytes: u64) -> Result<(), ServeError> {
         let whole_load = self
             .budget
-            .reserve(peak_bytes, "The model with its context")
+            .reserve_making_room(peak_bytes, "The model with its context")
             .map_err(LoadModelError::from)?;
         drop(whole_load);
         Ok(())
@@ -722,7 +769,9 @@ impl InProcessRuntime {
         info: &ModelInfo,
         settings: &ServeSettings,
     ) -> Result<RuntimeModel<Self>, ServeError> {
-        let bundle = self.store.verified_bundle(info.digest)?;
+        let mut bundle = self.store.verified_bundle(info.digest)?;
+        // Nothing is written with a pooled model, so nothing is drafted.
+        drop(bundle.take_drafter());
         let (device, planned) = plan_pooled_load(&bundle, settings)?;
         self.ensure_room(planned.peak(0))?;
         let model = Arc::new(get_model(
@@ -828,7 +877,15 @@ impl ModelRuntime for InProcessRuntime {
     }
 
     fn free_spare_memory(&self) -> bool {
-        self.budget.free_spare()
+        self.budget.free_every_spare()
+    }
+
+    fn spare_bytes(&self) -> u64 {
+        self.budget.spare_bytes()
+    }
+
+    fn runs_in_workers(&self) -> bool {
+        false
     }
 
     fn reads_verified_chunks(&self) -> bool {
@@ -1184,8 +1241,10 @@ impl<R: ModelRuntime> ManagedEngine<R> {
 
     /// Drops the store parked for an unloaded model, and says whether that
     /// freed memory.
-    fn release_parked_prefixes(&self) -> bool {
-        self.runtime.prefix_park().is_some_and(PrefixPark::release)
+    fn free_bytes(&self) -> u64 {
+        self.runtime
+            .budget_bytes()
+            .saturating_sub(self.runtime.reserved_bytes())
     }
 
     /// The runtime's load of `info`, making room while the budget refuses
@@ -1201,23 +1260,19 @@ impl<R: ModelRuntime> ManagedEngine<R> {
     ) -> Result<RuntimeModel<R>, ServeError> {
         let outcome = crate::room::load_making_room(
             || self.runtime.load(session, info, settings),
-            || {
-                if self.runtime.free_spare_memory() || self.release_parked_prefixes() {
-                    return Ok(true);
-                }
-                match self.unload_one_idle(session) {
-                    Ok(()) => Ok(true),
-                    Err(ServeError::NoIdleModel) => Ok(false),
-                    Err(error) => Err(error),
-                }
+            |lacking| {
+                crate::room::free_one(
+                    lacking,
+                    &OtherModels {
+                        engine: self,
+                        session,
+                    },
+                )
             },
         );
         match (outcome, &info.cache) {
             (Err(refusal @ ServeError::Budget(_)), Some(cache)) => {
-                let room = self
-                    .runtime
-                    .budget_bytes()
-                    .saturating_sub(self.runtime.reserved_bytes());
+                let room = self.free_bytes();
                 let eight_bit_would_load = !cache.asks_for_eight_bits()
                     && cache
                         .eight_bit_load_bytes
@@ -1263,6 +1318,52 @@ impl<R: ModelRuntime> ManagedEngine<R> {
     }
 }
 
+/// What the rest of the service holds beside a load.
+struct OtherModels<'a, R: ModelRuntime> {
+    engine: &'a ManagedEngine<R>,
+    session: &'a Session,
+}
+
+impl<R: ModelRuntime> HeldMemory for OtherModels<'_, R> {
+    fn free_bytes(&self) -> u64 {
+        self.engine.free_bytes()
+    }
+
+    fn drafter_bytes(&self) -> u64 {
+        self.engine.runtime.spare_bytes()
+    }
+
+    fn free_drafters(&self) -> bool {
+        self.engine.runtime.free_spare_memory()
+    }
+
+    fn parked_prefix_bytes(&self) -> u64 {
+        self.engine
+            .runtime
+            .prefix_park()
+            .map_or(0, PrefixPark::reserved_bytes)
+    }
+
+    fn release_parked_prefixes(&self) -> bool {
+        self.engine
+            .runtime
+            .prefix_park()
+            .is_some_and(PrefixPark::release)
+    }
+
+    fn has_idle_model(&self) -> bool {
+        longest_idle(&self.engine.lock_loaded()).is_some()
+    }
+
+    fn unload_one_idle(&self) -> Result<bool, ServeError> {
+        match self.engine.unload_one_idle(self.session) {
+            Ok(()) => Ok(true),
+            Err(ServeError::NoIdleModel) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 /// Takes the unpinned model with no request in flight that has been idle
 /// longest out of the table. The test and the removal share one hold of the
 /// table's lock, so a request that began meanwhile keeps its model
@@ -1270,13 +1371,17 @@ impl<R: ModelRuntime> ManagedEngine<R> {
 fn take_longest_idle<R: ModelRuntime>(
     loaded: &mut HashMap<String, LoadedModel<R>>,
 ) -> Option<LoadedModel<R>> {
-    let name = loaded
+    let name = longest_idle(loaded)?;
+    loaded.remove(&name)
+}
+
+fn longest_idle<R: ModelRuntime>(loaded: &HashMap<String, LoadedModel<R>>) -> Option<String> {
+    loaded
         .iter()
         .filter(|(_, model)| !model.pinned())
         .filter_map(|(name, model)| model.idle().map(|idle| (idle, name.clone())))
         .max_by_key(|(idle, _)| *idle)
-        .map(|(_, name)| name)?;
-    loaded.remove(&name)
+        .map(|(_, name)| name)
 }
 
 /// Takes one unpinned model that has been idle past its keep-alive out of
@@ -1627,6 +1732,27 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         WeightReading::of_runtime(self.runtime.reads_verified_chunks())
     }
 
+    fn drafting(&self, session: &Session) -> BTreeMap<String, ModelDrafting> {
+        let owner = session.cache_owner();
+        self.lock_loaded()
+            .iter()
+            .filter_map(|(name, model)| match &model.runtime_model {
+                RuntimeModel::Chat(chat) => Some((
+                    name.clone(),
+                    ModelDrafting {
+                        drafter: chat.drafter(),
+                        of_the_caller: chat.drafting_of(&owner),
+                    },
+                )),
+                RuntimeModel::Embedding(_) | RuntimeModel::Ranking(_) => None,
+            })
+            .collect()
+    }
+
+    fn runs_models_in_workers(&self) -> bool {
+        self.runtime.runs_in_workers()
+    }
+
     fn hold_loads(&self) -> MutexGuard<'_, ()> {
         self.lock_loading()
     }
@@ -1940,6 +2066,14 @@ mod tests {
         }
 
         fn free_spare_memory(&self) -> bool {
+            false
+        }
+
+        fn spare_bytes(&self) -> u64 {
+            0
+        }
+
+        fn runs_in_workers(&self) -> bool {
             false
         }
 
