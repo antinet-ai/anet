@@ -1,7 +1,7 @@
 use crate::https::{HttpsClient, check_status, read_small_body};
 use crate::listing::{ListingEntry, choose, listing_error};
 use crate::projector_choice::{ProjectorChoice, choose_projector};
-use crate::published_name::{file_name, model_name};
+use crate::published_name::{file_name, is_companion, model_name};
 use crate::sets::{Chosen, checked_path};
 use crate::{DigestSource, PinnedFile, PublishedProjector, PullError, ResolvedModel};
 use anet_catalog::is_lower_hex;
@@ -59,8 +59,7 @@ pub async fn resolve_hub(
     })
 }
 
-/// Every entry of the repository at `revision`. The hub answers in parts,
-/// and only the cursor of the next one is taken from it (WPM-1).
+/// Every entry of the repository at `revision`.
 async fn fetch_listing(
     client: &HttpsClient,
     repository: &str,
@@ -68,10 +67,23 @@ async fn fetch_listing(
 ) -> Result<Vec<ListingEntry>, PullError> {
     let first_part =
         format!("https://{HOST}/api/models/{repository}/tree/{revision}?recursive=true");
-    let mut listing: Vec<ListingEntry> = Vec::new();
-    let mut url = first_part.clone();
+    every_part(repository, &first_part, async |url: String| {
+        fetch_json(client, &url, repository).await
+    })
+    .await
+}
+
+/// The hub answers in parts, and only the cursor of the next one is taken
+/// from it (WPM-1).
+async fn every_part(
+    repository: &str,
+    first_part: &str,
+    fetch: impl AsyncFn(String) -> Result<(Vec<ListingEntry>, Option<String>), PullError>,
+) -> Result<Vec<ListingEntry>, PullError> {
+    let mut listing = Vec::new();
+    let mut url = first_part.to_string();
     for _ in 0..MAX_LISTING_PARTS {
-        let (part, cursor): (Vec<ListingEntry>, _) = fetch_json(client, &url, repository).await?;
+        let (part, cursor) = fetch(url).await?;
         listing.extend(part);
         match cursor {
             Some(cursor) => url = format!("{first_part}&cursor={cursor}"),
@@ -91,6 +103,9 @@ fn published_projector(
     chosen: &Chosen<'_>,
 ) -> PublishedProjector {
     let model = &chosen.files[0].path;
+    if is_companion(file_name(model)) {
+        return PublishedProjector::None;
+    }
     let names = |entries: Vec<&ListingEntry>| {
         entries
             .iter()
@@ -185,7 +200,7 @@ fn next_cursor(headers: &http::HeaderMap, repository: &str) -> Result<Option<Str
     let malformed = || listing_error(repository, "the address of its next part is malformed");
     for value in headers.get_all(http::header::LINK) {
         let links = value.to_str().map_err(|_| malformed())?;
-        let Some(link) = links.split(',').find(|link| link.contains("rel=\"next\"")) else {
+        let Some(link) = links.split(',').find(|link| leads_to_the_next_part(link)) else {
             continue;
         };
         let cursor = link
@@ -202,6 +217,16 @@ fn next_cursor(headers: &http::HeaderMap, repository: &str) -> Result<Option<Str
         return Ok(Some(cursor.to_string()));
     }
     Ok(None)
+}
+
+/// Whether a link has the relation `next`, which may stand in quotes and
+/// beside others.
+fn leads_to_the_next_part(link: &str) -> bool {
+    link.split(';')
+        .skip(1)
+        .filter_map(|parameter| parameter.trim().strip_prefix("rel="))
+        .flat_map(|relations| relations.trim_matches('"').split_ascii_whitespace())
+        .any(|relation| relation.eq_ignore_ascii_case("next"))
 }
 
 fn is_cursor_byte(byte: u8) -> bool {
@@ -239,6 +264,8 @@ mod tests {
         );
         for link in [
             "<https://h/a?recursive=true&cursor=ZXlK%3D&limit=1000>; rel=\"next\"",
+            "<https://h/a?cursor=ZXlK%3D>; title=\"a\"; rel=next",
+            "<https://h/a?cursor=ZXlK%3D>; rel=\"last next\"",
             "<https://h/a>; rel=\"first\", <https://elsewhere/?cursor=ZXlK%3D>; rel=\"next\"",
         ] {
             assert_eq!(
@@ -258,6 +285,35 @@ mod tests {
             let error = cursor_of(link).unwrap_err().to_string();
             assert!(error.contains("next part is malformed"), "{link}: {error}");
         }
+    }
+
+    /// WPM-1: every part is read, at the address the pull chose, and a
+    /// listing without an end is refused.
+    #[tokio::test]
+    async fn a_listing_is_read_part_by_part_to_its_end() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read_to = async |parts: usize| {
+            asked.borrow_mut().clear();
+            every_part(
+                "o/r",
+                "https://h/tree?recursive=true",
+                async |url: String| {
+                    asked.borrow_mut().push(url);
+                    let number = asked.borrow().len();
+                    let next = (number < parts).then(|| format!("c{number}"));
+                    Ok((vec![entry(&format!("{number}.gguf"), None)], next))
+                },
+            )
+            .await
+        };
+        assert_eq!(read_to(3).await.unwrap().len(), 3);
+        let expected = ["", "&cursor=c1", "&cursor=c2"]
+            .map(|cursor| format!("https://h/tree?recursive=true{cursor}"));
+        assert_eq!(*asked.borrow(), expected);
+        assert_eq!(read_to(MAX_LISTING_PARTS).await.unwrap().len(), 10);
+        let error = read_to(usize::MAX).await.unwrap_err().to_string();
+        assert!(error.contains("more than 10,000 files"), "{error}");
+        assert_eq!(asked.borrow().len(), MAX_LISTING_PARTS);
     }
 
     /// WPM-6, WPM-17: a projector whose path or digest is unusable costs the
@@ -290,6 +346,23 @@ mod tests {
             PublishedProjector::One { file, .. } => assert_eq!(file.size, 7),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// WPM-14 is about models; a draft that was asked for by its name is
+    /// none.
+    #[test]
+    fn a_draft_gets_no_projector() {
+        let digest = "a".repeat(64);
+        let draft = entry("mtp-M-Q8_0.gguf", Some((&digest, 10)));
+        let chosen = Chosen {
+            files: vec![&draft],
+            are_pieces: false,
+        };
+        let projector = [entry("mmproj-F16.gguf", Some((&digest, 7)))];
+        assert_eq!(
+            published_projector(&pins("mit"), &projector, &chosen),
+            PublishedProjector::None
+        );
     }
 
     fn entry(path: &str, lfs: Option<(&str, u64)>) -> ListingEntry {

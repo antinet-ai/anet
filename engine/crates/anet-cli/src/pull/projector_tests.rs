@@ -74,11 +74,14 @@ fn only_a_stored_chat_model_without_a_projector_gets_one() {
     assert_eq!(judge_held(&listed("explanation", &[]), brought()), lacks);
     for stays in [
         listed("explanation", &["vision"]),
-        listed("embedding", &[]),
-        listed("reranking", &[]),
         json!({ "role": "explanation" }),
     ] {
         assert_eq!(judge_held(&stays, brought()), HeldModel::StaysAsItIs);
+    }
+    for role in ["embedding", "reranking"] {
+        let pooled = listed(role, &[]);
+        assert_eq!(judge_held(&pooled, brought()), HeldModel::TakesNone);
+        assert_eq!(judge_held(&pooled, Choice::Nothing), HeldModel::StaysAsItIs);
     }
     let text_only = listed("explanation", &[]);
     assert_eq!(

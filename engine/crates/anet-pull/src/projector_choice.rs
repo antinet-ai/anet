@@ -134,8 +134,10 @@ impl Kinship {
 }
 
 /// Which precision goes first beside a model: its own label, the closest
-/// number of bits, F16 before BF16, and more bits before fewer.
-fn precision_order(projector: Option<&str>, model: Option<&str>) -> (bool, u32, u32, i64) {
+/// number of bits, F16 before BF16, and more bits before fewer. One that
+/// states none goes last.
+fn precision_order(projector: Option<&str>, model: Option<&str>) -> (bool, bool, u32, u32, i64) {
+    let states_none = projector.is_none();
     let bits = projector.map_or(0, bits_of);
     let sixteen_bit_order = match projector {
         Some("f16" | "fp16") => 0,
@@ -145,12 +147,13 @@ fn precision_order(projector: Option<&str>, model: Option<&str>) -> (bool, u32, 
     let more_bits_first = -i64::from(bits);
     match model {
         Some(model) => (
+            states_none,
             projector != Some(model),
             bits_of(model).abs_diff(bits),
             sixteen_bit_order,
             more_bits_first,
         ),
-        None => (false, 0, sixteen_bit_order, more_bits_first),
+        None => (states_none, false, 0, sixteen_bit_order, more_bits_first),
     }
 }
 

@@ -61,10 +61,12 @@ pub(crate) fn nothing_matches(
                 })
             }),
     );
-    let folders_in_reach = listed
-        .folders
-        .iter()
-        .filter(|found| folder.is_empty() || folder_of(found) == folder);
+    let folders_in_reach = listed.folders.iter().filter(|found| {
+        folder.is_empty()
+            || found
+                .strip_prefix(folder)
+                .is_some_and(|rest| rest.starts_with('/'))
+    });
     let folders = named_choices(
         repository,
         folders_in_reach.map(|folder| folder.to_string()),

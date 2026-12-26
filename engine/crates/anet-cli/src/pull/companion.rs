@@ -5,6 +5,7 @@
 use super::model_files::ModelFiles;
 use super::room::{KEPT_FREE_BYTES, StoreNeeds, free_here, no_disk};
 use super::{Imported, fetch, stored_as};
+use crate::screen::printable;
 use crate::{CliError, io_error};
 use anet_client::{AnetError, Client, CompanionImport};
 use anet_gguf::GgufHeader;
@@ -32,8 +33,9 @@ impl Kind {
             Self::Projector => ", so the model answers text only",
         };
         eprintln!(
-            "anet: going on without the {} {file}{what_that_means}: {reason}",
-            self.word()
+            "anet: going on without the {} {file}{what_that_means}: {}",
+            self.word(),
+            printable(reason)
         );
     }
 }

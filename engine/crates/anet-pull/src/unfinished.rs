@@ -110,9 +110,7 @@ impl<'files> Unfinished<'files> {
             .map_err(failed)?;
         let length = file.metadata().map_err(failed)?.len();
         let mut unfinished = Self::of(path.clone(), tokio::fs::File::from_std(file), target);
-        if length > target.size {
-            unfinished.begin_piece_again().await?;
-        } else if !unfinished.hash_what_is_there().await? {
+        if length > target.size || !unfinished.hash_what_is_there().await? {
             unfinished.begin_piece_again().await?;
         }
         Ok(unfinished)
@@ -368,6 +366,10 @@ impl<'files> Unfinished<'files> {
             look.when_due(self, self.target.size).await?;
         }
         self.flush().await
+    }
+
+    pub(crate) fn is_in_the_first_of_several(&self) -> bool {
+        self.target.pieces.len() > 1 && self.piece.starts_at == 0
     }
 
     /// Reads the header from the start of the file and returns to its end.

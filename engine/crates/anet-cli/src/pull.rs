@@ -242,12 +242,11 @@ async fn import_pulled(
             // fewer projectors; the model is not lost for that (WPM-17).
             Err(refusal) if companion::is_about_the_companion(refusal) => {
                 let reason = refusal.to_string();
-                // Where the model alone is refused too, the first refusal
-                // says why.
-                if let Ok(alone) = import_files(client, files, paths, name, None).await {
+                let alone = import_files(client, files, paths, name, None).await;
+                if alone.is_ok() {
                     projector.kind.say_left_out(&projector.pinned.file, &reason);
-                    imported = Ok(alone);
                 }
+                imported = after_sent_alone(imported, alone);
                 remove_projector(&projector)?;
             }
             Err(refusal) if !was_judged(refusal) => {}
@@ -266,6 +265,19 @@ async fn import_pulled(
         remove_downloads(paths)?;
     }
     Ok((imported?, companion))
+}
+
+/// What came of a model that was refused `with_projector` and then sent
+/// alone. Where it is refused both times the first refusal says why. Where
+/// nobody judged it alone, its files have to stay for the next pull (PFR-6).
+fn after_sent_alone(
+    with_projector: Result<Imported, CliError>,
+    alone: Result<Imported, CliError>,
+) -> Result<Imported, CliError> {
+    match &alone {
+        Err(refusal) if was_judged(refusal) => with_projector,
+        _ => alone,
+    }
 }
 
 fn remove_projector(projector: &FetchedCompanion) -> Result<(), CliError> {
@@ -615,6 +627,33 @@ mod tests {
         }
         std::fs::write(&projector, b"no projector").unwrap();
         assert_eq!(readable_projector(&model), None);
+    }
+
+    /// WPM-17 and PFR-6: a finished download outlives a second try that
+    /// nobody judged, and the first refusal is the one that is told.
+    #[test]
+    fn a_model_sent_again_without_its_projector_is_kept_until_it_is_judged() {
+        let refusal = |status, message: &str| {
+            Err(CliError::Client(AnetError::Refused {
+                status,
+                code: Some("model_import_refused".to_string()),
+                message: message.to_string(),
+            }))
+        };
+        let stored = || {
+            Ok(Imported {
+                version: 1,
+                role: "explanation".to_string(),
+            })
+        };
+        let after = |alone| after_sent_alone(refusal(422, "the projector"), alone);
+        assert!(after(stored()).is_ok());
+        for status in [409, 500, 503] {
+            let error = after(refusal(status, "busy")).err().unwrap();
+            assert!(!was_judged(&error) && error.to_string().contains("busy"));
+        }
+        let error = after(refusal(422, "the model")).err().unwrap();
+        assert!(was_judged(&error) && error.to_string().contains("the projector"));
     }
 
     /// A service of an older release does not state its load settings.

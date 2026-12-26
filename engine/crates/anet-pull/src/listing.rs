@@ -36,12 +36,17 @@ pub(crate) struct LargeFile {
 pub(crate) struct Listed<'listing> {
     pub(crate) models: Candidates<'listing>,
     pub(crate) companions: Candidates<'listing>,
-    /// The folders that hold a model themselves.
+    /// The folders that hold a model themselves, or a companion where one
+    /// may be taken for the model.
     pub(crate) folders: BTreeSet<&'listing str>,
+    /// The folders that hold a model or a companion themselves.
+    all_folders: BTreeSet<&'listing str>,
+    /// Whether a draft or importance matrix is taken when no model matches.
+    takes_companions: bool,
 }
 
 impl<'listing> Listed<'listing> {
-    fn of(listing: &'listing [ListingEntry]) -> Self {
+    fn of(repository: &str, listing: &'listing [ListingEntry]) -> Self {
         let mut models = Vec::new();
         let mut companions = Vec::new();
         for entry in listing {
@@ -56,17 +61,29 @@ impl<'listing> Listed<'listing> {
                 models.push(entry);
             }
         }
-        let folders = models
-            .iter()
-            .map(|entry| folder_of(&entry.path))
-            .filter(|folder| !folder.is_empty())
-            .collect();
+        let takes_companions = models.is_empty() || names_a_draft(repository);
+        let model_folders = folders_of(&models);
+        let all_folders = &model_folders | &folders_of(&companions);
         Self {
             models: grouped(models),
             companions: grouped(companions),
-            folders,
+            folders: if takes_companions {
+                all_folders.clone()
+            } else {
+                model_folders
+            },
+            all_folders,
+            takes_companions,
         }
     }
+}
+
+fn folders_of<'listing>(entries: &[&'listing ListingEntry]) -> BTreeSet<&'listing str> {
+    entries
+        .iter()
+        .map(|entry| folder_of(&entry.path))
+        .filter(|folder| !folder.is_empty())
+        .collect()
 }
 
 /// What a person typed after the repository, taken apart.
@@ -124,13 +141,12 @@ pub(crate) fn choose<'listing>(
     listing: &'listing [ListingEntry],
     label: Option<&str>,
 ) -> Result<Chosen<'listing>, PullError> {
-    let listed = Listed::of(listing);
+    let listed = Listed::of(repository, listing);
     let label = Label::of(label);
     let search = Search {
         repository,
         listed: &listed,
         wanted: label.word.to_ascii_lowercase(),
-        takes_companions: listed.models.is_empty() || names_a_draft(repository),
     };
     let folder = search.typed_folder(label.folder)?;
     let is_unnamed = label.typed.is_none();
@@ -138,8 +154,7 @@ pub(crate) fn choose<'listing>(
         return Ok(chosen);
     }
     if folder.is_empty() {
-        let is_only_model = listed.models.wholes.len() + listed.models.sets.len() == 1;
-        let takes_only_model = is_unnamed && is_only_model;
+        let takes_only_model = is_unnamed && count_of_models(&listed.models) == 1;
         if let Some(chosen) = search.choose_in(Place::BelowTheTop, takes_only_model)? {
             return Ok(chosen);
         }
@@ -153,8 +168,6 @@ struct Search<'search, 'listing> {
     listed: &'search Listed<'listing>,
     /// The name asked for, in lower case.
     wanted: String,
-    /// Whether a draft or importance matrix is taken when no model matches.
-    takes_companions: bool,
 }
 
 impl<'listing> Search<'_, 'listing> {
@@ -164,7 +177,7 @@ impl<'listing> Search<'_, 'listing> {
             return Ok("");
         }
         let mut found = BTreeSet::new();
-        for folder in &self.listed.folders {
+        for folder in &self.listed.all_folders {
             let Some(start) = folder.get(..typed.len()) else {
                 continue;
             };
@@ -217,7 +230,7 @@ impl<'listing> Search<'_, 'listing> {
         if takes_only_model && let Some(chosen) = self.only_model(models, place)? {
             return Ok(Some(chosen));
         }
-        if self.takes_companions {
+        if self.listed.takes_companions {
             return self.choose_companion(place, takes_only_model);
         }
         Ok(None)
@@ -240,8 +253,15 @@ impl<'listing> Search<'_, 'listing> {
             folder,
             word: &self.wanted,
         };
-        self.only_model(&self.listed.models, place)?
-            .ok_or_else(|| nothing_matches(self.repository, label, self.listed, folder))
+        if let Some(chosen) = self.only_model(&self.listed.models, place)? {
+            return Ok(chosen);
+        }
+        let companion = if self.listed.takes_companions {
+            self.choose_companion(place, true)?
+        } else {
+            None
+        };
+        companion.ok_or_else(|| nothing_matches(self.repository, label, self.listed, folder))
     }
 
     fn choose_companion(
@@ -368,6 +388,14 @@ fn sets_in<'candidates, 'listing>(
         .sets
         .iter()
         .filter(move |set| place.holds_file_of(set.folder))
+}
+
+/// How many models there are, where a whole file and the set it was cut
+/// into are one.
+fn count_of_models(models: &Candidates<'_>) -> usize {
+    let is_apart =
+        |set: &&FileSet<'_>| !models.wholes.iter().any(|whole| is_same_model(whole, set));
+    models.wholes.len() + models.sets.iter().filter(is_apart).count()
 }
 
 fn is_same_model(whole: &ListingEntry, set: &FileSet<'_>) -> bool {

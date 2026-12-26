@@ -18,6 +18,8 @@ enum Answer {
     IgnoresTheRange,
     /// Gives other bytes than were published.
     Wrong,
+    /// The same, from the first byte on.
+    WrongFromTheStart,
     /// One byte more than was published.
     TooLong,
     TooShort,
@@ -100,6 +102,7 @@ impl RangeSource for Hub {
                 }
                 Answer::IgnoresTheRange => start = 0,
                 Answer::Wrong => *piece.last_mut().unwrap() ^= 1,
+                Answer::WrongFromTheStart => piece[0] ^= 1,
                 Answer::TooLong => piece.push(0),
                 Answer::TooShort => {
                     piece.pop();
@@ -158,6 +161,26 @@ async fn a_wrong_piece_costs_itself_alone() {
         hub.is_joined(staging.path()).await;
         assert_eq!(hub.asked(), [(1, 0), (2, 0)]);
     }
+}
+
+/// WPM-10: a header that cannot be read is the wrong piece's fault, and the
+/// pull says so.
+#[tokio::test]
+async fn a_damaged_header_is_told_as_the_wrong_piece() {
+    let staging = tempfile::tempdir().unwrap();
+    let hub = Hub::new([(0, Answer::WrongFromTheStart)]);
+    let mut told = Told::default();
+    let error = join_from(
+        &hub,
+        &hub.pinned(),
+        staging.path(),
+        &|_, _| Ok(()),
+        &mut told,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, PullError::WrongPiece { .. }), "{error}");
+    hub.is_joined(staging.path()).await;
 }
 
 /// What an earlier pull left is hashed piece by piece, and a piece that

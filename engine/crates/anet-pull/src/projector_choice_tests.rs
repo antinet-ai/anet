@@ -126,3 +126,13 @@ fn projectors_the_names_do_not_tell_apart_are_all_named() {
         );
     }
 }
+
+/// WPM-16: a file that states its precision goes before one that does not.
+#[test]
+fn a_projector_without_a_precision_goes_last() {
+    let paths = ["mmproj.gguf", "mmproj-F16.gguf"];
+    for model in ["M-Q4_K_M.gguf", "M.gguf"] {
+        assert_eq!(chosen(&paths, model), one(paths[1]), "{model}");
+    }
+    assert_eq!(chosen(&paths[..1], "M-Q4_K_M.gguf"), one(paths[0]));
+}

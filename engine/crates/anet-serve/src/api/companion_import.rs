@@ -122,7 +122,9 @@ async fn import(
         let store = Arc::clone(&state.store);
         let (session, source) = (session.clone(), source.clone());
         super::import_blocking(Some(hold), move || {
-            pull_check::check_pulled_companion(companion, &source, &staged)?;
+            for named in [Companion::Drafter, Companion::Projector] {
+                pull_check::check_pulled_companion(named, &source, &staged)?;
+            }
             check_file(companion, &held, &folder, &load, budget_bytes)?;
             import_next_version(&store, &session, &held, &folder, &staged, &signer)
         })

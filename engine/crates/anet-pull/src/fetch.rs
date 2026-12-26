@@ -230,6 +230,9 @@ impl HeaderLook<'_> {
             {
                 Ok(())
             }
+            // The first of several pieces is not checked yet, and its digest
+            // says whether these are the published bytes (WPM-10).
+            Err(PullError::Header(_)) if unfinished.is_in_the_first_of_several() => Ok(()),
             Err(error) => Err(error),
         }
     }

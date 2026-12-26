@@ -207,7 +207,10 @@ async fn a_stored_model_gets_a_projector_and_keeps_the_version_before() {
             "a-later-type",
         ),
     ];
-    for (file, source, reason) in cases {
+    let mut names_a_drafter = pulled(&model, Some(&known));
+    names_a_drafter.drafter = names_a_drafter.projector.clone();
+    let names_both = (&files.known, names_a_drafter, "names a drafter");
+    for (file, source, reason) in cases.into_iter().chain([names_both]) {
         let refused = add(&site, &before["digest"], file, source)
             .await
             .unwrap_err()

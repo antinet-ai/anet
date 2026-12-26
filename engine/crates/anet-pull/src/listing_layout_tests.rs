@@ -243,3 +243,53 @@ fn the_only_model_of_a_repository_is_taken_from_any_folder() {
     let two = ["a/M-BF16.gguf", "b/M-Q8_0.gguf"];
     assert!(refusal("o/r", &two, None).contains("hf.co/o/r:a, hf.co/o/r:b"));
 }
+
+/// A repository of drafts may keep each precision in a folder.
+#[test]
+fn a_draft_in_a_folder_is_taken_where_only_drafts_are_published() {
+    let paths = [
+        "Q4_K_M/M-DFlash.gguf",
+        "Q8_0/M-DFlash.gguf",
+        "mmproj-F16.gguf",
+    ];
+    assert_eq!(resolved("o/M-GGUF", &paths, Some("Q8_0")), &paths[1..2]);
+    assert_eq!(
+        resolved("o/M-DFlash-GGUF", &paths, Some("Q8_0/m-dflash")),
+        &paths[1..2]
+    );
+    let beside_a_model = ["M-Q4_K_M.gguf", paths[1]];
+    let error = refusal("o/M-GGUF", &beside_a_model, Some("Q8_0"));
+    assert!(error.contains("no single Q8_0 model"), "{error}");
+}
+
+/// WPM-2: what a refusal names can be typed.
+#[test]
+fn a_draft_named_with_its_folder_is_found() {
+    let paths = ["M-Q4_K_M.gguf", "a/mtp-M-Q8_0.gguf", "b/mtp-M-Q8_0.gguf"];
+    let error = refusal("o/r", &paths, Some("mtp-M-Q8_0"));
+    assert!(error.contains("hf.co/o/r:a/mtp-M-Q8_0.gguf"), "{error}");
+    assert_eq!(
+        resolved("o/r", &paths, Some("a/mtp-M-Q8_0.gguf")),
+        &paths[1..2]
+    );
+}
+
+/// WPM-4 and WPM-8: a file and its own pieces are one model.
+#[test]
+fn a_file_beside_its_pieces_is_the_only_model() {
+    let paths = [
+        "deep/M.gguf",
+        "deep/M.gguf.part1of2",
+        "deep/M.gguf.part2of2",
+    ];
+    assert_eq!(resolved("o/r", &paths, None), &paths[..1]);
+}
+
+/// WPM-5.
+#[test]
+fn a_refusal_names_the_folders_at_any_depth_below_the_typed_one() {
+    let paths = ["a/b/c/M-Q4_K_M.gguf", "ab/M-Q4_K_M.gguf"];
+    let error = refusal("o/r", &paths, Some("a/Q8_0"));
+    assert!(error.contains("hf.co/o/r:a/b/c"), "{error}");
+    assert!(!error.contains("hf.co/o/r:ab"), "{error}");
+}

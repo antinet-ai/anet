@@ -6,8 +6,9 @@ use super::companion::{self, FetchedCompanion, Kind, Wanted};
 use super::model_files::ModelFiles;
 use super::room::StoreNeeds;
 use super::{Fit, service_takes};
+use crate::screen::printable;
 use crate::{CliError, Options, io_error};
-use anet_client::{AnetError, Client};
+use anet_client::Client;
 use anet_gguf::GgufHeader;
 use anet_pull::{HttpsClient, PinnedFile, PublishedProjector};
 use anet_serve::api::model_kind::{self, ProjectorHeader};
@@ -101,9 +102,7 @@ pub(super) async fn fetch_for_new(
     let header = model_kind::read_model_header(&parts)?;
     let role = model_kind::role_of_header(&header)?;
     if role != ModelRole::explanation() {
-        eprintln!(
-            "anet: the projector published with {name} is left out: the model is for {role}, not for chat"
-        );
+        say_takes_none(name, role.as_str());
         return Ok(None);
     }
     let (file, has_another_name) = match choice {
@@ -117,7 +116,18 @@ pub(super) async fn fetch_for_new(
             has_another_name,
         } => (file, has_another_name),
     };
-    let judge = Judge::new(has_another_name, embedding_length(&header)?);
+    let width = if has_another_name {
+        embedding_length(&header)
+    } else {
+        Ok(None)
+    };
+    let judge = match width {
+        Ok(width) => Judge::new(has_another_name, width),
+        Err(reason) => {
+            Kind::Projector.say_left_out(&file.file, &reason);
+            return Ok(None);
+        }
+    };
     let judged = |projector: &GgufHeader| {
         let projector = judge.read(projector)?;
         let companions = Companions {
@@ -146,8 +156,10 @@ pub(super) async fn fetch_for_new(
 /// What a pull does about the projector of a model the store holds.
 #[derive(Debug, PartialEq, Eq)]
 enum HeldModel {
-    /// It has one, takes none, or none is asked for.
+    /// It has one, or none is asked for.
     StaysAsItIs,
+    /// It is no chat model.
+    TakesNone,
     LacksFor(String),
     Lacks {
         file: PinnedFile,
@@ -156,11 +168,16 @@ enum HeldModel {
 }
 
 fn judge_held(model: &Value, choice: Choice) -> HeldModel {
-    let is_chat_model = model["role"] == ModelRole::EXPLANATION;
     let has_one = model["media"]
         .as_array()
         .is_none_or(|media| !media.is_empty());
-    if !is_chat_model || has_one {
+    if choice == Choice::Nothing {
+        return HeldModel::StaysAsItIs;
+    }
+    if model["role"] != ModelRole::EXPLANATION {
+        return HeldModel::TakesNone;
+    }
+    if has_one {
         return HeldModel::StaysAsItIs;
     }
     match choice {
@@ -189,6 +206,10 @@ pub(super) async fn update_held(
 ) -> Result<bool, CliError> {
     let (file, has_another_name) = match judge_held(model, choice) {
         HeldModel::StaysAsItIs => return Ok(false),
+        HeldModel::TakesNone => {
+            say_takes_none(name, model["role"].as_str().unwrap_or("another use"));
+            return Ok(false);
+        }
         HeldModel::LacksFor(reason) => {
             say_none_is_brought(name, &reason);
             return Ok(false);
@@ -215,15 +236,15 @@ pub(super) async fn update_held(
         model_name: name,
         staging: &folder,
     };
-    let was_told = match wanted.fetch(client, https).await? {
-        Some(fetched) => {
-            companion::add_to_held(client, model, name, files, fetched).await?;
-            true
-        }
-        None => false,
+    let Some(fetched) = wanted.fetch(client, https).await? else {
+        remove_folder_if_empty(&folder)?;
+        return Ok(false);
     };
-    remove_folder_if_empty(&folder)?;
-    Ok(was_told)
+    let added = companion::add_to_held(client, model, name, files, fetched).await;
+    let removed = remove_folder_if_empty(&folder);
+    added?;
+    removed?;
+    Ok(true)
 }
 
 /// Whether the least the stored model needs leaves room for the projector.
@@ -258,13 +279,24 @@ fn check_held_memory(
 }
 
 fn say_none_is_brought(name: &str, reason: &str) {
-    eprintln!("anet: {name} comes without its projector and answers text only: {reason}");
+    eprintln!(
+        "anet: {name} comes without its projector and answers text only: {}",
+        printable(reason)
+    );
 }
 
-fn embedding_length(header: &GgufHeader) -> Result<Option<u32>, CliError> {
-    let described = anet_gguf::ModelDescription::of_header(header)
-        .map_err(|error| AnetError::Answer(format!("the model's header: {error}")))?;
-    Ok(described.embedding_length)
+fn say_takes_none(name: &str, role: &str) {
+    eprintln!(
+        "anet: the projector published with {name} is left out: the model is for {role}, not for chat"
+    );
+}
+
+/// The model itself is judged elsewhere, so a header without a readable
+/// description costs it the projector and no more.
+fn embedding_length(header: &GgufHeader) -> Result<Option<u32>, String> {
+    anet_gguf::ModelDescription::of_header(header)
+        .map(|described| described.embedding_length)
+        .map_err(|error| format!("the model's header does not show that it fits: {error}"))
 }
 
 /// WPM-24: a projector is often shared by several models of a repository, so
