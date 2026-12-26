@@ -1592,10 +1592,10 @@ async fn bounds_are_refused_with_the_field_named_and_recorded() {
     let engine = StubEngine::new(vec!["never"]);
     let running = Running::start(&site, engine.clone()).await;
     let mut client = running.connect().await;
-    let mut over = chat_body("hi");
-    over["max_tokens"] = serde_json::json!(1_000_000);
+    let mut none = chat_body("hi");
+    none["max_tokens"] = serde_json::json!(0);
     let (status, body) = client
-        .json("POST", "/v1/chat/completions", None, Some(over))
+        .json("POST", "/v1/chat/completions", None, Some(none))
         .await;
     assert_eq!(status, 400, "{body}");
     assert_eq!(body["error"]["type"], "bound");
@@ -3596,5 +3596,69 @@ async fn the_metrics_page_counts_requests_and_tokens() {
         "{page}"
     );
     assert!(!page.contains("not-in-the-store"), "{page}");
+    running.stop().await;
+}
+
+/// specs/0180 CAR-6: more than the limit is answered with the limit, on
+/// every chat route, and a Responses answer says which one held.
+#[tokio::test]
+async fn an_answer_limit_above_the_sites_is_lowered_on_every_route() {
+    const MOST: u32 = 3;
+    let site = Site::prepare(true, |fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.max_response_tokens = MOST;
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    });
+    let engine = StubEngine::new(vec!["one", " two", " three"]);
+    let running = Running::start(&site, engine.clone()).await;
+    let mut client = running.connect().await;
+    let messages = serde_json::json!([{ "role": "user", "content": "hi" }]);
+    let far_more = 1_000_000;
+    for (path, body, where_it_ended, how_it_ended) in [
+        (
+            "/v1/chat/completions",
+            serde_json::json!({ "model": MODEL, "messages": messages, "max_completion_tokens": far_more }),
+            "/choices/0/finish_reason",
+            "length",
+        ),
+        (
+            "/v1/messages",
+            serde_json::json!({ "model": MODEL, "messages": messages, "max_tokens": far_more }),
+            "/stop_reason",
+            "max_tokens",
+        ),
+        (
+            "/v1/responses",
+            serde_json::json!({ "model": MODEL, "input": "hi", "max_output_tokens": far_more }),
+            "/incomplete_details/reason",
+            "max_output_tokens",
+        ),
+        (
+            "/api/chat",
+            serde_json::json!({
+                "model": MODEL, "messages": messages, "stream": false,
+                "options": { "num_predict": far_more }
+            }),
+            "/done_reason",
+            "length",
+        ),
+    ] {
+        let (status, answer) = client.json("POST", path, None, Some(body)).await;
+        assert_eq!(status, 200, "{path}: {answer}");
+        assert_eq!(
+            answer.pointer(where_it_ended),
+            Some(&serde_json::json!(how_it_ended)),
+            "{path}: {answer}"
+        );
+        if path == "/v1/responses" {
+            assert_eq!(answer["max_output_tokens"], MOST);
+        }
+    }
+    for (_, options) in engine.calls.lock().unwrap().iter() {
+        assert_eq!(options.max_tokens.get(), MOST);
+    }
     running.stop().await;
 }

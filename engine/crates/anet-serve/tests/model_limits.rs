@@ -136,7 +136,6 @@ async fn one_models_limits_reach_its_estimate_load_and_requests_and_no_other_mod
     for (request, field) in [
         (counted(OTHER, 7, 2, 1024), "messages"),
         (counted(OTHER, 5, 3, 1024), "tools"),
-        (counted(OTHER, 5, 2, 1025), "max_tokens"),
     ] {
         let (status, body) = count_status(&mut engineer, request).await;
         assert_eq!(status, 400, "{body}");

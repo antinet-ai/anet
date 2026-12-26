@@ -111,12 +111,15 @@ pub async fn create(
     let session = state.authenticate(&connection, &headers)?;
     let request: ResponsesRequest =
         state.refuse_recorded(&session, parse_body(&body, &settings))?;
-    let (mut request, echo) = state.refuse_recorded(&session, translate(request))?;
+    let (mut request, mut echo) = state.refuse_recorded(&session, translate(request))?;
     if state.refuse_recorded(&session, keeps_its_turns(&headers))? {
         request.refuse_without_room_for = Some(AnswerRoom::WholeAnswer);
     }
     let request = without_unread_images(&state, &connection, &session, request).await?;
     let started = start_chat(&state, &connection, &session, request).await?;
+    echo.max_output_tokens = echo
+        .max_output_tokens
+        .map(|asked| asked.min(started.max_tokens.get()));
     let answer = Answer::new(started.model.clone(), echo)?;
     let pieces = Pieces::of(started.generation, started.tool_plan);
     if started.stream {

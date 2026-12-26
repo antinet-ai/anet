@@ -75,6 +75,7 @@ use connected::{ConnectedAnswer, ConnectedRequest};
 use drafting_status::DraftingStatus;
 use in_flight::{InFlight, InFlightSlot, RequestKind};
 use presented_token::{SESSION_COOKIE, session_token};
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -909,6 +910,9 @@ async fn chat_completions(
 pub struct StartedChat {
     pub generation: stream::Generation,
     pub model: String,
+    /// The limit in effect, which may be below the one asked for
+    /// (specs/0180, CAR-6).
+    pub max_tokens: NonZeroU32,
     pub stream: bool,
     pub tool_plan: Option<ToolPlan>,
 }
@@ -1082,6 +1086,7 @@ async fn start_chat(
     Ok(StartedChat {
         generation,
         model,
+        max_tokens,
         stream: bounded.stream,
         tool_plan: bounded.tool_plan,
     })

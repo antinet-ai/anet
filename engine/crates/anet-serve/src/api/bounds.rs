@@ -5,7 +5,7 @@
 //! the sampler built here from those values alone.
 
 use super::thinking_budget::{
-    ThinkingRequest, bound_thinking_budget, from_chat_fields, template_effort,
+    AnswerLimit, ThinkingRequest, bound_thinking_budget, from_chat_fields, template_effort,
 };
 use super::tools::{self, ToolPlan, ToolResponse};
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
@@ -121,18 +121,12 @@ pub fn bound_request_for(
             ));
         }
     };
-    let max_tokens = match requested {
-        None => settings.max_response_tokens,
-        Some(0) => return Err(bound(bound_field, "must be at least 1")),
-        Some(requested) if requested > settings.max_response_tokens => {
-            return Err(bound(
-                bound_field,
-                format!("must be at most {}", settings.max_response_tokens),
-            ));
-        }
-        Some(requested) => requested,
-    };
-    let max_tokens = NonZeroU32::new(max_tokens).ok_or_else(|| bound("max_tokens", "zero"))?;
+    if requested == Some(0) {
+        return Err(bound(bound_field, "must be at least 1"));
+    }
+    let answer_limit = AnswerLimit::of(requested, settings.max_response_tokens);
+    let max_tokens =
+        NonZeroU32::new(answer_limit.in_effect).ok_or_else(|| bound("max_tokens", "zero"))?;
     let temperature = bound_temperature(request.temperature, DEFAULT_TEMPERATURE)?;
     let (top_p, top_k) = bound_nucleus(request.top_p, request.top_k)?;
     let stop = bound_stop(request.stop, MAX_STOP_STRINGS)?;
@@ -150,7 +144,7 @@ pub fn bound_request_for(
         None => from_chat_fields(request.thinking_budget_tokens, request.reasoning_effort)?,
     };
     let reasoning_effort = thinking_request.as_ref().and_then(template_effort);
-    let thinking_budget = bound_thinking_budget(thinking_request, max_tokens.get())?;
+    let thinking_budget = bound_thinking_budget(thinking_request, answer_limit)?;
     let mut sampler = build_sampler(temperature, top_p, top_k, request.seed, grammar)?;
     if let Some(tokens) = thinking_budget {
         sampler = sampler.with_thinking_budget(tokens);
@@ -1032,10 +1026,11 @@ mod tests {
             refused_field(bounded(None, Some(0))),
             "max_completion_tokens"
         );
-        assert_eq!(
-            refused_field(bounded(None, Some(settings.max_response_tokens + 1))),
-            "max_completion_tokens"
-        );
+        let most = settings.max_response_tokens;
+        for asked in [most, most + 1, u32::MAX] {
+            assert_eq!(max_tokens(bounded(None, Some(asked))), most);
+            assert_eq!(max_tokens(bounded(Some(asked), None)), most);
+        }
         assert_eq!(
             refused_field(bounded(Some(12), Some(13))),
             "max_completion_tokens"
@@ -1061,9 +1056,9 @@ mod tests {
             field(request(vec![("user", "x"), ("system", "late")])),
             "messages"
         );
-        let mut too_many = request(vec![("user", "x")]);
-        too_many.max_tokens = Some(settings.max_response_tokens + 1);
-        assert_eq!(field(too_many), "max_tokens");
+        let mut none = request(vec![("user", "x")]);
+        none.max_tokens = Some(0);
+        assert_eq!(field(none), "max_tokens");
         let mut hot = request(vec![("user", "x")]);
         hot.temperature = Some(2.5);
         assert_eq!(field(hot), "temperature");

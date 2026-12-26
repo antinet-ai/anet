@@ -67,20 +67,50 @@ pub fn from_chat_fields(
     }
 }
 
-/// The budget in tokens, at most `max_tokens`; `None` sets no limit.
+/// The most tokens an answer may take: what its caller asked for, and what
+/// the model's limit leaves of that (specs/0180, CAR-6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnswerLimit {
+    asked: u32,
+    pub in_effect: u32,
+}
+
+impl AnswerLimit {
+    pub fn of(asked: Option<u32>, most: u32) -> Self {
+        let asked = asked.unwrap_or(most);
+        Self {
+            asked,
+            in_effect: asked.min(most),
+        }
+    }
+
+    /// A thinking budget its caller chose for the limit asked for. Where
+    /// that was lowered, a quarter of what is left stays for the answer
+    /// itself (CAR-7).
+    fn thinking_tokens(self, budget: u32) -> u32 {
+        if self.in_effect == self.asked {
+            return budget;
+        }
+        let quarters_kept = 3;
+        let most = (self.in_effect / 4) * quarters_kept + (self.in_effect % 4) * quarters_kept / 4;
+        budget.min(most.max(1))
+    }
+}
+
+/// The budget in tokens, within the answer's limit; `None` sets no limit.
 pub fn bound_thinking_budget(
     request: Option<ThinkingRequest>,
-    max_tokens: u32,
+    limit: AnswerLimit,
 ) -> Result<Option<u32>, ServeError> {
     let Some(request) = request else {
         return Ok(None);
     };
     match request {
         ThinkingRequest::Tokens(value) => {
-            token_count("thinking_budget_tokens", &value, max_tokens).map(Some)
+            token_count("thinking_budget_tokens", &value, limit).map(Some)
         }
-        ThinkingRequest::Effort(value) => effort_budget(CHAT_EFFORT_FIELD, &value, max_tokens),
-        ThinkingRequest::Messages(asked) => messages_budget(&asked, max_tokens),
+        ThinkingRequest::Effort(value) => effort_budget(CHAT_EFFORT_FIELD, &value, limit),
+        ThinkingRequest::Messages(asked) => messages_budget(&asked, limit),
     }
 }
 
@@ -103,23 +133,28 @@ pub fn template_effort(request: &ThinkingRequest) -> Option<ReasoningEffort> {
     }
 }
 
-fn token_count(field: &'static str, value: &Value, max_tokens: u32) -> Result<u32, ServeError> {
+fn token_count(field: &'static str, value: &Value, limit: AnswerLimit) -> Result<u32, ServeError> {
     let tokens = value
         .as_u64()
         .ok_or_else(|| refuse(field, "must be a whole number of tokens, 0 or more"))?;
-    if tokens > u64::from(max_tokens) {
+    if tokens > u64::from(limit.asked) {
         return Err(refuse(
             field,
-            format!("must be at most the answer's limit of {max_tokens} tokens"),
+            format!(
+                "must be at most the answer's limit of {} tokens",
+                limit.asked
+            ),
         ));
     }
-    u32::try_from(tokens).map_err(|_| refuse(field, "is too large"))
+    u32::try_from(tokens)
+        .map(|tokens| limit.thinking_tokens(tokens))
+        .map_err(|_| refuse(field, "is too large"))
 }
 
 fn effort_budget(
     field: &'static str,
     value: &Value,
-    max_tokens: u32,
+    limit: AnswerLimit,
 ) -> Result<Option<u32>, ServeError> {
     let name = value
         .as_str()
@@ -136,12 +171,15 @@ fn effort_budget(
                 ),
             )
         })?;
-    Ok(budget.map(|tokens| tokens.min(max_tokens)))
+    Ok(budget.map(|tokens| tokens.min(limit.in_effect)))
 }
 
-fn messages_budget(asked: &MessagesThinking, max_tokens: u32) -> Result<Option<u32>, ServeError> {
+fn messages_budget(
+    asked: &MessagesThinking,
+    limit: AnswerLimit,
+) -> Result<Option<u32>, ServeError> {
     let by_effort = match &asked.effort {
-        Some(effort) => effort_budget(MESSAGES_EFFORT_FIELD, effort, max_tokens)?,
+        Some(effort) => effort_budget(MESSAGES_EFFORT_FIELD, effort, limit)?,
         None => None,
     };
     let Some(thinking) = &asked.thinking else {
@@ -196,7 +234,7 @@ fn messages_budget(asked: &MessagesThinking, max_tokens: u32) -> Result<Option<u
                     "is required when thinking is enabled",
                 )
             })?;
-            token_count("thinking.budget_tokens", budget, max_tokens).map(Some)
+            token_count("thinking.budget_tokens", budget, limit).map(Some)
         }
         other => Err(refuse(
             "thinking",
@@ -209,6 +247,53 @@ fn messages_budget(asked: &MessagesThinking, max_tokens: u32) -> Result<Option<u
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn up_to(most: u32) -> AnswerLimit {
+        AnswerLimit::of(None, most)
+    }
+
+    /// specs/0180 CAR-7.
+    #[test]
+    fn a_lowered_limit_leaves_room_for_the_answer() {
+        let budget = |asked: u32, most: u32, tokens: u32| {
+            let request = from_chat_fields(Some(json!(tokens)), None).unwrap();
+            bound_thinking_budget(request, AnswerLimit::of(Some(asked), most))
+        };
+        for (asked, most, tokens, wanted) in [
+            (32_000, 2048, 31_999, 1536),
+            (32_000, 2048, 32_000, 1536),
+            (32_000, 2048, 1536, 1536),
+            (32_000, 2048, 100, 100),
+            (32_000, 2048, 1, 1),
+            (32_000, 2048, 0, 0),
+            (3, 2, 3, 1),
+            (2, 1, 1, 1),
+            (2048, 2048, 2047, 2047),
+            (100, 2048, 100, 100),
+        ] {
+            assert_eq!(
+                budget(asked, most, tokens).unwrap(),
+                Some(wanted),
+                "{tokens} of {asked}, {most} at most"
+            );
+        }
+        assert_eq!(
+            refused_field(budget(32_000, 2048, 32_001)),
+            "thinking_budget_tokens"
+        );
+        let thinking = messages(
+            Some(json!({"type": "enabled", "budget_tokens": 31_999})),
+            None,
+        );
+        let limit = AnswerLimit::of(Some(32_000), 2048);
+        assert_eq!(
+            bound_thinking_budget(Some(thinking), limit).unwrap(),
+            Some(1536)
+        );
+        let medium = from_chat_fields(None, Some(json!("medium"))).unwrap();
+        let limit = AnswerLimit::of(Some(1000), 200);
+        assert_eq!(bound_thinking_budget(medium, limit).unwrap(), Some(200));
+    }
 
     fn refused_field(result: Result<Option<u32>, ServeError>) -> &'static str {
         match result {
@@ -244,7 +329,7 @@ mod tests {
                     template_effort(&ThinkingRequest::Effort(json!(name)))
                 );
                 assert_eq!(
-                    bound_thinking_budget(Some(request), 4096).unwrap(),
+                    bound_thinking_budget(Some(request), up_to(4096)).unwrap(),
                     budget,
                     "{name} {thinking:?}"
                 );
@@ -252,11 +337,14 @@ mod tests {
         }
         let adaptive = messages(Some(json!({"type": "adaptive"})), None);
         assert_eq!(template_effort(&adaptive), None);
-        assert_eq!(bound_thinking_budget(Some(adaptive), 4096).unwrap(), None);
+        assert_eq!(
+            bound_thinking_budget(Some(adaptive), up_to(4096)).unwrap(),
+            None
+        );
         for wrong in [json!("fast"), json!(3)] {
             let request = messages(Some(json!({"type": "disabled"})), Some(wrong));
             assert_eq!(
-                refused_field(bound_thinking_budget(Some(request), 4096)),
+                refused_field(bound_thinking_budget(Some(request), up_to(4096))),
                 "output_config.effort"
             );
         }
@@ -264,18 +352,24 @@ mod tests {
 
     #[test]
     fn no_thinking_field_sets_no_budget() {
-        assert_eq!(bound_thinking_budget(None, 512).unwrap(), None);
+        assert_eq!(bound_thinking_budget(None, up_to(512)).unwrap(), None);
         assert_eq!(from_chat_fields(None, None).unwrap(), None);
     }
 
     #[test]
     fn an_exact_budget_is_read_from_thinking_budget_tokens() {
         let request = from_chat_fields(Some(json!(64)), None).unwrap();
-        assert_eq!(bound_thinking_budget(request, 512).unwrap(), Some(64));
+        assert_eq!(
+            bound_thinking_budget(request, up_to(512)).unwrap(),
+            Some(64)
+        );
         let request = from_chat_fields(Some(json!(0)), None).unwrap();
-        assert_eq!(bound_thinking_budget(request, 512).unwrap(), Some(0));
+        assert_eq!(bound_thinking_budget(request, up_to(512)).unwrap(), Some(0));
         let request = from_chat_fields(Some(json!(512)), None).unwrap();
-        assert_eq!(bound_thinking_budget(request, 512).unwrap(), Some(512));
+        assert_eq!(
+            bound_thinking_budget(request, up_to(512)).unwrap(),
+            Some(512)
+        );
     }
 
     #[test]
@@ -292,7 +386,7 @@ mod tests {
         for (name, budget) in expected {
             let request = from_chat_fields(None, Some(json!(name))).unwrap();
             assert_eq!(
-                bound_thinking_budget(request, 4096).unwrap(),
+                bound_thinking_budget(request, up_to(4096)).unwrap(),
                 budget,
                 "{name}"
             );
@@ -302,7 +396,10 @@ mod tests {
     #[test]
     fn an_effort_budget_never_passes_the_answer_limit() {
         let request = from_chat_fields(None, Some(json!("medium"))).unwrap();
-        assert_eq!(bound_thinking_budget(request, 100).unwrap(), Some(100));
+        assert_eq!(
+            bound_thinking_budget(request, up_to(100)).unwrap(),
+            Some(100)
+        );
     }
 
     #[test]
@@ -311,9 +408,15 @@ mod tests {
             Some(json!({"type": "enabled", "budget_tokens": 128})),
             None,
         ));
-        assert_eq!(bound_thinking_budget(enabled, 1024).unwrap(), Some(128));
+        assert_eq!(
+            bound_thinking_budget(enabled, up_to(1024)).unwrap(),
+            Some(128)
+        );
         let disabled = Some(messages(Some(json!({"type": "disabled"})), None));
-        assert_eq!(bound_thinking_budget(disabled, 1024).unwrap(), Some(0));
+        assert_eq!(
+            bound_thinking_budget(disabled, up_to(1024)).unwrap(),
+            Some(0)
+        );
     }
 
     #[test]
@@ -321,7 +424,7 @@ mod tests {
         for value in [json!(-1), json!(2.5), json!("64"), json!(null), json!(513)] {
             let request = from_chat_fields(Some(value.clone()), None).unwrap();
             assert_eq!(
-                refused_field(bound_thinking_budget(request, 512)),
+                refused_field(bound_thinking_budget(request, up_to(512))),
                 "thinking_budget_tokens",
                 "{value}"
             );
@@ -333,7 +436,7 @@ mod tests {
         for value in [json!("fast"), json!(3), json!(""), json!(null)] {
             let request = from_chat_fields(None, Some(value.clone())).unwrap();
             assert_eq!(
-                refused_field(bound_thinking_budget(request, 512)),
+                refused_field(bound_thinking_budget(request, up_to(512))),
                 "reasoning_effort",
                 "{value}"
             );
@@ -377,7 +480,7 @@ mod tests {
         for (value, field) in cases {
             let request = Some(messages(Some(value.clone()), None));
             assert_eq!(
-                refused_field(bound_thinking_budget(request, 1024)),
+                refused_field(bound_thinking_budget(request, up_to(1024))),
                 field,
                 "{value}"
             );
