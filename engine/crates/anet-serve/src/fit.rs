@@ -3,8 +3,10 @@
 //! pulled model and `anet pull` itself (specs/0160, POL-6; specs/0161,
 //! PFR-3).
 
+use anet_catalog::MachineKind;
 use anet_explain::CacheReport;
 use anet_explain::cache_decision::{CacheNeeds, CacheRequest, decide_on_cpu, needs_on_cpu};
+use anet_explain::drafter_plan::{DraftedModel, DrafterLeftOut, DrafterPlace, WeightsOn};
 use anet_explain::errors::MemoryError;
 use anet_explain::llm::{FlashAttention, verified_chunk_stream_bytes_for};
 use anet_explain::memory::precision::{
@@ -19,6 +21,8 @@ use anet_gguf::GgufHeader;
 use anet_trust::{CachePrecisionSetting, ServeDevice, ServeSettings};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
+
+use crate::worker::protocol::prefix_store_megabytes_for;
 
 /// How a load on the CPU reads the stored weight files.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,12 +83,30 @@ pub struct LoadSettings {
     /// card, or whose card was not found.
     #[serde(default)]
     pub gpu: Option<GpuTraits>,
+    /// What models run on here, where drafters are measured on it
+    /// (specs/0174, DRM-19).
+    #[serde(default)]
+    pub machine: Option<MachineKind>,
+    /// Whether the store of finished prompts takes what one context of the
+    /// model needs, because the site set no size for it (specs/0077).
+    #[serde(default)]
+    pub prefix_store_follows_the_model: bool,
 }
 
 /// What a model's bundle holds beside its weight files.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Companions {
     pub projector_tensor_bytes: Option<u64>,
+}
+
+/// What a drafter would find beside a stored chat model (specs/0174, DRM-22
+/// and DRM-24).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomForDrafter {
+    #[serde(flatten)]
+    pub model: DraftedModel,
+    /// What the model with its prefix store leaves of the whole budget.
+    pub free_bytes: u64,
 }
 
 /// How the cache of a chat model is kept, or would be (specs/0173,
@@ -143,10 +165,15 @@ impl CacheOutlook {
 
 impl LoadSettings {
     pub fn of(settings: &ServeSettings, weight_reading: WeightReading) -> Self {
-        let site_prefix_store_bytes = if settings.cached_prefixes_per_model == 0 {
-            0
-        } else {
+        let keeps_prefixes = settings.cached_prefixes_per_model > 0;
+        let site_prefix_store_bytes = if keeps_prefixes {
             u64::from(settings.prefix_store_megabytes.unwrap_or(0)) << 20
+        } else {
+            0
+        };
+        let gpu = match settings.device {
+            ServeDevice::Cpu | ServeDevice::Npu => None,
+            ServeDevice::Gpu => gpu_traits().cloned(),
         };
         Self {
             context_tokens: settings.context_tokens,
@@ -158,10 +185,10 @@ impl LoadSettings {
             draft_tokens: settings.draft_tokens,
             site_prefix_store_bytes,
             weight_reading,
-            gpu: match settings.device {
-                ServeDevice::Cpu | ServeDevice::Npu => None,
-                ServeDevice::Gpu => gpu_traits().cloned(),
-            },
+            machine: machine_of(settings.device, gpu.as_ref()),
+            gpu,
+            prefix_store_follows_the_model: keeps_prefixes
+                && settings.prefix_store_megabytes.is_none(),
         }
     }
 
@@ -311,6 +338,73 @@ impl LoadSettings {
         Ok(reservation.with_drafts(self.draft_tokens))
     }
 
+    /// What a drafter would find beside the model once its cache is kept at
+    /// `precision`.
+    pub fn room_for_drafter(
+        &self,
+        header: &GgufHeader,
+        companions: Companions,
+        precision: CachePrecision,
+        budget_bytes: u64,
+    ) -> Result<RoomForDrafter, MemoryError> {
+        let reservation = self.chat_reservation(header, companions, precision)?;
+        let store_bytes = if self.prefix_store_follows_the_model {
+            let megabytes = prefix_store_megabytes_for(
+                None,
+                reservation.state_bytes,
+                budget_bytes,
+                reservation.kept(),
+            );
+            u64::from(megabytes) << 20
+        } else {
+            self.site_prefix_store_bytes
+        };
+        let shape = ModelShape::from_header(header)?;
+        Ok(RoomForDrafter {
+            model: DraftedModel::of(&shape, self.sequences(), precision),
+            free_bytes: budget_bytes
+                .saturating_sub(reservation.kept())
+                .saturating_sub(store_bytes),
+        })
+    }
+
+    fn drafter_place(&self, room: &RoomForDrafter) -> DrafterPlace<'_> {
+        DrafterPlace {
+            target: room.model,
+            context_tokens: self.context_tokens,
+            longest_draft: self.draft_tokens,
+            weights_on: if self.is_on_cpu() {
+                WeightsOn::Cpu {
+                    cpu: &self.cpu,
+                    repack: self.repack,
+                }
+            } else {
+                WeightsOn::Gpu {
+                    shares_host_memory: self.gpu.as_ref().is_some_and(|gpu| gpu.shares_host_memory),
+                }
+            },
+            free_bytes: room.free_bytes,
+        }
+    }
+
+    /// Why the site would load no drafter for the model, whichever it is
+    /// (specs/0174, DRM-46).
+    pub fn rules_out_a_drafter(&self, room: &RoomForDrafter) -> Option<DrafterLeftOut> {
+        self.drafter_place(room).rules_out_a_drafter()
+    }
+
+    /// Whether the drafter with `header` and a file of `file_bytes` would be
+    /// loaded in `room` (specs/0174, DRM-24).
+    pub fn check_drafter(
+        &self,
+        room: &RoomForDrafter,
+        header: &GgufHeader,
+        file_bytes: u64,
+    ) -> Result<(), DrafterLeftOut> {
+        let reading = self.weight_reading.of_files(file_bytes);
+        self.drafter_place(room).check(header, file_bytes, reading)
+    }
+
     fn needs_on_gpu(
         &self,
         header: &GgufHeader,
@@ -449,6 +543,20 @@ impl LoadSettings {
             ModelKind::of(&shape, has_experts),
             need_for_full,
         ))
+    }
+}
+
+fn machine_of(device: ServeDevice, gpu: Option<&GpuTraits>) -> Option<MachineKind> {
+    match device {
+        ServeDevice::Cpu if cfg!(target_arch = "x86_64") => Some(MachineKind::X86_64Cpu),
+        ServeDevice::Cpu if cfg!(target_arch = "aarch64") => Some(MachineKind::Arm64Cpu),
+        ServeDevice::Cpu | ServeDevice::Npu => None,
+        ServeDevice::Gpu => match gpu?.backend.as_str() {
+            "CUDA" => Some(MachineKind::Cuda),
+            "Vulkan" => Some(MachineKind::Vulkan),
+            "MTL" => Some(MachineKind::Metal),
+            _ => None,
+        },
     }
 }
 

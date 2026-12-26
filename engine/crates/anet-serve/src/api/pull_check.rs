@@ -7,7 +7,7 @@
 
 use crate::errors::ServeError;
 use crate::fit::{Companions, LoadSettings};
-use anet_trust::{ModelRole, ServeSettings, Sha256Digest};
+use anet_trust::{DRAFTER_FILE_NAME, FileEntry, ModelRole, ServeSettings, Sha256Digest};
 use serde::Deserialize;
 use std::path::Path;
 
@@ -27,9 +27,12 @@ pub struct PullSource {
     /// first part's.
     #[serde(default)]
     pub parts: Vec<PulledPart>,
+    /// The drafter the catalog names for the model (specs/0174, DRM-20).
+    #[serde(default)]
+    pub drafter: Option<PulledPart>,
 }
 
-/// One further part of a pulled split model.
+/// One further file of a pulled model.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PulledPart {
@@ -55,6 +58,7 @@ pub fn check_allowed(source: &PullSource, settings: &ServeSettings) -> Result<()
                 || source
                     .parts
                     .iter()
+                    .chain(&source.drafter)
                     .any(|part| !part.url.starts_with("https://")) =>
         {
             Err(refused("a pulled model's url is an HTTPS address"))
@@ -63,6 +67,50 @@ pub fn check_allowed(source: &PullSource, settings: &ServeSettings) -> Result<()
         _ => Err(refused(
             "digest_source is signed-catalog, publisher or local-copy",
         )),
+    }
+}
+
+/// The SHA-256 of each of a model's weight files in order against its source.
+pub fn check_digests(parts: &[Sha256Digest], source: &PullSource) -> Result<(), ServeError> {
+    let expected = std::iter::once(source.sha256.as_str())
+        .chain(source.parts.iter().map(|part| part.sha256.as_str()))
+        .collect::<Vec<_>>();
+    if expected.len() != parts.len() {
+        return Err(refused(format!(
+            "the pulled model's source names {} files, but the model has {}",
+            expected.len(),
+            parts.len()
+        )));
+    }
+    for (index, (actual, expected)) in parts.iter().zip(&expected).enumerate() {
+        let actual = actual.to_string();
+        if actual != *expected {
+            let which = if parts.len() == 1 {
+                "the pulled model's".to_string()
+            } else {
+                format!("part {} of the pulled model's", index + 1)
+            };
+            return Err(refused(format!(
+                "{which} SHA-256 is {actual}, but its source gives {expected}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The drafter among the `staged` files against the source, which names one
+/// exactly where one was sent.
+pub fn check_pulled_drafter(source: &PullSource, staged: &[FileEntry]) -> Result<(), ServeError> {
+    let staged = staged.iter().find(|file| file.name == DRAFTER_FILE_NAME);
+    match (&source.drafter, staged) {
+        (None, None) => Ok(()),
+        (Some(named), Some(staged)) if named.sha256 == staged.sha256.to_string() => Ok(()),
+        (Some(named), Some(staged)) => Err(refused(format!(
+            "the pulled drafter's SHA-256 is {}, but its source gives {}",
+            staged.sha256, named.sha256
+        ))),
+        (Some(_), None) => Err(refused("the source names a drafter, but none was sent")),
+        (None, Some(_)) => Err(refused("a drafter was sent that the source does not name")),
     }
 }
 
@@ -79,29 +127,8 @@ pub fn check_staged(
     settings: &LoadSettings,
     budget_bytes: u64,
 ) -> Result<ModelRole, ServeError> {
-    let expected = std::iter::once(source.sha256.as_str())
-        .chain(source.parts.iter().map(|part| part.sha256.as_str()))
-        .collect::<Vec<_>>();
-    if expected.len() != parts.len() {
-        return Err(refused(format!(
-            "the pulled model's source names {} files, but {} were sent",
-            expected.len(),
-            parts.len()
-        )));
-    }
-    for (index, ((_, staged_sha256), expected)) in parts.iter().zip(&expected).enumerate() {
-        let actual = staged_sha256.to_string();
-        if actual != *expected {
-            let which = if parts.len() == 1 {
-                "the pulled model's".to_string()
-            } else {
-                format!("part {} of the pulled model's", index + 1)
-            };
-            return Err(refused(format!(
-                "{which} SHA-256 is {actual}, but its source gives {expected}"
-            )));
-        }
-    }
+    let digests = parts.iter().map(|(_, sha256)| *sha256).collect::<Vec<_>>();
+    check_digests(&digests, source)?;
     let paths = parts.iter().map(|(path, _)| *path).collect::<Vec<_>>();
     let header = super::model_kind::read_model_header(&paths)?;
     let role = super::model_kind::role_of_header(&header)?;
@@ -125,6 +152,7 @@ mod tests {
             digest_source: "publisher".to_string(),
             licence: None,
             parts: Vec::new(),
+            drafter: None,
         }
     }
 

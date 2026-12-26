@@ -372,6 +372,7 @@ pub(super) async fn import(
                 .map(|(path, _)| path.as_path())
                 .collect::<Vec<_>>();
             if let Some(pulled) = &pulled {
+                super::pull_check::check_pulled_drafter(pulled, &staged_entries)?;
                 let checked = staged_parts
                     .iter()
                     .map(|(path, sha256)| (path.as_path(), *sha256))
@@ -482,7 +483,7 @@ pub(super) async fn import(
 
 /// Every pull is logged with where it came from, its digest and whether
 /// it entered the store (TWI-6).
-fn record_pull(
+pub(super) fn record_pull(
     state: &AppState,
     session: &anet_trust::Session,
     source: &super::pull_check::PullSource,
@@ -499,6 +500,12 @@ fn record_pull(
     .field("url", source.url.as_str())
     .field("sha256", source.sha256.as_str())
     .field("digest_source", source.digest_source.as_str());
+    let event = match &source.drafter {
+        Some(drafter) => event
+            .field("drafter_url", drafter.url.as_str())
+            .field("drafter_sha256", drafter.sha256.as_str()),
+        None => event,
+    };
     let event = match outcome {
         Ok(bundle) => event.field("bundle", bundle),
         Err(error) => event.display_field("error", error),

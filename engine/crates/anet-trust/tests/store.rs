@@ -5,7 +5,7 @@
 use anet_test_support::AccessFixture;
 use anet_trust::errors::{AccessError, StoreError, VerifyError};
 use anet_trust::sign::{
-    BundleSpec, sign_bundle_directory, sign_bundle_directory_with_digests,
+    BundleSpec, sign_bundle_directory, sign_bundle_directory_with_digests, sign_next_version,
     sign_split_bundle_directory_with_digests,
 };
 use anet_trust::{
@@ -325,15 +325,16 @@ fn a_drafter_and_a_projector_are_listed_and_verified_with_the_bundle() {
             .find(|bundle| bundle.digest == wanted)
             .unwrap()
     };
+    let drafter = fs::read(stored_file(&site, digest, DRAFTER_FILE_NAME)).unwrap();
     assert_eq!(
-        summary(digest).drafter_path,
-        Some(fs::canonicalize(stored_file(&site, digest, DRAFTER_FILE_NAME)).unwrap())
+        summary(digest).drafter_digest,
+        Some(Sha256Digest::of_bytes(&drafter))
     );
     assert_eq!(
         summary(digest).projector_path,
         Some(fs::canonicalize(stored_file(&site, digest, PROJECTOR_FILE_NAME)).unwrap())
     );
-    assert_eq!(summary(plain).drafter_path, None);
+    assert_eq!(summary(plain).drafter_digest, None);
     assert_eq!(summary(plain).projector_path, None);
 
     let bundle = store.verified_bundle(digest).unwrap();
@@ -1190,6 +1191,89 @@ fn split_source(site: &Site) -> (PathBuf, Sha256Digest) {
     )
     .unwrap();
     (directory, digest)
+}
+
+fn one_file_source(site: &Site, name: &str) -> PathBuf {
+    let directory = site.sources.join(format!("alone-{name}"));
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join(name), b"drafter").unwrap();
+    directory
+}
+
+/// specs/0174, DRM-22: the next version of a stored model is made from the
+/// model's own files and a drafter, and the version before it stays.
+#[test]
+fn a_next_version_takes_its_files_from_the_stored_one() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, held) = split_source(&site);
+    store.import(&site.access.engineer, &source).unwrap();
+    let drafter = one_file_source(&site, DRAFTER_FILE_NAME);
+
+    let manifest = store.stored_manifest(held).unwrap();
+    let digest = sign_next_version(&drafter, &manifest, 2, &site.vendor, &[]).unwrap();
+    let imported = store
+        .import_next_version(&site.access.engineer, &drafter, held)
+        .unwrap();
+    assert_eq!(imported, digest);
+
+    let next = store.verified_bundle(digest).unwrap();
+    let before = store.verified_bundle(held).unwrap();
+    assert_eq!(next.version(), 2);
+    assert_eq!(next.model_part_names(), before.model_part_names());
+    for (part, of_before) in next
+        .model_part_paths()
+        .iter()
+        .zip(before.model_part_paths())
+    {
+        assert_eq!(fs::read(part).unwrap(), fs::read(of_before).unwrap());
+    }
+    assert_eq!(next.read_file(DRAFTER_FILE_NAME).unwrap(), b"drafter");
+    assert_eq!(before.file_path(DRAFTER_FILE_NAME), None);
+}
+
+/// What was stored is hashed again as it is copied, so a file damaged since
+/// is not signed over.
+#[test]
+fn a_next_version_of_a_damaged_model_is_refused_and_leaves_nothing() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, held) = site.base("held", 1);
+    store.import(&site.access.engineer, &source).unwrap();
+    let drafter = one_file_source(&site, DRAFTER_FILE_NAME);
+    let manifest = store.stored_manifest(held).unwrap();
+    let digest = sign_next_version(&drafter, &manifest, 2, &site.vendor, &[]).unwrap();
+    overwrite_read_only(&stored_file(&site, held, "model.gguf"), b"HELD");
+
+    let refused = store.import_next_version(&site.access.engineer, &drafter, held);
+    assert!(
+        matches!(refused, Err(StoreError::FileDigestMismatch { .. })),
+        "{refused:?}"
+    );
+    assert!(!store.contains(digest).unwrap());
+}
+
+#[test]
+fn a_next_version_needs_the_bundle_it_follows() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, held) = site.base("held", 1);
+    store.import(&site.access.engineer, &source).unwrap();
+    let manifest = store.stored_manifest(held).unwrap();
+    let drafter = one_file_source(&site, DRAFTER_FILE_NAME);
+    sign_next_version(&drafter, &manifest, 2, &site.vendor, &[]).unwrap();
+    store
+        .remove(&site.access.engineer, held, &BTreeSet::new())
+        .unwrap();
+    let refused = store.import_next_version(&site.access.engineer, &drafter, held);
+    assert!(
+        matches!(refused, Err(StoreError::BundleNotFound(missing)) if missing == held),
+        "{refused:?}"
+    );
+
+    let twice = one_file_source(&site, "model.gguf");
+    let refused = sign_next_version(&twice, &manifest, 3, &site.vendor, &[]);
+    assert!(refused.unwrap_err().to_string().contains("model.gguf"));
 }
 
 /// specs/0154, SPL-2 and SPL-3: a split model's parts are signed in order,

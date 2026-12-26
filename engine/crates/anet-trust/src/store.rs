@@ -116,8 +116,9 @@ pub struct BundleSummary {
     /// The bundle's `mmproj.gguf`, when it lists one (specs/0026, VIS-8),
     /// for the listing's reader of its header.
     pub projector_path: Option<PathBuf>,
-    /// The bundle's `draft.gguf`, when it lists one (specs/0146, BDS-3).
-    pub drafter_path: Option<PathBuf>,
+    /// The SHA-256 of the bundle's `draft.gguf`, when it lists one
+    /// (specs/0146, BDS-3).
+    pub drafter_digest: Option<Sha256Digest>,
     /// Every weight file of the model in the store, in order: the entry
     /// alone, or each part of a split model (specs/0154, SPL-6).
     pub part_paths: Vec<PathBuf>,
@@ -181,10 +182,32 @@ impl ModelStore {
         session: &Session,
         source_directory: &Path,
     ) -> Result<Sha256Digest, StoreError> {
+        self.import_beside(session, source_directory, None)
+    }
+
+    /// `import` for a next version of the stored bundle `held`, signed by
+    /// `sign_next_version`: the files the two have in common are copied from
+    /// the store, and `source_directory` holds the others (specs/0174,
+    /// DRM-22). The held bundle stays.
+    pub fn import_next_version(
+        &self,
+        session: &Session,
+        source_directory: &Path,
+        held: Sha256Digest,
+    ) -> Result<Sha256Digest, StoreError> {
+        self.import_beside(session, source_directory, Some(held))
+    }
+
+    fn import_beside(
+        &self,
+        session: &Session,
+        source_directory: &Path,
+        held: Option<Sha256Digest>,
+    ) -> Result<Sha256Digest, StoreError> {
         self.access
             .authorize(session, Action::ImportBundle, Resource::Engine)?;
         let importer = self.access.pseudonym(session.principal())?;
-        match self.copy_into_store(source_directory) {
+        match self.copy_into_store(source_directory, held) {
             Ok(imported) => {
                 let event =
                     SecurityEvent::new(SecurityEventKind::BundleImported, SECURITY_EVENT_SOURCE)
@@ -195,6 +218,10 @@ impl ModelStore {
                         .field("version", imported.manifest.version)
                         .field("signer", imported.signer.name())
                         .display_field("source", source_directory.display());
+                let event = match held {
+                    Some(held) => event.field("next_version_of", held),
+                    None => event,
+                };
                 self.security_log.record(event)?;
                 Ok(imported.digest)
             }
@@ -229,6 +256,10 @@ impl ModelStore {
         Ok(state
             .highest(role, kind, signer)
             .map_or(1, |highest| highest.version.saturating_add(1)))
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.root
     }
 
     /// Every bundle in the store whose envelope verifies under the anchors,
@@ -300,7 +331,12 @@ impl ModelStore {
                     &checked.manifest,
                     PROJECTOR_FILE_NAME,
                 ),
-                drafter_path: listed_file_path(&entry.path(), &checked.manifest, DRAFTER_FILE_NAME),
+                drafter_digest: checked
+                    .manifest
+                    .files
+                    .iter()
+                    .find(|file| file.name == DRAFTER_FILE_NAME)
+                    .map(|file| file.sha256),
                 part_digests,
                 part_paths: part_names
                     .into_iter()
@@ -512,8 +548,15 @@ impl ModelStore {
         }
     }
 
-    fn copy_into_store(&self, source_directory: &Path) -> Result<CheckedEnvelope<'_>, StoreError> {
+    fn copy_into_store(
+        &self,
+        source_directory: &Path,
+        held: Option<Sha256Digest>,
+    ) -> Result<CheckedEnvelope<'_>, StoreError> {
         let _store_lock = self.lock()?;
+        let held = held
+            .map(|digest| self.checked_stored_bundle(digest))
+            .transpose()?;
 
         let envelope_bytes = read_envelope(&source_directory.join(ENVELOPE_FILE_NAME))?;
         let checked = self.check_envelope(&envelope_bytes)?;
@@ -543,8 +586,15 @@ impl ModelStore {
 
         let published = (|| -> Result<(), StoreError> {
             for file in &checked.manifest.files {
+                let holds_file = |(_, held): &&(PathBuf, CheckedEnvelope<'_>)| {
+                    held.manifest.files.contains(file)
+                };
+                let directory = match held.as_ref().filter(holds_file) {
+                    Some((held_directory, _)) => held_directory,
+                    None => source_directory,
+                };
                 copy_verified_file(
-                    &source_directory.join(&file.name),
+                    &directory.join(&file.name),
                     &staging_directory.join(&file.name),
                     file,
                 )?;
@@ -615,14 +665,7 @@ impl ModelStore {
         digest: Sha256Digest,
         name: &str,
     ) -> Result<Vec<u8>, StoreError> {
-        let directory = self.existing_bundle_directory(digest)?;
-        let checked = self.check_envelope(&read_envelope(&directory.join(ENVELOPE_FILE_NAME))?)?;
-        if checked.digest != digest {
-            return Err(StoreError::BundleDigestMismatch {
-                expected: digest,
-                found: checked.digest,
-            });
-        }
+        let (directory, checked) = self.checked_stored_bundle(digest)?;
         let expected = checked
             .manifest
             .files
@@ -639,20 +682,33 @@ impl ModelStore {
         Ok(bytes)
     }
 
-    fn verify_stored_bundle(
+    /// The signed manifest of a stored bundle. Its files are not hashed.
+    pub fn stored_manifest(&self, digest: Sha256Digest) -> Result<Manifest, StoreError> {
+        let (_, checked) = self.checked_stored_bundle(digest)?;
+        Ok(checked.manifest)
+    }
+
+    fn checked_stored_bundle(
         &self,
         digest: Sha256Digest,
-        entry_guard: Option<FileGuardKind>,
-    ) -> Result<VerifiedBundle, StoreError> {
+    ) -> Result<(PathBuf, CheckedEnvelope<'_>), StoreError> {
         let directory = self.existing_bundle_directory(digest)?;
-        let envelope_bytes = read_envelope(&directory.join(ENVELOPE_FILE_NAME))?;
-        let checked = self.check_envelope(&envelope_bytes)?;
+        let checked = self.check_envelope(&read_envelope(&directory.join(ENVELOPE_FILE_NAME))?)?;
         if checked.digest != digest {
             return Err(StoreError::BundleDigestMismatch {
                 expected: digest,
                 found: checked.digest,
             });
         }
+        Ok((directory, checked))
+    }
+
+    fn verify_stored_bundle(
+        &self,
+        digest: Sha256Digest,
+        entry_guard: Option<FileGuardKind>,
+    ) -> Result<VerifiedBundle, StoreError> {
+        let (directory, checked) = self.checked_stored_bundle(digest)?;
         ensure_only_listed_files(&directory, &checked.manifest)?;
         if let Some(base) = checked.manifest.base_bundle {
             self.check_base_bundle(base, &checked.manifest.role)?;

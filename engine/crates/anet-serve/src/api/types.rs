@@ -277,10 +277,31 @@ pub struct ModelObject {
     /// How a chat model's cache is kept (specs/0173, KVC-11).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheFields>,
+    /// The drafter stored with a chat model, and what one would find beside
+    /// the model, so `anet pull` knows whether to bring one (specs/0174,
+    /// DRM-22).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drafter: Option<StoredDrafterFields>,
     /// What the model's file says about itself (specs/0156, CMD-15);
     /// absent for a model whose file is not GGUF.
     #[serde(flatten)]
     pub description: Option<ModelDescriptionFields>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StoredDrafterFields {
+    /// `null` for a model without a drafter.
+    pub sha256: Option<String>,
+    pub room: crate::fit::RoomForDrafter,
+}
+
+impl From<crate::engine::StoredDrafter> for StoredDrafterFields {
+    fn from(drafter: crate::engine::StoredDrafter) -> Self {
+        Self {
+            sha256: drafter.digest.map(|digest| digest.to_string()),
+            room: drafter.room,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -488,6 +509,9 @@ pub struct StatusResponse {
     /// What a model's memory follows from, so the command judges the fit of
     /// a pull as the service will (specs/0161, PFR-3).
     pub load: crate::fit::LoadSettings,
+    /// What the store's disk has free, so the command knows whether it holds
+    /// a drafter beside the model (specs/0174, DRM-24).
+    pub store_free_bytes: u64,
     /// The signed release the service runs from; `None` for a development
     /// build (specs/0156, CMD-15).
     pub release: Option<u64>,

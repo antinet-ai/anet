@@ -130,6 +130,7 @@ impl ScriptedEngine {
                 max_tools: 16,
             }),
             cache: None,
+            drafter: None,
         }
     }
 

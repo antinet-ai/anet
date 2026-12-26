@@ -2,6 +2,10 @@
 //! TWI-16). It holds data and its reader only: the service uses it too, and
 //! may not link the client `anet pull` downloads with (specs/0172).
 
+mod drafters;
+
+pub use drafters::{CatalogDrafter, MachineKind};
+
 use anet_gguf::split::split_part_name;
 use serde::Deserialize;
 
@@ -49,6 +53,8 @@ pub struct CatalogEntry {
     /// Offered for completing text and not for conversation (FIM-24).
     #[serde(default)]
     pub completion_only: bool,
+    #[serde(default)]
+    pub drafters: Vec<CatalogDrafter>,
 }
 
 /// One further part of a split model in the catalog.
@@ -203,29 +209,47 @@ fn tag_list(entries: &[&CatalogEntry]) -> String {
 }
 
 fn check_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
-    let label = format!("{}:{}", entry.name, entry.tag);
-    let malformed = |what: &str| Err(CatalogError::Malformed(format!("{label}: {what}")));
-    let mut repository = entry.repository.split('/');
+    check_pinned_file(
+        &entry.repository,
+        &entry.revision,
+        &entry.file,
+        &entry.sha256,
+        entry.size,
+    )
+    .map_err(str::to_string)
+    .and_then(|()| check_parts(entry))
+    .and_then(|()| drafters::check_drafters(entry))
+    .map_err(|what| CatalogError::Malformed(format!("{}:{}: {what}", entry.name, entry.tag)))
+}
+
+fn check_pinned_file(
+    repository: &str,
+    revision: &str,
+    file: &str,
+    sha256: &str,
+    size: u64,
+) -> Result<(), &'static str> {
+    let mut words = repository.split('/');
     let repository_is_safe = matches!(
-        (repository.next(), repository.next(), repository.next()),
+        (words.next(), words.next(), words.next()),
         (Some(owner), Some(name), None) if is_hub_word(owner) && is_hub_word(name)
     );
     if !repository_is_safe {
-        return malformed("the repository is not <owner>/<name>");
+        return Err("the repository is not <owner>/<name>");
     }
-    if !is_hub_word(&entry.file) || !entry.file.ends_with(".gguf") {
-        return malformed("the file is not one GGUF file name");
+    if !is_hub_word(file) || !file.ends_with(".gguf") {
+        return Err("the file is not one GGUF file name");
     }
-    if !is_lower_hex(&entry.revision, 40) {
-        return malformed("the revision is not a 40-digit commit");
+    if !is_lower_hex(revision, 40) {
+        return Err("the revision is not a 40-digit commit");
     }
-    if !is_lower_hex(&entry.sha256, 64) {
-        return malformed("the SHA-256 is not 64 lower-case hex digits");
+    if !is_lower_hex(sha256, 64) {
+        return Err("the SHA-256 is not 64 lower-case hex digits");
     }
-    if entry.size == 0 {
-        return malformed("the size is zero");
+    if size == 0 {
+        return Err("the size is zero");
     }
-    check_parts(entry).map_err(|what| CatalogError::Malformed(format!("{label}: {what}")))
+    Ok(())
 }
 
 /// A split entry's `file` is part 1 of `<prefix>-NNNNN-of-MMMMM.gguf` and

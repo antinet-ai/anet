@@ -99,11 +99,22 @@ pub fn drafter_kind(
     target: &GgufHeader,
     drafter: &GgufHeader,
 ) -> Result<DrafterKind, DrafterMismatch> {
+    let kind = kind_of_file(drafter)?;
+    match &kind {
+        DrafterKind::Block(blocks) => check_block_target(target, drafter, &blocks.shape)?,
+        DrafterKind::Ordinary(_) => check_vocabularies(target, drafter)?,
+    }
+    Ok(kind)
+}
+
+/// The kind of a drafter as its own header tells it, or why it drafts for no
+/// model.
+pub(crate) fn kind_of_file(drafter: &GgufHeader) -> Result<DrafterKind, DrafterMismatch> {
     let architecture = drafter
         .string(ARCHITECTURE_KEY)?
         .ok_or(DrafterMismatch::Missing("drafter's", ARCHITECTURE_KEY))?;
     if architecture == BLOCK_DRAFTER {
-        return block_drafter(target, drafter).map(|blocks| DrafterKind::Block(Box::new(blocks)));
+        return block_drafter(drafter).map(|blocks| DrafterKind::Block(Box::new(blocks)));
     }
     if PREDICTION_HEADS.contains(&architecture) {
         return Err(DrafterMismatch::PredictionHead(architecture.to_string()));
@@ -121,22 +132,29 @@ pub fn drafter_kind(
     if shape.has_recurrent_layers() {
         return Err(DrafterMismatch::Recurrent(architecture.to_string()));
     }
-    check_vocabularies(target, drafter)?;
     Ok(DrafterKind::Ordinary(Box::new(shape)))
 }
 
-/// A block drafter reads what `target` computed in the layers it names and
-/// uses its token tables (specs/0146, BDS-4).
-fn block_drafter(
-    target: &GgufHeader,
-    drafter: &GgufHeader,
-) -> Result<BlockDrafterShape, DrafterMismatch> {
+fn block_drafter(drafter: &GgufHeader) -> Result<BlockDrafterShape, DrafterMismatch> {
     let block_size = drafter
         .u32("dflash.block_size")?
         .filter(|block_size| *block_size > 0)
         .ok_or(DrafterMismatch::BlockSize)?;
+    Ok(BlockDrafterShape {
+        shape: ModelShape::of_block_drafter(drafter)?,
+        block_size,
+        anchor_first: drafter.bool("dflash.sample_from_anchor")?.unwrap_or(false),
+    })
+}
+
+/// A block drafter reads what `target` computed in the layers it names and
+/// uses its token tables (specs/0146, BDS-4).
+fn check_block_target(
+    target: &GgufHeader,
+    drafter: &GgufHeader,
+    shape: &ModelShape,
+) -> Result<(), DrafterMismatch> {
     let target_shape = ModelShape::from_header(target)?;
-    let shape = ModelShape::of_block_drafter(drafter)?;
     if shape.n_embd != target_shape.n_embd {
         return Err(DrafterMismatch::FeatureWidth {
             target: target_shape.n_embd,
@@ -162,17 +180,13 @@ fn block_drafter(
         return Err(DrafterMismatch::NoTargetLayers);
     }
     let readable = 0..i64::from(target_shape.n_layer);
-    if let Some(layer) = target_layers.iter().find(|layer| !readable.contains(layer)) {
-        return Err(DrafterMismatch::TargetLayer {
+    match target_layers.iter().find(|layer| !readable.contains(layer)) {
+        Some(layer) => Err(DrafterMismatch::TargetLayer {
             layer: *layer,
             layers: target_shape.n_layer,
-        });
+        }),
+        None => Ok(()),
     }
-    Ok(BlockDrafterShape {
-        shape,
-        block_size,
-        anchor_first: drafter.bool("dflash.sample_from_anchor")?.unwrap_or(false),
-    })
 }
 
 fn check_vocabularies(target: &GgufHeader, drafter: &GgufHeader) -> Result<(), DrafterMismatch> {

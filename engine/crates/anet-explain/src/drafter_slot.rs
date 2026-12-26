@@ -14,7 +14,6 @@ use crate::drafter_fit::{drafter_kind, DrafterKind};
 use crate::drafter_plan::{DrafterLeftOut, DrafterSetting, PlannedDrafter};
 use crate::errors::{InitWorkerError, LoadModelError};
 use crate::llm::{self, Model, ModelFiles};
-use crate::memory::ModelShape;
 
 /// Why a drafter that was loaded is there no longer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -181,18 +180,12 @@ impl DrafterSlot {
     /// Leaves out a drafter that is not wanted, or does not fit beside the
     /// target's context and prefix store, which are not made yet and
     /// reserve `not_yet_reserved` bytes.
-    pub(crate) fn decide(
-        &self,
-        target: &ModelShape,
-        setting: &DrafterSetting,
-        free_bytes: u64,
-        not_yet_reserved: u64,
-    ) {
+    pub(crate) fn decide(&self, setting: &DrafterSetting, free_bytes: u64, not_yet_reserved: u64) {
         let mut slot = self.lock();
         if let Held::Planned(drafter) = &slot.held {
             let has_room = drafter
                 .plan
-                .check_room(target, setting, free_bytes, not_yet_reserved);
+                .check_room(setting, free_bytes, not_yet_reserved);
             if let Err(reason) = has_room {
                 slot.leave_out(reason);
             }

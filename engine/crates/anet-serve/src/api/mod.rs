@@ -15,6 +15,7 @@ mod completions;
 mod connected;
 mod connections;
 mod console;
+mod drafter_import;
 mod drafting_status;
 pub(crate) mod editor;
 pub mod embeddings;
@@ -493,6 +494,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/models/import",
             post(model_import::import).layer(DefaultBodyLimit::disable()),
         )
+        .route(
+            "/v1/models/import/drafter",
+            post(drafter_import::import).layer(DefaultBodyLimit::disable()),
+        )
         .route("/v1/models/{name}", delete(model_removal::remove))
         .route(
             "/v1/models/{name}/limits",
@@ -750,6 +755,7 @@ fn model_object(info: crate::engine::ModelInfo, settings: &ServeSettings) -> Mod
         has_own_tool_format: info.has_own_tool_format,
         text_completion: info.text_completion.map(Into::into),
         cache: info.cache.map(Into::into),
+        drafter: info.drafter.map(Into::into),
         description: info.description.map(Into::into),
     }
 }
@@ -873,6 +879,8 @@ async fn status(
         waiting: state.queues.waiting(),
         allow_pull: state.settings().allow_pull,
         load: crate::fit::LoadSettings::of(&state.settings(), state.engine.weight_reading()),
+        store_free_bytes: anet_host::free_disk_bytes(state.store.folder())
+            .map_err(ServeError::io("measure", state.store.folder()))?,
         release: state.process.release,
         build: state.process.build.clone(),
         background: state.process.background,

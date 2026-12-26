@@ -204,7 +204,6 @@ impl<'model> EngineThread<'model> {
         };
         let target_bytes = context_reservation(shape, &layout, settings.max_draft_tokens)?;
         model.drafter_slot().decide(
-            shape,
             &drafter_setting,
             model.budget.free_bytes(),
             target_bytes.saturating_add(store_bytes),

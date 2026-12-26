@@ -28,9 +28,8 @@ fn a_site_without_drafts_or_with_eight_bit_cells_loads_no_drafter() {
     let target = headers().dense;
     let shape = ModelShape::from_header(&target).expect("a shape");
     let plan = plan(&target, &headers().dense);
-    let reason = |change: fn(&mut EngineSettings)| {
-        plan.check_room(&shape, &setting(&shape, change), u64::MAX, 0)
-    };
+    let reason =
+        |change: fn(&mut EngineSettings)| plan.check_room(&setting(&shape, change), u64::MAX, 0);
     assert_eq!(
         reason(|settings| settings.max_draft_tokens = 0),
         Err(DrafterLeftOut::DraftingIsOff)
@@ -49,7 +48,7 @@ fn a_model_that_cannot_take_drafts_back_gets_no_drafter() {
     let target = headers().dense;
     let mut shape = ModelShape::from_header(&target).expect("a shape");
     let plan = plan(&target, &headers().dense);
-    let outcome = |shape: &ModelShape| plan.check_room(shape, &setting(shape, |_| {}), u64::MAX, 0);
+    let outcome = |shape: &ModelShape| plan.check_room(&setting(shape, |_| {}), u64::MAX, 0);
     assert_eq!(outcome(&shape), Ok(()));
     shape.recurrent_layers = vec![true; shape.recurrent_layers.len().max(1)];
     assert_eq!(
@@ -67,7 +66,7 @@ fn a_drafter_gets_what_the_target_leaves() {
     for drafter in [headers().dense, block_drafter_header()] {
         let plan = plan(&target, &drafter);
         let setting = setting(&shape, |_| {});
-        let needed_bytes = plan.needed_bytes(&shape, &setting).expect("it is wanted");
+        let needed_bytes = plan.needed_bytes(&setting).expect("it is wanted");
         let layout = setting.layout(&plan.kind).expect("a layout");
         let context = memory::context_memory(plan.kind.shape(), &layout).expect("a context");
         assert_eq!(needed_bytes, 1_000 + context.reservation());
@@ -75,11 +74,11 @@ fn a_drafter_gets_what_the_target_leaves() {
         const FOR_THE_TARGET: u64 = 5_000;
         let free_bytes = FOR_THE_TARGET + needed_bytes;
         assert_eq!(
-            plan.check_room(&shape, &setting, free_bytes, FOR_THE_TARGET),
+            plan.check_room(&setting, free_bytes, FOR_THE_TARGET),
             Ok(())
         );
         assert_eq!(
-            plan.check_room(&shape, &setting, free_bytes - 1, FOR_THE_TARGET),
+            plan.check_room(&setting, free_bytes - 1, FOR_THE_TARGET),
             Err(DrafterLeftOut::NoRoom {
                 needed_bytes,
                 free_bytes: needed_bytes - 1,
@@ -98,7 +97,7 @@ fn the_snapshots_kept_for_a_block_are_the_drafter_s_bytes() {
     let block_size = plan.kind.block_size().expect("a block");
     let further = |longest_draft| {
         let setting = setting(&shape, |settings| settings.max_draft_tokens = longest_draft);
-        plan.further_snapshot_bytes(&shape, &setting)
+        further_snapshot_bytes(&plan.kind, &setting)
     };
     assert_eq!(further(block_size), 0);
     let for_one_token = further(block_size - 1);
@@ -114,7 +113,7 @@ fn a_block_drafter_s_cache_counts_the_head_size_of_its_file() {
     let shape = ModelShape::from_header(&target).expect("a shape");
     let cache = |drafter: &GgufHeader| {
         let plan = plan(&target, drafter);
-        plan.context_memory(&setting(&shape, |_| {}))
+        context_memory(&plan.kind, &setting(&shape, |_| {}))
             .expect("a context")
             .kv
     };
@@ -129,4 +128,45 @@ fn a_block_drafter_s_cache_counts_the_head_size_of_its_file() {
             .insert(key.to_string(), anet_gguf::MetadataValue::U32(2 * length));
     }
     assert_eq!(cache(&drafter), 2 * before);
+}
+
+/// DRM-24: a drafter is judged before it is fetched as the load judges it
+/// afterwards.
+#[test]
+fn a_drafter_to_be_fetched_needs_what_its_load_needs() {
+    let target = headers().dense;
+    let shape = ModelShape::from_header(&target).expect("a shape");
+    let setting = setting(&shape, |_| {});
+    let cpu = RepackCpu::of_build();
+    for header in [headers().dense, block_drafter_header()] {
+        const FILE_BYTES: u64 = 90_000;
+        let reading = WeightFiles::SealedCopies { bytes: FILE_BYTES };
+        let weights_on = WeightsOn::Cpu {
+            cpu: &cpu,
+            repack: true,
+        };
+        let kind = drafter_kind(&target, &header).expect("the pair fits");
+        let weights = DrafterWeights::of(&kind, &header, FILE_BYTES, reading, weights_on)
+            .expect("the weights are planned");
+        let needed_bytes = needed_bytes(&kind, &weights, &setting).expect("it is wanted");
+        let judged_with = |free_bytes, longest_draft| {
+            let place = DrafterPlace {
+                target: setting.target,
+                context_tokens: setting.target_cells,
+                longest_draft,
+                weights_on,
+                free_bytes,
+            };
+            place.check(&header, FILE_BYTES, reading)
+        };
+        assert_eq!(judged_with(needed_bytes, setting.longest_draft), Ok(()));
+        assert_eq!(
+            judged_with(needed_bytes - 1, setting.longest_draft),
+            Err(DrafterLeftOut::NoRoom {
+                needed_bytes,
+                free_bytes: needed_bytes - 1,
+            })
+        );
+        assert_eq!(judged_with(u64::MAX, 0), Err(DrafterLeftOut::DraftingIsOff));
+    }
 }

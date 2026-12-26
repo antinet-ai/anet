@@ -8,7 +8,7 @@
 
 use crate::cache_owners::CacheOwners;
 use crate::errors::ServeError;
-use crate::fit::{CacheOutlook, Companions, LoadSettings, WeightReading};
+use crate::fit::{CacheOutlook, Companions, LoadSettings, RoomForDrafter, WeightReading};
 use crate::load_plan::{plan_chat_load, plan_pooled_load};
 use crate::npu_card::CardWorkers;
 use crate::npu_card::runtime::WithCard;
@@ -86,6 +86,17 @@ pub struct ModelInfo {
     /// How a chat model's cache is kept (specs/0173, KVC-11); `None` for a
     /// model without a chat context in this engine.
     pub cache: Option<CacheOutlook>,
+    /// `None` for a model without a chat context in this engine.
+    pub drafter: Option<StoredDrafter>,
+}
+
+/// The drafter in a chat model's bundle and what one would find there
+/// (specs/0174, DRM-22).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredDrafter {
+    /// `None` for a bundle without a drafter.
+    pub digest: Option<Sha256Digest>,
+    pub room: RoomForDrafter,
 }
 
 impl ModelInfo {
@@ -1113,9 +1124,9 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             Some(TextCompletionFacts::of(&header, name, digests, settings)?)
         };
         let load_settings = LoadSettings::of(settings, self.weight_reading());
-        let (estimated_bytes, prefix_store_megabytes, cache) = if pooled {
+        let (estimated_bytes, prefix_store_megabytes, cache, drafter) = if pooled {
             let bytes = pooled_estimate(&load_settings, &header).map_err(unreadable)?;
-            (bytes, 0, None)
+            (bytes, 0, None, None)
         } else {
             let companions = companions_of(&summary).map_err(unreadable)?;
             let mut cache = load_settings
@@ -1138,8 +1149,16 @@ impl<R: ModelRuntime> ManagedEngine<R> {
                 let (bytes, _) = load_at(CachePrecision::EightBit).map_err(unreadable)?;
                 cache.eight_bit_load_bytes = Some(bytes);
             }
-            let (bytes, megabytes) = load_at(cache.listed_precision()).map_err(unreadable)?;
-            (bytes, megabytes, Some(cache))
+            let precision = cache.listed_precision();
+            let (bytes, megabytes) = load_at(precision).map_err(unreadable)?;
+            let budget_bytes = self.runtime.budget_bytes();
+            let drafter = StoredDrafter {
+                digest: summary.drafter_digest,
+                room: load_settings
+                    .room_for_drafter(&header, companions, precision, budget_bytes)
+                    .map_err(unreadable)?,
+            };
+            (bytes, megabytes, Some(cache), Some(drafter))
         };
         let media = match &summary.projector_path {
             Some(path) => projector_media(path).map_err(|error| ServeError::Estimate {
@@ -1166,6 +1185,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             text_completion,
             limits: Some(settings.limits()),
             cache,
+            drafter,
         })
     }
 
@@ -1526,6 +1546,7 @@ fn board_model_info(name: &str, summary: BundleSummary, loaded: bool) -> ModelIn
         text_completion: None,
         limits: None,
         cache: None,
+        drafter: None,
     }
 }
 
@@ -1553,6 +1574,7 @@ pub(crate) fn card_listing(
         text_completion: None,
         limits: None,
         cache: None,
+        drafter: None,
     }
 }
 
@@ -1590,6 +1612,7 @@ fn language_model_info(
         text_completion: None,
         limits: Some(limits),
         cache: None,
+        drafter: None,
     })
 }
 
@@ -2127,6 +2150,7 @@ mod tests {
             text_completion: None,
             limits: None,
             cache: None,
+            drafter: None,
         };
         table.insert(
             name.to_string(),

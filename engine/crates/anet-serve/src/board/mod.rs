@@ -347,6 +347,7 @@ mod tests {
             text_completion: None,
             limits: None,
             cache: None,
+            drafter: None,
         }
     }
 

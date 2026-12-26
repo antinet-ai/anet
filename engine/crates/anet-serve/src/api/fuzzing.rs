@@ -70,6 +70,7 @@ pub fn typed_bodies(body: &[u8]) {
 
 pub fn import_descriptions(body: &[u8]) {
     super::model_import::fuzz_description(body, SETTINGS.model_max_import_bytes);
+    super::drafter_import::fuzz_description(body);
 }
 
 /// The login, model, limits, settings and password bodies.

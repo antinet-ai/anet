@@ -55,7 +55,7 @@ pub fn sign_bundle_directory_with_digests(
     signer: &SignerKeyPair,
     hashed_files: &[FileEntry],
 ) -> Result<Sha256Digest, SignError> {
-    sign_model_bundle(bundle_directory, spec, &[], signer, hashed_files)
+    sign_model_bundle(bundle_directory, spec, &[], &[], signer, hashed_files)
 }
 
 /// `sign_bundle_directory_with_digests` for a model published in several
@@ -74,13 +74,42 @@ pub fn sign_split_bundle_directory_with_digests(
             limit: MAX_MODEL_PARTS,
         }));
     }
-    sign_model_bundle(bundle_directory, spec, parts, signer, hashed_files)
+    sign_model_bundle(bundle_directory, spec, parts, &[], signer, hashed_files)
+}
+
+/// Signs the next version of the stored bundle `held`: its own files, which
+/// stay in the store, and the further ones in `bundle_directory` (specs/0174,
+/// DRM-22). `ModelStore::import_next_version` copies the held files and
+/// hashes them again as it does.
+pub fn sign_next_version(
+    bundle_directory: &Path,
+    held: &Manifest,
+    version: u64,
+    signer: &SignerKeyPair,
+    hashed_files: &[FileEntry],
+) -> Result<Sha256Digest, SignError> {
+    let spec = BundleSpec {
+        role: held.role.clone(),
+        kind: held.kind,
+        version,
+        base_bundle: held.base_bundle,
+        entry: held.entry.clone(),
+    };
+    sign_model_bundle(
+        bundle_directory,
+        &spec,
+        &held.parts,
+        &held.files,
+        signer,
+        hashed_files,
+    )
 }
 
 fn sign_model_bundle(
     bundle_directory: &Path,
     spec: &BundleSpec,
     parts: &[String],
+    held_files: &[FileEntry],
     signer: &SignerKeyPair,
     hashed_files: &[FileEntry],
 ) -> Result<Sha256Digest, SignError> {
@@ -100,15 +129,15 @@ fn sign_model_bundle(
         }
     }
 
-    let mut bundle_files = list_bundle_files(bundle_directory)?;
-    bundle_files.sort_by(|left, right| left.name.cmp(&right.name));
+    let bundle_files = list_bundle_files(bundle_directory)?;
     let file_names = bundle_files
         .iter()
         .map(|file| file.name.as_str())
+        .chain(held_files.iter().map(|file| file.name.as_str()))
         .collect::<Vec<_>>();
     validate_file_list(file_names.iter().copied(), &spec.entry)?;
     validate_parts(parts, &spec.entry, &file_names)?;
-    let files = bundle_files
+    let mut files = bundle_files
         .into_iter()
         .map(
             |file| match hashed_files.iter().find(|hashed| hashed.name == file.name) {
@@ -117,6 +146,8 @@ fn sign_model_bundle(
             },
         )
         .collect::<Result<Vec<_>, _>>()?;
+    files.extend_from_slice(held_files);
+    files.sort_by(|left, right| left.name.cmp(&right.name));
 
     let manifest = Manifest {
         format_version: MANIFEST_FORMAT_VERSION,
