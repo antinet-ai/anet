@@ -6,7 +6,7 @@
 
 use std::num::NonZeroU32;
 use std::ptr::NonNull;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anet_engine::DrafterFacts;
 use anet_lm::batch::LmBatch;
@@ -101,11 +101,28 @@ impl DrafterModel {
 
     /// The drafter's context beside `target`, which must outlive it. `None`
     /// for one that drafts token by token where none are wanted.
-    pub(crate) fn start<'model>(
-        &'model self,
+    pub(crate) fn start(
+        self: &Arc<Self>,
         target: &LmContext<'_>,
         beside: &Beside<'_>,
-    ) -> Result<Option<Box<dyn Drafter + 'model>>, InitWorkerError> {
+    ) -> Result<Option<RunningDrafter>, InitWorkerError> {
+        // SAFETY: the weights stay where they are while an `Arc` holds them.
+        // The context made from this reference goes into a `RunningDrafter`
+        // beside such an `Arc`, which drops the context first and hands out
+        // no reference to the weights.
+        let weights: &'static Self = unsafe { &*Arc::as_ptr(self) };
+        let context = weights.start_context(target, beside)?;
+        Ok(context.map(|context| RunningDrafter {
+            context,
+            _weights: Some(Arc::clone(self)),
+        }))
+    }
+
+    fn start_context(
+        &'static self,
+        target: &LmContext<'_>,
+        beside: &Beside<'_>,
+    ) -> Result<Option<Box<dyn Drafter>>, InitWorkerError> {
         match &self.drafting {
             Drafting::Blocks(blocks) => {
                 let drafter = BlockDrafter::new(self, *blocks, target, beside)?;
@@ -211,6 +228,60 @@ fn target_layers_of(model: &LmModel) -> Vec<i32> {
         runtime::lm_ext_model_target_layer_ids(model.as_ptr(), layers.as_mut_ptr(), count);
     }
     layers
+}
+
+/// Where a model keeps its drafter's weights until they are freed. The
+/// clones share one place, so whoever frees the drafter frees the weights.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DrafterSlot(Arc<Mutex<Option<Arc<DrafterModel>>>>);
+
+impl DrafterSlot {
+    pub(crate) fn holding(drafter: Option<DrafterModel>) -> Self {
+        Self(Arc::new(Mutex::new(drafter.map(Arc::new))))
+    }
+
+    pub(crate) fn get(&self) -> Option<Arc<DrafterModel>> {
+        self.lock().clone()
+    }
+
+    pub(crate) fn free(&self) {
+        self.lock().take();
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Arc<DrafterModel>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A drafter's context with the weights it reads.
+pub(crate) struct RunningDrafter {
+    // Fields drop in order: the context reads the weights.
+    context: Box<dyn Drafter>,
+    _weights: Option<Arc<DrafterModel>>,
+}
+
+impl RunningDrafter {
+    #[cfg(test)]
+    pub(crate) fn without_weights(context: Box<dyn Drafter>) -> Self {
+        Self {
+            context,
+            _weights: None,
+        }
+    }
+}
+
+impl std::ops::Deref for RunningDrafter {
+    type Target = dyn Drafter;
+
+    fn deref(&self) -> &Self::Target {
+        self.context.as_ref()
+    }
+}
+
+impl std::ops::DerefMut for RunningDrafter {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.context.as_mut()
+    }
 }
 
 /// What a drafter's context is made for.

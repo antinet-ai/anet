@@ -137,7 +137,7 @@ pub struct Model {
     /// The bundle's `mmproj.gguf`, opened beside the model (specs/0026).
     projector: Option<Projector>,
     /// The bundle's `draft.gguf`, loaded beside the model (specs/0146).
-    drafter: Option<crate::drafter::DrafterModel>,
+    drafter: crate::drafter::DrafterSlot,
     digest: Sha256Digest,
     version: u64,
     pub(crate) placement: Placement,
@@ -256,12 +256,17 @@ impl Model {
         self.language_model.n_ctx_train()
     }
 
-    /// The projector the bundle carries, if any (specs/0026, VIS-8).
-    /// The drafter the bundle carries, if any (specs/0146 and specs/0174).
-    pub fn drafter(&self) -> Option<&crate::drafter::DrafterModel> {
-        self.drafter.as_ref()
+    /// The drafter loaded beside the model and not freed since (specs/0146
+    /// and specs/0174).
+    pub fn drafter(&self) -> Option<Arc<crate::drafter::DrafterModel>> {
+        self.drafter.get()
     }
 
+    pub(crate) fn drafter_slot(&self) -> &crate::drafter::DrafterSlot {
+        &self.drafter
+    }
+
+    /// The projector the bundle carries, if any (specs/0026, VIS-8).
     pub fn projector(&self) -> Option<&ProjectorInfo> {
         self.projector.as_ref().map(|projector| &projector.info)
     }
@@ -1373,7 +1378,7 @@ fn load_planned(
     Ok(Model {
         language_model,
         projector,
-        drafter,
+        drafter: crate::drafter::DrafterSlot::holding(drafter),
         digest,
         version,
         placement,

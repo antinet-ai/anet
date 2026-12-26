@@ -14,7 +14,7 @@ use anet_lm::token::LmToken;
 
 use crate::budget::MemoryReservation;
 use crate::context_facts::{ContextFacts, PlannedCache};
-use crate::drafter::{Beside, DrafterModel};
+use crate::drafter::Beside;
 use crate::drafter_guard::{DraftRequest, GuardedDrafter, ReadPart};
 use crate::errors::{InitWorkerError, SharedStepError, TokenSelectionError};
 use crate::llm::{FlashAttention, Model, Placement, GLOBAL_INFERENCE_LOCK, LM_BACKEND};
@@ -72,7 +72,7 @@ pub(crate) struct DraftedBlocks {
 
 pub struct SharedStepContext<'model> {
     // Declared first so it drops before the target context it reads.
-    drafter: Option<GuardedDrafter<'model>>,
+    drafter: Option<GuardedDrafter>,
     ctx: LmContext<'model>,
     batch: LmBatch<'model>,
     model: &'model Model,
@@ -173,7 +173,7 @@ impl<'model> SharedStepContext<'model> {
         memory::check_cache_fits(&context_memory, context_cells, model.placement)?;
         let wanted_drafts = rollback_tokens;
         let rollback_tokens = if model.shape().recurrent_rollback_is_exact() {
-            let block_size = model.drafter().and_then(DrafterModel::block_size);
+            let block_size = model.drafter().and_then(|drafter| drafter.block_size());
             rollback_tokens.max(block_size.unwrap_or(0))
         } else {
             0
@@ -237,7 +237,10 @@ impl<'model> SharedStepContext<'model> {
                         longest_draft: wanted_drafts,
                     },
                 )?
-                .map(|drafter| GuardedDrafter::new(drafter, sequence_count.get())),
+                .map(|drafter| {
+                    let weights = model.drafter_slot().clone();
+                    GuardedDrafter::new(drafter, weights, sequence_count.get())
+                }),
             None => None,
         };
         Ok(Self {
@@ -430,11 +433,12 @@ impl<'model> SharedStepContext<'model> {
         self.drafter.as_ref().is_some_and(GuardedDrafter::is_loaded)
     }
 
-    /// Frees the drafter until the model is loaded again.
-    pub(crate) fn give_up_drafter(&mut self) {
-        if let Some(drafter) = &mut self.drafter {
-            drafter.give_up();
-        }
+    /// Frees the drafter and its weights until the model is loaded again.
+    /// Returns whether there was one.
+    pub(crate) fn give_up_drafter(&mut self, reason: &str) -> bool {
+        self.drafter
+            .as_mut()
+            .is_some_and(|drafter| drafter.give_up(reason))
     }
 
     /// Whether the drafter failed for the answer `sequence` computes.
@@ -462,9 +466,11 @@ impl<'model> SharedStepContext<'model> {
     #[cfg(test)]
     pub(crate) fn replace_drafter(
         &mut self,
-        drafter: Box<dyn crate::drafter_guard::Drafter + 'model>,
+        drafter: Box<dyn crate::drafter_guard::Drafter>,
     ) {
-        self.drafter = Some(GuardedDrafter::new(drafter, self.sequence_count));
+        let drafter = crate::drafter::RunningDrafter::without_weights(drafter);
+        let weights = crate::drafter::DrafterSlot::default();
+        self.drafter = Some(GuardedDrafter::new(drafter, weights, self.sequence_count));
     }
 
     /// The model's drafter's tokens for each request, from one pass

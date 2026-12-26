@@ -76,10 +76,11 @@ impl Drafter for ScriptedDrafter {
     }
 }
 
-fn guarded(sequence_count: u32) -> (GuardedDrafter<'static>, Rc<RefCell<Script>>) {
+fn guarded(sequence_count: u32) -> (GuardedDrafter, Rc<RefCell<Script>>) {
     let script = Rc::new(RefCell::new(Script::default()));
-    let drafter = Box::new(ScriptedDrafter(Rc::clone(&script)));
-    (GuardedDrafter::new(drafter, sequence_count), script)
+    let drafter = RunningDrafter::without_weights(Box::new(ScriptedDrafter(Rc::clone(&script))));
+    let guard = GuardedDrafter::new(drafter, DrafterSlot::default(), sequence_count);
+    (guard, script)
 }
 
 fn wanted(sequence: u32) -> DraftRequest<'static> {
@@ -93,7 +94,7 @@ fn wanted(sequence: u32) -> DraftRequest<'static> {
 }
 
 /// One answer on sequence 0, from its start to its end.
-fn answer(guard: &mut GuardedDrafter<'_>) {
+fn answer(guard: &mut GuardedDrafter) {
     guard.begin_answer(0, false);
     if guard.drafts_for(0) {
         guard.draft(&[wanted(0)]);

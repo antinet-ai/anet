@@ -4,6 +4,7 @@
 use anet_lm::batch::LmBatch;
 use tracing::{info, warn};
 
+use crate::drafter::{DrafterSlot, RunningDrafter};
 use crate::errors::SharedStepError;
 
 /// A model beside the target that proposes an answer's next tokens.
@@ -99,21 +100,24 @@ struct GuardedSequence {
 
 /// A drafter whose errors end here: each is logged and stops the drafting
 /// for the answers it hit, and those answers go on.
-pub(crate) struct GuardedDrafter<'model> {
+pub(crate) struct GuardedDrafter {
     /// `None` once it was freed.
-    drafter: Option<Box<dyn Drafter + 'model>>,
+    drafter: Option<RunningDrafter>,
+    /// Where the model keeps the weights, which go with the drafter.
+    weights: DrafterSlot,
     sequences: Vec<GuardedSequence>,
     failed_answers_in_a_row: u32,
 }
 
-impl<'model> GuardedDrafter<'model> {
-    pub(crate) fn new(drafter: Box<dyn Drafter + 'model>, sequence_count: u32) -> Self {
+impl GuardedDrafter {
+    pub(crate) fn new(drafter: RunningDrafter, weights: DrafterSlot, sequence_count: u32) -> Self {
         let untouched = GuardedSequence {
             passes: Passes::None,
             holds_old_cells: false,
         };
         Self {
             drafter: Some(drafter),
+            weights,
             sequences: vec![untouched; sequence_count as usize],
             failed_answers_in_a_row: 0,
         }
@@ -152,11 +156,20 @@ impl<'model> GuardedDrafter<'model> {
         longest.saturating_sub(u32::try_from(tokens).unwrap_or(u32::MAX))
     }
 
-    /// Frees the drafter, which has helped no caller.
-    pub(crate) fn give_up(&mut self) {
-        if self.drafter.take().is_some() {
-            info!("Freed the drafter: it makes nobody's answers faster");
+    /// Frees the drafter with its weights, for `reason`. Returns whether
+    /// there was one.
+    pub(crate) fn give_up(&mut self, reason: &str) -> bool {
+        let was_loaded = self.is_loaded();
+        if was_loaded {
+            info!("Freed the drafter: {reason}");
+            self.free();
         }
+        was_loaded
+    }
+
+    fn free(&mut self) {
+        self.drafter = None;
+        self.weights.free();
     }
 
     pub(crate) fn failed_for(&self, sequence: u32) -> bool {
@@ -377,7 +390,7 @@ impl<'model> GuardedDrafter<'model> {
         self.failed_answers_in_a_row += 1;
         if self.failed_answers_in_a_row >= FAILED_ANSWERS_BEFORE_FREEING {
             warn!("The drafter failed for {FAILED_ANSWERS_BEFORE_FREEING} answers in a row and is freed until the model is loaded again");
-            self.drafter = None;
+            self.free();
         }
     }
 }

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anet_engine::{
-    AnswerEnding, DraftTuner, NewRequest, RequestClass, RequestId, Scheduler, SchedulerSettings, SubmitError,
-    WindowLayers,
+    AnswerEnding, DraftTuner, NewRequest, RequestClass, RequestId, Scheduler, SchedulerSettings,
+    SubmitError, WindowLayers,
 };
 use anet_host::CompletionShare;
 use anet_lm::token::LmToken;
@@ -410,6 +410,10 @@ impl<'model> EngineThread<'model> {
                 for id in ids {
                     self.drop_request(id);
                 }
+            }
+            Command::FreeDrafter(reply) => {
+                // The asker may have stopped waiting.
+                let _ = reply.send(self.free_drafter_for_room());
             }
             Command::BeginUnload => self.is_being_unloaded = true,
             Command::ForgetOwner(owner) => self.forget_owner(&owner),

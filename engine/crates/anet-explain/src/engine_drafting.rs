@@ -342,11 +342,22 @@ impl EngineThread<'_> {
             read_a_prompt: reads_a_prompt,
         });
         if self.draft_tuner.drafter_helps_nobody() {
-            self.context.give_up_drafter();
+            self.context
+                .give_up_drafter("it makes nobody's answers faster");
         }
         if !self.context.has_drafter() {
             self.draft_tuner.note_drafter_is_gone();
         }
+    }
+
+    /// Frees the drafter for another model (DRM-24). Returns whether there
+    /// was one.
+    pub(in crate::engine_thread) fn free_drafter_for_room(&mut self) -> bool {
+        let was_loaded = self
+            .context
+            .give_up_drafter("another model needs the memory");
+        self.draft_tuner.note_drafter_is_gone();
+        was_loaded
     }
 }
 

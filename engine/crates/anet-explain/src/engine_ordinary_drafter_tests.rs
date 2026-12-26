@@ -338,3 +338,34 @@ fn the_room_after_a_text_ends_where_the_drafter_stops_following() {
     assert_eq!(whole, Some(longest_text as u32));
     assert_eq!(context.unread_by_the_drafter(0, &text), None);
 }
+
+/// DRM-24: what the drafter held is there for another model at once, and
+/// the answer goes on.
+#[test]
+fn a_freed_drafter_gives_back_its_weights_and_its_context() {
+    let model = model_beside_ordinary_drafter(Agreement::Always);
+    let undrafted = model_an_ordinary_drafter_fits(Agreement::Always);
+    let mut engine = Stepped::new(&model, 1);
+    let mut plain = Stepped::new(&undrafted, 1);
+    let mut output = engine.submit_request(FIRST, long_answer_to("a question"));
+    while engine.thread.stats.drafted_tokens < 20 {
+        assert!(engine.thread.step(), "the answer ended without a draft");
+    }
+    let held_for = |model: &Arc<Model>| model.budget().reserved_bytes();
+    let with_the_drafter = held_for(&model);
+
+    let (reply, freed) = std::sync::mpsc::channel();
+    engine.thread.handle(Command::FreeDrafter(reply));
+
+    assert_eq!(freed.recv(), Ok(true));
+    assert!(model.drafter().is_none());
+    assert!(held_for(&model) < with_the_drafter);
+    assert_eq!(held_for(&model), held_for(&undrafted));
+    engine.step_until_idle();
+    let mut expected = plain.submit_request(FIRST, long_answer_to("a question"));
+    plain.step_until_idle();
+    assert_eq!(whole_answer(&mut output), whole_answer(&mut expected));
+    let (reply, freed) = std::sync::mpsc::channel();
+    engine.thread.handle(Command::FreeDrafter(reply));
+    assert_eq!(freed.recv(), Ok(false));
+}
