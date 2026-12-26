@@ -709,6 +709,7 @@ fn local_copy_of(path: &Path) -> anet_client::ModelSource {
         digest_source: "local-copy".to_string(),
         licence: None,
         parts: Vec::new(),
+        drafter: None,
     }
 }
 

@@ -9,10 +9,14 @@ use crate::service_control::ensure_site;
 use crate::{CliError, Options, connect, io_error};
 use anet_client::{AnetError, Client, ModelImport, ModelSource, ModelSourcePart};
 use anet_gguf::GgufHeader;
-use anet_pull::{DigestSource, HttpsClient, ModelReference, PinnedFile, Progress};
+use anet_pull::{Admission, DigestSource, HttpsClient, ModelReference, PinnedFile, Progress};
 use anet_serve::api::model_kind;
 use anet_serve::fit::{Companions, LoadSettings};
 use std::path::{Path, PathBuf};
+
+mod drafter;
+
+use drafter::FetchedDrafter;
 
 /// The store's name for a reference: `name-tag` from the catalog, the
 /// file's own name for a hub file, or for a split model the name its parts
@@ -184,9 +188,20 @@ async fn pull_model_with(
     let https = HttpsClient::new()?;
     let pinned = anet_pull::resolve(&reference, &https).await?;
     let name = store_name(&reference, &pinned)?;
+    let wanted_drafter = drafter::wanted(options, &reference, &status)?;
     let stored = client.models().await?;
-    if stored.iter().any(|model| holds(model, &name, &pinned)) {
-        eprintln!("anet: {name} is up to date");
+    if let Some(model) = stored.iter().find(|model| holds(model, &name, &pinned)) {
+        let asked = (name.as_str(), pinned.as_slice());
+        drafter::update_held(
+            client,
+            options,
+            &https,
+            model,
+            asked,
+            wanted_drafter,
+            &status,
+        )
+        .await?;
         return Ok(name);
     }
     let mut fit = Fit::of_service(&status)?;
@@ -194,36 +209,79 @@ async fn pull_model_with(
     fit.serve_as(held)?;
     fit.check_files(&pinned)?;
     let staging = staging_folder(options)?;
-    let mut bar = Bar {
-        progress: crate::screen::DownloadProgress::new(
-            std::io::stderr(),
-            crate::screen::Output::of_stderr(),
-            &name,
-            crate::screen::stdout_columns(),
-        ),
+    let admission =
+        |header: &GgufHeader, further_bytes: u64| fit.check_header(header, further_bytes);
+    let mut paths = fetch(&https, &pinned, &staging, &name, &admission).await?;
+    let drafter = match wanted_drafter {
+        Some(wanted) => {
+            let place = (name.as_str(), staging.as_path());
+            drafter::fetch_for_new(client, &https, &fit, wanted, &paths, place).await?
+        }
+        None => None,
     };
-    let downloaded = anet_pull::download(
-        &https,
-        &pinned,
-        &staging,
-        &|header, further_bytes| fit.check_header(header, further_bytes),
-        &mut bar,
-    )
-    .await;
-    bar.progress
-        .finish()
-        .map_err(io_error("write to", Path::new("stderr")))?;
-    let paths = downloaded?;
-    let imported = import_pulled(client, &pinned, &paths, &name).await;
+    let imported = import_pulled(client, &pinned, &paths, &name, drafter.as_ref()).await;
+    let drafter_note = drafter.as_ref().map_or_else(String::new, |drafter| {
+        format!(", with a drafter from {}", drafter.pinned.repository)
+    });
+    paths.extend(drafter.map(|drafter| drafter.path));
     if imported.as_ref().map_or_else(was_judged, |_| true) {
         remove_downloads(&paths)?;
     }
     let imported = imported?;
     eprintln!(
-        "anet: pulled {name} v{} ({}) from {}",
+        "anet: pulled {name} v{} ({}) from {}{drafter_note}",
         imported.version, imported.role, pinned[0].repository
     );
     Ok(name)
+}
+
+/// Downloads `files` as one model with a progress line called `label`.
+async fn fetch(
+    https: &HttpsClient,
+    files: &[PinnedFile],
+    staging: &Path,
+    label: &str,
+    admission: &Admission<'_>,
+) -> Result<Vec<PathBuf>, CliError> {
+    let mut bar = Bar {
+        progress: crate::screen::DownloadProgress::new(
+            std::io::stderr(),
+            crate::screen::Output::of_stderr(),
+            label,
+            crate::screen::stdout_columns(),
+        ),
+    };
+    let downloaded = anet_pull::download(https, files, staging, admission, &mut bar).await;
+    bar.progress
+        .finish()
+        .map_err(io_error("write to", Path::new("stderr")))?;
+    Ok(downloaded?)
+}
+
+/// Where a model's files, and the drafter that goes with them, came from.
+fn model_source(
+    pinned: &[PinnedFile],
+    drafter: Option<&PinnedFile>,
+) -> Result<ModelSource, CliError> {
+    let (first, further) = pinned
+        .split_first()
+        .ok_or_else(|| CliError::Failed("the model resolved to no file".to_string()))?;
+    let part = |file: &PinnedFile| ModelSourcePart {
+        url: file.download_url(),
+        sha256: file.sha256.clone(),
+    };
+    Ok(ModelSource {
+        url: first.download_url(),
+        sha256: first.sha256.clone(),
+        digest_source: match first.digest_source {
+            DigestSource::SignedCatalog => "signed-catalog",
+            DigestSource::Publisher => "publisher",
+        }
+        .to_string(),
+        licence: first.licence.clone(),
+        parts: further.iter().map(part).collect(),
+        drafter: drafter.map(part),
+    })
 }
 
 /// Imports the downloaded files as one model, the first as the model and
@@ -234,37 +292,21 @@ async fn import_pulled(
     pinned: &[PinnedFile],
     paths: &[PathBuf],
     name: &str,
+    drafter: Option<&FetchedDrafter>,
 ) -> Result<Imported, CliError> {
-    let (Some((first, further)), Some((first_path, further_paths))) =
-        (pinned.split_first(), paths.split_first())
-    else {
-        return Err(CliError::Failed(
-            "the model resolved to no file".to_string(),
-        ));
-    };
-    let source = ModelSource {
-        url: first.download_url(),
-        sha256: first.sha256.clone(),
-        digest_source: match first.digest_source {
-            DigestSource::SignedCatalog => "signed-catalog",
-            DigestSource::Publisher => "publisher",
-        }
-        .to_string(),
-        licence: first.licence.clone(),
-        parts: further
-            .iter()
-            .map(|part| ModelSourcePart {
-                url: part.download_url(),
-                sha256: part.sha256.clone(),
-            })
-            .collect(),
-    };
+    let (first_path, further_paths) = paths
+        .split_first()
+        .ok_or_else(|| CliError::Failed("the model resolved to no file".to_string()))?;
+    let source = model_source(pinned, drafter.map(|drafter| &drafter.pinned))?;
     import_checked(
         client,
         first_path,
         further_paths.to_vec(),
         name,
-        None,
+        Companion {
+            projector: None,
+            drafter: drafter.map(|drafter| drafter.path.clone()),
+        },
         source,
     )
     .await
@@ -297,6 +339,12 @@ fn remove_downloads(paths: &[PathBuf]) -> Result<(), CliError> {
     first_failure.map_or(Ok(()), Err)
 }
 
+/// The files that go with a model's own.
+struct Companion {
+    projector: Option<PathBuf>,
+    drafter: Option<PathBuf>,
+}
+
 /// What the service stored a checked model as: the version and role it chose.
 struct Imported {
     version: u64,
@@ -308,7 +356,7 @@ async fn import_checked(
     model: &Path,
     parts: Vec<PathBuf>,
     name: &str,
-    projector: Option<PathBuf>,
+    companion: Companion,
     source: ModelSource,
 ) -> Result<Imported, CliError> {
     eprintln!("anet: checking and signing {name}");
@@ -319,13 +367,17 @@ async fn import_checked(
             name: name.to_string(),
             version: None,
             role: None,
-            projector,
-            drafter: None,
+            projector: companion.projector,
+            drafter: companion.drafter,
             for_board: false,
             ports: None,
             source: Some(source),
         })
         .await?;
+    stored_as(&answer)
+}
+
+fn stored_as(answer: &serde_json::Value) -> Result<Imported, CliError> {
     match (answer["version"].as_u64(), answer["role"].as_str()) {
         (Some(version), Some(role)) => Ok(Imported {
             version,
@@ -404,13 +456,17 @@ pub async fn import_local_store(options: &Options) -> Result<(), CliError> {
             digest_source: "local-copy".to_string(),
             licence: None,
             parts: Vec::new(),
+            drafter: None,
         };
         let imported = import_checked(
             &mut client,
             &model.blob,
             Vec::new(),
             &model.name,
-            model.projector.clone(),
+            Companion {
+                projector: model.projector.clone(),
+                drafter: None,
+            },
             source,
         )
         .await?;
@@ -436,7 +492,7 @@ mod tests {
     use super::*;
     use anet_serve::fit::WeightReading;
 
-    fn fit(budget_bytes: u64) -> Fit {
+    pub(super) fn fit(budget_bytes: u64) -> Fit {
         Fit::of_service(&serde_json::json!({
             "budget_bytes": budget_bytes,
             "load": LoadSettings::of(
@@ -447,7 +503,7 @@ mod tests {
         .unwrap()
     }
 
-    fn file(size: u64) -> PinnedFile {
+    pub(super) fn file(size: u64) -> PinnedFile {
         PinnedFile {
             repository: "o/r".to_string(),
             revision: "0".repeat(40),

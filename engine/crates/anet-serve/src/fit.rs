@@ -6,7 +6,8 @@
 use anet_catalog::MachineKind;
 use anet_explain::CacheReport;
 use anet_explain::cache_decision::{CacheNeeds, CacheRequest, decide_on_cpu, needs_on_cpu};
-use anet_explain::drafter_plan::{DraftedModel, DrafterLeftOut, DrafterPlace, WeightsOn};
+pub use anet_explain::drafter_plan::DrafterLeftOut;
+use anet_explain::drafter_plan::{DraftedModel, DrafterPlace, WeightsOn};
 use anet_explain::errors::MemoryError;
 use anet_explain::llm::{FlashAttention, verified_chunk_stream_bytes_for};
 use anet_explain::memory::precision::{

@@ -21,7 +21,7 @@ pub use https::HttpsClient;
 pub use hub::resolve_hub;
 pub use reference::ModelReference;
 
-use anet_catalog::{Catalog, CatalogEntry, CatalogError};
+use anet_catalog::{Catalog, CatalogEntry, CatalogError, MachineKind};
 
 /// Where a pinned file's digest came from, which decides what its check
 /// proves: a catalog digest was fixed when this release was signed; a hub
@@ -94,6 +94,37 @@ fn pinned_files(entry: &CatalogEntry) -> Vec<PinnedFile> {
             digest_source: DigestSource::SignedCatalog,
         })
         .collect()
+}
+
+/// The drafter the catalog names for the model on `machine` (specs/0174,
+/// DRM-19); `None` for a model of the hub's.
+pub fn drafter_for(
+    reference: &ModelReference,
+    machine: MachineKind,
+) -> Result<Option<PinnedFile>, PullError> {
+    match reference {
+        ModelReference::Catalog { name, tag } => {
+            let catalog = Catalog::embedded()?;
+            Ok(pinned_drafter(
+                catalog.entry(name, tag.as_deref())?,
+                machine,
+            ))
+        }
+        ModelReference::Hub { .. } => Ok(None),
+    }
+}
+
+fn pinned_drafter(entry: &CatalogEntry, machine: MachineKind) -> Option<PinnedFile> {
+    let drafter = entry.drafter_for(machine)?;
+    Some(PinnedFile {
+        repository: drafter.repository.clone(),
+        revision: drafter.revision.clone(),
+        file: drafter.file.clone(),
+        sha256: drafter.sha256.clone(),
+        size: drafter.size,
+        licence: Some(drafter.licence.clone()),
+        digest_source: DigestSource::SignedCatalog,
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -183,5 +214,38 @@ mod tests {
                 digest_source: DigestSource::SignedCatalog,
             });
         assert_eq!(pinned_files(&catalog.entries()[0]), expected);
+    }
+
+    #[test]
+    fn a_drafter_is_pinned_where_the_catalog_names_one() {
+        let json = serde_json::json!({
+            "format_version": 1,
+            "models": [{
+                "name": "m", "tag": "t", "repository": "o/r",
+                "revision": "0".repeat(40), "file": "m.gguf",
+                "sha256": "a".repeat(64), "size": 10, "licence": "x",
+                "drafters": [{
+                    "repository": "o/small", "revision": "1".repeat(40),
+                    "file": "small.gguf", "sha256": "b".repeat(64), "size": 5,
+                    "licence": "y", "machines": ["x86-64-cpu"],
+                }]
+            }]
+        });
+        let catalog = Catalog::from_bytes(json.to_string().as_bytes()).unwrap();
+        let entry = &catalog.entries()[0];
+        assert_eq!(pinned_drafter(entry, MachineKind::Metal), None);
+        let expected = PinnedFile {
+            repository: "o/small".to_string(),
+            revision: "1".repeat(40),
+            file: "small.gguf".to_string(),
+            sha256: "b".repeat(64),
+            size: 5,
+            licence: Some("y".to_string()),
+            digest_source: DigestSource::SignedCatalog,
+        };
+        assert_eq!(
+            pinned_drafter(entry, MachineKind::X86_64Cpu),
+            Some(expected)
+        );
     }
 }

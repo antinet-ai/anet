@@ -15,6 +15,7 @@ use std::task::{Context, Poll};
 use tokio::sync::mpsc;
 
 const IMPORT_PATH: &str = "/v1/models/import";
+const DRAFTER_IMPORT_PATH: &str = "/v1/models/import/drafter";
 const DESCRIPTION_LENGTH_HEADER: &str = "x-anet-model-header-bytes";
 const MODEL_FILE: &str = "model.gguf";
 const PROJECTOR_FILE: &str = "mmproj.gguf";
@@ -67,9 +68,44 @@ pub struct ModelSource {
     /// A split model's further parts, in order, each with its own address
     /// and SHA-256; `url` and `sha256` are the first part's (specs/0154).
     pub parts: Vec<ModelSourcePart>,
+    /// The drafter pulled with the model (specs/0174, DRM-20).
+    pub drafter: Option<ModelSourcePart>,
 }
 
-/// One further part of a pulled split model.
+impl ModelSource {
+    /// `parts` and `drafter` are sent only where there is one, so a service
+    /// from before specs/0154 and specs/0174 still takes the rest.
+    fn to_json(&self) -> serde_json::Value {
+        let file =
+            |part: &ModelSourcePart| serde_json::json!({ "url": part.url, "sha256": part.sha256 });
+        let mut source = serde_json::json!({
+            "url": self.url,
+            "sha256": self.sha256,
+            "digest_source": self.digest_source,
+            "licence": self.licence,
+        });
+        if !self.parts.is_empty() {
+            source["parts"] = self.parts.iter().map(file).collect();
+        }
+        if let Some(drafter) = &self.drafter {
+            source["drafter"] = file(drafter);
+        }
+        source
+    }
+}
+
+/// What `Client::import_drafter` sends: the drafter of a model the store
+/// holds without one (specs/0174, DRM-22).
+#[derive(Debug, Clone)]
+pub struct DrafterImport {
+    /// The digest of the stored bundle that gets the drafter.
+    pub bundle: String,
+    pub drafter: PathBuf,
+    /// Where the stored model and the drafter came from.
+    pub source: ModelSource,
+}
+
+/// One further file of a pulled model: a split model's part, or its drafter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelSourcePart {
     pub url: String,
@@ -246,23 +282,39 @@ impl Client {
         // Sent only for a pulled or copied model, so a service from before
         // specs/0147 still takes the rest.
         if let Some(source) = &import.source {
-            description["source"] = serde_json::json!({
-                "url": source.url,
-                "sha256": source.sha256,
-                "digest_source": source.digest_source,
-                "licence": source.licence,
-            });
-            // Sent only for a split model, so a service from before
-            // specs/0154 still takes a model in one file.
-            if !source.parts.is_empty() {
-                description["source"]["parts"] = source
-                    .parts
-                    .iter()
-                    .map(|part| serde_json::json!({ "url": part.url, "sha256": part.sha256 }))
-                    .collect();
-            }
+            description["source"] = source.to_json();
         }
-        let description = serde_json::to_vec(&description)
+        self.send_import(IMPORT_PATH, &description, files).await
+    }
+
+    /// Adds a drafter to a stored model: the service makes the model's next
+    /// version from its own files and this one, and answers as for a whole
+    /// model. The version before it stays.
+    pub async fn import_drafter(
+        &mut self,
+        import: &DrafterImport,
+    ) -> Result<serde_json::Value, AnetError> {
+        let drafter = SentFile {
+            wire_name: DRAFTER_FILE.to_string(),
+            size: file_size(&import.drafter)?,
+            path: import.drafter.clone(),
+        };
+        let description = serde_json::json!({
+            "bundle": import.bundle,
+            "size": drafter.size,
+            "source": import.source.to_json(),
+        });
+        self.send_import(DRAFTER_IMPORT_PATH, &description, vec![drafter])
+            .await
+    }
+
+    async fn send_import(
+        &mut self,
+        path: &'static str,
+        description: &serde_json::Value,
+        files: Vec<SentFile>,
+    ) -> Result<serde_json::Value, AnetError> {
+        let description = serde_json::to_vec(description)
             .map_err(|error| AnetError::Request(error.to_string()))?;
         let description_length = description.len().to_string();
         let (sender, receiver) = mpsc::channel(PIECES_AHEAD);
@@ -277,7 +329,7 @@ impl Client {
         let body: RequestBody = ChannelBody { pieces: receiver }.boxed_unsync();
         let request = self.build_with_body(
             "POST",
-            IMPORT_PATH,
+            path,
             &[
                 ("content-type", "application/octet-stream"),
                 (DESCRIPTION_LENGTH_HEADER, &description_length),
@@ -295,6 +347,6 @@ impl Client {
                 path,
                 source,
             })?;
-        read(&answer?, IMPORT_PATH)
+        read(&answer?, path)
     }
 }

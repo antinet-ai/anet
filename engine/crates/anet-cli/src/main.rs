@@ -306,6 +306,8 @@ struct Options {
     projector: Option<PathBuf>,
     /// An explanation model's block drafter (specs/0146, BDS-3).
     drafter: Option<PathBuf>,
+    /// `anet pull` brings the model alone (specs/0174, DRM-21).
+    no_drafter: bool,
     /// The model runs on a board as a task's model (specs/0133 BDG-12).
     for_board: bool,
     ports: Option<PathBuf>,
@@ -397,6 +399,7 @@ impl Options {
                 "--role" => options.role = Some(value("--role")?),
                 "--projector" => options.projector = Some(PathBuf::from(value("--projector")?)),
                 "--drafter" => options.drafter = Some(PathBuf::from(value("--drafter")?)),
+                "--no-drafter" => options.no_drafter = true,
                 "--for-board" => options.for_board = true,
                 "--ports" => options.ports = Some(PathBuf::from(value("--ports")?)),
                 "--store" => options.store = Some(PathBuf::from(value("--store")?)),
