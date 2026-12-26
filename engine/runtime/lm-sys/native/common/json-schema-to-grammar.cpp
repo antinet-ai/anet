@@ -236,14 +236,13 @@ struct BuiltinRule {
 static std::unordered_map<std::string, BuiltinRule> PRIMITIVE_RULES = {
     {"boolean", {"(\"true\" | \"false\")", {}}},
     {"decimal-part", {"[0-9]{1,16}", {}}},
-    {"integral-part", {"[0] | [1-9] [0-9]{0,15}", {}}},
-    {"number", {"(\"-\"? integral-part) (\".\" decimal-part)? ([eE] [-+]? integral-part)?", {"integral-part", "decimal-part"}}},
-    {"integer", {"(\"-\"? integral-part)", {"integral-part"}}},
+    {"number", {std::string(GBNF_JSON_INTEGER) + " (\".\" decimal-part)? (" + std::string(GBNF_JSON_EXPONENT) + ")?", {"decimal-part"}}},
+    {"integer", {GBNF_JSON_INTEGER, {}}},
     {"value", {"object | array | string | number | boolean | null", {"object", "array", "string", "number", "boolean", "null"}}},
     {"object", {"\"{\" space ( string \":\" space value (\",\" space string \":\" space value)* )? space \"}\"", {"string", "value"}}},
     {"array", {"\"[\" space ( value (\",\" space value)* )? space \"]\"", {"value"}}},
     {"uuid", {"\"\\\"\" [0-9a-fA-F]{8} \"-\" [0-9a-fA-F]{4} \"-\" [0-9a-fA-F]{4} \"-\" [0-9a-fA-F]{4} \"-\" [0-9a-fA-F]{12} \"\\\"\"", {}}},
-    {"char",   {"[^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})", {}}},
+    {"char",   {"[^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" " + std::string(GBNF_JSON_UNICODE_ESCAPE) + ")", {}}},
     {"string", {"\"\\\"\" char* \"\\\"\"", {"char"}}},
     {"null", {"\"null\"", {}}},
 };
@@ -611,7 +610,7 @@ private:
                 if (!first) {
                     out << " | ";
                 }
-                out << "[^\"" << rejects.str() << "] " << char_rule << "*";
+                out << "[^\"\\\\\\x7F\\x00-\\x1F" << rejects.str() << "] " << char_rule << "*";
             }
         };
         visit(trie);

@@ -19,7 +19,7 @@ use crate::tool_conversation::{
     role_of, MessageRole, ToolChoice, ToolConversation, CALLS_KEY, CONTENT_KEY, FAILED_RESULT_KEY,
     REASONING_KEY,
 };
-use crate::tool_schema::{with_any_arguments, with_loosened_parameters};
+use crate::tool_schema::{with_any_arguments, with_loosened_parameters, without_unsafe_patterns};
 
 const CHAT_TEMPLATE_KEY: &str = "tokenizer.chat_template";
 const TRIAL_TOOL: &str = "anet_trial_tool";
@@ -81,7 +81,7 @@ pub(crate) struct TemplateSettings<'request> {
 }
 
 impl TemplateSettings<'_> {
-    fn none() -> TemplateSettings<'static> {
+    pub(crate) fn none() -> TemplateSettings<'static> {
         TemplateSettings {
             variables: None,
             reasoning_effort: None,
@@ -210,7 +210,7 @@ impl OwnToolFormat {
             .iter()
             .map(as_the_template_reads_it)
             .collect();
-        let tools = conversation.callable_tools();
+        let tools = without_unsafe_patterns(&conversation.callable_tools());
         let attempt =
             |tools: &[Value]| self.reading_of(model, &messages, tools, conversation, settings);
         attempt(&tools)

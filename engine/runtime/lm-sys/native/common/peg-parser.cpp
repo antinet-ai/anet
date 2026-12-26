@@ -1201,7 +1201,8 @@ common_peg_parser common_peg_parser_builder::json_number() {
         // At EOF in partial mode, chars returns NEED_MORE → negate propagates NEED_MORE → number not committed.
         // This prevents premature commits of partial numbers (e.g. "3" when "3.14" is incoming).
         auto not_number_continuation = negate(chars("[0-9.eE+-]", 1, 1));
-        return sequence({ optional(literal("-")), int_part, optional(frac), optional(exp), not_number_continuation });
+        auto number = sequence({ optional(literal("-")), int_part, optional(frac), optional(exp), not_number_continuation });
+        return gbnf(number, std::string(GBNF_JSON_INTEGER) + R"( ( "." [0-9]{1,30} )? ( )" + std::string(GBNF_JSON_EXPONENT) + " )?");
     });
 }
 
@@ -1724,7 +1725,7 @@ void common_peg_arena::build_grammar(const common_grammar_builder & builder, boo
                 return result + "{" + std::to_string(p.min_count) + "," + std::to_string(p.max_count) + "}";
             } else if constexpr (std::is_same_v<T, common_peg_string_parser>) {
                 const std::string delim(1, p.delimiter);
-                return R"(( [^)" + delim + R"(\\] | "\\" ( [)" + delim + R"(\\/ bfnrt] | "u" [0-9a-fA-F]{4} ) )*)";
+                return R"(( [^)" + delim + R"(\\] | "\\" ( [)" + delim + R"(\\/bfnrt] | "u" )" + GBNF_JSON_UNICODE_ESCAPE + " ) )*";
             } else if constexpr (std::is_same_v<T, common_peg_until_parser>) {
                 if (p.delimiters.empty()) {
                     return ".*";

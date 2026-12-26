@@ -250,6 +250,14 @@ impl TokenConstraint for CallConstraint {
 }
 
 #[cfg(test)]
+#[path = "call_grammar_tests.rs"]
+mod call_grammar_tests;
+
+#[cfg(test)]
+#[path = "call_value_tests.rs"]
+mod call_value_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
