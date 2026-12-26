@@ -476,6 +476,16 @@ fn new_token() -> Result<String, ServeError> {
     Ok(anet_trust::digest::encode_hex(&token_bytes))
 }
 
+/// Whether `value` can be a token of [`new_token`], whole or damaged on its
+/// way: in capitals, in quotation marks, or cut short (specs/0180, CAR-1).
+pub(crate) fn can_be_session_token(value: &str) -> bool {
+    const FEWEST_DIGITS: usize = 16;
+    let digits = value.trim_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '"' | '\'')
+    });
+    digits.len() >= FEWEST_DIGITS && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+}
+
 fn constant_time_equal(a: &str, b: &str) -> bool {
     aws_lc_rs::constant_time::verify_slices_are_equal(a.as_bytes(), b.as_bytes()).is_ok()
 }

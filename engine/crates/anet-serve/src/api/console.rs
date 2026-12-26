@@ -2,7 +2,8 @@
 //! cross-site requests on the network listener, and the person's own
 //! password change.
 
-use super::{ApiError, AppState, parse_body, session_cookie};
+use super::presented_token::session_cookie;
+use super::{ApiError, AppState, parse_body};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use anet_trust::{SecurityEvent, SecurityEventKind};

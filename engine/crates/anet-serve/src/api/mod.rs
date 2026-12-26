@@ -33,6 +33,7 @@ mod model_import;
 pub mod model_kind;
 mod model_limits;
 mod model_removal;
+mod presented_token;
 pub mod program_requests;
 mod pull_check;
 pub mod records;
@@ -73,6 +74,7 @@ use bytes::Bytes;
 use connected::{ConnectedAnswer, ConnectedRequest};
 use drafting_status::DraftingStatus;
 use in_flight::{InFlight, InFlightSlot, RequestKind};
+use presented_token::{SESSION_COOKIE, session_token};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -341,72 +343,6 @@ impl AppState {
             }
             other => other,
         }
-    }
-}
-
-/// The session token a request presents, from `Authorization: Bearer` or a
-/// non-empty `x-api-key` (specs/0020 MSG-6). An empty `x-api-key` presents
-/// nothing, so a bound program can use a client that insists on a key.
-/// The browser session's cookie (specs/0042, CON-2).
-pub(crate) const SESSION_COOKIE: &str = "anet_session";
-
-/// The token a request presents: its header, or on the network listener the
-/// browser session's cookie (CON-2).
-fn session_token(
-    connection: &ConnectionInfo,
-    headers: &HeaderMap,
-) -> Result<Option<String>, ServeError> {
-    if let Some(token) = bearer_token(headers)? {
-        return Ok(Some(token));
-    }
-    if crate::sessions::network_address(connection).is_none() {
-        return Ok(None);
-    }
-    Ok(session_cookie(headers))
-}
-
-pub(crate) fn session_cookie(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|text| text.split(';'))
-        .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(name, _)| *name == SESSION_COOKIE)
-        .map(|(_, value)| value.to_string())
-        .filter(|value| !value.is_empty())
-}
-
-fn bearer_token(headers: &HeaderMap) -> Result<Option<String>, ServeError> {
-    let bearer = match headers.get(header::AUTHORIZATION) {
-        None => None,
-        Some(value) => {
-            let text = value
-                .to_str()
-                .map_err(|_| ServeError::Unauthenticated("the Authorization header is not text"))?;
-            let token = text
-                .strip_prefix("Bearer ")
-                .ok_or(ServeError::Unauthenticated(
-                    "the Authorization header must be a bearer token",
-                ))?;
-            Some(token.to_string())
-        }
-    };
-    let api_key = match headers.get("x-api-key") {
-        None => None,
-        Some(value) => {
-            let key = value
-                .to_str()
-                .map_err(|_| ServeError::Unauthenticated("the x-api-key header is not text"))?;
-            (!key.is_empty()).then(|| key.to_string())
-        }
-    };
-    match (bearer, api_key) {
-        (Some(bearer), Some(api_key)) if bearer != api_key => Err(ServeError::Unauthenticated(
-            "the Authorization and x-api-key headers carry different tokens",
-        )),
-        (Some(token), _) | (None, Some(token)) => Ok(Some(token)),
-        (None, None) => Ok(None),
     }
 }
 

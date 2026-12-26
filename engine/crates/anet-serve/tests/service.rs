@@ -1372,7 +1372,7 @@ async fn responses_errors_use_the_openai_shape() {
         .send(
             "POST",
             "/v1/responses",
-            Some("not-a-token"),
+            Some(&"0".repeat(64)),
             Some(serde_json::json!({ "model": MODEL, "input": "hi" })),
         )
         .await;
@@ -1495,16 +1495,94 @@ async fn x_api_key_carries_the_session_token() {
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
 
     let bearer = format!("Bearer {token}");
+    let another = "0".repeat(token.len());
     let (status, _, bytes) = client
         .send_with_headers(
             "POST",
             "/v1/chat/completions",
-            &[("authorization", &bearer), ("x-api-key", "another-token")],
+            &[("authorization", &bearer), ("x-api-key", &another)],
             Some(chat_body("hi")),
         )
         .await;
     assert_eq!(status, 401, "{}", String::from_utf8_lossy(&bytes));
     assert_eq!(engine.calls.lock().unwrap().len(), 2);
+    running.stop().await;
+}
+
+/// specs/0180 CAR-1, CAR-2, CAR-4.
+#[tokio::test]
+async fn a_placeholder_key_is_served_as_none_and_an_ended_token_is_not() {
+    let site = Site::prepare(true, |_| {});
+    let engine = StubEngine::new(vec!["ok"]);
+    let running = Running::start(&site, engine.clone()).await;
+    let mut client = running.connect().await;
+    for headers in [
+        &[("authorization", "Bearer local")][..],
+        &[("authorization", "Bearer")],
+        &[("x-api-key", "sk-placeholder")],
+        &[("authorization", "Bearer one"), ("x-api-key", "two")],
+    ] {
+        let (status, _, bytes) = client
+            .send_with_headers(
+                "POST",
+                "/v1/chat/completions",
+                headers,
+                Some(chat_body("hi")),
+            )
+            .await;
+        assert_eq!(
+            status,
+            200,
+            "{headers:?}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+    assert_eq!(engine.calls.lock().unwrap().len(), 4);
+
+    let (status, body) = client.json("POST", "/v1/logout", Some("local"), None).await;
+    assert_eq!(status, 401, "{body}");
+
+    let ended = client.login("operator", PERSON_PASSWORD).await;
+    let (status, _) = client.json("POST", "/v1/logout", Some(&ended), None).await;
+    assert_eq!(status, 204);
+    let made_up = "ab".repeat(32);
+    for token in [&ended, &ended.to_uppercase(), &made_up] {
+        let (status, body) = client
+            .json(
+                "POST",
+                "/v1/chat/completions",
+                Some(token),
+                Some(chat_body("hi")),
+            )
+            .await;
+        assert_eq!(status, 401, "{body}");
+    }
+    assert_eq!(
+        engine.calls.lock().unwrap().len(),
+        4,
+        "an ended session's request never runs as the program's"
+    );
+    running.stop().await;
+}
+
+/// specs/0180 CAR-1: the account still needs a binding.
+#[tokio::test]
+async fn a_placeholder_key_gives_an_unbound_account_nothing() {
+    let site = Site::prepare(false, |_| {});
+    let engine = StubEngine::new(vec!["never"]);
+    let running = Running::start(&site, engine.clone()).await;
+    let mut client = running.connect().await;
+    let (status, body) = client
+        .json(
+            "POST",
+            "/v1/chat/completions",
+            Some("local"),
+            Some(chat_body("hi")),
+        )
+        .await;
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(body["error"]["type"], "unbound_peer");
+    assert!(engine.calls.lock().unwrap().is_empty());
     running.stop().await;
 }
 
