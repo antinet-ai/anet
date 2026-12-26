@@ -704,6 +704,8 @@ pub enum ProjectorError {
     NotClip { architecture: String },
     #[error("The projector's header lacks {key}")]
     MissingKey { key: &'static str },
+    #[error("The projector is of the type {projector_type:?}, which this release cannot open")]
+    UnknownType { projector_type: String },
     #[error("The projector reads neither images nor audio")]
     NoEncoder,
     #[error("The projector's path is not UTF-8, which the runtime needs to open it")]

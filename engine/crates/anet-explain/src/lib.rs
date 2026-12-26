@@ -39,6 +39,7 @@ mod own_tool_format;
 pub use own_tool_format::has_own_tool_format;
 pub mod prefix_park;
 mod prefix_store;
+pub mod projector_header;
 pub mod rank;
 mod reasoning_split;
 mod refused_calls;

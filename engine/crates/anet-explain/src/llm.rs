@@ -11,6 +11,7 @@ use crate::grammar_engine::GrammarEngine;
 use crate::memory;
 use crate::memory::{CacheChoice, CachePrecision, CpuLoad, CpuWeights, WeightFiles};
 pub use crate::memory::{ContextUse, LoadReservation, ServingContext};
+use crate::projector_header::ProjectorHeader;
 use crate::tokenizer::ProjectorCapabilities;
 use anet_lm::backend::LmBackend;
 use anet_lm::batch::LmBatch;
@@ -198,60 +199,13 @@ pub struct ProjectorInfo {
 /// The name of the projector file a bundle may list beside its entry.
 pub const PROJECTOR_FILE_NAME: &str = "mmproj.gguf";
 
-/// The header facts of a projector, read before anything is reserved.
-struct ProjectorHeader {
-    tensor_bytes: u64,
-    projector_type: String,
-}
-
 fn read_projector_header(
     files: &dyn ModelFiles,
 ) -> Result<Option<ProjectorHeader>, ProjectorError> {
-    let Some(projector) = files.projector() else {
-        return Ok(None);
-    };
-    let header = anet_gguf::read(projector.path)?;
-    let architecture =
-        header
-            .string("general.architecture")?
-            .ok_or(ProjectorError::MissingKey {
-                key: "general.architecture",
-            })?;
-    if architecture != "clip" {
-        return Err(ProjectorError::NotClip {
-            architecture: architecture.to_string(),
-        });
-    }
-    // Older projectors name their type under `clip`, newer ones under the
-    // encoder they carry (`clip.vision` or `clip.audio`).
-    let mut projector_type = None;
-    for key in [
-        "clip.projector_type",
-        "clip.vision.projector_type",
-        "clip.audio.projector_type",
-    ] {
-        if let Some(value) = header.string(key)? {
-            projector_type = Some(value.to_string());
-            break;
-        }
-    }
-    let projector_type = projector_type.ok_or(ProjectorError::MissingKey {
-        key: "clip.projector_type (or clip.vision.projector_type, clip.audio.projector_type)",
-    })?;
-    let vision = header.bool("clip.has_vision_encoder")?.unwrap_or(false);
-    let audio = header.bool("clip.has_audio_encoder")?.unwrap_or(false);
-    if !vision && !audio {
-        return Err(ProjectorError::NoEncoder);
-    }
-    let mut tensor_bytes = 0u64;
-    for tensor in &header.tensors {
-        tensor_bytes =
-            tensor_bytes.saturating_add(anet_gguf::tensor_bytes(tensor.anet_type, &tensor.dims)?);
-    }
-    Ok(Some(ProjectorHeader {
-        tensor_bytes,
-        projector_type,
-    }))
+    files
+        .projector()
+        .map(|projector| ProjectorHeader::of(&anet_gguf::read(projector.path)?))
+        .transpose()
 }
 
 impl Model {
