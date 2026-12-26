@@ -202,12 +202,8 @@ fn preferring(model: &LmModel, preferences: &[&str]) -> LmSampler {
     ])
 }
 
-/// As [`scripted_answer`], of a channel-format model.
-fn channel_answer(
-    model: &Arc<Model>,
-    most_tokens: u32,
-    choices: &[&[&str]],
-) -> Result<String, String> {
+/// An engine that reads `model` as a channel-format one.
+fn channel_engine(model: &Arc<Model>) -> Stepped<'_> {
     let language_model = &model.language_model;
     let mut engine = without_drafts(model);
     let format = ReasoningFormat::of(language_model, "<|channel|>", None).expect("a vocabulary");
@@ -216,11 +212,45 @@ fn channel_answer(
         .expect("a vocabulary")
         .map(Arc::new);
     assert!(engine.thread.call_starts.is_some());
+    engine
+}
+
+/// As [`scripted_answer`], of a channel-format model.
+fn channel_answer(
+    model: &Arc<Model>,
+    most_tokens: u32,
+    choices: &[&[&str]],
+) -> Result<String, String> {
     let request = CompletionRequest {
         max_response_tokens: NonZeroU32::new(most_tokens),
         ..request("a question")
     };
-    scripted_answer(&mut engine, language_model, request, choices)
+    scripted_answer(
+        &mut channel_engine(model),
+        &model.language_model,
+        request,
+        choices,
+    )
+}
+
+/// One step of an engine whose model prefers the next of `choices`, unless
+/// its rules set the token. Returns whether they did, or `None` once the
+/// answer has ended.
+fn scripted_step<'choice>(
+    engine: &mut Stepped<'_>,
+    language_model: &LmModel,
+    choices: &mut impl Iterator<Item = &'choice &'choice [&'choice str]>,
+) -> Option<bool> {
+    let active = engine.thread.active.get_mut(&FIRST)?;
+    let is_closing = active.token_selector.sets_the_next_token();
+    if !is_closing {
+        if let Some(preferences) = choices.next() {
+            let chain = preferring(language_model, preferences);
+            active.token_selector.replace_chain(chain);
+        }
+    }
+    engine.thread.step();
+    Some(is_closing)
 }
 
 /// The answer to `request` of a model that prefers, for each token its rules
@@ -233,15 +263,7 @@ fn scripted_answer(
 ) -> Result<String, String> {
     let mut output = engine.submit_request(FIRST, request);
     let mut choices = choices.iter();
-    while let Some(active) = engine.thread.active.get_mut(&FIRST) {
-        if !active.token_selector.sets_the_next_token() {
-            if let Some(preferences) = choices.next() {
-                let chain = preferring(language_model, preferences);
-                active.token_selector.replace_chain(chain);
-            }
-        }
-        engine.thread.step();
-    }
+    while scripted_step(engine, language_model, &mut choices).is_some() {}
     whole_answer(&mut output)
 }
 
@@ -371,6 +393,9 @@ fn an_answer_suspended_among_the_closing_tokens_goes_on_with_them() {
 
 #[path = "engine_refused_call_scope_tests.rs"]
 mod scope_tests;
+
+#[path = "engine_refused_call_stop_tests.rs"]
+mod stop_tests;
 
 #[path = "engine_unrefused_answer_tests.rs"]
 mod unrefused_tests;
