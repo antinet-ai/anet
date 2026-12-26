@@ -16,6 +16,7 @@ pub use anet_engine::{RequestClass, RequestId};
 
 use crate::chat::{Completion, CompletionRequest, TokenStreamAsync};
 use crate::context_facts::CacheReport;
+use crate::drafter_slot::{DrafterReport, DrafterSlot};
 use crate::engine_thread::{
     system_clock, text_requests::TextCompletionRequest, EngineThread, WallClock,
 };
@@ -123,6 +124,7 @@ struct EngineShared {
     next_request: AtomicU64,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     cache: CacheReport,
+    drafter: DrafterSlot,
 }
 
 impl Drop for EngineShared {
@@ -182,6 +184,7 @@ impl ModelEngine {
         park: Option<(Arc<PrefixPark>, Option<ParkTag>)>,
         wall_clock: WallClock,
     ) -> Result<Self, InitWorkerError> {
+        let drafter = model.drafter_slot().clone();
         let (commands, command_queue) = std::sync::mpsc::channel();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
@@ -208,6 +211,7 @@ impl ModelEngine {
                 next_request: AtomicU64::new(0),
                 thread: Mutex::new(Some(thread)),
                 cache,
+                drafter,
             }),
         })
     }
@@ -215,6 +219,12 @@ impl ModelEngine {
     /// How the runtime made the model's cache.
     pub fn cache(&self) -> CacheReport {
         self.shared.cache
+    }
+
+    /// The drafter of the model's bundle and what became of it (specs/0174,
+    /// DRM-25 and DRM-26).
+    pub fn drafter(&self) -> Option<DrafterReport> {
+        self.shared.drafter.report()
     }
 
     /// Starts a completion. Only the cached prefixes of the request's

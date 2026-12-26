@@ -265,12 +265,6 @@ impl Model {
         self.drafter.loaded()
     }
 
-    /// Starts the model's engine without the bundle's drafter, for `reason`
-    /// (specs/0174, DRM-24).
-    pub fn leave_out_drafter(&self, reason: DrafterLeftOut) {
-        self.drafter.leave_out(reason);
-    }
-
     pub(crate) fn drafter_slot(&self) -> &DrafterSlot {
         &self.drafter
     }
@@ -1060,6 +1054,17 @@ impl LoadRecord {
             }
         }
         refusal
+    }
+
+    /// As [`Self::refusal_recorded`], for the drafter's file, which is read
+    /// when the engine starts.
+    pub fn start_refusal_recorded(&self, refusal: InitWorkerError) -> InitWorkerError {
+        match refusal {
+            InitWorkerError::DrafterRefused(refusal) => {
+                InitWorkerError::DrafterRefused(Box::new(self.refusal_recorded(*refusal)))
+            }
+            other => other,
+        }
     }
 
     /// Records `ModelLoaded`. `worker_process` names the process that holds

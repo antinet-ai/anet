@@ -137,11 +137,20 @@ A code editor sends the text on both sides of the cursor and shows what the mode
 - **Which models fill in.** A model needs the marks of a fill-in-the-middle format in its vocabulary and a statement that it was trained on them, because many chat models carry the marks and answer nonsense. The statement comes from the site's setting, the release's catalog or the names in the model's file, in that order. `anet show <model>` says whether a model can fill in and why not, `/v1/models` says it under `text_completion`, and `/api/show` lists the capability `insert`. A model that cannot is refused with `model_cannot_fill_in`; the `suffix` is never ignored.
 - **A model whose file does not say it.** Its owner can: `serve.infill_formats` in the settings (`PUT /v1/settings`) maps a stored model's name to one of `qwen-coder`, `granite-4`, `codegemma`, `starcoder2`, `granite-3.3`, `deepseek-coder` and `code-llama`.
 - **Prompts an editor builds itself.** In a raw prompt the marks are read as marks and everything else as text, so another control token in a file stays text. A raw prompt that holds no mark and spells a control token is refused, since it is a chat prompt sent to the wrong route.
-- **Code models in the catalog.** `anet pull qwen2.5-coder:1.5b` (1.0 GB) and `anet pull qwen2.5-coder:7b` (4.7 GB) are made for completing code and are not offered for chats. On a mini PC with a Ryzen 5 4500U, 8 GB of memory and no GPU in use, the 1.5B finishes a line in 1.2 s at the median and in 1.9 s for 95 of 100, after a few typed characters in a prompt of 512 tokens with 64 after the cursor. The 7B takes 5.5 s at the median there and is meant for a GPU. Less text after the cursor makes both faster, because it is read again each time.
+- **Code models in the catalog.** `anet pull qwen2.5-coder:1.5b` (1.0 GB) and `anet pull qwen2.5-coder:7b` (4.7 GB) are made for completing code and are not offered for chats. Without a GPU, take the 1.5B; the 7B is meant for one. Measured on a mini PC with a Ryzen 5 4500U, 8 GB of memory and no GPU in use, after a few typed characters:
+
+  | Model | Prompt, and how much of it is after the cursor | First text, median | Line finished, median | Line finished, 95 of 100 |
+  |---|---|---|---|---|
+  | 1.5B | 512 tokens, 64 | 0.8 s | 1.2 s | 2.0 s |
+  | 1.5B | 1,024 tokens, 205 | 2.2 s | 2.7 s | 3.2 s |
+  | 7B | 512 tokens, 64 | 3.4 s | 5.5 s | 8.1 s |
+  | 7B | 1,024 tokens, 205 | 10.2 s | 12.0 s | 15.2 s |
+
+  Nearly all of the wait is for the text after the cursor, which is read again each time. On a machine without a GPU, set the editor to send little of it.
 - **Models without a chat template** load and complete text. They are not offered for chats, and a chat sent to one is refused with the reason.
 - **Beside a chat.** A model whose vocabulary holds such marks keeps room for one completion beside the site's chats, and a completion is answered first. When it does not fit beside a running chat, the chat pauses, also in the middle of its answer, and it goes on from where it stood once the completion is done. Where the model has a sliding attention window or a recurrent state, a chat that has begun its answer keeps its place in the context, so the completion waits for it.
 - **Typing on.** The prompt of a completion is kept, also when the editor drops the request, so the next one reads only what was typed and the text after the cursor. On a model that also chats, completions share a quarter of the memory in which the model keeps what it has read, about 1,000 tokens at the default context. Of a longer prompt only the beginning is kept, and the rest is read again each time. One long prompt can fill that memory, and a file completed before it, also another person's, is then read from its start again. The same happens after a long chat has paused for a completion. A model with a sliding attention window or a recurrent state reads its prompt again each time.
-- **Names.** A catalog model answers to its name with the colon or with the dash of the store.
+- **Names.** On both routes a catalog model answers to its name with the colon or with the dash of the store.
 
 Prompts and completions are never written to a log.
 

@@ -121,7 +121,8 @@ mod tests {
             "{refused}"
         );
         anet_test_support::write_gguf_header(&drafter, "dflash", &[]);
-        check_drafter(&header, &drafter).unwrap();
+        let refused = check_drafter(&header, &drafter).unwrap_err().to_string();
+        assert!(refused.contains("block size"), "{refused}");
         std::fs::write(&drafter, b"no model").unwrap();
         let refused = check_drafter(&header, &drafter).unwrap_err().to_string();
         assert!(refused.contains("not a GGUF file"), "{refused}");

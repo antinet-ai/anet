@@ -9,9 +9,10 @@ use anet_trust::Sha256Digest;
 use tracing::{info, warn};
 
 use crate::drafter::{DrafterModel, RunningDrafter};
+use crate::drafter_fit::{drafter_kind, DrafterKind};
 use crate::drafter_plan::{DrafterLeftOut, DrafterSetting, PlannedDrafter};
 use crate::errors::{InitWorkerError, LoadModelError};
-use crate::llm::Model;
+use crate::llm::{self, Model, ModelFiles};
 use crate::memory::ModelShape;
 
 /// Why a drafter that was loaded is there no longer.
@@ -52,6 +53,32 @@ pub struct DrafterReport {
     pub state: DrafterState,
 }
 
+impl DrafterReport {
+    fn of(digest: Sha256Digest, kind: &DrafterKind, state: DrafterState) -> Self {
+        Self {
+            digest,
+            kind: kind.as_str(),
+            block_size: kind.block_size(),
+            state,
+        }
+    }
+
+    /// The report for a model whose drafter is never read here, for
+    /// `reason`; `None` for a bundle without one. A drafter that cannot
+    /// draft for the model is refused all the same.
+    pub fn left_out_of(
+        files: &dyn ModelFiles,
+        reason: DrafterLeftOut,
+    ) -> Result<Option<Self>, LoadModelError> {
+        let Some(file) = files.drafter() else {
+            return Ok(None);
+        };
+        let kind = drafter_kind(&llm::read_header(files)?, &llm::read_drafter_header(file)?)?;
+        let state = DrafterState::LeftOut(reason);
+        Ok(Some(Self::of(file.digest(), &kind, state)))
+    }
+}
+
 #[derive(Debug, Default)]
 enum Held {
     #[default]
@@ -90,12 +117,8 @@ impl DrafterSlot {
         let Some(drafter) = drafter else {
             return Self::default();
         };
-        let report = DrafterReport {
-            digest: drafter.file.digest(),
-            kind: drafter.plan.kind.as_str(),
-            block_size: drafter.plan.kind.block_size(),
-            state: DrafterState::Waiting,
-        };
+        let digest = drafter.file.digest();
+        let report = DrafterReport::of(digest, &drafter.plan.kind, DrafterState::Waiting);
         Self(Arc::new(Mutex::new(Slot {
             held: Held::Planned(drafter),
             report: Some(report),

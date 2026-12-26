@@ -16,6 +16,8 @@ use crate::errors::ServeError;
 use crate::load_plan::plan_chat_load;
 use crate::npu_card::runtime::WithCard;
 use anet_explain::chat::CompletionRequest;
+use anet_explain::drafter_plan::DrafterLeftOut;
+use anet_explain::drafter_slot::DrafterReport;
 use anet_explain::embed::Embedding;
 use anet_explain::errors::LoadModelError;
 use anet_explain::llm::{
@@ -210,8 +212,10 @@ impl WorkerModel {
 
     /// Everything a load does on the service's side (WRK-4), around the
     /// worker's own load.
-    fn establish(&self, bundle: VerifiedBundle) -> Result<Held, ServeError> {
+    fn establish(&self, mut bundle: VerifiedBundle) -> Result<Held, ServeError> {
         let parameters = &self.parameters;
+        let drafter = DrafterReport::left_out_of(&bundle, DrafterLeftOut::WorkerProcesses)?;
+        drop(bundle.take_drafter());
         anet_host::ensure_supported_cpu().map_err(LoadModelError::from)?;
         self.budget
             .check_threads(self.budget.threads())
@@ -257,6 +261,7 @@ impl WorkerModel {
             self.supervisor.release(&connection);
             return Err(error);
         }
+        let facts = facts.with_drafter(drafter);
         let recorded = reservation
             .shrink_to(reserved_bytes)
             .map_err(|_| {

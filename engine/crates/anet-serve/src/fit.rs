@@ -85,7 +85,6 @@ pub struct LoadSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Companions {
     pub projector_tensor_bytes: Option<u64>,
-    pub has_drafter: bool,
 }
 
 /// How the cache of a chat model is kept, or would be (specs/0173,
@@ -244,7 +243,6 @@ impl LoadSettings {
         Ok(CpuLoad {
             shape: ModelShape::from_header(header)?,
             has_experts: anet_gguf::experts::expert_layout(header)?.is_some(),
-            has_drafter: companions.has_drafter,
             weights: CpuWeights::of(&model, self.weight_reading.of_files(file_bytes)),
             projector_tensor_bytes: companions.projector_tensor_bytes,
         })
@@ -327,11 +325,7 @@ impl LoadSettings {
         let shape = ModelShape::from_header(header)?;
         Ok(CacheNeeds {
             full_bytes: peak(CachePrecision::Full)?,
-            eight_bit_bytes: match need_for_full_precision(
-                &shape,
-                companions.has_drafter,
-                self.backend(),
-            ) {
+            eight_bit_bytes: match need_for_full_precision(&shape, self.backend()) {
                 Some(_) => None,
                 None => Some(peak(CachePrecision::EightBit)?),
             },
@@ -362,7 +356,7 @@ impl LoadSettings {
                 // The load decides, so only what fits in no precision it
                 // may choose is refused here.
                 None if self
-                    .may_be_eight_bit(self.cache_precision, header, companions)
+                    .may_be_eight_bit(self.cache_precision, header)
                     .map_err(unreadable)? =>
                 {
                     Some(outlook.needs.least())
@@ -403,7 +397,7 @@ impl LoadSettings {
                 .saturating_add(further_bytes))
         };
         let may_be_eight_bit = |setting| -> Result<bool, MemoryError> {
-            Ok(!pooled && self.may_be_eight_bit(setting, header, companions)?)
+            Ok(!pooled && self.may_be_eight_bit(setting, header)?)
         };
         let full = least_bytes(CachePrecision::Full).map_err(unreadable)?;
         let eight_bit = if may_be_eight_bit(CachePrecisionSetting::EightBit).map_err(unreadable)? {
@@ -444,13 +438,12 @@ impl LoadSettings {
         &self,
         setting: CachePrecisionSetting,
         header: &GgufHeader,
-        companions: Companions,
     ) -> Result<bool, MemoryError> {
         let shape = ModelShape::from_header(header)?;
         let has_experts = header
             .u32(&format!("{}.expert_count", shape.architecture))?
             .is_some_and(|count| count > 0);
-        let need_for_full = need_for_full_precision(&shape, companions.has_drafter, self.backend());
+        let need_for_full = need_for_full_precision(&shape, self.backend());
         Ok(may_be_eight_bit(
             setting,
             ModelKind::of(&shape, has_experts),

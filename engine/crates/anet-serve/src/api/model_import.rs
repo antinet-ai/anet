@@ -63,14 +63,14 @@ fn staged_companions(
     staging: &std::path::Path,
     staged: &[FileEntry],
 ) -> Result<Companions, ServeError> {
-    let has = |name: &str| staged.iter().any(|file| file.name == name);
-    let projector_tensor_bytes = has(PROJECTOR_FILE_NAME)
+    let projector_tensor_bytes = staged
+        .iter()
+        .any(|file| file.name == PROJECTOR_FILE_NAME)
         .then(|| crate::engine::tensor_bytes_of(&staging.join(PROJECTOR_FILE_NAME)))
         .transpose()
         .map_err(|error| refused(format!("{PROJECTOR_FILE_NAME} cannot be read: {error}")))?;
     Ok(Companions {
         projector_tensor_bytes,
-        has_drafter: has(DRAFTER_FILE_NAME),
     })
 }
 

@@ -779,11 +779,17 @@ impl InProcessRuntime {
             Arc::new(model),
             engine_settings,
             Some((Arc::clone(&self.prefix_park), park_tag)),
-        )?;
+        )
+        .map_err(|refusal| record.start_refusal_recorded(refusal))?;
         // A load that cannot be recorded is not handed out (specs/0003,
         // LOG-6).
         record
-            .record_loaded(&facts.with_cache(engine.cache()), None)
+            .record_loaded(
+                &facts
+                    .with_cache(engine.cache())
+                    .with_drafter(engine.drafter()),
+                None,
+            )
             .map_err(LoadModelError::SecurityLog)?;
         Ok(RuntimeModel::Chat(Arc::new(engine)))
     }
@@ -1354,7 +1360,6 @@ fn companions_of(summary: &BundleSummary) -> Result<Companions, anet_explain::er
             .as_deref()
             .map(tensor_bytes_of)
             .transpose()?,
-        has_drafter: summary.drafter_path.is_some(),
     })
 }
 

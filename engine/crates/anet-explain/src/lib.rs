@@ -73,7 +73,7 @@ pub fn send_runtime_logs_to_tracing() {
 #[cfg(test)]
 pub mod test_utils {
     use crate::budget::EngineBudget;
-    use crate::llm::{get_model, ComputeDevice, Model};
+    use crate::llm::{get_model, load_unrecorded, ComputeDevice, LoadRecord, Model};
     use anet_trust::sign::{sign_bundle_directory, BundleSpec};
     use anet_trust::{
         BundleKind, ModelRole, ModelStore, SecurityLog, SecurityLogConfig, SignerKeyPair,
@@ -527,12 +527,62 @@ pub mod test_utils {
     /// context, so the store stays as long as the model.
     pub struct ModelBesideDrafter {
         model: Arc<Model>,
-        _store: TestStore,
+        pub record: LoadRecord,
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "android")),
+            expect(dead_code)
+        )]
+        threads: std::num::NonZeroU32,
+        store: TestStore,
         /// The folder the store lies in, where it is a temporary one.
         _folder: Option<anet_test_support::TempWorkspace>,
     }
 
     impl ModelBesideDrafter {
+        /// Writes over the drafter in the store after it was verified.
+        #[cfg(unix)]
+        pub fn damage_drafter(&self) {
+            use std::os::unix::fs::PermissionsExt;
+
+            let path = self
+                .store
+                .store_root
+                .join("bundles")
+                .join(self.store.digest.to_string())
+                .join(anet_trust::DRAFTER_FILE_NAME);
+            let size = std::fs::metadata(&path).expect("it is in the store").len();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("the test may change its own file");
+            let zeros = vec![0; usize::try_from(size).expect("a small file")];
+            std::fs::write(&path, zeros).expect("the store takes the file");
+        }
+
+        /// The same model with its files read in verified chunks.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        pub fn read_in_chunks(self) -> Self {
+            let bundle = self
+                .store
+                .store
+                .verified_bundle_chunked(self.store.digest)
+                .expect("the bundle verifies");
+            let (model, record) = load_from(&self.store, bundle, self.threads);
+            Self {
+                model,
+                record,
+                ..self
+            }
+        }
+
+        /// What the store's security log holds.
+        pub fn security_log(&self) -> String {
+            std::fs::read_dir(&self.store.log_directory)
+                .expect("the log's folder")
+                .map(|entry| {
+                    std::fs::read_to_string(entry.expect("a log file").path()).unwrap_or_default()
+                })
+                .collect()
+        }
+
         pub fn in_folder(self, folder: anet_test_support::TempWorkspace) -> Self {
             Self {
                 _folder: Some(folder),
@@ -554,24 +604,35 @@ pub mod test_utils {
         drafter: &std::path::Path,
         threads: std::num::NonZeroU32,
     ) -> ModelBesideDrafter {
-        let test_store = signed_store_with(model, &[(drafter, anet_trust::DRAFTER_FILE_NAME)]);
-        let bundle = test_store
+        let store = signed_store_with(model, &[(drafter, anet_trust::DRAFTER_FILE_NAME)]);
+        let bundle = store
             .store
-            .verified_bundle(test_store.digest)
+            .verified_bundle(store.digest)
             .unwrap_or_else(|e| panic!("Failed to verify the bundle with a drafter: {e:?}"));
-        let model = get_model(
-            &test_store.access.product,
+        let (model, record) = load_from(&store, bundle, threads);
+        ModelBesideDrafter {
+            model,
+            record,
+            threads,
+            store,
+            _folder: None,
+        }
+    }
+
+    fn load_from(
+        store: &TestStore,
+        bundle: anet_trust::VerifiedBundle,
+        threads: std::num::NonZeroU32,
+    ) -> (Arc<Model>, LoadRecord) {
+        let (model, record) = load_unrecorded(
+            &store.access.product,
             bundle,
             ComputeDevice::Cpu { repack: true },
             threads,
             &test_budget(),
         )
         .unwrap_or_else(|e| panic!("Failed to load the model with its drafter: {e:?}"));
-        ModelBesideDrafter {
-            model: Arc::new(model),
-            _store: test_store,
-            _folder: None,
-        }
+        (Arc::new(model), record)
     }
 
     pub fn load_test_sliding_window_model() -> Arc<Model> {

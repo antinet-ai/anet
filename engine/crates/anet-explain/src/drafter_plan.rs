@@ -10,7 +10,7 @@ use anet_trust::VerifiedDrafter;
 use crate::drafter_fit::{drafter_kind, DrafterKind};
 use crate::engine_loop::EngineSettings;
 use crate::errors::{BudgetError, InitWorkerError, LoadModelError, MemoryError};
-use crate::llm::{self, ComputeDevice, FlashAttention, ModelFiles, Placement, PlannedDevice};
+use crate::llm::{self, FlashAttention, Placement, PlannedDevice};
 use crate::memory::{self, CachePrecision, ContextLayout, ContextMemory, ModelShape, WindowCells};
 use crate::shared_steps::recurrent_snapshot_bytes;
 
@@ -178,15 +178,6 @@ impl From<PlannedDevice> for DrafterDevice {
 }
 
 impl DrafterDevice {
-    pub(crate) fn of(device: ComputeDevice) -> Result<Self, MemoryError> {
-        Ok(match device {
-            ComputeDevice::Cpu { repack } => Self::Cpu { repack },
-            ComputeDevice::Gpu { .. } => Self::Gpu {
-                device_index: memory::gpu_card()?.device_index,
-            },
-        })
-    }
-
     pub(crate) fn placement(self) -> Placement {
         match self {
             Self::Cpu { .. } => Placement::Cpu,
@@ -364,26 +355,6 @@ fn room_for(needed_bytes: u64, free_bytes: u64) -> Result<(), DrafterLeftOut> {
 pub(crate) struct PlannedDrafter {
     pub(crate) file: VerifiedDrafter,
     pub(crate) plan: DrafterPlan,
-}
-
-/// What the bundle's drafter reserves beside a chat model loaded from
-/// `files` with `settings`, read from the headers alone, or why the site
-/// loads none; `None` for a bundle without one. Refuses a file that cannot
-/// draft for the model.
-pub fn drafter_needs(
-    files: &dyn ModelFiles,
-    device: ComputeDevice,
-    settings: &EngineSettings,
-) -> Result<Option<Result<u64, DrafterLeftOut>>, LoadModelError> {
-    let Some(file) = files.drafter() else {
-        return Ok(None);
-    };
-    let target = llm::read_header(files)?;
-    let device = DrafterDevice::of(device)?;
-    let plan = DrafterPlan::of(&target, file, device)?;
-    let shape = ModelShape::from_header(&target)?;
-    let setting = DrafterSetting::of(&shape, settings, device.placement());
-    Ok(Some(plan.needed_bytes(&shape, &setting)))
 }
 
 #[cfg(test)]

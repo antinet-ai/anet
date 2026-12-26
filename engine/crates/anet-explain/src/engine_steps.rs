@@ -537,6 +537,10 @@ mod block_drafter_tests;
 mod ordinary_drafter_tests;
 
 #[cfg(test)]
+#[path = "engine_drafter_room_tests.rs"]
+mod drafter_room_tests;
+
+#[cfg(test)]
 #[path = "engine_draft_cut_tests.rs"]
 mod draft_cut_tests;
 
