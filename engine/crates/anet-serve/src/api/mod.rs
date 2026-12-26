@@ -10,12 +10,12 @@ mod body;
 pub mod bounds;
 mod bundles;
 mod changes;
+mod companion_import;
 mod completion_answer;
 mod completions;
 mod connected;
 mod connections;
 mod console;
-mod drafter_import;
 mod drafting_status;
 pub(crate) mod editor;
 pub mod embeddings;
@@ -496,7 +496,11 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/v1/models/import/drafter",
-            post(drafter_import::import).layer(DefaultBodyLimit::disable()),
+            post(companion_import::import_drafter).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/models/import/projector",
+            post(companion_import::import_projector).layer(DefaultBodyLimit::disable()),
         )
         .route("/v1/models/{name}", delete(model_removal::remove))
         .route(
@@ -881,6 +885,7 @@ async fn status(
         load: crate::fit::LoadSettings::of(&state.settings(), state.engine.weight_reading()),
         store_free_bytes: free_store_bytes(&state.store),
         model_max_import_bytes: state.settings().model_max_import_bytes,
+        pull_takes: pull_check::PULL_TAKES,
         release: state.process.release,
         build: state.process.build.clone(),
         background: state.process.background,

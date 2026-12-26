@@ -5,7 +5,7 @@
 
 mod common;
 
-use anet_client::{Client, ConnectOptions, DrafterImport, ModelImport, ModelSource};
+use anet_client::{Client, CompanionImport, ConnectOptions, ModelImport, ModelSource};
 use anet_serve::{ServeConfig, WorkerConfig};
 use anet_test_support::{PERSON_PASSWORD, SignedModelSite as Site};
 use anet_trust::{CachePrecisionSetting, ServeSettings, Sha256Digest};
@@ -64,6 +64,8 @@ fn pulled(sha256: &str, drafter: Option<&str>) -> ModelSource {
             url: "https://hub.example/o/small/resolve/1/small.gguf".to_string(),
             sha256: sha256.to_string(),
         }),
+        projector: None,
+        pieces: Vec::new(),
     }
 }
 
@@ -149,9 +151,9 @@ async fn a_stored_model_gets_a_drafter_and_keeps_the_version_before() {
 
     let mut product = running.connect().await;
     answer(&mut product, "Say hello.", 8).await;
-    let addition = DrafterImport {
+    let addition = CompanionImport {
         bundle: before["digest"].as_str().unwrap().to_string(),
-        drafter: site.model_path.clone(),
+        file: site.model_path.clone(),
         source: pulled(&sha256, Some(&sha256)),
     };
     let next = client.import_drafter(&addition).await.unwrap();
@@ -197,7 +199,7 @@ async fn a_stored_model_gets_a_drafter_and_keeps_the_version_before() {
     assert_eq!(listed(&mut client).await["digest"], after["digest"]);
 
     // The bundle that answers now has its drafter.
-    let again = DrafterImport {
+    let again = CompanionImport {
         bundle: after["digest"].as_str().unwrap().to_string(),
         ..addition
     };
@@ -237,9 +239,9 @@ async fn a_drafter_that_was_not_named_is_not_stored() {
     ] {
         let refused = connect_engineer(&site)
             .await
-            .import_drafter(&DrafterImport {
+            .import_drafter(&CompanionImport {
                 bundle: before["digest"].as_str().unwrap().to_string(),
-                drafter: site.model_path.clone(),
+                file: site.model_path.clone(),
                 source,
             })
             .await

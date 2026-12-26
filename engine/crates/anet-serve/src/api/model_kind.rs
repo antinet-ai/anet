@@ -1,10 +1,12 @@
 //! What a GGUF model is, read from its header, so an import or a pull
 //! needs no role named (specs/0149, RRK-1), and neither a reranker without a
 //! usable scoring head (RRK-2) nor a drafter that cannot draft for its model
-//! (specs/0174, DRM-10 and DRM-12) enters the store.
+//! (specs/0174, DRM-10 and DRM-12) nor a projector the runtime cannot open
+//! (specs/0178, WPM-22) enters the store.
 
 use crate::errors::ServeError;
 use anet_explain::drafter_fit::drafter_kind;
+pub use anet_explain::projector_header::ProjectorHeader;
 use anet_explain::rank::RankHead;
 use anet_gguf::GgufHeader;
 use anet_trust::ModelRole;
@@ -94,6 +96,18 @@ pub fn check_drafter_header(model: &GgufHeader, drafter: &GgufHeader) -> Result<
     drafter_kind(model, drafter)
         .map(drop)
         .map_err(|error| refused(format!("the drafter cannot draft for the model: {error}")))
+}
+
+/// WPM-22: whether this release's runtime can open the projector `file`.
+pub fn check_projector(file: &Path) -> Result<ProjectorHeader, ServeError> {
+    let header = anet_gguf::read(file)
+        .map_err(|error| refused(format!("the projector is not a GGUF file: {error}")))?;
+    check_projector_header(&header)
+}
+
+/// As [`check_projector`], for a projector of which only the header arrived.
+pub fn check_projector_header(header: &GgufHeader) -> Result<ProjectorHeader, ServeError> {
+    ProjectorHeader::of(header).map_err(|error| refused(error.to_string()))
 }
 
 fn rank_head(header: &GgufHeader) -> Result<RankHead, ServeError> {

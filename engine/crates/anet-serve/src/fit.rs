@@ -13,10 +13,11 @@ use anet_explain::llm::{FlashAttention, verified_chunk_stream_bytes_for};
 use anet_explain::memory::precision::{
     CPU_BACKEND, CachePrecision, ModelKind, may_be_eight_bit, need_for_full_precision,
 };
+pub use anet_explain::memory::projector_reservation;
 use anet_explain::memory::{
     CacheChoice, ContextUse, CpuLoad, CpuWeights, GpuTraits, LoadEstimate, LoadReservation,
     ModelShape, PrecisionReason, RepackCpu, ServingContext, WeightFiles, gpu_model_reservation,
-    gpu_traits, model_memory, projector_reservation, with_margin,
+    gpu_traits, model_memory, with_margin,
 };
 use anet_gguf::GgufHeader;
 use anet_trust::{CachePrecisionSetting, ServeDevice, ServeSettings};

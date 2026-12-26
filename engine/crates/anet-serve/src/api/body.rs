@@ -2,8 +2,8 @@
 //! (specs/0032, specs/0047 and specs/0067).
 
 use crate::errors::ServeError;
-use anet_trust::FileEntry;
 use anet_trust::digest::Sha256Stream;
+use anet_trust::{FileEntry, Sha256Digest};
 use axum::body::Body;
 use axum::http::HeaderMap;
 use bytes::Bytes;
@@ -69,14 +69,48 @@ pub(super) async fn stage_files(
     staging: &Path,
     files: &[(String, u64)],
 ) -> Result<Vec<FileEntry>, ServeError> {
+    let uncut = CutFile {
+        name: "",
+        piece_sizes: &[],
+    };
+    let (staged, _) = stage_files_cut(reader, staging, files, uncut).await?;
+    Ok(staged)
+}
+
+/// The file of an import that was published in raw pieces (specs/0178,
+/// WPM-12). The sizes add up to the file's.
+pub(super) struct CutFile<'a> {
+    pub name: &'a str,
+    pub piece_sizes: &'a [u64],
+}
+
+/// As `stage_files`, and also answers with the digest of each piece of
+/// `cut`, taken as its bytes pass by.
+pub(super) async fn stage_files_cut(
+    reader: &mut BodyReader,
+    staging: &Path,
+    files: &[(String, u64)],
+    cut: CutFile<'_>,
+) -> Result<(Vec<FileEntry>, Vec<Sha256Digest>), ServeError> {
     let mut staged_entries = Vec::with_capacity(files.len());
+    let mut piece_digests = Vec::with_capacity(cut.piece_sizes.len());
     for (name, size) in files {
         let path = staging.join(name);
         let mut staged = create_staged_file(&path)?;
         let mut hash = Sha256Stream::new();
+        let mut pieces = PieceHashes {
+            sizes: if name == cut.name {
+                cut.piece_sizes
+            } else {
+                &[]
+            },
+            current: Sha256Stream::new(),
+            current_bytes: 0,
+        };
         reader
             .read_exact(*size, name, |piece| {
                 hash.update(piece);
+                pieces.update(piece, &mut piece_digests);
                 staged
                     .write_all(piece)
                     .map_err(ServeError::io("write", &path))
@@ -91,7 +125,38 @@ pub(super) async fn stage_files(
         });
     }
     reader.expect_end().await?;
-    Ok(staged_entries)
+    Ok((staged_entries, piece_digests))
+}
+
+/// The digests of a file's pieces, whose ends fall anywhere in what
+/// arrives.
+struct PieceHashes<'sizes> {
+    /// The pieces that are not finished yet.
+    sizes: &'sizes [u64],
+    current: Sha256Stream,
+    current_bytes: u64,
+}
+
+impl PieceHashes<'_> {
+    fn update(&mut self, mut data: &[u8], finished: &mut Vec<Sha256Digest>) {
+        while let Some((size, further)) = self.sizes.split_first()
+            && !data.is_empty()
+        {
+            let left = size - self.current_bytes;
+            let taken = usize::try_from(left).map_or(data.len(), |left| left.min(data.len()));
+            let (piece, rest) = data.split_at(taken);
+            self.current.update(piece);
+            self.current_bytes += taken as u64;
+            data = rest;
+            if self.current_bytes == *size {
+                let (digest, _) =
+                    std::mem::replace(&mut self.current, Sha256Stream::new()).finish();
+                finished.push(digest);
+                self.current_bytes = 0;
+                self.sizes = further;
+            }
+        }
+    }
 }
 
 /// The request body read in exact amounts, with a bounded wait for each

@@ -10,16 +10,22 @@ mod fetch;
 mod https;
 mod hub;
 mod listing;
+mod projector_choice;
 mod published_name;
 mod reference;
+mod refusal;
+mod sets;
 #[cfg(test)]
 mod test_files;
+mod unfinished;
 
-pub use download::{Progress, download};
+pub use download::{JoinedModel, Progress, already_here, download, download_joined};
 pub use fetch::{Admission, discard};
 pub use https::HttpsClient;
 pub use hub::resolve_hub;
+pub use published_name::model_name;
 pub use reference::ModelReference;
+pub use unfinished::joined_key;
 
 use anet_catalog::{Catalog, CatalogEntry, CatalogError, MachineKind};
 
@@ -56,22 +62,49 @@ impl PinnedFile {
     }
 }
 
-/// Resolves a reference to its pinned files in order, one or every part of a
-/// split model: through the catalog carried in this release, or through the
+/// What a reference stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedModel {
+    /// The model's files in order: one, or every part of a set.
+    pub files: Vec<PinnedFile>,
+    /// Whether the files are pieces of one GGUF file, to be joined byte by
+    /// byte (specs/0178, WPM-8), rather than the parts of a split model.
+    pub are_pieces: bool,
+    pub projector: PublishedProjector,
+}
+
+/// The projector published for a model (specs/0178, WPM-14).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PublishedProjector {
+    None,
+    /// There are some, and none is taken for this reason.
+    NotTaken(String),
+    One {
+        file: PinnedFile,
+        /// Whether it is named after another model, so that its header has
+        /// to show that it fits this one (WPM-15).
+        has_another_name: bool,
+    },
+}
+
+/// Resolves a reference to the model's files: through the catalog carried in this release, or through the
 /// hub's listing for an `hf.co/` reference.
 pub async fn resolve(
     reference: &ModelReference,
     client: &HttpsClient,
-) -> Result<Vec<PinnedFile>, PullError> {
+) -> Result<ResolvedModel, PullError> {
     match reference {
         ModelReference::Catalog { name, tag } => {
             let catalog = Catalog::embedded()?;
-            Ok(pinned_files(catalog.entry(name, tag.as_deref())?))
+            Ok(ResolvedModel {
+                files: pinned_files(catalog.entry(name, tag.as_deref())?),
+                are_pieces: false,
+                projector: PublishedProjector::None,
+            })
         }
-        ModelReference::Hub {
-            repository,
-            quantisation,
-        } => resolve_hub(client, repository, quantisation.as_deref()).await,
+        ModelReference::Hub { repository, label } => {
+            resolve_hub(client, repository, label.as_deref()).await
+        }
     }
 }
 
@@ -167,6 +200,12 @@ pub enum PullError {
     Size { expected: u64, actual: u64 },
     #[error("the download's SHA-256 is {actual}, but {expected} was expected")]
     Digest { expected: String, actual: String },
+    #[error("{piece} is not the piece that was published: {cause}")]
+    WrongPiece {
+        piece: String,
+        #[source]
+        cause: Box<PullError>,
+    },
     #[error("the download is not a GGUF model anet can read: {0}")]
     Header(#[from] anet_gguf::GgufError),
     #[error("the downloaded files are not one model's parts: {0}")]

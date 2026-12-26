@@ -5,7 +5,7 @@
 
 use super::*;
 
-pub(super) fn file(path: &str) -> ListingEntry {
+pub(crate) fn file(path: &str) -> ListingEntry {
     ListingEntry {
         path: path.to_string(),
         kind: "file".to_string(),
@@ -16,43 +16,21 @@ pub(super) fn file(path: &str) -> ListingEntry {
     }
 }
 
-pub(super) fn folder(path: &str) -> ListingEntry {
-    ListingEntry {
-        path: path.to_string(),
-        kind: "directory".to_string(),
-        lfs: None,
-    }
-}
-
 fn listing(paths: &[&str]) -> Vec<ListingEntry> {
     paths.iter().map(|path| file(path)).collect()
 }
 
-fn chosen_paths(chosen: &[&ListingEntry]) -> Vec<String> {
-    chosen.iter().map(|entry| entry.path.clone()).collect()
+fn chosen(listing: &[ListingEntry], label: Option<&str>) -> Vec<String> {
+    let chosen = choose("o/r", listing, label).unwrap();
+    chosen
+        .files
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect()
 }
 
-fn top_level(listing: &[ListingEntry], quantisation: Option<&str>) -> Vec<String> {
-    match choose_top_level("o/r", listing, quantisation).unwrap() {
-        Choice::Files(chosen) => chosen_paths(&chosen),
-        Choice::Folder(folder) => panic!("chose the folder {folder}"),
-    }
-}
-
-fn top_level_error(listing: &[ListingEntry], quantisation: Option<&str>) -> String {
-    choose_top_level("o/r", listing, quantisation)
-        .unwrap_err()
-        .to_string()
-}
-
-fn in_folder(folder: &str, listing: &[ListingEntry], quantisation: Option<&str>) -> Vec<String> {
-    chosen_paths(&choose_in_folder("o/r", folder, listing, quantisation).unwrap())
-}
-
-fn in_folder_error(folder: &str, listing: &[ListingEntry], quantisation: Option<&str>) -> String {
-    choose_in_folder("o/r", folder, listing, quantisation)
-        .unwrap_err()
-        .to_string()
+fn refusal(listing: &[ListingEntry], label: Option<&str>) -> String {
+    choose("o/r", listing, label).unwrap_err().to_string()
 }
 
 #[test]
@@ -63,14 +41,14 @@ fn the_named_quantisation_is_chosen() {
         "mmproj-M-F16.gguf",
         "README.md",
     ]);
-    assert_eq!(top_level(&files, Some("q8_0")), vec!["M-Q8_0.gguf"]);
-    assert_eq!(top_level(&files, None), vec!["M-Q4_K_M.gguf"]);
+    assert_eq!(chosen(&files, Some("q8_0")), vec!["M-Q8_0.gguf"]);
+    assert_eq!(chosen(&files, None), vec!["M-Q4_K_M.gguf"]);
 }
 
 #[test]
 fn a_lone_model_file_needs_no_name() {
     let files = listing(&["gpt-oss-20b-MXFP4.gguf", "mmproj-x.gguf"]);
-    assert_eq!(top_level(&files, None), vec!["gpt-oss-20b-MXFP4.gguf"]);
+    assert_eq!(chosen(&files, None), vec!["gpt-oss-20b-MXFP4.gguf"]);
 }
 
 #[test]
@@ -81,7 +59,7 @@ fn a_missing_quantisation_lists_the_choices() {
         "M-BF16-00001-of-00002.gguf",
         "M-BF16-00002-of-00002.gguf",
     ]);
-    let error = top_level_error(&files, None);
+    let error = refusal(&files, None);
     for choice in ["hf.co/o/r:Q4_0", "hf.co/o/r:Q8_0", "hf.co/o/r:BF16"] {
         assert!(error.contains(choice), "{error} lacks {choice}");
     }
@@ -90,7 +68,7 @@ fn a_missing_quantisation_lists_the_choices() {
 #[test]
 fn two_whole_files_of_one_quantisation_are_refused_by_name() {
     let files = listing(&["M-Q4_K_M.gguf", "N-Q4_K_M.gguf"]);
-    let error = top_level_error(&files, None);
+    let error = refusal(&files, None);
     assert!(
         error.contains("M-Q4_K_M.gguf") && error.contains("N-Q4_K_M.gguf"),
         "{error}"
@@ -103,11 +81,8 @@ fn a_hub_listing_parses() {
         "lfs":{"oid":"9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031","size":639446688,"pointerSize":134}},
         {"type":"directory","oid":"y","size":0,"path":"docs"}]"#;
     let entries: Vec<ListingEntry> = serde_json::from_str(json).unwrap();
-    let Choice::Files(chosen) = choose_top_level("Qwen/Qwen3-0.6B-GGUF", &entries, None).unwrap()
-    else {
-        panic!("chose a folder");
-    };
-    assert_eq!(chosen[0].lfs.as_ref().unwrap().size, 639_446_688);
+    let chosen = choose("Qwen/Qwen3-0.6B-GGUF", &entries, None).unwrap();
+    assert_eq!(chosen.files[0].lfs.as_ref().unwrap().size, 639_446_688);
 }
 
 /// SPL-9: a quantisation published only as a split set is every part of
@@ -126,9 +101,9 @@ fn a_split_set_at_the_top_level_is_every_part_in_order() {
         "M-Q4_K_M-00002-of-00003.gguf",
         "M-Q4_K_M-00003-of-00003.gguf",
     ];
-    assert_eq!(top_level(&files, None), expected);
-    assert_eq!(top_level(&files, Some("Q4_K_M")), expected);
-    assert_eq!(top_level(&files, Some("q8_0")), vec!["M-Q8_0.gguf"]);
+    assert_eq!(chosen(&files, None), expected);
+    assert_eq!(chosen(&files, Some("Q4_K_M")), expected);
+    assert_eq!(chosen(&files, Some("q8_0")), vec!["M-Q8_0.gguf"]);
 }
 
 #[test]
@@ -138,17 +113,17 @@ fn a_whole_file_is_taken_before_a_split_set_of_its_quantisation() {
         "M-Q4_K_M-00002-of-00002.gguf",
         "M-Q4_K_M.gguf",
     ]);
-    assert_eq!(top_level(&files, None), vec!["M-Q4_K_M.gguf"]);
+    assert_eq!(chosen(&files, None), vec!["M-Q4_K_M.gguf"]);
 }
 
 #[test]
 fn a_lone_split_set_needs_no_name_but_a_wrong_name_is_refused() {
     let files = listing(&["M-BF16-00002-of-00002.gguf", "M-BF16-00001-of-00002.gguf"]);
     assert_eq!(
-        top_level(&files, None),
+        chosen(&files, None),
         vec!["M-BF16-00001-of-00002.gguf", "M-BF16-00002-of-00002.gguf"]
     );
-    let error = top_level_error(&files, Some("Q8_0"));
+    let error = refusal(&files, Some("Q8_0"));
     assert!(error.contains("hf.co/o/r:BF16"), "{error}");
 }
 
@@ -158,14 +133,24 @@ fn a_set_missing_a_part_is_refused_naming_the_part() {
         "M-Q4_K_M-00001-of-00003.gguf",
         "M-Q4_K_M-00003-of-00003.gguf",
     ]);
-    let error = top_level_error(&files, None);
+    let error = refusal(&files, None);
     assert!(
         error.contains("lacks M-Q4_K_M-00002-of-00003.gguf, part 2"),
         "{error}"
     );
 
+    let elsewhere = listing(&[
+        "M-Q4_K_M-00001-of-00002.gguf",
+        "x/M-Q4_K_M-00002-of-00002.gguf",
+    ]);
+    let error = refusal(&elsewhere, None);
+    assert!(
+        error.contains("lacks M-Q4_K_M-00002-of-00002.gguf"),
+        "{error}"
+    );
+
     let only_later = listing(&["M-Q4_K_M-00002-of-00002.gguf"]);
-    let error = top_level_error(&only_later, None);
+    let error = refusal(&only_later, None);
     assert!(error.contains("M-Q4_K_M-00001-of-00002.gguf"), "{error}");
 }
 
@@ -176,7 +161,7 @@ fn a_part_listed_twice_is_refused() {
         "M-Q4_K_M-00002-of-00002.gguf",
         "M-Q4_K_M-00002-of-00002.gguf",
     ]);
-    let error = top_level_error(&files, None);
+    let error = refusal(&files, None);
     assert!(
         error.contains("part 2") && error.contains("twice"),
         "{error}"
@@ -192,7 +177,7 @@ fn two_matching_sets_are_refused_naming_both() {
         "M-Q4_K_M-00002-of-00003.gguf",
         "M-Q4_K_M-00003-of-00003.gguf",
     ]);
-    let error = top_level_error(&other_count, None);
+    let error = refusal(&other_count, None);
     assert!(
         error.contains("M-Q4_K_M-*-of-00002.gguf") && error.contains("M-Q4_K_M-*-of-00003.gguf"),
         "{error}"
@@ -204,7 +189,7 @@ fn two_matching_sets_are_refused_naming_both() {
         "N-Q4_K_M-00001-of-00002.gguf",
         "N-Q4_K_M-00002-of-00002.gguf",
     ]);
-    let error = top_level_error(&other_prefix, Some("Q4_K_M"));
+    let error = refusal(&other_prefix, Some("Q4_K_M"));
     assert!(error.contains("more than one Q4_K_M model"), "{error}");
 }
 
@@ -214,20 +199,16 @@ fn a_set_of_more_than_64_parts_is_refused() {
         .map(|part| format!("M-Q4_K_M-{part:05}-of-00065.gguf"))
         .collect();
     let files: Vec<ListingEntry> = names.iter().map(|name| file(name)).collect();
-    let error = top_level_error(&files, None);
-    assert!(error.contains("at most 64"), "{error}");
+    let error = refusal(&files, None);
+    assert!(error.contains("anet takes 1 to 64"), "{error}");
 }
 
 #[test]
 fn a_part_whose_name_could_change_the_url_is_refused() {
     for paths in [
         vec![
-            "M-Q4_K_M-00001-of-00002.gguf",
-            "x/M-Q4_K_M-00002-of-00002.gguf",
-        ],
-        vec![
             "../M-Q4_K_M-00001-of-00002.gguf",
-            "M-Q4_K_M-00002-of-00002.gguf",
+            "../M-Q4_K_M-00002-of-00002.gguf",
         ],
         vec![
             ".M-Q4_K_M-00001-of-00002.gguf",
@@ -240,7 +221,7 @@ fn a_part_whose_name_could_change_the_url_is_refused() {
         vec!["../M-Q4_K_M.gguf"],
         vec!["M?x=-Q4_K_M.gguf"],
     ] {
-        let error = top_level_error(&listing(&paths), None);
+        let error = refusal(&listing(&paths), None);
         assert!(
             error.contains("not a plain file name"),
             "{paths:?}: {error}"
@@ -250,82 +231,57 @@ fn a_part_whose_name_could_change_the_url_is_refused() {
 
 #[test]
 fn entries_that_are_not_files_are_never_chosen() {
-    let entries = vec![folder("M-Q4_K_M.gguf"), file("M-Q8_0.gguf")];
-    assert_eq!(top_level(&entries, None), vec!["M-Q8_0.gguf"]);
+    let entries = vec![
+        ListingEntry {
+            kind: "directory".to_string(),
+            ..file("M-Q4_K_M.gguf")
+        },
+        file("M-Q8_0.gguf"),
+    ];
+    assert_eq!(chosen(&entries, None), vec!["M-Q8_0.gguf"]);
 }
 
 /// A repository that keeps each quantisation's parts in a folder named
-/// after it: the top level names the folder, and the folder's listing
-/// names the parts.
+/// after it.
 #[test]
 fn a_quantisation_folder_is_chosen_when_the_top_level_has_no_match() {
-    let top = vec![
-        file("M-Q2_K.gguf"),
-        folder("Q4_K_M"),
-        folder("Q8_0"),
-        file("README.md"),
+    let files = listing(&[
+        "M-Q2_K.gguf",
+        "Q4_K_M/M-Q4_K_M-00002-of-00002.gguf",
+        "Q4_K_M/M-Q4_K_M-00001-of-00002.gguf",
+        "q8_0/model.gguf",
+        "README.md",
+    ]);
+    let parts = [
+        "Q4_K_M/M-Q4_K_M-00001-of-00002.gguf",
+        "Q4_K_M/M-Q4_K_M-00002-of-00002.gguf",
     ];
-    for (quantisation, expected) in [(None, "Q4_K_M"), (Some("q8_0"), "Q8_0")] {
-        match choose_top_level("o/r", &top, quantisation).unwrap() {
-            Choice::Folder(found) => assert_eq!(found, expected),
-            Choice::Files(chosen) => panic!("chose {:?}", chosen_paths(&chosen)),
-        }
-    }
-    let lower = vec![folder("q4_k_m"), file("M-Q2_K.gguf")];
-    assert!(matches!(
-        choose_top_level("o/r", &lower, Some("Q4_K_M")).unwrap(),
-        Choice::Folder("q4_k_m")
-    ));
+    assert_eq!(chosen(&files, None), parts);
+    assert_eq!(chosen(&files, Some("q4_k_m")), parts);
+    assert_eq!(chosen(&files, Some("Q8_0")), ["q8_0/model.gguf"]);
 }
 
 #[test]
 fn a_top_level_match_is_taken_before_a_folder() {
-    let top = vec![folder("Q4_K_M"), file("M-Q4_K_M.gguf")];
-    assert_eq!(top_level(&top, None), vec!["M-Q4_K_M.gguf"]);
+    let files = listing(&["Q4_K_M/M-Q4_K_M.gguf", "M-Q4_K_M.gguf"]);
+    assert_eq!(chosen(&files, None), ["M-Q4_K_M.gguf"]);
 }
 
 #[test]
 fn two_folders_of_one_quantisation_are_refused() {
-    let top = vec![folder("Q4_K_M"), folder("q4_k_m")];
-    let error = top_level_error(&top, None);
+    let files = listing(&["Q4_K_M/m.gguf", "q4_k_m/m.gguf"]);
+    let error = refusal(&files, None);
     assert!(error.contains("more than one Q4_K_M folder"), "{error}");
 }
 
 #[test]
-fn a_set_in_a_quantisation_folder_is_every_part_in_order() {
-    let files = listing(&[
-        "Q4_K_M/M-Q4_K_M-00002-of-00002.gguf",
-        "Q4_K_M/M-Q4_K_M-00001-of-00002.gguf",
-    ]);
-    let expected = vec![
-        "Q4_K_M/M-Q4_K_M-00001-of-00002.gguf",
-        "Q4_K_M/M-Q4_K_M-00002-of-00002.gguf",
-    ];
-    assert_eq!(in_folder("Q4_K_M", &files, None), expected);
-    assert_eq!(in_folder("Q4_K_M", &files, Some("Q4_K_M")), expected);
-}
-
-/// A folder such as `UD-Q4_K_XL` whose files end in a shorter name: the
-/// folder already names the quantisation, so its only model is taken.
-#[test]
-fn a_folders_only_model_is_taken_whatever_its_files_are_named() {
-    let files = listing(&[
-        "UD-Q4_K_XL/M-UD-Q4_K_XL-00001-of-00002.gguf",
-        "UD-Q4_K_XL/M-UD-Q4_K_XL-00002-of-00002.gguf",
-    ]);
-    assert_eq!(in_folder("UD-Q4_K_XL", &files, Some("UD-Q4_K_XL")).len(), 2);
-    let whole = listing(&["Q4_K_M/model.gguf"]);
-    assert_eq!(in_folder("Q4_K_M", &whole, None), vec!["Q4_K_M/model.gguf"]);
-}
-
-#[test]
 fn a_folder_with_several_models_and_no_match_is_refused() {
-    let files = listing(&["Q4_K_M/a.gguf", "Q4_K_M/b.gguf"]);
-    let error = in_folder_error("Q4_K_M", &files, None);
+    let files = listing(&["Q4_K_M/a-Q8_0.gguf", "Q4_K_M/b.gguf"]);
+    let error = refusal(&files, None);
     assert!(error.contains("o/r's folder Q4_K_M"), "{error}");
+    assert!(error.contains("hf.co/o/r:Q4_K_M/Q8_0"), "{error}");
 
-    let empty = vec![file("Q4_K_M/README.md")];
-    let error = in_folder_error("Q4_K_M", &empty, None);
+    let error = refusal(&[file("Q4_K_M/README.md")], None);
     assert!(error.contains("holds no GGUF model file"), "{error}");
 }
 
@@ -335,53 +291,94 @@ fn a_set_missing_a_part_in_a_folder_is_refused_naming_the_part() {
         "Q4_K_M/M-Q4_K_M-00001-of-00003.gguf",
         "Q4_K_M/M-Q4_K_M-00002-of-00003.gguf",
     ]);
-    let error = in_folder_error("Q4_K_M", &files, None);
+    let error = refusal(&files, None);
     assert!(
-        error.contains("lacks M-Q4_K_M-00003-of-00003.gguf"),
+        error.contains("lacks Q4_K_M/M-Q4_K_M-00003-of-00003.gguf"),
         "{error}"
     );
 }
 
-/// A folder's listing that holds a file outside the folder, deeper in it,
-/// or under a folder whose name only starts with the same letters, is not
-/// that folder's listing.
+/// WPM-6: at any depth, for files, sets and folders.
 #[test]
-fn a_folder_listing_that_reaches_outside_the_folder_is_refused() {
+fn a_nested_path_that_could_change_the_url_is_refused() {
     for path in [
-        "M-Q4_K_M-00001-of-00002.gguf",
-        "Q8_0/M-Q4_K_M-00001-of-00002.gguf",
-        "Q4_K_M/../M-Q4_K_M-00001-of-00002.gguf",
-        "Q4_K_M/sub/M-Q4_K_M-00001-of-00002.gguf",
-        "Q4_K_Mx/M-Q4_K_M-00001-of-00002.gguf",
-        "Q4_K_M//M-Q4_K_M-00001-of-00002.gguf",
+        "../a/M-Q4_K_M.gguf",
+        "a/../M-Q4_K_M.gguf",
+        "a//M-Q4_K_M.gguf",
+        "/a/M-Q4_K_M.gguf",
+        "a b/c/M-Q4_K_M.gguf",
+        "a/M%2e-Q4_K_M.gguf",
+        "a/.M-Q4_K_M.gguf",
+        "a/M?x=-Q4_K_M.gguf",
     ] {
-        let files = listing(&[path, "Q4_K_M/M-Q4_K_M-00002-of-00002.gguf"]);
-        let error = in_folder_error("Q4_K_M", &files, None);
-        assert!(
-            error.contains("the listing of Q4_K_M holds"),
-            "{path}: {error}"
-        );
+        let error = refusal(&[file(path)], None);
+        assert!(error.contains("not a plain"), "{path}: {error}");
     }
 }
 
 #[test]
-fn a_part_in_a_folder_whose_name_could_change_the_url_is_refused() {
-    for name in [
-        ".M-Q4_K_M-00001-of-00002.gguf",
-        "M%2e-Q4_K_M-00001-of-00002.gguf",
-    ] {
-        let first = format!("Q4_K_M/{name}");
-        let second = format!("Q4_K_M/{}", name.replace("00001-of", "00002-of"));
-        let files = listing(&[&first, &second]);
-        let error = in_folder_error("Q4_K_M", &files, None);
-        assert!(error.contains("not a plain file name"), "{name}: {error}");
-    }
+fn raw_pieces_are_one_file_in_order() {
+    let files = listing(&[
+        "M.Q4_K_M.gguf.part2of2",
+        "M.Q4_K_M.gguf.part1of2",
+        "M.Q8_0.gguf.part00001-of-00002",
+        "M.Q8_0.gguf.part00002-of-00002",
+        "M.Q2_K.gguf",
+    ]);
+    let pieces = choose("o/r", &files, None).unwrap();
+    assert!(pieces.are_pieces);
+    assert_eq!(
+        chosen(&files, None),
+        ["M.Q4_K_M.gguf.part1of2", "M.Q4_K_M.gguf.part2of2"]
+    );
+    assert_eq!(chosen(&files, Some("Q8_0")).len(), 2);
+    assert!(!choose("o/r", &files, Some("Q2_K")).unwrap().are_pieces);
+
+    let whole_beside = listing(&["M.gguf.part1of2", "M.gguf.part2of2", "M.gguf"]);
+    assert_eq!(chosen(&whole_beside, None), ["M.gguf"]);
 }
 
+/// WPM-9.
 #[test]
-fn a_folder_that_is_not_a_plain_name_is_refused() {
-    for name in ["..", "a/b", ".hidden", "Q4%2FK"] {
-        let error = in_folder_error(name, &[], None);
-        assert!(error.contains("not a plain folder name"), "{name}: {error}");
+fn raw_pieces_that_are_not_one_whole_file_are_refused() {
+    let many: Vec<String> = (1..=65)
+        .map(|piece| format!("M-Q4_K_M.gguf.part{piece}of65"))
+        .collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    for (paths, expected) in [
+        (
+            vec!["M-Q4_K_M.gguf.part1of3", "M-Q4_K_M.gguf.part3of3"],
+            "lacks M-Q4_K_M.gguf.part2of3",
+        ),
+        (
+            vec![
+                "M-Q4_K_M.gguf.part1of2",
+                "M-Q4_K_M.gguf.part01of2",
+                "M-Q4_K_M.gguf.part2of2",
+            ],
+            "part 1 of M-Q4_K_M.gguf.part*of2 is listed twice",
+        ),
+        (
+            vec![
+                "M-Q4_K_M.gguf.part1of2",
+                "M-Q4_K_M.gguf.part2of2",
+                "M-Q4_K_M.gguf.part3of2",
+            ],
+            "a number outside it",
+        ),
+        (vec!["M-Q4_K_M.gguf.part1of1"], "anet takes 2 to 64"),
+        (vec!["M-Q4_K_M.gguf.part0of0"], "anet takes 2 to 64"),
+        (many, "anet takes 2 to 64"),
+        (
+            vec![
+                "M-Q4_K_M.gguf.part1of2",
+                "M-Q4_K_M.gguf.part2of2",
+                "M-Q4_K_M.gguf.part1of3",
+            ],
+            "more than one Q4_K_M model",
+        ),
+    ] {
+        let error = refusal(&listing(&paths), None);
+        assert!(error.contains(expected), "{paths:?}: {error}");
     }
 }

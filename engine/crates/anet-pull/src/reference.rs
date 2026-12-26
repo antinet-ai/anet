@@ -1,4 +1,5 @@
 use crate::PullError;
+use crate::published_name::is_plain_path;
 use anet_catalog::{is_catalog_word, is_hub_word};
 
 /// What a person typed after `anet pull`.
@@ -6,10 +7,11 @@ use anet_catalog::{is_catalog_word, is_hub_word};
 pub enum ModelReference {
     /// `qwen3` or `qwen3:4b`, resolved through the signed catalog.
     Catalog { name: String, tag: Option<String> },
-    /// `hf.co/<owner>/<repository>[:<quantisation>]`.
+    /// `hf.co/<owner>/<repository>[:[<folder>/]<quantisation>]`.
     Hub {
         repository: String,
-        quantisation: Option<String>,
+        /// The words after the repository, each checked to be a plain name.
+        label: Option<String>,
     },
 }
 
@@ -55,7 +57,7 @@ impl ModelReference {
 }
 
 fn parse_hub(rest: &str) -> Result<ModelReference, PullError> {
-    let (repository, quantisation) = split_tag(rest);
+    let (repository, label) = split_tag(rest);
     let mut parts = repository.split('/');
     let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
         return Err(PullError::Reference(format!(
@@ -69,16 +71,16 @@ fn parse_hub(rest: &str) -> Result<ModelReference, PullError> {
             )));
         }
     }
-    if let Some(quantisation) = quantisation
-        && !is_hub_word(quantisation)
+    if let Some(label) = label
+        && !is_plain_path(label)
     {
         return Err(PullError::Reference(format!(
-            "{quantisation:?} is not a quantisation name such as Q4_K_M"
+            "{label:?} is not a quantisation name such as Q4_K_M, or one after its folder such as folder/Q4_K_M"
         )));
     }
     Ok(ModelReference::Hub {
         repository: repository.to_string(),
-        quantisation: quantisation.map(str::to_string),
+        label: label.map(str::to_string),
     })
 }
 
@@ -115,7 +117,7 @@ mod tests {
     fn hub_references_parse_in_every_spelling() {
         let expected = ModelReference::Hub {
             repository: "LiquidAI/LFM2-8B-A1B-GGUF".to_string(),
-            quantisation: Some("Q4_K_M".to_string()),
+            label: Some("Q4_K_M".to_string()),
         };
         for text in [
             "hf.co/LiquidAI/LFM2-8B-A1B-GGUF:Q4_K_M",
@@ -126,6 +128,18 @@ mod tests {
         }
     }
 
+    /// WPM-3: folders before the last word.
+    #[test]
+    fn a_label_may_name_the_models_folder() {
+        assert_eq!(
+            ModelReference::parse("hf.co/o/r:models/chat/Q4_K_M").unwrap(),
+            ModelReference::Hub {
+                repository: "o/r".to_string(),
+                label: Some("models/chat/Q4_K_M".to_string()),
+            }
+        );
+    }
+
     #[test]
     fn names_that_would_change_a_url_are_refused() {
         for text in [
@@ -134,6 +148,11 @@ mod tests {
             "hf.co/owner/re%2fpo",
             "hf.co/../repo",
             "hf.co/owner/repo:Q4?x=1",
+            "hf.co/owner/repo:",
+            "hf.co/owner/repo:/Q4_K_M",
+            "hf.co/owner/repo:a//Q4_K_M",
+            "hf.co/owner/repo:../Q4_K_M",
+            "hf.co/owner/repo:folder/",
             "Qwen3",
             "qwen3:4B",
             "owner/repo",

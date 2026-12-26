@@ -1,6 +1,9 @@
 //! What a published GGUF file's or folder's name says about it (specs/0154,
-//! SPL-13, SPL-14). Names come from outside and only choose among files; the
+//! SPL-13, SPL-14; specs/0178). Names come from outside and only choose among files; the
 //! header checks after the download decide what a file is.
+
+use anet_catalog::is_hub_word;
+use anet_gguf::split::split_part_name;
 
 /// How a name answers the quantisation a reference asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,10 +67,59 @@ pub(crate) fn file_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
-pub(crate) fn name_in_folder<'path>(path: &'path str, folder: &str) -> Option<&'path str> {
-    path.strip_prefix(folder)?
-        .strip_prefix('/')
-        .filter(|name| !name.contains('/'))
+/// A model file's name without `.gguf` and the numbers of a set.
+pub fn model_name(name: &str) -> &str {
+    piece_name(name)
+        .map(|piece| piece.model)
+        .or_else(|| split_part_name(name).map(|part| part.prefix))
+        .or_else(|| name.strip_suffix(".gguf"))
+        .unwrap_or(name)
+}
+
+/// The folders a listed file lies in, empty at the top level.
+pub(crate) fn folder_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// Whether each word of a path can stand in a URL as it is (specs/0178,
+/// WPM-6).
+pub(crate) fn is_plain_path(path: &str) -> bool {
+    path.split('/').all(is_hub_word)
+}
+
+/// What the name of a raw piece says (specs/0178, WPM-8).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PieceName<'name> {
+    /// The model's name without `.gguf`.
+    pub(crate) model: &'name str,
+    pub(crate) number: u32,
+    pub(crate) count: u32,
+}
+
+/// Reads `<model>.gguf.part<N>of<M>` and `<model>.gguf.part<N>-of-<M>`;
+/// `None` for any other name. The numbers are taken as they stand.
+pub(crate) fn piece_name(name: &str) -> Option<PieceName<'_>> {
+    const WORD: &str = "part";
+    const MOST_DIGITS: usize = 5;
+    let number = |digits: &str| -> Option<u32> {
+        let is_number = (1..=MOST_DIGITS).contains(&digits.len())
+            && digits.bytes().all(|byte| byte.is_ascii_digit());
+        is_number.then(|| digits.parse().ok()).flatten()
+    };
+    let (file, ending) = name.rsplit_once('.')?;
+    let model = file.strip_suffix(".gguf").filter(|name| !name.is_empty())?;
+    let (word, numbers) = ending.split_at_checked(WORD.len())?;
+    if !word.eq_ignore_ascii_case(WORD) {
+        return None;
+    }
+    let (piece, count) = numbers
+        .split_once("-of-")
+        .or_else(|| numbers.split_once("of"))?;
+    Some(PieceName {
+        model,
+        number: number(piece)?,
+        count: number(count)?,
+    })
 }
 
 pub(crate) fn is_projector(name: &str) -> bool {
@@ -122,6 +174,34 @@ mod tests {
             ("M-", None),
         ] {
             assert_eq!(quantisation_of(name).as_deref(), expected, "{name}");
+        }
+    }
+
+    /// WPM-8: both spellings published, in either case and with zeros.
+    #[test]
+    fn a_raw_piece_is_told_by_its_ending() {
+        for (name, expected) in [
+            ("M.Q4_K_M.gguf.part1of2", Some(("M.Q4_K_M", 1, 2))),
+            ("M.gguf.PART02of07", Some(("M", 2, 7))),
+            ("M.gguf.part00001-of-00040", Some(("M", 1, 40))),
+            ("M.gguf.part9of2", Some(("M", 9, 2))),
+            ("M.gguf.part1", None),
+            ("M.gguf.part1of", None),
+            ("M.gguf.part+1of2", None),
+            ("M.gguf.part1of123456", None),
+            ("M.gguf.par", None),
+            ("M.gguf.pa\u{e9}t1of2", None),
+            ("M.gguf-split-a", None),
+            ("M.bin.part1of2", None),
+            (".gguf.part1of2", None),
+            ("M.gguf", None),
+        ] {
+            let expected = expected.map(|(model, number, count)| PieceName {
+                model,
+                number,
+                count,
+            });
+            assert_eq!(piece_name(name), expected, "{name}");
         }
     }
 

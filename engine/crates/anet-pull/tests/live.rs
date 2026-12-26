@@ -30,7 +30,12 @@ async fn a_real_model_is_pulled_and_checked() {
     let text = std::env::var("ANET_TEST_PULL_REFERENCE").expect("ANET_TEST_PULL_REFERENCE");
     let reference = ModelReference::parse(&text).unwrap();
     let client = HttpsClient::new().unwrap();
-    let pinned = resolve(&reference, &client).await.unwrap();
+    let resolved = resolve(&reference, &client).await.unwrap();
+    assert!(
+        !resolved.are_pieces,
+        "name a model that is not in raw pieces"
+    );
+    let pinned = resolved.files;
     assert!(
         pinned
             .iter()
@@ -88,7 +93,34 @@ async fn a_real_model_is_pulled_and_checked() {
     }
 }
 
-/// specs/0154, SPL-13, SPL-14: references to published repositories, one for
+/// specs/0178, WPM-1: a repository whose listing comes in several parts, and
+/// the projector beside a published vision model.
+#[tokio::test]
+#[ignore = "needs the network"]
+async fn long_listings_and_projectors_resolve() {
+    let client = HttpsClient::new().unwrap();
+    let resolved = async |text: &str| {
+        let reference = ModelReference::parse(text).unwrap();
+        resolve(&reference, &client).await
+    };
+    let error = resolved("hf.co/MonsterMMORPG/Wan_GGUF:NO_SUCH_LABEL")
+        .await
+        .unwrap_err();
+    eprintln!("{error}");
+    assert!(matches!(error, PullError::NoSuchFile(_)), "{error}");
+    let vision = resolved("hf.co/ggml-org/SmolVLM-500M-Instruct-GGUF:Q8_0")
+        .await
+        .unwrap();
+    match vision.projector {
+        anet_pull::PublishedProjector::One {
+            file,
+            has_another_name: false,
+        } => assert_eq!(file.file, "mmproj-SmolVLM-500M-Instruct-Q8_0.gguf"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// specs/0154, SPL-13, SPL-14; specs/0178: references to published repositories, one for
 /// each layout, resolve to the model's files. Reads the hub's listings and
 /// downloads no model.
 #[tokio::test]
@@ -121,9 +153,24 @@ async fn published_layouts_resolve_to_the_model() {
             "Inkling-2-Mini-UD-IQ1_M.gguf",
             1,
         ),
+        (
+            "hf.co/huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF:BF16",
+            "unsloth/BF16/Qwen4-35B-A3B-BF16-00001-of-00003.gguf",
+            3,
+        ),
+        (
+            "hf.co/ggml-org/models-moved:tinyllamas/split/stories15M-q8_0",
+            "tinyllamas/split/stories15M-q8_0-00001-of-00003.gguf",
+            3,
+        ),
+        (
+            "hf.co/mradermacher/MiroThinker-1.7-GGUF:Q8_0",
+            "MiroThinker-1.7.Q8_0.gguf.part1of6",
+            6,
+        ),
     ] {
         let reference = ModelReference::parse(text).unwrap();
-        let pinned = resolve(&reference, &client).await.unwrap();
+        let pinned = resolve(&reference, &client).await.unwrap().files;
         eprintln!("{text}: {} file(s), first {}", pinned.len(), pinned[0].file);
         assert_eq!(pinned[0].file, first_file, "{text}");
         assert_eq!(pinned.len(), parts, "{text}");

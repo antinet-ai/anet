@@ -678,3 +678,32 @@ pub fn write_gguf_header(path: &Path, architecture: &str, numbers: &[(&str, u32)
     }
     std::fs::write(path, file).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
+
+/// Writes the header of a vision projector of `projector_type`, with no
+/// tensor, for a test that imports one and never loads it.
+pub fn write_projector_header(path: &Path, projector_type: &str) {
+    const VERSION: u32 = 3;
+    const TRUTH: u32 = 7;
+    const TEXT: u32 = 8;
+    let sized = |text: &str| {
+        let mut bytes = (text.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(text.as_bytes());
+        bytes
+    };
+    let mut file = b"GGUF".to_vec();
+    file.extend(VERSION.to_le_bytes());
+    file.extend(0u64.to_le_bytes());
+    file.extend(3u64.to_le_bytes());
+    for (key, value) in [
+        ("general.architecture", "clip"),
+        ("clip.projector_type", projector_type),
+    ] {
+        file.extend(sized(key));
+        file.extend(TEXT.to_le_bytes());
+        file.extend(sized(value));
+    }
+    file.extend(sized("clip.has_vision_encoder"));
+    file.extend(TRUTH.to_le_bytes());
+    file.push(1);
+    std::fs::write(path, file).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}

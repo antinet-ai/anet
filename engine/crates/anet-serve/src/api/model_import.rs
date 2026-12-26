@@ -3,7 +3,8 @@
 //! JSON description; the service stages them privately, signs the bundle
 //! with the site key and imports it. No path a caller names is read.
 
-use super::body::{read_import_description, stage_files};
+use super::body::{CutFile, read_import_description, stage_files, stage_files_cut};
+use super::pull_check::{self, Companion};
 use super::types::{ImportResponse, ModelImportDescription};
 use super::{AppState, import_role, validate_model_name};
 use crate::board::ports::{PORTS_FILE, parse_ports};
@@ -280,6 +281,12 @@ pub(super) fn fuzz_description(body: &[u8], max_total_bytes: u64) {
         if let Ok(role) = role {
             let _ = staged_files(&description, &role, max_total_bytes);
         }
+        if let Some(source) = &description.source {
+            pull_check::fuzz_source(
+                source,
+                description.files.first().map_or(0, |file| file.size),
+            );
+        }
     }
 }
 
@@ -315,7 +322,7 @@ pub(super) async fn import(
     };
     let source = description.source.clone();
     if let Some(source) = &source
-        && let Err(error) = super::pull_check::check_allowed(source, &settings)
+        && let Err(error) = pull_check::check_allowed(source, &settings)
     {
         record_pull(&state, &session, source, &description.name, Err(&error))?;
         return Err(error.into());
@@ -333,7 +340,23 @@ pub(super) async fn import(
     let role_from_header = description.role.is_none() && !for_board;
     let requested_version = description.version;
     let outcome = async {
-        let staged_entries = stage_files(&mut reader, staging.path(), &files).await?;
+        let staged_entries = match &source {
+            Some(source) if !source.pieces.is_empty() => {
+                let model_bytes = files
+                    .iter()
+                    .find(|(name, _)| *name == entry)
+                    .map_or(0, |(_, size)| *size);
+                let cut = CutFile {
+                    name: &entry,
+                    piece_sizes: &pull_check::piece_sizes(source, model_bytes)?,
+                };
+                let (staged, pieces) =
+                    stage_files_cut(&mut reader, staging.path(), &files, cut).await?;
+                pull_check::check_pieces(&pieces, source)?;
+                staged
+            }
+            _ => stage_files(&mut reader, staging.path(), &files).await?,
+        };
         let staged_directory = staging.path().to_path_buf();
         let session_for_import = session.clone();
         let pulled = source.clone();
@@ -372,12 +395,14 @@ pub(super) async fn import(
                 .map(|(path, _)| path.as_path())
                 .collect::<Vec<_>>();
             if let Some(pulled) = &pulled {
-                super::pull_check::check_pulled_drafter(pulled, &staged_entries)?;
+                for companion in [Companion::Drafter, Companion::Projector] {
+                    pull_check::check_pulled_companion(companion, pulled, &staged_entries)?;
+                }
                 let checked = staged_parts
                     .iter()
                     .map(|(path, sha256)| (path.as_path(), *sha256))
                     .collect::<Vec<_>>();
-                let header_role = super::pull_check::check_staged(
+                let header_role = pull_check::check_staged(
                     &checked,
                     pulled,
                     staged_companions(&staged_directory, &staged_entries)?,
@@ -411,6 +436,13 @@ pub(super) async fn import(
                     &super::model_kind::read_model_header(&staged_paths)?,
                     &staged_directory.join(DRAFTER_FILE_NAME),
                 )?;
+            }
+            let projector = staged_directory.join(PROJECTOR_FILE_NAME);
+            if staged_entries
+                .iter()
+                .any(|file| file.name == PROJECTOR_FILE_NAME)
+            {
+                super::model_kind::check_projector(&projector)?;
             }
             if for_board {
                 let ports_path = staged_directory.join(PORTS_FILE);
@@ -486,7 +518,7 @@ pub(super) async fn import(
 pub(super) fn record_pull(
     state: &AppState,
     session: &anet_trust::Session,
-    source: &super::pull_check::PullSource,
+    source: &pull_check::PullSource,
     name: &str,
     outcome: Result<String, &ServeError>,
 ) -> Result<(), ServeError> {
@@ -505,6 +537,22 @@ pub(super) fn record_pull(
             .field("drafter_url", drafter.url.as_str())
             .field("drafter_sha256", drafter.sha256.as_str()),
         None => event,
+    };
+    let event = match &source.projector {
+        Some(projector) => event
+            .field("projector_url", projector.url.as_str())
+            .field("projector_sha256", projector.sha256.as_str()),
+        None => event,
+    };
+    let event = if source.pieces.is_empty() {
+        event
+    } else {
+        let pieces: Vec<String> = source
+            .pieces
+            .iter()
+            .map(|piece| format!("{} {} {}", piece.sha256, piece.size, piece.url))
+            .collect();
+        event.field("joined_by_the_pull_from", pieces.join("\n"))
     };
     let event = match outcome {
         Ok(bundle) => event.field("bundle", bundle),

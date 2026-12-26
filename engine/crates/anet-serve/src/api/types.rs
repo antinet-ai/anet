@@ -393,6 +393,10 @@ pub struct ModelDescriptionFields {
     pub quantization: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_length: Option<u32>,
+    /// By which `anet pull` tells whether a projector fits a stored model
+    /// (specs/0178, WPM-15).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedding_length: Option<u32>,
 }
 
 impl From<anet_gguf::ModelDescription> for ModelDescriptionFields {
@@ -403,6 +407,7 @@ impl From<anet_gguf::ModelDescription> for ModelDescriptionFields {
             parameters: description.parameters,
             quantization: description.quantization,
             context_length: description.context_length,
+            embedding_length: description.embedding_length,
         }
     }
 }
@@ -515,6 +520,9 @@ pub struct StatusResponse {
     pub store_free_bytes: Option<u64>,
     /// The most bytes the files of one imported model may have.
     pub model_max_import_bytes: u64,
+    /// What a pull may bring beside or instead of whole model files
+    /// (specs/0178, WPM-25); a service from before it names nothing.
+    pub pull_takes: [&'static str; 2],
     /// The signed release the service runs from; `None` for a development
     /// build (specs/0156, CMD-15).
     pub release: Option<u64>,

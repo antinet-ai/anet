@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 
 const IMPORT_PATH: &str = "/v1/models/import";
 const DRAFTER_IMPORT_PATH: &str = "/v1/models/import/drafter";
+const PROJECTOR_IMPORT_PATH: &str = "/v1/models/import/projector";
 const DESCRIPTION_LENGTH_HEADER: &str = "x-anet-model-header-bytes";
 const MODEL_FILE: &str = "model.gguf";
 const PROJECTOR_FILE: &str = "mmproj.gguf";
@@ -70,11 +71,25 @@ pub struct ModelSource {
     pub parts: Vec<ModelSourcePart>,
     /// The drafter pulled with the model (specs/0174, DRM-20).
     pub drafter: Option<ModelSourcePart>,
+    /// The projector that goes with the model (specs/0178, WPM-23).
+    pub projector: Option<ModelSourcePart>,
+    /// The raw pieces that were joined into the model file, in order;
+    /// `sha256` is then the joined file's (WPM-12).
+    pub pieces: Vec<ModelSourcePiece>,
+}
+
+/// One raw piece of a model file, with its own address and SHA-256.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelSourcePiece {
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
 }
 
 impl ModelSource {
-    /// `parts` and `drafter` are sent only where there is one, so a service
-    /// from before specs/0154 and specs/0174 still takes the rest.
+    /// `parts`, `drafter`, `projector` and `pieces` are sent only where
+    /// there is one, so a service from before specs/0154, specs/0174 or
+    /// specs/0178 still takes the rest.
     fn to_json(&self) -> serde_json::Value {
         let file =
             |part: &ModelSourcePart| serde_json::json!({ "url": part.url, "sha256": part.sha256 });
@@ -90,22 +105,37 @@ impl ModelSource {
         if let Some(drafter) = &self.drafter {
             source["drafter"] = file(drafter);
         }
+        if let Some(projector) = &self.projector {
+            source["projector"] = file(projector);
+        }
+        if !self.pieces.is_empty() {
+            let piece = |piece: &ModelSourcePiece| {
+                serde_json::json!({
+                    "url": piece.url,
+                    "sha256": piece.sha256,
+                    "size": piece.size,
+                })
+            };
+            source["pieces"] = self.pieces.iter().map(piece).collect();
+        }
         source
     }
 }
 
-/// What `Client::import_drafter` sends: the drafter of a model the store
-/// holds without one (specs/0174, DRM-22).
+/// What `Client::import_drafter` and `Client::import_projector` send: a
+/// file for a model the store holds without one (specs/0174, DRM-22;
+/// specs/0178, WPM-20).
 #[derive(Debug, Clone)]
-pub struct DrafterImport {
-    /// The digest of the stored bundle that gets the drafter.
+pub struct CompanionImport {
+    /// The digest of the stored bundle that gets the file.
     pub bundle: String,
-    pub drafter: PathBuf,
-    /// Where the stored model and the drafter came from.
+    pub file: PathBuf,
+    /// Where the stored model and the file came from.
     pub source: ModelSource,
 }
 
-/// One further file of a pulled model: a split model's part, or its drafter.
+/// One further file of a pulled model: a split model's part, its drafter or
+/// its projector.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelSourcePart {
     pub url: String,
@@ -292,20 +322,38 @@ impl Client {
     /// model. The version before it stays.
     pub async fn import_drafter(
         &mut self,
-        import: &DrafterImport,
+        import: &CompanionImport,
     ) -> Result<serde_json::Value, AnetError> {
-        let drafter = SentFile {
-            wire_name: DRAFTER_FILE.to_string(),
-            size: file_size(&import.drafter)?,
-            path: import.drafter.clone(),
+        self.import_companion(DRAFTER_IMPORT_PATH, DRAFTER_FILE, import)
+            .await
+    }
+
+    /// As `import_drafter`, for a projector.
+    pub async fn import_projector(
+        &mut self,
+        import: &CompanionImport,
+    ) -> Result<serde_json::Value, AnetError> {
+        self.import_companion(PROJECTOR_IMPORT_PATH, PROJECTOR_FILE, import)
+            .await
+    }
+
+    async fn import_companion(
+        &mut self,
+        path: &'static str,
+        wire_name: &str,
+        import: &CompanionImport,
+    ) -> Result<serde_json::Value, AnetError> {
+        let file = SentFile {
+            wire_name: wire_name.to_string(),
+            size: file_size(&import.file)?,
+            path: import.file.clone(),
         };
         let description = serde_json::json!({
             "bundle": import.bundle,
-            "size": drafter.size,
+            "size": file.size,
             "source": import.source.to_json(),
         });
-        self.send_import(DRAFTER_IMPORT_PATH, &description, vec![drafter])
-            .await
+        self.send_import(path, &description, vec![file]).await
     }
 
     async fn send_import(

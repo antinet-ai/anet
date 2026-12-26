@@ -25,15 +25,19 @@ pub const COMMANDS: &[CommandHelp] = &[
     CommandHelp {
         name: "pull",
         purpose: "download a model",
-        usage: &["pull <model> [--no-drafter]"],
+        usage: &["pull <model> [--no-drafter] [--no-projector]"],
         explanation: "\
 <model> is a name from the release's catalog, such as qwen3:4b, or
-hf.co/<owner>/<repository> for any other GGUF model. The file is checked
-against its publisher's digest, then checked again and signed by the service.
+hf.co/<owner>/<repository> for any other GGUF model. A repository with several
+models takes a label: hf.co/<owner>/<repository>:Q8_0, or :<folder>/Q8_0 for a
+model in a folder. The file is checked against its publisher's digest, then
+checked again and signed by the service.
 On a machine with no site, a personal one is set up first.
 Some catalog models come with a drafter, a small second model that makes their
 answers faster on this kind of machine. It is left out where there is no room.
-  --no-drafter   bring the model alone",
+A model that sees or hears brings its projector, the file it does that with.
+  --no-drafter     leave the drafter out
+  --no-projector   leave the projector out; the model then answers text only",
         in_prompt: true,
     },
     CommandHelp {

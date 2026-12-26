@@ -38,7 +38,7 @@ pub use connection::{ConnectOptions, DEFAULT_SOCKET, ServiceStream, open_service
 pub use decisions::{Action, Decision, Explanation};
 pub use errors::AnetError;
 pub use evidence::{Evidence, EvidenceOfChange, EvidenceSource};
-pub use import::{DrafterImport, ModelImport, ModelSource, ModelSourcePart};
+pub use import::{CompanionImport, ModelImport, ModelSource, ModelSourcePart, ModelSourcePiece};
 pub use rerank::{RerankDocument, RerankRequest, RerankResult, RerankUsage, Reranked};
 pub use site_home::{default_pulls_folder, default_site_home};
 pub use typed::{Question, TypedAnswer, TypedDecision, TypedValue};

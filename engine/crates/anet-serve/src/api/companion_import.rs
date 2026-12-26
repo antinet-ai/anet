@@ -1,21 +1,24 @@
-//! `POST /v1/models/import/drafter` (specs/0174, DRM-22): the drafter that
-//! `anet pull` fetched for a model the store holds without one. The service
-//! makes the model's next version from its own verified files and the
-//! drafter, signs it with the site key, and keeps the version before it.
+//! `POST /v1/models/import/drafter` (specs/0174, DRM-22) and
+//! `POST /v1/models/import/projector` (specs/0178, WPM-20): the drafter or
+//! the projector that `anet pull` fetched for a model the store holds
+//! without one. The service makes the model's next version from its own
+//! verified files and the new one, signs it with the site key, and keeps the
+//! version before it.
 
 use super::body::{read_import_description, stage_files};
 use super::model_import::{MODEL_IMPORT_HEADER_BYTES, record_pull};
-use super::pull_check::{self, PullSource};
+use super::pull_check::{self, Companion, PullSource};
 use super::types::ImportResponse;
 use super::{AppState, model_kind};
 use crate::engine::{model_name, served_versions};
 use crate::errors::ServeError;
+use crate::fit::{Companions, LoadSettings};
 use crate::peer::ConnectionInfo;
 use anet_trust::errors::StoreError;
 use anet_trust::sign::sign_next_version;
 use anet_trust::{
-    BundleKind, BundleSummary, DRAFTER_FILE_NAME, FileEntry, ModelRole, ModelStore, Session,
-    Sha256Digest, SignerKeyPair,
+    BundleKind, BundleSummary, FileEntry, ModelRole, ModelStore, Session, Sha256Digest,
+    SignerKeyPair,
 };
 use axum::Json;
 use axum::body::Body;
@@ -25,14 +28,14 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The start of the request's body; the drafter's bytes follow it.
+/// The start of the request's body; the new file's bytes follow it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DrafterImportDescription {
-    /// The stored bundle that gets the drafter.
+pub struct CompanionImportDescription {
+    /// The stored bundle that gets the file.
     pub bundle: String,
     pub size: u64,
-    /// Where the model and the drafter came from.
+    /// Where the model and the file came from.
     pub source: PullSource,
 }
 
@@ -40,7 +43,26 @@ fn refused(reason: impl Into<String>) -> ServeError {
     ServeError::ModelImportRefused(reason.into())
 }
 
-pub(super) async fn import(
+pub(super) async fn import_drafter(
+    state: State<AppState>,
+    connection: ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<ImportResponse>, super::ApiError> {
+    import(Companion::Drafter, state, connection, headers, body).await
+}
+
+pub(super) async fn import_projector(
+    state: State<AppState>,
+    connection: ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<ImportResponse>, super::ApiError> {
+    import(Companion::Projector, state, connection, headers, body).await
+}
+
+async fn import(
+    companion: Companion,
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
     headers: HeaderMap,
@@ -50,13 +72,13 @@ pub(super) async fn import(
         .authenticate(&connection, &headers)
         .map_err(|error| state.settle(&connection, error))?;
     // As for a whole model, unsealing the site signing key is the import's
-    // authorisation, so it comes before anything of the drafter is read.
+    // authorisation, so it comes before anything of the file is read.
     let signer = state
         .access
         .site_signing_key_pair(&session)
         .map_err(|error| state.settle(&connection, error.into()))?;
     let hold = state.hold_model_import()?;
-    let (description, mut reader): (DrafterImportDescription, _) = read_import_description(
+    let (description, mut reader): (CompanionImportDescription, _) = read_import_description(
         &headers,
         MODEL_IMPORT_HEADER_BYTES,
         body,
@@ -65,7 +87,7 @@ pub(super) async fn import(
     .await?;
     let source = description.source;
     let asked: Result<Sha256Digest, _> = description.bundle.parse();
-    let held = match held_model(&state.store, &session, &asked) {
+    let held = match held_model(companion, &state.store, &session, &asked) {
         Ok(held) => held,
         Err(error) => {
             // The caller's own text goes into no record.
@@ -82,15 +104,26 @@ pub(super) async fn import(
     let outcome = async {
         let settings = state.settings();
         pull_check::check_allowed(&source, &settings)?;
-        check_held(&held, &source)?;
-        check_size(&held, description.size, settings.model_max_import_bytes)?;
-        let files = [(DRAFTER_FILE_NAME.to_string(), description.size)];
+        check_held(companion, &held, &source)?;
+        check_size(
+            companion,
+            &held,
+            description.size,
+            settings.model_max_import_bytes,
+        )?;
+        let files = [(companion.file_name().to_string(), description.size)];
         let staged = stage_files(&mut reader, staging.path(), &files).await?;
         let folder = staging.path().to_path_buf();
+        let load = LoadSettings::of(
+            &settings.clone().for_model(&name),
+            state.engine.weight_reading(),
+        );
+        let budget_bytes = state.budget.memory_bytes();
         let store = Arc::clone(&state.store);
         let (session, source) = (session.clone(), source.clone());
         super::import_blocking(Some(hold), move || {
-            check_drafter(&held, &source, &folder, &staged)?;
+            pull_check::check_pulled_companion(companion, &source, &staged)?;
+            check_file(companion, &held, &folder, &load, budget_bytes)?;
             import_next_version(&store, &session, &held, &folder, &staged, &signer)
         })
         .await?
@@ -115,13 +148,14 @@ pub(super) async fn import(
 }
 
 fn held_model<E: std::fmt::Display>(
+    companion: Companion,
     store: &ModelStore,
     session: &Session,
     asked: &Result<Sha256Digest, E>,
 ) -> Result<BundleSummary, ServeError> {
     let digest = asked
         .as_ref()
-        .map_err(|error| refused(format!("the bundle to add the drafter to: {error}")))?;
+        .map_err(|error| refused(format!("the bundle to add the {companion} to: {error}")))?;
     served_bundle(store.list(session)?, *digest)
 }
 
@@ -144,45 +178,74 @@ fn served_bundle(
     }
 }
 
-fn check_held(held: &BundleSummary, source: &PullSource) -> Result<(), ServeError> {
+fn check_held(
+    companion: Companion,
+    held: &BundleSummary,
+    source: &PullSource,
+) -> Result<(), ServeError> {
     if !held.role.is_explanation() || held.kind != BundleKind::Base {
         return Err(refused(format!(
-            "a {} bundle takes no drafter; only an explanation model drafts",
+            "a {} bundle takes no {companion}; only an explanation model does",
             held.role
         )));
     }
-    if held.drafter_digest.is_some() {
-        return Err(refused("the stored model has a drafter already"));
+    let has_one = match companion {
+        Companion::Drafter => held.drafter_digest.is_some(),
+        Companion::Projector => held.projector_path.is_some(),
+    };
+    if has_one {
+        return Err(refused(format!(
+            "the stored model has a {companion} already"
+        )));
     }
     pull_check::check_digests(&held.part_digests, source)
 }
 
-fn check_size(held: &BundleSummary, size: u64, max_total_bytes: u64) -> Result<(), ServeError> {
+fn check_size(
+    companion: Companion,
+    held: &BundleSummary,
+    size: u64,
+    max_total_bytes: u64,
+) -> Result<(), ServeError> {
     if size == 0 {
-        return Err(refused(format!("{DRAFTER_FILE_NAME} is empty")));
+        return Err(refused(format!("{} is empty", companion.file_name())));
     }
     let total = held.bytes.saturating_add(size);
     if total > max_total_bytes {
         return Err(refused(format!(
-            "the model with its drafter holds {total} bytes; the site allows {max_total_bytes} (model_max_import_bytes)"
+            "the model with its {companion} holds {total} bytes; the site allows {max_total_bytes} (model_max_import_bytes)"
         )));
     }
     Ok(())
 }
 
-fn check_drafter(
+/// Whether the file in `folder` goes with the stored model. A load leaves a
+/// drafter out where there is no room for it, but holds a projector with the
+/// model, so the model with it has to fit (WPM-21).
+fn check_file(
+    companion: Companion,
     held: &BundleSummary,
-    source: &PullSource,
     folder: &Path,
-    staged: &[FileEntry],
+    load: &LoadSettings,
+    budget_bytes: u64,
 ) -> Result<(), ServeError> {
-    pull_check::check_pulled_drafter(source, staged)?;
+    let file = folder.join(companion.file_name());
     let parts: Vec<&Path> = held.part_paths.iter().map(PathBuf::as_path).collect();
     let header = model_kind::read_model_header(&parts)?;
-    model_kind::check_drafter(&header, &folder.join(DRAFTER_FILE_NAME))
+    match companion {
+        Companion::Drafter => model_kind::check_drafter(&header, &file),
+        Companion::Projector => {
+            let projector = model_kind::check_projector(&file)?;
+            let companions = Companions {
+                projector_tensor_bytes: Some(projector.tensor_bytes),
+            };
+            load.check_fit(&header, 0, companions, false, budget_bytes)
+                .map_err(refused)
+        }
+    }
 }
 
-/// Signs and imports the model with the drafter in `folder`. The version is
+/// Signs and imports the model with the new file in `folder`. The version is
 /// above every one of the site's and above the served one, which another
 /// signer may have numbered higher.
 fn import_next_version(
@@ -211,8 +274,9 @@ fn import_next_version(
 /// TMF-13).
 #[cfg(fuzzing)]
 pub(super) fn fuzz_description(body: &[u8]) {
-    if let Ok(description) = serde_json::from_slice::<DrafterImportDescription>(body) {
+    if let Ok(description) = serde_json::from_slice::<CompanionImportDescription>(body) {
         let _ = description.bundle.parse::<Sha256Digest>();
+        pull_check::fuzz_source(&description.source, description.size);
     }
 }
 
@@ -249,16 +313,20 @@ mod tests {
                 url: "https://hub.example/o/s/resolve/1/s.gguf".to_string(),
                 sha256: Sha256Digest::of_bytes(b"drafter").to_string(),
             }),
+            projector: None,
+            pieces: Vec::new(),
         }
     }
 
     #[test]
     fn only_a_chat_model_with_the_named_files_and_no_drafter_gets_one() {
-        assert!(check_held(&held(), &source()).is_ok());
+        assert!(check_held(Companion::Drafter, &held(), &source()).is_ok());
         let refusal = |change: fn(&mut BundleSummary)| {
             let mut held = held();
             change(&mut held);
-            check_held(&held, &source()).unwrap_err().to_string()
+            check_held(Companion::Drafter, &held, &source())
+                .unwrap_err()
+                .to_string()
         };
         assert!(refusal(|held| held.role = ModelRole::embedding()).contains("takes no drafter"));
         assert!(refusal(|held| held.kind = BundleKind::Adapter).contains("takes no drafter"));
@@ -270,6 +338,19 @@ mod tests {
             refusal(|held| held.part_digests = vec![Sha256Digest::of_bytes(b"other")])
                 .contains("SHA-256")
         );
+    }
+
+    /// A drafter does not stand in the way of a projector, nor the other way
+    /// round.
+    #[test]
+    fn a_model_has_one_file_of_each_kind() {
+        let mut held = held();
+        held.projector_path = Some(PathBuf::from("mmproj.gguf"));
+        assert!(check_held(Companion::Drafter, &held, &source()).is_ok());
+        let refused = check_held(Companion::Projector, &held, &source())
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("has a projector already"), "{refused}");
     }
 
     /// DRM-22: a model that was imported while the drafter was on its way
@@ -299,10 +380,12 @@ mod tests {
 
     #[test]
     fn the_site_s_limit_counts_the_model_with_its_drafter() {
-        assert!(check_size(&held(), 20, 120).is_ok());
-        let refused = check_size(&held(), 21, 120).unwrap_err().to_string();
+        assert!(check_size(Companion::Drafter, &held(), 20, 120).is_ok());
+        let refused = check_size(Companion::Drafter, &held(), 21, 120)
+            .unwrap_err()
+            .to_string();
         assert!(refused.contains("121 bytes"), "{refused}");
-        assert!(check_size(&held(), 0, 120).is_err());
+        assert!(check_size(Companion::Drafter, &held(), 0, 120).is_err());
     }
 
     #[test]
@@ -311,7 +394,7 @@ mod tests {
             r#"{"url":"https://h/m","sha256":"","digest_source":"publisher","licence":null}"#;
         let described = |further: &str| {
             let text = format!(r#"{{"bundle":"","size":1,"source":{source}{further}}}"#);
-            serde_json::from_str::<DrafterImportDescription>(&text)
+            serde_json::from_str::<CompanionImportDescription>(&text)
         };
         assert!(described("").is_ok());
         assert!(described(r#","path":"/etc/shadow""#).is_err());

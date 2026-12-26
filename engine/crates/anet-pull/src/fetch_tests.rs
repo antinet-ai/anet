@@ -1,9 +1,11 @@
 use super::*;
 use crate::test_files::{gguf, pinned_as};
+use crate::unfinished::MAX_IDLE_ATTEMPTS;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context as TaskContext, Poll};
+use std::time::Duration;
 
 const CHUNK_BYTES: usize = 64 << 10;
 
@@ -17,9 +19,9 @@ enum Connection {
     Refuses,
 }
 
-struct Chunks {
-    left: VecDeque<Bytes>,
-    breaks: bool,
+pub(crate) struct Chunks {
+    pub(crate) left: VecDeque<Bytes>,
+    pub(crate) breaks: bool,
 }
 
 impl Body for Chunks {
@@ -91,9 +93,9 @@ impl RangeSource for Line {
 }
 
 #[derive(Default)]
-struct Told {
-    last: u64,
-    interruptions: Vec<u64>,
+pub(crate) struct Told {
+    pub(crate) last: u64,
+    pub(crate) interruptions: Vec<u64>,
 }
 
 impl Progress for Told {
@@ -116,9 +118,10 @@ fn model_file() -> Vec<u8> {
 }
 
 async fn fetch(line: &Line, staging: &Path, told: &mut Told) -> Result<PathBuf, PullError> {
-    fetch_file(line, &pinned_as(&line.file), staging, None, told)
+    let pinned = pinned_as(&line.file);
+    fetch_file(line, &Target::whole(&pinned), staging, None, told)
         .await
-        .map(|(path, _)| path)
+        .map(|fetched| fetched.path)
 }
 
 fn partial_of(line: &Line, staging: &Path) -> PathBuf {
@@ -225,7 +228,8 @@ async fn one_unfinished_file_has_one_writer() {
     let staging = tempfile::tempdir().unwrap();
     let line = Line::new(model_file(), [Connection::Whole]);
     let pinned = pinned_as(&line.file);
-    let first = Unfinished::open(staging.path(), &pinned).await.unwrap();
+    let target = Target::whole(&pinned);
+    let first = Unfinished::open(staging.path(), &target).await.unwrap();
     let error = fetch(&line, staging.path(), &mut Told::default())
         .await
         .unwrap_err();
@@ -244,8 +248,9 @@ async fn an_unfinished_file_is_its_owners_alone() {
     use std::os::unix::fs::PermissionsExt;
     let staging = tempfile::tempdir().unwrap();
     let pinned = pinned_as(&model_file());
+    let target = Target::whole(&pinned);
     for _ in 0..2 {
-        let unfinished = Unfinished::open(staging.path(), &pinned).await.unwrap();
+        let unfinished = Unfinished::open(staging.path(), &target).await.unwrap();
         let mode = || std::fs::metadata(&unfinished.path).unwrap().permissions();
         assert_eq!(mode().mode() & 0o777, 0o600);
         std::fs::set_permissions(&unfinished.path, PermissionsExt::from_mode(0o664)).unwrap();
@@ -267,7 +272,7 @@ async fn a_model_that_does_not_fit_stops_after_its_header() {
     };
     let error = fetch_file(
         &line,
-        &pinned_as(&line.file),
+        &Target::whole(&pinned_as(&line.file)),
         staging.path(),
         Some((&admits, 5)),
         &mut told,

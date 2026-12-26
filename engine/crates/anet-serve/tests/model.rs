@@ -710,6 +710,8 @@ fn local_copy_of(path: &Path) -> anet_client::ModelSource {
         licence: None,
         parts: Vec::new(),
         drafter: None,
+        projector: None,
+        pieces: Vec::new(),
     }
 }
 

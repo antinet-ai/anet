@@ -7,7 +7,10 @@
 
 use crate::errors::ServeError;
 use crate::fit::{Companions, LoadSettings};
-use anet_trust::{DRAFTER_FILE_NAME, FileEntry, ModelRole, ServeSettings, Sha256Digest};
+use anet_trust::{
+    DRAFTER_FILE_NAME, FileEntry, MAX_MODEL_PARTS, ModelRole, PROJECTOR_FILE_NAME, ServeSettings,
+    Sha256Digest,
+};
 use serde::Deserialize;
 use std::path::Path;
 
@@ -30,6 +33,51 @@ pub struct PullSource {
     /// The drafter the catalog names for the model (specs/0174, DRM-20).
     #[serde(default)]
     pub drafter: Option<PulledPart>,
+    /// The projector published for the model (specs/0178, WPM-23).
+    #[serde(default)]
+    pub projector: Option<PulledPart>,
+    /// The raw pieces the pull joined into the model file, in order
+    /// (WPM-12); `url` is the first one's, and `sha256` the joined file's.
+    #[serde(default)]
+    pub pieces: Vec<PulledPiece>,
+}
+
+/// One raw piece of a pulled model file.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PulledPiece {
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// What this service takes from a pull beside whole model files, as its
+/// status names it (WPM-25).
+pub const PULL_TAKES: [&str; 2] = ["projector", "pieces"];
+
+/// A second file that a pull brings with a chat model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Companion {
+    Drafter,
+    Projector,
+}
+
+impl Companion {
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::Drafter => DRAFTER_FILE_NAME,
+            Self::Projector => PROJECTOR_FILE_NAME,
+        }
+    }
+}
+
+impl std::fmt::Display for Companion {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Drafter => "drafter",
+            Self::Projector => "projector",
+        })
+    }
 }
 
 /// One further file of a pulled model.
@@ -40,6 +88,8 @@ pub struct PulledPart {
     pub sha256: String,
 }
 
+const LOCAL_COPY: &str = "local-copy";
+
 fn refused(reason: impl Into<String>) -> ServeError {
     ServeError::ModelImportRefused(reason.into())
 }
@@ -48,8 +98,8 @@ pub fn check_allowed(source: &PullSource, settings: &ServeSettings) -> Result<()
     match source.digest_source.as_str() {
         // A copy from another engine's store on this machine leaves nothing
         // to switch on: no connection was made (TWI-11).
-        "local-copy" if source.url.starts_with("local:") => Ok(()),
-        "local-copy" => Err(refused("a local copy's url starts with local:")),
+        LOCAL_COPY if source.url.starts_with("local:") => Ok(()),
+        LOCAL_COPY => Err(refused("a local copy's url starts with local:")),
         "signed-catalog" | "publisher" if !settings.allow_pull => Err(refused(
             "pulling models is off on this site; a ConfigureAdmin turns it on with serve.allow_pull",
         )),
@@ -59,7 +109,10 @@ pub fn check_allowed(source: &PullSource, settings: &ServeSettings) -> Result<()
                     .parts
                     .iter()
                     .chain(&source.drafter)
-                    .any(|part| !part.url.starts_with("https://")) =>
+                    .chain(&source.projector)
+                    .map(|part| &part.url)
+                    .chain(source.pieces.iter().map(|piece| &piece.url))
+                    .any(|url| !url.starts_with("https://")) =>
         {
             Err(refused("a pulled model's url is an HTTPS address"))
         }
@@ -98,20 +151,102 @@ pub fn check_digests(parts: &[Sha256Digest], source: &PullSource) -> Result<(), 
     Ok(())
 }
 
-/// The drafter among the `staged` files against the source, which names one
-/// exactly where one was sent.
-pub fn check_pulled_drafter(source: &PullSource, staged: &[FileEntry]) -> Result<(), ServeError> {
-    let staged = staged.iter().find(|file| file.name == DRAFTER_FILE_NAME);
-    match (&source.drafter, staged) {
+/// The companion among the `staged` files against the source, which names
+/// one exactly where one was sent. A copy from another engine's store may
+/// come from a command that does not name its projector (WPM-23).
+pub fn check_pulled_companion(
+    companion: Companion,
+    source: &PullSource,
+    staged: &[FileEntry],
+) -> Result<(), ServeError> {
+    let named = match companion {
+        Companion::Drafter => &source.drafter,
+        Companion::Projector => &source.projector,
+    };
+    let staged = staged
+        .iter()
+        .find(|file| file.name == companion.file_name());
+    let is_unnamed_copy = companion == Companion::Projector && source.digest_source == LOCAL_COPY;
+    match (named, staged) {
         (None, None) => Ok(()),
         (Some(named), Some(staged)) if named.sha256 == staged.sha256.to_string() => Ok(()),
         (Some(named), Some(staged)) => Err(refused(format!(
-            "the pulled drafter's SHA-256 is {}, but its source gives {}",
+            "the pulled {companion}'s SHA-256 is {}, but its source gives {}",
             staged.sha256, named.sha256
         ))),
-        (Some(_), None) => Err(refused("the source names a drafter, but none was sent")),
-        (None, Some(_)) => Err(refused("a drafter was sent that the source does not name")),
+        (Some(_), None) => Err(refused(format!(
+            "the source names a {companion}, but none was sent"
+        ))),
+        (None, Some(_)) if is_unnamed_copy => Ok(()),
+        (None, Some(_)) => Err(refused(format!(
+            "a {companion} was sent that the source does not name"
+        ))),
     }
+}
+
+/// The sizes of the raw pieces of the model file, which has `model_bytes`
+/// (WPM-12); none for a file that was published whole.
+pub fn piece_sizes(source: &PullSource, model_bytes: u64) -> Result<Vec<u64>, ServeError> {
+    if source.pieces.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !(2..=MAX_MODEL_PARTS).contains(&source.pieces.len()) {
+        return Err(refused(format!(
+            "a model is joined from 2 to {MAX_MODEL_PARTS} pieces"
+        )));
+    }
+    if !source.parts.is_empty() {
+        return Err(refused("a split model's parts are not joined from pieces"));
+    }
+    let total = source
+        .pieces
+        .iter()
+        .try_fold(0u64, |total, piece| total.checked_add(piece.size));
+    if total != Some(model_bytes) || source.pieces.iter().any(|piece| piece.size == 0) {
+        return Err(refused(format!(
+            "the pieces the source names do not add up to the model's {model_bytes} bytes"
+        )));
+    }
+    Ok(source.pieces.iter().map(|piece| piece.size).collect())
+}
+
+/// The checks of a source that need none of the import's bytes, for the
+/// request-body fuzz target (specs/0067, TMF-13).
+#[cfg(fuzzing)]
+pub fn fuzz_source(source: &PullSource, model_bytes: u64) {
+    let settings = ServeSettings {
+        allow_pull: true,
+        ..ServeSettings::default()
+    };
+    let _ = check_allowed(source, &settings);
+    if let Ok(sizes) = piece_sizes(source, model_bytes)
+        && !sizes.is_empty()
+    {
+        assert_eq!(sizes.iter().sum::<u64>(), model_bytes);
+    }
+}
+
+/// The digests of the pieces, taken as their bytes arrived, against the
+/// source.
+pub fn check_pieces(actual: &[Sha256Digest], source: &PullSource) -> Result<(), ServeError> {
+    if actual.len() != source.pieces.len() {
+        return Err(refused(format!(
+            "the source names {} pieces, but {} arrived",
+            source.pieces.len(),
+            actual.len()
+        )));
+    }
+    for (index, (actual, piece)) in actual.iter().zip(&source.pieces).enumerate() {
+        let actual = actual.to_string();
+        if actual != piece.sha256 {
+            return Err(refused(format!(
+                "piece {} of the pulled model has the SHA-256 {actual}, but its source gives {}",
+                index + 1,
+                piece.sha256
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The staged model's SHA-256, header and memory need, against the source
@@ -153,6 +288,8 @@ mod tests {
             licence: None,
             parts: Vec::new(),
             drafter: None,
+            projector: None,
+            pieces: Vec::new(),
         }
     }
 

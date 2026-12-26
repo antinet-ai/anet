@@ -1,6 +1,7 @@
 use crate::fetch::{Admission, RangeSource, fetch_file, is_about_the_file};
 use crate::https::HttpsClient;
-use crate::{PinnedFile, PullError};
+use crate::unfinished::Target;
+use crate::{PinnedFile, PullError, ResolvedModel};
 use anet_gguf::GgufHeader;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -50,8 +51,8 @@ async fn download_from<Source: RangeSource>(
             before,
             total,
         };
-        match fetch_file(source, pinned, staging, asks, &mut across).await {
-            Ok(file) => downloaded.push(file),
+        match fetch_file(source, &Target::whole(pinned), staging, asks, &mut across).await {
+            Ok(file) => downloaded.push((file.path, file.header)),
             Err(error) if is_about_the_file(&error) => {
                 let checked = downloaded.into_iter().map(|(path, _)| path).collect();
                 return Err(remove_after_failure(error, checked).await);
@@ -63,10 +64,70 @@ async fn download_from<Source: RangeSource>(
     check_set(downloaded).await
 }
 
+/// A model that is published in raw pieces, joined into its one file.
+#[derive(Debug)]
+pub struct JoinedModel {
+    pub path: PathBuf,
+    /// The file's own SHA-256, which the hub does not publish.
+    pub sha256: String,
+}
+
+/// Downloads the raw pieces of one GGUF file in order into one file in
+/// `staging` (specs/0178, WPM-10). Each piece is checked against its own
+/// digest when its last byte arrives, and the file's header as a whole
+/// model's. `admission` and `progress` are as for `download`.
+pub async fn download_joined(
+    client: &HttpsClient,
+    pieces: &[PinnedFile],
+    staging: &Path,
+    admission: &Admission<'_>,
+    progress: &mut dyn Progress,
+) -> Result<JoinedModel, PullError> {
+    join_from(client, pieces, staging, admission, progress).await
+}
+
+async fn join_from<Source: RangeSource>(
+    source: &Source,
+    pieces: &[PinnedFile],
+    staging: &Path,
+    admission: &Admission<'_>,
+    progress: &mut dyn Progress,
+) -> Result<JoinedModel, PullError> {
+    let target = Target::joined(pieces)?;
+    let joined = fetch_file(source, &target, staging, Some((admission, 0)), progress).await?;
+    check_set(vec![(joined.path.clone(), joined.header)]).await?;
+    Ok(JoinedModel {
+        path: joined.path,
+        sha256: joined.sha256,
+    })
+}
+
+/// The bytes that an earlier pull left of the model's files in `staging`,
+/// which this one does not download again.
+pub fn already_here(model: &ResolvedModel, staging: &Path) -> Result<u64, PullError> {
+    let targets = if model.are_pieces {
+        vec![Target::joined(&model.files)?]
+    } else {
+        model.files.iter().map(Target::whole).collect()
+    };
+    let mut here: u64 = 0;
+    for target in targets {
+        for ending in ["partial", "gguf"] {
+            let path = staging.join(format!("{}.{ending}", target.key));
+            match std::fs::metadata(&path) {
+                Ok(metadata) => here = here.saturating_add(metadata.len().min(target.size)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => return Err(PullError::Io { path, source }),
+            }
+        }
+    }
+    Ok(here)
+}
+
 /// The bytes of every file together, refused when there is no file, two
 /// files share a digest (they would share a staging name) or the sizes add
 /// up past what a `u64` counts.
-fn total_size(files: &[PinnedFile]) -> Result<u64, PullError> {
+pub(crate) fn total_size(files: &[PinnedFile]) -> Result<u64, PullError> {
     let Some(first) = files.first() else {
         return Err(PullError::NoSuchFile("no file to download".to_string()));
     };
@@ -138,6 +199,10 @@ async fn remove_after_failure(cause: PullError, checked: Vec<PathBuf>) -> PullEr
         },
     }
 }
+
+#[cfg(test)]
+#[path = "joined_tests.rs"]
+mod joined_tests;
 
 #[cfg(test)]
 mod tests {

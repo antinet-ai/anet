@@ -1,13 +1,12 @@
 //! The layouts published repositories use (specs/0154, amendment 1), each
 //! with the file names of one that does, cut to the files that matter.
 
-use super::tests::{file, folder};
+use super::tests::file;
 use super::*;
+use crate::refusal::MAX_NAMED_CHOICES;
 
-/// The files a reference resolves to, looking into a folder as `resolve_hub`
-/// does; every entry of `paths` with a slash is that folder's file.
-fn resolved(repository: &str, paths: &[&str], quantisation: Option<&str>) -> Vec<String> {
-    try_resolve(repository, paths, quantisation).unwrap()
+fn resolved(repository: &str, paths: &[&str], label: Option<&str>) -> Vec<String> {
+    try_resolve(repository, paths, label).unwrap()
 }
 
 fn refusal(repository: &str, paths: &[&str], quantisation: Option<&str>) -> String {
@@ -19,33 +18,15 @@ fn refusal(repository: &str, paths: &[&str], quantisation: Option<&str>) -> Stri
 fn try_resolve(
     repository: &str,
     paths: &[&str],
-    quantisation: Option<&str>,
+    label: Option<&str>,
 ) -> Result<Vec<String>, PullError> {
-    let mut top = Vec::new();
-    let folders: BTreeSet<&str> = paths
+    let listing: Vec<ListingEntry> = paths.iter().map(|path| file(path)).collect();
+    let chosen = choose(repository, &listing, label)?;
+    Ok(chosen
+        .files
         .iter()
-        .filter_map(|path| path.rsplit_once('/').map(|(folder, _)| folder))
-        .collect();
-    top.extend(folders.into_iter().map(folder));
-    top.extend(
-        paths
-            .iter()
-            .filter(|path| !path.contains('/'))
-            .map(|path| file(path)),
-    );
-    let in_folder: Vec<ListingEntry>;
-    let chosen = match choose_top_level(repository, &top, quantisation)? {
-        Choice::Files(chosen) => chosen,
-        Choice::Folder(name) => {
-            in_folder = paths
-                .iter()
-                .filter(|path| name_in_folder(path, name).is_some())
-                .map(|path| file(path))
-                .collect();
-            choose_in_folder(repository, name, &in_folder, quantisation)?
-        }
-    };
-    Ok(chosen.iter().map(|entry| entry.path.clone()).collect())
+        .map(|entry| entry.path.clone())
+        .collect())
 }
 
 #[test]
@@ -80,7 +61,7 @@ fn an_exact_folder_comes_before_an_ending() {
     let two_endings = ["A-Q6_K/m.gguf", "B-Q6_K/m.gguf"];
     let error = refusal("o/r", &two_endings, Some("Q6_K"));
     assert!(
-        error.contains("more than one Q6_K folder: A-Q6_K, B-Q6_K"),
+        error.contains("more than one Q6_K folder: hf.co/o/r:A-Q6_K, hf.co/o/r:B-Q6_K"),
         "{error}"
     );
 }
@@ -171,7 +152,7 @@ fn a_whole_file_and_a_set_of_another_name_are_refused() {
     let error = refusal("o/r", &paths, Some("Q8_0"));
     assert!(
         error.contains("ple-Qwen4-35B-A3B-Q8_0.gguf")
-            && error.contains("Qwen4-35B-A3B-Q8_0-*-of-00002.gguf"),
+            && error.contains("hf.co/o/r:Qwen4-35B-A3B-Q8_0"),
         "{error}"
     );
     assert_eq!(
@@ -197,8 +178,68 @@ fn a_refusal_names_folders_and_only_plain_names() {
 #[test]
 fn a_matching_folder_that_could_change_the_url_is_refused() {
     for name in ["..-Q4_K_M", "a%2f-Q4_K_M", "a?b=-Q4_K_M"] {
-        let top = [folder(name)];
-        let error = choose_top_level("o/r", &top, None).unwrap_err().to_string();
+        let error = refusal("o/r", &[&format!("{name}/m.gguf")], None);
         assert!(error.contains("not a plain folder name"), "{name}: {error}");
     }
+}
+
+/// WPM-2: a set two folders deep, by the files' ending and by the folder's.
+#[test]
+fn a_model_in_nested_folders_is_found_by_its_label() {
+    let paths = [
+        "README.md",
+        "gguf/BF16/M-BF16-00001-of-00002.gguf",
+        "gguf/BF16/M-BF16-00002-of-00002.gguf",
+        "gguf/Q4_K_M/model.gguf",
+        "gguf/imatrix/imatrix-Q8_0.gguf",
+    ];
+    assert_eq!(resolved("o/r", &paths, Some("BF16")), &paths[1..3]);
+    assert_eq!(resolved("o/r", &paths, None), &paths[3..4]);
+    let error = refusal("o/r", &paths, Some("Q5_K_M"));
+    assert!(
+        error.contains("hf.co/o/r:gguf/BF16, hf.co/o/r:gguf/Q4_K_M"),
+        "{error}"
+    );
+}
+
+/// WPM-2, WPM-3: two models of one label are refused, and each is reached
+/// by the reference that the refusal gives.
+#[test]
+fn an_ambiguous_nested_label_names_references_that_work() {
+    let paths = [
+        "Chat/A-Q4_K_M.gguf",
+        "Code/small/B-Q4_K_M.gguf",
+        "Code/small/B-Q8_0.gguf",
+    ];
+    let error = refusal("o/r", &paths, None);
+    for path in &paths[..2] {
+        assert!(error.contains(&format!("hf.co/o/r:{path}")), "{error}");
+        assert_eq!(resolved("o/r", &paths, Some(path)), [*path]);
+    }
+    assert_eq!(resolved("o/r", &paths, Some("chat/q4_k_m")), &paths[..1]);
+    assert_eq!(
+        resolved("o/r", &paths, Some("Code/small/Q8_0")),
+        &paths[2..]
+    );
+    for (label, expected) in [
+        (
+            "Code/Q8_0",
+            "a model in a folder is named by it: hf.co/o/r:Code/small",
+        ),
+        ("Cod/small/Q8_0", "no folder Cod/small"),
+        ("Code/small/Q5_0", "hf.co/o/r:Code/small/Q8_0"),
+    ] {
+        let error = refusal("o/r", &paths, Some(label));
+        assert!(error.contains(expected), "{label}: {error}");
+    }
+}
+
+/// WPM-4: only where the repository holds one model and no label is given.
+#[test]
+fn the_only_model_of_a_repository_is_taken_from_any_folder() {
+    let paths = ["weights/chat/M-BF16.gguf", "weights/mmproj-F16.gguf"];
+    assert_eq!(resolved("o/r", &paths, None), &paths[..1]);
+    assert!(refusal("o/r", &paths, Some("Q8_0")).contains("no single Q8_0 model"));
+    let two = ["a/M-BF16.gguf", "b/M-Q8_0.gguf"];
+    assert!(refusal("o/r", &two, None).contains("hf.co/o/r:a, hf.co/o/r:b"));
 }

@@ -7,16 +7,22 @@
 use crate::output::print_line;
 use crate::service_control::ensure_site;
 use crate::{CliError, Options, connect, io_error};
-use anet_client::{AnetError, Client, ModelImport, ModelSource, ModelSourcePart};
+use anet_client::{AnetError, Client, ModelImport, ModelSource};
 use anet_gguf::GgufHeader;
-use anet_pull::{Admission, DigestSource, HttpsClient, ModelReference, PinnedFile, Progress};
+use anet_pull::{HttpsClient, ModelReference, PinnedFile};
 use anet_serve::api::model_kind;
 use anet_serve::fit::{Companions, LoadSettings};
 use std::path::{Path, PathBuf};
 
+mod companion;
 mod drafter;
+mod fetch;
+mod model_files;
+mod projector;
+mod room;
 
-use drafter::FetchedDrafter;
+use companion::{FetchedCompanion, Kind};
+use model_files::ModelFiles;
 
 /// The store's name for a reference: `name-tag` from the catalog, the
 /// file's own name for a hub file, or for a split model the name its parts
@@ -35,31 +41,8 @@ pub fn store_name(reference: &ModelReference, pinned: &[PinnedFile]) -> Result<S
                 .file
                 .rsplit_once('/')
                 .map_or(first.file.as_str(), |(_, name)| name);
-            let stem = match anet_gguf::split::split_part_name(file_name) {
-                Some(part) => part.prefix,
-                None => file_name.trim_end_matches(".gguf"),
-            };
-            Ok(stem.to_ascii_lowercase())
+            Ok(anet_pull::model_name(file_name).to_ascii_lowercase())
         }
-    }
-}
-
-/// The progress of one download on stderr (specs/0153, TCH-25).
-struct Bar {
-    progress: crate::screen::DownloadProgress<std::io::Stderr>,
-}
-
-impl Progress for Bar {
-    fn advanced(&mut self, received: u64, total: u64) {
-        // The download cannot be failed from here; a progress line that
-        // cannot be written leaves the download itself unharmed.
-        let _ = self.progress.advanced(received, total);
-    }
-
-    fn interrupted(&mut self, error: &anet_pull::PullError, wait: std::time::Duration) {
-        // As above: a note that cannot be written does not end the download.
-        let _ = self.progress.finish();
-        eprintln!("anet: {error}; trying again in {} s", wait.as_secs());
     }
 }
 
@@ -138,18 +121,12 @@ impl Fit {
     }
 }
 
-/// Whether the listed model is `name` made from exactly the files a pull
-/// would fetch (specs/0161, PFR-9).
-fn holds(model: &serde_json::Value, name: &str, pinned: &[PinnedFile]) -> bool {
-    model["id"] == name
-        && model["files"].as_array().is_some_and(|files| {
-            files.len() == pinned.len()
-                && files.iter().zip(pinned).all(|(stored, file)| {
-                    stored
-                        .as_str()
-                        .is_some_and(|digest| digest.eq_ignore_ascii_case(&file.sha256))
-                })
-        })
+/// Whether the service takes `what` from a pull; one from before
+/// specs/0178 names nothing (WPM-25).
+fn service_takes(status: &serde_json::Value, what: &str) -> bool {
+    status["pull_takes"]
+        .as_array()
+        .is_some_and(|taken| taken.iter().any(|taken| taken == what))
 }
 
 /// A private folder for downloads in progress: the site's own home for a
@@ -186,134 +163,152 @@ async fn pull_model_with(
         ));
     }
     let https = HttpsClient::new()?;
-    let pinned = anet_pull::resolve(&reference, &https).await?;
-    let name = store_name(&reference, &pinned)?;
+    let published = anet_pull::resolve(&reference, &https).await?;
+    if published.are_pieces && !service_takes(&status, "pieces") {
+        return Err(CliError::Failed(
+            "this model is published in raw pieces, which the service does not take; restart it so that it runs this release".to_string(),
+        ));
+    }
+    let name = store_name(&reference, &published.files)?;
     let wanted_drafter = drafter::wanted(options, &reference, &status)?;
+    let projector = projector::choice(options, &published.projector, &status);
+    let staging = staging_folder(options)?;
+    let mut files = ModelFiles::of(&published, &staging)?;
     let stored = client.models().await?;
-    if let Some(model) = stored.iter().find(|model| holds(model, &name, &pinned)) {
-        let asked = (name.as_str(), pinned.as_slice());
-        drafter::update_held(
-            client,
-            options,
-            &https,
-            model,
-            asked,
-            wanted_drafter,
-            &status,
-        )
-        .await?;
+    let mut fit = Fit::of_service(&status)?;
+    if let Some(model) = stored.iter().find(|model| files.are_of(model, &name)) {
+        fit.serve_as(Some(model))?;
+        let held = (model, name.as_str());
+        let is_told =
+            projector::update_held(client, &https, held, &files, projector, &fit, &staging).await?;
+        if !is_told {
+            let site = (&status, &fit);
+            drafter::update_held(client, &https, held, &files, wanted_drafter, site, &staging)
+                .await?;
+        }
         return Ok(name);
     }
-    let mut fit = Fit::of_service(&status)?;
     let held = stored.iter().find(|model| model["id"] == name.as_str());
     fit.serve_as(held)?;
-    fit.check_files(&pinned)?;
-    let staging = staging_folder(options)?;
+    fit.check_files(&published.files)?;
+    room::ModelRoom {
+        model_bytes: files.bytes(),
+        still_to_come: files
+            .bytes()
+            .saturating_sub(anet_pull::already_here(&published, &staging)?),
+        free_here: room::free_here(&staging).map_err(CliError::Failed)?,
+        store_is_here: options.personal_home()?.is_some(),
+    }
+    .check(&status)?;
     let admission =
         |header: &GgufHeader, further_bytes: u64| fit.check_header(header, further_bytes);
-    let mut paths = fetch(&https, &pinned, &staging, &name, &admission).await?;
-    let drafter = match wanted_drafter {
-        Some(wanted) => {
-            let place = (name.as_str(), staging.as_path());
-            drafter::fetch_for_new(client, &https, &fit, wanted, &paths, place).await?
-        }
-        None => None,
+    let paths = files.fetch(&https, &staging, &name, &admission).await?;
+    let place = (name.as_str(), staging.as_path());
+    let model = (&files, paths.as_slice());
+    // The catalog names drafters and the hub's repositories hold
+    // projectors, so a model never gets both.
+    let companion = match wanted_drafter {
+        Some(wanted) => drafter::fetch_for_new(client, &https, &fit, wanted, model, place).await?,
+        None => projector::fetch_for_new(client, &https, &fit, projector, model, place).await?,
     };
-    let imported = import_pulled(client, &pinned, &paths, &name, drafter.as_ref()).await;
-    let drafter_note = drafter.as_ref().map_or_else(String::new, |drafter| {
-        format!(", with a drafter from {}", drafter.pinned.repository)
+    let (imported, companion) = import_pulled(client, model, &name, companion).await?;
+    files.note_stored(&staging)?;
+    let companion_note = companion.map_or_else(String::new, |companion| match companion.kind {
+        Kind::Drafter => format!(", with a drafter from {}", companion.pinned.repository),
+        Kind::Projector => format!(", with its projector {}", companion.pinned.file),
     });
-    paths.extend(drafter.map(|drafter| drafter.path));
-    if imported.as_ref().map_or_else(was_judged, |_| true) {
-        remove_downloads(&paths)?;
-    }
-    let imported = imported?;
     eprintln!(
-        "anet: pulled {name} v{} ({}) from {}{drafter_note}",
-        imported.version, imported.role, pinned[0].repository
+        "anet: pulled {name} v{} ({}) from {}{companion_note}",
+        imported.version,
+        imported.role,
+        files.first()?.repository
     );
     Ok(name)
 }
 
-/// Downloads `files` as one model with a progress line called `label`.
-async fn fetch(
-    https: &HttpsClient,
-    files: &[PinnedFile],
-    staging: &Path,
-    label: &str,
-    admission: &Admission<'_>,
-) -> Result<Vec<PathBuf>, CliError> {
-    let mut bar = Bar {
-        progress: crate::screen::DownloadProgress::new(
-            std::io::stderr(),
-            crate::screen::Output::of_stderr(),
-            label,
-            crate::screen::stdout_columns(),
-        ),
-    };
-    let downloaded = anet_pull::download(https, files, staging, admission, &mut bar).await;
-    bar.progress
-        .finish()
-        .map_err(io_error("write to", Path::new("stderr")))?;
-    Ok(downloaded?)
-}
-
-/// Where a model's files, and the drafter that goes with them, came from.
-fn model_source(
-    pinned: &[PinnedFile],
-    drafter: Option<&PinnedFile>,
-) -> Result<ModelSource, CliError> {
-    let (first, further) = pinned
-        .split_first()
-        .ok_or_else(|| CliError::Failed("the model resolved to no file".to_string()))?;
-    let part = |file: &PinnedFile| ModelSourcePart {
-        url: file.download_url(),
-        sha256: file.sha256.clone(),
-    };
-    Ok(ModelSource {
-        url: first.download_url(),
-        sha256: first.sha256.clone(),
-        digest_source: match first.digest_source {
-            DigestSource::SignedCatalog => "signed-catalog",
-            DigestSource::Publisher => "publisher",
-        }
-        .to_string(),
-        licence: first.licence.clone(),
-        parts: further.iter().map(part).collect(),
-        drafter: drafter.map(part),
-    })
-}
-
-/// Imports the downloaded files as one model, the first as the model and
-/// the rest as its further parts, each with the address and digest it was
-/// pulled by (specs/0154, SPL-9).
+/// Imports the downloaded files as one model, with the second file where the
+/// service takes it, and removes from the disk what the service has judged.
 async fn import_pulled(
     client: &mut Client,
-    pinned: &[PinnedFile],
+    (files, paths): (&ModelFiles<'_>, &[PathBuf]),
+    name: &str,
+    companion: Option<FetchedCompanion>,
+) -> Result<(Imported, Option<FetchedCompanion>), CliError> {
+    let mut companion = companion;
+    let mut imported = import_files(client, files, paths, name, companion.as_ref()).await;
+    if let Some(projector) = companion.take_if(|companion| companion.kind == Kind::Projector) {
+        match &imported {
+            // The service may run another release than this command and know
+            // fewer projectors; the model is not lost for that (WPM-17).
+            Err(refusal) if companion::is_about_the_companion(refusal) => {
+                let reason = refusal.to_string();
+                // Where the model alone is refused too, the first refusal
+                // says why.
+                if let Ok(alone) = import_files(client, files, paths, name, None).await {
+                    projector.kind.say_left_out(&projector.pinned.file, &reason);
+                    imported = Ok(alone);
+                }
+                remove_projector(&projector)?;
+            }
+            Err(refusal) if !was_judged(refusal) => {}
+            Err(_) => remove_projector(&projector)?,
+            Ok(_) => {
+                remove_projector(&projector)?;
+                companion = Some(projector);
+            }
+        }
+    } else if let Some(drafter) = &companion
+        && imported.as_ref().map_or_else(was_judged, |_| true)
+    {
+        drafter.remove()?;
+    }
+    if imported.as_ref().map_or_else(was_judged, |_| true) {
+        remove_downloads(paths)?;
+    }
+    Ok((imported?, companion))
+}
+
+fn remove_projector(projector: &FetchedCompanion) -> Result<(), CliError> {
+    projector.remove()?;
+    projector
+        .path
+        .parent()
+        .map_or(Ok(()), projector::remove_folder_if_empty)
+}
+
+/// Sends the first file as the model and the rest as its further parts, each
+/// with the address and digest it was pulled by (specs/0154, SPL-9).
+async fn import_files(
+    client: &mut Client,
+    files: &ModelFiles<'_>,
     paths: &[PathBuf],
     name: &str,
-    drafter: Option<&FetchedDrafter>,
+    companion: Option<&FetchedCompanion>,
 ) -> Result<Imported, CliError> {
     let (first_path, further_paths) = paths
         .split_first()
         .ok_or_else(|| CliError::Failed("the model resolved to no file".to_string()))?;
-    let source = model_source(pinned, drafter.map(|drafter| &drafter.pinned))?;
+    let path_of = |kind| {
+        companion
+            .filter(|companion| companion.kind == kind)
+            .map(|companion| companion.path.clone())
+    };
+    let companions = CompanionPaths {
+        projector: path_of(Kind::Projector),
+        drafter: path_of(Kind::Drafter),
+    };
+    let source = files.source(companion)?;
     import_checked(
         client,
         first_path,
         further_paths.to_vec(),
         name,
-        Companion {
-            projector: None,
-            drafter: drafter.map(|drafter| drafter.path.clone()),
-        },
+        companions,
         source,
     )
     .await
 }
 
-/// Removes every downloaded file, trying each even when one fails, and
-/// answers with the first failure.
 /// Whether the service looked at the model and refused it. One that was
 /// busy, failed, went away or did not permit the import did not, and the next pull hands it the same
 /// files (PFR-6).
@@ -327,6 +322,8 @@ fn was_judged(error: &CliError) -> bool {
     }
 }
 
+/// Removes every downloaded file, trying each even when one fails, and
+/// answers with the first failure.
 fn remove_downloads(paths: &[PathBuf]) -> Result<(), CliError> {
     let mut first_failure = None;
     for path in paths {
@@ -340,7 +337,7 @@ fn remove_downloads(paths: &[PathBuf]) -> Result<(), CliError> {
 }
 
 /// The files that go with a model's own.
-struct Companion {
+struct CompanionPaths {
     projector: Option<PathBuf>,
     drafter: Option<PathBuf>,
 }
@@ -356,7 +353,7 @@ async fn import_checked(
     model: &Path,
     parts: Vec<PathBuf>,
     name: &str,
-    companion: Companion,
+    companions: CompanionPaths,
     source: ModelSource,
 ) -> Result<Imported, CliError> {
     eprintln!("anet: checking and signing {name}");
@@ -367,8 +364,8 @@ async fn import_checked(
             name: name.to_string(),
             version: None,
             role: None,
-            projector: companion.projector,
-            drafter: companion.drafter,
+            projector: companions.projector,
+            drafter: companions.drafter,
             for_board: false,
             ports: None,
             source: Some(source),
@@ -457,14 +454,16 @@ pub async fn import_local_store(options: &Options) -> Result<(), CliError> {
             licence: None,
             parts: Vec::new(),
             drafter: None,
+            projector: None,
+            pieces: Vec::new(),
         };
         let imported = import_checked(
             &mut client,
             &model.blob,
             Vec::new(),
             &model.name,
-            Companion {
-                projector: model.projector.clone(),
+            CompanionPaths {
+                projector: readable_projector(&model),
                 drafter: None,
             },
             source,
@@ -476,6 +475,22 @@ pub async fn import_local_store(options: &Options) -> Result<(), CliError> {
         ))?;
     }
     Ok(())
+}
+
+/// WPM-22: one projector this release cannot read does not end the copy of
+/// the store.
+fn readable_projector(model: &crate::local_store::LocalModel) -> Option<PathBuf> {
+    let projector = model.projector.as_ref()?;
+    match model_kind::check_projector(projector) {
+        Ok(_) => Some(projector.clone()),
+        Err(error) => {
+            eprintln!(
+                "anet: {} is copied without its projector and answers text only: {error}",
+                model.name
+            );
+            None
+        }
+    }
 }
 
 fn local_store_root() -> Result<PathBuf, CliError> {
@@ -511,7 +526,7 @@ mod tests {
             sha256: "0".repeat(64),
             size,
             licence: None,
-            digest_source: DigestSource::Publisher,
+            digest_source: anet_pull::DigestSource::Publisher,
         }
     }
 
@@ -581,34 +596,25 @@ mod tests {
         assert_eq!(judged_at(serde_json::json!({ "limits": null })), 4096);
     }
 
-    /// PFR-9: the same name with other files is another build of the model.
+    /// WPM-22: the copy goes on without a projector this release cannot read.
     #[test]
-    fn a_stored_model_is_told_by_name_and_files() {
-        let pinned = [file(1), file(2)];
-        let digest = "0".repeat(64);
-        let listed =
-            |id: &str, files: serde_json::Value| serde_json::json!({ "id": id, "files": files });
-        assert!(holds(
-            &listed("m", serde_json::json!([digest, digest])),
-            "m",
-            &pinned
-        ));
-        assert!(!holds(
-            &listed("n", serde_json::json!([digest, digest])),
-            "m",
-            &pinned
-        ));
-        assert!(!holds(
-            &listed("m", serde_json::json!([digest])),
-            "m",
-            &pinned
-        ));
-        assert!(!holds(
-            &listed("m", serde_json::json!([digest, "f".repeat(64)])),
-            "m",
-            &pinned
-        ));
-        assert!(!holds(&serde_json::json!({ "id": "m" }), "m", &pinned));
+    fn a_copy_leaves_out_a_projector_that_does_not_open() {
+        let folder = anet_test_support::private_temp_dir();
+        let projector = folder.path().join("projector");
+        let model = crate::local_store::LocalModel {
+            name: "m".to_string(),
+            manifest: PathBuf::from("manifest"),
+            blob: PathBuf::from("blob"),
+            sha256: "0".repeat(64),
+            size: 1,
+            projector: Some(projector.clone()),
+        };
+        for (projector_type, copied) in [("idefics3", true), ("a-later-type", false)] {
+            anet_test_support::write_projector_header(&projector, projector_type);
+            assert_eq!(readable_projector(&model).is_some(), copied);
+        }
+        std::fs::write(&projector, b"no projector").unwrap();
+        assert_eq!(readable_projector(&model), None);
     }
 
     /// A service of an older release does not state its load settings.
