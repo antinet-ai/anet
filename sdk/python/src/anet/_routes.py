@@ -3,6 +3,8 @@ returns a ``Call`` that the sync and the async client send the same way."""
 
 from __future__ import annotations
 
+import os
+
 from dataclasses import dataclass
 from typing import Any, Callable, Generic, TypeVar
 from urllib.parse import quote
@@ -25,7 +27,7 @@ class Call(Generic[T]):
 
     def answer(self, response: httpx.Response) -> T:
         raise_for_error(response)
-        if response.status_code == 204:
+        if not response.content:
             return self.read(None)
         return self.read(response.json())
 
@@ -35,6 +37,8 @@ def _segment(name: str) -> str:
 
 
 def _json(body: Any) -> Any:
+    if body is None:
+        raise ValueError("the service answered with no body where one was expected")
     return body
 
 
@@ -64,6 +68,34 @@ def load_model(name: str) -> Call[dict[str, Any]]:
 
 def unload_model(name: str) -> Call[dict[str, Any]]:
     return Call("POST", "/v1/models/unload", {"model": name}, _json)
+
+
+def unload_idle_model(name: str) -> Call[dict[str, Any]]:
+    return Call("POST", "/v1/models/unload", {"model": name, "only_when_idle": True}, _json)
+
+
+def remove_model(name: str) -> Call[dict[str, Any]]:
+    return Call("DELETE", f"/v1/models/{_segment(name)}", None, _json)
+
+
+def judge_model_context(name: str, context_tokens: int) -> Call[dict[str, Any]]:
+    return Call("GET", f"/v1/models/{_segment(name)}/limits/{int(context_tokens)}", None, _json)
+
+
+def set_model_limits(
+    name: str, context_tokens: int, max_response_tokens: int, max_messages: int, max_tools: int
+) -> Call[dict[str, Any]]:
+    limits = {
+        "context_tokens": context_tokens,
+        "max_response_tokens": max_response_tokens,
+        "max_messages": max_messages,
+        "max_tools": max_tools,
+    }
+    return Call("PUT", f"/v1/models/{_segment(name)}/limits", limits, _json)
+
+
+def reset_model_limits(name: str) -> Call[dict[str, Any]]:
+    return Call("DELETE", f"/v1/models/{_segment(name)}/limits", None, _json)
 
 
 def status() -> Call[dict[str, Any]]:
@@ -142,3 +174,88 @@ def rerank(
 ) -> Call[Reranked]:
     body = rerank_body(query, documents, model, top_n, return_documents, max_tokens_per_doc, truncate)
     return Call("POST", "/v1/rerank", body, Reranked.from_json)
+
+
+Users = str | list[str] | None
+"""Who a connection answers for: ``"everyone"``, a list of names, or ``None``
+to leave it to the service (the caller alone for a new connection, the
+earlier users for one that exists)."""
+
+
+def _connection(name: str, wanted: dict[str, Any], users: Users) -> Call[dict[str, Any]]:
+    if users is not None:
+        wanted["users"] = users
+    return Call("PUT", f"/v1/connections/{_segment(name)}", wanted, _json)
+
+
+def connections() -> Call[list[dict[str, Any]]]:
+    return Call("GET", "/v1/connections", None, _listed)
+
+
+def connect_path(name: str, path: str | os.PathLike[str], users: Users) -> Call[dict[str, Any]]:
+    return _connection(name, {"path": os.fspath(path)}, users)
+
+
+def connect_program(
+    name: str,
+    command: list[str],
+    reads: list[str | os.PathLike[str]] | None,
+    users: Users,
+) -> Call[dict[str, Any]]:
+    wanted: dict[str, Any] = {"command": list(command)}
+    if reads is not None:
+        wanted["reads"] = [os.fspath(read) for read in reads]
+    return _connection(name, wanted, users)
+
+
+def connected_program(name: str) -> Call[dict[str, Any]]:
+    return Call("GET", f"/v1/connections/{_segment(name)}/program", None, _json)
+
+
+def approve_connection(name: str, fingerprint: str) -> Call[dict[str, Any]]:
+    path = f"/v1/connections/{_segment(name)}/approve"
+    return Call("POST", path, {"fingerprint": fingerprint}, _json)
+
+
+def remove_connection(name: str) -> Call[dict[str, Any]]:
+    return Call("DELETE", f"/v1/connections/{_segment(name)}", None, _json)
+
+
+def people() -> Call[list[dict[str, Any]]]:
+    return Call("GET", "/v1/people", None, _listed)
+
+
+def add_person(name: str, password: str, roles: list[str]) -> Call[None]:
+    person = {"name": name, "password": password, "roles": list(roles)}
+    return Call("POST", "/v1/people", person, _nothing)
+
+
+def set_person_roles(name: str, roles: list[str]) -> Call[None]:
+    return Call("PUT", f"/v1/people/{_segment(name)}/roles", {"roles": list(roles)}, _nothing)
+
+
+def remove_person(name: str) -> Call[None]:
+    return Call("DELETE", f"/v1/people/{_segment(name)}", None, _nothing)
+
+
+def programs() -> Call[list[dict[str, Any]]]:
+    return Call("GET", "/v1/programs", None, _listed)
+
+
+def add_program(name: str, account: dict[str, Any]) -> Call[None]:
+    return Call("POST", "/v1/programs", {"name": name, "account": account}, _nothing)
+
+
+def remove_program(name: str) -> Call[None]:
+    return Call("DELETE", f"/v1/programs/{_segment(name)}", None, _nothing)
+
+
+def open_editor_address(port: int | None, new_key: bool) -> Call[dict[str, Any]]:
+    wanted: dict[str, Any] = {"new_key": new_key}
+    if port is not None:
+        wanted["port"] = port
+    return Call("PUT", "/v1/editor", wanted, _json)
+
+
+def close_editor_address() -> Call[bool]:
+    return Call("DELETE", "/v1/editor", None, lambda body: _json(body)["closed"] is True)

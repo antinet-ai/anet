@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import httpx
@@ -175,6 +176,119 @@ class Client:
     ) -> None:
         self._send(routes.act_typed(model, decision_id, action, assignee, comment))
 
+    def unload_idle_model(self, name: str) -> dict[str, Any]:
+        """Unloads the model unless it is answering a request, which the
+        service refuses with 409 ``model_answering``."""
+        return self._send(routes.unload_idle_model(name))
+
+    def remove_model(self, name: str) -> dict[str, Any]:
+        """Removes every stored version of the model."""
+        return self._send(routes.remove_model(name))
+
+    def judge_model_context(self, name: str, context_tokens: int) -> dict[str, Any]:
+        """What the model would take of the site's memory with this context:
+        ``estimated_bytes`` beside ``budget_bytes``. Changes nothing."""
+        return self._send(routes.judge_model_context(name, context_tokens))
+
+    def set_model_limits(
+        self,
+        name: str,
+        *,
+        context_tokens: int,
+        max_response_tokens: int,
+        max_messages: int,
+        max_tools: int,
+    ) -> dict[str, Any]:
+        """Gives the model limits of its own from its next load on; the
+        answer holds the ``earlier`` ones."""
+        return self._send(routes.set_model_limits(name, context_tokens, max_response_tokens, max_messages, max_tools))
+
+    def reset_model_limits(self, name: str) -> dict[str, Any]:
+        """Goes back to the site's limits for the model."""
+        return self._send(routes.reset_model_limits(name))
+
+    def connections(self) -> list[dict[str, Any]]:
+        """The folders, database files and programs the site's models answer from."""
+        return self._send(routes.connections())
+
+    def connect_path(
+        self,
+        name: str,
+        path: str | os.PathLike[str],
+        *,
+        users: routes.Users = None,
+    ) -> dict[str, Any]:
+        """Connects a folder or a database file by its whole path on the
+        service's machine."""
+        return self._send(routes.connect_path(name, path, users))
+
+    def connect_program(
+        self,
+        name: str,
+        command: list[str],
+        *,
+        reads: list[str | os.PathLike[str]] | None = None,
+        users: routes.Users = None,
+    ) -> dict[str, Any]:
+        """Connects a program by its command with whole paths, and the folders
+        it ``reads``. It answers nothing until it is approved."""
+        return self._send(routes.connect_program(name, command, reads, users))
+
+    def connected_program(self, name: str) -> dict[str, Any]:
+        """Starts a connected program and answers what it is now: its
+        ``fingerprint``, its ``tools`` and the ``changes`` since its approval."""
+        return self._send(routes.connected_program(name))
+
+    def approve_connection(self, name: str, fingerprint: str) -> dict[str, Any]:
+        """Approves a connected program as it was shown under ``fingerprint``."""
+        return self._send(routes.approve_connection(name, fingerprint))
+
+    def remove_connection(self, name: str) -> dict[str, Any]:
+        return self._send(routes.remove_connection(name))
+
+    def people(self) -> list[dict[str, Any]]:
+        """The people of a company site and the roles each holds."""
+        return self._send(routes.people())
+
+    def add_person(self, name: str, password: str, roles: list[str]) -> None:
+        """``roles`` are ``operator``, ``engineer``, ``admin`` or the standard
+        role names."""
+        return self._send(routes.add_person(name, password, roles))
+
+    def set_person_roles(self, name: str, roles: list[str]) -> None:
+        """Replaces the roles the person holds."""
+        return self._send(routes.set_person_roles(name, roles))
+
+    def remove_person(self, name: str) -> None:
+        return self._send(routes.remove_person(name))
+
+    def programs(self) -> list[dict[str, Any]]:
+        """The programs of a company site and the accounts that sign in as each."""
+        return self._send(routes.programs())
+
+    def add_program(self, name: str, account: dict[str, Any]) -> None:
+        """Whatever runs as ``account``, ``{"os": "unix", "uid": 1000}`` or
+        ``{"os": "windows", "sid": "S-1-..."}``, signs in as the program."""
+        return self._send(routes.add_program(name, account))
+
+    def remove_program(self, name: str) -> None:
+        return self._send(routes.remove_program(name))
+
+    def open_editor_address(
+        self,
+        *,
+        port: int | None = None,
+        new_key: bool = False,
+    ) -> dict[str, Any]:
+        """Opens the address for editors on a personal site's machine, moves
+        it to ``port`` or replaces its key; the answer holds the ``key`` when
+        one was made."""
+        return self._send(routes.open_editor_address(port, new_key))
+
+    def close_editor_address(self) -> bool:
+        """Closes the address and forgets its key. Answers whether it was open."""
+        return self._send(routes.close_editor_address())
+
     def close(self) -> None:
         self._http.close()
 
@@ -303,6 +417,119 @@ class AsyncClient:
         comment: str | None = None,
     ) -> None:
         await self._send(routes.act_typed(model, decision_id, action, assignee, comment))
+
+    async def unload_idle_model(self, name: str) -> dict[str, Any]:
+        """Unloads the model unless it is answering a request, which the
+        service refuses with 409 ``model_answering``."""
+        return await self._send(routes.unload_idle_model(name))
+
+    async def remove_model(self, name: str) -> dict[str, Any]:
+        """Removes every stored version of the model."""
+        return await self._send(routes.remove_model(name))
+
+    async def judge_model_context(self, name: str, context_tokens: int) -> dict[str, Any]:
+        """What the model would take of the site's memory with this context:
+        ``estimated_bytes`` beside ``budget_bytes``. Changes nothing."""
+        return await self._send(routes.judge_model_context(name, context_tokens))
+
+    async def set_model_limits(
+        self,
+        name: str,
+        *,
+        context_tokens: int,
+        max_response_tokens: int,
+        max_messages: int,
+        max_tools: int,
+    ) -> dict[str, Any]:
+        """Gives the model limits of its own from its next load on; the
+        answer holds the ``earlier`` ones."""
+        return await self._send(routes.set_model_limits(name, context_tokens, max_response_tokens, max_messages, max_tools))
+
+    async def reset_model_limits(self, name: str) -> dict[str, Any]:
+        """Goes back to the site's limits for the model."""
+        return await self._send(routes.reset_model_limits(name))
+
+    async def connections(self) -> list[dict[str, Any]]:
+        """The folders, database files and programs the site's models answer from."""
+        return await self._send(routes.connections())
+
+    async def connect_path(
+        self,
+        name: str,
+        path: str | os.PathLike[str],
+        *,
+        users: routes.Users = None,
+    ) -> dict[str, Any]:
+        """Connects a folder or a database file by its whole path on the
+        service's machine."""
+        return await self._send(routes.connect_path(name, path, users))
+
+    async def connect_program(
+        self,
+        name: str,
+        command: list[str],
+        *,
+        reads: list[str | os.PathLike[str]] | None = None,
+        users: routes.Users = None,
+    ) -> dict[str, Any]:
+        """Connects a program by its command with whole paths, and the folders
+        it ``reads``. It answers nothing until it is approved."""
+        return await self._send(routes.connect_program(name, command, reads, users))
+
+    async def connected_program(self, name: str) -> dict[str, Any]:
+        """Starts a connected program and answers what it is now: its
+        ``fingerprint``, its ``tools`` and the ``changes`` since its approval."""
+        return await self._send(routes.connected_program(name))
+
+    async def approve_connection(self, name: str, fingerprint: str) -> dict[str, Any]:
+        """Approves a connected program as it was shown under ``fingerprint``."""
+        return await self._send(routes.approve_connection(name, fingerprint))
+
+    async def remove_connection(self, name: str) -> dict[str, Any]:
+        return await self._send(routes.remove_connection(name))
+
+    async def people(self) -> list[dict[str, Any]]:
+        """The people of a company site and the roles each holds."""
+        return await self._send(routes.people())
+
+    async def add_person(self, name: str, password: str, roles: list[str]) -> None:
+        """``roles`` are ``operator``, ``engineer``, ``admin`` or the standard
+        role names."""
+        return await self._send(routes.add_person(name, password, roles))
+
+    async def set_person_roles(self, name: str, roles: list[str]) -> None:
+        """Replaces the roles the person holds."""
+        return await self._send(routes.set_person_roles(name, roles))
+
+    async def remove_person(self, name: str) -> None:
+        return await self._send(routes.remove_person(name))
+
+    async def programs(self) -> list[dict[str, Any]]:
+        """The programs of a company site and the accounts that sign in as each."""
+        return await self._send(routes.programs())
+
+    async def add_program(self, name: str, account: dict[str, Any]) -> None:
+        """Whatever runs as ``account``, ``{"os": "unix", "uid": 1000}`` or
+        ``{"os": "windows", "sid": "S-1-..."}``, signs in as the program."""
+        return await self._send(routes.add_program(name, account))
+
+    async def remove_program(self, name: str) -> None:
+        return await self._send(routes.remove_program(name))
+
+    async def open_editor_address(
+        self,
+        *,
+        port: int | None = None,
+        new_key: bool = False,
+    ) -> dict[str, Any]:
+        """Opens the address for editors on a personal site's machine, moves
+        it to ``port`` or replaces its key; the answer holds the ``key`` when
+        one was made."""
+        return await self._send(routes.open_editor_address(port, new_key))
+
+    async def close_editor_address(self) -> bool:
+        """Closes the address and forgets its key. Answers whether it was open."""
+        return await self._send(routes.close_editor_address())
 
     async def aclose(self) -> None:
         await self._http.aclose()
