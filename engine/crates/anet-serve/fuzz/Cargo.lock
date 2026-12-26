@@ -74,6 +74,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "unicode-general-category",
  "unicode-security",
 ]
 
@@ -164,6 +165,7 @@ name = "anet-host"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "rustix",
  "thiserror",
  "windows-sys 0.61.2",
 ]
