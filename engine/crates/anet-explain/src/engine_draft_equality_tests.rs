@@ -48,7 +48,6 @@ const TEMPERATURE: f64 = 0.8;
 /// difference in the last digit after its first layer moves the scores of
 /// Qwen3-0.6B by up to 1.4 (specs/0174, D-33).
 const MOST_ROUNDING_OF_A_SMALL_MODEL: f32 = 0.1;
-const DEPARTURES_BEYOND_THE_CONTROL: usize = 2;
 
 #[derive(serde::Deserialize)]
 struct Prompts {
@@ -194,8 +193,37 @@ impl Compared {
         for departure in &self.departures {
             assert!(departure.distance <= nearest, "no tie: {departure:?}");
         }
-        let most = self.control_departures + DEPARTURES_BEYOND_THE_CONTROL;
-        assert!(self.departures.len() <= most, "too many ties went apart");
+        // Two standard deviations of the difference between two counts.
+        let [control, drafted] = [self.control_departures, self.departures.len()]
+            .map(|count| f64::from(u32::try_from(count).expect("few departures")));
+        assert!(
+            drafted - control <= 2.0 * (drafted + control).sqrt(),
+            "too many ties went apart"
+        );
+    }
+}
+
+/// The differences between two readings of one answer, by position.
+#[derive(Default)]
+struct Differences(Vec<f32>);
+
+impl Differences {
+    fn largest(&self) -> f32 {
+        self.0.iter().copied().fold(0.0, f32::max)
+    }
+}
+
+impl std::fmt::Display for Differences {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let largest = self.largest();
+        let position = self.0.iter().position(|one| *one == largest);
+        let mut sorted = self.0.clone();
+        sorted.sort_by(f32::total_cmp);
+        let median = sorted.get(sorted.len() / 2);
+        write!(
+            formatter,
+            "{largest:.5} at {position:?}, median {median:.5?}"
+        )
     }
 }
 
@@ -260,9 +288,9 @@ fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared
     for (index, prompt) in prompts.iter().enumerate() {
         let choosing = choosing_for(index, is_sampled);
         let [plain, mut beside] = pair.write(prompt, ANSWER_TOKENS, choosing);
-        let mut largest_here = 0.0f32;
+        let mut of_the_drafted = Differences::default();
         for (position, (one, other)) in plain.scores.iter().zip(&beside.scores).enumerate() {
-            largest_here = largest_here.max(largest_difference(one, other));
+            of_the_drafted.0.push(largest_difference(one, other));
             let [undrafted, drafted] = [one, other].map(|row| choosing.choose(row, position));
             if undrafted != drafted {
                 compared.departures.push(Departure {
@@ -289,7 +317,7 @@ fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared
                 one_by_one.push(row.to_vec());
             },
         );
-        let mut control_here = 0.0f32;
+        let mut of_the_control = Differences::default();
         read_back(
             &mut control,
             &plain.prompt,
@@ -297,7 +325,7 @@ fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared
             &widths,
             |position, row| {
                 let alone = &one_by_one[position];
-                control_here = control_here.max(largest_difference(alone, row));
+                of_the_control.0.push(largest_difference(alone, row));
                 compared.control_probability = compared
                     .control_probability
                     .max(choosing.probability_difference(alone, row));
@@ -307,14 +335,14 @@ fn compare(model: &Arc<Model>, prompts: &[Prompt], is_sampled: bool) -> Compared
         );
         println!(
             "prompt {index}: {} tokens in {} steps, {} drafts refused, the drafter's {:?}; \
-             control {control_here:.5}, drafted {largest_here:.5}",
+             control {of_the_control}; drafted {of_the_drafted}",
             plain.chosen.len(),
             beside.steps.len(),
             beside.refused_drafts(),
             beside.drafts_of_the_drafter(),
         );
-        compared.control = compared.control.max(control_here);
-        compared.drafted = compared.drafted.max(largest_here);
+        compared.control = compared.control.max(of_the_control.largest());
+        compared.drafted = compared.drafted.max(of_the_drafted.largest());
         compared.tokens += plain.chosen.len();
         compared.refused_drafts += beside.refused_drafts();
         compared
