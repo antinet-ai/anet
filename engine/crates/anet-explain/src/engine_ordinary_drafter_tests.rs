@@ -136,6 +136,71 @@ fn a_long_text_is_read_in_parts() {
     assert!(parts >= 256 / LIMIT, "{parts}");
 }
 
+/// DRM-9: a step that reads a part of a long text for one answer writes on
+/// for the other one too, and both end as they do undrafted.
+#[test]
+fn an_answer_goes_on_being_written_while_the_text_of_another_is_read() {
+    const LIMIT: u32 = 32;
+    const FAR_BEHIND: RequestId = RequestId(2);
+    let settings = crate::engine_loop::EngineSettings {
+        prompt_chunk_beside_answers: LIMIT,
+        ..settings(2)
+    };
+    let submit = |engine: &mut Stepped<'_>| {
+        [
+            (FIRST, "a question".to_string()),
+            (FAR_BEHIND, "a long question ".repeat(16)),
+        ]
+        .map(|(id, question)| engine.submit_request(id, long_answer_to(&question)))
+    };
+    let text_length = |engine: &Stepped<'_>, id| {
+        let request = engine.thread.active.get(&id)?;
+        Some(request.tokens_so_far().len())
+    };
+    let read_of_the_long_text = |engine: &mut Stepped<'_>| {
+        let length = text_length(engine, FAR_BEHIND)?;
+        let unread = (0..2)
+            .filter_map(|sequence| unread(engine, FAR_BEHIND, sequence))
+            .min()?;
+        Some(length - unread as usize)
+    };
+    let model = model_beside_ordinary_drafter(Agreement::Always);
+    let mut engine = Stepped::with_settings(&model, &settings);
+    let mut outputs = submit(&mut engine);
+    let mut parts = 0;
+    loop {
+        let before = (
+            text_length(&engine, FIRST),
+            read_of_the_long_text(&mut engine),
+        );
+        if !engine.thread.step() {
+            break;
+        }
+        let after = (
+            text_length(&engine, FIRST),
+            read_of_the_long_text(&mut engine),
+        );
+        if let ((Some(length), Some(read)), (Some(length_after), Some(read_after))) =
+            (before, after)
+        {
+            if read_after > read {
+                assert!(length_after > length, "the other answer waited");
+                parts += 1;
+            }
+        }
+    }
+    assert!(parts > 0, "nothing was read beside the other answer");
+
+    let alone = model_an_ordinary_drafter_fits(Agreement::Always);
+    let mut undrafted = Stepped::with_settings(&alone, &settings);
+    let mut undrafted_outputs = submit(&mut undrafted);
+    undrafted.step_until_idle();
+    assert_eq!(
+        outputs.each_mut().map(whole_answer),
+        undrafted_outputs.each_mut().map(whole_answer)
+    );
+}
+
 /// DRM-11: a position of an image or a sound holds no token.
 #[test]
 fn a_text_with_something_it_cannot_read_is_not_followed() {
