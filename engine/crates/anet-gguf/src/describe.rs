@@ -19,6 +19,9 @@ pub struct ModelDescription {
     pub quantization: String,
     /// `None` when the file states none.
     pub context_length: Option<u32>,
+    /// The width of the model's input vectors; `None` when the file states
+    /// none.
+    pub embedding_length: Option<u32>,
 }
 
 impl ModelDescription {
@@ -46,11 +49,13 @@ impl ModelDescription {
             None => most_common_type(header).to_string(),
         };
         let context_length = header.u32(&format!("{family}.context_length"))?;
+        let embedding_length = header.u32(&format!("{family}.embedding_length"))?;
         Ok(Self {
             family,
             parameters,
             quantization,
             context_length,
+            embedding_length,
         })
     }
 
@@ -167,6 +172,7 @@ mod tests {
                 ),
                 ("general.file_type", MetadataValue::U32(15)),
                 ("qwen3.context_length", MetadataValue::U32(40_960)),
+                ("qwen3.embedding_length", MetadataValue::U32(2_560)),
             ],
             &[
                 (&[1_000, 2_000], TensorType::Q4K),
@@ -181,6 +187,7 @@ mod tests {
                 parameters: 2_001_000,
                 quantization: "Q4_K_M".to_string(),
                 context_length: Some(40_960),
+                embedding_length: Some(2_560),
             }
         );
     }
@@ -221,6 +228,7 @@ mod tests {
                 parameters,
                 quantization: String::new(),
                 context_length: None,
+                embedding_length: None,
             };
             assert_eq!(described.parameter_size(), written);
         }
