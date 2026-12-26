@@ -317,12 +317,13 @@ const PROMPT: &str = "The pump house keeps three pumps. Pump one runs by day, pu
 const PROMPT_TOKENS: usize = 192;
 /// The two readings differ without any fault: a step of several rows and a
 /// step of one row sum in different orders, and where that moves a token to
-/// another expert the logits move with it. On the 1B expert test model on
-/// macOS arm64 they differed by 1.2004633 before the grouped multiply and by
-/// 1.1973827 with it (specs/0130, EXG-6). A row written to the wrong place
-/// gives a different most likely token and a difference many times larger,
-/// which is what this bound is for.
-const LARGEST_LOGIT_DIFFERENCE: f32 = 2.5;
+/// another expert the scores move with it. How far depends on the model, so
+/// the scores have no limit. After this prompt the next token is nearly
+/// certain, and its chance moves by less than 0.001 without a fault and by
+/// 0.068 or more with the rows of every group swapped. A fault in a single
+/// expert is too small to show here; the rows compared above show it
+/// (specs/0130, EXG-6).
+const MOST_CHANCE_MOVED: f64 = 0.01;
 
 pub(super) fn most_likely(logits: &[f32]) -> usize {
     logits
@@ -349,13 +350,37 @@ fn an_expert_model_reads_a_prompt_in_one_step_as_it_does_token_by_token() {
     let model = test_utils::load_test_expert_model();
     let (together, alone) = logits_in_one_step_and_token_by_token(&model);
 
-    let largest_difference = largest_difference_of(&together, &alone);
-    println!("largest logit difference between the two readings: {largest_difference}");
+    let chance_moved = chance_moved_between(&together, &alone);
+    println!(
+        "largest logit difference between the two readings: {}, chance moved: {chance_moved}",
+        largest_difference_of(&together, &alone)
+    );
     assert_eq!(most_likely(&together), most_likely(&alone));
     assert!(
-        largest_difference <= LARGEST_LOGIT_DIFFERENCE,
-        "the readings differ by {largest_difference}"
+        chance_moved <= MOST_CHANCE_MOVED,
+        "{chance_moved} of the chance lies on other tokens"
     );
+}
+
+/// The share of the next token's chance that lies on other tokens in one
+/// reading than in the other, from 0 to 1.
+fn chance_moved_between(one: &[f32], other: &[f32]) -> f64 {
+    let moved: f64 = chances(one)
+        .iter()
+        .zip(chances(other))
+        .map(|(one, other)| (one - other).abs())
+        .sum();
+    moved / 2.0
+}
+
+fn chances(logits: &[f32]) -> Vec<f64> {
+    let largest = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let weights: Vec<f64> = logits
+        .iter()
+        .map(|logit| f64::from(logit - largest).exp())
+        .collect();
+    let sum: f64 = weights.iter().sum();
+    weights.iter().map(|weight| weight / sum).collect()
 }
 
 pub(super) fn largest_difference_of(one: &[f32], other: &[f32]) -> f32 {
