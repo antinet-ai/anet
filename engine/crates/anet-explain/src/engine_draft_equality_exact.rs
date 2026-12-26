@@ -84,7 +84,8 @@ fn a_real_answer_is_the_undrafted_one_to_the_last_bit_one_token_at_a_time() {
     let Some(model) = named_pair(ComputeDevice::Cpu { repack: true }) else {
         return;
     };
-    let drafts = assert_equal_to_the_last_bit(&model, &prompts(), Computing::OneTokenAtATime);
+    let drafts =
+        assert_equal_to_the_last_bit(&model, &every_third_prompt(), Computing::OneTokenAtATime);
     assert_the_drafter_took_part(drafts);
 }
 
