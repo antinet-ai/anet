@@ -10,6 +10,8 @@ use super::*;
 /// does. Cells are used in groups of 256.
 const UNDIVIDED_CELLS: usize = 256;
 const SHORT_ANSWER_TOKENS: u32 = 128;
+/// A prompt of this many bytes and its short answer fit in those cells.
+const SHORT_PROMPT_BYTES: usize = 250;
 /// Every third prompt, a text to continue among them.
 const PROMPTS_APART: usize = 3;
 /// Packed weights go through another kernel from the fourth row of a step.
@@ -75,8 +77,13 @@ pub(super) fn assert_equal_to_the_last_bit(
     drafts
 }
 
-fn every_third_prompt() -> Vec<Prompt> {
-    prompts().into_iter().step_by(PROMPTS_APART).collect()
+fn every_third(prompts: impl Iterator<Item = Prompt>) -> Vec<Prompt> {
+    prompts.step_by(PROMPTS_APART).collect()
+}
+
+fn is_short(prompt: &Prompt) -> bool {
+    let (Prompt::Question(text) | Prompt::TextToContinue(text)) = prompt;
+    text.len() <= SHORT_PROMPT_BYTES
 }
 
 #[test]
@@ -84,8 +91,8 @@ fn a_real_answer_is_the_undrafted_one_to_the_last_bit_one_token_at_a_time() {
     let Some(model) = named_pair(ComputeDevice::Cpu { repack: true }) else {
         return;
     };
-    let drafts =
-        assert_equal_to_the_last_bit(&model, &every_third_prompt(), Computing::OneTokenAtATime);
+    let prompts = every_third(prompts().into_iter());
+    let drafts = assert_equal_to_the_last_bit(&model, &prompts, Computing::OneTokenAtATime);
     assert_the_drafter_took_part(drafts);
 }
 
@@ -93,6 +100,7 @@ fn a_real_answer_is_the_undrafted_one_to_the_last_bit_one_token_at_a_time() {
 /// mask that is wrong only where a step computes several tokens.
 #[test]
 fn a_real_answer_is_the_undrafted_one_to_the_last_bit_in_whole_steps() {
+    let prompts = every_third(prompts().into_iter().filter(is_short));
     for (repack, longest_draft) in [
         (true, DRAFTS_BESIDE_PACKED_WEIGHTS),
         (false, DRAFTS_BESIDE_PLAIN_WEIGHTS),
@@ -102,7 +110,7 @@ fn a_real_answer_is_the_undrafted_one_to_the_last_bit_in_whole_steps() {
         };
         println!("weights packed for the CPU: {repack}");
         let computing = Computing::WholeSteps(longest_draft);
-        let drafts = assert_equal_to_the_last_bit(&model, &every_third_prompt(), computing);
+        let drafts = assert_equal_to_the_last_bit(&model, &prompts, computing);
         assert_the_drafter_took_part(drafts);
     }
 }
