@@ -58,7 +58,7 @@ test("the one reranker answers without a model and returns the text asked for", 
 });
 
 test("a document too long is cut or refused as asked", async () => {
-  const longDocument = "The pump that feeds the boiler was inspected. ".repeat(900);
+  const longDocument = "The pump that feeds the boiler was inspected. ".repeat(1800);
   const client = connect();
   try {
     const cut = await client.rerank(QUERY, ["night shift rota", longDocument], { maxTokensPerDoc: 512 });

@@ -43,7 +43,7 @@ def test_the_one_reranker_answers_without_a_model_and_returns_the_text_asked_for
 
 
 def test_a_document_too_long_is_cut_or_refused_as_asked():
-    long_document = "The pump that feeds the boiler was inspected. " * 900
+    long_document = "The pump that feeds the boiler was inspected. " * 1800
     with anet.connect() as client:
         cut = client.rerank(QUERY, ["night shift rota", long_document])
         assert [result.truncated for result in sorted(cut.results, key=lambda result: result.index)] == [

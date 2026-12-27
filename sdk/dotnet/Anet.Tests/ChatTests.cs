@@ -30,11 +30,11 @@ public sealed class ChatTests
     {
         await using var client = AnetClient.Connect();
         var chat = client.ChatClient(Model);
-        var options = new ChatOptions { MaxOutputTokens = 12, Temperature = 0 };
+        var options = new ChatOptions { MaxOutputTokens = 64, Temperature = 0 };
 
         var answered = await chat.GetResponseAsync(Question, options, Cancellation);
         Assert.False(string.IsNullOrWhiteSpace(answered.Text));
-        Assert.True(answered.Usage?.OutputTokenCount <= 12);
+        Assert.True(answered.Usage?.OutputTokenCount <= 64);
 
         var streamed = new System.Text.StringBuilder();
         ChatFinishReason? finish = null;

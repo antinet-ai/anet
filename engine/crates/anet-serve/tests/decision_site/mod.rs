@@ -85,7 +85,15 @@ pub fn signals() -> Signals {
 }
 
 /// Every sensor name the service tests send, each with the same reference.
-pub const TEST_SENSORS: [&str; 3] = ["TIC-101", "MARKER-SENSOR-5e2d", "rust-sdk-sensor"];
+pub const TEST_SENSORS: [&str; 7] = [
+    "TIC-101",
+    "MARKER-SENSOR-5e2d",
+    "rust-sdk-sensor",
+    "python-sdk-sensor",
+    "node-sdk-sensor",
+    "dotnet-sdk-sensor",
+    "cpp-sdk-sensor",
+];
 
 pub fn task_config(reference: &[f32]) -> serde_json::Value {
     let floors: Vec<serde_json::Value> = TEST_SENSORS
