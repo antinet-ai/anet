@@ -99,9 +99,66 @@ fn a_table_that_is_not_whole_stays_text() {
 }
 
 #[test]
-fn rows_of_empty_cells_do_not_end_a_table() {
-    let text = "City\tState\na\topen\nb\topen\n\t\nc\topen\nd\topen\ne\topen";
-    assert_eq!(only_table(text).1[2], ["", ""]);
+fn rows_of_empty_cells_neither_end_a_table_nor_count() {
+    let text = "City\tState\na\topen\nb\topen\n\t\nc\topen\nd\topen\ne\topen\n\t\n\t";
+    let rows = only_table(text).1;
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[2], ["c", "open"]);
+    let rows = only_table("City;Count\na;1\nb;2\nc;3\nd;4\ne;5\nTotal;15\n;\n;").1;
+    assert_eq!(rows.last().unwrap(), &["Total", "15"]);
+}
+
+const FIVE_ROWS: &str = "City;Count\na;1\nb;2\nc;3\nd;4\ne;5";
+
+#[test]
+fn a_table_that_goes_on_behind_a_blank_line_stays_text() {
+    for behind in [
+        "f;6\ng;7\nWhat is the total?",
+        "What is the total?\nf;6",
+        "f;\ng;7",
+        "f;unknown",
+        "The other cities:\n\nf;6\ng;7",
+        "f;6;9\ng;7",
+        "City;Count\nf;6\ng;7",
+        "Total;15",
+    ] {
+        assert_no_table(&format!("{FIVE_ROWS}\n\n{behind}"));
+    }
+    for before in ["a;1", "Here it is:\na;1\n\nThe others:"] {
+        assert_no_table(&format!("{before}\n\n{FIVE_ROWS}"));
+    }
+    assert_no_table("City;Count;Kind\na;;x\nb;2;x\nc;3;x\nd;4;x\ne;5;x\n\nf;6;x\ng;7;x");
+    let words = "City;State\na;open\nb;shut\nc;open\nd;shut\ne;open";
+    let more = "f;open\ng;open\nh;open\ni;open\nj;open\nk;shut";
+    assert_no_table(&format!("{words}\n\n{more}"));
+    let markdown = "|City|Count|\n|-|-|\n|a|1|\n|b|2|\n|c|3|\n|d|4|\n|e|5|";
+    assert_no_table(&format!("{markdown}\n\n|f|6|\n|g|7|"));
+}
+
+#[test]
+fn what_stands_apart_from_a_table_and_is_none_of_its_rows_leaves_it_whole() {
+    let markdown = "|City|Count|\n|-|-|\n|a|1|\n|b|2|\n|c|3|\n|d|4|\n|e|5|";
+    let small = "|State|Number|\n|-|-|\n|open|3|";
+    for text in [
+        format!("{FIVE_ROWS}\n\nCount them; what is the sum?"),
+        format!("{FIVE_ROWS}\n\nState;Count\nopen;3\nshut;2"),
+        format!("{FIVE_ROWS}\n\na;b;c\n1;2;3"),
+        format!("{FIVE_ROWS}\n\n1,5 is the least I expect."),
+        format!("{markdown}\n\n{small}"),
+        format!("{small}\n\n{markdown}"),
+    ] {
+        assert_eq!(only_table(&text).1.len(), 5, "{text}");
+    }
+}
+
+#[test]
+fn bold_cells_in_markdown_are_read_without_their_marks() {
+    let text = "|**City**|Count|\n|-|-|\n|a|1|\n|b|2|\n|c|3|\n|d|4|\n|a **b** c|5|\n\
+                |**Total**|**15**|";
+    let (header, rows) = only_table(text);
+    assert_eq!(header, ["City", "Count"]);
+    assert_eq!(rows[4], ["a **b** c", "5"]);
+    assert_eq!(rows[5], ["Total", "15"]);
 }
 
 #[test]
@@ -152,12 +209,14 @@ fn several_tables_are_found_in_their_order() {
 /// back over what it has read takes sixteen times.
 #[test]
 fn time_grows_with_the_length_of_the_text() {
-    let samples: [&dyn Fn(usize) -> String; 6] = [
+    let samples: [&dyn Fn(usize) -> String; 8] = [
         &|size| "a,b\n".repeat(size),
         &|size| "\",\n".repeat(size),
         &|size| "x\n\n".repeat(size),
         &|size| "|".repeat(size * 4),
         &|size| "\\|-|\n".repeat(size),
+        &|size| format!("{FIVE_ROWS}\n\n{}", "x; y\n\n".repeat(size)),
+        &|size| format!("h;i\n{}\n{}", "x;y\n".repeat(size), "x; y\n".repeat(size)),
         &|size| format!("h,{}\n{}", "i".repeat(size), "1,2\n".repeat(size)),
     ];
     let fastest = |text: &str| {
@@ -171,8 +230,8 @@ fn time_grows_with_the_length_of_the_text() {
             .unwrap()
     };
     for sample in samples {
-        let short = fastest(&sample(50_000)).max(Duration::from_millis(1));
-        let long = fastest(&sample(200_000));
+        let short = fastest(&sample(10_000)).max(Duration::from_millis(1));
+        let long = fastest(&sample(40_000));
         assert!(long < short * 9, "{:?}: {short:?}, {long:?}", sample(3));
     }
 }

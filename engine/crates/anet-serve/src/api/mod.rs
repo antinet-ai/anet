@@ -1193,7 +1193,7 @@ async fn start_chat(
         && let Some(answer) = &mut connected
         && let Some(conversation) = answer.let_go_of_the_first_call()?
     {
-        tracing::warn!(error, "the model could not be held to a call, so it is asked freely");
+        tracing::warn!(error, "an answer held to a call did not start, so it is asked for without that");
         generation = start(conversation).await;
     }
     let generation = generation?

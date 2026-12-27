@@ -117,6 +117,51 @@ fn no_sum_stands_under_rows_that_are_not_all_there() {
 }
 
 #[test]
+fn a_sum_that_does_not_fit_is_left_out_whole() {
+    let names: Vec<String> = (0..40)
+        .map(|place| format!("a_long_name_{place}"))
+        .collect();
+    let table = || TableToRead {
+        name: "table_1".to_string(),
+        row_count: 2,
+        columns: names
+            .iter()
+            .map(|name| column(name, Holds::WholeNumbers, &["123456789", "987654321"]))
+            .collect(),
+    };
+    let ask = |bytes| {
+        let time = Duration::from_secs(30);
+        ask_within(table(), "SELECT * FROM table_1", bytes, time).unwrap()
+    };
+    let whole = ask(100_000).text;
+    let mut seen_shortened = false;
+    for bytes in 1500..whole.len() {
+        let result = ask(bytes);
+        assert!(result.text.len() <= bytes);
+        let Some((_, sums)) = result.text.split_once("Added up over these rows: ") else {
+            continue;
+        };
+        let sums = sums
+            .strip_suffix(MORE_SUMS)
+            .inspect(|_| seen_shortened = true)
+            .unwrap_or(sums);
+        for sum in sums.split(", ") {
+            assert!(sum.ends_with(" = 1111111110"), "{bytes}: {sum}");
+        }
+    }
+    assert!(seen_shortened);
+}
+
+#[test]
+fn text_is_not_added_up() {
+    let error = ask("SELECT sum(part) FROM table_1").unwrap_err();
+    assert!(
+        error.to_string().contains("'bolt', which is text"),
+        "{error}"
+    );
+}
+
+#[test]
 fn rows_without_an_end_are_at_least_so_many() {
     let endless = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
     let result = ask_within(stock(), endless, 4096, Duration::from_secs(1)).unwrap();

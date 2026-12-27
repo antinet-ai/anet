@@ -1,7 +1,7 @@
 //! Names of columns that a statement can use without quotes (specs/0186, TQA-6). A name such as
 //! `order` is a word of the language, and every statement a model wrote with it failed.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) const MOST_NAME_CHARACTERS: usize = 40;
 const NAME_WITHOUT_LETTERS: &str = "column";
@@ -54,19 +54,22 @@ const NEAREST_LETTERS: [(&str, &str); 25] = [
 /// A name for each header, in its order, no two of them the same.
 pub(crate) fn column_names(header: &[String]) -> Vec<String> {
     let mut taken = HashSet::new();
+    // Trying each name from the start again would take the square of the time
+    // for a header whose names are all the same.
+    let mut next_numbers: HashMap<String, usize> = HashMap::new();
     header
         .iter()
         .map(|written| {
             let name = usable_name(written);
             let mut unique = name.clone();
-            let mut number = 2;
+            let number = next_numbers.entry(name.clone()).or_insert(2);
             while !taken.insert(unique.clone()) {
                 let ending = format!("_{number}");
                 unique = format!(
                     "{}{ending}",
                     cut(&name, MOST_NAME_CHARACTERS - ending.len())
                 );
-                number += 1;
+                *number += 1;
             }
             unique
         })
@@ -159,5 +162,14 @@ mod tests {
             "{found:?}"
         );
         assert_ne!(found[0], found[1]);
+    }
+
+    /// Tried from the start for each column, these take minutes.
+    #[test]
+    fn many_columns_of_one_name_are_told_apart_at_once() {
+        let start = std::time::Instant::now();
+        let found = names(&vec!["量"; 100_000]);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(found[99_999], "column_100000");
     }
 }

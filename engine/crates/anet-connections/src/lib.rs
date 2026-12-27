@@ -33,8 +33,10 @@ mod program_session;
 #[path = "program_session_elsewhere.rs"]
 mod program_session;
 mod source_draft;
+mod table_dates;
 mod table_names;
 mod table_query;
+mod table_sums;
 mod table_text;
 mod table_total;
 mod table_values;

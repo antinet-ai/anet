@@ -2,7 +2,7 @@
 //! number of columns, separated by one character or written in Markdown. A table that cannot be
 //! taken whole is left as text, so that no figure is ever worked out from a part of one.
 
-use crate::table_values::{is_empty, reads_as_value};
+use crate::table_values::reads_as_value;
 use csv::ReaderBuilder;
 
 const FEWEST_ROWS: usize = 5;
@@ -18,16 +18,27 @@ pub(crate) struct TableText {
     separator: Option<u8>,
     pub(crate) header: Vec<String>,
     pub(crate) rows: Vec<Vec<String>>,
+    /// For each column, whether a number or a date stands in it.
+    holds_values: Vec<bool>,
 }
 
 impl TableText {
     fn from_lines(mut lines: Vec<Vec<String>>, separator: Option<u8>) -> Option<Self> {
+        // A spreadsheet writes the empty rows below its table too.
+        lines.retain(|line| line.iter().any(|cell| !cell.is_empty()));
         if lines.len() <= FEWEST_ROWS {
             return None;
         }
         let rows = lines.split_off(1);
         let header = lines.pop()?;
-        names_columns(&header).then_some(Self {
+        if !names_columns(&header) {
+            return None;
+        }
+        let holds_values = (0..header.len())
+            .map(|place| rows.iter().any(|row| reads_as_value(&row[place])))
+            .collect();
+        Some(Self {
+            holds_values,
             separator,
             header,
             rows,
@@ -47,52 +58,108 @@ enum Found {
     OpenQuote,
 }
 
-/// The tables of `text`, in its order.
+/// The tables of `text`, in its order. One that has more of its rows behind a
+/// blank line is none of them, because every figure from it would be one of a
+/// part.
 pub(crate) fn tables_in(text: &str) -> Vec<TableText> {
-    let blocks = blocks_of(text);
-    let mut found = Vec::new();
-    for block in &blocks {
-        match table_in(block) {
-            Found::Table(table) => found.push(Some(table)),
-            Found::Nothing | Found::Broken => found.push(None),
-            Found::OpenQuote => break,
+    let mut tables: Vec<TableText> = Vec::new();
+    let mut is_whole: Vec<bool> = Vec::new();
+    // Lines since the last table, or since the start of the text.
+    let mut lines_between: Vec<&str> = Vec::new();
+    for block in blocks_of(text) {
+        let found = table_in(&block);
+        if let Found::Table(table) = found {
+            let goes_on_in_this = tables
+                .last()
+                .is_some_and(|earlier| earlier.has_as_row(&table));
+            if goes_on_in_this && let Some(earlier) = is_whole.last_mut() {
+                *earlier = false;
+            }
+            let has_rows_before = tables.is_empty() && table.has_rows_in(&lines_between);
+            is_whole.push(!goes_on_in_this && !has_rows_before);
+            tables.push(table);
+            lines_between.clear();
+            continue;
+        }
+        if let (Some(table), Some(whole)) = (tables.last(), is_whole.last_mut())
+            && table.has_rows_in(&block)
+        {
+            *whole = false;
+        }
+        if !has_line_of_dashes(&block) {
+            lines_between.extend(block);
+        }
+        if matches!(found, Found::OpenQuote) {
+            break;
         }
     }
-    let goes_on_in = |table: &TableText, neighbour: Option<usize>| {
-        neighbour.is_some_and(|place| {
-            !matches!(found.get(place), Some(Some(_)))
-                && blocks
-                    .get(place)
-                    .is_some_and(|block| holds_rows_of(table, block))
-        })
-    };
-    let is_whole = |place: usize, table: &TableText| {
-        !goes_on_in(table, place.checked_sub(1)) && !goes_on_in(table, Some(place + 1))
-    };
-    found
-        .iter()
-        .enumerate()
-        .filter_map(|(place, table)| table.as_ref().filter(|table| is_whole(place, table)))
-        .cloned()
+    tables
+        .into_iter()
+        .zip(is_whole)
+        .filter_map(|(table, is_whole)| is_whole.then_some(table))
         .collect()
 }
 
-/// Whether the lines beside a table, behind a blank one, are more of its
-/// rows. Without them, every figure from the table would be one of a part.
-fn holds_rows_of(table: &TableText, block: &[&str]) -> bool {
-    let Some(row) = table.rows.first() else {
-        return false;
-    };
-    let lines: Vec<Vec<String>> = block.iter().map(|line| cells_like(table, line)).collect();
-    if table.separator == Some(b',') && !holds_values(&table.rows) && are_sentences(block, &lines) {
-        return false;
+impl TableText {
+    /// Whether one of these lines, which stand apart from the table, can be a
+    /// row of it. In doubt it is one: a table left as text gives no wrong
+    /// figure, and a part of a table does.
+    fn has_rows_in(&self, lines: &[&str]) -> bool {
+        if has_line_of_dashes(lines) || self.stands_above_another(lines) {
+            return false;
+        }
+        lines.iter().any(|line| {
+            let cells = cells_like(self, line);
+            cells.len() == self.header.len()
+                && cells.iter().any(|cell| !cell.is_empty())
+                && !(self.may_be_a_sentence(line) && !self.shares_a_value_column(&cells))
+        })
     }
-    lines.iter().all(|cells| {
-        cells.len() == row.len()
-            && cells.iter().zip(row).all(|(cell, first)| {
-                is_empty(cell) || reads_as_value(cell) == reads_as_value(first)
+
+    /// Whether `lines` begin with a header of their own. One that shares some
+    /// names with this table's, such as `State;Count` below `City;Count`, is.
+    fn stands_above_another(&self, lines: &[&str]) -> bool {
+        lines
+            .iter()
+            .map(|line| cells_like(self, line))
+            .find(|cells| cells.len() == self.header.len())
+            .is_some_and(|cells| {
+                let shares = cells
+                    .iter()
+                    .zip(&self.header)
+                    .any(|(cell, name)| cell == name);
+                shares && cells != self.header && names_columns(&cells)
             })
-    })
+    }
+
+    /// Sentences hold commas and semicolons too, with a space behind each.
+    fn may_be_a_sentence(&self, line: &str) -> bool {
+        matches!(self.separator, Some(b',' | b';'))
+            && self.separator.is_some_and(|separator| {
+                line.split(char::from(separator))
+                    .skip(1)
+                    .all(|rest| rest.starts_with(' '))
+            })
+    }
+
+    /// Whether one of `cells` is a number or date where the table has some.
+    fn shares_a_value_column(&self, cells: &[String]) -> bool {
+        cells
+            .iter()
+            .zip(&self.holds_values)
+            .any(|(cell, holds_values)| *holds_values && reads_as_value(cell))
+    }
+
+    /// Whether the header of `next` can be one more row of this table. That
+    /// happens where every cell is text, and nothing tells the two apart.
+    fn has_as_row(&self, next: &Self) -> bool {
+        self.separator == next.separator
+            && self.separator.is_some()
+            && self.header.len() == next.header.len()
+            && self.header != next.header
+            && !self.holds_values.contains(&true)
+            && !next.holds_values.contains(&true)
+    }
 }
 
 fn cells_like(table: &TableText, line: &str) -> Vec<String> {
@@ -149,6 +216,9 @@ fn separated_table(block: &[&str], separator: u8) -> Found {
     // One line alone is a sentence that opens a quotation.
     if block.len() > 1 && ends_inside_quotes(block, char::from(separator)) {
         return Found::OpenQuote;
+    }
+    if block.len() <= FEWEST_ROWS {
+        return Found::Nothing;
     }
     let text = block.join("\n");
     let mut reader = ReaderBuilder::new()
@@ -229,6 +299,11 @@ fn ends_inside_quotes(block: &[&str], separator: char) -> bool {
     is_inside
 }
 
+/// Only Markdown has one, below a header.
+fn has_line_of_dashes(lines: &[&str]) -> bool {
+    lines.iter().any(|line| is_line_of_dashes(line))
+}
+
 fn is_line_of_dashes(line: &str) -> bool {
     let line = line.trim();
     line.contains(MARKDOWN_BAR)
@@ -249,9 +324,24 @@ fn markdown_table(block: &[&str], dashes: usize) -> Option<TableText> {
     let rows = &block[dashes + 1..];
     let after_last = rows.iter().rposition(holds_bar).map_or(0, |last| last + 1);
     let columns = cells_of(block[dashes]).len();
-    let mut lines = vec![cells_of(block[header])];
-    lines.extend(rows[..after_last].iter().map(|line| cells_of(line)));
+    let lines = std::iter::once(&block[header])
+        .chain(&rows[..after_last])
+        .map(|line| {
+            let cells = cells_of(line);
+            cells.iter().map(|cell| without_emphasis(cell)).collect()
+        })
+        .collect();
     whole_table(lines, None).filter(|table| table.header.len() == columns)
+}
+
+/// The text of a cell that is written in bold as a whole.
+fn without_emphasis(cell: &str) -> String {
+    ["**", "__"]
+        .iter()
+        .find_map(|mark| cell.strip_prefix(mark)?.strip_suffix(mark))
+        .filter(|inside| !inside.is_empty() && !inside.contains(['*', '_']))
+        .unwrap_or(cell)
+        .to_string()
 }
 
 /// The cells between the bars of a line; `\|` is a bar inside a cell.

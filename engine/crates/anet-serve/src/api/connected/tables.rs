@@ -16,6 +16,9 @@ use std::ops::Range;
 
 /// Text with fewer line breaks holds no table.
 const FEWEST_LINE_BREAKS: usize = 5;
+/// A call alone takes up to about sixty tokens. An answer that may not be much
+/// longer would be used up by it, and the caller would get nothing.
+pub(super) const LEAST_ANSWER_TOKENS_FOR_A_QUERY: u32 = 128;
 const LEAST_DESCRIPTION_BYTES: usize = 4096;
 /// The part of the context a table's description may take where that is more.
 const DESCRIPTION_PART_OF_CONTEXT: usize = 16;

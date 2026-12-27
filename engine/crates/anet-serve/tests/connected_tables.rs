@@ -100,7 +100,7 @@ async fn every_route_answers_from_a_query_for_every_caller() {
     let responses = json!({ "model": MODEL, "input": text });
     for (route, body) in [
         (CHAT, asked()),
-        ("/v1/messages", with(asked(), "max_tokens", json!(64))),
+        ("/v1/messages", with(asked(), "max_tokens", json!(128))),
         ("/v1/responses", responses),
         ("/api/chat", with(asked(), "stream", json!(false))),
     ] {
@@ -146,7 +146,7 @@ async fn every_stream_ends_with_the_query_as_evidence() {
         (CHAT, streamed.clone()),
         (
             "/v1/messages",
-            with(streamed.clone(), "max_tokens", json!(64)),
+            with(streamed.clone(), "max_tokens", json!(128)),
         ),
         ("/v1/responses", responses),
         ("/api/chat", streamed),
@@ -185,6 +185,8 @@ async fn nothing_is_offered_where_the_request_or_the_site_says_so() {
     for body in [
         with(asked(), "tool_choice", json!("none")),
         with(asked(), "response_format", shape),
+        // A call would use up so short an answer.
+        with(asked(), "max_tokens", json!(127)),
         chat(QUESTION),
         chat(lines),
         chat(&broken),

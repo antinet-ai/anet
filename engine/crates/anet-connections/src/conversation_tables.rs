@@ -6,8 +6,8 @@ use crate::database_process::{HelperProgram, ReaderSource, call_reader};
 use crate::table_names::column_names;
 use crate::table_query::{ColumnToRead, Holds, TableToRead};
 use crate::table_text::{TableText, tables_in};
-use crate::table_total::last_row_is_a_total;
-use crate::table_values::{ColumnKind, ReadColumn, is_empty, reads_as_value};
+use crate::table_total::{LastRow, last_row_of};
+use crate::table_values::{ColumnKind, ReadColumn, is_empty, one_line, reads_as_value};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashSet};
@@ -17,7 +17,6 @@ pub const QUERY_TABLE_TOOL: &str = "query_table";
 /// What the database library takes; a wider table stays text.
 const MOST_COLUMNS: usize = 1000;
 const MOST_DIFFERENT_VALUES_SHOWN: usize = 8;
-const MOST_SHOWN_CHARACTERS: usize = 40;
 const MOST_NAMES_BYTES: usize = 3000;
 
 const WHAT_IT_DOES: &str = "Run one SQLite SELECT statement over the tables in the conversation \
@@ -26,6 +25,8 @@ const WHAT_IT_DOES: &str = "Run one SQLite SELECT statement over the tables in t
     the question, and let SQLite do the counting and adding.";
 const HOW_DATES_COMPARE: &str = " For dates use SQLite's date function: the day one year before \
     2024-03-15 is date('2024-03-15', '-1 year').";
+const HOW_WHOLE_NUMBERS_DIVIDE: &str = " Whole numbers divide to whole numbers, so write \
+    1.0 * a / b for a share or an average.";
 const WHAT_IS_NOT_THERE: &str = " If the question asks for something that is none of the columns, \
     say that the table does not hold it.";
 const WHAT_THE_QUOTES_MEAN: &str = " Text in quotes is copied from the table.";
@@ -45,7 +46,7 @@ struct Table {
     name: String,
     columns: Vec<Column>,
     row_count: usize,
-    lost_its_total: bool,
+    last_row: LastRow,
 }
 
 impl Column {
@@ -88,8 +89,8 @@ impl FoundTables {
 
 impl Table {
     fn read(name: String, mut text: TableText) -> Self {
-        let lost_its_total = last_row_is_a_total(&text.rows);
-        if lost_its_total {
+        let last_row = last_row_of(&text.rows);
+        if last_row == LastRow::Total {
             text.rows.pop();
         }
         let columns = column_names(&text.header)
@@ -101,7 +102,11 @@ impl Table {
                 Column {
                     name,
                     written,
-                    read: ReadColumn::of(&cells),
+                    read: if last_row == LastRow::HeadedLikeATotal {
+                        ReadColumn::not_settled_by_the_last(&cells)
+                    } else {
+                        ReadColumn::of(&cells)
+                    },
                     hides_text: false,
                 }
             })
@@ -110,7 +115,7 @@ impl Table {
             name,
             columns,
             row_count: text.rows.len(),
-            lost_its_total,
+            last_row,
         }
     }
 
@@ -128,10 +133,13 @@ impl Table {
 
     fn described(&self, describe: impl Fn(&Column) -> String) -> String {
         let columns: Vec<String> = self.columns.iter().map(describe).collect();
-        let total = if self.lost_its_total {
-            " (the row of totals at its end is left out)"
-        } else {
-            ""
+        let total = match self.last_row {
+            LastRow::Total => " (the row of totals at its end is left out)",
+            LastRow::HeadedLikeATotal => {
+                " (its last row is headed as a total and is counted with the others, because it \
+                 is not their sum)"
+            }
+            LastRow::LikeTheOthers => "",
         };
         format!(
             " Table {}, {} rows{total}, columns: {}.",
@@ -172,7 +180,7 @@ impl Column {
         match self.read.kind {
             ColumnKind::Whole => Holds::WholeNumbers,
             ColumnKind::Decimal => Holds::DecimalNumbers,
-            ColumnKind::Date | ColumnKind::Text => Holds::Text,
+            ColumnKind::Date | ColumnKind::DateAndTime | ColumnKind::Text => Holds::Text,
             ColumnKind::Unsettled => Holds::Unsettled {
                 example: self.example().map(one_line).unwrap_or_default(),
             },
@@ -194,6 +202,7 @@ impl Column {
             ColumnKind::Whole => "INTEGER",
             ColumnKind::Decimal => "REAL",
             ColumnKind::Date => "TEXT date YYYY-MM-DD",
+            ColumnKind::DateAndTime => "TEXT date and time YYYY-MM-DD HH:MM",
             ColumnKind::Text => "TEXT",
             ColumnKind::Unsettled => {
                 "cannot be used, because its values can be read in more than one way"
@@ -202,6 +211,9 @@ impl Column {
         let mut description = format!("{} {kind}", self.name);
         if let Some(shown) = self.shown_values(shows_text) {
             description.push_str(&format!(" ({shown})"));
+        }
+        if self.read.kind == ColumnKind::DateAndTime {
+            description.push_str(&format!(", its day alone is date({})", self.name));
         }
         if shows_text && self.written != self.name {
             description.push_str(&format!(", written {}", in_quotes(&self.written)));
@@ -246,22 +258,6 @@ impl Column {
 
 fn in_quotes(value: &str) -> String {
     format!("'{}'", one_line(value).replace('\'', "''"))
-}
-
-/// The value on one line, cut where it is long.
-fn one_line(value: &str) -> String {
-    let mut characters = value.chars().map(|character| {
-        if character.is_control() {
-            ' '
-        } else {
-            character
-        }
-    });
-    let mut shown: String = characters.by_ref().take(MOST_SHOWN_CHARACTERS).collect();
-    if characters.next().is_some() {
-        shown.push('…');
-    }
-    shown
 }
 
 /// The tables a model is offered a query over.
@@ -340,13 +336,17 @@ impl ConversationTables {
     /// The tool that asks them.
     pub fn tool(&self) -> ConnectedTool {
         let mut description = String::from(WHAT_IT_DOES);
-        let has_dates = self
-            .tables
-            .iter()
-            .flat_map(|table| &table.columns)
-            .any(|column| column.read.kind == ColumnKind::Date);
-        if has_dates {
+        let holds = |is_such: fn(ColumnKind) -> bool| {
+            self.tables
+                .iter()
+                .flat_map(|table| &table.columns)
+                .any(|column| is_such(column.read.kind))
+        };
+        if holds(ColumnKind::is_date) {
             description.push_str(HOW_DATES_COMPARE);
+        }
+        if holds(|kind| kind == ColumnKind::Whole) {
+            description.push_str(HOW_WHOLE_NUMBERS_DIVIDE);
         }
         description.push_str(WHAT_IS_NOT_THERE);
         description.push_str(WHAT_THE_QUOTES_MEAN);
@@ -381,7 +381,7 @@ impl ConversationTables {
     pub fn without_their_totals(&self) -> Vec<String> {
         self.tables
             .iter()
-            .filter(|table| table.lost_its_total)
+            .filter(|table| table.last_row == LastRow::Total)
             .map(|table| table.name.clone())
             .collect()
     }

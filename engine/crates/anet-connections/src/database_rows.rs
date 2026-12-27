@@ -71,8 +71,11 @@ impl RowText {
     }
 
     pub(crate) fn push_notice(&mut self, notice: &str) {
-        let room = self.max_bytes.saturating_sub(self.text.len());
-        self.text.push_str(cut_to(notice, room));
+        self.text.push_str(cut_to(notice, self.room_left()));
+    }
+
+    pub(crate) fn room_left(&self) -> usize {
+        self.max_bytes.saturating_sub(self.text.len())
     }
 
     pub(crate) fn finish(self) -> String {

@@ -2,32 +2,44 @@
 //! decimal numbers, dates or text. A form that can be read in two ways is read only where another
 //! value of the column settles it, because a wrong guess gives a wrong figure that looks computed.
 
+use crate::table_dates::{FirstInDate, is_date_with_a_short_year, plain_date};
+
 const DIGITS_IN_A_GROUP: usize = 3;
 /// Written alone in a cell, these say that there is no value.
 const WORDS_FOR_NOTHING: [&str; 3] = ["-", "–", "n/a"];
-const CURRENCY_SIGNS: [&str; 5] = ["€", "$", "£", "₺", "¥"];
-const CURRENCY_CODES: [&str; 8] = ["EUR", "USD", "GBP", "TRY", "TL", "CHF", "JPY", "CNY"];
+const CURRENCY_SIGNS: [&str; 14] = [
+    "€", "$", "£", "₺", "¥", "₹", "₽", "₩", "₪", "₴", "₦", "₫", "₱", "฿",
+];
+const CURRENCY_CODES: [&str; 27] = [
+    "EUR", "USD", "GBP", "TRY", "TL", "CHF", "JPY", "CNY", "INR", "CAD", "AUD", "NZD", "SEK",
+    "NOK", "DKK", "PLN", "CZK", "HUF", "RON", "BGN", "BRL", "MXN", "ZAR", "AED", "SAR", "SGD",
+    "KRW",
+];
 /// Units that may stand right behind a number. Others need a space before
 /// them, so that a code such as `101A` stays a code.
-const UNITS_WITHOUT_SPACE: [&str; 22] = [
-    "%", "kg", "g", "mg", "t", "l", "ml", "m", "cm", "mm", "km", "h", "min", "s", "kWh", "MWh",
-    "Wh", "kW", "MW", "bar", "°C", "°F",
+const UNITS_WITHOUT_SPACE: [&str; 55] = [
+    "%", "‰", "kg", "g", "mg", "t", "lb", "lbs", "oz", "l", "ml", "m", "cm", "mm", "km", "in",
+    "ft", "yd", "mi", "m²", "m³", "m2", "m3", "km²", "km2", "ft²", "ft2", "ha", "h", "min", "s",
+    "ms", "kWh", "MWh", "GWh", "Wh", "W", "kW", "MW", "V", "kV", "Hz", "kHz", "MHz", "GHz", "rpm",
+    "bar", "psi", "kPa", "MPa", "kB", "MB", "GB", "°C", "°F",
 ];
-const MOST_UNIT_CHARACTERS: usize = 8;
+const MOST_UNIT_CHARACTERS: usize = 16;
+const MOST_SHOWN_CHARACTERS: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ColumnKind {
     Whole,
     Decimal,
     Date,
+    DateAndTime,
     Text,
     /// It looks like numbers or dates and cannot be read for certain.
     Unsettled,
 }
 
 impl ColumnKind {
-    pub(crate) fn is_number(self) -> bool {
-        matches!(self, Self::Whole | Self::Decimal)
+    pub(crate) fn is_date(self) -> bool {
+        matches!(self, Self::Date | Self::DateAndTime)
     }
 }
 
@@ -51,17 +63,6 @@ impl NumberStyle {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FirstInDate {
-    Year,
-    Day,
-    Month,
-}
-
-impl FirstInDate {
-    const ALL: [Self; 3] = [Self::Year, Self::Day, Self::Month];
-}
-
 /// The sign or unit that stands before or behind every number of a column.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Unit {
@@ -83,6 +84,16 @@ impl ReadColumn {
         Reading::of(cells).column(cells)
     }
 
+    /// The column of a table whose last row may be a total that does not add
+    /// up. What cannot be read without that row stays unsettled.
+    pub(crate) fn not_settled_by_the_last(cells: &[&str]) -> Self {
+        let above = &cells[..cells.len().saturating_sub(1)];
+        match Reading::of(above) {
+            unsettled if unsettled.kind() == ColumnKind::Unsettled => unsettled.column(cells),
+            _ => Self::of(cells),
+        }
+    }
+
     pub(crate) fn empty_values(&self) -> usize {
         self.values.iter().filter(|value| value.is_none()).count()
     }
@@ -96,7 +107,10 @@ pub(crate) enum Reading {
         style: NumberStyle,
         is_whole: bool,
     },
-    Dates(FirstInDate),
+    Dates {
+        first: FirstInDate,
+        have_times: bool,
+    },
     AsWritten(ColumnKind),
 }
 
@@ -121,11 +135,31 @@ impl Reading {
         })
     }
 
+    /// The ways in which every one of `cells` is a number: none, one, or both
+    /// where nothing settles which mark stands for the decimals.
+    pub(crate) fn as_numbers(cells: &[&str]) -> Vec<Self> {
+        let filled: Vec<&str> = cells
+            .iter()
+            .copied()
+            .filter(|cell| !is_empty(cell))
+            .collect();
+        if filled.iter().any(|cell| is_code(cell)) {
+            return Vec::new();
+        }
+        readings_as_numbers(&filled)
+            .into_iter()
+            .map(|(reading, _)| reading)
+            .collect()
+    }
+
     pub(crate) fn kind(&self) -> ColumnKind {
         match self {
             Self::Numbers { is_whole: true, .. } => ColumnKind::Whole,
             Self::Numbers { .. } => ColumnKind::Decimal,
-            Self::Dates(_) => ColumnKind::Date,
+            Self::Dates {
+                have_times: true, ..
+            } => ColumnKind::DateAndTime,
+            Self::Dates { .. } => ColumnKind::Date,
             Self::AsWritten(kind) => *kind,
         }
     }
@@ -151,8 +185,8 @@ impl Reading {
             return None;
         }
         match self {
-            Self::Numbers { unit, style, .. } => plain_number(without(cell, unit)?, *style),
-            Self::Dates(style) => plain_date(cell, *style),
+            Self::Numbers { unit, style, .. } => plain_number(&without(cell, unit)?, *style),
+            Self::Dates { first, .. } => plain_date(cell, *first),
             Self::AsWritten(_) => Some(cell.to_string()),
         }
     }
@@ -165,16 +199,26 @@ pub(crate) fn is_empty(cell: &str) -> bool {
             .any(|word| cell.eq_ignore_ascii_case(word))
 }
 
-/// Whether a cell on its own can be read as a number or a date in some way.
+/// Whether a cell on its own can be read as a number or a date in some way,
+/// or is a number as accounts write one that is less than nothing.
 pub(crate) fn reads_as_value(cell: &str) -> bool {
-    let number = without(cell, &unit_of(cell)).unwrap_or(cell);
-    NumberStyle::ALL
-        .iter()
-        .any(|&style| plain_number(number, style).is_some())
+    let in_brackets = cell
+        .strip_prefix('(')
+        .and_then(|cell| cell.strip_suffix(')'));
+    reads_as_number(cell)
+        || in_brackets.is_some_and(reads_as_number)
         || FirstInDate::ALL
             .iter()
             .any(|&style| plain_date(cell, style).is_some())
         || is_date_with_a_short_year(cell)
+}
+
+fn reads_as_number(cell: &str) -> bool {
+    without(cell, &unit_of(cell)).is_some_and(|number| {
+        NumberStyle::ALL
+            .iter()
+            .any(|&style| plain_number(&number, style).is_some())
+    })
 }
 
 /// A number with a zero in front, such as an order number, is a name.
@@ -183,28 +227,40 @@ fn is_code(cell: &str) -> bool {
 }
 
 fn numbers_of(filled: &[&str]) -> Option<Reading> {
-    let unit = unit_of(filled.first()?);
-    let numbers: Vec<&str> = filled
+    let mut readings = readings_as_numbers(filled).into_iter();
+    let (reading, values) = readings.next()?;
+    match readings.next() {
+        Some((_, other_values)) if values != other_values => None,
+        _ => Some(reading),
+    }
+}
+
+fn readings_as_numbers(filled: &[&str]) -> Vec<(Reading, Vec<String>)> {
+    let Some(unit) = filled.first().map(|cell| unit_of(cell)) else {
+        return Vec::new();
+    };
+    let Some(numbers) = filled
         .iter()
         .map(|cell| without(cell, &unit))
-        .collect::<Option<_>>()?;
-    let read_as = |style: NumberStyle| -> Option<Vec<String>> {
-        numbers
-            .iter()
-            .map(|number| plain_number(number, style))
-            .collect()
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Vec::new();
     };
-    let (style, values) = match NumberStyle::ALL.map(read_as) {
-        [Some(values), None] => (NumberStyle::PointForDecimals, values),
-        [None, Some(values)] => (NumberStyle::CommaForDecimals, values),
-        [Some(one), Some(other)] if one == other => (NumberStyle::PointForDecimals, one),
-        _ => return None,
-    };
-    Some(Reading::Numbers {
-        unit,
-        style,
-        is_whole: values.iter().all(|value| !value.contains('.')),
-    })
+    NumberStyle::ALL
+        .into_iter()
+        .filter_map(|style| {
+            let values: Vec<String> = numbers
+                .iter()
+                .map(|number| plain_number(number, style))
+                .collect::<Option<_>>()?;
+            let reading = Reading::Numbers {
+                unit: unit.clone(),
+                style,
+                is_whole: values.iter().all(|value| !value.contains('.')),
+            };
+            Some((reading, values))
+        })
+        .collect()
 }
 
 fn dates_of(filled: &[&str]) -> Option<Reading> {
@@ -223,61 +279,85 @@ fn dates_of(filled: &[&str]) -> Option<Reading> {
             None => found = Some((style, values)),
         }
     }
-    found.map(|(style, _)| Reading::Dates(style))
+    found.map(|(first, values)| Reading::Dates {
+        first,
+        have_times: values.iter().any(|value| value.contains(' ')),
+    })
 }
 
+/// What stands before and behind the number a cell begins with.
 fn unit_of(cell: &str) -> Unit {
     let mut unit = Unit::default();
-    let mut rest = cell;
-    let starts_with = |rest: &str, sign: &str| {
-        rest.strip_prefix(sign).is_some_and(|number| {
-            number.trim_start().starts_with(['-', '+']) || starts_with_digit(number.trim_start())
-        })
-    };
+    let (_, mut rest) = split_sign(cell);
     let before = CURRENCY_SIGNS
         .iter()
         .chain(&CURRENCY_CODES)
-        .find(|sign| starts_with(rest, sign));
-    if let Some(sign) = before {
+        .filter_map(|sign| Some((sign, rest.strip_prefix(sign)?.trim_start())))
+        .find(|(_, number)| starts_with_digit(split_sign(number).1));
+    if let Some((sign, number)) = before {
         unit.before = (*sign).to_string();
-        rest = &rest[sign.len()..];
+        rest = split_sign(number).1;
     }
-    let end_of_number = rest
-        .rfind(|character: char| character.is_ascii_digit())
-        .map_or(rest.len(), |place| place + 1);
-    let behind = &rest[end_of_number..];
+    let behind = &rest[length_of_number(rest)..];
+    let word = behind.trim_start();
     let is_known = UNITS_WITHOUT_SPACE
         .iter()
         .chain(&CURRENCY_SIGNS)
         .chain(&CURRENCY_CODES)
-        .any(|known| behind.trim_start() == *known);
+        .any(|known| word == *known);
     let is_a_word = behind.starts_with(char::is_whitespace)
-        && behind.trim_start().chars().count() <= MOST_UNIT_CHARACTERS
-        && behind.trim_start().chars().all(char::is_alphabetic);
-    if !behind.is_empty() && (is_known || is_a_word) {
-        unit.behind = behind.trim_start().to_string();
+        && word.starts_with(char::is_alphabetic)
+        && word.chars().count() <= MOST_UNIT_CHARACTERS
+        && !word.contains(char::is_whitespace);
+    if is_known || is_a_word {
+        unit.behind = word.to_string();
     }
     unit
+}
+
+/// How many bytes of `text` are digits and single marks between them.
+fn length_of_number(text: &str) -> usize {
+    let mut length = 0;
+    let mut characters = text.char_indices().peekable();
+    while let Some((place, character)) = characters.next() {
+        let digit_follows = characters
+            .peek()
+            .is_some_and(|(_, next)| next.is_ascii_digit());
+        let is_mark = matches!(character, '.' | ',') || is_mark_between_groups(character);
+        if !character.is_ascii_digit() && !(is_mark && digit_follows && place > 0) {
+            break;
+        }
+        length = place + character.len_utf8();
+    }
+    length
 }
 
 fn starts_with_digit(text: &str) -> bool {
     text.starts_with(|character: char| character.is_ascii_digit())
 }
 
-/// The cell without the unit, or `None` where it does not have it.
-fn without<'cell>(cell: &'cell str, unit: &Unit) -> Option<&'cell str> {
-    let number = cell.strip_prefix(unit.before.as_str())?;
-    Some(number.strip_suffix(unit.behind.as_str())?.trim())
+/// The sign as a database reads it, and the text behind it.
+fn split_sign(text: &str) -> (&'static str, &str) {
+    if let Some(rest) = text.strip_prefix(['-', '−']) {
+        return ("-", rest);
+    }
+    ("", text.strip_prefix('+').unwrap_or(text))
+}
+
+/// The cell without the unit, or `None` where it does not have it. The sign
+/// can stand on either side of a currency.
+fn without(cell: &str, unit: &Unit) -> Option<String> {
+    let (sign, rest) = split_sign(cell);
+    let number = rest.strip_prefix(unit.before.as_str())?;
+    let number = number.strip_suffix(unit.behind.as_str())?.trim();
+    Some(format!("{sign}{number}"))
 }
 
 /// The number with a point for its decimals and nothing between its
 /// thousands, or `None` where it is not one in this style.
 fn plain_number(text: &str, style: NumberStyle) -> Option<String> {
     let (decimal_mark, group_mark) = style.marks();
-    let (sign, digits) = match text.strip_prefix('-').or_else(|| text.strip_prefix('−')) {
-        Some(digits) => ("-", digits),
-        None => ("", text.strip_prefix('+').unwrap_or(text)),
-    };
+    let (sign, digits) = split_sign(text);
     let (whole, decimals) = match digits.split_once(decimal_mark) {
         Some((whole, decimals)) => (whole, Some(decimals)),
         None => (digits, None),
@@ -298,10 +378,13 @@ fn plain_number(text: &str, style: NumberStyle) -> Option<String> {
     }
 }
 
+/// Marks that stand between thousands and never before decimals.
+fn is_mark_between_groups(character: char) -> bool {
+    matches!(character, ' ' | '\u{a0}' | '\u{202f}' | '\'' | '’')
+}
+
 fn without_groups(whole: &str, group_mark: char) -> Option<String> {
-    let is_mark = |character: char| {
-        character == group_mark || matches!(character, ' ' | '\u{a0}' | '\u{202f}' | '\'' | '’')
-    };
+    let is_mark = |character: char| character == group_mark || is_mark_between_groups(character);
     let Some(mark) = whole.chars().find(|&character| is_mark(character)) else {
         return Some(whole.to_string());
     };
@@ -313,90 +396,20 @@ fn without_groups(whole: &str, group_mark: char) -> Option<String> {
     is_grouped.then(|| whole.replace(mark, ""))
 }
 
-/// The date as `YYYY-MM-DD`, with its time behind it where it has one.
-fn plain_date(text: &str, style: FirstInDate) -> Option<String> {
-    let (date, time) = match text.split_once(['T', ' ']) {
-        Some((date, time)) => (date, Some(plain_time(time.trim())?)),
-        None => (text, None),
-    };
-    let mark = date.chars().find(|character| !character.is_ascii_digit())?;
-    let allowed_marks: &[char] = match style {
-        FirstInDate::Year => &['-', '/', '.'],
-        FirstInDate::Day => &['.', '/', '-'],
-        // Nobody writes the month first with points.
-        FirstInDate::Month => &['/', '-'],
-    };
-    if !allowed_marks.contains(&mark) {
-        return None;
-    }
-    let parts: Vec<&str> = date.split(mark).collect();
-    let [first, second, third] = parts[..] else {
-        return None;
-    };
-    let (year, month, day) = match style {
-        FirstInDate::Year => (first, second, third),
-        FirstInDate::Day => (third, second, first),
-        FirstInDate::Month => (third, first, second),
-    };
-    let number = |part: &str, lengths: std::ops::RangeInclusive<usize>| {
-        (lengths.contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit()))
-            .then(|| part.parse::<u32>().ok())
-            .flatten()
-    };
-    let (year, month, day) = (
-        number(year, 4..=4)?,
-        number(month, 1..=2)?,
-        number(day, 1..=2)?,
-    );
-    if day == 0 || day > days_in(year, month)? {
-        return None;
-    }
-    let date = format!("{year:04}-{month:02}-{day:02}");
-    Some(match time {
-        Some(time) => format!("{date} {time}"),
-        None => date,
-    })
-}
-
-fn plain_time(text: &str) -> Option<String> {
-    let parts: Vec<u32> = text
-        .split(':')
-        .map(|part| {
-            (part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit()))
-                .then(|| part.parse().ok())
-                .flatten()
-        })
-        .collect::<Option<_>>()?;
-    match parts[..] {
-        [hour, minute] if hour < 24 && minute < 60 => Some(format!("{hour:02}:{minute:02}")),
-        [hour, minute, second] if hour < 24 && minute < 60 && second < 60 => {
-            Some(format!("{hour:02}:{minute:02}:{second:02}"))
+/// The value on one line, cut where it is long.
+pub(crate) fn one_line(value: &str) -> String {
+    let mut characters = value.chars().map(|character| {
+        if character.is_control() {
+            ' '
+        } else {
+            character
         }
-        _ => None,
+    });
+    let mut shown: String = characters.by_ref().take(MOST_SHOWN_CHARACTERS).collect();
+    if characters.next().is_some() {
+        shown.push('…');
     }
-}
-
-fn days_in(year: u32, month: u32) -> Option<u32> {
-    let is_leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-    Some(match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap => 29,
-        2 => 28,
-        _ => return None,
-    })
-}
-
-/// Such as `03.04.26`, whose century nobody can be sure of.
-fn is_date_with_a_short_year(cell: &str) -> bool {
-    ['.', '/', '-'].iter().any(|&mark| {
-        let parts: Vec<&str> = cell.split(mark).collect();
-        parts.len() == 3
-            && parts[2].len() == 2
-            && parts.iter().all(|part| {
-                (1..=2).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
-            })
-    })
+    shown
 }
 
 #[cfg(test)]

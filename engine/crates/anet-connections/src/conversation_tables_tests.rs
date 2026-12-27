@@ -45,6 +45,42 @@ fn the_description_says_what_the_table_holds() {
 }
 
 #[test]
+fn a_time_beside_a_date_and_the_division_of_whole_numbers_are_explained() {
+    let visits = "City;Start;Count\na;2026-03-01 08:00;1\nb;2026-03-02;2\nc;2026-03-03;3\n\
+                  d;2026-03-04;4\ne;2026-03-05 12:00;5";
+    let description = tables(&[visits]).tool().description;
+    assert!(
+        description.contains(
+            "start TEXT date and time YYYY-MM-DD HH:MM (e.g. 2026-03-01 08:00), its day alone is \
+             date(start)"
+        ),
+        "{description}"
+    );
+    assert!(description.contains("1.0 * a / b"));
+    assert!(!tables(&[VISITS]).tool().description.contains("1.0 * a / b"));
+}
+
+/// Its figures are not the sums, so it may be a row like the others. It must
+/// not be what settles that `345,000` is not 345.
+#[test]
+fn a_last_row_headed_as_a_total_that_is_none_is_said_and_settles_nothing() {
+    let sales = "City;Count;Amount\na;1;345,000\nb;2;412,500\nc;3;256,250\nd;4;120,000\n\
+                 e;5;310,000\nTotal;15;1,443,751";
+    let found = tables(&[sales]);
+    let description = found.tool().description;
+    assert!(description.contains("6 rows (its last row is headed as a total and is counted"));
+    assert!(
+        description.contains("amount cannot be used"),
+        "{description}"
+    );
+    assert!(found.without_their_totals().is_empty());
+    let right = sales.replace("1,443,751", "1,443,750");
+    let found = tables(&[&right]);
+    assert_eq!(found.without_their_totals(), ["table_1"]);
+    assert!(found.tool().description.contains("amount cannot be used"));
+}
+
+#[test]
 fn nothing_is_copied_where_the_model_may_refuse_it() {
     let description = tables(&[VISITS])
         .showing_text_of(|_| false)

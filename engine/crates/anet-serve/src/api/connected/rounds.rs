@@ -4,7 +4,7 @@
 use super::evidence::Evidence;
 use super::fitting::{LEAST_ROOM_TOKENS, PromptVerdict};
 use super::offer::{FIND_TOOLS, ToolOffer, WITHOUT_TABLE_TOOL};
-use super::tables::{OfferedTables, most_description_bytes};
+use super::tables::{LEAST_ANSWER_TOKENS_FOR_A_QUERY, OfferedTables, most_description_bytes};
 use crate::answer_drafts::AnswerDrafts;
 use crate::connections::{Connections, UsableTools};
 use crate::engine::{CompletionHandle, CompletionOptions, Conversation, Engine};
@@ -109,7 +109,10 @@ impl ConnectedAnswer {
     /// The answer's first round, or `None` where there is neither a connection
     /// the caller may use nor a table, or no room for their tools (CNX-2).
     /// Blocking: the engine counts the prompt.
-    pub fn offer(request: ConnectedRequest) -> Result<Option<Self>, ServeError> {
+    pub fn offer(mut request: ConnectedRequest) -> Result<Option<Self>, ServeError> {
+        if request.options.max_tokens.get() < LEAST_ANSWER_TOKENS_FOR_A_QUERY {
+            request.texts.clear();
+        }
         let UsableTools { tools, drafts } = if request.reads_connections {
             request.connections.usable(&request.session)?
         } else {

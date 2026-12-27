@@ -7,6 +7,7 @@ use crate::database::{
     bound_work, table_names,
 };
 use crate::database_rows::{RowText, decimal_text};
+use crate::table_sums::refuse_to_add_up_text;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Row, params_from_iter};
@@ -20,6 +21,7 @@ const ROWS_BETWEEN_STOP_CHECKS: usize = 1000;
 /// The part of a result kept for the count and the sums below the rows.
 const NOTICE_PART: usize = 4;
 const MOST_NOTICE_BYTES: usize = 2048;
+const MORE_SUMS: &str = " (the sums of the other columns are left out here)";
 
 /// A table as the reader is given it: names it can use without quotes, and
 /// values that are written as the column's type wants them.
@@ -93,6 +95,7 @@ pub(crate) fn call(
 fn bound(connection: &mut Connection, stop: &StopSignal) -> rusqlite::Result<()> {
     // A large sort would otherwise put rows of the table into a file.
     connection.pragma_update(None, "temp_store", "MEMORY")?;
+    refuse_to_add_up_text(connection)?;
     bound_work(connection, stop)?;
     bound_statements(connection)
 }
@@ -263,6 +266,7 @@ fn answer(
         was_counted_to_the_end,
         &names,
         &sums,
+        text.room_left(),
     ));
     let was_cut = !shows_all || text.has_cut_values();
     Ok(CallResult {
@@ -281,6 +285,7 @@ fn notice(
     was_counted_to_the_end: bool,
     names: &[String],
     sums: &[Sum],
+    most_bytes: usize,
 ) -> String {
     if shown_rows < row_count || !was_counted_to_the_end {
         let at_least = if was_counted_to_the_end {
@@ -304,10 +309,24 @@ fn notice(
     if row_count < 2 || sums.is_empty() {
         return format!("{row_count} rows");
     }
-    format!(
-        "{row_count} rows\nAdded up over these rows: {}",
-        sums.join(", ")
-    )
+    with_whole_sums(row_count, &sums, most_bytes)
+}
+
+/// Half a sum would be a wrong figure, so one without room is left out.
+fn with_whole_sums(row_count: usize, sums: &[String], most_bytes: usize) -> String {
+    let rows = format!("{row_count} rows");
+    let mut shown = format!("{rows}\nAdded up over these rows: ");
+    for (place, sum) in sums.iter().enumerate() {
+        let separator = if place == 0 { "" } else { ", " };
+        let is_last = place + 1 == sums.len();
+        let ending = if is_last { "" } else { MORE_SUMS };
+        if shown.len() + separator.len() + sum.len() + ending.len() > most_bytes {
+            return if place == 0 { rows } else { shown + MORE_SUMS };
+        }
+        shown.push_str(separator);
+        shown.push_str(sum);
+    }
+    shown
 }
 
 /// The sum of a column of the result, as long as it holds numbers alone.

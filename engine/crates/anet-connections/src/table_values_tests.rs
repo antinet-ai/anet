@@ -42,6 +42,10 @@ fn a_number_that_can_be_read_in_two_ways_is_not_read() {
         vec!["03/04/2026", "05/06/2026"],
         vec!["13/04/2026", "04/13/2026"],
         vec!["01.02.26", "03.02.26"],
+        // Accounts write what is less than nothing in brackets.
+        vec!["(1,200.50)", "1,300.50"],
+        vec!["($1,200.50)", "$1,300.50"],
+        vec!["1,200kilograms", "1,300", "1,400"],
     ] {
         assert_eq!(read(&cells).0, ColumnKind::Unsettled, "{cells:?}");
     }
@@ -72,7 +76,7 @@ fn dates_are_stored_year_first() {
     );
     assert_reads(
         &["2026-01-05 07:30", "2026-01-06T08:00:15"],
-        Date,
+        ColumnKind::DateAndTime,
         &["2026-01-05 07:30", "2026-01-06 08:00:15"],
     );
     assert_reads(
@@ -94,11 +98,25 @@ fn a_shared_sign_is_left_out_and_one_that_differs_is_not() {
         (["5kWh", "6kWh"], "kWh"),
         (["TL 5", "TL 6"], "TL"),
         (["5 pieces", "6 pieces"], "pieces"),
+        (["5 kilograms", "6 kilograms"], "kilograms"),
+        (["5 pcs.", "6 pcs."], "pcs."),
+        (["5lb", "6lb"], "lb"),
+        (["5 m²", "6 m²"], "m²"),
+        (["5 m3", "6 m3"], "m3"),
+        (["5m3", "6m3"], "m3"),
+        (["₹5", "₹6"], "₹"),
+        (["-$5", "$-6"], "$"),
+        (["-€ 5", "€ +6"], "€"),
     ] {
         let column = ReadColumn::of(&cells);
         assert_eq!(column.kind, ColumnKind::Whole, "{cells:?}");
         assert_eq!(column.unit.as_deref(), Some(unit));
     }
+    assert_reads(
+        &["-$1,200.00", "$-5", "$2,500"],
+        ColumnKind::Decimal,
+        &["-1200.00", "-5", "2500"],
+    );
     assert_eq!(read(&["€3", "$4"]).0, ColumnKind::Unsettled);
     assert_eq!(read(&["5 kg", "6 t"]).0, ColumnKind::Unsettled);
 }
