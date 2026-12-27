@@ -1,6 +1,6 @@
 [package]
 version = "0.1.0"
-license = "LicenseRef-Antinet-Proprietary"
+license = "Apache-2.0"
 publish = false
 description = "Opus audio decoding for the anet engine, in safe Rust"
 edition = "2024"
