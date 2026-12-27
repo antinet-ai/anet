@@ -149,7 +149,8 @@ impl StopSignal {
 }
 
 /// Why a call gave no result. The model reads the message, so it says what
-/// to do differently and never quotes what was read.
+/// to do differently and never quotes what was read, but for a value of a table that stands in
+/// the conversation itself.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CallError {
@@ -192,6 +193,12 @@ pub enum CallError {
     StatementNotAllowed,
     #[error("the statement takes too much work; ask for less, or for a count or a sum")]
     TooMuchWork,
+    #[error(
+        "the column {column} holds values that cannot be read as numbers or dates for certain, \
+         such as '{example}', so nothing can be worked out with it. Leave it out. If the question \
+         needs it, tell the person that these values can be read in more than one way"
+    )]
+    UnsettledColumn { column: String, example: String },
     #[error("the database refused the statement: {0}")]
     Database(String),
     #[error("the program that reads the database could not do its work: {0}")]

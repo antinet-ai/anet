@@ -3,12 +3,13 @@
 
 use super::evidence::Evidence;
 use super::fitting::{LEAST_ROOM_TOKENS, PromptVerdict};
-use super::offer::{FIND_TOOLS, ToolOffer};
+use super::offer::{FIND_TOOLS, ToolOffer, WITHOUT_TABLE_TOOL};
+use super::tables::{OfferedTables, most_description_bytes};
 use crate::answer_drafts::AnswerDrafts;
 use crate::connections::{Connections, UsableTools};
 use crate::engine::{CompletionHandle, CompletionOptions, Conversation, Engine};
 use crate::errors::ServeError;
-use anet_connections::{ProgramDeaths, StopSignal};
+use anet_connections::{FoundTables, ProgramDeaths, QUERY_TABLE_TOOL, StopSignal};
 use anet_explain::tool_conversation::ToolCall;
 use anet_trust::Session;
 use serde_json::{Value, json};
@@ -46,6 +47,13 @@ pub(super) enum NotRun {
     NoWords,
     #[error("The tools that match these words do not fit into this conversation.")]
     FoundToolsDoNotFit,
+    #[error("This tool is for the first call only. Answer the request now.")]
+    OnlyFirst,
+    #[error(
+        "This statement failed before, so it was not run again. Send a different one, or say \
+         what cannot be answered."
+    )]
+    FailedBefore,
 }
 
 /// An answer that may read the site's connections. Dropping it stops a call
@@ -64,6 +72,7 @@ pub(super) struct Rounds {
     pub(super) conversation: Conversation,
     pub(super) options: CompletionOptions,
     pub(super) offer: ToolOffer,
+    pub(super) tables: Option<OfferedTables>,
     pub(super) most_calls_in_a_round: usize,
     /// The most tokens a prompt may have and leave the answer its reserve.
     pub(super) most_prompt_tokens: u32,
@@ -82,6 +91,10 @@ pub(super) struct Rounds {
 pub struct ConnectedRequest {
     pub engine: Arc<dyn Engine>,
     pub connections: Arc<Connections>,
+    /// Whether the caller may use one of the connections.
+    pub reads_connections: bool,
+    /// What the request says that may hold a table (specs/0186).
+    pub texts: Vec<String>,
     pub session: Session,
     pub model: String,
     /// The conversation with its messages as a chat template reads them.
@@ -93,14 +106,19 @@ pub struct ConnectedRequest {
 }
 
 impl ConnectedAnswer {
-    /// The answer's first round, or `None` where the caller may use no
-    /// connection or the context has no room for their tools (CNX-2).
+    /// The answer's first round, or `None` where there is neither a connection
+    /// the caller may use nor a table, or no room for their tools (CNX-2).
     /// Blocking: the engine counts the prompt.
     pub fn offer(request: ConnectedRequest) -> Result<Option<Self>, ServeError> {
-        let UsableTools { tools, drafts } = request.connections.usable(&request.session)?;
+        let UsableTools { tools, drafts } = if request.reads_connections {
+            request.connections.usable(&request.session)?
+        } else {
+            UsableTools::default()
+        };
+        let tables = FoundTables::in_texts(request.texts.iter().map(String::as_str));
         let question = first_question(&request.conversation).to_string();
         let offer = ToolOffer::new(&tools, &question, request.most_offered_tools);
-        if offer.is_empty() {
+        if offer.is_empty() && tables.is_empty() {
             return Ok(None);
         }
         let answer_reserve = request
@@ -115,7 +133,8 @@ impl ConnectedAnswer {
             model: request.model,
             conversation: request.conversation,
             options: request.options,
-            offer,
+            offer: ToolOffer::default(),
+            tables: None,
             most_calls_in_a_round: request.most_calls_in_a_round,
             most_prompt_tokens: request.context_tokens.saturating_sub(answer_reserve),
             calls: Vec::new(),
@@ -126,9 +145,17 @@ impl ConnectedAnswer {
             evidence: Vec::new(),
             drafts,
         };
-        if !rounds.is_answered_without_tools()
-            || !rounds.offer_what_fits(tools, &question, request.most_offered_tools)?
-        {
+        if !rounds.is_answered_without_tools() {
+            return Ok(None);
+        }
+        if !tables.is_empty() {
+            rounds.offer_tables(tables, most_description_bytes(request.context_tokens))?;
+        }
+        let offers_connections =
+            rounds.offer_what_fits(tools, &question, request.most_offered_tools)?;
+        if rounds.tables.is_some() {
+            rounds.hold_first_call()?;
+        } else if !offers_connections {
             return Ok(None);
         }
         Ok(Some(Self {
@@ -142,6 +169,19 @@ impl ConnectedAnswer {
         self.rounds
             .as_ref()
             .map(|rounds| rounds.conversation.clone())
+    }
+
+    /// The conversation of a first round that is not held to a call, or `None`
+    /// where it never was. For a model whose runtime cannot be held to one.
+    pub fn let_go_of_the_first_call(&mut self) -> Result<Option<Conversation>, ServeError> {
+        let Some(rounds) = &mut self.rounds else {
+            return Ok(None);
+        };
+        if !rounds.is_held_to_a_call() {
+            return Ok(None);
+        }
+        rounds.set_first_call_held(false)?;
+        Ok(Some(rounds.conversation.clone()))
     }
 
     /// The model that answers; empty only while a round's calls run.
@@ -259,6 +299,7 @@ impl Rounds {
             )),
             other => other,
         })?;
+        let has_query = calls.iter().any(|call| call.name == QUERY_TABLE_TOOL);
         for (position, call) in calls.iter().enumerate() {
             let asked = AskedCall {
                 call,
@@ -271,6 +312,8 @@ impl Rounds {
                 Some(NotRun::TooManyAtOnce)
             } else if call.name == FIND_TOOLS {
                 self.find_tools(&asked)?
+            } else if call.name == WITHOUT_TABLE_TOOL {
+                self.answer_without_table(&asked, has_query)?
             } else {
                 self.call_connection(&asked, prompt_tokens, stop)?
             };

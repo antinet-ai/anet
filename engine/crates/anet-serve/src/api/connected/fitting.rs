@@ -116,11 +116,14 @@ impl Rounds {
     }
 
     pub(super) fn put_offer_in_prompt(&mut self) -> Result<(), ServeError> {
-        let tools = self.offer.definitions();
-        let choice = if self.may_call {
-            ToolChoice::Auto
-        } else {
+        let mut tools = self.offer.definitions();
+        tools.extend(self.tables.iter().flat_map(|tables| tables.definitions()));
+        let choice = if !self.may_call {
             ToolChoice::NoCall
+        } else if self.is_held_to_a_call() {
+            ToolChoice::Required
+        } else {
+            ToolChoice::Auto
         };
         let several_calls = self.most_calls_in_a_round > 1;
         let prompt = self.tools_in_prompt()?;

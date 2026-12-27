@@ -1,6 +1,7 @@
 //! Which connected tools a model is offered, and under which names (specs/0170, CNX-4).
 
-use anet_connections::{ConnectedTool, shared_word_count};
+use crate::connections::THE_CONVERSATION;
+use anet_connections::{ConnectedTool, QUERY_TABLE_TOOL, shared_word_count};
 use anet_trust::Sha256Digest;
 use serde_json::{Value, json};
 use std::cmp::Reverse;
@@ -9,6 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The tool that searches the tools that are not offered. A connected tool's
 /// name always holds an underscore, so none can have this one.
 pub const FIND_TOOLS: &str = "find-tools";
+/// The tool that says a request is not about the table in the conversation
+/// (specs/0186, TQA-15).
+pub const WITHOUT_TABLE_TOOL: &str = "answer_without_table";
 const MAX_TOOL_NAME_BYTES: usize = 64;
 /// How many tools one search brings in.
 const MAX_FOUND_TOOLS: usize = 3;
@@ -27,6 +31,18 @@ pub struct OfferedTool {
 }
 
 impl OfferedTool {
+    /// A tool of the engine's own over what stands in the conversation.
+    pub fn of_the_conversation(tool: ConnectedTool) -> Self {
+        Self {
+            name: tool.name.clone(),
+            connection: THE_CONVERSATION.to_string(),
+            tool: tool.name,
+            description: tool.description,
+            parameters: tool.parameters,
+            was_called: false,
+        }
+    }
+
     pub fn definition(&self) -> Value {
         definition(&self.name, &self.description, &self.parameters)
     }
@@ -44,7 +60,7 @@ fn definition(name: &str, description: &str, parameters: &Value) -> Value {
 }
 
 /// The connected tools of one request and those of them the prompt holds.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ToolOffer {
     tools: Vec<OfferedTool>,
     /// Places in `tools`, in the prompt's order.
@@ -203,10 +219,11 @@ fn put_best_first(tools: &[OfferedTool], places: &mut [usize], words: &str) {
 
 /// The connection's name and the tool's, within the length a tool name may
 /// have. A name that had to be cut carries a digest of the whole, so two
-/// long names stay apart.
+/// long names stay apart, and so does one that is also the engine's own.
 fn name_for(connection: &str, tool: &str) -> String {
     let whole = format!("{connection}_{tool}");
-    if whole.len() <= MAX_TOOL_NAME_BYTES {
+    let is_the_engines = [QUERY_TABLE_TOOL, WITHOUT_TABLE_TOOL].contains(&whole.as_str());
+    if whole.len() <= MAX_TOOL_NAME_BYTES && !is_the_engines {
         return whole;
     }
     let digest = Sha256Digest::of_bytes(whole.as_bytes()).to_string();

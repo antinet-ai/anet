@@ -5,7 +5,7 @@ use super::closing_line::{nothing_changed, waits};
 use super::evidence::{Evidence, EvidenceOfChange};
 use super::offer::OfferedTool;
 use super::rounds::{AskedCall, NotRun, Rounds};
-use crate::connections::ReadFailure;
+use crate::connections::{ReadFailure, THE_CONVERSATION};
 use crate::errors::ServeError;
 use anet_changes::{ReadBefore, StoreFailure};
 use anet_connections::{CallError, CallLimits, CallResult, StopSignal};
@@ -22,7 +22,7 @@ const MOST_FAILURE_BYTES: usize = 1024;
 /// A first guess at how much text fits into a token. The prompt is counted
 /// after every result, and a result that turns out too long is read again
 /// with a smaller limit.
-const BYTES_IN_A_TOKEN: usize = 3;
+pub(super) const BYTES_IN_A_TOKEN: usize = 3;
 const REFUSED_TEXT: &str =
     "The result cannot be shown: it holds characters that only the engine may write.";
 
@@ -59,7 +59,11 @@ impl Rounds {
         prompt_tokens: u32,
         stop: &StopSignal,
     ) -> Result<Option<NotRun>, ServeError> {
-        let Some(tool) = self.offer.take_up(&asked.call.name) else {
+        let query = self.table_query(asked.call);
+        if query.is_some() && self.has_failed_before(&asked.call.arguments) {
+            return Ok(Some(NotRun::FailedBefore));
+        }
+        let Some(tool) = query.or_else(|| self.offer.take_up(&asked.call.name)) else {
             return Ok(Some(NotRun::UnknownTool));
         };
         let room = self.most_prompt_tokens.saturating_sub(prompt_tokens) as usize;
@@ -177,13 +181,16 @@ impl Rounds {
             deaths: self.program_deaths.clone(),
         };
         let started = Instant::now();
-        let read = self.connections.read(
-            &self.session,
-            &tool.connection,
-            (&tool.tool, &asked.call.arguments),
-            &limits,
-            &mut self.drafts,
-        )?;
+        let read = match self.query_tables(tool, &asked.call.arguments, &limits)? {
+            Some(read) => read,
+            None => self.connections.read(
+                &self.session,
+                &tool.connection,
+                (&tool.tool, &asked.call.arguments),
+                &limits,
+                &mut self.drafts,
+            )?,
+        };
         self.time_left = self.time_left.saturating_sub(started.elapsed());
         match read {
             Err(ReadFailure::Call(CallError::Stopped)) => Err(ServeError::Engine(
@@ -196,6 +203,7 @@ impl Rounds {
             Err(failure) => {
                 let mut text = format!("The call failed: {failure}");
                 text.truncate(text.floor_char_boundary(MOST_FAILURE_BYTES));
+                text.push_str(&self.help_after_failure(tool, &asked.call.arguments));
                 Ok(Answered { text, result: None })
             }
         }
@@ -251,6 +259,10 @@ impl Rounds {
             .drafts
             .prepares(&tool.connection, &tool.tool)
             .then_some(EvidenceOfChange::NOT_KEPT);
+        let totals_left_out = match &self.tables {
+            Some(tables) if tool.connection == THE_CONVERSATION => tables.without_their_totals(),
+            _ => Vec::new(),
+        };
         self.evidence.push(Evidence {
             connection: tool.connection.clone(),
             tool: tool.tool.clone(),
@@ -258,6 +270,7 @@ impl Rounds {
             sources,
             result_sha256: Sha256Digest::of_bytes(text.as_bytes()),
             was_cut,
+            totals_left_out,
             sees_prepared_change: change.is_none()
                 && self.drafts.holds_changes_to(&tool.connection),
             change,

@@ -25,6 +25,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// What the evidence and the security log call the tables of a conversation
+/// (specs/0186, TQA-11). No connection can have a name with spaces.
+pub(crate) const THE_CONVERSATION: &str = "this conversation";
+
 const DATABASE_FILE_START: &[u8] = b"SQLite format 3\0";
 /// How long a look at a new connection's contents may take.
 const TIME_TO_LOOK: Duration = Duration::from_secs(15);
@@ -62,6 +66,7 @@ pub enum WantedSource {
 }
 
 /// What a model may be offered of the connections a caller may use.
+#[derive(Default)]
 pub(crate) struct UsableTools {
     pub tools: BTreeMap<String, Vec<ConnectedTool>>,
     pub drafts: AnswerDrafts,

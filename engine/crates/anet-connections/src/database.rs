@@ -22,7 +22,7 @@ use std::time::Duration;
 pub const TABLES_TOOL: &str = "tables";
 pub const QUERY_TOOL: &str = "query";
 
-const MAX_ROWS: usize = 1000;
+pub(crate) const MAX_ROWS: usize = 1000;
 const MAX_LISTED_TABLES: usize = 500;
 /// The instructions of the database's virtual machine a statement may take,
 /// and how many pass between two looks at the clock.
@@ -35,7 +35,7 @@ const MAX_DATABASE_MESSAGE_BYTES: usize = 300;
 
 /// Tables every database has: its own list of tables, and the two that read
 /// the parts of a JSON value.
-const BUILT_IN_TABLES: [&str; 4] = ["sqlite_master", "sqlite_schema", "json_each", "json_tree"];
+pub(crate) const BUILT_IN_TABLES: [&str; 4] = ["sqlite_master", "sqlite_schema", "json_each", "json_tree"];
 
 /// The functions a statement may use: none reads a file, loads code, waits
 /// or changes anything.
@@ -134,8 +134,8 @@ struct TablesArguments {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct QueryArguments {
-    sql: String,
+pub(crate) struct QueryArguments {
+    pub(crate) sql: String,
 }
 
 impl Database {
@@ -207,7 +207,7 @@ impl Database {
 
 /// What ended a call inside the database, before it is known whether the
 /// call's own limits were the reason.
-enum QueryFailure {
+pub(crate) enum QueryFailure {
     Database(rusqlite::Error),
     NotOneReadingStatement,
 }
@@ -219,7 +219,7 @@ impl From<rusqlite::Error> for QueryFailure {
 }
 
 impl QueryFailure {
-    fn into_call_error(self, stop: &StopSignal) -> CallError {
+    pub(crate) fn into_call_error(self, stop: &StopSignal) -> CallError {
         let error = match self {
             Self::NotOneReadingStatement => return CallError::NotOneReadingStatement,
             Self::Database(error) => error,
@@ -245,7 +245,7 @@ impl QueryFailure {
 
 /// The tables and views a person made. Virtual tables run code of their own
 /// when they are read, so they are left out and cannot be queried.
-fn table_names(connection: &Connection) -> rusqlite::Result<Vec<String>> {
+pub(crate) fn table_names(connection: &Connection) -> rusqlite::Result<Vec<String>> {
     connection
         .prepare(
             "SELECT name FROM pragma_table_list WHERE schema = 'main' \
@@ -345,7 +345,7 @@ fn run_query(
     })
 }
 
-fn authorize(action: &AuthAction<'_>, readable_tables: &HashSet<String>) -> Authorization {
+pub(crate) fn authorize(action: &AuthAction<'_>, readable_tables: &HashSet<String>) -> Authorization {
     let is_allowed = match action {
         AuthAction::Select | AuthAction::Recursive => true,
         // A statement that reads no column of a table names it as it was written, which may be a
@@ -366,7 +366,7 @@ fn authorize(action: &AuthAction<'_>, readable_tables: &HashSet<String>) -> Auth
     }
 }
 
-fn bound_work(connection: &mut Connection, stop: &StopSignal) -> rusqlite::Result<()> {
+pub(crate) fn bound_work(connection: &mut Connection, stop: &StopSignal) -> rusqlite::Result<()> {
     connection.busy_timeout(WAIT_FOR_WRITER)?;
     let stop = stop.clone();
     let mut checks_left = MAX_STEPS / u64::from(STEPS_BETWEEN_CHECKS);
@@ -381,7 +381,7 @@ fn bound_work(connection: &mut Connection, stop: &StopSignal) -> rusqlite::Resul
 
 /// The database library's own advice for a file and a statement that cannot
 /// be trusted.
-fn bound_statements(connection: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn bound_statements(connection: &Connection) -> rusqlite::Result<()> {
     for (setting, is_on) in [
         (DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true),
         (DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false),

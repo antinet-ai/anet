@@ -18,6 +18,10 @@ pub struct Evidence {
     pub result_sha256: Sha256Digest,
     /// Whether the connection holds more than the model was given.
     pub was_cut: bool,
+    /// The conversation's tables that were read without the row of totals at
+    /// their end (specs/0186, TQA-5).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub totals_left_out: Vec<String>,
     /// Whether the call saw the changes this answer had prepared, and not
     /// only what is there (specs/0177, CHG-7).
     #[serde(skip_serializing_if = "std::ops::Not::not")]

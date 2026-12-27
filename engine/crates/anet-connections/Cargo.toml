@@ -11,6 +11,7 @@ description = "Read-only connections a model answers from: a folder of text file
 anet-trust = { path = "../anet-trust" }
 cap-fs-ext = "4.0.3"
 cap-std = "4.0.3"
+csv = "1.4.0"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks", "limits"] }
 serde = { version = "1.0.215", features = ["derive"] }
 serde_json = "1.0.140"

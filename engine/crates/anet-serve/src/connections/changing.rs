@@ -1,14 +1,16 @@
 //! The part of the site's connections that concerns changes: which may change, and the calls
 //! that read them or prepare a change (specs/0170, CNX-13; specs/0177, CHG-2, CHG-7).
 
-use super::{ConnectionProblem, Connections, ReadFailure};
+use super::{ConnectionProblem, Connections, ReadFailure, THE_CONVERSATION};
 use crate::answer_drafts::AnswerDrafts;
 use crate::changeable_places::{check_changeable, touches_program};
 use crate::errors::ServeError;
-use anet_connections::{CallError, CallLimits, CallResult};
+use anet_connections::{
+    CallError, CallLimits, CallResult, ConversationTables, HelperProgram, QUERY_TABLE_TOOL,
+};
 use anet_trust::{ConnectedProgram, ConnectionSource, ConnectionUse, Session, Sha256Digest};
 use serde_json::Value;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 impl Connections {
     pub(super) fn check_may_change(
@@ -127,7 +129,19 @@ impl Connections {
                 self.programs.forget(program);
             }
         }
-        let (result, result_bytes, outcome) = match &read {
+        self.record(session, name, (tool, arguments), &read, started.elapsed())?;
+        Ok(read)
+    }
+
+    fn record(
+        &self,
+        session: &Session,
+        name: &str,
+        (tool, arguments): (&str, &Value),
+        read: &Result<CallResult, ReadFailure>,
+        took: Duration,
+    ) -> Result<(), ServeError> {
+        let (result, result_bytes, outcome) = match read {
             Ok(result) => (result.digest(), result.text.len(), "answered"),
             Err(failure) => (Sha256Digest::of_bytes(&[]), 0, failure.outcome()),
         };
@@ -139,9 +153,36 @@ impl Connections {
                 arguments: Sha256Digest::of_bytes(arguments.to_string().as_bytes()),
                 result,
                 result_bytes,
-                took: started.elapsed(),
+                took,
                 outcome,
             },
+        )?;
+        Ok(())
+    }
+
+    /// The program that reads a database, or tables of a conversation, in a
+    /// process of its own.
+    pub(crate) fn reader(&self) -> HelperProgram {
+        self.database_reader.clone()
+    }
+
+    /// Runs one query over the tables of the caller's own conversation and
+    /// records it as a call to a connection is (specs/0186, TQA-11).
+    pub(crate) fn query_tables(
+        &self,
+        session: &Session,
+        tables: &ConversationTables,
+        arguments: &Value,
+        limits: &CallLimits,
+    ) -> Result<Result<CallResult, ReadFailure>, ServeError> {
+        let started = Instant::now();
+        let read = tables.call(arguments, limits).map_err(ReadFailure::Call);
+        self.record(
+            session,
+            THE_CONVERSATION,
+            (QUERY_TABLE_TOOL, arguments),
+            &read,
+            started.elapsed(),
         )?;
         Ok(read)
     }

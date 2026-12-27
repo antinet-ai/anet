@@ -1,0 +1,128 @@
+use super::*;
+use serde_json::json;
+
+const VISITS: &str = "Site;Date;State;Cost;Weight;Order\n\
+    Izmir;03.04.2026;open;€3.10;1,234;004100\n\
+    Ankara;13.04.2026;open;€4.20;2,345;004101\n\
+    Izmir;14.04.2026;it's done;;3,456;004102\n\
+    Van;15.04.2026;open;€1.00;1,234;004103\n\
+    Rize;16.04.2026;open;€2.00;1,234;004104\n\
+    Total;;;€10.30;;";
+
+fn tables(texts: &[&str]) -> ConversationTables {
+    tables_within(texts, 4096).expect("a table")
+}
+
+fn tables_within(texts: &[&str], most_bytes: usize) -> Option<ConversationTables> {
+    let reader = HelperProgram {
+        executable: "/no/reader".into(),
+        arguments: Vec::new(),
+    };
+    ConversationTables::new(
+        reader,
+        FoundTables::in_texts(texts.iter().copied()),
+        most_bytes,
+    )
+}
+
+#[test]
+fn the_description_says_what_the_table_holds() {
+    let description = tables(&[VISITS]).tool().description;
+    assert!(
+        description.ends_with(
+            " Text in quotes is copied from the table. Table table_1, 5 rows (the row of totals at \
+             its end is left out), columns: site TEXT ('Ankara', 'Izmir', 'Rize', 'Van'), written \
+             'Site'; date TEXT date YYYY-MM-DD (e.g. 2026-04-03), written 'Date'; state TEXT \
+             ('it''s done', 'open'), written 'State'; cost REAL (e.g. 3.10), written 'Cost', in \
+             '€', NULL in 1 row; weight cannot be used, because its values can be read in more \
+             than one way (e.g. '1,234'), written 'Weight'; order_column TEXT ('004100', \
+             '004101', '004102', '004103', '004104'), written 'Order'."
+        ),
+        "{description}"
+    );
+    assert!(description.contains("date('2024-03-15', '-1 year')"));
+    assert!(description.contains("say that the table does not hold it"));
+}
+
+#[test]
+fn nothing_is_copied_where_the_model_may_refuse_it() {
+    let description = tables(&[VISITS])
+        .showing_text_of(|_| false)
+        .tool()
+        .description;
+    for copied in ["Izmir", "€", "1,234", "004100", "written"] {
+        assert!(!description.contains(copied), "{copied}: {description}");
+    }
+    assert!(description.contains("cost REAL (e.g. 3.10), NULL in 1 row"));
+    let without_the_state = tables(&[VISITS]).showing_text_of(|place| place != 2);
+    let description = without_the_state.tool().description;
+    assert!(description.contains("'Izmir'") && !description.contains("it''s done"));
+    assert_eq!(without_the_state.column_count(), 6);
+}
+
+#[test]
+fn the_table_that_takes_the_most_room_goes_first() {
+    let small = "City;State\na;b\nb;c\nc;d\nd;e\ne;f";
+    let left = tables(&[VISITS, small]).without_the_largest().unwrap();
+    assert!(left.tool().description.contains(" Table table_2, 5 rows"));
+    assert!(left.without_the_largest().is_none());
+}
+
+#[test]
+fn a_long_value_or_name_is_cut_to_one_line() {
+    let long = "x".repeat(100);
+    let text = format!("Name;\"No\nte\"\n{long};\"a\nb\"\nb;c\nc;d\nd;e\ne;f");
+    let description = tables(&[&text]).tool().description;
+    assert!(description.contains(&format!("'{}…'", "x".repeat(40))));
+    assert!(description.contains("'a b'") && description.contains("'No te'"));
+    assert!(!description.contains('\n'));
+}
+
+#[test]
+fn a_table_without_room_for_its_description_is_not_offered() {
+    let header: Vec<String> = (0..300)
+        .map(|number| format!("Column number {number}x"))
+        .collect();
+    let row = vec!["v"; 300].join(";");
+    let wide = format!("{}\n{}", header.join(";"), [row.as_str(); 5].join("\n"));
+    assert!(tables_within(&[&wide], 4096).is_none());
+    assert!(tables_within(&[&wide], 64 * 1024).is_some());
+    let both = tables(&[&wide, VISITS]).tool().description;
+    assert!(both.contains("Table table_2, 5 rows") && !both.contains("Table table_1"));
+}
+
+#[test]
+fn a_table_that_stands_there_twice_is_taken_once() {
+    let twice = tables(&[VISITS, "And now?", VISITS]);
+    assert_eq!(twice.tables.len(), 1);
+    assert_eq!(twice.without_their_totals(), ["table_1"]);
+}
+
+#[test]
+fn a_failed_statement_is_told_the_names_of_its_tables_first() {
+    let header: Vec<String> = (0..100)
+        .map(|number| format!("{number:02} {}", "long".repeat(10)))
+        .collect();
+    let row = vec!["v"; 100].join(";");
+    let wide = format!("{}\n{}", header.join(";"), [row.as_str(); 5].join("\n"));
+    let tables = tables_within(&[&wide, VISITS], 64 * 1024).unwrap();
+    let names = tables.names_for(&json!({ "sql": "SELECT x FROM Table_2" }));
+    assert!(
+        names.starts_with("There is table_2 with the columns site, date,"),
+        "{names}"
+    );
+    assert!(names.ends_with(" and more.") && names.len() <= 4096 - 1024);
+}
+
+#[test]
+fn a_reader_that_does_not_start_fails_the_call() {
+    let limits = CallLimits {
+        max_result_bytes: 4096,
+        stop: crate::StopSignal::after(std::time::Duration::from_secs(5)),
+        deaths: crate::ProgramDeaths::default(),
+    };
+    assert!(matches!(
+        tables(&[VISITS]).call(&json!({ "sql": "SELECT 1" }), &limits),
+        Err(CallError::ReaderFailed(_))
+    ));
+}

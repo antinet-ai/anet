@@ -9,6 +9,7 @@ mod changeable_files;
 mod confinement;
 mod connected_program;
 mod connected_source;
+mod conversation_tables;
 mod database;
 mod database_file;
 mod database_process;
@@ -32,6 +33,11 @@ mod program_session;
 #[path = "program_session_elsewhere.rs"]
 mod program_session;
 mod source_draft;
+mod table_names;
+mod table_query;
+mod table_text;
+mod table_total;
+mod table_values;
 mod words;
 
 pub use call::{
@@ -40,6 +46,7 @@ pub use call::{
 pub use change::{ChangeFailure, ChangeLimits, PlaceState, Settled, Side, SourceChange};
 pub use connected_program::{ConnectedPrograms, ProgramCap, ProgramSlot};
 pub use connected_source::{ConnectedSource, Contents};
+pub use conversation_tables::{ConversationTables, FoundTables, QUERY_TABLE_TOOL};
 pub use database::Database;
 pub use database_process::{DatabaseProcess, HelperProgram, run_database_reader};
 pub use folder::{Folder, FolderContents};

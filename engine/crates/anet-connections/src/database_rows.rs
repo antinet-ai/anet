@@ -5,7 +5,7 @@ use rusqlite::Row;
 use rusqlite::types::ValueRef;
 
 const MAX_SHOWN_VALUE_BYTES: usize = 1000;
-/// Room kept for what is said after the rows.
+/// Room kept for what is said after the rows, where nothing else is asked.
 const NOTICE_BYTES: usize = 160;
 
 pub(crate) struct RowText {
@@ -13,6 +13,8 @@ pub(crate) struct RowText {
     max_bytes: usize,
     line_count: usize,
     has_cut_values: bool,
+    notice_bytes: usize,
+    rounds_decimals: bool,
 }
 
 impl RowText {
@@ -22,6 +24,18 @@ impl RowText {
             max_bytes: max_result_bytes,
             line_count: 0,
             has_cut_values: false,
+            notice_bytes: NOTICE_BYTES,
+            rounds_decimals: false,
+        }
+    }
+
+    /// Keeps `notice_bytes` free for what is said after the rows, and writes
+    /// decimals without the last bits a computer cannot hold exactly.
+    pub(crate) fn for_figures(max_result_bytes: usize, notice_bytes: usize) -> Self {
+        Self {
+            notice_bytes,
+            rounds_decimals: true,
+            ..Self::within(max_result_bytes)
         }
     }
 
@@ -35,7 +49,7 @@ impl RowText {
 
     /// Adds a line, or returns `false` where it does not fit.
     pub(crate) fn push_line(&mut self, line: &str) -> bool {
-        if self.text.len() + line.len() + 1 > self.max_bytes.saturating_sub(NOTICE_BYTES) {
+        if self.text.len() + line.len() + 1 > self.max_bytes.saturating_sub(self.notice_bytes) {
             return false;
         }
         self.text.push_str(line);
@@ -69,6 +83,7 @@ impl RowText {
         match value {
             ValueRef::Null => "NULL".to_string(),
             ValueRef::Integer(number) => number.to_string(),
+            ValueRef::Real(number) if self.rounds_decimals => decimal_text(number),
             ValueRef::Real(number) => number.to_string(),
             ValueRef::Blob(bytes) => format!("({} bytes of data)", bytes.len()),
             ValueRef::Text(bytes) => {
@@ -83,4 +98,13 @@ impl RowText {
             }
         }
     }
+}
+
+/// A decimal number to the fifteen digits that survive being stored, so that
+/// a sum reads `177659.17` and not `177659.16999999998`.
+pub(crate) fn decimal_text(number: f64) -> String {
+    format!("{number:.14e}")
+        .parse::<f64>()
+        .unwrap_or(number)
+        .to_string()
 }

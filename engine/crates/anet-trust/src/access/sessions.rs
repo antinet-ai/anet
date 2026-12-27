@@ -358,6 +358,10 @@ pub struct ServeSettings {
     /// searches the rest where more are connected (specs/0170, CNX-4).
     #[serde(default = "max_offered_tools_default")]
     pub max_offered_tools: u32,
+    /// Whether a model may run queries over the tables in a conversation
+    /// (specs/0186, TQA-13).
+    #[serde(default = "query_tables_default")]
+    pub query_tables: bool,
     #[serde(default = "max_embedding_inputs_default")]
     pub max_embedding_inputs: u32,
     /// The bounds on media a chat request carries (specs/0026, VIS-6):
@@ -522,6 +526,10 @@ fn max_tool_calls_default() -> u32 {
 
 fn max_offered_tools_default() -> u32 {
     8
+}
+
+fn query_tables_default() -> bool {
+    true
 }
 
 fn max_image_bytes_default() -> u64 {
@@ -776,6 +784,7 @@ impl Default for ServeSettings {
             max_tools: max_tools_default(),
             max_tool_calls: max_tool_calls_default(),
             max_offered_tools: max_offered_tools_default(),
+            query_tables: query_tables_default(),
             max_embedding_inputs: max_embedding_inputs_default(),
             max_image_bytes: max_image_bytes_default(),
             max_image_pixels: max_image_pixels_default(),

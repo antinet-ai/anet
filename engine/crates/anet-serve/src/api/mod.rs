@@ -198,21 +198,33 @@ impl AppState {
             .map_err(|_| ServeError::ModelImportBusy)
     }
 
-    /// The site's connections, where this request may be answered from them:
-    /// it brings no tools and no answer shape of its own, and its caller may
-    /// use one of them (specs/0170, CNX-2, CNX-3, CNX-14).
-    fn connections_for(
+    /// What this request may be answered from beside its text: it brings no
+    /// tools and no answer shape of its own, and its caller may use one of
+    /// the site's connections (specs/0170, CNX-2, CNX-3, CNX-14), or it may
+    /// hold a table (specs/0186, TQA-2).
+    fn sources_for(
         &self,
         session: &Session,
         request: &ChatCompletionRequest,
-    ) -> Result<Option<Arc<crate::connections::Connections>>, ServeError> {
+    ) -> Result<Option<AnswerSources>, ServeError> {
         let Some(connections) = &self.connections else {
             return Ok(None);
         };
-        if request.leaves_tools_to_the_engine() && connections.has_usable(session)? {
-            return Ok(Some(Arc::clone(connections)));
+        if !request.leaves_tools_to_the_engine() {
+            return Ok(None);
         }
-        Ok(None)
+        let texts = if self.settings().query_tables {
+            connected::texts_with_lines(&request.messages)
+        } else {
+            Vec::new()
+        };
+        let sources = AnswerSources {
+            reads_connections: connections.has_usable(session)?,
+            connections: Arc::clone(connections),
+            texts,
+        };
+        let has_any = sources.reads_connections || !sources.texts.is_empty();
+        Ok(has_any.then_some(sources))
     }
 
     /// Lets go of changes that nobody can decide on any more, which a person
@@ -956,6 +968,15 @@ struct PreparedChat {
     connected: Option<ConnectedAnswer>,
 }
 
+/// What an answer may be read from beside the conversation itself.
+struct AnswerSources {
+    connections: Arc<crate::connections::Connections>,
+    /// Whether the caller may use one of the connections.
+    reads_connections: bool,
+    /// What the request says that may hold a table.
+    texts: Vec<String>,
+}
+
 /// What a request holds of the service until it has been answered.
 struct HeldPlace {
     _slot: InFlightSlot,
@@ -980,18 +1001,20 @@ async fn prepare_chat(
     mut request: ChatCompletionRequest,
 ) -> Result<PreparedChat, ServeError> {
     let settings = state.settings_for(request.model.as_deref());
-    let connections = state
-        .connections_for(session, &request)
+    let sources = state
+        .sources_for(session, &request)
         .map_err(|error| state.settle(connection, error))?;
-    if let Some(connections) = &connections
-        && connections
+    if let Some(sources) = &sources
+        && sources.reads_connections
+        && sources
+            .connections
             .may_change_for(session)
             .map_err(|error| state.settle(connection, error))?
     {
         connected::take_out_closing_lines(&mut request.messages);
     }
     let holds_calls = bounds::holds_calls(&request.messages);
-    let kept_messages = match &connections {
+    let kept_messages = match &sources {
         Some(_) => KeptMessages::Always,
         None => KeptMessages::WhereToolsNeedThem,
     };
@@ -1016,10 +1039,10 @@ async fn prepare_chat(
         session,
         bounded.within_the_models_limit(state.answer_limit_of(&model)),
     )?;
-    let connected = match connections {
-        Some(connections) => {
+    let connected = match sources {
+        Some(sources) => {
             let offered =
-                offer_connections(state, session, connections, &model, &bounded, &settings)
+                offer_sources(state, session, sources, &model, &bounded, &settings)
                     .await
                     .map_err(|error| state.settle(connection, error))?;
             match offered.as_ref().and_then(ConnectedAnswer::conversation) {
@@ -1071,12 +1094,12 @@ async fn bound_with_room_for_media(
     }
 }
 
-/// Offers the connections to a model that has a tool format of its own, and
-/// room for their tools.
-async fn offer_connections(
+/// Offers the connections, and a query over the request's tables, to a model
+/// that has a tool format of its own, and room for their tools.
+async fn offer_sources(
     state: &AppState,
     session: &Session,
-    connections: Arc<crate::connections::Connections>,
+    sources: AnswerSources,
     model: &crate::engine::ModelInfo,
     bounded: &bounds::BoundedRequest,
     settings: &ServeSettings,
@@ -1086,7 +1109,9 @@ async fn offer_connections(
     };
     let request = ConnectedRequest {
         engine: Arc::clone(&state.engine),
-        connections,
+        connections: sources.connections,
+        reads_connections: sources.reads_connections,
+        texts: sources.texts,
         session: session.clone(),
         model: bounded.model.clone(),
         conversation: bounded.conversation.clone(),
@@ -1152,16 +1177,26 @@ async fn start_chat(
     let PreparedChat {
         bounded,
         slot,
-        connected,
+        mut connected,
     } = prepare_chat(state, connection, session, request).await?;
     let model = bounded.model.clone();
     let max_tokens = bounded.options.max_tokens;
-    let handle: CompletionHandle = state
-        .engine
-        .complete(session, &model, bounded.conversation, bounded.options)
-        .map_err(|error| state.settle(connection, error))?;
-    let generation = stream::Generation::start(handle, &model, bounded.stop, max_tokens)
-        .await?
+    let start = async |conversation: crate::engine::Conversation| {
+        let handle: CompletionHandle = state
+            .engine
+            .complete(session, &model, conversation, bounded.options.clone())
+            .map_err(|error| state.settle(connection, error))?;
+        stream::Generation::start(handle, &model, bounded.stop.clone(), max_tokens).await
+    };
+    let mut generation = start(bounded.conversation).await;
+    if let Err(ServeError::Engine(error)) = &generation
+        && let Some(answer) = &mut connected
+        && let Some(conversation) = answer.let_go_of_the_first_call()?
+    {
+        tracing::warn!(error, "the model could not be held to a call, so it is asked freely");
+        generation = start(conversation).await;
+    }
+    let generation = generation?
         .holding(slot)
         .counted(state.engine.metrics(), &model, taken_up)
         .reading_connections(connected);

@@ -4,7 +4,7 @@
 use anet_explain::chat::{Completion, CompletionStart, TokenStreamAsync};
 use anet_explain::errors::{Refusal, RequestError};
 use anet_explain::llm::WriteOutput;
-use anet_explain::tool_conversation::{ToolCall, ToolConversation};
+use anet_explain::tool_conversation::{ToolCall, ToolChoice, ToolConversation};
 use anet_serve::ServeError;
 use anet_serve::engine::{
     CompletionHandle, CompletionOptions, Conversation, EmbeddingBatch, EmbeddingPart, Engine,
@@ -14,6 +14,7 @@ use anet_serve::text_completion::{TextCompletion, TextCompletionFacts};
 use anet_trust::{ModelLimits, ModelRole, Session, Sha256Digest};
 use serde_json::Value;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -50,6 +51,7 @@ pub struct ScriptedEngine {
     text_completion: Mutex<Option<TextCompletionFacts>>,
     has_own_tool_format: Option<bool>,
     context_tokens: u32,
+    refuses_held_calls: AtomicBool,
     loads: Mutex<()>,
     waiting: Mutex<Vec<UnboundedSender<WriteOutput>>>,
     metrics: Arc<anet_serve::metrics::Metrics>,
@@ -70,6 +72,7 @@ impl ScriptedEngine {
             text_completion: Mutex::default(),
             has_own_tool_format,
             context_tokens,
+            refuses_held_calls: AtomicBool::new(false),
             loads: Mutex::default(),
             waiting: Mutex::default(),
             metrics: Arc::default(),
@@ -91,6 +94,11 @@ impl ScriptedEngine {
     pub fn answer_with(&self, rounds: Vec<Vec<Written>>) {
         *self.rounds.lock().unwrap() = rounds.into();
         self.prompts.lock().unwrap().clear();
+    }
+
+    /// From now on it fails where an answer has to start with a call.
+    pub fn cannot_be_held_to_a_call(&self) {
+        self.refuses_held_calls.store(true, Ordering::Relaxed);
     }
 
     pub fn completes_text(&self, facts: TextCompletionFacts) {
@@ -308,6 +316,13 @@ impl Engine for ScriptedEngine {
         options: CompletionOptions,
     ) -> Result<CompletionHandle, ServeError> {
         refuse_what_a_model_would(&conversation, self.context_tokens)?;
+        let is_held = conversation
+            .tools
+            .as_ref()
+            .is_some_and(|tools| tools.choice == ToolChoice::Required);
+        if is_held && self.refuses_held_calls.load(Ordering::Relaxed) {
+            return Err(ServeError::Engine("no grammar for calls".to_string()));
+        }
         let prompt_tokens = tokens_of(&conversation);
         self.prompts.lock().unwrap().push((conversation, options));
         Ok(self.next_round(prompt_tokens))
