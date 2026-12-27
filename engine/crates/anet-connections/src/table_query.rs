@@ -7,7 +7,8 @@ use crate::database::{
     bound_work, table_names,
 };
 use crate::database_rows::{RowText, decimal_text};
-use crate::table_sums::refuse_to_add_up_text;
+use crate::table_sums::work_out_sums_and_counts;
+use crate::table_time_functions::refuse_what_is_no_time;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Row, params_from_iter};
@@ -95,7 +96,8 @@ pub(crate) fn call(
 fn bound(connection: &mut Connection, stop: &StopSignal) -> rusqlite::Result<()> {
     // A large sort would otherwise put rows of the table into a file.
     connection.pragma_update(None, "temp_store", "MEMORY")?;
-    refuse_to_add_up_text(connection)?;
+    work_out_sums_and_counts(connection)?;
+    refuse_what_is_no_time(connection)?;
     bound_work(connection, stop)?;
     bound_statements(connection)
 }

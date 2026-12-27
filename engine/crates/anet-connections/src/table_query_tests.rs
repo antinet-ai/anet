@@ -162,6 +162,21 @@ fn text_is_not_added_up() {
 }
 
 #[test]
+fn a_share_is_worked_out_and_an_unreadable_day_is_refused() {
+    let share = ask(
+        "SELECT count(*) * 100 / (SELECT count(*) FROM table_1), count(*) \
+                     FROM table_1 WHERE price < 0.3",
+    )
+    .unwrap();
+    assert!(share.text.contains("50 | 2"), "{}", share.text);
+    let error = ask("SELECT part FROM table_1 WHERE date('part') < '2026-04-01'").unwrap_err();
+    assert!(
+        error.to_string().contains("date() could not read 'part'"),
+        "{error}"
+    );
+}
+
+#[test]
 fn rows_without_an_end_are_at_least_so_many() {
     let endless = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
     let result = ask_within(stock(), endless, 4096, Duration::from_secs(1)).unwrap();

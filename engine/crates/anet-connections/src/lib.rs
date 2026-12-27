@@ -38,6 +38,7 @@ mod table_names;
 mod table_query;
 mod table_sums;
 mod table_text;
+mod table_time_functions;
 mod table_total;
 mod table_values;
 mod words;

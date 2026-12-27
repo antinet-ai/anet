@@ -1,6 +1,6 @@
-//! `sum`, `total` and `avg` over the tables of a conversation (specs/0186). The database's own
-//! read the text `1,200 lb` as 1 and add that up without a word; these refuse it. Theirs also
-//! give a whole number, so that a sum of 15 divided by a count of 40 is 0; this one divides.
+//! `sum`, `total`, `avg` and `count` over the tables of a conversation (specs/0186). The
+//! database's own read the text `1,200 lb` as 1 and add that up without a word; these refuse it.
+//! Theirs also give whole numbers, so that 15 rows divided by 40 are 0; these divide.
 
 use crate::table_values::one_line;
 use rusqlite::functions::{Aggregate, Context, FunctionFlags, WindowAggregate};
@@ -187,22 +187,55 @@ impl WindowAggregate<RunningSum, Value> for Function {
     }
 }
 
+/// The number of rows, or of those that hold a value.
+#[derive(Debug, Clone, Copy)]
+struct Count;
+
+fn is_counted(context: &Context<'_>) -> bool {
+    context.is_empty() || context.get_raw(0) != ValueRef::Null
+}
+
+impl Aggregate<i64, Value> for Count {
+    fn init(&self, _: &mut Context<'_>) -> Result<i64> {
+        Ok(0)
+    }
+
+    fn step(&self, context: &mut Context<'_>, count: &mut i64) -> Result<()> {
+        *count += i64::from(is_counted(context));
+        Ok(())
+    }
+
+    fn finalize(&self, _: &mut Context<'_>, count: Option<i64>) -> Result<Value> {
+        Ok(Value::Real(count.unwrap_or(0) as f64))
+    }
+}
+
+impl WindowAggregate<i64, Value> for Count {
+    fn value(&self, count: Option<&mut i64>) -> Result<Value> {
+        Ok(Value::Real(count.map_or(0, |count| *count) as f64))
+    }
+
+    fn inverse(&self, context: &mut Context<'_>, count: &mut i64) -> Result<()> {
+        *count -= i64::from(is_counted(context));
+        Ok(())
+    }
+}
+
 /// Puts them in the place of the database's own.
-pub(crate) fn refuse_to_add_up_text(connection: &Connection) -> Result<()> {
+pub(crate) fn work_out_sums_and_counts(connection: &Connection) -> Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     for function in Function::ALL {
-        connection.create_window_function(
-            function.name(),
-            1,
-            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-            function,
-        )?;
+        connection.create_window_function(function.name(), 1, flags, function)?;
+    }
+    for value_count in [0, 1] {
+        connection.create_window_function("count", value_count, flags, Count)?;
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::refuse_to_add_up_text;
+    use super::work_out_sums_and_counts;
     use rusqlite::Connection;
     use rusqlite::types::Value;
 
@@ -217,7 +250,7 @@ mod tests {
                 )
                 .unwrap();
             if with_ours {
-                refuse_to_add_up_text(&connection).unwrap();
+                work_out_sums_and_counts(&connection).unwrap();
             }
             let mut statement = connection
                 .prepare(select)
@@ -243,6 +276,14 @@ mod tests {
             "SELECT total(n) FROM t WHERE 0",
             "SELECT avg(n) FROM t WHERE 0",
             "SELECT sum(n) FROM t GROUP BY g ORDER BY g",
+            "SELECT count(*) FROM t",
+            "SELECT count(n) FROM t",
+            "SELECT count(DISTINCT g) FROM t",
+            "SELECT count(*) FROM t WHERE 0",
+            "SELECT count(*) FILTER (WHERE g = 'a') FROM t",
+            "SELECT count(*) FROM t GROUP BY g HAVING count(*) > 1 ORDER BY count(*) DESC",
+            "SELECT count(n) OVER (ORDER BY rowid ROWS 1 PRECEDING) FROM t",
+            "SELECT n FROM t ORDER BY rowid LIMIT (SELECT count(*) - 2 FROM t)",
             "SELECT sum(n) OVER (ORDER BY rowid) FROM t",
             "SELECT sum(n) OVER (ORDER BY rowid ROWS 1 PRECEDING) FROM t",
             "SELECT avg(n) OVER (ORDER BY rowid ROWS 1 PRECEDING) FROM t WHERE rowid < 4",
@@ -264,10 +305,13 @@ mod tests {
     }
 
     #[test]
-    fn a_sum_divides_without_loss_and_stays_exact_where_it_is_large() {
+    fn sums_and_counts_divide_without_loss_and_large_sums_stay_exact() {
         let [theirs, ours] = both("SELECT sum(g = 'a') / count(*) FROM t WHERE rowid < 4");
         assert_eq!(theirs.unwrap(), [Value::Integer(0)]);
         assert_eq!(ours.unwrap(), [Value::Real(2.0 / 3.0)]);
+        let [theirs, ours] = both("SELECT count(n) / count(*) FROM t");
+        assert_eq!(theirs.unwrap(), [Value::Integer(0)]);
+        assert_eq!(ours.unwrap(), [Value::Real(0.75)]);
         let [_, ours] = both("SELECT sum(n) FROM t");
         assert_eq!(ours.unwrap(), [Value::Integer(9_007_199_254_740_996)]);
     }
