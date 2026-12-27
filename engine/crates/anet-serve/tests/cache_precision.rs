@@ -26,6 +26,12 @@ fn site_with(change: impl Fn(&mut ServeSettings)) -> Site {
     })
 }
 
+/// A site whose models have 4,096 tokens and no fewer: one that left its
+/// context open would get a shorter one instead of a refusal.
+fn with_exact_limits() -> Site {
+    site_with(|serve| serve.exact_limits = true)
+}
+
 fn config(site: &Site, in_worker: bool, memory_bytes: u64) -> ServeConfig {
     let mut config = common::config(site, memory_bytes);
     config.worker = in_worker.then(|| WorkerConfig {
@@ -178,7 +184,7 @@ async fn a_load_makes_the_cache_its_listing_named() {
 /// and with that setting the model loads and answers.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refusal_for_memory_names_the_setting_that_would_let_the_model_load() {
-    let site = site_with(|_| {});
+    let site = with_exact_limits();
     let running = Running::start(config(&site, false, LARGE_BUDGET)).await;
     let cache = listed(&mut running.connect().await).await["cache"].clone();
     running.stop().await;
@@ -187,7 +193,7 @@ async fn a_refusal_for_memory_names_the_setting_that_would_let_the_model_load() 
     assert!(eight_bit < full, "{cache}");
 
     for in_worker in [false, true] {
-        let site = site_with(|_| {});
+        let site = with_exact_limits();
         let running = Running::start(config(&site, in_worker, full - 1)).await;
         let mut connection = running.connect().await;
         let (status, refused) = load(&mut connection).await;
@@ -211,7 +217,7 @@ async fn a_refusal_for_memory_names_the_setting_that_would_let_the_model_load() 
         answer(&mut connection).await;
         running.stop().await;
 
-        let site = site_with(|_| {});
+        let site = with_exact_limits();
         let running = Running::start(config(&site, in_worker, eight_bit - 1)).await;
         let (status, refused) = load(&mut running.connect().await).await;
         assert_eq!(status, 503, "{refused}");

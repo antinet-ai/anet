@@ -19,9 +19,16 @@ const LARGE_BUDGET: u64 = 16 << 30;
 const NAME: &str = "seeing-model";
 
 fn site() -> Site {
+    site_with_exact_limits(false)
+}
+
+/// With `exact_limits` a model that lacks room is refused, where it would
+/// get a shorter context otherwise.
+fn site_with_exact_limits(exact_limits: bool) -> Site {
     Site::prepare(|fixture| {
         let mut settings = fixture.control.settings();
         settings.serve.allow_pull = true;
+        settings.serve.exact_limits = exact_limits;
         fixture
             .control
             .set_settings(&fixture.configure_admin, settings)
@@ -249,7 +256,7 @@ async fn a_stored_model_gets_a_projector_and_keeps_the_version_before() {
 /// WPM-21: a load holds the projector with the model, so both have to fit.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_projector_that_leaves_no_room_for_the_model_is_not_added() {
-    let site = site();
+    let site = site_with_exact_limits(true);
     let files = projectors();
     let model = digest_of(&site.model_path);
     let known = digest_of(&files.known);

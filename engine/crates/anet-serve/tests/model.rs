@@ -877,7 +877,7 @@ async fn the_listing_estimates_what_a_load_reserves() {
         Path::new(&std::env::var("TEST_MODEL").unwrap()),
         settings.repack,
         anet_explain::memory::ServingContext {
-            tokens: settings.context_tokens,
+            tokens: u32::try_from(model["limits"]["context_tokens"].as_u64().unwrap()).unwrap(),
             context_use: anet_explain::memory::ContextUse::Chat {
                 sequences: NonZeroU32::new(settings.sequences_per_model).unwrap(),
                 precision: anet_explain::memory::CachePrecision::Full,
