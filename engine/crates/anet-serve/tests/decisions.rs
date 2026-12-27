@@ -415,9 +415,12 @@ async fn decisions_are_recorded_and_explained(
     );
     let refusals = events_named(&site.site, &running.log, "request_refused");
     assert_eq!(refusals.len(), 4, "{refusals:?}");
+    // specs/0165: an operator may ask for decisions, an observer may not.
     let mut operator = running.connect().await;
     operator.login("operator").await;
-    let (status, body) = decide(&mut operator, case("TIC-101", 3, &signals.normal)).await;
+    let mut reader = running.connect().await;
+    reader.login("observer").await;
+    let (status, body) = decide(&mut reader, case("TIC-101", 3, &signals.normal)).await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(body["error"]["type"], "refused");
     assert!(

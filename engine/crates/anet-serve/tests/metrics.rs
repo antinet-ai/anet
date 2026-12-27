@@ -57,6 +57,9 @@ fn site_with_three_models(change: impl FnOnce(&mut ServeSettings)) -> Site {
             .set_site_policies(&fixture.security_admin, &rule)
             .unwrap();
         let mut settings = fixture.control.settings();
+        // These budgets are larger than a small machine's memory, and a
+        // context that followed them would fill it.
+        settings.serve.exact_limits = true;
         change(&mut settings.serve);
         fixture
             .control

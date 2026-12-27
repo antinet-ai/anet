@@ -14,6 +14,12 @@ use common::{Connection, Running, config, events_named};
 const QUERY: &str = "boiler feed pump";
 const RELATED: &str = "the pump that feeds the boiler";
 
+/// About nine tokens a sentence, against the 8,192 a reranker is served with
+/// at most.
+fn longer_than_any_context() -> String {
+    "The pump that feeds the boiler was inspected. ".repeat(1_800)
+}
+
 fn documents() -> serde_json::Value {
     serde_json::json!([
         "night shift rota",
@@ -132,7 +138,7 @@ async fn the_route_ranks_cuts_and_refuses() {
 
     // RRK-7: a document too long for the context is cut from its end, on
     // that result only, and counted.
-    let long_document = "The pump that feeds the boiler was inspected. ".repeat(900);
+    let long_document = longer_than_any_context();
     let long = reranked(
         &mut client,
         "/v1/rerank",
@@ -177,7 +183,7 @@ async fn the_route_ranks_cuts_and_refuses() {
     let long_query = "boiler feed pump ".repeat(3000);
     let refusal = refused(&mut client, rerank_body(&long_query, documents())).await;
     assert!(refusal.contains("query"), "{refusal}");
-    assert!(refusal.contains("at most 4096"), "{refusal}");
+    assert!(refusal.contains("at most 8192"), "{refusal}");
 
     let refusals = events_named(&site, &running.log, "request_refused");
     let fields: Vec<&str> = refusals
@@ -419,7 +425,7 @@ async fn the_rust_client_reranks() {
     assert_eq!(asked.results[0].document.as_ref().unwrap().text, RELATED);
     assert_eq!(asked.usage.truncated_documents, 0);
 
-    let long = "The pump that feeds the boiler was inspected. ".repeat(900);
+    let long = longer_than_any_context();
     let refusal = client
         .rerank(&RerankRequest::new(QUERY, vec![long]).refuse_long_documents())
         .await

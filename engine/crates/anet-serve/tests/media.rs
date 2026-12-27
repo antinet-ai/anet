@@ -194,8 +194,8 @@ async fn images_reach_the_projector_and_are_bounded() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["content"][0]["type"], "text", "{body}");
 
-    // VIS-5: a URL that is not a data URL, an unknown part, a URL source on
-    // the Messages route, and the marker spelled in text are refused.
+    // VIS-5: a URL that is not a data URL, an unknown part and the marker
+    // spelled in text are refused.
     let (kind, message) = refused(
         &mut client,
         "/v1/chat/completions",
@@ -217,19 +217,35 @@ async fn images_reach_the_projector_and_are_bounded() {
     )
     .await;
     assert!(message.contains("unknown part type"), "{message}");
-    let (_, message) = refused(
-        &mut client,
-        "/v1/messages",
+    // specs/0171 CDA-21: on the Messages route a URL is not fetched either,
+    // and a note stands in for the image.
+    let request_with = |content: serde_json::Value| {
         serde_json::json!({
             "model": VISION_MODEL,
             "max_tokens": 12,
-            "messages": [{ "role": "user", "content": [
-                { "type": "image", "source": { "type": "url", "url": "https://example.com/a.png" } }
-            ] }]
-        }),
-    )
-    .await;
-    assert!(message.contains("nothing is fetched"), "{message}");
+            "messages": [{ "role": "user", "content": content }]
+        })
+    };
+    let mut input_tokens = Vec::new();
+    for content in [
+        serde_json::json!([
+            { "type": "image", "source": { "type": "url", "url": "https://example.com/a.png" } }
+        ]),
+        serde_json::json!([
+            { "type": "text", "text": "[An image was left out here, and you cannot see it.]\n" }
+        ]),
+    ] {
+        let (status, body) = client
+            .request("POST", "/v1/messages", Some(request_with(content)))
+            .await;
+        assert_eq!(status, 200, "{body}");
+        let usage = &body["usage"];
+        input_tokens.push(
+            usage["input_tokens"].as_u64().unwrap()
+                + usage["cache_read_input_tokens"].as_u64().unwrap(),
+        );
+    }
+    assert_eq!(input_tokens[0], input_tokens[1]);
     let (_, message) = refused(
         &mut client,
         "/v1/chat/completions",
@@ -239,14 +255,20 @@ async fn images_reach_the_projector_and_are_bounded() {
     assert!(message.contains("media marker"), "{message}");
 
     // VIS-5, VIS-6: the media count and the pixel bound.
-    let five: Vec<serde_json::Value> = (0..5).map(|_| image_part(&data_url(&image))).collect();
+    let most_media = anet_trust::access::ServeSettings::default().max_media_per_request;
+    let one_too_many: Vec<serde_json::Value> = (0..=most_media)
+        .map(|_| image_part(&data_url(&image)))
+        .collect();
     let (_, message) = refused(
         &mut client,
         "/v1/chat/completions",
-        chat_with_parts(VISION_MODEL, serde_json::Value::Array(five)),
+        chat_with_parts(VISION_MODEL, serde_json::Value::Array(one_too_many)),
     )
     .await;
-    assert!(message.contains("at most 4 media"), "{message}");
+    assert!(
+        message.contains(&format!("at most {most_media} media")),
+        "{message}"
+    );
     let mut admin = running.connect().await;
     admin.login("configure-admin").await;
     let (status, mut settings) = admin.request("GET", "/v1/settings", None).await;
@@ -270,7 +292,7 @@ async fn images_reach_the_projector_and_are_bounded() {
 
     // VIS-7: every refusal above was recorded against the field.
     let refusals = events_named(&site, &running.log, "request_refused");
-    assert!(refusals.len() >= 6, "{refusals:?}");
+    assert!(refusals.len() >= 5, "{refusals:?}");
     assert!(
         refusals
             .iter()
@@ -341,16 +363,26 @@ async fn responses_count_images_as_the_run_reads_them() {
         "the image added no tokens to the count"
     );
 
-    // The text-only model refuses the image in the count as in the run.
+    // specs/0171 CDA-21: a note stands in for the image on the text-only
+    // model, in the count as in the run.
     let mut on_text_model = request(true);
     on_text_model["model"] = serde_json::json!(TEXT_MODEL);
-    for route in ["/v1/responses/input_tokens", "/v1/responses"] {
-        let (status, body) = client
-            .request("POST", route, Some(on_text_model.clone()))
-            .await;
-        assert_eq!(status, 400, "{route} {body}");
-        assert_eq!(body["error"]["type"], "invalid_request_error", "{body}");
-    }
+    let (status, counted) = client
+        .request(
+            "POST",
+            "/v1/responses/input_tokens",
+            Some(on_text_model.clone()),
+        )
+        .await;
+    assert_eq!(status, 200, "{counted}");
+    let (status, body) = client
+        .request("POST", "/v1/responses", Some(on_text_model))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        counted["input_tokens"], body["usage"]["input_tokens"],
+        "{body}"
+    );
     running.stop().await;
 }
 
