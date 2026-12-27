@@ -27,6 +27,7 @@ mod in_flight;
 mod left_out;
 mod local;
 mod long_conversation;
+mod media_room;
 pub use local::store_model_name;
 pub mod messages;
 mod model_import;
@@ -74,6 +75,7 @@ use bytes::Bytes;
 use connected::{ConnectedAnswer, ConnectedRequest};
 use drafting_status::DraftingStatus;
 use in_flight::{InFlight, InFlightSlot, RequestKind};
+use media_room::MediaRoom;
 use presented_token::{SESSION_COOKIE, session_token};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -114,6 +116,7 @@ pub struct AppState {
     /// One language or embedding model import at a time (specs/0067, TMF-8).
     model_import: Arc<tokio::sync::Mutex<()>>,
     in_flight: InFlight,
+    media_room: MediaRoom,
 }
 
 /// A held model-import lock (LCF-11).
@@ -181,6 +184,7 @@ impl AppState {
             editor: Arc::default(),
             model_import: Arc::new(tokio::sync::Mutex::new(())),
             in_flight: InFlight::default(),
+            media_room: MediaRoom::default(),
         }
     }
 
@@ -262,7 +266,10 @@ impl AppState {
     }
 
     /// The settings a request to `model` is bounded by: a loaded model's are
-    /// those it was loaded with (specs/0171, CDA-14).
+    /// those it was loaded with (specs/0171, CDA-14). The answer limit of one
+    /// that is not loaded follows from its context, so until the load
+    /// `BoundedRequest::within_the_models_limit` waits for, it is the most
+    /// any model has (specs/0182, RFW-7).
     fn settings_for(&self, model: Option<&str>) -> ServeSettings {
         let settings = self.settings();
         let Some(name) = model else {
@@ -273,9 +280,25 @@ impl AppState {
             .loaded()
             .into_iter()
             .find(|loaded| loaded.name == name);
-        match loaded.and_then(|loaded| loaded.limits) {
-            Some(limits) => settings.with_limits(limits),
-            None => settings.for_model(name),
+        let is_loaded = loaded.is_some();
+        if let Some(limits) = loaded.and_then(|loaded| loaded.limits) {
+            return settings.with_limits(limits);
+        }
+        let mut settings = settings.for_model(name);
+        if !is_loaded && settings.answer_limit_follows_the_context() {
+            settings.max_response_tokens = ServeSettings::MAX_RESPONSE_TOKENS;
+        }
+        settings
+    }
+
+    /// The most tokens an answer of a loaded `model` may have.
+    fn answer_limit_of(&self, model: &crate::engine::ModelInfo) -> u32 {
+        match model.limits {
+            Some(limits) => limits.max_response_tokens,
+            None => {
+                let settings = self.settings().for_model(&model.name);
+                settings.max_response_tokens
+            }
         }
     }
 
@@ -673,13 +696,10 @@ async fn logout(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-fn model_object(info: crate::engine::ModelInfo, settings: &ServeSettings) -> ModelObject {
-    let stored = settings.clone().for_model(&info.name).limits();
+fn model_object(info: crate::engine::ModelInfo) -> ModelObject {
     ModelObject {
-        limits_when_loaded_again: info
-            .limits
-            .filter(|served| *served != stored)
-            .map(|_| stored),
+        limits_when_loaded_again: info.limits_when_loaded_again,
+        context_follows_the_machine: info.context_follows_the_machine,
         limits: info.limits,
         id: info.name,
         object: "model",
@@ -717,13 +737,9 @@ async fn models(
             .models(&session)
             .map_err(|error| state.settle(&connection, error))?,
     );
-    let settings = state.settings();
     Ok(Json(ModelList {
         object: "list",
-        data: models
-            .into_iter()
-            .map(|info| model_object(info, &settings))
-            .collect(),
+        data: models.into_iter().map(model_object).collect(),
     }))
 }
 
@@ -736,10 +752,21 @@ async fn load_model(
     let settings = state.settings();
     let session = state.authenticate(&connection, &headers)?;
     let request: ModelRequest = parse_body(&body, &settings)?;
-    let info = load_blocking(&state, &session, &request.model)
+    let mut info = load_blocking(&state, &session, &request.model)
         .await
         .map_err(|error| state.settle(&connection, error))?;
-    Ok(Json(model_object(info, &state.settings())))
+    // A model that was loaded already may be given other limits next time,
+    // which only the listing works out.
+    let engine = Arc::clone(&state.engine);
+    let listed = tokio::task::spawn_blocking(move || engine.models(&session))
+        .await
+        .map_err(|error| ServeError::Engine(format!("the listing task failed: {error}")))?
+        .map_err(|error| state.settle(&connection, error))?;
+    info.limits_when_loaded_again = listed
+        .into_iter()
+        .find(|listed| listed.name == info.name)
+        .and_then(|listed| listed.limits_when_loaded_again);
+    Ok(Json(model_object(info)))
 }
 
 async fn load_blocking(
@@ -923,10 +950,25 @@ pub struct StartedChat {
 /// refuses one more than may wait (specs/0063, SCH-6 and SCH-8).
 struct PreparedChat {
     bounded: bounds::BoundedRequest,
-    slot: InFlightSlot,
+    slot: HeldPlace,
     /// Present where the model is offered the site's connections (specs/0170,
     /// CNX-2).
     connected: Option<ConnectedAnswer>,
+}
+
+/// What a request holds of the service until it has been answered.
+struct HeldPlace {
+    _slot: InFlightSlot,
+    _media: Option<media_room::HeldMedia>,
+}
+
+impl From<InFlightSlot> for HeldPlace {
+    fn from(slot: InFlightSlot) -> Self {
+        Self {
+            _slot: slot,
+            _media: None,
+        }
+    }
 }
 
 /// The one path from a chat request to the engine, for every route that
@@ -953,11 +995,14 @@ async fn prepare_chat(
         Some(_) => KeptMessages::Always,
         None => KeptMessages::WhereToolsNeedThem,
     };
-    let mut bounded = state.refuse_recorded(
-        session,
-        bounds::bound_request_for(request, &settings, kept_messages),
-    )?;
     let slot = state.take_slot(connection, session, settings.max_requests_per_session)?;
+    let (bounded, media) =
+        bound_with_room_for_media(state, request, &settings, kept_messages).await;
+    let mut bounded = state.refuse_recorded(session, bounded)?;
+    let slot = HeldPlace {
+        _slot: slot,
+        _media: media,
+    };
     // The rules decide before any engine work (SRV-8), whatever engine
     // stands behind the trait.
     state
@@ -967,6 +1012,10 @@ async fn prepare_chat(
     let model = load_blocking(state, session, &bounded.model)
         .await
         .map_err(|error| state.settle(connection, error))?;
+    state.refuse_recorded(
+        session,
+        bounded.within_the_models_limit(state.answer_limit_of(&model)),
+    )?;
     let connected = match connections {
         Some(connections) => {
             let offered =
@@ -987,6 +1036,39 @@ async fn prepare_chat(
         slot,
         connected,
     })
+}
+
+/// The bounded request, whose images and clips are unpacked away from the
+/// threads that serve requests and within the room for all of them
+/// (specs/0182, RFW-10).
+async fn bound_with_room_for_media(
+    state: &AppState,
+    request: ChatCompletionRequest,
+    settings: &ServeSettings,
+    kept_messages: KeptMessages,
+) -> (
+    Result<bounds::BoundedRequest, ServeError>,
+    Option<media_room::HeldMedia>,
+) {
+    let Some(most_bytes) = media_room::most_media_bytes(&request.messages, settings) else {
+        return (
+            bounds::bound_request_for(request, settings, kept_messages),
+            None,
+        );
+    };
+    let settings = settings.clone();
+    let unpacked = state
+        .media_room
+        .unpack(most_bytes, move || {
+            let bounded = bounds::bound_request_for(request, &settings, kept_messages)?;
+            let held_bytes = bounded.media_bytes();
+            Ok((bounded, held_bytes))
+        })
+        .await;
+    match unpacked {
+        Ok((bounded, held)) => (Ok(bounded), Some(held)),
+        Err(error) => (Err(error), None),
+    }
 }
 
 /// Offers the connections to a model that has a tool format of its own, and

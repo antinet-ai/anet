@@ -59,6 +59,7 @@ status "$URL/v1/messages" -d "$CHAT" >> "$KEEP/statuses"
 ps -axww -o command > "$KEEP/processes"
 exit 7"#,
     );
+    let sites_own = place.served_with(MODEL);
     let output = place.anet(&["code", "claude", MODEL, "--", "-p", "Fix it", "--help"]);
     let said = stderr(&output);
     assert_eq!(output.status.code(), Some(7), "{said}");
@@ -136,11 +137,7 @@ exit 7"#,
     }
     place.done(&["code", "--reset", MODEL]);
     place.done(&["stop", MODEL]);
-    assert!(
-        place
-            .done(&["show", MODEL])
-            .contains("a context of 4096 tokens")
-    );
+    assert_eq!(place.served_with(MODEL), sites_own);
     let prepared = place.done(&["code", "--prepare", MODEL, "--context", "32768"]);
     assert!(prepared.contains("a context of 32768 tokens"), "{prepared}");
     assert!(

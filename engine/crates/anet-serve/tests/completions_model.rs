@@ -210,12 +210,10 @@ async fn a_prompt_longer_than_the_context_is_refused_with_the_figures() {
     for in_a_worker in [false, true] {
         let running = started(&site, in_a_worker).await;
         let mut client = running.connect().await;
-        let (_, settings) = {
-            client.login("configure-admin").await;
-            client.request("GET", "/v1/settings", None).await
-        };
-        let context = settings["serve"]["context_tokens"].as_u64().unwrap();
-        let mut client = running.connect().await;
+        let (_, models) = client.request("GET", "/v1/models", None).await;
+        let context = models["data"][0]["limits"]["context_tokens"]
+            .as_u64()
+            .unwrap();
         let prompt = "one two three ".repeat(context as usize);
         let body = json!({ "model": MODEL_NAME, "prompt": prompt });
         let (status, refusal) = client.request("POST", COMPLETIONS, Some(body)).await;

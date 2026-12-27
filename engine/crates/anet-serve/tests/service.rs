@@ -425,6 +425,8 @@ impl StubEngine {
             has_own_tool_format: None,
             text_completion: None,
             limits: None,
+            limits_when_loaded_again: None,
+            context_follows_the_machine: false,
             cache: None,
             drafter: None,
         }
@@ -2122,7 +2124,9 @@ async fn text_and_calls_of_a_models_own_format_reach_every_route() {
 async fn an_answer_with_a_call_too_many_ends_well_on_every_route() {
     let site = Site::prepare(true, |_| {});
     let mut answer = vec!["Let me look."];
-    answer.extend(["call:get_weather:{\"city\":\"Paris\"}"; 6]);
+    let allowed = anet_trust::ServeSettings::default().max_tool_calls as usize;
+    let paris = "call:get_weather:{\"city\":\"Paris\"}";
+    answer.extend(std::iter::repeat_n(paris, allowed + 2));
     let engine = StubEngine::writing_calls(answer, StubEnding::Interrupted);
     let running = Running::start(&site, engine).await;
     let paris_in = |text: &str| text.matches("Paris").count();
@@ -2132,7 +2136,7 @@ async fn an_answer_with_a_call_too_many_ends_well_on_every_route() {
             .json("POST", route, None, Some(tool_body(route, false)))
             .await;
         assert_eq!(status, 200, "{route}: {whole}");
-        assert_eq!(paris_in(&whole.to_string()), 4, "{route}: {whole}");
+        assert_eq!(paris_in(&whole.to_string()), allowed, "{route}: {whole}");
         let (status, _, bytes) = client
             .send("POST", route, None, Some(tool_body(route, true)))
             .await;
@@ -2148,7 +2152,11 @@ async fn an_answer_with_a_call_too_many_ends_well_on_every_route() {
             ),
             _ => ("\"name\":\"get_weather\"", "\"done\":true"),
         };
-        assert_eq!(streamed.matches(one_call).count(), 4, "{route}: {streamed}");
+        assert_eq!(
+            streamed.matches(one_call).count(),
+            allowed,
+            "{route}: {streamed}"
+        );
         assert!(streamed.contains(ending), "{route}: {streamed}");
     }
     running.stop().await;
@@ -2332,8 +2340,9 @@ async fn tool_requests_are_bounded_and_translated() {
         assert_eq!(answer["error"]["type"], "bound", "{answer}");
         answer["error"]["message"].as_str().unwrap().to_string()
     };
+    let site_settings = anet_trust::ServeSettings::default();
     let mut many = Vec::new();
-    for index in 0..33 {
+    for index in 0..=site_settings.max_tools {
         many.push(
             serde_json::json!({ "type": "function", "function": { "name": format!("t{index}") } }),
         );
@@ -2387,7 +2396,7 @@ async fn tool_requests_are_bounded_and_translated() {
         assert!(message.contains(field), "{field}: {message}");
     }
     let mut deep_schema = serde_json::json!({ "type": "string" });
-    for _ in 0..20 {
+    for _ in 0..=site_settings.max_schema_depth {
         deep_schema = serde_json::json!({ "type": "object", "properties": { "a": deep_schema } });
     }
     let deep = with(
@@ -2687,7 +2696,14 @@ async fn the_network_listener_serves_persons_over_tls_1_3_only() {
 /// browser session spans connections, so it can hold several streams open.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_streamed_answer_is_in_flight_until_it_ends() {
-    let site = Site::prepare(false, |_| {});
+    let site = Site::prepare(false, |fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.max_requests_per_session = 2;
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    });
     let engine = StubEngine::ending_with(vec!["a"], StubEnding::Endless);
     let (running, address) = start_networked_on(&site, network_config("server.key"), engine).await;
     let connect = || async {
@@ -2705,7 +2721,6 @@ async fn a_streamed_answer_is_in_flight_until_it_ends() {
     let bearer = format!("Bearer {token}");
     let authorization = [("authorization", bearer.as_str())];
 
-    // The site's default lets a session have two requests in flight.
     let first_stream = first
         .open(
             "POST",

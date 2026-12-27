@@ -2,7 +2,7 @@
 //! `POST /v1/audio/translations` take a `multipart/form-data` body with an audio `file` (WAV, FLAC, MP3,
 //! AAC or Vorbis, resampled to 16 kHz, specs/0099) and a `model`, and answer with the text as JSON, as plain text, or with its segments.
 
-use super::{ApiError, AppState, ConnectionInfo};
+use super::{ApiError, AppState, ConnectionInfo, media_room};
 use crate::errors::ServeError;
 use anet_worker_protocol::{SPEECH_SAMPLE_RATE, SpeechSegment, SpeechTask};
 use axum::extract::{ConnectInfo, State};
@@ -184,6 +184,13 @@ fn answer(
     }
 }
 
+fn speech_samples(file: &[u8], bounds: &anet_media::AudioBounds) -> Result<Vec<f32>, ServeError> {
+    let refused = |error: anet_media::MediaError| bound("file", error.to_string());
+    let audio = anet_media::decode_audio(file, bounds).map_err(refused)?;
+    anet_media::resample_mono(&audio.samples, audio.sample_rate, SPEECH_SAMPLE_RATE)
+        .map_err(refused)
+}
+
 async fn speech_to_text(
     state: AppState,
     connection: ConnectionInfo,
@@ -200,22 +207,21 @@ async fn speech_to_text(
     let form = state.refuse_recorded(&session, read_form(&headers, body).await)?;
     let model =
         state.refuse_recorded(&session, super::bounds::bound_model_name(Some(form.model)))?;
-    let audio = state.refuse_recorded(
-        &session,
-        anet_media::decode_audio(
-            &form.file,
-            &anet_media::AudioBounds {
-                max_seconds: f64::from(settings.max_audio_seconds),
-            },
-        )
-        .map_err(|error| bound("file", error.to_string())),
-    )?;
-    let samples = state.refuse_recorded(
-        &session,
-        anet_media::resample_mono(&audio.samples, audio.sample_rate, SPEECH_SAMPLE_RATE)
-            .map_err(|error| bound("file", error.to_string())),
-    )?;
     let _slot = state.take_slot(&connection, &session, settings.max_requests_per_session)?;
+    let bounds = anet_media::AudioBounds {
+        max_seconds: f64::from(settings.max_audio_seconds),
+        max_samples: media_room::most_samples_per_request(&settings),
+    };
+    let file = form.file;
+    let unpacked = state
+        .media_room
+        .unpack(media_room::most_clip_bytes(&settings), move || {
+            let samples = speech_samples(&file, &bounds)?;
+            let held_bytes = size_of_val(samples.as_slice()) as u64;
+            Ok((samples, held_bytes))
+        })
+        .await;
+    let (samples, _held) = state.refuse_recorded(&session, unpacked)?;
     let duration_seconds = samples.len() as f64 / f64::from(SPEECH_SAMPLE_RATE);
     let transcriptions = Arc::clone(&state.transcriptions);
     let language = form.language.clone();

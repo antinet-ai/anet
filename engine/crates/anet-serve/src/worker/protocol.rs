@@ -118,8 +118,8 @@ impl WirePriority {
 /// The store limit of one chat model: the site's figure where it set
 /// one; otherwise the key-value state of one whole context of the model,
 /// so the prompt a site sends most fits, within what the budget leaves
-/// after the model's own load (specs/0077, EFM-10). Whole megabytes,
-/// rounded down.
+/// after the model's own load (specs/0077, EFM-10) and after room for a
+/// second model (specs/0182, RFW-8). Whole megabytes, rounded down.
 pub fn prefix_store_megabytes_for(
     configured: Option<u32>,
     one_context_state_bytes: u64,
@@ -130,7 +130,8 @@ pub fn prefix_store_megabytes_for(
         return megabytes;
     }
     let room_after_the_load = budget_bytes.saturating_sub(load_reservation_bytes);
-    let bytes = one_context_state_bytes.min(room_after_the_load);
+    let for_a_second_model = (budget_bytes / 8).min(room_after_the_load / 2);
+    let bytes = one_context_state_bytes.min(room_after_the_load - for_a_second_model);
     u32::try_from(bytes >> 20).unwrap_or(u32::MAX)
 }
 
@@ -1161,7 +1162,11 @@ mod prefix_store_sizing_tests {
         );
         assert_eq!(
             prefix_store_megabytes_for(None, 900 * MIB, 2048 * MIB, 1500 * MIB),
-            548
+            548 - 256
+        );
+        assert_eq!(
+            prefix_store_megabytes_for(None, 900 * MIB, 2048 * MIB, 1948 * MIB),
+            50
         );
         assert_eq!(
             prefix_store_megabytes_for(None, 900 * MIB, 1024 * MIB, 1500 * MIB),

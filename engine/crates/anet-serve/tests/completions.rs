@@ -248,9 +248,10 @@ async fn a_raw_prompt_is_answered_in_the_local_shape() {
     let (_, answer) = client.request("POST", GENERATE, Some(body)).await;
     assert_eq!(answer["response"], "first + second");
     let given = lab.engine.completions();
-    // The site's limit holds where the request names none (FIM-10).
-    let limit = anet_trust::ServeSettings::default().max_response_tokens;
-    assert_eq!(given[0].max_tokens, limit);
+    // The model's limit holds where the request names none (FIM-10).
+    let (_, listed) = client.request("GET", "/v1/models", None).await;
+    let limit = &listed["data"][0]["limits"]["max_response_tokens"];
+    assert_eq!(*limit, given[0].max_tokens, "{listed}");
 }
 
 /// FIM-9: the stop string, however it is cut into pieces, is never shown.

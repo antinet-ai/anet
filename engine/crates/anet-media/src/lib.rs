@@ -65,6 +65,8 @@ pub struct ImageBounds {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioBounds {
     pub max_seconds: f64,
+    /// The memory a clip may unpack to, whatever rate it is sampled at.
+    pub max_samples: u64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -91,6 +93,8 @@ pub enum MediaError {
     UnsupportedSampleRate { rate: u32, max: u32 },
     #[error("The audio lasts {seconds} seconds, above the bound of {max_seconds} seconds")]
     AudioTooLong { seconds: f64, max_seconds: f64 },
+    #[error("The audio has {samples} samples, above the bound of {max_samples} samples")]
+    AudioTooManySamples { samples: u64, max_samples: u64 },
     #[error("The image could not be resized: {reason}")]
     Resize { reason: String },
     #[error("The audio could not be resampled: {reason}")]

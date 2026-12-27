@@ -103,8 +103,14 @@ async fn one_models_limits_reach_its_estimate_load_and_requests_and_no_other_mod
     let mut engineer = as_person(&running, "engineer").await;
     let before = details(&mut engineer, OTHER).await;
     let site_limits = before["limits"].clone();
+    assert_eq!(before["context_follows_the_machine"], true, "{before}");
+    assert_eq!(
+        site_limits["max_response_tokens"].as_u64().unwrap() * 2,
+        site_limits["context_tokens"].as_u64().unwrap(),
+        "an answer has half of the context (specs/0182, RFW-4)"
+    );
 
-    let wanted = limits(8192, 1024, 5, 2);
+    let wanted = limits(16384, 1024, 5, 2);
     let path = limits_path(OTHER);
     let (status, refused) = engineer.request("PUT", &path, Some(wanted.clone())).await;
     assert_eq!(status, 403, "{refused}");
@@ -119,9 +125,10 @@ async fn one_models_limits_reach_its_estimate_load_and_requests_and_no_other_mod
 
     let after = details(&mut engineer, OTHER).await;
     assert_eq!(after["limits"], wanted);
+    assert_eq!(after["context_follows_the_machine"], false, "{after}");
     assert!(
-        after["estimated_bytes"].as_u64() > before["estimated_bytes"].as_u64(),
-        "a longer context needs more memory: {before} {after}"
+        after["estimated_bytes"].as_u64() < before["estimated_bytes"].as_u64(),
+        "a shorter context needs less memory: {before} {after}"
     );
     let unchanged = details(&mut engineer, MODEL_NAME).await;
     assert_eq!(unchanged["limits"], site_limits);
@@ -185,8 +192,8 @@ async fn a_loaded_model_keeps_its_limits_until_it_is_loaded_again() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["limits"], site_limits);
     assert_eq!(body["limits_when_loaded_again"], Value::Null);
-    let (status, body) = count_status(&mut engineer, counted(MODEL_NAME, 99, 0, 1024)).await;
-    assert_eq!(status, 400, "{body}");
+    let (status, body) = count_status(&mut engineer, counted(MODEL_NAME, 101, 0, 1024)).await;
+    assert_eq!(status, 200, "the site's figures stand again: {body}");
     running.stop().await;
 }
 
@@ -307,5 +314,55 @@ async fn a_context_that_just_fits_the_budget_is_judged_to_fit() {
         )
         .await;
     assert_eq!(status, 200, "{loaded}");
+    running.stop().await;
+}
+
+/// RFW-3 and RFW-7 (specs/0182): beside a model that is answering, a second
+/// one is given the context there is room for, and says so everywhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_gets_a_shorter_context_beside_one_that_is_answering() {
+    let site = Site::prepare(|_| {});
+    import_other(&site);
+    let running = Running::start(config(&site, 6 << 30)).await;
+    let mut engineer = as_person(&running, "engineer").await;
+    let planned = details(&mut engineer, OTHER).await["limits"].clone();
+
+    let mut busy = running.connect().await;
+    let long_answer = tokio::spawn(async move {
+        let story = json!({
+            "model": MODEL_NAME, "max_tokens": 8192,
+            "messages": [{ "role": "user", "content": "Write a very long story." }],
+        });
+        busy.request("POST", "/v1/chat/completions", Some(story))
+            .await
+    });
+    for _ in 0..600 {
+        let (_, status) = engineer.request("GET", "/v1/status", None).await;
+        if status["loaded"][0]["in_flight"] == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let load = Some(json!({ "model": OTHER }));
+    let (status, loaded) = engineer.request("POST", "/v1/models/load", load).await;
+    assert_eq!(status, 200, "{loaded}");
+    assert!(!long_answer.is_finished(), "the first model was let go");
+    let context = |limits: &Value| limits["context_tokens"].as_u64().unwrap();
+    assert!(context(&loaded["limits"]) < context(&planned), "{loaded}");
+    assert!(context(&loaded["limits"]) >= 4096, "{loaded}");
+    assert_eq!(loaded["context_follows_the_machine"], true, "{loaded}");
+    assert_eq!(loaded["limits_when_loaded_again"], planned, "{loaded}");
+
+    let mut product = running.connect().await;
+    let short = json!({
+        "model": OTHER, "max_tokens": 1,
+        "messages": [{ "role": "user", "content": "Say hi." }],
+    });
+    let (status, answer) = product
+        .request("POST", "/v1/chat/completions", Some(short))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    long_answer.abort();
     running.stop().await;
 }

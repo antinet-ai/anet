@@ -256,7 +256,8 @@ fn check_held_memory(
     projector: &ProjectorHeader,
     budget_bytes: u64,
 ) -> Result<(), String> {
-    if !model["limits_when_loaded_again"].is_null() {
+    let may_be_given_less = model["context_follows_the_machine"] == true;
+    if may_be_given_less || !model["limits_when_loaded_again"].is_null() {
         return Ok(());
     }
     let cache = &model["cache"];

@@ -8,7 +8,9 @@
 
 use crate::cache_owners::CacheOwners;
 use crate::errors::ServeError;
-use crate::fit::{CacheOutlook, Companions, LoadSettings, RoomForDrafter, WeightReading};
+use crate::fit::{
+    CacheOutlook, Companions, ContextRoom, LoadSettings, RoomForDrafter, ServedAs, WeightReading,
+};
 use crate::load_plan::{plan_chat_load, plan_pooled_load};
 use crate::npu_card::CardWorkers;
 use crate::npu_card::runtime::WithCard;
@@ -83,6 +85,12 @@ pub struct ModelInfo {
     /// loaded model's are those it was loaded with (specs/0171, CDA-14).
     /// `None` for a model whose limits its device sets.
     pub limits: Option<ModelLimits>,
+    /// What a listed model's next load gives it, where that differs from
+    /// `limits`.
+    pub limits_when_loaded_again: Option<ModelLimits>,
+    /// Whether the site left the context open, so that it follows from the
+    /// model and the machine (specs/0182, RFW-7).
+    pub context_follows_the_machine: bool,
     /// How a chat model's cache is kept (specs/0173, KVC-11); `None` for a
     /// model without a chat context in this engine.
     pub cache: Option<CacheOutlook>,
@@ -1070,12 +1078,16 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         name: &str,
         settings: &ServeSettings,
     ) -> Result<ModelInfo, ServeError> {
-        let (_, summary) = self
-            .catalogue(session)?
+        let summary = self.served_bundle(session, name)?;
+        self.info_of(name, summary, false, None, settings, settings)
+    }
+
+    fn served_bundle(&self, session: &Session, name: &str) -> Result<BundleSummary, ServeError> {
+        self.catalogue(session)?
             .into_iter()
             .find(|(candidate, _)| candidate == name)
-            .ok_or_else(|| ServeError::UnknownModel(name.to_string()))?;
-        self.info_of(name, summary, false, None, settings, settings)
+            .map(|(_, summary)| summary)
+            .ok_or_else(|| ServeError::UnknownModel(name.to_string()))
     }
 
     /// The listing's view of one bundle, with the estimate of what loading
@@ -1091,16 +1103,22 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         settings: &ServeSettings,
         when_loaded_again: &ServeSettings,
     ) -> Result<ModelInfo, ServeError> {
+        let differing = |now: ModelLimits, again: ModelLimits| (now != again).then_some(again);
         if summary.role.is_micro_chat() {
             return Ok(board_model_info(name, summary, loaded));
         }
         if runs_on_card(&summary.entry) {
             let mut info = card_model_info(name, summary, loaded)?;
             info.limits = Some(settings.limits());
+            info.limits_when_loaded_again =
+                differing(settings.limits(), when_loaded_again.limits());
             return Ok(info);
         }
         if let Some(runtime) = crate::lm_worker::LanguageRuntime::of_entry(&summary.entry) {
-            return language_model_info(name, summary, loaded, runtime, settings.limits());
+            let mut info = language_model_info(name, summary, loaded, runtime, settings.limits())?;
+            info.limits_when_loaded_again =
+                differing(settings.limits(), when_loaded_again.limits());
+            return Ok(info);
         }
         // A chat model's context has a sequence for every request it
         // computes at once (specs/0063), and its load reserves the store
@@ -1128,12 +1146,27 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             let digests = &summary.part_digests;
             Some(TextCompletionFacts::of(&header, name, digests, settings)?)
         };
+        let companions = if pooled {
+            Companions::default()
+        } else {
+            companions_of(&summary).map_err(unreadable)?
+        };
+        let served_as = match text_completion {
+            None => ServedAs::Pooled,
+            Some(facts) if facts.is_completion_only => ServedAs::CompletionOnly,
+            Some(_) => ServedAs::Chat,
+        };
+        let context_follows_the_machine = when_loaded_again.context_follows_the_machine();
+        let sized = |settings: &ServeSettings| {
+            self.sized_settings(settings, &header, companions, served_as)
+                .map_err(unreadable)
+        };
+        let (settings, when_loaded_again) = (&sized(settings)?, &sized(when_loaded_again)?);
         let load_settings = LoadSettings::of(settings, self.weight_reading());
         let (estimated_bytes, prefix_store_megabytes, cache, drafter) = if pooled {
             let bytes = pooled_estimate(&load_settings, &header).map_err(unreadable)?;
             (bytes, 0, None, None)
         } else {
-            let companions = companions_of(&summary).map_err(unreadable)?;
             let mut cache = load_settings
                 .outlook(&header, companions, self.runtime.budget_bytes())
                 .map_err(unreadable)?;
@@ -1189,9 +1222,109 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             has_own_tool_format,
             text_completion,
             limits: Some(settings.limits()),
+            limits_when_loaded_again: differing(settings.limits(), when_loaded_again.limits()),
+            context_follows_the_machine,
             cache,
             drafter,
         })
+    }
+
+    /// `settings` with the context and the answer limit a model is served
+    /// with where the site left them open (specs/0182, RFW-1 and RFW-4).
+    fn sized_settings(
+        &self,
+        settings: &ServeSettings,
+        header: &anet_gguf::GgufHeader,
+        companions: Companions,
+        served_as: ServedAs,
+    ) -> Result<ServeSettings, anet_explain::errors::MemoryError> {
+        let context_tokens = LoadSettings::of(settings, self.weight_reading())
+            .sized_for(header, companions, served_as, self.runtime.budget_bytes())?
+            .context_tokens;
+        Ok(with_context_of(settings, context_tokens))
+    }
+
+    /// Loads `info` with the limits it is listed with. Where the site left
+    /// the context open and others hold the memory for it, the model is
+    /// tried once more with the context that has room (specs/0182, RFW-3).
+    fn load_as_listed_or_shorter(
+        &self,
+        session: &Session,
+        info: ModelInfo,
+        settings: &ServeSettings,
+    ) -> Result<(ModelInfo, RuntimeModel<R>), ServeError> {
+        let of_the_model = |info: &ModelInfo| match info.limits {
+            Some(limits) => settings.clone().with_limits(limits),
+            None => settings.clone(),
+        };
+        let refusal = match self.load_making_room(session, &info, &of_the_model(&info)) {
+            Ok(runtime_model) => return Ok((info, runtime_model)),
+            Err(refusal) => refusal,
+        };
+        let Some(shortened) = self.settings_beside_others(session, &info, settings, &refusal)?
+        else {
+            return Err(refusal);
+        };
+        tracing::warn!(
+            model = %info.name,
+            context_tokens = shortened.context_tokens,
+            refusal = refusal.for_the_log(),
+            "less memory is asked for, since others hold what the whole context needs"
+        );
+        let mut info = self.resolve(session, &info.name, &shortened)?;
+        info.context_follows_the_machine = true;
+        let runtime_model = self.load_making_room(session, &info, &shortened)?;
+        Ok((info, runtime_model))
+    }
+
+    /// The settings `info` can be loaded with beside what others hold, its
+    /// conversation store included; `None` where asking for less cannot help.
+    fn settings_beside_others(
+        &self,
+        session: &Session,
+        info: &ModelInfo,
+        settings: &ServeSettings,
+        refusal: &ServeError,
+    ) -> Result<Option<ServeSettings>, ServeError> {
+        let Some(refused_at) = info
+            .limits
+            .filter(|_| info.context_follows_the_machine && !info.role.is_pooled())
+            .map(|limits| limits.context_tokens)
+        else {
+            return Ok(None);
+        };
+        let on_a_card = settings.device == ServeDevice::Gpu;
+        let Some(lacking) = crate::room::lacks_memory(refusal, on_a_card) else {
+            return Ok(None);
+        };
+        let summary = self.served_bundle(session, &info.name)?;
+        let load = LoadSettings::of(settings, self.weight_reading());
+        let free_bytes = self.free_bytes();
+        let shorter = || {
+            let header = merged_header(&summary.part_paths)?;
+            let companions = companions_of(&summary)?;
+            let context = match lacking {
+                crate::room::LacksMemory::OnTheCard => LoadSettings::least_chat_context(&header)?,
+                crate::room::LacksMemory::InTheBudget => {
+                    load.chat_context_in(&header, companions, ContextRoom::Free(free_bytes))?
+                }
+            };
+            let store = load.store_megabytes_within(&header, companions, context, free_bytes)?;
+            Ok((context, store))
+        };
+        let (context, store) = shorter().map_err(|error| ServeError::Estimate {
+            model: info.name.clone(),
+            error,
+        })?;
+        let has_a_smaller_store = lacking == crate::room::LacksMemory::InTheBudget
+            && settings.prefix_store_megabytes.is_none()
+            && store < info.prefix_store_megabytes;
+        if context > refused_at || (context == refused_at && !has_a_smaller_store) {
+            return Ok(None);
+        }
+        let mut shortened = with_context_of(settings, context);
+        shortened.prefix_store_megabytes.get_or_insert(store);
+        Ok(Some(shortened))
     }
 
     /// Starts an answer of a loaded chat model for the session's owner. The
@@ -1550,6 +1683,8 @@ fn board_model_info(name: &str, summary: BundleSummary, loaded: bool) -> ModelIn
         has_own_tool_format: None,
         text_completion: None,
         limits: None,
+        limits_when_loaded_again: None,
+        context_follows_the_machine: false,
         cache: None,
         drafter: None,
     }
@@ -1578,6 +1713,8 @@ pub(crate) fn card_listing(
         has_own_tool_format: None,
         text_completion: None,
         limits: None,
+        limits_when_loaded_again: None,
+        context_follows_the_machine: false,
         cache: None,
         drafter: None,
     }
@@ -1616,9 +1753,22 @@ fn language_model_info(
         has_own_tool_format: None,
         text_completion: None,
         limits: Some(limits),
+        limits_when_loaded_again: None,
+        context_follows_the_machine: false,
         cache: None,
         drafter: None,
     })
+}
+
+/// `settings` with exactly this context, and the answer limit that goes with
+/// it where the site left that open.
+fn with_context_of(settings: &ServeSettings, context_tokens: u32) -> ServeSettings {
+    let limits = ModelLimits {
+        context_tokens,
+        max_response_tokens: settings.answer_limit_in(context_tokens),
+        ..settings.limits()
+    };
+    settings.clone().with_limits(limits)
 }
 
 /// The header of a model whose tensors may be split over several files.
@@ -1740,15 +1890,15 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             return Ok(info);
         }
         let settings = self.access.settings().serve.for_model(name);
-        let mut info = self.resolve(session, name, &settings)?;
+        let info = self.resolve(session, name, &settings)?;
         let loaded = self
             .unload_down_to_room_for_one_more(session, &settings)
-            .and_then(|()| self.load_making_room(session, &info, &settings));
+            .and_then(|()| self.load_as_listed_or_shorter(session, info, &settings));
         // Counted only once the store has resolved the name, so a caller
         // cannot make a series by naming a model (specs/0150, MET-8).
         self.metrics
             .count_load(name, if loaded.is_ok() { "loaded" } else { "refused" });
-        let runtime_model = loaded?;
+        let (mut info, runtime_model) = loaded?;
         info.loaded = true;
         if let Some(cache) = &mut info.cache {
             cache.loaded = runtime_model.cache();
@@ -1773,8 +1923,12 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         name: &str,
         context_tokens: u32,
     ) -> Result<ModelInfo, ServeError> {
-        let mut settings = self.access.settings().serve.for_model(name);
-        settings.context_tokens = context_tokens;
+        let settings = self.access.settings().serve.for_model(name);
+        let limits = ModelLimits {
+            context_tokens,
+            ..settings.limits()
+        };
+        let settings = settings.with_limits(limits);
         settings.validate()?;
         self.resolve(session, name, &settings)
     }
@@ -2186,6 +2340,8 @@ mod tests {
             has_own_tool_format: None,
             text_completion: None,
             limits: None,
+            limits_when_loaded_again: None,
+            context_follows_the_machine: false,
             cache: None,
             drafter: None,
         };

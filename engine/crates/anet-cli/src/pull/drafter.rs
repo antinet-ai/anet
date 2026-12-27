@@ -13,7 +13,7 @@ use anet_client::{AnetError, Client};
 use anet_gguf::GgufHeader;
 use anet_pull::{HttpsClient, ModelReference, PinnedFile};
 use anet_serve::api::model_kind;
-use anet_serve::fit::{Companions, DrafterLeftOut, RoomForDrafter};
+use anet_serve::fit::{Companions, DrafterLeftOut, RoomForDrafter, ServedAs};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -149,15 +149,25 @@ pub(super) async fn fetch_for_new(
     let parts: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     let header = model_kind::read_model_header(&parts)
         .map_err(|error| CliError::Failed(error.to_string()))?;
-    let room = room_beside(fit, &header)?;
-    if fit.load.rules_out_a_drafter(&room).is_some() {
+    let load = fit
+        .load
+        .sized_for(
+            &header,
+            Companions::default(),
+            ServedAs::Chat,
+            fit.budget_bytes,
+        )
+        .map_err(|error| CliError::Failed(error.to_string()))?;
+    let room = load
+        .room_in_the_next_load(&header, Companions::default(), fit.budget_bytes)
+        .map_err(|error| CliError::Failed(error.to_string()))?;
+    if load.rules_out_a_drafter(&room).is_some() {
         return Ok(None);
     }
     let size = drafter.size;
     let judged = |drafter: &GgufHeader| {
         model_kind::check_drafter_header(&header, drafter).map_err(|error| error.to_string())?;
-        fit.load
-            .check_drafter(&room, drafter, size)
+        load.check_drafter(&room, drafter, size)
             .map_err(|reason| in_mebibytes(&reason))
     };
     let wanted = Wanted {
@@ -169,12 +179,6 @@ pub(super) async fn fetch_for_new(
         staging,
     };
     wanted.fetch(client, https).await
-}
-
-fn room_beside(fit: &Fit, header: &GgufHeader) -> Result<RoomForDrafter, CliError> {
-    fit.load
-        .room_in_the_next_load(header, Companions::default(), fit.budget_bytes)
-        .map_err(|error| CliError::Failed(error.to_string()))
 }
 
 fn in_mebibytes(reason: &DrafterLeftOut) -> String {

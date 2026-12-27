@@ -70,13 +70,23 @@ impl Fit {
     }
 
     /// A build that replaces a model takes over the limits that model has
-    /// of its own (specs/0171, CDA-14).
-    fn serve_as(&mut self, held: Option<&serde_json::Value>) -> Result<(), CliError> {
-        let limits = held.and_then(|model| {
-            [&model["limits_when_loaded_again"], &model["limits"]]
-                .into_iter()
-                .find(|limits| limits.is_object())
-        });
+    /// of its own (specs/0171, CDA-14). One whose context follows the machine
+    /// is given what fits, so it is judged by the least it can have
+    /// (specs/0182, RFW-7).
+    fn replace(&mut self, held: Option<&serde_json::Value>) -> Result<(), CliError> {
+        match held {
+            Some(model) if model["context_follows_the_machine"] != true => {
+                self.serve_as_listed(model)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The context the next load of a stored model gives it.
+    fn serve_as_listed(&mut self, model: &serde_json::Value) -> Result<(), CliError> {
+        let limits = [&model["limits_when_loaded_again"], &model["limits"]]
+            .into_iter()
+            .find(|limits| limits.is_object());
         if let Some(limits) = limits {
             self.load.context_tokens = limits["context_tokens"]
                 .as_u64()
@@ -84,6 +94,7 @@ impl Fit {
                 .ok_or_else(|| {
                     AnetError::Answer("a model is listed without its context".to_string())
                 })?;
+            self.load.context_follows_the_machine = false;
         }
         Ok(())
     }
@@ -177,7 +188,7 @@ async fn pull_model_with(
     let stored = client.models().await?;
     let mut fit = Fit::of_service(&status)?;
     if let Some(model) = stored.iter().find(|model| files.are_of(model, &name)) {
-        fit.serve_as(Some(model))?;
+        fit.serve_as_listed(model)?;
         let held = (model, name.as_str());
         let is_told =
             projector::update_held(client, &https, held, &files, projector, &fit, &staging).await?;
@@ -189,7 +200,7 @@ async fn pull_model_with(
         return Ok(name);
     }
     let held = stored.iter().find(|model| model["id"] == name.as_str());
-    fit.serve_as(held)?;
+    fit.replace(held)?;
     fit.check_files(&published.files)?;
     room::ModelRoom {
         model_bytes: files.bytes(),
@@ -593,7 +604,7 @@ mod tests {
     fn a_replacement_is_judged_with_the_models_own_limits() {
         let judged_at = |held: serde_json::Value| {
             let mut fit = fit(8 << 30);
-            fit.serve_as(Some(&held)).unwrap();
+            fit.replace(Some(&held)).unwrap();
             fit.load.context_tokens
         };
         let (now, next) = (
@@ -606,6 +617,10 @@ mod tests {
             65536
         );
         assert_eq!(judged_at(serde_json::json!({ "limits": null })), 4096);
+        assert_eq!(
+            judged_at(serde_json::json!({ "limits": now, "context_follows_the_machine": true })),
+            4096
+        );
     }
 
     /// WPM-22: the copy goes on without a projector this release cannot read.

@@ -14,8 +14,8 @@ use anet_explain::tool_conversation::ToolCall;
 use anet_trust::Sha256Digest;
 use std::time::{Duration, Instant};
 
-const TIME_FOR_ONE_CALL: Duration = Duration::from_secs(30);
-const MOST_RESULT_BYTES: usize = 16 * 1024;
+const TIME_FOR_ONE_CALL: Duration = Duration::from_secs(60);
+const MOST_RESULT_BYTES: usize = 32 * 1024;
 /// A result smaller than this says too little to be worth a call.
 const LEAST_RESULT_BYTES: usize = 256;
 const MOST_FAILURE_BYTES: usize = 1024;

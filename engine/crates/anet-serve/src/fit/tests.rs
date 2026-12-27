@@ -40,6 +40,7 @@ fn a_card_that_shares_the_hosts_memory_needs_the_weights_twice() {
         settings.gpu = Some(GpuTraits {
             backend: "CUDA".to_string(),
             shares_host_memory,
+            total_bytes: 8 << 30,
         });
         settings
             .outlook(&header, Companions::default(), u64::MAX)

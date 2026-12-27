@@ -247,6 +247,7 @@ pub(super) async fn start_completion(
             .map_err(settle)?;
         return Ok(StartedCompletion::ModelLoaded);
     }
+    let answer_limit = state.answer_limit_of(&model);
     let Some(facts) = model.text_completion else {
         return Err(if model.role.is_pooled() {
             ServeError::ModelRole {
@@ -271,19 +272,20 @@ pub(super) async fn start_completion(
             })?,
         },
     };
+    let max_tokens = bounded.max_tokens.min(answer_limit);
     let completion = TextCompletion {
         prompt,
         sampler: bounded.sampler,
-        max_tokens: bounded.max_tokens,
+        max_tokens,
         keep_alive_seconds: bounded.keep_alive_seconds,
     };
     let handle = state
         .engine
         .complete_text(session, &model.name, completion)
         .map_err(settle)?;
-    let generation = Generation::start(handle, &model.name, wanted.stop, bounded.max_tokens)
+    let generation = Generation::start(handle, &model.name, wanted.stop, max_tokens)
         .await?
-        .holding(slot)
+        .holding(slot.into())
         .counted(state.engine.metrics(), &model.name, taken_up);
     Ok(StartedCompletion::Answering(Box::new(generation)))
 }

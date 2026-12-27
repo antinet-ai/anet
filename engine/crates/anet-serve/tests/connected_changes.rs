@@ -7,7 +7,7 @@ use common::changes::{
     CHAT, LIST, NEW_LIST, NOTHING, REQUEST, WAITS, ask, decide, edit, listed, one_edit, read_list,
     say_yes, states, text_of, with_list,
 };
-use common::connected_site::{CONTEXT, Lab, chat, with};
+use common::connected_site::{CONTEXT, Lab, MOST_ROUNDS, chat, with};
 use common::scripted_engine::{MARKER, MODEL, Written};
 use common::{records, sse_chunks, sse_events};
 use http_body_util::BodyExt;
@@ -277,7 +277,7 @@ async fn an_answer_that_changed_nothing_says_so_and_keeps_nothing() {
     };
     let mut cut = late();
     cut.push(Written::RoomEnds);
-    let mut no_more_calls = vec![vec![read_list()]; 8];
+    let mut no_more_calls = vec![vec![read_list()]; MOST_ROUNDS];
     no_more_calls.push(late());
     for rounds in [vec![cut], no_more_calls] {
         let answer = ask(&lab, &mut operator, rounds).await;
@@ -287,7 +287,7 @@ async fn an_answer_that_changed_nothing_says_so_and_keeps_nothing() {
 
     // An answer that ends in an error leaves nothing.
     let mut rounds = vec![vec![edit("milk", "oat milk")]];
-    rounds.extend(vec![vec![read_list()]; 8]);
+    rounds.extend(vec![vec![read_list()]; MOST_ROUNDS]);
     lab.engine.answer_with(rounds);
     let (status, _) = operator.request("POST", CHAT, Some(chat(REQUEST))).await;
     assert_eq!(status, 500);

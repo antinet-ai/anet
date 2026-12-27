@@ -274,6 +274,10 @@ pub struct ModelObject {
     /// differs from `limits`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limits_when_loaded_again: Option<ModelLimits>,
+    /// Whether the context follows from the model and the machine, since
+    /// neither the site nor the model's own limits name one (specs/0182,
+    /// RFW-7).
+    pub context_follows_the_machine: bool,
     /// How a chat model's cache is kept (specs/0173, KVC-11).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheFields>,

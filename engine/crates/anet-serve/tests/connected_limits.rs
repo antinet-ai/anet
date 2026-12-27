@@ -4,36 +4,35 @@
 mod common;
 
 use anet_explain::tool_conversation::ToolChoice;
-use common::connected_site::{Lab, QUESTION, chat, read_flat, with, with_flat};
+use common::connected_site::{Lab, MOST_ROUNDS, QUESTION, chat, read_flat, with, with_flat};
 use common::scripted_engine::{MARKER, Written, tokens_of};
 use serde_json::json;
 
-/// CNX-11: after eight rounds of calls the model is asked for its answer, with the tools still
+/// CNX-11: after the last round of calls the model is asked for its answer, with the tools still
 /// in its prompt.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_model_that_keeps_calling_is_asked_for_its_answer_after_eight_rounds() {
+async fn a_model_that_keeps_calling_is_asked_for_its_answer_after_the_last_round() {
     let lab = with_flat().await;
     let mut operator = lab.operator().await;
     let route = "/v1/chat/completions";
-    let eight_calls = || vec![vec![read_flat()]; 8];
-
-    let mut rounds = eight_calls();
+    let mut rounds = vec![vec![read_flat()]; MOST_ROUNDS];
     rounds.push(vec![Written::Text("It is 900.")]);
     lab.engine.answer_with(rounds);
     let (status, answer) = operator.request("POST", route, Some(chat(QUESTION))).await;
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["choices"][0]["message"]["content"], "It is 900.");
-    assert_eq!(answer["evidence"].as_array().unwrap().len(), 8);
+    assert_eq!(answer["evidence"].as_array().unwrap().len(), MOST_ROUNDS);
     let prompts = lab.engine.tool_prompts();
-    assert_eq!(prompts[7].choice, ToolChoice::Auto);
-    assert_eq!(prompts[8].choice, ToolChoice::NoCall);
-    assert_eq!(prompts[8].tools, prompts[0].tools);
-    let last = prompts[8].messages.last().unwrap()["content"].as_str();
+    assert_eq!(prompts[MOST_ROUNDS - 1].choice, ToolChoice::Auto);
+    assert_eq!(prompts[MOST_ROUNDS].choice, ToolChoice::NoCall);
+    assert_eq!(prompts[MOST_ROUNDS].tools, prompts[0].tools);
+    let last = prompts[MOST_ROUNDS].messages.last().unwrap()["content"].as_str();
     assert!(last.unwrap().contains("No more calls"), "{last:?}");
 
     // A model whose format cannot be held to it gives an error, never an
     // empty answer.
-    lab.engine.answer_with(vec![vec![read_flat()]; 9]);
+    lab.engine
+        .answer_with(vec![vec![read_flat()]; MOST_ROUNDS + 1]);
     let (status, answer) = operator.request("POST", route, Some(chat(QUESTION))).await;
     assert_eq!(status, 500, "{answer}");
     lab.running.stop().await;
@@ -44,13 +43,13 @@ async fn a_model_that_keeps_calling_is_asked_for_its_answer_after_eight_rounds()
 async fn calls_that_fail_or_are_not_run_are_told_to_the_model_and_the_answer_goes_on() {
     let lab = with_flat().await;
     lab.write("strange.txt", &format!("before {MARKER} after"));
-    let calls = vec![
+    let allowed = anet_trust::ServeSettings::default().max_tool_calls as usize;
+    let mut calls = vec![
         Written::Call("notes_read", json!({ "file": "../outside.txt" })),
         Written::Call("notes_read", json!({ "file": "strange.txt" })),
         Written::Call("notes_write", json!({ "file": "flat.txt" })),
-        read_flat(),
-        read_flat(),
     ];
+    calls.resize(allowed + 1, read_flat());
     lab.engine
         .answer_with(vec![calls, vec![Written::Text("It is 900.")]]);
     let (status, answer) = lab
@@ -62,20 +61,23 @@ async fn calls_that_fail_or_are_not_run_are_told_to_the_model_and_the_answer_goe
 
     let messages = &lab.engine.tool_prompts()[1].messages;
     let results = &messages[2..];
-    assert_eq!(results.len(), 5);
+    assert_eq!(results.len(), allowed + 1);
     let failed: Vec<bool> = results
         .iter()
         .map(|result| result["is_error"] == true)
         .collect();
-    assert_eq!(failed, [true, true, true, false, true]);
+    let mut expected = vec![false; allowed + 1];
+    expected[..3].fill(true);
+    expected[allowed] = true;
+    assert_eq!(failed, expected);
     assert!(!json!(messages).to_string().contains(MARKER));
-    let last = results[4]["content"].as_str().unwrap();
+    let last = results[allowed]["content"].as_str().unwrap();
     assert!(last.contains("Too many calls"), "{last}");
 
-    // The unknown tool and the fifth call never ran, so they are no
+    // The unknown tool and the call too many never ran, so they are no
     // evidence.
     let evidence = answer["evidence"].as_array().unwrap();
-    assert_eq!(evidence.len(), 3, "{evidence:?}");
+    assert_eq!(evidence.len(), allowed - 1, "{evidence:?}");
     assert!(evidence[0]["error"].is_string());
     assert!(evidence[1]["error"].is_string());
     assert_eq!(evidence[1]["sources"], json!([]));

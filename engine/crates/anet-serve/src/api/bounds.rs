@@ -4,6 +4,8 @@
 //! depth and size, tool calls and results rendered as plain content, and
 //! the sampler built here from those values alone.
 
+use super::long_conversation::AnswerRoom;
+use super::media_room;
 use super::thinking_budget::{
     AnswerLimit, ThinkingRequest, bound_thinking_budget, from_chat_fields, template_effort,
 };
@@ -43,6 +45,49 @@ pub struct BoundedRequest {
     pub stop: Vec<String>,
     /// Present when tools are in effect (VEN-15).
     pub tool_plan: Option<ToolPlan>,
+    asked_answer: AskedAnswer,
+}
+
+/// What a request asked of its answer's length, kept for the limit of the
+/// model it is then given to.
+struct AskedAnswer {
+    tokens: Option<u32>,
+    thinking: Option<ThinkingRequest>,
+    room: Option<AnswerRoom>,
+}
+
+impl BoundedRequest {
+    /// Holds the answer to `most_tokens` where that is less than it was
+    /// bounded by: a model's limit is known once it is loaded, and it may
+    /// have been given a shorter context than planned (specs/0182, RFW-7).
+    pub fn within_the_models_limit(&mut self, most_tokens: u32) -> Result<(), ServeError> {
+        if self.options.max_tokens.get() <= most_tokens {
+            return Ok(());
+        }
+        let limit = AnswerLimit::of(self.asked_answer.tokens, most_tokens);
+        let max_tokens =
+            NonZeroU32::new(limit.in_effect).ok_or_else(|| bound("max_tokens", "zero"))?;
+        let thinking = bound_thinking_budget(self.asked_answer.thinking.clone(), limit)?;
+        if let Some(tokens) = thinking {
+            self.options.sampler = self.options.sampler.clone().with_thinking_budget(tokens);
+        }
+        self.options.max_tokens = max_tokens;
+        self.options.refuse_without_room_for =
+            self.asked_answer.room.map(|room| room.tokens(max_tokens));
+        Ok(())
+    }
+
+    /// What the unpacked media of the request take.
+    pub(super) fn media_bytes(&self) -> u64 {
+        self.conversation
+            .media
+            .iter()
+            .map(|item| match &item.kind {
+                MediaKind::Image { rgb, .. } => rgb.len() as u64,
+                MediaKind::Audio { samples, .. } => size_of_val(samples.as_slice()) as u64,
+            })
+            .sum()
+    }
 }
 
 /// The `input_audio.format` names the audio decoder reads (specs/0099 SPL-4); the decoder
@@ -144,7 +189,7 @@ pub fn bound_request_for(
         None => from_chat_fields(request.thinking_budget_tokens, request.reasoning_effort)?,
     };
     let reasoning_effort = thinking_request.as_ref().and_then(template_effort);
-    let thinking_budget = bound_thinking_budget(thinking_request, answer_limit)?;
+    let thinking_budget = bound_thinking_budget(thinking_request.clone(), answer_limit)?;
     let mut sampler = build_sampler(temperature, top_p, top_k, request.seed, grammar)?;
     if let Some(tokens) = thinking_budget {
         sampler = sampler.with_thinking_budget(tokens);
@@ -168,6 +213,11 @@ pub fn bound_request_for(
         stream: request.stream.unwrap_or(false),
         stop,
         tool_plan,
+        asked_answer: AskedAnswer {
+            tokens: requested,
+            thinking: thinking_request,
+            room: request.refuse_without_room_for,
+        },
     })
 }
 
@@ -249,6 +299,10 @@ fn without_marker(index: usize, content: String) -> Result<String, ServeError> {
 struct MediaCollector<'settings> {
     settings: &'settings ServeSettings,
     items: Vec<MediaItem>,
+    /// What the request's further images and clips may take (specs/0182,
+    /// RFW-10).
+    pixels_left: u64,
+    samples_left: u64,
 }
 
 impl<'settings> MediaCollector<'settings> {
@@ -256,6 +310,8 @@ impl<'settings> MediaCollector<'settings> {
         Self {
             settings,
             items: Vec::new(),
+            pixels_left: media_room::most_pixels_per_request(settings),
+            samples_left: media_room::most_samples_per_request(settings),
         }
     }
 
@@ -415,13 +471,27 @@ impl<'settings> MediaCollector<'settings> {
         name: &dyn Fn(&str) -> String,
     ) -> Result<(), ServeError> {
         self.check_count(name)?;
-        let image = anet_media::decode_image(
-            bytes,
-            &anet_media::ImageBounds {
-                max_pixels: self.settings.max_image_pixels,
-            },
-        )
-        .map_err(|error| bound("messages", name(&error.to_string())))?;
+        let most_for_one = self.settings.max_image_pixels;
+        let bounds = anet_media::ImageBounds {
+            max_pixels: most_for_one.min(self.pixels_left),
+        };
+        let image = anet_media::decode_image(bytes, &bounds).map_err(|error| match error {
+            anet_media::MediaError::ImageTooLarge { width, height, .. }
+                if u64::from(width) * u64::from(height) <= most_for_one =>
+            {
+                bound(
+                    "messages",
+                    name(&format!(
+                        "the images of a request together have at most {} pixels",
+                        media_room::most_pixels_per_request(self.settings)
+                    )),
+                )
+            }
+            error => bound("messages", name(&error.to_string())),
+        })?;
+        self.pixels_left = self
+            .pixels_left
+            .saturating_sub(u64::from(image.width) * u64::from(image.height));
         self.items.push(MediaItem {
             kind: MediaKind::Image {
                 width: image.width,
@@ -443,9 +513,11 @@ impl<'settings> MediaCollector<'settings> {
             bytes,
             &anet_media::AudioBounds {
                 max_seconds: f64::from(self.settings.max_audio_seconds),
+                max_samples: self.samples_left,
             },
         )
         .map_err(|error| bound("messages", name(&error.to_string())))?;
+        self.samples_left = self.samples_left.saturating_sub(audio.samples.len() as u64);
         self.items.push(MediaItem {
             kind: MediaKind::Audio {
                 sample_rate: audio.sample_rate,
@@ -881,6 +953,109 @@ mod tests {
                 .join(name),
         )
         .unwrap()
+    }
+
+    fn refusal_of(request: ChatCompletionRequest, settings: &ServeSettings) -> String {
+        match bound_request(request, settings) {
+            Ok(_) => panic!("the request was taken"),
+            Err(refused) => refused.to_string(),
+        }
+    }
+
+    fn with_parts(part: &serde_json::Value, count: usize) -> ChatCompletionRequest {
+        serde_json::from_value(serde_json::json!({
+            "model": "assistant",
+            "messages": [{ "role": "user", "content": vec![part; count] }],
+        }))
+        .unwrap()
+    }
+
+    fn png_of(side: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, side, side);
+        encoder.set_color(png::ColorType::Grayscale);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&vec![0; (side * side) as usize])
+            .unwrap();
+        writer.finish().unwrap();
+        bytes
+    }
+
+    /// RFW-10 (specs/0182): one image or clip within its own bound may
+    /// still be one too many.
+    #[test]
+    fn the_media_of_a_request_are_bounded_together() {
+        use base64::Engine;
+        let base64 = |bytes: Vec<u8>| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let image = serde_json::json!({ "type": "image_url", "image_url": {
+            "url": format!("data:image/png;base64,{}", base64(png_of(100))) } });
+        let settings = ServeSettings {
+            max_image_pixels: 10_000,
+            ..ServeSettings::default()
+        };
+        let taken = bound_request(with_parts(&image, 2), &settings).unwrap();
+        assert_eq!(taken.media_bytes(), 2 * 3 * 10_000);
+        let refused = refusal_of(with_parts(&image, 3), &settings);
+        assert!(
+            refused.contains("together have at most 20000 pixels"),
+            "{refused}"
+        );
+        let refused = refusal_of(
+            with_parts(&image, 1),
+            &ServeSettings {
+                max_image_pixels: 9_999,
+                ..settings
+            },
+        );
+        assert!(!refused.contains("together"), "{refused}");
+
+        let clip = serde_json::json!({ "type": "input_audio", "input_audio": {
+            "format": "flac", "data": base64(media_fixture("tone-440.flac")) } });
+        let settings = ServeSettings {
+            max_audio_seconds: 1,
+            ..ServeSettings::default()
+        };
+        assert!(bound_request(with_parts(&clip, 2), &settings).is_ok());
+        let refused = refusal_of(with_parts(&clip, 3), &settings);
+        assert!(refused.contains("samples"), "{refused}");
+    }
+
+    /// RFW-7 (specs/0182): the answer and what follows from its length are
+    /// held to the model's limit, and a request within it is left alone.
+    #[test]
+    fn an_answer_is_held_to_the_limit_its_model_was_loaded_with() {
+        let bounded = |asked: Option<u32>| {
+            let request = ChatCompletionRequest {
+                max_tokens: asked,
+                thinking_budget_tokens: Some(serde_json::json!(4000)),
+                refuse_without_room_for: Some(AnswerRoom::WholeAnswer),
+                ..request(vec![("user", "hi")])
+            };
+            let settings = ServeSettings {
+                max_response_tokens: 32_768,
+                ..ServeSettings::default()
+            };
+            bound_request(request, &settings).unwrap()
+        };
+        let figures = |bounded: &BoundedRequest| {
+            (
+                bounded.options.max_tokens.get(),
+                bounded.options.sampler.thinking_budget(),
+                bounded.options.refuse_without_room_for.map(NonZeroU32::get),
+            )
+        };
+        let mut open = bounded(None);
+        assert_eq!(figures(&open), (32_768, Some(4000), Some(32_768)));
+        open.within_the_models_limit(4096).unwrap();
+        assert_eq!(figures(&open), (4096, Some(4000), Some(4096)));
+        let mut lowered = bounded(Some(20_000));
+        assert_eq!(figures(&lowered), (20_000, Some(4000), Some(20_000)));
+        lowered.within_the_models_limit(4096).unwrap();
+        assert_eq!(figures(&lowered), (4096, Some(3072), Some(4096)));
+        let mut short = bounded(Some(4096));
+        short.within_the_models_limit(8192).unwrap();
+        assert_eq!(figures(&short), (4096, Some(4000), Some(4096)));
     }
 
     /// specs/0099 SPL-4: a FLAC clip reaches the conversation as samples at its own rate, which the

@@ -63,7 +63,7 @@ pub struct Generation {
     /// the request came over the API. A streamed answer is still being
     /// written after its handler has returned, so the place is given up
     /// with the generation and not with the handler (specs/0120, LCS-34).
-    in_flight: Option<super::InFlightSlot>,
+    held_place: Option<super::HeldPlace>,
     /// Where the answer's tokens and first-token time are counted
     /// (specs/0150, MET-4).
     counted: Option<CountedAnswer>,
@@ -114,7 +114,7 @@ impl Generation {
             next_call: None,
             connected: None,
             earlier_rounds: EarlierRounds::default(),
-            in_flight: None,
+            held_place: None,
             counted: None,
         })
     }
@@ -147,8 +147,8 @@ impl Generation {
         }
     }
 
-    pub(super) fn holding(mut self, in_flight: super::InFlightSlot) -> Self {
-        self.in_flight = Some(in_flight);
+    pub(super) fn holding(mut self, place: super::HeldPlace) -> Self {
+        self.held_place = Some(place);
         self
     }
 

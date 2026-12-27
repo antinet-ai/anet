@@ -741,9 +741,10 @@ mod tests {
     #[test]
     fn answer_schemas_follow_the_mode_and_the_call_bound() {
         let text_of = |plan: &ToolPlan| serde_json::to_string(&plan.schema).unwrap();
+        let most = ServeSettings::default().max_tool_calls;
         let one = plan(weather(), None, None);
         assert_eq!(one.mode, ToolMode::Auto);
-        assert_eq!((one.max_calls, one.max_own_format_calls), (1, 4));
+        assert_eq!((one.max_calls, one.max_own_format_calls), (1, most));
         let refused = plan(weather(), None, Some(false));
         assert_eq!((refused.max_calls, refused.max_own_format_calls), (1, 1));
         let one_schema = text_of(&one);
@@ -753,10 +754,13 @@ mod tests {
         assert!(one_schema.contains("\"maxItems\":1"), "{one_schema}");
 
         let two = plan(two_tools(), None, Some(true));
-        assert_eq!((two.max_calls, two.max_own_format_calls), (4, 4));
+        assert_eq!((two.max_calls, two.max_own_format_calls), (most, most));
         let two_schema = text_of(&two);
         assert!(two_schema.contains("\"get_time\""), "{two_schema}");
-        assert!(two_schema.contains("\"maxItems\":4"), "{two_schema}");
+        assert!(
+            two_schema.contains(&format!("\"maxItems\":{most}")),
+            "{two_schema}"
+        );
 
         let required = plan(weather(), Some(json!("required")), None);
         assert_eq!(required.mode, ToolMode::Required);
@@ -797,11 +801,12 @@ mod tests {
     /// VEN-13: every bound names its field.
     #[test]
     fn tool_bounds_name_their_field() {
+        let most = ServeSettings::default().max_tools;
         let mut many = Vec::new();
-        for index in 0..33 {
+        for index in 0..=most {
             many.push(json!({ "type": "function", "function": { "name": format!("t{index}") } }));
         }
-        assert!(refused(Value::Array(many), None).starts_with("tools: at most 32"));
+        assert!(refused(Value::Array(many), None).starts_with(&format!("tools: at most {most}")));
         assert!(
             refused(
                 json!([{ "type": "function", "function": { "name": "bad name" } }]),

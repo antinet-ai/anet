@@ -26,6 +26,9 @@ use std::num::NonZeroU32;
 
 use crate::worker::protocol::prefix_store_megabytes_for;
 
+mod context_size;
+pub use context_size::{ContextRoom, ServedAs};
+
 /// How a load on the CPU reads the stored weight files.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,6 +67,10 @@ impl WeightReading {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoadSettings {
     pub context_tokens: u32,
+    /// Whether the site left the context open, so that each model has one of
+    /// its own of at least `context_tokens` (specs/0182).
+    #[serde(default)]
+    pub context_follows_the_machine: bool,
     pub sequences_per_model: u32,
     pub device: ServeDevice,
     pub repack: bool,
@@ -187,6 +194,7 @@ impl LoadSettings {
         };
         Self {
             context_tokens: settings.context_tokens,
+            context_follows_the_machine: settings.context_follows_the_machine(),
             sequences_per_model: settings.sequences_per_model,
             device: settings.device,
             repack: settings.repack,

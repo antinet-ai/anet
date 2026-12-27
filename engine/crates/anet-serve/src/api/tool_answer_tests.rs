@@ -9,6 +9,10 @@ use super::super::stream::generation_still_writing;
 use super::super::tools::bound_tools;
 use super::*;
 
+fn most_calls() -> usize {
+    ServeSettings::default().max_tool_calls as usize
+}
+
 fn plan(choice: Option<Value>, several_calls: impl Into<Option<bool>>) -> ToolPlan {
     let tools = json!([
         {
@@ -178,9 +182,10 @@ async fn an_answer_ends_well_with_the_last_call_the_request_allows() {
         assert!(answer.next().await.unwrap().is_none());
     }
 
-    // `max_tool_calls` is 4, and a request that does not say allows them.
-    let outputs = || (0..6).map(|_| bike()).chain([done()]).collect();
-    for (allows, wanted) in [(None, 4), (Some(true), 4), (Some(false), 1)] {
+    // A request that does not say allows as many calls as the site does.
+    let most = most_calls();
+    let outputs = || (0..most + 2).map(|_| bike()).chain([done()]).collect();
+    for (allows, wanted) in [(None, most), (Some(true), most), (Some(false), 1)] {
         let (pieces, ended) = read(outputs(), plan(None, allows), &[]).await;
         assert_eq!(pieces.len(), wanted, "{allows:?}");
         assert_eq!(ended, Ok(FinishReason::ToolCalls));
@@ -191,21 +196,24 @@ async fn an_answer_ends_well_with_the_last_call_the_request_allows() {
 /// hands its calls over in the engine's JSON, all at once.
 #[tokio::test]
 async fn a_cards_calls_beyond_the_limit_are_left_out() {
-    let six_calls = || {
-        let mut calls = vec![json!({ "name": "find_invoice", "arguments": { "item": "bike" } }); 4];
+    let most = most_calls();
+    let two_too_many = || {
+        let allowed = json!({ "name": "find_invoice", "arguments": { "item": "bike" } });
+        let mut calls = vec![allowed; most];
         calls.push(json!({ "name": "delete_secret", "arguments": {} }));
         calls.push(json!({ "name": "list_shops", "arguments": {} }));
         vec![token(&json!({ "tool_calls": calls }).to_string()), done()]
     };
     let named = json!({ "type": "function", "function": { "name": "find_invoice" } });
     for (choice, allows, wanted) in [
-        (None, None, 4),
-        (None, Some(true), 4),
+        (None, None, most),
+        (None, Some(true), most),
         (None, Some(false), 1),
-        (Some(json!("required")), None, 4),
+        (Some(json!("required")), None, most),
         (Some(named), None, 1),
     ] {
-        let (generation, _runtime) = generation_still_writing(six_calls(), false, Vec::new()).await;
+        let (generation, _runtime) =
+            generation_still_writing(two_too_many(), false, Vec::new()).await;
         let mut answer = ToolAnswerStream::new(generation, plan(choice, allows), "call_");
         let outcome = answer.collect().await.unwrap();
         assert_eq!(outcome.tool_calls.len(), wanted, "{allows:?}");

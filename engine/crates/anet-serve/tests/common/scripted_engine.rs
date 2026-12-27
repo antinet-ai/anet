@@ -144,6 +144,8 @@ impl ScriptedEngine {
                 max_messages: 64,
                 max_tools: 16,
             }),
+            limits_when_loaded_again: None,
+            context_follows_the_machine: false,
             cache: None,
             drafter: None,
         }

@@ -72,6 +72,15 @@ impl Place {
         String::from_utf8(output.stdout).unwrap()
     }
 
+    /// What `anet show` says a model is served with.
+    pub fn served_with(&self, model: &str) -> String {
+        self.done(&["show", model])
+            .lines()
+            .find(|line| line.starts_with("served with"))
+            .unwrap()
+            .to_string()
+    }
+
     pub fn with_model(self) -> Self {
         self.done(&["setup"]);
         self.import(MODEL);

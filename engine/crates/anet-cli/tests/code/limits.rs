@@ -7,8 +7,7 @@ use crate::stand_in::Service;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const SITES_OWN: &str = "a context of 4096 tokens";
-const THE_AGENTS: &str = "a context of 32768 tokens";
+const THE_AGENTS: &str = "a context of 32768 tokens and answers of at most 4096";
 
 /// Another caller's long answer, which ends with this.
 struct LongAnswer(Child);
@@ -76,15 +75,13 @@ fn another_callers_answer_is_never_cut() {
     let run = ["code", "claude", MODEL];
 
     let answer = LongAnswer::begin(&place, MODEL);
+    let sites_own = place.served_with(MODEL);
+    assert!(!sites_own.contains(THE_AGENTS), "{sites_own}");
     let refused = place.anet(&run);
     assert_eq!(refused.status.code(), Some(1));
     let said = stderr(&refused);
     assert!(said.contains("is answering another request"), "{said}");
-    let shown = place.done(&["show", MODEL]);
-    assert!(
-        shown.contains(SITES_OWN) && !shown.contains(THE_AGENTS),
-        "{shown}"
-    );
+    assert_eq!(place.served_with(MODEL), sites_own);
     let unload = curl(&place, "/v1/models/unload")
         .args(["-w", "%{http_code}", "-d"])
         .arg(format!(r#"{{"model": "{MODEL}", "only_when_idle": true}}"#))
@@ -106,11 +103,8 @@ fn another_callers_answer_is_never_cut() {
     place.done(&run);
     assert_eq!(in_flight(&place, MODEL), Some(1));
     drop(answer);
-    let shown = place.done(&["show", MODEL]);
-    assert!(
-        shown.contains(THE_AGENTS) && !shown.contains(SITES_OWN),
-        "{shown}"
-    );
+    let shown = place.served_with(MODEL);
+    assert!(shown.contains(THE_AGENTS), "{shown}");
 
     // A run killed between storing and loading leaves this behind.
     wait_until(|| in_flight(&place, MODEL) == Some(0));
@@ -140,6 +134,8 @@ fn the_earlier_limits_come_back_when_the_load_fails() {
     place.wait_for("site/anet.sock");
     place.import(MODEL);
     place.import(OTHER);
+    let sites_own = place.served_with(MODEL);
+    assert!(!sites_own.contains(THE_AGENTS), "{sites_own}");
     let answer = LongAnswer::begin(&place, OTHER);
     let failed = place.anet(&["code", "claude", MODEL]);
     assert_eq!(
@@ -149,11 +145,7 @@ fn the_earlier_limits_come_back_when_the_load_fails() {
         stderr(&failed),
         curl_text(&place, "/v1/status")
     );
-    let shown = place.done(&["show", MODEL]);
-    assert!(
-        shown.contains(SITES_OWN) && !shown.contains(THE_AGENTS),
-        "{shown}"
-    );
+    assert_eq!(place.served_with(MODEL), sites_own);
     assert_eq!(in_flight(&place, OTHER), Some(1));
     drop(answer);
     wait_until(|| in_flight(&place, OTHER) == Some(0));

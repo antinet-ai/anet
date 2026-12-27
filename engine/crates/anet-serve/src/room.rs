@@ -39,6 +39,29 @@ fn is_for_a_full_card(refusal: &ServeError) -> bool {
     }
 }
 
+/// Which memory a load was refused for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LacksMemory {
+    InTheBudget,
+    OnTheCard,
+}
+
+/// Whether a shorter context could let a refused load through. On a card a
+/// context that could not be made comes back as a failure of the worker,
+/// which names no cause a program can read (specs/0182, RFW-3).
+pub(crate) fn lacks_memory(refusal: &ServeError, on_a_card: bool) -> Option<LacksMemory> {
+    match refusal {
+        ServeError::MemoryRefusal { refusal, .. } => lacks_memory(refusal, on_a_card),
+        ServeError::Budget(_) | ServeError::Load(LoadModelError::Budget(_)) => {
+            Some(LacksMemory::InTheBudget)
+        }
+        ServeError::Worker(_) | ServeError::WorkerLoad(_) if on_a_card => {
+            Some(LacksMemory::OnTheCard)
+        }
+        refusal => is_for_a_full_card(refusal).then_some(LacksMemory::OnTheCard),
+    }
+}
+
 /// The memory others hold beside a load.
 pub(crate) trait HeldMemory {
     fn free_bytes(&self) -> u64;

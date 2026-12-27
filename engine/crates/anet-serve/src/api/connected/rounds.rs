@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 
-const MOST_ROUNDS_OF_CALLS: u32 = 8;
-const TIME_FOR_ALL_CALLS: Duration = Duration::from_secs(120);
+const MOST_ROUNDS_OF_CALLS: u32 = 16;
+const TIME_FOR_ALL_CALLS: Duration = Duration::from_secs(300);
 /// The part of the context kept for the answer where `max_tokens` asks for
 /// more than that.
 const ANSWER_PART_OF_CONTEXT: u32 = 4;

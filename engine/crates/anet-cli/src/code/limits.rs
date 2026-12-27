@@ -225,7 +225,14 @@ pub async fn serve_with(
     if runs_as_wanted {
         return Ok(wanted);
     }
-    let loaded = load_again(client, name, listed.loaded.is_some()).await;
+    let loaded = load_again(client, name, listed.loaded.is_some())
+        .await
+        .and_then(|limits| {
+            if limits.context_tokens < need.at_least() {
+                return Err(got_too_little(name, need, &limits));
+            }
+            Ok(limits)
+        });
     match (loaded, change) {
         (Err(failure), Some(change)) => {
             put_back(options, name, &change["earlier"]).await.map_err(|error| {
@@ -237,6 +244,18 @@ pub async fn serve_with(
         }
         (loaded, _) => loaded,
     }
+}
+
+/// The service gives a model less than it is listed with where others hold
+/// the memory (specs/0182, RFW-3).
+fn got_too_little(name: &str, need: &Need<'_>, limits: &ModelLimits) -> CliError {
+    CliError::Failed(format!(
+        "{} needs a context of at least {} tokens, and {} got {} beside the models in use; `anet ps` shows them",
+        need.agent,
+        need.at_least(),
+        printable(name),
+        limits.context_tokens
+    ))
 }
 
 fn as_json(limits: &ModelLimits) -> Result<Value, CliError> {

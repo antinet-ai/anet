@@ -1136,7 +1136,10 @@ mod tests {
         assert_eq!(chat.messages[3].content, json!("And now?"));
         let bounded = bound_request(chat, &ServeSettings::default()).unwrap();
         assert!(bounded.tool_plan.is_some());
-        assert_eq!(bounded.tool_plan.unwrap().max_calls, 4);
+        assert_eq!(
+            bounded.tool_plan.unwrap().max_calls,
+            ServeSettings::default().max_tool_calls
+        );
 
         let named = translate(request(json!({
             "model": "a", "max_tokens": 8,

@@ -4,7 +4,10 @@ use std::path::PathBuf;
 use anet_media::{AudioBounds, DecodedAudio, MediaError, decode_audio, resample_mono};
 
 const SAMPLE_RATE: u32 = 16_000;
-const BOUNDS: AudioBounds = AudioBounds { max_seconds: 30.0 };
+const BOUNDS: AudioBounds = AudioBounds {
+    max_seconds: 30.0,
+    max_samples: u64::MAX,
+};
 /// The rate and tone of the clips in `tests/fixtures`, made by ffmpeg 8.1.1's encoders
 /// from a one-second 440 Hz sine.
 const FIXTURE_RATE: u32 = 22_050;
@@ -199,7 +202,10 @@ fn decodes_opus_in_ogg_and_webm() {
 
 #[test]
 fn refuses_an_opus_clip_longer_than_the_bound() {
-    let short = AudioBounds { max_seconds: 0.5 };
+    let short = AudioBounds {
+        max_seconds: 0.5,
+        max_samples: u64::MAX,
+    };
     let error = decode_audio(&fixture("tone-440-stereo.webm"), &short).expect_err("too long");
     assert!(matches!(error, MediaError::AudioTooLong { .. }), "{error}");
 }
@@ -291,7 +297,10 @@ fn refuses_a_float_sample_outside_the_unit_range() {
 
 #[test]
 fn refuses_a_wav_over_the_bound_from_its_header() {
-    let bounds = AudioBounds { max_seconds: 0.5 };
+    let bounds = AudioBounds {
+        max_seconds: 0.5,
+        max_samples: u64::MAX,
+    };
     let wav = encode_wav(
         wav_spec(1, SAMPLE_RATE, 16, false),
         &vec![0i16; SAMPLE_RATE as usize],
@@ -305,7 +314,10 @@ fn refuses_a_wav_over_the_bound_from_its_header() {
 
 #[test]
 fn refuses_an_mp3_without_a_length_header_over_the_bound() {
-    let bounds = AudioBounds { max_seconds: 2.0 };
+    let bounds = AudioBounds {
+        max_seconds: 2.0,
+        max_samples: u64::MAX,
+    };
     let error = decode_audio(&fixture("tone-440-3s-no-header.mp3"), &bounds)
         .expect_err("three seconds over two");
     assert!(
@@ -374,4 +386,17 @@ fn write_fuzz_seeds() {
     for (name, bytes) in wav_seeds {
         std::fs::write(seeds.join(name), bytes).expect("write audio seed");
     }
+}
+
+#[test]
+fn a_clip_with_more_samples_than_allowed_is_refused() {
+    let bounds = AudioBounds {
+        max_seconds: 30.0,
+        max_samples: 100,
+    };
+    let clip = encode_wav(wav_spec(1, SAMPLE_RATE, 16, false), &pcm_16_samples(101));
+    assert!(matches!(
+        decode_audio(&clip, &bounds),
+        Err(MediaError::AudioTooManySamples { .. })
+    ));
 }

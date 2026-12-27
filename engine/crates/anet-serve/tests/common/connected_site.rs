@@ -10,6 +10,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const CONTEXT: u32 = 8192;
+/// How often a model is given results before it is asked for its answer
+/// (specs/0182, RFW-11).
+pub const MOST_ROUNDS: usize = 16;
 pub const QUESTION: &str = "What is the deposit for the flat?";
 pub const FLAT: &str = "Address: 4 Rose Street.\nThe deposit is 900.\n";
 

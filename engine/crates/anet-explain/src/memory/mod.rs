@@ -161,6 +161,9 @@ pub struct GpuTraits {
     /// As the runtime names it.
     pub backend: String,
     pub shares_host_memory: bool,
+    /// All its memory, used or not; 0 where it was not stated.
+    #[serde(default)]
+    pub total_bytes: u64,
 }
 
 /// The traits of the GPU loads go to, and none on a machine without one. It
@@ -170,6 +173,7 @@ pub fn gpu_traits() -> Option<&'static GpuTraits> {
         std::sync::LazyLock::force(&crate::llm::LM_BACKEND);
         select_best_gpu().map(|gpu| GpuTraits {
             shares_host_memory: shares_host_memory(&gpu),
+            total_bytes: gpu.memory_total as u64,
             backend: gpu.backend,
         })
     });

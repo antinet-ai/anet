@@ -247,6 +247,12 @@ pub(crate) fn check_duration(
             max_seconds: bounds.max_seconds,
         });
     }
+    if frames > bounds.max_samples {
+        return Err(MediaError::AudioTooManySamples {
+            samples: frames,
+            max_samples: bounds.max_samples,
+        });
+    }
     Ok(())
 }
 
