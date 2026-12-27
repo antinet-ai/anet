@@ -111,7 +111,13 @@ async fn the_card_calls_tools_on_every_route() {
     assert_eq!(item["name"], "read_tag");
 
     // Calls beyond the limit are left out, and the rest is the answer (specs/0180, CAR-9).
-    for (allows, wanted) in [(None, 4), (Some(true), 4), (Some(false), 1)] {
+    let most_calls = anet_trust::ServeSettings::default().max_tool_calls as usize;
+    assert!(CALLS_AT_ONCE > most_calls);
+    for (allows, wanted) in [
+        (None, most_calls),
+        (Some(true), most_calls),
+        (Some(false), 1),
+    ] {
         let mut often = chat_body(READ_TAG_OFTEN);
         often["tools"] = read_tag_tool();
         if let Some(allows) = allows {

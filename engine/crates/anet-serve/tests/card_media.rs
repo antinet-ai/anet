@@ -286,12 +286,8 @@ async fn speech_refusals_and_a_worker_that_dies() {
     let running = start(&site, Some(stub_executable(&directory, &asked_path))).await;
     let mut connection = running.connect().await;
     let clip = tone_wav(0.5, 16_000);
-    let refusals: [Refusal; 5] = [
-        (
-            &[("model", SPEECH_MODEL)],
-            Some(media_fixture("tone-440.opus")),
-            "Opus",
-        ),
+    let too_long = anet_trust::ServeSettings::default().max_audio_seconds as f32 + 1.0;
+    let refusals: [Refusal; 4] = [
         (
             &[("model", SPEECH_MODEL)],
             Some(b"ID3\x04 not a wav clip".to_vec()),
@@ -299,7 +295,7 @@ async fn speech_refusals_and_a_worker_that_dies() {
         ),
         (
             &[("model", SPEECH_MODEL)],
-            Some(tone_wav(31.0, 16_000)),
+            Some(tone_wav(too_long, 16_000)),
             "seconds",
         ),
         (

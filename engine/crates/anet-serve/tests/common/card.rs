@@ -39,9 +39,10 @@ pub const PROMPT_TOKENS_PER_MESSAGE: u32 = 11;
 pub const DIE: &str = "die";
 /// The user messages on which the stub, given tools, calls `read_tag`, or a tool it was not given.
 pub const READ_TAG: &str = "Read PT-101.";
-/// The user message on which the stub, given tools, writes `CALLS_AT_ONCE` calls.
+/// The user message on which the stub, given tools, writes `CALLS_AT_ONCE` calls, more than an
+/// answer may hold.
 pub const READ_TAG_OFTEN: &str = "Read PT-101 again and again.";
-pub const CALLS_AT_ONCE: usize = 6;
+pub const CALLS_AT_ONCE: usize = 20;
 /// The bundle the stub loads as a vision-language model, and the frame it reports for it.
 pub const VISION_MODEL: &str = "vision-model";
 pub const SPEECH_MODEL: &str = "speech-model";
