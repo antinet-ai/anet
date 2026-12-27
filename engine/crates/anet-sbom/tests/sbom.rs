@@ -307,7 +307,7 @@ fn document_describes_the_engine_its_crates_and_its_bundles() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|entry| entry["name"] != "tempfile"),
+            .all(|entry| entry["name"] != "jpeg-encoder"),
         "a development dependency was listed"
     );
     assert!(
