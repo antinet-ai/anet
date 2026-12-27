@@ -96,14 +96,17 @@ fn a_release_lists_its_platforms_files() {
     assert!(linux.contains("libanet_client.so"));
     assert!(linux.contains("anet_client.h") && linux.contains("anet_client.hpp"));
     assert!(linux.contains("anet-host-helper"));
-    assert_eq!(linux.len(), 11);
+    assert!(linux.contains("LICENSES.txt"));
+    assert_eq!(linux.len(), 12);
     let windows = release_files(Platform::WindowsX86_64);
     assert!(windows.contains("anet.exe") && windows.contains("anet-audit.exe"));
     assert!(windows.contains("sbom.cdx.json"));
     assert!(windows.contains("anet_client.dll") && windows.contains("anet_client.dll.lib"));
-    assert_eq!(windows.len(), 11);
+    assert!(windows.contains("LICENSES.txt"));
+    assert_eq!(windows.len(), 12);
     assert!(!windows.contains("anet-host-helper.exe") && !windows.contains("anet-host-helper"));
-    assert!(release_files(Platform::MacosAarch64).contains("libanet_client.dylib"));
+    let macos = release_files(Platform::MacosAarch64);
+    assert!(macos.contains("libanet_client.dylib") && macos.contains("LICENSES.txt"));
     assert_eq!(
         role(Platform::LinuxAarch64, EngineVariant::Cpu),
         "engine-linux-aarch64"
@@ -117,6 +120,22 @@ fn a_signed_release_passes_and_its_files_match() {
     assert_eq!(checked.number, 3);
     assert_eq!(checked.files.len(), release_files(PLATFORM).len());
     verify_files_in_place(&checked).unwrap();
+}
+
+#[test]
+fn a_release_without_its_licences_is_refused() {
+    let names: Vec<String> = release_files(PLATFORM)
+        .into_iter()
+        .filter(|name| name != "LICENSES.txt")
+        .collect();
+    let release = signed_with(&names, "engine-linux-x86-64", BundleKind::Base, 1);
+    let reason = refusal(check_release(
+        &release.folder,
+        &anchors_of(&release.keys),
+        PLATFORM,
+    ));
+    assert!(reason.contains("a release lists exactly"), "{reason}");
+    assert!(reason.contains("LICENSES.txt"), "{reason}");
 }
 
 #[test]
@@ -238,6 +257,7 @@ fn an_install_copies_the_files_with_their_modes() {
     assert_eq!(mode("anet"), 0o755);
     assert_eq!(mode("anet-typed"), 0o755);
     assert_eq!(mode("sbom.cdx.json"), 0o644);
+    assert_eq!(mode("LICENSES.txt"), 0o644);
     assert_eq!(mode("libanet_client.so"), 0o644);
     assert_eq!(mode("anet_client.h"), 0o644);
     assert_eq!(mode("anet_client.hpp"), 0o644);

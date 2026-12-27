@@ -8,6 +8,10 @@ mod bundles;
 mod cuda;
 mod document;
 mod graph;
+mod licence_expression;
+mod licence_texts;
+mod licences;
+mod rust_notices;
 
 use anet_trust::envelope::{sign_envelope, verify_envelope};
 use anet_trust::errors::{KeyError, SignError, VerifyError};
@@ -24,9 +28,15 @@ const USAGE: &str = "usage:
                   --key <signing-key.json> --anchors <public-key.json> [--bundle <signed bundle directory>]...
                   [--accelerators-lock <externals.lock> --accelerators-line <npu-card-5|npu-card-4>]
                   [--cuda-toolkit <version> --cuda-driver-minimum <CUDA version>] --out <file>
-  anet-sbom verify <file> --anchors <public-key.json>";
+  anet-sbom verify <file> --anchors <public-key.json>
+  anet-sbom licences --licence <LICENSE> --engine <engine directory> [--engine-features <features>]
+                  --typed <typed directory> --typed-features <features> --target <triple>
+                  --rust-notices <COPYRIGHT-library.html> --out <file>";
 
 const ENVELOPE_SUFFIX: &str = ".dsse.json";
+
+/// The one program of `typed/` a release carries.
+const TYPED_PROGRAM: &str = "anet-typed";
 
 /// The name under which the vendor's public keys are trusted; both the
 /// bundles and the SBOM are signed by the vendor.
@@ -57,6 +67,8 @@ pub enum CliError {
     AcceleratorsLock(#[from] accelerators_lock::AcceleratorsLockError),
     #[error(transparent)]
     Cuda(#[from] cuda::CudaError),
+    #[error(transparent)]
+    Licences(#[from] licences::LicencesError),
     #[error("Could not serialise the bill of materials: {0}")]
     Serialize(#[source] serde_json::Error),
     #[error("{path} is not a bill of materials this tool wrote: {reason}")]
@@ -95,6 +107,9 @@ fn run(arguments: &[String]) -> Result<(), CliError> {
         [command, options @ ..] if command == "write" => write(&WriteOptions::parse(options)?),
         [command, file, options @ ..] if command == "verify" => {
             verify(Path::new(file), &VerifyOptions::parse(options)?)
+        }
+        [command, options @ ..] if command == "licences" => {
+            write_licences(&LicencesOptions::parse(options)?)
         }
         _ => Err(CliError::Usage(
             "unknown command or wrong arguments".to_string(),
@@ -396,6 +411,86 @@ fn verify(document_path: &Path, options: &VerifyOptions) -> Result<(), CliError>
         summary.component_count
     );
     Ok(())
+}
+
+struct LicencesOptions {
+    licence: PathBuf,
+    engine: PathBuf,
+    engine_features: Option<String>,
+    typed: PathBuf,
+    typed_features: String,
+    target: String,
+    rust_notices: PathBuf,
+    out: PathBuf,
+}
+
+impl LicencesOptions {
+    fn parse(options: &[String]) -> Result<Self, CliError> {
+        let mut licence = None;
+        let mut engine = None;
+        let mut engine_features = None;
+        let mut typed = None;
+        let mut typed_features = None;
+        let mut target = None;
+        let mut rust_notices = None;
+        let mut out = None;
+        for (flag, value) in option_pairs(options)? {
+            let duplicate = || CliError::Usage(format!("{flag} was given twice"));
+            match flag.as_str() {
+                "--licence" => set_once(&mut licence, PathBuf::from(value), duplicate)?,
+                "--engine" => set_once(&mut engine, PathBuf::from(value), duplicate)?,
+                "--engine-features" => set_once(&mut engine_features, value.clone(), duplicate)?,
+                "--typed" => set_once(&mut typed, PathBuf::from(value), duplicate)?,
+                "--typed-features" => set_once(&mut typed_features, value.clone(), duplicate)?,
+                "--target" => set_once(&mut target, value.clone(), duplicate)?,
+                "--rust-notices" => set_once(&mut rust_notices, PathBuf::from(value), duplicate)?,
+                "--out" => set_once(&mut out, PathBuf::from(value), duplicate)?,
+                unknown => return Err(CliError::Usage(format!("unknown option {unknown}"))),
+            }
+        }
+        Ok(Self {
+            licence: required(licence, "--licence")?,
+            engine: required(engine, "--engine")?,
+            engine_features,
+            typed: required(typed, "--typed")?,
+            typed_features: required(typed_features, "--typed-features")?,
+            target: required(target, "--target")?,
+            rust_notices: required(rust_notices, "--rust-notices")?,
+            out: required(out, "--out")?,
+        })
+    }
+}
+
+fn write_licences(options: &LicencesOptions) -> Result<(), CliError> {
+    let licence = fs::read(&options.licence).map_err(io_error("read", &options.licence))?;
+    let notices_page = fs::read_to_string(&options.rust_notices).map_err(io_error(
+        "read the toolchain's notices at",
+        &options.rust_notices,
+    ))?;
+    let mut crates = graph::registry_crates(
+        &options.engine,
+        &options.target,
+        graph::Programs::Released {
+            features: options.engine_features.as_deref(),
+        },
+    )?;
+    crates.extend(graph::registry_crates(
+        &options.typed,
+        &options.target,
+        graph::Programs::Member {
+            name: TYPED_PROGRAM,
+            features: &options.typed_features,
+        },
+    )?);
+    let document = licences::document(&licence, crates, &notices_page)?;
+    let temporary = temporary_path(&options.out, "tmp");
+    let written = write_synced(&temporary, &document).and_then(|()| {
+        fs::rename(&temporary, &options.out).map_err(io_error("rename into place", &options.out))
+    });
+    if written.is_err() {
+        remove_left_over(&[&temporary]);
+    }
+    written
 }
 
 fn read_anchors(path: &Path) -> Result<TrustAnchors, CliError> {

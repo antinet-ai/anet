@@ -1,6 +1,6 @@
-//! The crates compiled into a release (SBOM-3 to SBOM-5): `cargo metadata`
-//! gives the resolved graph and the licences, `Cargo.lock` gives the
-//! checksum of every registry crate's `.crate` file.
+//! The crates compiled into a release (SBOM-3 to SBOM-5; specs/0181,
+//! OPR-2): `cargo metadata` gives the resolved graph and the licences,
+//! `Cargo.lock` gives the checksum of every registry crate's `.crate` file.
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -35,7 +35,18 @@ pub enum GraphError {
     NoResolve,
     #[error("{0} is marked release = false, but a shipped crate depends on it, so it would ship")]
     UnreleasedMemberShipped(String),
+    #[error("{workspace} has no member named {name}")]
+    MemberMissing { workspace: PathBuf, name: String },
+    #[error("{name} {version} does not come from the public registry but from {source_name}")]
+    UnknownRegistry {
+        name: String,
+        version: String,
+        source_name: String,
+    },
 }
+
+/// The end of the public registry's source identifier in `cargo metadata`.
+const PUBLIC_REGISTRY_SUFFIX: &str = "/crates.io-index";
 
 /// One crate of the release, with what the bill of materials says about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +75,31 @@ impl ResolvedCrate {
     }
 }
 
+/// One registry crate of a program, with where its files lie on this
+/// machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryCrate {
+    pub name: String,
+    pub version: String,
+    pub licence: Option<String>,
+    /// The file the manifest names as `license-file`.
+    pub licence_file: Option<PathBuf>,
+    pub folder: PathBuf,
+}
+
+/// The programs of a workspace whose crates are asked for, and the features
+/// they are built with.
+#[derive(Debug, Clone, Copy)]
+pub enum Programs<'names> {
+    /// Every released member, with the default features and these besides.
+    Released { features: Option<&'names str> },
+    /// One member, with these features and no default ones.
+    Member {
+        name: &'names str,
+        features: &'names str,
+    },
+}
+
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
@@ -79,6 +115,7 @@ struct Package {
     id: String,
     source: Option<String>,
     license: Option<String>,
+    license_file: Option<PathBuf>,
     manifest_path: PathBuf,
     metadata: Option<PackageMetadata>,
 }
@@ -158,28 +195,14 @@ fn shipped_workspace_members<'metadata>(
     Ok(shipped)
 }
 
-/// Every crate the shipped workspace members reach for `target`, sorted by
-/// name and version.
-pub fn resolved_crates(engine: &Path, target: &str) -> Result<Vec<ResolvedCrate>, GraphError> {
-    let metadata = cargo_metadata(engine, target)?;
-    let checksums = lock_checksums(&metadata.workspace_root.join("Cargo.lock"))?;
-    let packages: BTreeMap<&str, &Package> = metadata
-        .packages
-        .iter()
-        .map(|package| (package.id.as_str(), package))
-        .collect();
-    let resolve = metadata.resolve.as_ref().ok_or(GraphError::NoResolve)?;
-    let nodes: BTreeMap<&str, &Node> = resolve
-        .nodes
-        .iter()
-        .map(|node| (node.id.as_str(), node))
-        .collect();
-
+/// The ids of every package `roots` reach through shipped edges, the roots
+/// included.
+fn reached_packages<'metadata>(
+    nodes: &BTreeMap<&str, &'metadata Node>,
+    roots: Vec<&'metadata str>,
+) -> Result<BTreeSet<&'metadata str>, GraphError> {
     let mut reached: BTreeSet<&str> = BTreeSet::new();
-    let mut queue: VecDeque<&str> =
-        shipped_workspace_members(&metadata.workspace_members, &packages)?
-            .into_iter()
-            .collect();
+    let mut queue: VecDeque<&str> = roots.into();
     while let Some(id) = queue.pop_front() {
         if !reached.insert(id) {
             continue;
@@ -195,6 +218,108 @@ pub fn resolved_crates(engine: &Path, target: &str) -> Result<Vec<ResolvedCrate>
             queue.push_back(dependency.pkg.as_str());
         }
     }
+    Ok(reached)
+}
+
+fn packages_by_id(metadata: &Metadata) -> BTreeMap<&str, &Package> {
+    metadata
+        .packages
+        .iter()
+        .map(|package| (package.id.as_str(), package))
+        .collect()
+}
+
+fn nodes_by_id(metadata: &Metadata) -> Result<BTreeMap<&str, &Node>, GraphError> {
+    let resolve = metadata.resolve.as_ref().ok_or(GraphError::NoResolve)?;
+    Ok(resolve
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect())
+}
+
+/// The registry crates `programs` of `workspace` reach for `target`,
+/// through normal and build dependencies (specs/0181, OPR-2 b).
+pub fn registry_crates(
+    workspace: &Path,
+    target: &str,
+    programs: Programs<'_>,
+) -> Result<Vec<RegistryCrate>, GraphError> {
+    let feature_arguments = match programs {
+        Programs::Released { features: None } => Vec::new(),
+        Programs::Released {
+            features: Some(features),
+        } => vec!["--features".to_string(), features.to_string()],
+        Programs::Member { name, features } => vec![
+            "--no-default-features".to_string(),
+            "--features".to_string(),
+            features
+                .split(',')
+                .map(|feature| format!("{name}/{feature}"))
+                .collect::<Vec<_>>()
+                .join(","),
+        ],
+    };
+    let metadata = cargo_metadata(workspace, target, &feature_arguments)?;
+    let packages = packages_by_id(&metadata);
+    let roots = match programs {
+        Programs::Released { .. } => {
+            shipped_workspace_members(&metadata.workspace_members, &packages)?
+        }
+        Programs::Member { name, .. } => {
+            let member = metadata
+                .workspace_members
+                .iter()
+                .map(String::as_str)
+                .find(|id| packages.get(id).is_some_and(|package| package.name == name))
+                .ok_or_else(|| GraphError::MemberMissing {
+                    workspace: workspace.to_path_buf(),
+                    name: name.to_string(),
+                })?;
+            vec![member]
+        }
+    };
+    let mut crates = Vec::new();
+    for id in reached_packages(&nodes_by_id(&metadata)?, roots)? {
+        let package = packages
+            .get(id)
+            .ok_or_else(|| GraphError::PackageMissing(id.to_string()))?;
+        let Some(source) = &package.source else {
+            continue;
+        };
+        if !source.ends_with(PUBLIC_REGISTRY_SUFFIX) {
+            return Err(GraphError::UnknownRegistry {
+                name: package.name.clone(),
+                version: package.version.clone(),
+                source_name: source.clone(),
+            });
+        }
+        let folder = package
+            .manifest_path
+            .parent()
+            .unwrap_or(&package.manifest_path);
+        crates.push(RegistryCrate {
+            name: package.name.clone(),
+            version: package.version.clone(),
+            licence: package.license.clone(),
+            licence_file: package.license_file.as_ref().map(|file| folder.join(file)),
+            folder: folder.to_path_buf(),
+        });
+    }
+    Ok(crates)
+}
+
+/// Every crate the shipped workspace members reach for `target`, sorted by
+/// name and version.
+pub fn resolved_crates(engine: &Path, target: &str) -> Result<Vec<ResolvedCrate>, GraphError> {
+    let metadata = cargo_metadata(engine, target, &[])?;
+    let checksums = lock_checksums(&metadata.workspace_root.join("Cargo.lock"))?;
+    let packages = packages_by_id(&metadata);
+    let nodes = nodes_by_id(&metadata)?;
+    let reached = reached_packages(
+        &nodes,
+        shipped_workspace_members(&metadata.workspace_members, &packages)?,
+    )?;
 
     let mut crates = Vec::with_capacity(reached.len());
     for id in &reached {
@@ -260,7 +385,11 @@ fn relative_crate_path(workspace_root: &Path, manifest_path: &Path) -> String {
         .join("/")
 }
 
-fn cargo_metadata(engine: &Path, target: &str) -> Result<Metadata, GraphError> {
+fn cargo_metadata(
+    engine: &Path,
+    target: &str,
+    feature_arguments: &[String],
+) -> Result<Metadata, GraphError> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = Command::new(cargo)
         .args([
@@ -272,6 +401,7 @@ fn cargo_metadata(engine: &Path, target: &str) -> Result<Metadata, GraphError> {
             "--filter-platform",
             target,
         ])
+        .args(feature_arguments)
         .current_dir(engine)
         .output()
         .map_err(|source| GraphError::CargoNotRun {

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds and signs one engine release for this machine's platform
-# (specs/0054 REL-11, specs/0060 RLC-2): the executables, the SBOM, and the
-# C library with its headers. Run on the controlled build machine from a clean
-# checkout:
+# (specs/0054 REL-11, specs/0060 RLC-2, specs/0181 OPR-4): the executables, the
+# SBOM, the licences, and the C library with its headers. Run on the controlled
+# build machine from a clean checkout:
 #
 #   engine/scripts/release.sh --version <release number> --key <key directory> \
 #       --repository <url> --out <new release folder>
@@ -65,7 +65,8 @@ case "$host" in
 esac
 role="engine-${platform//_/-}"
 release_name="anet-$version-$platform"
-cuda_features=() cuda_sbom=()
+typed_features="runtime-from-bundle"
+cuda_features=() cuda_sbom=() cuda_licences=()
 if [ -n "$cuda" ]; then
     case "$platform" in
         linux-x86_64 | linux-aarch64) ;;
@@ -87,6 +88,7 @@ if [ -n "$cuda" ]; then
     # The binding gives CMake -fPIC for C and C++ only (specs/0085 status log).
     export CUDAFLAGS="-Xcompiler=-fPIC"
     cuda_features=(--features "$ANET_CUDA_FEATURES")
+    cuda_licences=(--engine-features "$ANET_CUDA_FEATURES")
     case "$cuda" in
         cuda) driver_minimum="13.0" ;;
         cuda-jetpack6) driver_minimum="12.6" ;;
@@ -117,7 +119,8 @@ echo "release.sh: building release $version for $platform from $commit" >&2
 )
 (
     cd "$typed"
-    cargo build --release --locked -p anet-typed --no-default-features --features runtime-from-bundle
+    cargo fetch --locked
+    cargo build --release --locked -p anet-typed --no-default-features --features "$typed_features"
 )
 
 mkdir -p "$(dirname "$out")"
@@ -145,6 +148,16 @@ for library in $libraries; do
     cp "$engine_target/release/$library" "$staging/"
 done
 cp "$repository_root/sdk/cpp/include/anet_client.h" "$repository_root/sdk/cpp/include/anet_client.hpp" "$staging/"
+
+"$engine_target/release/anet-sbom$suffix" licences \
+    --licence "$repository_root/LICENSE" \
+    --engine "$engine" \
+    ${cuda_licences[@]+"${cuda_licences[@]}"} \
+    --typed "$typed" \
+    --typed-features "$typed_features" \
+    --target "$host" \
+    --rust-notices "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" \
+    --out "$staging/LICENSES.txt"
 
 "$engine_target/release/anet-sbom$suffix" write \
     --engine "$engine" \
@@ -179,7 +192,7 @@ fi
 tool_name="anet-sign-$version-$platform"
 tool_folder="$(mktemp -d "$(dirname "$out")/.tool-XXXXXX")"
 trap 'rm -rf "$tool_folder"' EXIT
-cp "$engine_target/release/anet-sign$suffix" "$tool_folder/"
+cp "$engine_target/release/anet-sign$suffix" "$out/LICENSES.txt" "$tool_folder/"
 "$repository_root/engine/scripts/release-archive.sh" "$tool_folder" "$tool_name" "$(dirname "$out")" tool
 rm -rf "$tool_folder"
 trap - EXIT

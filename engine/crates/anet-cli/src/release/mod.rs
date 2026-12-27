@@ -39,6 +39,8 @@ pub const EXECUTABLES: [&str; 5] = [
 /// HHL-7).
 pub const LINUX_EXECUTABLES: [&str; 1] = ["anet-host-helper"];
 const SBOM_FILES: [&str; 2] = ["sbom.cdx.json", "sbom.cdx.json.dsse.json"];
+/// The licences of the code a release holds (specs/0181, OPR-1).
+const LICENCES_FILE: &str = "LICENSES.txt";
 /// The C interface's headers, from `sdk/cpp/include` (specs/0060, RLC-1).
 pub const HEADERS: [&str; 2] = ["anet_client.h", "anet_client.hpp"];
 
@@ -175,6 +177,7 @@ pub fn release_files(platform: Platform) -> BTreeSet<String> {
         .iter()
         .map(|executable| file_name(executable, platform))
         .chain(SBOM_FILES.iter().map(|name| name.to_string()))
+        .chain(std::iter::once(LICENCES_FILE.to_string()))
         .chain(HEADERS.iter().map(|name| name.to_string()))
         .chain(library_files(platform).iter().map(|name| name.to_string()))
         .chain(
