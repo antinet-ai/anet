@@ -18,6 +18,7 @@ pub const QUERY_TABLE_TOOL: &str = "query_table";
 const MOST_COLUMNS: usize = 1000;
 const MOST_DIFFERENT_VALUES_SHOWN: usize = 8;
 const MOST_NAMES_BYTES: usize = 3000;
+const MOST_HEADINGS_BYTES: usize = 500;
 
 const WHAT_IT_DOES: &str = "Run one SQLite SELECT statement over the tables in the conversation \
     and return exact rows. Call it for every list, count, sum, average or comparison over them, \
@@ -384,6 +385,34 @@ impl ConversationTables {
             .filter(|table| table.last_row == LastRow::Total)
             .map(|table| table.name.clone())
             .collect()
+    }
+
+    /// Which name to write for each heading a failed statement used as it
+    /// stands in the table, such as `In stock` where the column is `in_stock`.
+    pub fn headings_used_as_names(&self, arguments: &Value) -> Option<String> {
+        let statement = arguments["sql"].as_str().unwrap_or_default().to_lowercase();
+        let mut told = String::new();
+        for column in self.tables.iter().flat_map(|table| &table.columns) {
+            let is_one_word = column
+                .written
+                .chars()
+                .all(|letter| letter.is_alphanumeric() || letter == '_');
+            if is_one_word
+                || !column.shows_text()
+                || !statement.contains(&column.written.to_lowercase())
+            {
+                continue;
+            }
+            let one = format!("Write {} for {}. ", column.name, in_quotes(&column.written));
+            if told.contains(&one) {
+                continue;
+            }
+            if told.len() + one.len() > MOST_HEADINGS_BYTES {
+                break;
+            }
+            told.push_str(&one);
+        }
+        (!told.is_empty()).then_some(told)
     }
 
     /// The names a statement can use, for a model whose statement failed:

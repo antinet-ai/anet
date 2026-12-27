@@ -168,6 +168,19 @@ fn a_failed_statement_is_told_the_names_of_its_tables_first() {
 }
 
 #[test]
+fn a_heading_used_as_a_name_is_told_with_the_name_to_write() {
+    let tables =
+        tables(&["Part no.;In stock;Store\nA1;3;Yard\nA2;4;Yard\nA3;5;Hall\nA4;6;Hall\nA5;7;Hall"]);
+    let told = |statement: &str| tables.headings_used_as_names(&json!({ "sql": statement }));
+    assert_eq!(
+        told("SELECT Store, SUM(In Stock) FROM table_1").unwrap(),
+        "Write in_stock for 'In stock'. "
+    );
+    assert_eq!(told("SELECT Store, SUM(in_stock) FROM table_1"), None);
+    assert_eq!(told("SELECT stores FROM table_1"), None);
+}
+
+#[test]
 fn a_reader_that_does_not_start_fails_the_call() {
     let limits = CallLimits {
         max_result_bytes: 4096,

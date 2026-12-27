@@ -35,6 +35,7 @@ const WHAT_ANSWERS_WITHOUT: &str =
 const CORRECT_THE_NAMES: &str = "Nothing was read. If one of the names below fits the question, \
     call query_table again now with it, written exactly so. If none does, say that the table \
     does not hold it. ";
+const CALL_IT_AGAIN: &str = "Nothing was read; call query_table again now with that corrected. ";
 const ANSWER_NOW: &str = "Answer the request now.";
 const NOT_NEEDED: &str = "This call did nothing, because a query was made beside it.";
 
@@ -257,17 +258,23 @@ impl Rounds {
         arguments: &Value,
         failure: &ReadFailure,
     ) -> String {
-        let next = match failure {
-            ReadFailure::Call(CallError::UnsettledColumn { .. }) => "",
-            ReadFailure::Call(CallError::Database(_)) => CORRECT_THE_NAMES,
-            _ => "Send a different statement. ",
+        let Some(tables) = &mut self.tables else {
+            return String::new();
         };
-        match &mut self.tables {
-            Some(tables) if tool.connection == THE_CONVERSATION => {
-                tables.note_failed(arguments);
-                format!(". {next}{}", tables.tables.names_for(arguments))
-            }
-            _ => String::new(),
+        if tool.connection != THE_CONVERSATION {
+            return String::new();
         }
+        tables.note_failed(arguments);
+        let next = match failure {
+            ReadFailure::Call(CallError::UnsettledColumn { .. }) => String::new(),
+            ReadFailure::Call(CallError::Database(_)) => {
+                match tables.tables.headings_used_as_names(arguments) {
+                    Some(headings) => format!("{headings}{CALL_IT_AGAIN}"),
+                    None => CORRECT_THE_NAMES.to_string(),
+                }
+            }
+            _ => "Send a different statement. ".to_string(),
+        };
+        format!(". {next}{}", tables.tables.names_for(arguments))
     }
 }
