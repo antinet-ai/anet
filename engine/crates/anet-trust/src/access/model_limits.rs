@@ -49,7 +49,30 @@ impl ServeSettings {
         }
     }
 
+    /// Whether the context is left to the model and the machine
+    /// (specs/0182, RFW-6).
+    pub fn context_follows_the_machine(&self) -> bool {
+        !self.exact_limits && self.context_tokens == Self::DEFAULT_CONTEXT_TOKENS
+    }
+
+    /// Whether the answer limit is left to the context.
+    pub fn answer_limit_follows_the_context(&self) -> bool {
+        !self.exact_limits && self.max_response_tokens == Self::DEFAULT_RESPONSE_TOKENS
+    }
+
+    /// The answer limit of a model served with `context_tokens`
+    /// (specs/0182, RFW-4).
+    pub fn answer_limit_in(&self, context_tokens: u32) -> u32 {
+        if self.answer_limit_follows_the_context() {
+            (context_tokens / 2).clamp(Self::DEFAULT_RESPONSE_TOKENS, Self::MAX_RESPONSE_TOKENS)
+        } else {
+            self.max_response_tokens
+        }
+    }
+
+    /// These limits as they are, whatever figures they hold.
     pub fn with_limits(mut self, limits: ModelLimits) -> Self {
+        self.exact_limits = true;
         self.context_tokens = limits.context_tokens;
         self.max_response_tokens = limits.max_response_tokens;
         self.max_messages = limits.max_messages;
@@ -57,10 +80,16 @@ impl ServeSettings {
         self
     }
 
-    /// The settings the model `name` is served with.
+    /// The settings the model `name` is served with. The one that explains
+    /// decisions stays loaded with its task, so it does not grow into the
+    /// memory others need (specs/0182, RFW-1).
     pub fn for_model(self, name: &str) -> Self {
         match self.model_limits.get(name).copied() {
             Some(limits) => self.with_limits(limits),
+            None if self.explanation_model.as_deref() == Some(name) => {
+                let limits = self.limits();
+                self.with_limits(limits)
+            }
             None => self,
         }
     }

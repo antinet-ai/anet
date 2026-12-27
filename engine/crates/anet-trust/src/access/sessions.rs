@@ -310,7 +310,13 @@ pub struct ServeSettings {
     #[serde(default)]
     pub allow_pull: bool,
     pub max_queue: u32,
+    /// At its default, and without `exact_limits`, the context follows the
+    /// model and the machine, and so does `max_response_tokens`
+    /// (specs/0182, RFW-6).
     pub context_tokens: u32,
+    /// Whether the two apply as they are also where they are the defaults.
+    #[serde(default)]
+    pub exact_limits: bool,
     pub device: ServeDevice,
     /// Whether the runtime's CPU backend may repack weights for speed, at
     /// the cost of a second copy of every repacked tensor (specs/0022,
@@ -507,11 +513,11 @@ fn prefix_park_seconds_default() -> u32 {
 }
 
 fn max_tools_default() -> u32 {
-    32
+    128
 }
 
 fn max_tool_calls_default() -> u32 {
-    4
+    16
 }
 
 fn max_offered_tools_default() -> u32 {
@@ -519,19 +525,19 @@ fn max_offered_tools_default() -> u32 {
 }
 
 fn max_image_bytes_default() -> u64 {
-    4 << 20
+    20 << 20
 }
 
 fn max_image_pixels_default() -> u64 {
-    4_000_000
+    16_000_000
 }
 
 fn max_audio_seconds_default() -> u32 {
-    30
+    600
 }
 
 fn max_media_per_request_default() -> u32 {
-    4
+    16
 }
 
 fn max_embedding_inputs_default() -> u32 {
@@ -539,11 +545,11 @@ fn max_embedding_inputs_default() -> u32 {
 }
 
 fn typed_max_import_bytes_default() -> u64 {
-    4 << 30
+    16 << 30
 }
 
 fn model_max_import_bytes_default() -> u64 {
-    64 << 30
+    1 << 40
 }
 
 fn max_network_connections_default() -> u32 {
@@ -558,6 +564,8 @@ impl ServeSettings {
     /// One connected tool and the tool that searches the others.
     const MIN_OFFERED_TOOLS: u32 = 2;
     pub const MAX_CONTEXT_TOKENS: u32 = 262_144;
+    pub const DEFAULT_CONTEXT_TOKENS: u32 = 4096;
+    pub const DEFAULT_RESPONSE_TOKENS: u32 = 2048;
     pub const MAX_TYPED_IMPORT_BYTES: u64 = 16 << 30;
     pub const MAX_MODEL_IMPORT_BYTES: u64 = 1 << 40;
     pub const MAX_TYPED_MODEL_ALLOWANCE_BYTES: u64 = 64 << 30;
@@ -741,17 +749,18 @@ impl TaskSettings {
 impl Default for ServeSettings {
     fn default() -> Self {
         Self {
-            max_request_bytes: 1 << 20,
-            max_messages: 64,
-            max_response_tokens: 2048,
-            max_schema_depth: 16,
-            max_schema_bytes: 64 << 10,
-            max_requests_per_session: 2,
-            max_loaded_models: 3,
+            max_request_bytes: 32 << 20,
+            max_messages: 4096,
+            max_response_tokens: Self::DEFAULT_RESPONSE_TOKENS,
+            max_schema_depth: 32,
+            max_schema_bytes: 512 << 10,
+            max_requests_per_session: 16,
+            max_loaded_models: 8,
             keep_alive_seconds: 7200,
             allow_pull: false,
-            max_queue: 16,
-            context_tokens: 4096,
+            max_queue: 64,
+            context_tokens: Self::DEFAULT_CONTEXT_TOKENS,
+            exact_limits: false,
             device: ServeDevice::Cpu,
             repack: true,
             cache_precision: CachePrecisionSetting::default(),

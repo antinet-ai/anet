@@ -4,8 +4,8 @@
 //! are left out and named instead of refused. A request to change settings
 //! is read by `Settings` itself, which refuses what it does not know.
 
-use super::sessions::Settings;
-use serde_json::{Map, Value};
+use super::sessions::{ServeSettings, Settings};
+use serde_json::{Map, Value, json};
 
 /// The settings that have no default when they are missing, so every
 /// release needs them in the file.
@@ -37,8 +37,35 @@ const MODEL_LIMITS: [&str; 4] = [
 ];
 const TASK_SETTINGS: [&str; 4] = ["threshold", "model_allowance_bytes", "device", "config"];
 
+/// Says that the file was written by a release with the defaults of
+/// specs/0182. It belongs to the file and is no setting (RFW-13).
+const MARK: &str = "limits_for_work";
+
+/// The defaults of the releases before the mark, which they wrote or could
+/// write into the file although nobody had chosen them.
+const EARLIER_DEFAULTS: [(&str, u64); 15] = [
+    ("max_request_bytes", 1 << 20),
+    ("max_messages", 64),
+    ("max_schema_depth", 16),
+    ("max_schema_bytes", 64 << 10),
+    ("max_requests_per_session", 2),
+    ("max_loaded_models", 3),
+    ("max_queue", 16),
+    ("max_tools", 32),
+    ("max_tool_calls", 4),
+    ("max_image_bytes", 4 << 20),
+    ("max_image_pixels", 4_000_000),
+    ("max_audio_seconds", 30),
+    ("max_media_per_request", 4),
+    ("typed_max_import_bytes", 4 << 30),
+    ("model_max_import_bytes", 64 << 30),
+];
+
 pub struct StoredSettings {
     pub settings: Settings,
+    /// The settings that held an earlier release's default and have this
+    /// release's now.
+    pub moved: Vec<&'static str>,
     /// The settings the file names and this release does not know.
     pub ignored: Vec<String>,
 }
@@ -55,6 +82,7 @@ pub fn to_bytes(settings: &Settings) -> Result<Vec<u8>, serde_json::Error> {
     // `serve`, already reduced, equals no default, so it always stays.
     if let (Some(written), Some(defaults)) = (written.as_object_mut(), defaults.as_object()) {
         leave_out_defaults(written, defaults, &ALWAYS_WRITTEN);
+        written.insert(MARK.to_string(), Value::Bool(true));
     }
     serde_json::to_vec_pretty(&written)
 }
@@ -73,6 +101,9 @@ pub fn from_bytes(bytes: &[u8]) -> Result<StoredSettings, serde_json::Error> {
     let known = serde_json::to_value(Settings::default())?;
     let mut stored: Value = serde_json::from_slice(bytes)?;
     let mut ignored = Vec::new();
+    let is_marked = stored
+        .as_object_mut()
+        .is_some_and(|stored| stored.remove(MARK).is_some());
     if let (Some(stored), Some(known)) = (stored.as_object_mut(), known.as_object()) {
         take_unknown(stored, "", |name| known.contains_key(name), &mut ignored);
     }
@@ -92,10 +123,41 @@ pub fn from_bytes(bytes: &[u8]) -> Result<StoredSettings, serde_json::Error> {
     if let Some(tasks) = stored.get_mut("tasks") {
         take_unknown_of_each(tasks, "tasks", &TASK_SETTINGS, &mut ignored);
     }
+    let moved = match object_in(&mut stored, "serve") {
+        Some(serve) if !is_marked => move_earlier_defaults(serve),
+        _ => Vec::new(),
+    };
+    let mut settings: Settings = serde_json::from_value(stored)?;
+    if !is_marked {
+        keep_schemas_within_a_request(&mut settings.serve);
+    }
     Ok(StoredSettings {
-        settings: serde_json::from_value(stored)?,
+        settings,
+        moved,
         ignored,
     })
+}
+
+/// RFW-13: what holds an earlier release's default takes this one's.
+fn move_earlier_defaults(serve: &mut Map<String, Value>) -> Vec<&'static str> {
+    let defaults = json!(ServeSettings::default());
+    EARLIER_DEFAULTS
+        .into_iter()
+        .filter(|(name, earlier)| {
+            let holds_it = serve.get(*name) == Some(&json!(earlier));
+            if holds_it {
+                serve.insert((*name).to_string(), defaults[*name].clone());
+            }
+            holds_it
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// A site that takes smaller requests than a tool set may now be large
+/// would otherwise not open any more.
+fn keep_schemas_within_a_request(serve: &mut ServeSettings) {
+    serve.max_schema_bytes = serve.max_schema_bytes.min(serve.max_request_bytes);
 }
 
 fn object_in<'a>(value: &'a mut Value, name: &str) -> Option<&'a mut Map<String, Value>> {
@@ -176,7 +238,7 @@ mod tests {
         let settings = written(&Settings::default());
         assert_eq!(
             names(&settings),
-            ALWAYS_WRITTEN.into_iter().chain(["serve"]).collect()
+            ALWAYS_WRITTEN.into_iter().chain(["serve", MARK]).collect()
         );
         assert_eq!(
             names(&settings["serve"]),
@@ -214,6 +276,7 @@ mod tests {
             let read = from_bytes(&to_bytes(&settings).unwrap()).unwrap();
             assert_eq!(read.settings, settings);
             assert!(read.ignored.is_empty());
+            assert!(read.moved.is_empty());
         }
     }
 
@@ -250,5 +313,53 @@ mod tests {
         assert!(read.ignored.is_empty());
         assert!(from_bytes(b"[]").is_err());
         assert!(from_bytes(b"{}").is_err());
+    }
+
+    fn of_an_earlier_release() -> Value {
+        let mut stored = serde_json::to_value(Settings::default()).unwrap();
+        for (name, earlier) in EARLIER_DEFAULTS {
+            stored["serve"][name] = json!(earlier);
+        }
+        stored
+    }
+
+    fn read(stored: &Value) -> StoredSettings {
+        from_bytes(&serde_json::to_vec(stored).unwrap()).unwrap()
+    }
+
+    /// RFW-13 (specs/0182).
+    #[test]
+    fn a_file_without_the_mark_leaves_the_earlier_defaults() {
+        let names = EARLIER_DEFAULTS.map(|(name, _)| name);
+        let opened = read(&of_an_earlier_release());
+        assert_eq!(opened.settings, Settings::default());
+        assert_eq!(opened.moved, names);
+
+        let mut chosen = of_an_earlier_release();
+        chosen["serve"]["max_messages"] = json!(65);
+        chosen["serve"]["context_tokens"] = json!(8192);
+        let opened = read(&chosen);
+        assert_eq!(opened.settings.serve.max_messages, 65);
+        assert_eq!(opened.settings.serve.context_tokens, 8192);
+        assert!(!opened.moved.contains(&"max_messages"));
+    }
+
+    #[test]
+    fn an_earlier_default_chosen_now_stays() {
+        let mut settings = Settings::default();
+        settings.serve.max_messages = 64;
+        settings.serve.max_tools = 32;
+        let opened = from_bytes(&to_bytes(&settings).unwrap()).unwrap();
+        assert_eq!(opened.settings, settings);
+        assert!(opened.moved.is_empty());
+    }
+
+    #[test]
+    fn a_site_that_takes_small_requests_still_opens() {
+        let mut stored = of_an_earlier_release();
+        stored["serve"]["max_request_bytes"] = json!(256 << 10);
+        let opened = read(&stored).settings;
+        assert_eq!(opened.serve.max_schema_bytes, 256 << 10);
+        opened.validate().unwrap();
     }
 }

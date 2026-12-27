@@ -187,6 +187,14 @@ impl From<AccessError> for LoginFailure {
     }
 }
 
+/// What opening the settings file changed, for the log.
+struct OpenedSettings {
+    /// Those now at this release's defaults (specs/0182, RFW-13).
+    moved: Vec<&'static str>,
+    /// Those this release does not know (specs/0158, SRB-2).
+    ignored: Vec<String>,
+}
+
 pub struct AccessControl {
     store: store::AccessStore,
     site_key: SiteKey,
@@ -352,11 +360,14 @@ impl AccessControl {
     pub fn open(config: AccessConfig) -> Result<Arc<Self>, AccessError> {
         let log = Arc::clone(&config.log);
         match Self::open_unrecorded(config) {
-            Ok((control, ignored_settings)) => {
+            Ok((control, OpenedSettings { moved, ignored })) => {
                 let mut event = SecurityEvent::new(SecurityEventKind::AccessStoreOpened, SOURCE)
                     .display_field("directory", control.store.directory().display());
-                if !ignored_settings.is_empty() {
-                    event = event.field("ignored_settings", ignored_settings.join(", "));
+                if !ignored.is_empty() {
+                    event = event.field("ignored_settings", ignored.join(", "));
+                }
+                if !moved.is_empty() {
+                    event = event.field("settings_at_new_defaults", moved.join(", "));
                 }
                 control.record(event)?;
                 Ok(control)
@@ -375,9 +386,7 @@ impl AccessControl {
         }
     }
 
-    /// The store and the stored settings this release does not know
-    /// (specs/0158, SRB-2).
-    fn open_unrecorded(config: AccessConfig) -> Result<(Arc<Self>, Vec<String>), AccessError> {
+    fn open_unrecorded(config: AccessConfig) -> Result<(Arc<Self>, OpenedSettings), AccessError> {
         let engine = PolicyEngine::new()?;
         let pepper = config.site_key.derive_bytes(PEPPER_INFO)?;
         let tag_key = config.site_key.derive_hmac_key(TAG_KEY_INFO)?;
@@ -400,13 +409,16 @@ impl AccessControl {
                 }
             })?;
         let policies = engine.combine(&site_policy_text)?;
-        let stored_settings::StoredSettings { settings, ignored } =
-            stored_settings::from_bytes(&store.read(store::SETTINGS_FILE)?).map_err(|error| {
-                AccessError::MalformedStore {
-                    file: store::SETTINGS_FILE,
-                    reason: error.to_string(),
-                }
-            })?;
+        let stored_settings::StoredSettings {
+            settings,
+            moved,
+            ignored,
+        } = stored_settings::from_bytes(&store.read(store::SETTINGS_FILE)?).map_err(|error| {
+            AccessError::MalformedStore {
+                file: store::SETTINGS_FILE,
+                reason: error.to_string(),
+            }
+        })?;
         settings.validate()?;
         let bindings = if store.exists(store::BINDINGS_FILE)? {
             BindingTable::from_bytes(&store.read(store::BINDINGS_FILE)?).map_err(|reason| {
@@ -469,7 +481,7 @@ impl AccessControl {
                 site_signing_public_keys,
             }),
         });
-        Ok((control, ignored))
+        Ok((control, OpenedSettings { moved, ignored }))
     }
 
     pub fn directory(&self) -> &Path {
