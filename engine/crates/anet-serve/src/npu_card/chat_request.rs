@@ -6,7 +6,7 @@ use super::chat::WorkerAbilities;
 use super::failed;
 use crate::errors::ServeError;
 use anet_decide::elsewhere::ElsewhereError;
-use anet_explain::chat::{CompletionRequest, Message, Role};
+use anet_explain::chat::{CompletionRequest, Role};
 use anet_explain::tokenizer::{MediaItem, MediaKind, Tokenizer};
 use anet_explain::tool_conversation::ToolConversation;
 use anet_worker_protocol::{Frame, GeneratedCall, GenerationSettings, ToWorker};
