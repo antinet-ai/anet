@@ -110,6 +110,35 @@ async fn the_card_calls_tools_on_every_route() {
     assert_eq!(item["type"], "function_call", "{body}");
     assert_eq!(item["name"], "read_tag");
 
+    // Calls beyond the limit are left out, and the rest is the answer (specs/0180, CAR-9).
+    for (allows, wanted) in [(None, 4), (Some(true), 4), (Some(false), 1)] {
+        let mut often = chat_body(READ_TAG_OFTEN);
+        often["tools"] = read_tag_tool();
+        if let Some(allows) = allows {
+            often["parallel_tool_calls"] = allows.into();
+        }
+        let (status, body) = connection
+            .request("POST", "/v1/chat/completions", Some(often.clone()))
+            .await;
+        assert_eq!(status, 200, "{body}");
+        let choice = &body["choices"][0];
+        let calls = choice["message"]["tool_calls"].as_array().unwrap();
+        assert_eq!(calls.len(), wanted, "{allows:?}");
+        assert_eq!(choice["finish_reason"], "tool_calls");
+        assert_eq!(body["usage"]["completion_tokens"], 9);
+
+        let chunks =
+            common::sse_chunks(&streamed(&mut connection, "/v1/chat/completions", often).await);
+        let choices = || chunks.iter().filter_map(|chunk| chunk["choices"].get(0));
+        let streamed_calls: usize = choices()
+            .filter_map(|choice| choice["delta"]["tool_calls"].as_array())
+            .flatten()
+            .filter(|call| call["id"].is_string())
+            .count();
+        assert_eq!(streamed_calls, wanted, "{allows:?}");
+        assert!(choices().any(|choice| choice["finish_reason"] == "tool_calls"));
+    }
+
     // A call to a tool the request did not give is refused, never passed on (CTC-3).
     let mut stranger = chat_body(CALL_A_STRANGER);
     stranger["tools"] = read_tag_tool();

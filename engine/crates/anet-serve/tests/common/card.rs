@@ -39,6 +39,9 @@ pub const PROMPT_TOKENS_PER_MESSAGE: u32 = 11;
 pub const DIE: &str = "die";
 /// The user messages on which the stub, given tools, calls `read_tag`, or a tool it was not given.
 pub const READ_TAG: &str = "Read PT-101.";
+/// The user message on which the stub, given tools, writes `CALLS_AT_ONCE` calls.
+pub const READ_TAG_OFTEN: &str = "Read PT-101 again and again.";
+pub const CALLS_AT_ONCE: usize = 6;
 /// The bundle the stub loads as a vision-language model, and the frame it reports for it.
 pub const VISION_MODEL: &str = "vision-model";
 pub const SPEECH_MODEL: &str = "speech-model";
@@ -157,6 +160,9 @@ pub fn stub_worker() {
                 };
                 let tool_calls = match last["content"].as_str() {
                     Some(READ_TAG) if !tools.is_empty() => call("read_tag"),
+                    Some(READ_TAG_OFTEN) if !tools.is_empty() => {
+                        call("read_tag").repeat(CALLS_AT_ONCE)
+                    }
                     Some(CALL_A_STRANGER) if !tools.is_empty() => call("open_every_valve"),
                     _ => Vec::new(),
                 };
