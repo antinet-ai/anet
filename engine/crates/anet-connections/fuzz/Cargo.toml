@@ -26,6 +26,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "conversation_tables"
+path = "fuzz_targets/conversation_tables.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "program_messages"
 path = "fuzz_targets/program_messages.rs"
 test = false

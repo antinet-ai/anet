@@ -20,6 +20,9 @@ const LEAST_DESCRIPTION_BYTES: usize = 4096;
 /// The part of the context a table's description may take where that is more.
 const DESCRIPTION_PART_OF_CONTEXT: usize = 16;
 
+/// How often the prompt is counted to find the columns whose text is refused.
+const MOST_SEARCHES_FOR_REFUSED_TEXT: u32 = 64;
+
 const WHAT_ANSWERS_WITHOUT: &str =
     "Call this instead when the request is not about what the table holds.";
 const ANSWER_NOW: &str = "Answer the request now.";
@@ -119,7 +122,9 @@ impl Rounds {
                 return Ok(());
             }
             if self.takes_tables(&tables.showing_text_of(|_| false))? {
-                let refused = self.columns_with_refused_text(&tables, 0..tables.column_count())?;
+                let mut searches_left = MOST_SEARCHES_FOR_REFUSED_TEXT;
+                let all = 0..tables.column_count();
+                let refused = self.columns_with_refused_text(&tables, all, &mut searches_left)?;
                 let shown = tables.showing_text_of(|column| !refused.contains(&column));
                 if !self.takes_tables(&shown)? {
                     self.takes_tables(&tables.showing_text_of(|_| false))?;
@@ -140,12 +145,18 @@ impl Rounds {
     }
 
     /// The columns whose text the model may not be shown in a tool, such as
-    /// text that spells the start of a call.
+    /// text that spells the start of a call. Where the searches run out,
+    /// those not looked at count as refused.
     fn columns_with_refused_text(
         &mut self,
         tables: &ConversationTables,
         columns: Range<usize>,
+        searches_left: &mut u32,
     ) -> Result<BTreeSet<usize>, ServeError> {
+        if *searches_left == 0 {
+            return Ok(columns.collect());
+        }
+        *searches_left -= 1;
         if self.takes_tables(&tables.showing_text_of(|column| columns.contains(&column)))? {
             return Ok(BTreeSet::new());
         }
@@ -153,8 +164,9 @@ impl Rounds {
             return Ok(columns.collect());
         }
         let middle = columns.start + columns.len() / 2;
-        let mut refused = self.columns_with_refused_text(tables, columns.start..middle)?;
-        refused.extend(self.columns_with_refused_text(tables, middle..columns.end)?);
+        let (first, second) = (columns.start..middle, middle..columns.end);
+        let mut refused = self.columns_with_refused_text(tables, first, searches_left)?;
+        refused.extend(self.columns_with_refused_text(tables, second, searches_left)?);
         Ok(refused)
     }
 

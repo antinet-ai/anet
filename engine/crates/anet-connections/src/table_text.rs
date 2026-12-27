@@ -12,7 +12,7 @@ const MARKDOWN_BAR: char = '|';
 const SEPARATORS: [u8; 3] = [b'\t', b';', b','];
 
 /// A table as it stands in the text: its header, and rows of as many cells.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct TableText {
     /// `None` in Markdown.
     separator: Option<u8>,

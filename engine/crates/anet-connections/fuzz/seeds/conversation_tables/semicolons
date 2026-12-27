@@ -1,0 +1,7 @@
+Site;Date;State;Cost;Weight
+Izmir;03.04.2026;open;€3,10;1,234
+Ankara;13.04.2026;open;€4,20;2,345
+Van;14.04.2026;;;3,456
+Rize;15.04.2026;open;€1,00;1,234
+Mus;16.04.2026;open;€2,00;1,234
+Total;;;€10,30;

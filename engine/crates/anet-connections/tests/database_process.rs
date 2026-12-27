@@ -231,12 +231,18 @@ fn a_query_over_a_table_ends_in_time_and_within_its_memory() {
         stop: StopSignal::after(Duration::from_millis(500)),
         deaths: ProgramDeaths::default(),
     };
-    assert_eq!(query_visits(ENDLESS, &in_a_moment), Err(CallError::TimedOut));
+    assert_eq!(
+        query_visits(ENDLESS, &in_a_moment),
+        Err(CallError::TimedOut)
+    );
     let hoard = "WITH RECURSIVE n(i, blob) AS (
                      SELECT 1, hex(printf('%.*c', 1000000, 'x'))
                      UNION ALL SELECT i + 1, blob || i FROM n WHERE i < 400
                  ) SELECT count(*) FROM (SELECT blob FROM n ORDER BY blob DESC, i)";
-    assert_eq!(query_visits(hoard, &limits(4096)), Err(CallError::TooMuchWork));
+    assert_eq!(
+        query_visits(hoard, &limits(4096)),
+        Err(CallError::TooMuchWork)
+    );
 }
 
 #[test]
@@ -248,7 +254,10 @@ fn a_table_is_not_read_without_its_process() {
     });
     for executable in [PathBuf::from("/no/such/program"), nonsense] {
         let outcome = tables_read_by(executable).call(&json!({ "sql": "SELECT 1" }), &limits(4096));
-        assert!(matches!(outcome, Err(CallError::ReaderFailed(_))), "{outcome:?}");
+        assert!(
+            matches!(outcome, Err(CallError::ReaderFailed(_))),
+            "{outcome:?}"
+        );
     }
 }
 
@@ -275,7 +284,10 @@ fn the_process_that_reads_a_table_opens_no_file() {
             {
                 break process.to_string();
             }
-            assert!(started.elapsed() < Duration::from_secs(20), "it never started");
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "it never started"
+            );
             std::thread::sleep(Duration::from_millis(50));
         };
         let open: Vec<String> = if cfg!(target_os = "linux") {

@@ -9,7 +9,8 @@ use crate::table_text::{TableText, tables_in};
 use crate::table_total::last_row_is_a_total;
 use crate::table_values::{ColumnKind, ReadColumn, is_empty, reads_as_value};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashSet};
 
 pub const QUERY_TABLE_TOOL: &str = "query_table";
 
@@ -62,17 +63,18 @@ impl FoundTables {
     /// Finds and reads the tables of these texts. A table that stands there
     /// twice is taken once.
     pub fn in_texts<'text>(texts: impl IntoIterator<Item = &'text str>) -> Self {
-        let mut found: Vec<TableText> = Vec::new();
-        for text in texts {
-            for table in tables_in(text) {
-                if table.header.len() <= MOST_COLUMNS && !found.contains(&table) {
-                    found.push(table);
-                }
-            }
-        }
+        let found: Vec<TableText> = texts
+            .into_iter()
+            .flat_map(tables_in)
+            .filter(|table| table.header.len() <= MOST_COLUMNS)
+            .collect();
+        let mut seen = HashSet::new();
+        let is_first: Vec<bool> = found.iter().map(|table| seen.insert(table)).collect();
         Self(
             found
                 .into_iter()
+                .zip(is_first)
+                .filter_map(|(table, is_first)| is_first.then_some(table))
                 .enumerate()
                 .map(|(place, text)| Table::read(format!("table_{}", place + 1), text))
                 .collect(),
@@ -306,15 +308,32 @@ impl ConversationTables {
         tables
     }
 
-    /// The tables without the one that takes the most room to describe, or
-    /// `None` where none is left.
+    /// The tables without those that take the most room to describe, an
+    /// eighth of it at least, or `None` where none is left. One at a time
+    /// would take too long with thousands of small ones.
     pub fn without_the_largest(mut self) -> Option<Self> {
-        let (largest, _) = self
+        let sizes: Vec<usize> = self
             .tables
             .iter()
-            .enumerate()
-            .max_by_key(|(_, table)| table.description(self.most_description_bytes).len())?;
-        self.tables.remove(largest);
+            .map(|table| table.description(self.most_description_bytes).len())
+            .collect();
+        let mut by_size: Vec<usize> = (0..sizes.len()).collect();
+        by_size.sort_by_key(|&place| Reverse(sizes[place]));
+        let to_free = sizes.iter().sum::<usize>().div_ceil(8);
+        let mut freed = 0;
+        let left_out: HashSet<usize> = by_size
+            .into_iter()
+            .take_while(|&place| {
+                let is_needed = freed < to_free;
+                freed += sizes[place];
+                is_needed
+            })
+            .collect();
+        let mut place = 0;
+        self.tables.retain(|_| {
+            place += 1;
+            !left_out.contains(&(place - 1))
+        });
         (!self.tables.is_empty()).then_some(self)
     }
 

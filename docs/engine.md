@@ -113,9 +113,29 @@ Sources:
 - A model only ever reads. In a folder it searches and reads text files, never hidden files and never through a link that leads out. In a database it lists the tables and runs one reading query at a time, in a process of its own that can reach nothing but that database.
 - An answer that read something carries `evidence`, which the engine writes from the calls it ran and never from what the model says: the connection, the call, the file and lines or the query and row count, and a SHA-256 of what the model was given. It is on the answer object, and in a stream on the chunk with the finish reason (`/v1/chat/completions`), on `message_delta` (`/v1/messages`), in `response.completed` (`/v1/responses`) or on the object with `done` (`/api/chat`).
 - A request that brings its own tools, sets `tool_choice` to `none` or asks for a response format is answered without connections, so an app that runs its own tools works as before.
-- Connections need a model with a tool format of its own, which `anet show <model>` states. An answer may take eight rounds of look-ups and two minutes for them together, and then the model answers from what it has.
+- Connections need a model with a tool format of its own, which `anet show <model>` states. An answer may take sixteen rounds of look-ups and five minutes for them together, and then the model answers from what it has.
 - With many connections a request offers the model eight tools at most, the ones that fit the question and one that searches the rest (`serve.max_offered_tools`).
 - The security log records every connection added, changed and removed, and every look-up with its caller, size, time and outcome, with digests in place of what was asked and read.
+
+## Questions over a table
+
+Paste a table into a message and ask about it. The engine finds the table, and the model answers with a query that the database works out, so that counts, sums and comparisons do not rest on a small model reading rows. Nothing has to be connected, and the app needs no change.
+
+```
+Site;Date;Cost
+Izmir;03.04.2026;€3.10
+Ankara;13.04.2026;€4.20
+...
+
+What did we spend after 10 April, and at which site the most?
+```
+
+- **What counts as a table.** At least six lines, a header and five rows, with the same number of columns, separated by tabs, semicolons or commas or written in Markdown. Every column needs a name of its own. A table with a line that does not fit, or whose rows go on behind a blank line, is left as text, because a figure from a part of a table would be wrong. The message itself is never changed.
+- **How columns are read.** A column holds numbers or dates only when every value in it does, and a shared sign such as `€` or `%` is left out. Dates become `YYYY-MM-DD`, and `-` and `n/a` count as empty. Numbers with a leading zero stay text. Where a column could be read in two ways, such as `1,234` or `03/04/2026` throughout, the model is told that it cannot be used and does not guess. A last row that adds up the others is left out of the query.
+- **When it applies.** The model needs a tool format of its own, which `anet show <model>` states, and room in its context for the table and its description. How large a table may be, and how many there may be, follows from that context. A request that brings its own tools, sets `tool_choice` to `none` or asks for a response format is answered from the text as before.
+- **What you can check.** The answer carries `evidence` as it does with a connection, under the name `this conversation`: each statement, the number of rows it gave, and `totals_left_out` where a row of totals was not counted. A model can still write a wrong question, so read the statement where a figure matters.
+- **Where it runs.** Each statement runs in a process of its own that holds the table in memory, opens no database and writes no file. The security log records each query with digests and never a cell.
+- `serve.query_tables` set to `false` (`PUT /v1/settings`) switches it off for the site.
 
 ## Coding agents
 

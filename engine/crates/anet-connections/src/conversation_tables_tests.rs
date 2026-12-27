@@ -69,6 +69,23 @@ fn the_table_that_takes_the_most_room_goes_first() {
 }
 
 #[test]
+fn thousands_of_tables_are_left_out_in_a_few_steps() {
+    let texts: Vec<String> = (0..5000)
+        .map(|place| format!("a{place},b\n1,2\n1,3\n1,4\n1,5\n1,6"))
+        .collect();
+    let started = std::time::Instant::now();
+    let mut left = tables_within(&[&texts.join("\n\n")], 4096);
+    let mut counts = Vec::new();
+    while let Some(tables) = left {
+        counts.push(tables.column_count() / 2);
+        left = tables.without_the_largest();
+    }
+    assert_eq!(counts[0], 5000);
+    assert!(counts.len() < 80, "{} steps", counts.len());
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+#[test]
 fn a_long_value_or_name_is_cut_to_one_line() {
     let long = "x".repeat(100);
     let text = format!("Name;\"No\nte\"\n{long};\"a\nb\"\nb;c\nc;d\nd;e\ne;f");

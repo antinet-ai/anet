@@ -115,10 +115,9 @@ impl ConnectedAnswer {
         } else {
             UsableTools::default()
         };
-        let tables = FoundTables::in_texts(request.texts.iter().map(String::as_str));
         let question = first_question(&request.conversation).to_string();
         let offer = ToolOffer::new(&tools, &question, request.most_offered_tools);
-        if offer.is_empty() && tables.is_empty() {
+        if offer.is_empty() && request.texts.is_empty() {
             return Ok(None);
         }
         let answer_reserve = request
@@ -146,6 +145,11 @@ impl ConnectedAnswer {
             drafts,
         };
         if !rounds.is_answered_without_tools() {
+            return Ok(None);
+        }
+        // After the count, so that no more text is searched than the model can read.
+        let tables = FoundTables::in_texts(request.texts.iter().map(String::as_str));
+        if offer.is_empty() && tables.is_empty() {
             return Ok(None);
         }
         if !tables.is_empty() {

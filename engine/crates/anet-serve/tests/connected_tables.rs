@@ -280,10 +280,16 @@ async fn a_model_that_cannot_be_held_to_a_call_is_offered_the_query_freely() {
         let (status, _, bytes) = operator.raw("POST", CHAT, Some(body)).await;
         let text = String::from_utf8(bytes.to_vec()).unwrap();
         assert_eq!(status, 200, "{text}");
-        assert!(text.contains("There are 25.") && text.contains("evidence"), "{text}");
+        assert!(
+            text.contains("There are 25.") && text.contains("evidence"),
+            "{text}"
+        );
         let prompts = lab.engine.tool_prompts();
         assert_eq!(prompts[0].choice, ToolChoice::Auto);
-        assert_eq!(names_of(&prompts[0].tools), ["query_table", "answer_without_table"]);
+        assert_eq!(
+            names_of(&prompts[0].tools),
+            ["query_table", "answer_without_table"]
+        );
     }
     lab.running.stop().await;
 }
