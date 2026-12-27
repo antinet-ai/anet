@@ -152,18 +152,17 @@ pub fn stub_worker() {
                     continue;
                 }
                 // A model that calls a tool writes no content the chat library lets through.
-                let call = |name: &str| {
-                    vec![GeneratedCall {
+                let calls = |name: &str, count: usize| {
+                    let call = GeneratedCall {
                         name: name.to_string(),
                         arguments: r#"{"tag":"PT-101"}"#.to_string(),
-                    }]
+                    };
+                    vec![call; count]
                 };
                 let tool_calls = match last["content"].as_str() {
-                    Some(READ_TAG) if !tools.is_empty() => call("read_tag"),
-                    Some(READ_TAG_OFTEN) if !tools.is_empty() => {
-                        call("read_tag").repeat(CALLS_AT_ONCE)
-                    }
-                    Some(CALL_A_STRANGER) if !tools.is_empty() => call("open_every_valve"),
+                    Some(READ_TAG) if !tools.is_empty() => calls("read_tag", 1),
+                    Some(READ_TAG_OFTEN) if !tools.is_empty() => calls("read_tag", CALLS_AT_ONCE),
+                    Some(CALL_A_STRANGER) if !tools.is_empty() => calls("open_every_valve", 1),
                     _ => Vec::new(),
                 };
                 if !tool_calls.is_empty() {
