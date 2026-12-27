@@ -20,12 +20,11 @@ pub const READ_DATABASE_COMMAND: &str = "read-database";
 /// The role in which it keeps a connected program, which is not for people
 /// either.
 pub const KEEP_PROGRAM_COMMAND: &str = "keep-program";
-/// The part of the engine's memory one connected program may use, and the
-/// bounds of that.
-const PROGRAM_PART_OF_MEMORY: u64 = 4;
+/// The part of the engine's memory, and of the machine's cores, one
+/// connected program may use, and the least of each (specs/0182, RFW-12).
+const PROGRAM_PART: u64 = 4;
 const LEAST_PROGRAM_BYTES: u64 = 256 << 20;
-const MOST_PROGRAM_BYTES: u64 = 2 << 30;
-const PROGRAM_CPU_PERCENT: u32 = 100;
+const PERCENT_OF_ONE_CORE: u32 = 100;
 
 pub fn database_reader() -> Result<HelperProgram, CliError> {
     this_executable_as(READ_DATABASE_COMMAND)
@@ -42,9 +41,10 @@ pub fn program_cap(engine_memory_bytes: u64) -> Option<ProgramCap> {
         return None;
     }
     let cap = ProgramCap {
-        memory_bytes: (engine_memory_bytes / PROGRAM_PART_OF_MEMORY)
-            .clamp(LEAST_PROGRAM_BYTES, MOST_PROGRAM_BYTES),
-        cpu_percent: PROGRAM_CPU_PERCENT,
+        memory_bytes: program_memory_bytes(engine_memory_bytes),
+        cpu_percent: program_cpu_percent(
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+        ),
     };
     if cap.is_possible() {
         return Some(cap);
@@ -54,6 +54,15 @@ pub fn program_cap(engine_memory_bytes: u64) -> Option<ProgramCap> {
          has no service manager that can set one"
     );
     None
+}
+
+fn program_memory_bytes(engine_memory_bytes: u64) -> u64 {
+    (engine_memory_bytes / PROGRAM_PART).max(LEAST_PROGRAM_BYTES)
+}
+
+fn program_cpu_percent(cores: usize) -> u32 {
+    let cores = u32::try_from(cores).unwrap_or(1);
+    (cores.saturating_mul(PERCENT_OF_ONE_CORE) / PROGRAM_PART as u32).max(PERCENT_OF_ONE_CORE)
 }
 
 fn this_executable_as(role: &str) -> Result<HelperProgram, CliError> {
@@ -324,5 +333,15 @@ mod tests {
             Some(json!(["mira", "tablet"]))
         );
         assert!(wanted_users(&names(&["mira", "everyone"])).is_err());
+    }
+
+    /// RFW-12 (specs/0182).
+    #[test]
+    fn a_connected_program_has_a_quarter_of_the_machine_and_no_less_than_it_needs() {
+        assert_eq!(program_memory_bytes(96 << 30), 24 << 30);
+        assert_eq!(program_memory_bytes(512 << 20), 256 << 20);
+        assert_eq!(program_cpu_percent(32), 800);
+        assert_eq!(program_cpu_percent(6), 150);
+        assert_eq!(program_cpu_percent(2), 100);
     }
 }
