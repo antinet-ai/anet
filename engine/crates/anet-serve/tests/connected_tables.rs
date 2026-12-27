@@ -317,7 +317,14 @@ async fn a_statement_that_failed_is_explained_and_not_run_again() {
     let told = prompts[1].messages.last().unwrap()["content"]
         .as_str()
         .unwrap();
-    assert!(told.contains("no such column: missing. Send a different statement. There is table_1"));
+    assert!(
+        told.contains("no such column: missing. Nothing was read"),
+        "{told}"
+    );
+    assert!(
+        told.contains("does not hold it. There is table_1"),
+        "{told}"
+    );
     let second = &prompts[2];
     let result = second.messages.last().unwrap()["content"].as_str().unwrap();
     assert!(result.contains("failed before"), "{result}");

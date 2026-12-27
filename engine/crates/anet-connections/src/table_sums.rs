@@ -1,10 +1,14 @@
 //! `sum`, `total` and `avg` over the tables of a conversation (specs/0186). The database's own
-//! read the text `1,200 lb` as 1 and add that up without a word; these refuse it.
+//! read the text `1,200 lb` as 1 and add that up without a word; these refuse it. Theirs also
+//! give a whole number, so that a sum of 15 divided by a count of 40 is 0; this one divides.
 
 use crate::table_values::one_line;
 use rusqlite::functions::{Aggregate, Context, FunctionFlags, WindowAggregate};
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, Error, Result};
+
+/// Up to here a decimal number holds every whole number exactly.
+const MOST_EXACT_AS_DECIMAL: i128 = 1 << 53;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Function {
@@ -102,6 +106,9 @@ impl RunningSum {
             _ if self.values == 0 => Value::Null,
             Function::Average => Value::Real(self.as_decimal() / self.values as f64),
             Function::Sum if self.decimals > 0 => Value::Real(self.as_decimal()),
+            Function::Sum if self.whole.abs() <= MOST_EXACT_AS_DECIMAL => {
+                Value::Real(self.whole as f64)
+            }
             Function::Sum => {
                 Value::Integer(i64::try_from(self.whole).map_err(|_| failed(NoSum::TooLarge))?)
             }
@@ -241,9 +248,28 @@ mod tests {
             "SELECT avg(n) OVER (ORDER BY rowid ROWS 1 PRECEDING) FROM t WHERE rowid < 4",
         ] {
             let [theirs, ours] = both(select);
-            assert!(theirs.is_ok(), "{select}: {theirs:?}");
-            assert_eq!(theirs, ours, "{select}");
+            let as_decimals = |values: Result<Vec<Value>, String>| -> Vec<Option<f64>> {
+                values
+                    .unwrap_or_else(|error| panic!("{select}: {error}"))
+                    .into_iter()
+                    .map(|value| match value {
+                        Value::Integer(number) => Some(number as f64),
+                        Value::Real(number) => Some(number),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            assert_eq!(as_decimals(theirs), as_decimals(ours), "{select}");
         }
+    }
+
+    #[test]
+    fn a_sum_divides_without_loss_and_stays_exact_where_it_is_large() {
+        let [theirs, ours] = both("SELECT sum(g = 'a') / count(*) FROM t WHERE rowid < 4");
+        assert_eq!(theirs.unwrap(), [Value::Integer(0)]);
+        assert_eq!(ours.unwrap(), [Value::Real(2.0 / 3.0)]);
+        let [_, ours] = both("SELECT sum(n) FROM t");
+        assert_eq!(ours.unwrap(), [Value::Integer(9_007_199_254_740_996)]);
     }
 
     #[test]

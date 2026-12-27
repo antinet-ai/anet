@@ -206,7 +206,7 @@ impl Rounds {
             Err(failure) => {
                 let mut why = format!("The call failed: {failure}");
                 why.truncate(why.floor_char_boundary(MOST_FAILURE_BYTES));
-                let help = self.help_after_failure(tool, &asked.call.arguments);
+                let help = self.help_after_failure(tool, &asked.call.arguments, &failure);
                 Ok(Answered {
                     text: format!("{why}{help}"),
                     result: Err(why),

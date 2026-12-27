@@ -8,7 +8,9 @@ use super::rounds::{AskedCall, NotRun, Rounds};
 use crate::api::types::ApiMessage;
 use crate::connections::{ReadFailure, THE_CONVERSATION};
 use crate::errors::ServeError;
-use anet_connections::{CallLimits, CallResult, ConnectedTool, ConversationTables, FoundTables};
+use anet_connections::{
+    CallError, CallLimits, CallResult, ConnectedTool, ConversationTables, FoundTables,
+};
 use anet_explain::tool_conversation::ToolCall;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -28,6 +30,11 @@ const MOST_SEARCHES_FOR_REFUSED_TEXT: u32 = 64;
 
 const WHAT_ANSWERS_WITHOUT: &str =
     "Call this instead when the request is not about what the table holds.";
+/// A small model took its own misspelt name for a column that is not there,
+/// and told the person so.
+const CORRECT_THE_NAMES: &str = "Nothing was read. If one of the names below fits the question, \
+    call query_table again now with it, written exactly so. If none does, say that the table \
+    does not hold it. ";
 const ANSWER_NOW: &str = "Answer the request now.";
 const NOT_NEEDED: &str = "This call did nothing, because a query was made beside it.";
 
@@ -244,14 +251,21 @@ impl Rounds {
     }
 
     /// What a model needs beside the reason to write a better statement.
-    pub(super) fn help_after_failure(&mut self, tool: &OfferedTool, arguments: &Value) -> String {
+    pub(super) fn help_after_failure(
+        &mut self,
+        tool: &OfferedTool,
+        arguments: &Value,
+        failure: &ReadFailure,
+    ) -> String {
+        let next = match failure {
+            ReadFailure::Call(CallError::UnsettledColumn { .. }) => "",
+            ReadFailure::Call(CallError::Database(_)) => CORRECT_THE_NAMES,
+            _ => "Send a different statement. ",
+        };
         match &mut self.tables {
             Some(tables) if tool.connection == THE_CONVERSATION => {
                 tables.note_failed(arguments);
-                format!(
-                    ". Send a different statement. {}",
-                    tables.tables.names_for(arguments)
-                )
+                format!(". {next}{}", tables.tables.names_for(arguments))
             }
             _ => String::new(),
         }
