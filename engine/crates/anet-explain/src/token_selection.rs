@@ -12,6 +12,7 @@ use anet_lm::token::LmToken;
 
 use crate::errors::{GenerationFailure, TokenSelectionError, ToolCallError};
 use crate::grammar_engine::TokenConstraint;
+use crate::owed_text::TextOwedAfterThinking;
 use crate::refused_calls::{RefusedCalls, Verdict};
 use crate::tokenizer::is_control_token;
 
@@ -277,6 +278,7 @@ impl TokenSelector {
             counts: SelectionCounts::default(),
             thinking,
             refused_calls: None,
+            owed_text: None,
             candidates: LmTokenDataArray::new(Vec::new(), false),
         })
     }
@@ -337,6 +339,7 @@ impl TokenSelector {
             gate,
             budget,
             banned_token: None,
+            owed_text: None,
             candidates: LmTokenDataArray::new(Vec::new(), false),
             counts: SelectionCounts::default(),
         })
@@ -380,6 +383,13 @@ impl BudgetedThinking {
         match self.gate {
             ThinkingGate::Open(markers) if self.budget.is_spent() => Some(markers.close),
             _ => None,
+        }
+    }
+
+    fn owed_text(&self) -> Option<TextOwedAfterThinking> {
+        match self.gate {
+            ThinkingGate::Open(markers) => Some(TextOwedAfterThinking::new(markers)),
+            ThinkingGate::MayOpen(_) | ThinkingGate::Closed => None,
         }
     }
 
@@ -491,6 +501,9 @@ pub(crate) struct UnconstrainedSelector {
     counts: SelectionCounts,
     thinking: Option<BudgetedThinking>,
     refused_calls: Option<RefusedCalls>,
+    /// Set once a spent limit closed the block, until the answer has text
+    /// (specs/0186, TQA-18).
+    owed_text: Option<TextOwedAfterThinking>,
     candidates: LmTokenDataArray,
 }
 
@@ -515,6 +528,7 @@ impl UnconstrainedSelector {
         if let Some(token) = required {
             self.chain.accept(token);
             self.follow(ctx.model, token);
+            self.owed_text = self.thinking.as_ref().and_then(BudgetedThinking::owed_text);
             return Ok(self.keep(token, false));
         }
         if self.refused_calls.is_none() && banned.is_none() {
@@ -539,27 +553,36 @@ impl UnconstrainedSelector {
             None => chain_choice(chain, candidates, ctx, logits_at)?,
         };
         let mut closes_a_refused_call = false;
-        if let Some(rule) = &mut self.refused_calls {
-            loop {
-                match rule.judge(ctx.model, token) {
-                    Verdict::Stands => break,
-                    Verdict::ChooseAgain => {
-                        token = choice_among(chain, candidates, ctx, logits_at, |token| {
-                            Some(token) != banned && rule.allows(ctx.model, token)
-                        })?;
-                    }
-                    Verdict::Replaced(replacement) => {
-                        token = replacement;
-                        break;
-                    }
-                    Verdict::MessageClosed(first) => {
-                        token = first;
-                        closes_a_refused_call = true;
-                        break;
-                    }
+        let owed_text = self.owed_text;
+        let gives_what_is_owed =
+            |token| owed_text.is_none_or(|owed_text| owed_text.allows(ctx.model, token));
+        loop {
+            let verdict = match &mut self.refused_calls {
+                Some(rule) => rule.judge(ctx.model, token),
+                None => Verdict::Stands,
+            };
+            match verdict {
+                Verdict::Stands if gives_what_is_owed(token) => break,
+                Verdict::Stands | Verdict::ChooseAgain => {
+                    let refused_calls = self.refused_calls.as_ref();
+                    token = choice_among(chain, candidates, ctx, logits_at, |token| {
+                        Some(token) != banned
+                            && gives_what_is_owed(token)
+                            && refused_calls.is_none_or(|rule| rule.allows(ctx.model, token))
+                    })?;
+                }
+                Verdict::Replaced(replacement) => {
+                    token = replacement;
+                    break;
+                }
+                Verdict::MessageClosed(first) => {
+                    token = first;
+                    closes_a_refused_call = true;
+                    break;
                 }
             }
         }
+        self.owed_text = owed_text.and_then(|owed_text| owed_text.after(ctx.model, token));
         self.chain.accept(token);
         if !closes_a_refused_call {
             self.follow(ctx.model, token);
@@ -600,6 +623,9 @@ pub(crate) struct ConstrainedSelector {
     /// The open marker, once the block is over in an answer whose grammar
     /// would let it open another (specs/0184, RTA-7; specs/0136, TBG-15).
     banned_token: Option<LmToken>,
+    /// As in [`UnconstrainedSelector`]. A turn that must hold a call owes
+    /// more than text and does not need it.
+    owed_text: Option<TextOwedAfterThinking>,
     candidates: LmTokenDataArray,
     counts: SelectionCounts,
 }
@@ -618,6 +644,7 @@ impl ConstrainedSelector {
             ThinkingGate::Open(markers) => {
                 let budget_spent = self.budget.is_some_and(|budget| budget.is_spent());
                 let token = if budget_spent {
+                    self.owed_text = Some(TextOwedAfterThinking::new(markers));
                     self.chain.accept(markers.close);
                     markers.close
                 } else {
@@ -735,7 +762,53 @@ impl ConstrainedSelector {
             }
             GrammarOrder::MaskFirst => self.masked_choice(ctx, logits_at)?,
         };
+        let token = match self.owed_text {
+            Some(owed_text) => self.choice_that_gives_text(ctx, logits_at, token, owed_text)?,
+            None => token,
+        };
         self.keep_under_grammar(token)
+    }
+
+    /// `choice`, or another where the answer still owes text and `choice`
+    /// would leave it empty. It stands where the grammar accepts nothing
+    /// else.
+    fn choice_that_gives_text(
+        &mut self,
+        ctx: &LmContext,
+        logits_at: LogitsAt,
+        choice: LmToken,
+        owed_text: TextOwedAfterThinking,
+    ) -> Result<LmToken, TokenSelectionError> {
+        let call_start = self.grammar.required_start().first().copied();
+        let banned = self.banned_token;
+        let is_allowed = |token| {
+            Some(token) != banned
+                && (Some(token) == call_start || owed_text.allows(ctx.model, token))
+        };
+        let token = if is_allowed(choice) {
+            choice
+        } else {
+            refill(&mut self.candidates, ctx, logits_at);
+            self.grammar.mask(&mut self.candidates)?;
+            self.counts.full_vocabulary_masks += 1;
+            self.candidates.data.retain(|candidate| {
+                candidate.logit() != f32::NEG_INFINITY && is_allowed(candidate.id())
+            });
+            if self.candidates.data.is_empty() {
+                choice
+            } else {
+                self.chain.apply(&mut self.candidates);
+                self.candidates
+                    .selected_token()
+                    .ok_or(TokenSelectionError::ChainSelectedNothing)?
+            }
+        };
+        self.owed_text = if Some(token) == call_start {
+            None
+        } else {
+            owed_text.after(ctx.model, token)
+        };
+        Ok(token)
     }
 
     /// The next token of a turn that must hold a tool call and whose thinking

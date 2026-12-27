@@ -228,3 +228,61 @@ fn an_answer_that_may_call_opens_no_other_block_after_a_spent_limit() {
     let bound = ThinkingBudget::keeping_room_to_answer(BOUND as u32);
     assert_eq!(markers_written(bound, closes_itself), 2);
 }
+
+const SPACE: &[&str] = &[" "];
+
+/// What the scripted answer holds after the block that a limit of two
+/// tokens closed.
+fn after_a_closed_block(offers_tools: bool, rest: &[&'static [&'static str]]) -> String {
+    let model = thinking_model();
+    let language_model = &model.language_model;
+    let markers = ThinkingMarkers::of(language_model)
+        .expect("a vocabulary")
+        .expect("markers");
+    let mut engine = thinking_engine(&model);
+    let sampler = SamplerConfig::greedy().with_thinking_budget(2);
+    let mut output = engine.submit_request(FIRST, with_room_for(64, sampler));
+    if offers_tools {
+        let active = engine.thread.active.get_mut(&FIRST).expect("it runs");
+        active.token_selector = TokenSelector::constrained(
+            LmSampler::greedy(),
+            Box::new(Anything),
+            GrammarScope::CallsAfterThinking,
+            GrammarOrder::CheckFirst,
+            ThinkingGate::MayOpen(markers),
+            Some(ThinkingBudget::new(2)),
+        );
+    }
+    let choices = thinking_for(2, rest);
+    let mut choices = choices.iter();
+    while scripted_step(&mut engine, language_model, &mut choices).is_some() {}
+    whole_answer(&mut output).expect("it is answered")
+}
+
+/// specs/0186, TQA-18.
+#[test]
+fn an_answer_does_not_end_empty_after_the_engine_closed_its_block() {
+    for offers_tools in [false, true] {
+        let ends_at_once = after_a_closed_block(offers_tools, &[&["</s>", "Q"], ENDS]);
+        assert_eq!(ends_at_once.trim(), "Q", "tools: {offers_tools}");
+
+        let after_a_space: &[&[&str]] = &[SPACE, &["</s>", "Q"], &["Z"], ENDS];
+        let after_a_space = after_a_closed_block(offers_tools, after_a_space);
+        assert_eq!(after_a_space.trim(), "QZ", "tools: {offers_tools}");
+
+        let mut only_spaces = vec![SPACE; 16];
+        only_spaces.push(&[" ", "Q"]);
+        only_spaces.push(ENDS);
+        let only_spaces = after_a_closed_block(offers_tools, &only_spaces);
+        assert_eq!(only_spaces.trim(), "Q", "tools: {offers_tools}");
+    }
+}
+
+/// specs/0186, TQA-18: a block the model closed itself settles nothing.
+#[test]
+fn a_model_that_closes_its_own_block_may_end_there() {
+    let choices: &[&[&str]] = &[OPENS, THINKS, CLOSES, ENDS];
+    let sampler = SamplerConfig::greedy().with_thinking_budget(8);
+    let answer = answer_to(with_room_for(ROOM, sampler), choices);
+    assert_eq!(answer, Ok(String::new()));
+}

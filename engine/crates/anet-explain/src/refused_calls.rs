@@ -12,6 +12,7 @@ use anet_lm::token::LmToken;
 
 use crate::chat::generated_token_bytes;
 use crate::errors::ToolCallError;
+use crate::owed_text::{holds_text, MOST_SILENT_TOKENS};
 use crate::own_tool_format::OwnToolFormat;
 use crate::reasoning_split::{
     comes_to_name_a_tool, opens_the_final_message, ReasoningFormat, ASSISTANT_ROLE,
@@ -22,10 +23,6 @@ use crate::token_selection::ThinkingMarkers;
 use crate::tokenizer::is_control_token;
 
 const CHANNEL_CALL_TEXT: &str = "<|call|>";
-
-/// How many tokens without text an answer may spend after a refused start
-/// before only tokens with text are chosen (TCL-19).
-const MOST_SILENT_TOKENS: u32 = 16;
 
 /// Room for the text of any control token.
 const CONTROL_TOKEN_BYTES: usize = 256;
@@ -88,16 +85,9 @@ impl CallStarts {
         }
     }
 
-    /// Whether `token` puts text other than white space into the answer. A
-    /// token whose text cannot be read puts none there; reading the answer
-    /// reports it if it is ever chosen.
+    /// Whether `token` puts text other than white space into the answer.
     fn shows_text(&self, model: &LmModel, token: LmToken) -> bool {
-        !self.is_marker(token)
-            && generated_token_bytes(model, token).is_ok_and(|bytes| {
-                String::from_utf8_lossy(&bytes)
-                    .chars()
-                    .any(|character| !character.is_whitespace())
-            })
+        !self.is_marker(token) && holds_text(model, token)
     }
 }
 
