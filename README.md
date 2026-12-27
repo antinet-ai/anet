@@ -13,10 +13,16 @@
   <p><b>Run open models safely on CPUs, GPUs, NPUs, accelerator cards and microcontrollers.</b></p>
 </div>
 
+Install it on Linux (x86-64, glibc 2.34 or later), for your account and with no administrator rights:
+
 ```bash
-cd engine
-cargo build --release
-./target/release/anet chat qwen3:4b
+curl -fsSL https://github.com/antinet-ai/anet/releases/latest/download/install.sh | bash
 ```
 
-See the [docs](docs/README.md) for building, installing, the SDKs and the model tools.
+```bash
+anet chat qwen3:4b
+```
+
+Releases are previews, and Linux x86-64 is the one platform they support. You can [check a release by hand](docs/install.md#check-a-release-by-hand), [install with no network](docs/install.md#install-with-no-network), [build from source](docs/install.md#build) and [use the SDKs](docs/sdks.md).
+
+See the [docs](docs/README.md) for everything else.

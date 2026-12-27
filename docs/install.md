@@ -2,19 +2,13 @@
 
 ## Install for yourself
 
-On Linux, one command installs anet for your account, with no administrator rights:
+Releases are previews, for Linux on x86-64 with glibc 2.34 or later (RHEL 9, Debian 12, Ubuntu 22.04 and later). One command installs anet for your account, with no administrator rights:
 
 ```bash
 curl -fsSL https://github.com/antinet-ai/anet/releases/latest/download/install.sh | bash
 ```
 
-On Windows, from the first release that carries a Windows build:
-
-```powershell
-powershell -ExecutionPolicy Bypass -Command "irm https://github.com/antinet-ai/anet/releases/latest/download/install.ps1 | iex"
-```
-
-Both check the release's SHA-256 and its Ed25519 signature by Antinet's release workflow, with the `ssh-keygen` the system already has, before anything is installed. Then:
+It needs `libgomp.so.1` and `libvulkan.so.1` (Debian and Ubuntu: `libgomp1 libvulkan1`), and names them when they are missing. It checks the release's SHA-256 and its Ed25519 signature by Antinet's release workflow, with the `ssh-keygen` the system already has, before anything is installed. Then:
 
 ```bash
 anet chat qwen3:4b
@@ -57,6 +51,54 @@ To turn a personal site into a site for an enterprise, with an administrator, a 
 ```bash
 anet setup --enterprise
 ```
+
+## Check a release by hand
+
+Each archive on a release page has its SHA-256 beside it and a Sigstore signature that [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/) checks:
+
+```bash
+sha256sum -c anet-<n>-linux-x86_64.tar.gz.sha256
+```
+
+```bash
+cosign verify-blob anet-<n>-linux-x86_64.tar.gz --bundle anet-<n>-linux-x86_64.tar.gz.sigstore.json \
+  --certificate-identity https://github.com/antinet-ai/anet/.github/workflows/release.yml@refs/tags/release-<n> \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The notes of each release give its source commit and its release key. An installed engine accepts updates signed with that key only, and never an older release. Every release folder holds `LICENSES.txt`, with the licence of all the code in it, and `sbom.cdx.json`, its signed bill of materials.
+
+## Install with no network
+
+On a connected machine, download the archive, its `.sha256`, `.sig` and `.sigstore.json` files and `install.sh` from the release page. Carry them in, then:
+
+```bash
+bash install.sh --archive anet-<n>-linux-x86_64.tar.gz
+```
+
+An enterprise install also checks the Sigstore signature, which needs `cosign` on the machine and Sigstore's trusted root carried in. Save the root on the connected machine:
+
+```bash
+cosign initialize && cp ~/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json .
+```
+
+```bash
+bash install.sh --enterprise --archive anet-<n>-linux-x86_64.tar.gz --bundle anet-<n>-linux-x86_64.tar.gz.sigstore.json --trusted-root trusted_root.json
+```
+
+## Signed models on the release page
+
+`anet-models-<n>-inference-runtime-linux-x86_64.tar.gz` is the OpenVINO runtime decision models run on, which needs glibc 2.35 or later, and `anet-models-<n>-sensor-pattern.tar.gz` is a scorer for sensor patterns. Both are signed with the models key, `antinet-models-key.json` on the same page, and are checked by hand as an archive is. A site trusts them only when it names the key; then an engineer imports each one into the running service:
+
+```bash
+anet serve --vendor-keys antinet-models-key.json=inference-runtime,sensor-pattern
+```
+
+```bash
+tar -xzf anet-models-<n>-sensor-pattern.tar.gz && anet import anet-models-<n>-sensor-pattern --as <engineer>
+```
+
+`anet-sign-<n>-linux-x86_64.tar.gz` holds `anet-sign`, for signing your own models.
 
 ## Build
 
@@ -144,4 +186,4 @@ sudo anet update rollback
 
 ## Releases
 
-`engine/scripts/release.sh` builds and signs an engine release on the build machine, with its archive and checksum for the release page. Public releases are made only by `.github/workflows/release.yml` from a `release-<n>` tag: it builds Linux x86-64 and arm64 and macOS arm64 releases, attests their provenance, publishes them to `antinet-ai/anet` and the SDKs to PyPI (`antinet`), npm (`antinet`), NuGet (`Antinet`) and crates.io (`anet-client`) at version `0.<n>.0`.
+`engine/scripts/release.sh` builds and signs an engine release on the build machine, with its archive and checksum for the release page. Public releases are made only by `.github/workflows/release.yml` from a `release-<n>` tag: it builds the Linux x86-64 release, attests its provenance, publishes it on that tag of `antinet-ai/anet` and the SDKs to PyPI (`antinet`), npm (`antinet`), NuGet (`Antinet`) and crates.io (`anet-client`) at version `0.<n>.0`.
