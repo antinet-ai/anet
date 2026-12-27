@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds and signs the decision models published on each release page
-# (specs/0086 PSM-9 to PSM-11), from inputs whose SHA-256 values are pinned
+# (specs/0086 PSM-9 and PSM-10, specs/0181 OPR-8), from inputs whose SHA-256 values are pinned
 # below:
 #
 #   release/models/build-models.sh --anet-sign <anet-sign executable> \
@@ -8,8 +8,8 @@
 #       --out <output folder> [--work <scratch folder>]
 #
 # writes, for each bundle, <output folder>/anet-models-<n>-<name>.tar.gz and
-# its .sha256: the OpenVINO runtime for each release platform, the
-# sensor-pattern scorer and the object detector. Needs curl, tar and uv.
+# its .sha256: the OpenVINO runtime for each release platform and the
+# sensor-pattern scorer. Needs curl, tar and uv.
 set -euo pipefail
 
 usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -51,16 +51,12 @@ openvino_base="https://storage.openvinotoolkit.org/repositories/openvino/package
 # read 2026-11-22), devices the archive carries plugins for.
 runtimes=(
     "linux-x86_64 linux/openvino_toolkit_ubuntu22_2026.4.1.22982.07f9c262b05_x86_64.tgz e2541afe65a81d5aabe981f9a86ad2c7efe557922b71e5649b6aafffec7c982b cpu,gpu,npu"
-    "linux-aarch64 linux/openvino_toolkit_ubuntu22_2026.4.1.22982.07f9c262b05_arm64.tgz 09712347aa8c14f1c7f9cbf05150ccc0057c67b6c80762b330b4be23cadc8cf1 cpu"
-    "macos-aarch64 macos/openvino_toolkit_macos_12_6_2026.4.1.22982.07f9c262b05_arm64.tgz e5929a0c11916603953353133d27ef8a18cb4897474bcddbe084a39ee5b7a537 cpu"
 )
 tspulse_base="https://huggingface.co/ibm-granite/granite-timeseries-tspulse-r1/resolve/2e64fcdc2a06d3565dfadaf0065c0ab5055f80f2"
 tspulse_files=(
     "config.json e33230f47c91dfe4e848ee743924a62a26f710fe7f194566d92835f27c1c6d8b"
     "model.safetensors 57fa03b67d1473a7253ac37801b24c391d1fa931395db986743e2f59e556b9ac"
 )
-detector_weights_url="https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt"
-detector_weights_sha256="0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1"
 
 sha256_of() {
     if command -v sha256sum >/dev/null; then
@@ -114,12 +110,5 @@ cp "$work/sensor-export/model.xml" "$work/sensor-export/model.bin" "$work/sensor
 "$anet_sign" bundle "$work/bundle-sensor-pattern" --key "$key" --role sensor-pattern \
     --kind base --version "$version" --entry model.xml
 pack "$work/bundle-sensor-pattern" sensor-pattern
-
-fetch "$detector_weights_url" "$detector_weights_sha256" "$work/yolo11n.pt"
-(cd "$repository_root/tools/anet-detector-export" &&
-    uv run --locked python export_detector.py "$work/yolo11n.pt" "$work/bundle-object-detection")
-"$anet_sign" bundle "$work/bundle-object-detection" --key "$key" --role object-detection \
-    --kind base --version "$version" --entry model.onnx
-pack "$work/bundle-object-detection" object-detection
 
 echo "build-models.sh: the models of release $version are in $out" >&2

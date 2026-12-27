@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
-# Installs a signed anet preview release (specs/0079 PUB-7, PUB-12, PUB-17;
-# specs/0147 TWI-9).
+# Installs a signed anet preview release on Linux x86-64 (specs/0079 PUB-7,
+# PUB-12, PUB-17; specs/0147 TWI-9; specs/0181 OPR-8).
 #
-#   install.sh [--release <n>] [--variant <cuda|cuda-jetpack6>] [--enterprise] [--no-provenance]
-#   install.sh --archive <anet-<n>-<platform>[-<variant>].tar.gz> [--bundle <its .sigstore.json> --trusted-root <file>]
+#   install.sh [--release <n>] [--enterprise] [--no-provenance]
+#   install.sh --archive <anet-<n>-linux-x86_64.tar.gz> [--bundle <its .sigstore.json> --trusted-root <file>]
 #
 # By default anet is installed for this account, with no administrator
 # rights: `anet run <model>` then sets up a personal site and starts it.
 # --enterprise installs it on Linux as the system service for a site (or
 # updates the installed one).
-# --variant installs the build with NVIDIA's CUDA backend on Linux (specs/0106): cuda for NVIDIA
-# GPUs with a driver for CUDA 13.0 or later and Jetson on JetPack 7.2, cuda-jetpack6 for Jetson Orin
-# on JetPack 6. Later updates stay on the variant installed.
 # Downloads the archive for this machine from the public release page and
 # checks its SHA-256, its Ed25519 signature by Antinet's release workflow
 # (with ssh-keygen, which the system already has) and, where cosign is
@@ -36,7 +33,7 @@ source_repository="antinet-ai/anet"
 source_repository_page="https://github.com/antinet-ai/anet"
 
 usage() {
-    sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 fail() {
@@ -80,15 +77,12 @@ done
 
 case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) platform=linux-x86_64 ;;
-    Linux-aarch64 | Linux-arm64) platform=linux-aarch64 ;;
-    Darwin-arm64) platform=macos-aarch64 ;;
-    *) fail "there is no anet release for $(uname -s) $(uname -m); the previews are for Linux x86-64 and arm64 and macOS on Apple silicon" ;;
+    *) fail "there is no anet release for $(uname -s) $(uname -m); there is one for Linux x86-64" ;;
 esac
 
 case "$platform:$variant" in
     *:) variant_suffix="" ;;
-    linux-x86_64:cuda | linux-aarch64:cuda | linux-aarch64:cuda-jetpack6) variant_suffix="-$variant" ;;
-    *) fail "there is no $variant release for $platform; the CUDA builds are cuda (Linux x86-64 and arm64) and cuda-jetpack6 (Linux arm64)" ;;
+    *) fail "there is no $variant release; there is one for Linux x86-64, without variants" ;;
 esac
 name_tail="$platform$variant_suffix"
 

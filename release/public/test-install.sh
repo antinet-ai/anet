@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks install.sh (specs/0079 PUB-7, PUB-12, PUB-17; specs/0147 TWI-9)
+# Checks install.sh (specs/0079 PUB-7, PUB-12, PUB-17; specs/0147 TWI-9; specs/0181 OPR-8)
 # against a real signed release archive for this machine, in a throwaway
 # home folder, with a throwaway installer signing key:
 #
@@ -54,6 +54,25 @@ mkdir "$work/home-refused"
 # An unstamped copy refuses before anything else.
 refused "an install from an unstamped script" "$here/install.sh" --archive "$archive" --no-provenance
 grep -q "carries no release keys" "$work/out" || fail "the unstamped refusal does not say why"
+
+# Another platform and a variant are refused before any download, naming the
+# platform there is a release for.
+mkdir "$work/bin"
+printf '#!/bin/sh\ntouch "%s"\nexit 1\n' "$work/downloaded" >"$work/bin/curl"
+printf '#!/bin/sh\n[ "$1" = -s ] && echo "$TEST_SYSTEM" || echo "$TEST_MACHINE"\n' >"$work/bin/uname"
+chmod 755 "$work/bin/curl" "$work/bin/uname"
+refused_before_download() {
+    local system="$1" machine="$2"
+    shift 2
+    TEST_SYSTEM="$system" TEST_MACHINE="$machine" PATH="$work/bin:$PATH" \
+        refused "an install for $system $machine $*" "$work/install.sh" "$@"
+    [ ! -e "$work/downloaded" ] || fail "the install for $system $machine $* tried a download"
+    grep -q "there is one for Linux x86-64" "$work/out" || fail "the refusal for $system $machine $* names no platform"
+}
+refused_before_download Linux aarch64
+refused_before_download Darwin arm64
+refused_before_download Linux x86_64 --variant cuda
+refused_before_download Linux aarch64 --variant cuda-jetpack6
 
 # An enterprise install offline needs the Sigstore bundle and the root.
 refused "an offline enterprise install without its bundle" "$work/install.sh" --archive "$archive" --enterprise

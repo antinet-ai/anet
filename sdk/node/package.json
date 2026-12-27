@@ -54,7 +54,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/antinet-ai/antinet.git",
+    "url": "git+https://github.com/antinet-ai/anet.git",
     "directory": "sdk/node"
   }
 }
