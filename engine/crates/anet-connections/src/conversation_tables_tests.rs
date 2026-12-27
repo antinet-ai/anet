@@ -31,12 +31,11 @@ fn the_description_says_what_the_table_holds() {
     assert!(
         description.ends_with(
             " Text in quotes is copied from the table. Table table_1, 5 rows (the row of totals at \
-             its end is left out), columns: site TEXT ('Ankara', 'Izmir', 'Rize', 'Van'), written \
-             'Site'; date TEXT date YYYY-MM-DD (e.g. 2026-04-03), written 'Date'; state TEXT \
-             ('it''s done', 'open'), written 'State'; cost REAL (e.g. 3.10), written 'Cost', in \
-             '€', NULL in 1 row; weight cannot be used, because its values can be read in more \
-             than one way (e.g. '1,234'), written 'Weight'; order_column TEXT ('004100', \
-             '004101', '004102', '004103', '004104'), written 'Order'."
+             its end is left out), columns: site TEXT ('Ankara', 'Izmir', 'Rize', 'Van'); date TEXT \
+             date YYYY-MM-DD (e.g. 2026-04-03); state TEXT ('it''s done', 'open'); cost REAL (e.g. \
+             3.10), in '€', NULL in 1 row; weight cannot be used, because its values can be read in \
+             more than one way (e.g. '1,234'); order_column TEXT ('004100', '004101', '004102', \
+             '004103', '004104')."
         ),
         "{description}"
     );
@@ -124,10 +123,10 @@ fn thousands_of_tables_are_left_out_in_a_few_steps() {
 #[test]
 fn a_long_value_or_name_is_cut_to_one_line() {
     let long = "x".repeat(100);
-    let text = format!("Name;\"No\nte\"\n{long};\"a\nb\"\nb;c\nc;d\nd;e\ne;f");
+    let text = format!("Name;\"数\n量\"\n{long};\"a\nb\"\nb;c\nc;d\nd;e\ne;f");
     let description = tables(&[&text]).tool().description;
     assert!(description.contains(&format!("'{}…'", "x".repeat(40))));
-    assert!(description.contains("'a b'") && description.contains("'No te'"));
+    assert!(description.contains("'a b'") && description.contains("'数 量'"));
     assert!(!description.contains('\n'));
 }
 
@@ -165,6 +164,16 @@ fn a_failed_statement_is_told_the_names_of_its_tables_first() {
         "{names}"
     );
     assert!(names.ends_with(" and more.") && names.len() <= 4096 - 1024);
+}
+
+#[test]
+fn a_heading_that_its_name_does_not_tell_is_described() {
+    let tables = tables(&["数量;Part\n3;a\n4;b\n5;c\n6;d\n9;e"]);
+    let description = tables.tool().description;
+    assert!(
+        description.contains("columns: column INTEGER (e.g. 3), written '数量'; part TEXT"),
+        "{description}"
+    );
 }
 
 #[test]

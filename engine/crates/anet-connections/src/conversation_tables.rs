@@ -3,7 +3,7 @@
 
 use crate::call::{CallError, CallLimits, CallResult, ConnectedTool, cut_to};
 use crate::database_process::{HelperProgram, ReaderSource, call_reader};
-use crate::table_names::column_names;
+use crate::table_names::{column_names, name_tells_all_of};
 use crate::table_query::{ColumnToRead, Holds, TableToRead};
 use crate::table_text::{TableText, tables_in};
 use crate::table_total::{LastRow, last_row_of};
@@ -216,7 +216,9 @@ impl Column {
         if self.read.kind == ColumnKind::DateAndTime {
             description.push_str(&format!(", its day alone is date({})", self.name));
         }
-        if shows_text && self.written != self.name {
+        // A small model that saw `in_stock ..., written 'In stock'` wrote the
+        // heading into its statement, which the database refused.
+        if shows_text && !name_tells_all_of(&self.written) {
             description.push_str(&format!(", written {}", in_quotes(&self.written)));
         }
         if let Some(unit) = self.read.unit.as_deref().filter(|_| shows_text) {

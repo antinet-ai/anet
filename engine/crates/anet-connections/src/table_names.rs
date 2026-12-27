@@ -76,21 +76,43 @@ pub(crate) fn column_names(header: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn usable_name(written: &str) -> String {
+/// Whether every letter and digit of a heading is in the name made of it, so
+/// that the heading need not stand beside the name.
+pub(crate) fn name_tells_all_of(written: &str) -> bool {
+    let lower_case = written.to_lowercase();
+    let mut letters = lower_case
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .peekable();
+    letters.peek().is_some()
+        && letters.all(|letter| letter.is_ascii() || nearest_letters(letter).is_some())
+        && name_in_plain_letters(written).len() <= MOST_NAME_CHARACTERS
+}
+
+fn nearest_letters(character: char) -> Option<&'static str> {
+    NEAREST_LETTERS
+        .iter()
+        .find(|(letters, _)| letters.contains(character))
+        .map(|(_, nearest)| *nearest)
+}
+
+fn name_in_plain_letters(written: &str) -> String {
     let mut name = String::new();
     for character in written.to_lowercase().chars() {
         if character.is_ascii_alphanumeric() {
             name.push(character);
-        } else if let Some((_, nearest)) = NEAREST_LETTERS
-            .iter()
-            .find(|(letters, _)| letters.contains(character))
-        {
+        } else if let Some(nearest) = nearest_letters(character) {
             name.push_str(nearest);
         } else if !name.ends_with('_') {
             name.push('_');
         }
     }
-    let name = cut(name.trim_matches('_'), MOST_NAME_CHARACTERS);
+    name.trim_matches('_').to_string()
+}
+
+fn usable_name(written: &str) -> String {
+    let name = name_in_plain_letters(written);
+    let name = cut(&name, MOST_NAME_CHARACTERS);
     if name.is_empty() {
         return NAME_WITHOUT_LETTERS.to_string();
     }
@@ -113,10 +135,27 @@ fn cut(name: &str, most: usize) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{MOST_NAME_CHARACTERS, column_names};
+    use super::{MOST_NAME_CHARACTERS, column_names, name_tells_all_of};
 
     fn names(header: &[&str]) -> Vec<String> {
         column_names(&header.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_heading_is_needed_beside_a_name_that_lost_some_of_it() {
+        for written in [
+            "Part no.",
+            "Order",
+            "Use (kWh)",
+            "2026 total",
+            "Größe",
+            "SİPARİŞ",
+        ] {
+            assert!(name_tells_all_of(written), "{written}");
+        }
+        for written in ["数量", "Цена EUR", "%", "", &"long heading ".repeat(5)] {
+            assert!(!name_tells_all_of(written), "{written}");
+        }
     }
 
     #[test]
