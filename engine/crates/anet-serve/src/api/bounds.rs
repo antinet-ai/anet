@@ -31,6 +31,8 @@ pub const MAX_STOP_BYTES: usize = 64;
 pub const MAX_TEMPLATE_VARIABLES: usize = 16;
 pub const MAX_TEMPLATE_VARIABLE_NAME_BYTES: usize = 64;
 pub const MAX_MODEL_NAME_BYTES: usize = 128;
+/// The template setting that switches a model's thinking on or off.
+const THINKING_VARIABLE: &str = "enable_thinking";
 const DEFAULT_TEMPERATURE: f32 = 0.8;
 /// The seed some runtimes read as "draw one yourself" and others as any seed,
 /// so none of them is ever given it.
@@ -176,7 +178,11 @@ pub fn bound_request_for(
     let temperature = bound_temperature(request.temperature, DEFAULT_TEMPERATURE)?;
     let (top_p, top_k) = bound_nucleus(request.top_p, request.top_k)?;
     let stop = bound_stop(request.stop, MAX_STOP_STRINGS)?;
-    let template_variables = with_template_defaults(
+    let names_thinking_itself = request
+        .chat_template_kwargs
+        .as_ref()
+        .is_some_and(|sent| sent.contains_key(THINKING_VARIABLE));
+    let mut template_variables = with_template_defaults(
         bound_template_variables(request.chat_template_kwargs)?,
         settings.template_defaults.get(&model),
     )?;
@@ -191,6 +197,11 @@ pub fn bound_request_for(
     };
     let reasoning_effort = thinking_request.as_ref().and_then(template_effort);
     let thinking_budget = bound_thinking_budget(thinking_request.clone(), answer_limit)?;
+    if thinking_budget == Some(0) && !names_thinking_itself {
+        template_variables
+            .get_or_insert_default()
+            .insert(THINKING_VARIABLE.to_string(), false);
+    }
     let mut sampler = build_sampler(temperature, top_p, top_k, request.seed, grammar)?;
     if let Some(tokens) = thinking_budget {
         sampler = sampler.with_thinking_budget(tokens);

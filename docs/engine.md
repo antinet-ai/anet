@@ -261,6 +261,8 @@ A request can also set the limit itself:
 | OpenAI Chat Completions | `thinking_budget_tokens: N` | N tokens |
 | OpenAI Chat Completions | `reasoning_effort` | `none` and `minimal` 0, `low` 64, `medium` 256, `high`, `xhigh` and `max` only the three quarters above |
 
+A budget of 0 switches thinking off, so the model's chat template is told as well: it is given `enable_thinking: false`, unless the request sets that itself in `chat_template_kwargs`. A model that thinks in `<think>` blocks and whose template does not read the setting has its block closed at once.
+
 A budget is at most the request's `max_tokens`, and any other value is refused with 400 naming the field. A `max_tokens` above the model's own limit (`serve.max_response_tokens`, or the limit set for that model) is lowered to it, and a budget in tokens then takes at most three quarters of the answer. Otherwise a budget in tokens stands as you name it, up to the whole answer; a budget by effort is also held to the three quarters. `/v1/responses` and `/api/chat` have no field for a number of tokens. An answer cut at the limit ends with `length`. A worker without the engine's own token choice, such as an NPU card, refuses a budget by name. With a budget, an answer has at most one thinking block: once the block is closed, or the answer started without one, the model cannot open another.
 
 ## Reasoning apart from the answer

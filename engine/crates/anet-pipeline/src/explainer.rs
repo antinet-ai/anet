@@ -106,7 +106,8 @@ impl ModelExplainer {
         };
         let system_prompt = explanation_system_prompt(&config.language);
         let sampler = SamplerConfig::greedy()
-            .with_grammar(GrammarSource::Lark(EXPLANATION_GRAMMAR.to_string()));
+            .with_grammar(GrammarSource::Lark(EXPLANATION_GRAMMAR.to_string()))
+            .keeping_room_to_answer();
         let sampler_seed = sampler.seed;
         let engine = ModelEngine::start(
             model,

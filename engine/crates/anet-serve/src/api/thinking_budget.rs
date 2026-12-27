@@ -758,3 +758,7 @@ mod request_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "thinking_off_tests.rs"]
+mod thinking_off_tests;

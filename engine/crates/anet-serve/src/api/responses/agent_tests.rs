@@ -276,6 +276,11 @@ fn reasoning_settings_reach_the_chat_request_and_are_repeated() {
     assert_eq!(chat.reasoning_effort, None);
     assert!(echo.reasoning.is_some());
 
+    let switched_off = json!({ "model": "m", "input": "x", "reasoning": { "effort": "none" } });
+    let (chat, _) = translate(serde_json::from_value(switched_off).unwrap()).unwrap();
+    let bounded = bound_request(chat, &ServeSettings::default()).unwrap();
+    assert!(!bounded.options.template_variables.unwrap()["enable_thinking"]);
+
     for (odd, param) in [
         (json!({ "effort": "persistent" }), "reasoning.effort"),
         (json!("high"), "reasoning"),

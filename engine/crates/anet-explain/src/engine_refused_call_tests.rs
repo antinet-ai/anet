@@ -402,3 +402,6 @@ mod unrefused_tests;
 
 #[path = "engine_answer_room_tests.rs"]
 mod answer_room_tests;
+
+#[path = "engine_thinking_off_tests.rs"]
+mod thinking_off_tests;

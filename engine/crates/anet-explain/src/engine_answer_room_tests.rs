@@ -163,7 +163,7 @@ fn the_room_is_what_the_context_leaves_after_the_prompt() {
 
 /// Lets an answer write anything, as the rules of offered tools do until a
 /// call starts.
-struct Anything;
+pub(super) struct Anything;
 
 impl TokenConstraint for Anything {
     fn accepts(&mut self, _token: LmToken) -> Result<bool, TokenSelectionError> {

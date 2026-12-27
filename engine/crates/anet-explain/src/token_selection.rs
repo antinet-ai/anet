@@ -98,6 +98,8 @@ impl ThinkingGate {
     /// The gate for an answer to a prompt that ends with `prompt_tail`.
     /// Only the generation prompt is looked at, the tokens after the last
     /// control token, so marker text inside a message cannot move the gate.
+    /// A block the prompt opened is open whatever the request switched off,
+    /// since some templates ignore the switch (specs/0136, TBG-14).
     pub(crate) fn for_prompt(
         model: &LmModel,
         markers: Option<ThinkingMarkers>,
@@ -107,9 +109,6 @@ impl ThinkingGate {
         let Some(markers) = markers else {
             return Self::Closed;
         };
-        if thinking_disabled {
-            return Self::Closed;
-        }
         for token in prompt_tail.iter().rev() {
             if *token == markers.open {
                 return Self::Open(markers);
@@ -121,7 +120,20 @@ impl ThinkingGate {
                 break;
             }
         }
+        if thinking_disabled {
+            return Self::Closed;
+        }
         Self::MayOpen(markers)
+    }
+
+    /// The markers of a thinking block the prompt itself closed.
+    pub(crate) fn block_closed_by_prompt(
+        model: &LmModel,
+        markers: Option<ThinkingMarkers>,
+        prompt_tail: &[LmToken],
+    ) -> Option<ThinkingMarkers> {
+        let gate = Self::for_prompt(model, markers, false, prompt_tail);
+        markers.filter(|_| gate == Self::Closed)
     }
 }
 
@@ -274,6 +286,22 @@ impl TokenSelector {
     pub(crate) fn refusing_calls(mut self, rule: Option<RefusedCalls>) -> Self {
         if let Self::Unconstrained(selector) = &mut self {
             selector.refused_calls = rule;
+        }
+        self
+    }
+
+    /// Takes a block the prompt closed for one the answer closed, so a
+    /// budget bars another (specs/0136, TBG-15).
+    pub(crate) fn after_block_closed_by_prompt(mut self, block: Option<ThinkingMarkers>) -> Self {
+        if let Some(markers) = block {
+            match &mut self {
+                Self::Unconstrained(selector) => {
+                    if let Some(thinking) = &mut selector.thinking {
+                        thinking.close_block(markers);
+                    }
+                }
+                Self::Constrained(selector) => selector.close_block(markers),
+            }
         }
         self
     }
@@ -569,8 +597,8 @@ pub(crate) struct ConstrainedSelector {
     order: GrammarOrder,
     gate: ThinkingGate,
     budget: Option<ThinkingBudget>,
-    /// The open marker, after a spent budget closed the block of an answer
-    /// whose grammar would let it open another (specs/0184, RTA-7).
+    /// The open marker, once the block is over in an answer whose grammar
+    /// would let it open another (specs/0184, RTA-7; specs/0136, TBG-15).
     banned_token: Option<LmToken>,
     candidates: LmTokenDataArray,
     counts: SelectionCounts,
@@ -590,16 +618,13 @@ impl ConstrainedSelector {
             ThinkingGate::Open(markers) => {
                 let budget_spent = self.budget.is_some_and(|budget| budget.is_spent());
                 let token = if budget_spent {
-                    if self.scope == GrammarScope::CallsAfterThinking {
-                        self.banned_token = Some(markers.open);
-                    }
                     self.chain.accept(markers.close);
                     markers.close
                 } else {
                     self.chain.sample(ctx, logits_at.sampler_index())
                 };
                 if token == markers.close {
-                    self.gate = ThinkingGate::Closed;
+                    self.close_block(markers);
                 } else if let Some(budget) = self.budget.as_mut() {
                     budget.count_thinking_token();
                 }
@@ -622,10 +647,20 @@ impl ConstrainedSelector {
                         closes_a_refused_call: false,
                     });
                 }
-                self.gate = ThinkingGate::Closed;
+                self.close_block(markers);
                 self.select_under_grammar(ctx, logits_at, Some(chain_choice))
             }
             ThinkingGate::Closed => self.select_under_grammar(ctx, logits_at, None),
+        }
+    }
+
+    fn close_block(&mut self, markers: ThinkingMarkers) {
+        self.gate = ThinkingGate::Closed;
+        let was_the_last = self
+            .budget
+            .is_some_and(|budget| budget.allows_no_other_block());
+        if was_the_last && self.scope == GrammarScope::CallsAfterThinking {
+            self.banned_token = Some(markers.open);
         }
     }
 

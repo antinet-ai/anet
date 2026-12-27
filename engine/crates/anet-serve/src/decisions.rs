@@ -826,7 +826,9 @@ impl EngineExplainer {
 
 /// The sampler of every explanation: greedy under the explanation grammar.
 fn explanation_sampler() -> anet_explain::sampler_config::SamplerConfig {
-    SamplerConfig::greedy().with_grammar(GrammarSource::Lark(EXPLANATION_GRAMMAR.to_string()))
+    SamplerConfig::greedy()
+        .with_grammar(GrammarSource::Lark(EXPLANATION_GRAMMAR.to_string()))
+        .keeping_room_to_answer()
 }
 
 impl Explainer for EngineExplainer {

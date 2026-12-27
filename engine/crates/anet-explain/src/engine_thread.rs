@@ -626,6 +626,12 @@ impl<'model> EngineThread<'model> {
                 }
             }
         };
+        let token_selector =
+            token_selector.after_block_closed_by_prompt(ThinkingGate::block_closed_by_prompt(
+                language_model,
+                self.thinking_markers,
+                &prompt_tail,
+            ));
         self.submit(NewRequest {
             id,
             class,
