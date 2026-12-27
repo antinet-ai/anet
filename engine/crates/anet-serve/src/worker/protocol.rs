@@ -38,8 +38,9 @@ pub use anet_worker_channel::framing::{
 /// (specs/0171, CDA-22); version 16 an answer that may hold no call
 /// (specs/0170, CNX-11); version 17 the precision of a chat model's cache
 /// (specs/0173, KVC-9 and KVC-11); version 19 the seed an answer is drawn
-/// with (specs/0015, SRV-25).
-pub const PROTOCOL_VERSION: u32 = 19;
+/// with (specs/0015, SRV-25); version 20 the sampling settings as one struct
+/// (specs/0183, CCO-9).
+pub const PROTOCOL_VERSION: u32 = 20;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -922,7 +923,7 @@ mod tests {
         let json = serde_json::to_vec(&wire).unwrap();
         let back: WireCompletion = serde_json::from_slice(&json).unwrap();
         let decoded = decode_completion(back, blobs).unwrap();
-        assert_eq!(decoded.sampler_config.thinking_budget(), Some(64));
+        assert_eq!(decoded.sampler_config.thinking_budget, Some(64));
     }
 
     /// specs/0015, SRV-25: the worker draws with the request's seed, and a
@@ -932,7 +933,7 @@ mod tests {
         let sampler = SamplerConfig::default().with_seed(7);
         let mut json = serde_json::to_value(&sampler).unwrap();
         let back: SamplerConfig = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(back.seed(), 7);
+        assert_eq!(back.seed, 7);
         json.as_object_mut().unwrap().remove("seed");
         assert!(serde_json::from_value::<SamplerConfig>(json).is_err());
     }
@@ -1060,7 +1061,7 @@ mod tests {
         let decoded = decode_completion(back, blobs).unwrap();
         assert_eq!(decoded.history[0].reasoning(), Some("Two and two."));
         assert_eq!(
-            decoded.sampler_config.reasoning_effort(),
+            decoded.sampler_config.reasoning_effort,
             Some(anet_explain::sampler_config::ReasoningEffort::Low)
         );
     }

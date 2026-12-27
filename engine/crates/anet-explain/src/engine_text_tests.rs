@@ -8,7 +8,7 @@ use crate::chat::{AnswerPiece, CompletionStart, Message};
 use crate::errors::Refusal;
 use crate::infill::InfillFormat;
 use crate::memory::CacheChoice;
-use crate::sampler_config::SamplerPresets;
+use crate::sampler_config::SamplerConfig;
 use crate::small_models::{
     model_with_tokens, model_without_template, CONTROL_TOKEN, USER_DEFINED_TOKEN,
 };
@@ -54,7 +54,7 @@ fn completion(prompt: TextPrompt, max_response_tokens: u32) -> TextCompletionReq
     TextCompletionRequest {
         owner: OWNER.to_string(),
         prompt,
-        sampler_config: SamplerPresets::greedy(),
+        sampler_config: SamplerConfig::greedy(),
         max_response_tokens,
         fresh_context: false,
     }
@@ -67,7 +67,7 @@ fn chat(user_message: &str, max_tokens: u32) -> CompletionRequest {
         user_message: user_message.to_string(),
         tools: None,
         media: Vec::new(),
-        sampler_config: SamplerPresets::greedy(),
+        sampler_config: SamplerConfig::greedy(),
         max_response_tokens: NonZeroU32::new(max_tokens),
         template_variables: None,
         fresh_context: false,

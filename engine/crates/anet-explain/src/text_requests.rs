@@ -8,11 +8,11 @@ use super::{AcceptedRequest, EngineThread};
 use crate::engine_loop::TextCommand;
 use crate::engine_request::{ActiveRequest, AnswerReaders, CacheUse};
 use crate::errors::{EngineRequestError, Refusal};
+use crate::prompt_tokens::PromptTokens;
 use crate::reasoning_split::{AnswerContent, ReasoningReader};
 use crate::sampler_config::SamplerConfig;
 use crate::text_prompt::{TextPrompt, TextPromptReader};
 use crate::token_selection::ThinkingGate;
-use crate::tokenizer::{TokenizerChunk, TokenizerChunks};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,8 +95,7 @@ impl EngineThread<'_> {
             output_limit: request.max_response_tokens,
         })?;
         let last_position = prompt_tokens.checked_sub(1).filter(|last| *last > 0);
-        let mut prompt = TokenizerChunks::new();
-        prompt.append(TokenizerChunk::new_text(tokens));
+        let prompt = PromptTokens::of_text(&tokens);
         Ok(AcceptedRequest {
             prompt,
             answer_token_limit: request.max_response_tokens,

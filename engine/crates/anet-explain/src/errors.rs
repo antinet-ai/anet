@@ -520,7 +520,7 @@ pub(crate) enum EngineRequestError {
     Shift(#[from] ShiftError),
 
     #[error(transparent)]
-    Sampler(#[from] SamplerError),
+    Sampler(#[from] GrammarEngineError),
 
     #[error(transparent)]
     ToolCalls(#[from] ToolCallError),
@@ -543,21 +543,6 @@ impl EngineRequestError {
             other => RequestError::from_error(&other),
         }
     }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum SamplerError {
-    #[error("Sample step is missing in the sampler! Maybe you did forget to add .sample() call?")]
-    MissingSampleStep,
-
-    #[error(transparent)]
-    Grammar(#[from] GrammarEngineError),
-
-    #[error("A grammar was given to the sampling chain as a step; it constrains the chain's choice instead")]
-    GrammarInChain,
-
-    #[error("The sampler has {count} grammar steps; a request has at most one grammar")]
-    SeveralGrammars { count: usize },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -602,7 +587,7 @@ pub enum TokenizationError {
     #[error("The projector made a media chunk that names none of the conversation's media")]
     MediaChunkWithoutMedium,
 
-    #[error("The projector made a media chunk whose position count does not fit")]
+    #[error("The projector made a media chunk that takes no position of the context, or more than it can count")]
     MediaChunkWithoutPositions,
 }
 

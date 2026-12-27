@@ -10,8 +10,8 @@ use anet_lm::context::session::SeqState;
 use tracing::info;
 
 use super::{PrefixStore, RewindPoint, Stored, ToStore};
-use crate::engine_request::PositionKey;
 use crate::errors::SharedStepError;
+use crate::prompt_tokens::PositionKey;
 use crate::shared_steps::SharedStepContext;
 
 /// What a request leaves in its sequence, to be kept for later ones.

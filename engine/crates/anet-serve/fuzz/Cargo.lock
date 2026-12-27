@@ -128,7 +128,6 @@ dependencies = [
 name = "anet-explain"
 version = "0.1.0"
 dependencies = [
- "ahash",
  "anet-engine",
  "anet-gguf",
  "anet-host",
@@ -138,7 +137,6 @@ dependencies = [
  "anet-trust",
  "chrono",
  "encoding_rs",
- "lazy_static",
  "libc",
  "llguidance",
  "minijinja",
@@ -2286,6 +2284,7 @@ version = "2.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86886cf6dbf4e614b19c9a1eec9775f021869d7eadde0fc73921a81b90c9b4c9"
 dependencies = [
+ "indexmap 2.14.2",
  "memo-map",
  "serde",
  "serde_json",

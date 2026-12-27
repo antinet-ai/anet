@@ -9,9 +9,10 @@ use tracing::{debug, info};
 use super::EngineThread;
 use crate::drafting_report::DraftedTokens;
 use crate::engine_keeper::{kind_of, EngineKeeper};
-use crate::engine_request::{ActiveRequest, AnswerClose, PromptPiece};
+use crate::engine_request::{ActiveRequest, AnswerClose};
 use crate::errors::SharedStepError;
 use crate::prefix_store::{PrefixStore, Stored};
+use crate::prompt_tokens::PromptPiece;
 use crate::shared_steps::{LogitsRow, LogitsWanted, SharedStepContext, StepEntry};
 use crate::stops_on_the_way::StopPurpose;
 

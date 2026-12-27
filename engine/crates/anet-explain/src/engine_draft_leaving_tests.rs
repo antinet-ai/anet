@@ -11,12 +11,12 @@ use super::drafter_harness::*;
 use super::*;
 use crate::chat::{CompletionRequest, CompletionStart};
 use crate::engine_loop::{Command, EngineSettings, TextCommand};
-use crate::engine_request::PositionKey;
 use crate::engine_thread::text_requests::TextCompletionRequest;
 use crate::errors::RequestError;
 use crate::llm::Model;
 use crate::prefix_store::Start;
-use crate::sampler_config::SamplerPresets;
+use crate::prompt_tokens::PositionKey;
+use crate::sampler_config::SamplerConfig;
 use crate::small_models::{
     model_an_ordinary_drafter_fits, model_beside_block_drafter, model_beside_ordinary_drafter,
     model_with_template, model_with_tokens, Agreement, SmallKind,
@@ -83,7 +83,7 @@ fn completion(prompt: &str, max_response_tokens: u32) -> TextCompletionRequest {
         prompt: TextPrompt::Raw {
             text: prompt.to_string(),
         },
-        sampler_config: SamplerPresets::greedy(),
+        sampler_config: SamplerConfig::greedy(),
         max_response_tokens,
         fresh_context: false,
     }

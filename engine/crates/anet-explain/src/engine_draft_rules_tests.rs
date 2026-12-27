@@ -16,9 +16,10 @@ use super::drafter_harness::*;
 use crate::chat::CompletionRequest;
 use crate::engine_loop::EngineSettings;
 use crate::errors::TokenSelectionError;
+use crate::grammar_engine::GrammarSource;
 use crate::grammar_engine::TokenConstraint;
 use crate::llm::Model;
-use crate::sampler_config::{SampleStep, SamplerPresets};
+use crate::sampler_config::SamplerConfig;
 use crate::small_models::model_with_tokens;
 use crate::token_selection::{
     BudgetedThinking, GrammarOrder, GrammarScope, ThinkingBudget, ThinkingGate, ThinkingMarkers,
@@ -288,7 +289,7 @@ fn the_target_reads_no_draft_the_grammar_refuses() {
 fn drafts_that_stand_under_a_schema_are_what_is_then_chosen() {
     let model = model_with_tokens(&[]);
     let as_json = CompletionRequest {
-        sampler_config: SamplerPresets::json().sample(SampleStep::Greedy),
+        sampler_config: SamplerConfig::greedy().with_grammar(GrammarSource::any_json_object()),
         ..long_request()
     };
     assert!(assert_drafts_agree(&model, &as_json, || None, "JSON"));

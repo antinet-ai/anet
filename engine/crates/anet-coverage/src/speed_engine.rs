@@ -8,7 +8,7 @@ use crate::speed::{RUNS_PER_FIGURE, Summary, site_error, summary};
 use anet_explain::chat::CompletionRequest;
 use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::llm::Model;
-use anet_explain::sampler_config::{SampleStep, SamplerConfig};
+use anet_explain::sampler_config::SamplerConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -88,7 +88,7 @@ fn request(user_message: String, max_tokens: u32) -> CompletionRequest {
         user_message,
         tools: None,
         media: Vec::new(),
-        sampler_config: SamplerConfig::new().sample(SampleStep::Greedy),
+        sampler_config: SamplerConfig::greedy(),
         max_response_tokens: NonZeroU32::new(max_tokens),
         template_variables: Some(HashMap::from([("enable_thinking".to_string(), false)])),
         fresh_context: false,

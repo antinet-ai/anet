@@ -9,7 +9,8 @@ use crate::engine::{CompletionOptions, Conversation, Engine};
 use crate::errors::ServeError;
 use anet_decide::{DecisionModel, DecisionRuntime, Device, EntryFormat, InputShape};
 use anet_explain::EngineBudget;
-use anet_explain::sampler_config::{SampleStep, SamplerPresets};
+use anet_explain::grammar_engine::GrammarSource;
+use anet_explain::sampler_config::SamplerConfig;
 use anet_pipeline::{
     Decision, EXPLANATION_GRAMMAR, ExplainError, Explainer, ExplainerIdentity, ExplanationRequest,
     JsonTask, PendingExplanation, Pipeline, PipelineError, Route, TaskError,
@@ -825,7 +826,7 @@ impl EngineExplainer {
 
 /// The sampler of every explanation: greedy under the explanation grammar.
 fn explanation_sampler() -> anet_explain::sampler_config::SamplerConfig {
-    SamplerPresets::grammar(EXPLANATION_GRAMMAR.to_string()).sample(SampleStep::Greedy)
+    SamplerConfig::greedy().with_grammar(GrammarSource::Lark(EXPLANATION_GRAMMAR.to_string()))
 }
 
 impl Explainer for EngineExplainer {
@@ -837,7 +838,7 @@ impl Explainer for EngineExplainer {
     /// one whose prompt came from a cached prefix all the same.
     fn generation(&self) -> anet_pipeline::GenerationFacts {
         anet_pipeline::GenerationFacts {
-            seed: explanation_sampler().seed(),
+            seed: explanation_sampler().seed,
             cached_prefix_used: false,
             speculation_used: false,
             cache_precision: None,

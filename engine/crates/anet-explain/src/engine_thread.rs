@@ -30,18 +30,19 @@ use crate::errors::{
 };
 use crate::llm::{FlashAttention, Model};
 use crate::memory::ContextLayout;
-use crate::own_tool_format::{OwnToolFormat, TemplateSettings};
+use crate::own_tool_format::OwnToolFormat;
 use crate::prefix_store::PrefixStore;
+use crate::prompt_tokens::PromptTokens;
 use crate::reasoning_split::{
     split_earlier_answer, AnswerContent, ReasoningFormat, ReasoningReader,
 };
 use crate::refused_calls::{CallStarts, RefusedCalls};
 use crate::shared_steps::{context_reservation, SharedStepContext};
-use crate::template::{select_template, ChatTemplate, ChatTemplateContext};
+use crate::template::{select_template, ChatTemplate, TemplateSettings};
 use crate::template_clock::TemplateClock;
 use crate::text_prompt::VocabularyMarks;
 use crate::token_selection::{ThinkingGate, ThinkingMarkers};
-use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks, ToolConversationTokens};
+use crate::tokenizer::{Tokenizer, ToolConversationTokens};
 use crate::tool_conversation::{
     role_of, MessageRole, ToolConversation, CONTENT_KEY, REASONING_KEY,
 };
@@ -74,7 +75,7 @@ use rendering::{text_without_opening, RenderedConversation, RenderingToAnswer};
 
 /// A request the scheduler took, with what its answer is read with.
 struct AcceptedRequest {
-    prompt: TokenizerChunks,
+    prompt: PromptTokens,
     answer_token_limit: u32,
     token_selector: crate::token_selection::TokenSelector,
     reasoning: ReasoningReader,
@@ -412,7 +413,7 @@ impl<'model> EngineThread<'model> {
             Command::Count { request, reply } => {
                 let counted = self
                     .render_as_sent(&request, &self.present_clock())
-                    .map(|prompt| prompt.n_tokens())
+                    .map(|prompt| prompt.n_positions())
                     .map_err(EngineRequestError::into_request_error);
                 let _ = reply.send(counted);
             }
@@ -491,7 +492,7 @@ impl<'model> EngineThread<'model> {
         if self.offered_tools(request).is_some() {
             return Some(command);
         }
-        let Ok(Some(source)) = request.sampler_config.grammar_source() else {
+        let Some(source) = &request.sampler_config.grammar else {
             return Some(command);
         };
         let already_compiled = self
@@ -551,7 +552,7 @@ impl<'model> EngineThread<'model> {
             clock,
             earlier_day,
         } = rendering;
-        let prompt_tokens = prompt.n_tokens() as u32;
+        let prompt_tokens = prompt.n_positions() as u32;
         let prompt_cells = prompt.n_cells() as u32;
         let shared_head_end = if self.prefix_store.stores_shared_heads()
             && !request.fresh_context
@@ -566,23 +567,21 @@ impl<'model> EngineThread<'model> {
             .as_ref()
             .and_then(|variables| variables.get(THINKING_TEMPLATE_VARIABLE))
             == Some(&false);
-        let empty_tail: &[anet_lm::token::LmToken] = &[];
-        let prompt_tail = prompt
-            .iter()
-            .last()
-            .map_or(empty_tail, |chunk| match chunk {
-                TokenizerChunk::Text(tokens, _) => tokens.as_slice(),
-                TokenizerChunk::Media(..) => empty_tail,
-            });
+        let prompt_tail = prompt.text_after_media();
         let language_model = &self.context.model().language_model;
         let thinking_gate = ThinkingGate::for_prompt(
             language_model,
             self.thinking_markers,
             thinking_disabled,
-            prompt_tail,
+            &prompt_tail,
         );
         let read_answer_as = |content: AnswerContent| {
-            ReasoningReader::for_prompt(language_model, self.reasoning_format, content, prompt_tail)
+            ReasoningReader::for_prompt(
+                language_model,
+                self.reasoning_format,
+                content,
+                &prompt_tail,
+            )
         };
         let (token_selector, reasoning, calls) = match self.offered_tools(&request) {
             Some((format, tools)) => {
@@ -596,7 +595,7 @@ impl<'model> EngineThread<'model> {
                     reading.constraint,
                     reading.must_call,
                     thinking_gate,
-                )?;
+                );
                 let reasoning = read_answer_as(AnswerContent::TextAndCalls);
                 let start = CallStart::of(&reading.triggers, reasoning.calls_are_messages());
                 let calls = CallReader::new(reading.reader, start);
@@ -606,7 +605,7 @@ impl<'model> EngineThread<'model> {
                 let selector = request
                     .sampler_config
                     .to_token_selector(self.context.model(), thinking_gate)?;
-                if request.sampler_config.grammar_source()?.is_some() {
+                if request.sampler_config.grammar.is_some() {
                     (selector, read_answer_as(AnswerContent::UnderGrammar), None)
                 } else {
                     let reasoning = read_answer_as(AnswerContent::Text);
@@ -727,7 +726,7 @@ impl<'model> EngineThread<'model> {
         &self,
         request: &CompletionRequest,
         clock: &TemplateClock,
-    ) -> Result<TokenizerChunks, EngineRequestError> {
+    ) -> Result<PromptTokens, EngineRequestError> {
         Ok(self.render(request, false, clock)?.prompt)
     }
 
@@ -747,26 +746,19 @@ impl<'model> EngineThread<'model> {
         let Some(chat_template) = &self.chat_template else {
             return Err(EngineRequestError::Refused(Refusal::NoChatTemplate));
         };
-        let template_context =
-            ChatTemplateContext::new(request.template_variables.clone().unwrap_or_default())
-                .with_reasoning_effort(request.sampler_config.reasoning_effort())
-                .at(clock.clone());
+        let settings = template_settings(request, clock);
         let render_messages = |messages: &[Message]| {
-            self.tokenizer.tokenize_conversation(
-                chat_template,
-                messages,
-                &template_context,
-                &request.media,
-            )
+            self.tokenizer
+                .tokenize_conversation(chat_template, messages, &settings, &request.media)
         };
         let messages = request_messages(
             request.system_prompt.clone(),
             self.history_with_reasoning_apart(&request.history)?,
             request.user_message.clone(),
         );
-        let with_message_end = |prompt: TokenizerChunks, messages: &[Message]| {
+        let with_message_end = |prompt: PromptTokens, messages: &[Message]| {
             self.with_message_end(prompt, request, clock, || {
-                text_without_opening(chat_template, messages, &template_context)
+                text_without_opening(chat_template, messages, &settings)
             })
         };
         let prompt = render_messages(&messages)?;
@@ -926,7 +918,7 @@ fn template_settings<'request>(
 ) -> TemplateSettings<'request> {
     TemplateSettings {
         variables: request.template_variables.as_ref(),
-        reasoning_effort: request.sampler_config.reasoning_effort(),
+        reasoning_effort: request.sampler_config.reasoning_effort,
         clock: clock.clone(),
     }
 }
@@ -935,7 +927,7 @@ fn template_settings<'request>(
 /// that keeps its turns is refused instead, with the tokens its prompt and
 /// the room it asks for take.
 fn must_be_shortened(
-    prompt: &TokenizerChunks,
+    prompt: &PromptTokens,
     request: &CompletionRequest,
     context_cells: u32,
 ) -> Result<bool, EngineRequestError> {

@@ -66,8 +66,8 @@ fn chat_messages(request: &CompletionRequest, frame: Option<Frame>) -> Vec<Strin
     if let Some(system) = &request.system_prompt {
         messages.push(message("system", system));
     }
-    for Message::Message { role, content, .. } in &request.history {
-        messages.push(message(role_name(role), content));
+    for earlier in &request.history {
+        messages.push(message(role_name(earlier.role()), earlier.content()));
     }
     messages.push(message("user", &request.user_message));
     messages
@@ -271,7 +271,8 @@ pub(super) fn tool_answer_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anet_explain::sampler_config::{SampleStep, SamplerPresets};
+    use anet_explain::grammar_engine::GrammarSource;
+    use anet_explain::sampler_config::{SamplerConfig, TokenDraw};
 
     const INTEL: WorkerAbilities = WorkerAbilities {
         tools_in_model_format: false,
@@ -284,14 +285,17 @@ mod tests {
         counts: false,
     };
 
-    fn request(sampler_config: anet_explain::sampler_config::SamplerConfig) -> CompletionRequest {
+    fn request(sampler_config: SamplerConfig) -> CompletionRequest {
         CompletionRequest {
             system_prompt: None,
             history: Vec::new(),
             user_message: "Which valve?".to_string(),
             tools: None,
             media: Vec::new(),
-            sampler_config: sampler_config.sample(SampleStep::Greedy),
+            sampler_config: SamplerConfig {
+                draw: TokenDraw::Likeliest,
+                ..sampler_config
+            },
             max_response_tokens: std::num::NonZeroU32::new(16),
             template_variables: None,
             fresh_context: false,
@@ -304,9 +308,9 @@ mod tests {
     /// answer is given none.
     #[test]
     fn a_card_is_given_the_seed_of_a_request_that_samples() {
-        let seed_sent = |step| {
-            let mut asked = request(SamplerPresets::temperature(0.8).with_seed(7));
-            asked.sampler_config = asked.sampler_config.sample(step);
+        let seed_sent = |draw| {
+            let mut asked = request(SamplerConfig::at_temperature(0.8).with_seed(7));
+            asked.sampler_config.draw = draw;
             match generate_message(&asked, None, "an NPU card", CARD)
                 .unwrap()
                 .0
@@ -315,8 +319,8 @@ mod tests {
                 other => panic!("not a generation: {other:?}"),
             }
         };
-        assert_eq!(seed_sent(SampleStep::Dist), Some(7));
-        assert_eq!(seed_sent(SampleStep::Greedy), None);
+        assert_eq!(seed_sent(TokenDraw::Random), Some(7));
+        assert_eq!(seed_sent(TokenDraw::Likeliest), None);
     }
 
     fn schema_of(message: &ToWorker) -> Option<String> {
@@ -330,21 +334,26 @@ mod tests {
     #[test]
     fn a_response_format_reaches_a_worker_that_holds_schemas() {
         let schema = serde_json::json!({ "type": "object", "required": ["valve"] });
-        let asked = request(SamplerPresets::json_schema(schema.clone()));
+        let asked = request(
+            SamplerConfig::default().with_grammar(GrammarSource::JsonSchema(schema.clone())),
+        );
         let (message, _) = generate_message(&asked, None, "the Intel worker", INTEL).unwrap();
         let sent: serde_json::Value = serde_json::from_str(&schema_of(&message).unwrap()).unwrap();
         assert_eq!(sent, schema);
         let refused = generate_message(&asked, None, "an NPU card", CARD).unwrap_err();
         assert!(refused.to_string().contains("grammar"), "{refused}");
         let (plain, _) =
-            generate_message(&request(SamplerPresets::greedy()), None, "x", INTEL).unwrap();
+            generate_message(&request(SamplerConfig::greedy()), None, "x", INTEL).unwrap();
         assert_eq!(schema_of(&plain), None);
     }
 
     /// specs/0108 INP-3: a grammar in the engine's grammar language is refused naming the worker.
     #[test]
     fn a_grammar_without_a_schema_is_refused_naming_the_worker() {
-        let asked = request(SamplerPresets::grammar("start: \"yes\"".to_string()));
+        let asked = request(
+            SamplerConfig::default()
+                .with_grammar(GrammarSource::Lark("start: \"yes\"".to_string())),
+        );
         let refused =
             generate_message(&asked, None, "the Intel language worker", INTEL).unwrap_err();
         let message = refused.to_string();
@@ -356,7 +365,7 @@ mod tests {
     /// name rather than answer with it ignored.
     #[test]
     fn a_thinking_budget_is_refused_naming_it() {
-        let asked = request(SamplerPresets::greedy().with_thinking_budget(64));
+        let asked = request(SamplerConfig::greedy().with_thinking_budget(64));
         let refused = generate_message(&asked, None, "an NPU card", CARD).unwrap_err();
         assert!(refused.to_string().contains("thinking_budget"), "{refused}");
     }
@@ -365,7 +374,7 @@ mod tests {
     /// refused naming the missing vision part.
     #[test]
     fn a_count_carries_the_conversation_and_media_needs_a_vision_part() {
-        let asked = request(SamplerPresets::greedy());
+        let asked = request(SamplerConfig::greedy());
         match count_message(&asked, None, "x").unwrap() {
             ToWorker::Count {
                 messages, tools, ..
@@ -376,7 +385,7 @@ mod tests {
             }
             other => panic!("not a count: {other:?}"),
         }
-        let mut with_image = request(SamplerPresets::greedy());
+        let mut with_image = request(SamplerConfig::greedy());
         with_image.media.push(MediaItem {
             kind: MediaKind::Image {
                 width: 1,

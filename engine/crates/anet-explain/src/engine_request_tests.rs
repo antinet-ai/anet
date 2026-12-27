@@ -2,9 +2,9 @@
 
 use super::*;
 use crate::call_reader::tests::marked_reader_after;
+use crate::prompt_tokens::PromptTokens;
 use crate::reasoning_split::AnswerContent;
 use crate::test_utils;
-use crate::tokenizer::TokenizerChunks;
 use anet_lm::sampling::LmSampler;
 use anet_lm::token::LmToken;
 
@@ -35,7 +35,7 @@ pub(crate) fn request_on(
             conversation: None,
             earlier_day: None,
         },
-        TokenizerChunks::new(),
+        PromptTokens::default(),
         8,
         TokenSelector::unconstrained(LmSampler::greedy(), None),
         AnswerReaders {

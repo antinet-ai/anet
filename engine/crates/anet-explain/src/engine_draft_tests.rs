@@ -56,7 +56,7 @@ fn a_drafted_answer_is_the_models_own_choice_plain_and_under_a_grammar() {
     let undrafted = drafting_engine(0);
     let drafted = drafting_engine(8);
     let json_copy = CompletionRequest {
-        sampler_config: SamplerPresets::json().sample(SampleStep::Greedy),
+        sampler_config: SamplerConfig::greedy().with_grammar(GrammarSource::any_json_object()),
         ..request(
             &format!("Answer with a JSON object with the fields first and second, each holding this sentence exactly: {TEXT_TO_COPY}"),
             128,

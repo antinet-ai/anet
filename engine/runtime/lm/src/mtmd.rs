@@ -666,6 +666,16 @@ impl MtmdInputChunks {
         Self { chunks }
     }
 
+    /// A text chunk and an image chunk without a picture behind them, for
+    /// tests of code that places chunks and never evaluates them.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn for_tests() -> Self {
+        let chunks = unsafe { anet_lm_sys::mtmd_test_create_input_chunks() };
+        let chunks = NonNull::new(chunks).expect("the runtime makes its test chunks");
+        Self { chunks }
+    }
+
     /// Get the number of chunks
     #[must_use]
     pub fn len(&self) -> usize {

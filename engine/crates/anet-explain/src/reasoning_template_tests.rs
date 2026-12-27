@@ -3,12 +3,10 @@
 //! the model file `ANET_TEST_CHANNEL_MODEL` names, so no model's own text is
 //! copied into the repository.
 
-use std::collections::HashMap;
-
 use super::{split_earlier_answer, ChannelMarkers, ReasoningFormat};
 use crate::chat::Message;
 use crate::sampler_config::ReasoningEffort;
-use crate::template::{ChatTemplate, ChatTemplateContext};
+use crate::template::{ChatTemplate, TemplateSettings};
 use crate::token_selection::ThinkingMarkers;
 use anet_lm::token::LmToken;
 
@@ -43,8 +41,11 @@ fn channel_template() -> ChatTemplate {
     ChatTemplate::new(text, "", "").expect("the template compiles")
 }
 
-fn context(effort: Option<ReasoningEffort>) -> ChatTemplateContext {
-    ChatTemplateContext::new(HashMap::new()).with_reasoning_effort(effort)
+fn context(effort: Option<ReasoningEffort>) -> TemplateSettings<'static> {
+    TemplateSettings {
+        reasoning_effort: effort,
+        ..TemplateSettings::none()
+    }
 }
 
 #[test]

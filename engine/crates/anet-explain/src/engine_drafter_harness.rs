@@ -16,7 +16,7 @@ use crate::chat::CompletionRequest;
 use crate::drafter_guard::{DraftRequest, Drafter};
 use crate::engine_loop::{Command, EngineSettings};
 use crate::llm::{Model, WriteOutput};
-use crate::sampler_config::SamplerPresets;
+use crate::sampler_config::SamplerConfig;
 
 pub(super) const OWNER: &str = "application-one";
 pub(super) const FIRST: RequestId = RequestId(1);
@@ -183,7 +183,7 @@ pub(super) fn request(user_message: &str) -> CompletionRequest {
         user_message: user_message.to_string(),
         tools: None,
         media: Vec::new(),
-        sampler_config: SamplerPresets::greedy(),
+        sampler_config: SamplerConfig::greedy(),
         max_response_tokens: NonZeroU32::new(ANSWER_TOKENS),
         template_variables: None,
         fresh_context: true,

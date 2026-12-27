@@ -7,7 +7,7 @@ use anet_explain::chat::{Completion, CompletionRequest, MediaItem, MediaKind};
 use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::errors::{LoadModelError, ProjectorError, Refusal, RequestError};
 use anet_explain::llm::{get_model, ComputeDevice, Model};
-use anet_explain::sampler_config::SamplerPresets;
+use anet_explain::sampler_config::SamplerConfig;
 use anet_explain::tokenizer::Tokenizer;
 use anet_explain::EngineBudget;
 use anet_test_support::{OpenedSite, SignedModelSite, PERSON_PASSWORD};
@@ -155,7 +155,7 @@ fn request(user_message: String, media: Vec<MediaItem>) -> CompletionRequest {
         user_message,
         tools: None,
         media,
-        sampler_config: SamplerPresets::greedy(),
+        sampler_config: SamplerConfig::greedy(),
         max_response_tokens: Some(NonZeroU32::new(6).unwrap()),
         template_variables: Some(std::collections::HashMap::from([(
             "enable_thinking".to_string(),

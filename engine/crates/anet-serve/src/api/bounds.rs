@@ -16,7 +16,7 @@ use crate::errors::ServeError;
 use anet_explain::chat::Message;
 use anet_explain::chat::{MediaItem, MediaKind};
 use anet_explain::grammar_engine::{GrammarSource, check_json_schema};
-use anet_explain::sampler_config::{SampleStep, SamplerConfig, ShiftStep};
+use anet_explain::sampler_config::SamplerConfig;
 use anet_explain::tokenizer::Tokenizer;
 use anet_explain::tool_conversation::{ToolChoice, ToolConversation};
 use anet_trust::ServeSettings;
@@ -665,11 +665,9 @@ fn bound_messages(
         });
     }
     let user_message = match history.pop() {
-        Some(Message::Message {
-            role: anet_explain::chat::Role::User,
-            content,
-            ..
-        }) => content,
+        Some(message) if *message.role() == anet_explain::chat::Role::User => {
+            message.into_content()
+        }
         _ => {
             return Err(bound(
                 "messages",
@@ -855,26 +853,22 @@ pub(super) fn build_sampler(
     seed: Option<u32>,
     grammar: Option<GrammarSource>,
 ) -> Result<SamplerConfig, ServeError> {
-    let mut sampler = SamplerConfig::new();
-    if let Some(source) = grammar {
-        sampler = sampler.shift(ShiftStep::Grammar { source });
-    }
     if temperature == 0.0 {
-        return Ok(sampler.sample(SampleStep::Greedy));
-    }
-    if top_k > 0 {
-        sampler = sampler.shift(ShiftStep::TopK {
-            top_k: top_k as i32,
+        return Ok(SamplerConfig {
+            grammar,
+            ..SamplerConfig::greedy()
         });
     }
-    sampler = sampler
-        .shift(ShiftStep::TopP { min_keep: 1, top_p })
-        .shift(ShiftStep::Temperature { temperature });
     let seed = match seed {
         Some(seed) if seed != RUNTIME_DRAWS_SEED => seed,
         _ => drawn_seed()?,
     };
-    Ok(sampler.with_seed(seed).sample(SampleStep::Dist))
+    Ok(SamplerConfig {
+        top_k: (top_k > 0).then_some(top_k as i32),
+        top_p: Some(top_p),
+        grammar,
+        ..SamplerConfig::at_temperature(temperature).with_seed(seed)
+    })
 }
 
 /// A seed from the system's random source, for a request that names none
@@ -888,12 +882,14 @@ fn drawn_seed() -> Result<u32, ServeError> {
 
 #[cfg(test)]
 mod tests {
+    use anet_explain::sampler_config::TokenDraw;
+
     use super::*;
 
     /// specs/0015, SRV-25.
     #[test]
     fn a_seed_is_kept_and_a_request_without_one_draws_its_own() {
-        let seed_of = |seed| build_sampler(0.8, 1.0, 0, seed, None).unwrap().seed();
+        let seed_of = |seed| build_sampler(0.8, 1.0, 0, seed, None).unwrap().seed;
         assert_eq!(seed_of(Some(7)), 7);
         assert_eq!(seed_of(Some(0)), 0);
         for unnamed in [None, Some(u32::MAX)] {
@@ -1041,7 +1037,7 @@ mod tests {
         let figures = |bounded: &BoundedRequest| {
             (
                 bounded.options.max_tokens.get(),
-                bounded.options.sampler.thinking_budget(),
+                bounded.options.sampler.thinking_budget,
                 bounded.options.refuse_without_room_for.map(NonZeroU32::get),
             )
         };
@@ -1294,9 +1290,8 @@ mod tests {
             }),
         });
         let bounded = bound_request(request, &ServeSettings::default()).unwrap();
-        let text = format!("{:?}", bounded.options.sampler);
-        assert!(text.contains("Grammar"));
-        assert!(text.contains("Greedy"));
+        assert!(bounded.options.sampler.grammar.is_some());
+        assert_eq!(bounded.options.sampler.draw, TokenDraw::Likeliest);
     }
 
     /// VEN-14: with tools the system prompt carries the tool text, the
@@ -1348,7 +1343,7 @@ mod tests {
             r#"{"tool_responses":[{"tool_call_id":"call_a","content":"21 C"},{"tool_call_id":"call_b","content":"sunny"}]}"#
         );
         assert!(bounded.tool_plan.is_some());
-        assert!(format!("{:?}", bounded.options.sampler).contains("Grammar"));
+        assert!(bounded.options.sampler.grammar.is_some());
         // specs/0095 CTC-1: the same conversation as a chat template reads it.
         let template = bounded.conversation.tools.unwrap();
         assert_eq!(
@@ -1387,6 +1382,6 @@ mod tests {
         );
         assert!(bounded.tool_plan.is_none());
         assert!(bounded.conversation.tools.is_none());
-        assert!(!format!("{:?}", bounded.options.sampler).contains("Grammar"));
+        assert!(bounded.options.sampler.grammar.is_none());
     }
 }

@@ -8,8 +8,9 @@ use super::drafter_harness::*;
 use crate::chat::CompletionRequest;
 use crate::engine_loop::{Command, TextCommand};
 use crate::engine_thread::text_requests::TextCompletionRequest;
+use crate::grammar_engine::GrammarSource;
 use crate::llm::Model;
-use crate::sampler_config::{SampleStep, SamplerPresets};
+use crate::sampler_config::SamplerConfig;
 use crate::small_models::{model_with_tokens, CONTROL_TOKEN};
 use crate::text_prompt::TextPrompt;
 
@@ -49,7 +50,7 @@ fn a_draft_the_grammar_refuses_is_not_read() {
     let model = model_with_tokens(&[]);
     let (beginning, _) = beginning_and_end_tokens(&model);
     let as_json = || CompletionRequest {
-        sampler_config: SamplerPresets::json().sample(SampleStep::Greedy),
+        sampler_config: SamplerConfig::greedy().with_grammar(GrammarSource::any_json_object()),
         ..request("a question")
     };
     let mut undrafted = Stepped::new(&model, 1);
@@ -95,7 +96,7 @@ fn an_infill_mark_ends_a_draft_in_a_completion_only() {
                 prompt: TextPrompt::Raw {
                     text: "a text".to_string(),
                 },
-                sampler_config: SamplerPresets::greedy(),
+                sampler_config: SamplerConfig::greedy(),
                 max_response_tokens: ANSWER_TOKENS,
                 fresh_context: true,
             },
@@ -118,7 +119,7 @@ fn a_draft_is_cut_before_an_id_the_target_does_not_have() {
     let model = model_with_tokens(&[]);
     let vocabulary = model.language_model.n_vocab();
     let as_json = || CompletionRequest {
-        sampler_config: SamplerPresets::json().sample(SampleStep::Greedy),
+        sampler_config: SamplerConfig::greedy().with_grammar(GrammarSource::any_json_object()),
         ..request("a question")
     };
     for unknown in [vocabulary, i32::MAX, -1] {
@@ -156,7 +157,7 @@ fn a_request_waiting_for_its_grammar_leaves_nothing_of_a_removed_principal() {
         let model = model_with_tokens(&[]);
         let mut engine = Stepped::new(&model, 1);
         let as_json = CompletionRequest {
-            sampler_config: SamplerPresets::json().sample(SampleStep::Greedy),
+            sampler_config: SamplerConfig::greedy().with_grammar(GrammarSource::any_json_object()),
             ..request("a question")
         };
         let mut output = engine.submit_request_and(FIRST, as_json, |thread| {

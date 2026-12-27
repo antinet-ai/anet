@@ -10,11 +10,10 @@ use tracing::warn;
 
 use super::EngineThread;
 use crate::chat::{CompletionRequest, Message, Role};
-use crate::engine_request::position_keys_of;
 use crate::errors::EngineRequestError;
-use crate::template::{ChatTemplate, ChatTemplateContext};
+use crate::prompt_tokens::PromptTokens;
+use crate::template::{ChatTemplate, TemplateSettings};
 use crate::template_clock::{RenderingTime, TemplateClock};
-use crate::tokenizer::TokenizerChunks;
 use crate::tool_conversation::{role_of, MessageRole};
 
 /// How long after it was first rendered a conversation keeps its date.
@@ -34,14 +33,14 @@ pub(crate) fn system_clock() -> WallClock {
 
 /// A conversation as the model reads it.
 pub(super) struct RenderedConversation {
-    pub(super) prompt: TokenizerChunks,
+    pub(super) prompt: PromptTokens,
     /// Where its newest message ends, `None` where no later request is
     /// served by it.
     pub(super) message_end: Option<u32>,
 }
 
 impl RenderedConversation {
-    pub(super) fn as_sent(prompt: TokenizerChunks) -> Self {
+    pub(super) fn as_sent(prompt: PromptTokens) -> Self {
         Self {
             prompt,
             message_end: None,
@@ -51,7 +50,7 @@ impl RenderedConversation {
 
 /// The rendering a request is answered from.
 pub(super) struct RenderingToAnswer {
-    pub(super) prompt: TokenizerChunks,
+    pub(super) prompt: PromptTokens,
     pub(super) message_end: Option<u32>,
     pub(super) clock: TemplateClock,
     /// The day it was rendered with, where that is not the present one.
@@ -87,12 +86,12 @@ impl EngineThread<'_> {
             return Ok(with_the_present);
         }
         let owner = &request.owner;
-        let keys = position_keys_of(&with_the_present.prompt);
-        if self.prefix_store.holds_the_conversation(owner, &keys) {
+        let keys = with_the_present.prompt.position_keys();
+        if self.prefix_store.holds_the_conversation(owner, keys) {
             return Ok(with_the_present);
         }
         let present = with_the_present.clock.time();
-        let mut latest_start = self.prefix_store.longest_prefix(owner, &keys);
+        let mut latest_start = self.prefix_store.longest_prefix(owner, keys);
         let mut chosen = with_the_present;
         let mut times_tried = vec![present];
         for seconds in self.prefix_store.conversation_times(owner) {
@@ -114,9 +113,9 @@ impl EngineThread<'_> {
                 Err(EngineRequestError::Refused(_)) => continue,
                 Err(error) => return Err(error),
             };
-            let keys = position_keys_of(&earlier.prompt);
-            let start = self.prefix_store.longest_prefix(owner, &keys);
-            if start > latest_start && self.prefix_store.holds_the_conversation(owner, &keys) {
+            let keys = earlier.prompt.position_keys();
+            let start = self.prefix_store.longest_prefix(owner, keys);
+            if start > latest_start && self.prefix_store.holds_the_conversation(owner, keys) {
                 latest_start = start;
                 earlier.earlier_day = time.written_as(DAY_FORMAT);
                 chosen = earlier;
@@ -147,7 +146,7 @@ impl EngineThread<'_> {
     /// is asked only where a later request is served by the position.
     pub(super) fn with_message_end(
         &self,
-        prompt: TokenizerChunks,
+        prompt: PromptTokens,
         request: &CompletionRequest,
         clock: &TemplateClock,
         without_opening: impl FnOnce() -> Option<String>,
@@ -155,7 +154,7 @@ impl EngineThread<'_> {
         if !self.prefix_store.needs_the_message_end(clock.was_read()) {
             return Ok(RenderedConversation::as_sent(prompt));
         }
-        let last_position = (prompt.n_tokens() as u32).saturating_sub(1);
+        let last_position = (prompt.n_positions() as u32).saturating_sub(1);
         let text = if request.media.is_empty() {
             without_opening()
         } else {
@@ -180,9 +179,9 @@ impl EngineThread<'_> {
 pub(super) fn text_without_opening(
     template: &ChatTemplate,
     messages: &[Message],
-    context: &ChatTemplateContext,
+    settings: &TemplateSettings<'_>,
 ) -> Option<String> {
-    match template.render_without_opening(messages, context) {
+    match template.render_without_opening(messages, settings) {
         Ok(text) => Some(text),
         Err(error) => {
             // The error's text may quote the conversation.

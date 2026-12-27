@@ -27,15 +27,16 @@ use tracing::warn;
 /// host are moved by the placement pattern instead (specs/0126).
 pub(crate) const ALL_LAYERS_ON_GPU: u32 = u32::MAX;
 
-fn device_free(d: &anet_lm::LmBackendDevice) -> u64 {
-    let memory_free = d.memory_free as u64;
-    let memory_total = d.memory_total as u64;
-
-    if memory_free > memory_total {
-        warn!("Detected more free memory on the device than the total memory of the device. This should not happen.");
+/// The memory the device says is free. A driver that reports more than the
+/// device has is believed only up to that.
+fn device_free(device: &anet_lm::LmBackendDevice) -> u64 {
+    let free = device.memory_free as u64;
+    let total = device.memory_total as u64;
+    if free > total {
+        warn!(free, total, "A device reports more free memory than it has");
+        return total;
     }
-
-    memory_free.min(memory_total)
+    free
 }
 
 pub(crate) fn select_best_gpu() -> Option<anet_lm::LmBackendDevice> {

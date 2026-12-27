@@ -457,6 +457,11 @@ named. "Apache-2.0" is the text above; the other texts are at the end.
    typed/convert/anet_typed_convert/families/d1/LICENSE is the licence of a model
    by Liquid AI that the converter reads, not of anet.
 
+12. mistral.rs. MIT.
+     Copyright (c) 2024 Eric Buehler
+   Used for: how a chat template is compiled, its JSON filter and its refusals
+   (engine/crates/anet-explain/src/template_environment.rs and python_json.rs).
+
 Libraries kept unedited in a deps/ folder carry their own notices there.
 
 --------------------------------------------------------------------------------

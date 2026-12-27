@@ -511,7 +511,7 @@ mod request_tests {
         }
         let request: ChatCompletionRequest = serde_json::from_value(body).unwrap();
         bound_request(request, &ServeSettings::default())
-            .map(|bounded| bounded.options.sampler.thinking_budget())
+            .map(|bounded| bounded.options.sampler.thinking_budget)
     }
 
     fn messages_budget(thinking: Value) -> Result<Option<u32>, ServeError> {
@@ -524,7 +524,7 @@ mod request_tests {
         .unwrap();
         translate(request)
             .and_then(|chat| bound_request(chat, &ServeSettings::default()))
-            .map(|bounded| bounded.options.sampler.thinking_budget())
+            .map(|bounded| bounded.options.sampler.thinking_budget)
     }
 
     fn refused(result: Result<Option<u32>, ServeError>) -> &'static str {
@@ -548,7 +548,7 @@ mod request_tests {
             .unwrap()
             .options
             .sampler
-            .reasoning_effort()
+            .reasoning_effort
     }
 
     /// specs/0139 RSN-9.
@@ -581,7 +581,7 @@ mod request_tests {
         let bounded = translate(request)
             .and_then(|chat| bound_request(chat, &ServeSettings::default()))
             .unwrap();
-        assert_eq!(bounded.options.sampler.reasoning_effort(), None);
+        assert_eq!(bounded.options.sampler.reasoning_effort, None);
     }
 
     /// specs/0139 RSN-7: an earlier answer's reasoning reaches the

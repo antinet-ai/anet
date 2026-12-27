@@ -11,7 +11,7 @@ use anet_explain::errors::{CompletionError, GenerationFailure};
 use anet_explain::llm::{FlashAttention, Model};
 use anet_explain::memory::precision::{AttentionKind, CachePrecision, ModelKind, PrecisionReason};
 use anet_explain::memory::{CacheChoice, ContextLayout, context_memory};
-use anet_explain::sampler_config::{SampleStep, SamplerConfig};
+use anet_explain::sampler_config::SamplerConfig;
 use anet_explain::template_clock::RenderingTime;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -150,7 +150,7 @@ fn request_for(
     history: Vec<Message>,
     user_message: String,
 ) -> CompletionRequest {
-    let sampler_config = SamplerConfig::new().sample(SampleStep::Greedy);
+    let sampler_config = SamplerConfig::greedy();
     let (sampler_config, template_variables) = match settings.thinking {
         Thinking::Template => (sampler_config, None),
         Thinking::Off => (

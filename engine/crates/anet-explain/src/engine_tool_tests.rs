@@ -12,7 +12,7 @@ use crate::chat::AnswerPiece;
 use crate::errors::{GenerationFailure, Refusal};
 use crate::grammar_engine::{GrammarSource, TokenConstraint};
 use crate::own_tool_format::{CallTrigger, RenderedCalls};
-use crate::sampler_config::{SamplerConfig, SamplerPresets, ShiftStep};
+use crate::sampler_config::SamplerConfig;
 use crate::test_utils;
 use crate::tool_conversation::{ToolCall, ToolChoice, ToolConversation};
 
@@ -94,7 +94,7 @@ fn request(tools: ToolConversation, thinks: bool, max_tokens: u32) -> Completion
         user_message: "not read by a model with its own tool format".to_string(),
         tools: Some(tools),
         media: Vec::new(),
-        sampler_config: SamplerPresets::greedy(),
+        sampler_config: SamplerConfig::greedy(),
         max_response_tokens: NonZeroU32::new(max_tokens),
         template_variables: Some(HashMap::from([("enable_thinking".to_string(), thinks)])),
         fresh_context: true,
@@ -423,16 +423,13 @@ fn a_past_call_without_tools_in_effect_leaves_the_answer_to_the_request() {
     let mut tools = conversation(messages, ToolChoice::Auto);
     tools.tools.clear();
     let mut structured = request(tools, false, 128);
-    structured.sampler_config = SamplerConfig::new()
-        .shift(ShiftStep::Grammar {
-            source: GrammarSource::JsonSchema(json!({
-                "type": "object",
-                "properties": { "degrees": { "type": "integer" } },
-                "required": ["degrees"],
-                "additionalProperties": false
-            })),
-        })
-        .sample(crate::sampler_config::SampleStep::Greedy);
+    structured.sampler_config =
+        SamplerConfig::greedy().with_grammar(GrammarSource::JsonSchema(json!({
+            "type": "object",
+            "properties": { "degrees": { "type": "integer" } },
+            "required": ["degrees"],
+            "additionalProperties": false
+        })));
     let mut completion = engine
         .complete(structured, RequestClass::Standard)
         .completion;

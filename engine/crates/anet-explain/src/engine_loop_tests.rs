@@ -6,7 +6,8 @@ use crate::chat::{CompletionStart, Message};
 use crate::errors::{CompletionError, Refusal};
 
 const THINKING_TEMPLATE_VARIABLE: &str = "enable_thinking";
-use crate::sampler_config::{SampleStep, SamplerPresets};
+use crate::grammar_engine::GrammarSource;
+use crate::sampler_config::SamplerConfig;
 use crate::test_utils;
 
 const LONG_ANSWER_PROMPT: &str = "Count from 1 to 400, one number per line, without stopping.";
@@ -41,7 +42,7 @@ fn request(user_message: &str, max_tokens: u32) -> CompletionRequest {
         user_message: user_message.to_string(),
         tools: None,
         media: Vec::new(),
-        sampler_config: SamplerPresets::greedy(),
+        sampler_config: SamplerConfig::greedy(),
         max_response_tokens: NonZeroU32::new(max_tokens),
         template_variables: Some(std::collections::HashMap::from([(
             THINKING_TEMPLATE_VARIABLE.to_string(),
@@ -165,10 +166,9 @@ fn a_cancelled_request_frees_the_only_sequence_for_the_next() {
 fn a_request_cancelled_while_its_grammar_compiles_is_never_run() {
     let engine = engine(4096, 1);
     let constrained = CompletionRequest {
-        sampler_config: SamplerPresets::grammar(
+        sampler_config: SamplerConfig::greedy().with_grammar(GrammarSource::Lark(
             "start: \"cancelled while compiling, specs 0120\"".to_string(),
-        )
-        .sample(SampleStep::Greedy),
+        )),
         ..request(LONG_ANSWER_PROMPT, 64)
     };
 
@@ -295,8 +295,8 @@ fn a_conversation_that_keeps_its_turns_is_refused_at_the_first_token_too_many() 
 fn request_that_runs_to_its_limit(max_tokens: u32) -> CompletionRequest {
     let endless_words = "start: /([a-z]+ ){400,}/";
     CompletionRequest {
-        sampler_config: SamplerPresets::grammar(endless_words.to_string())
-            .sample(SampleStep::Greedy),
+        sampler_config: SamplerConfig::greedy()
+            .with_grammar(GrammarSource::Lark(endless_words.to_string())),
         ..request(LONG_ANSWER_PROMPT, max_tokens)
     }
 }
@@ -346,7 +346,8 @@ fn a_request_that_fills_the_context_alone_ends_at_the_context_limit() {
 fn a_thinking_model_answers_json_after_its_thinking_block_through_the_engine() {
     let engine = engine(4096, 2);
     let mut json_request = request("Describe a cat with the fields name and age.", 1536);
-    json_request.sampler_config = SamplerPresets::json().sample(SampleStep::Greedy);
+    json_request.sampler_config =
+        SamplerConfig::greedy().with_grammar(GrammarSource::any_json_object());
     json_request.template_variables = None;
 
     let answer = read(
@@ -573,3 +574,20 @@ mod leaving_tests;
 
 #[path = "engine_stopped_answer_tests.rs"]
 mod stopped_answer_tests;
+
+/// specs/0183 CCO-2: a template that leaves a loop early once stopped its
+/// model from starting.
+#[test]
+fn a_model_whose_template_leaves_a_loop_starts_and_answers() {
+    const TEMPLATE: &str = "{% for message in messages %}\n{% if message.role == 'system' %}\n{% continue %}\n{% endif %}\n{{ message.role }}: {{ message.content }}\n{% if loop.index > 8 %}\n{% break %}\n{% endif %}\n{% endfor %}\nassistant: ";
+    let model = crate::small_models::model_with_tokens_and_template(&[], TEMPLATE);
+    let engine = ModelEngine::start(model, test_utils::single_request_engine_settings(1024))
+        .expect("the model starts");
+    let mut completion = engine
+        .complete(request("Hello", 4), RequestClass::Standard)
+        .completion;
+    completion
+        .stream
+        .blocking_completed()
+        .expect("the model answers");
+}

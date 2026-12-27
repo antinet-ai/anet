@@ -40,6 +40,8 @@ pub use own_tool_format::has_own_tool_format;
 pub mod prefix_park;
 mod prefix_store;
 pub mod projector_header;
+mod prompt_tokens;
+mod python_json;
 pub mod rank;
 mod reasoning_split;
 mod refused_calls;
@@ -58,6 +60,7 @@ mod stops_on_the_way;
 mod stored_state_layout;
 pub mod template;
 pub mod template_clock;
+mod template_environment;
 mod template_markers;
 pub mod text_prompt;
 mod token_selection;
@@ -88,17 +91,14 @@ pub mod test_utils {
     };
     use std::sync::{Arc, LazyLock, Once};
 
-    static INIT: Once = Once::new();
+    static TEST_LOG: Once = Once::new();
 
-    /// Initialize tracing for tests
+    /// Writes everything the engine logs to the test's output.
     pub fn init_test_tracing() {
-        INIT.call_once(|| {
-            tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::TRACE)
-                .with_timer(tracing_subscriber::fmt::time::uptime())
-                .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
-                .try_init()
-                .ok();
+        TEST_LOG.call_once(|| {
+            let log = tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE);
+            // Another log may be set already, which then takes the lines.
+            let _ = log.try_init();
         });
     }
 
@@ -135,7 +135,7 @@ pub mod test_utils {
             user_message: user_message.to_string(),
             tools: None,
             media: Vec::new(),
-            sampler_config: crate::sampler_config::SamplerPresets::greedy(),
+            sampler_config: crate::sampler_config::SamplerConfig::greedy(),
             max_response_tokens,
             template_variables: Some(std::collections::HashMap::from([(
                 "enable_thinking".to_string(),

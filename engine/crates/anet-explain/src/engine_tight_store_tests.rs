@@ -57,8 +57,8 @@ impl Conversation {
     fn request(&self, question: &str) -> CompletionRequest {
         CompletionRequest {
             history: self.history.clone(),
-            sampler_config: SamplerPresets::grammar(ANSWER_GRAMMAR.to_string())
-                .sample(SampleStep::Greedy),
+            sampler_config: SamplerConfig::greedy()
+                .with_grammar(GrammarSource::Lark(ANSWER_GRAMMAR.to_string())),
             max_response_tokens: NonZeroU32::new(ANSWER_TOKENS),
             ..request_with_system(SYSTEM, question)
         }

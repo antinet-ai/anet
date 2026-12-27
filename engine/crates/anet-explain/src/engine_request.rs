@@ -1,8 +1,6 @@
 //! One request while the engine thread serves it (specs/0063, SCH-3): its
 //! prompt, the answer so far, its token selector and where its output goes.
 
-use std::sync::Arc;
-
 use anet_engine::ConversationMark;
 use anet_lm::model::LmModel;
 use anet_lm::token::LmToken;
@@ -12,10 +10,11 @@ use crate::chat::{generated_token_bytes, CompletionStart};
 use crate::drafting_report::DraftedTokens;
 use crate::errors::{EmitError, GenerationFailure, RequestError};
 use crate::llm::WriteOutput;
+use crate::prompt_tokens::{PositionKey, PromptPiece, PromptTokens};
 use crate::reasoning_split::{ReasoningReader, TokenPlace};
 use crate::stops_on_the_way::StopsOnTheWay;
 use crate::token_selection::{SelectedToken, TokenSelector};
-use crate::tokenizer::{is_control_token, MediaChunk, TokenizerChunk, TokenizerChunks};
+use crate::tokenizer::is_control_token;
 
 /// What a position of a medium holds in a request's token history.
 const NO_TOKEN: i32 = i32::MIN;
@@ -29,47 +28,6 @@ pub(crate) enum AnswerClose {
     /// Its caller has all it wants of it, so what the model was writing is
     /// cut and no fault of the answer (specs/0180, CAR-9).
     ByItsCaller,
-}
-
-/// The next part of a request's prompt to read.
-pub(crate) enum PromptPiece {
-    Tokens(Vec<i32>),
-    /// A media chunk, which is read whole.
-    Media(Arc<MediaChunk>),
-}
-
-/// What one context position holds, for comparing a prompt with what is
-/// cached (specs/0063, PCH-3): a token, or one position of a medium named
-/// by the SHA-256 of its bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PositionKey {
-    Token(i32),
-    Media {
-        sha256: Arc<str>,
-        position_in_chunk: u32,
-    },
-}
-
-/// The keys of every position of `prompt`.
-pub(crate) fn position_keys_of(prompt: &TokenizerChunks) -> Vec<PositionKey> {
-    let mut keys = Vec::with_capacity(prompt.n_tokens());
-    for chunk in prompt.iter() {
-        match chunk {
-            TokenizerChunk::Text(tokens, _) => {
-                keys.extend(tokens.iter().map(|token| PositionKey::Token(token.0)));
-            }
-            TokenizerChunk::Media(media, sha256) => {
-                let sha256: Arc<str> = Arc::from(sha256.as_str());
-                keys.extend((0..media.n_positions() as u32).map(|position_in_chunk| {
-                    PositionKey::Media {
-                        sha256: Arc::clone(&sha256),
-                        position_in_chunk,
-                    }
-                }));
-            }
-        }
-    }
-    keys
 }
 
 /// A decode was planned for a request that holds no chosen token to decode,
@@ -128,7 +86,7 @@ pub(crate) struct ActiveRequest {
     /// computed it, judged when the request first took a sequence
     /// (specs/0176, RDO-4).
     last_answer_came_back: bool,
-    prompt: TokenizerChunks,
+    prompt: PromptTokens,
     /// The answer's tokens already decoded into the sequence. A suspended
     /// request reads them again after its prompt.
     decoded_answer: Vec<i32>,
@@ -170,24 +128,18 @@ pub(crate) struct ActiveRequest {
 impl ActiveRequest {
     pub(crate) fn new(
         cache_use: CacheUse,
-        prompt: TokenizerChunks,
+        prompt: PromptTokens,
         answer_token_limit: u32,
         token_selector: TokenSelector,
         readers: AnswerReaders,
         started_tx: tokio::sync::oneshot::Sender<Result<CompletionStart, RequestError>>,
         output_tx: tokio::sync::mpsc::UnboundedSender<WriteOutput>,
     ) -> Self {
-        let mut history = Vec::with_capacity(prompt.n_tokens());
-        for chunk in prompt.iter() {
-            match chunk {
-                TokenizerChunk::Text(tokens, _) => {
-                    history.extend(tokens.iter().map(|token| token.0));
-                }
-                TokenizerChunk::Media(media, _) => {
-                    history.extend(std::iter::repeat_n(NO_TOKEN, media.n_positions()));
-                }
-            }
-        }
+        let history = prompt
+            .token_ids()
+            .into_iter()
+            .map(|token| token.unwrap_or(NO_TOKEN))
+            .collect();
         let CacheUse {
             owner,
             reads_from_cache,
@@ -242,7 +194,7 @@ impl ActiveRequest {
     }
 
     pub(crate) fn prompt_positions(&self) -> u32 {
-        self.prompt.n_tokens() as u32
+        self.prompt.n_positions() as u32
     }
 
     /// The positions the request holds once everything is read: its prompt
@@ -257,39 +209,18 @@ impl ActiveRequest {
     pub(crate) fn piece_at(&self, index: u32, budget: u32) -> Option<PromptPiece> {
         let index = index as usize;
         let budget = budget.max(1) as usize;
-        let mut chunk_start = 0usize;
-        for chunk in self.prompt.iter() {
-            let chunk_positions = chunk.n_tokens();
-            if index < chunk_start + chunk_positions {
-                return match chunk {
-                    TokenizerChunk::Text(tokens, _) => {
-                        let first = index - chunk_start;
-                        let last = tokens.len().min(first + budget);
-                        Some(PromptPiece::Tokens(
-                            tokens[first..last].iter().map(|token| token.0).collect(),
-                        ))
-                    }
-                    TokenizerChunk::Media(media, _) => {
-                        (index == chunk_start).then(|| PromptPiece::Media(Arc::clone(media)))
-                    }
-                };
-            }
-            chunk_start += chunk_positions;
-        }
-        let first = index - chunk_start;
-        if first >= self.decoded_answer.len() {
-            return None;
-        }
-        let last = self.decoded_answer.len().min(first + budget);
-        Some(PromptPiece::Tokens(
-            self.decoded_answer[first..last].to_vec(),
-        ))
+        let Some(index_in_answer) = index.checked_sub(self.prompt.n_positions()) else {
+            return self.prompt.piece_at(index, budget);
+        };
+        let unread = self.decoded_answer.get(index_in_answer..)?;
+        let piece = &unread[..budget.min(unread.len())];
+        (!piece.is_empty()).then(|| PromptPiece::Tokens(piece.to_vec()))
     }
 
     /// The keys of the first `positions` positions of the prompt followed
     /// by the decoded answer.
     pub(crate) fn position_keys(&self, positions: u32) -> Vec<PositionKey> {
-        let mut keys = position_keys_of(&self.prompt);
+        let mut keys = self.prompt.position_keys().to_vec();
         keys.extend(self.decoded_answer.iter().copied().map(PositionKey::Token));
         keys.truncate(positions as usize);
         keys

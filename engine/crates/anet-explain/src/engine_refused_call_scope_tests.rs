@@ -4,6 +4,7 @@
 use super::*;
 use crate::engine_loop::{Command, TextCommand};
 use crate::engine_thread::text_requests::TextCompletionRequest;
+use crate::grammar_engine::GrammarSource;
 use crate::reasoning_split::{AnswerContent, ReasoningReader};
 use crate::small_models::model_with_tokens_and_template;
 use crate::text_prompt::TextPrompt;
@@ -24,7 +25,7 @@ fn text_completion(engine: &mut Stepped<'_>) -> Result<String, String> {
                 prompt: TextPrompt::Raw {
                     text: "a question".to_string(),
                 },
-                sampler_config: SamplerPresets::greedy(),
+                sampler_config: SamplerConfig::greedy(),
                 max_response_tokens: TOKENS,
                 fresh_context: true,
                 owner: OWNER.to_string(),
@@ -75,7 +76,11 @@ fn a_response_format_and_a_text_completion_are_not_under_the_rule() {
     let every_token: Vec<LmToken> = (0..language_model.n_vocab()).map(LmToken).collect();
     let answers = |starts: Option<CallStarts>| {
         let mut engine = without_drafts(&model);
-        let (as_json, _) = run(&mut engine, long_request(SamplerPresets::json()), starts);
+        let (as_json, _) = run(
+            &mut engine,
+            long_request(SamplerConfig::default().with_grammar(GrammarSource::any_json_object())),
+            starts,
+        );
         (as_json, text_completion(&mut engine))
     };
     let unruled = answers(None);
@@ -97,7 +102,7 @@ fn an_end_in_the_block_the_prompt_opened_closes_it() {
     let answer = scripted_answer(
         &mut engine,
         &model.language_model,
-        long_request(SamplerPresets::greedy()),
+        long_request(SamplerConfig::greedy()),
         &[&["X"], &["<tool_call>", "</s>"], &["Q"], &["</s>"]],
     );
     assert_eq!(answer, Ok("Q".to_string()));

@@ -20,8 +20,8 @@ use crate::drafter_slot::DrafterFreed;
 use crate::errors::{InitWorkerError, SharedStepError, TokenSelectionError};
 use crate::llm::{FlashAttention, Model, Placement, GLOBAL_INFERENCE_LOCK, LM_BACKEND};
 use crate::memory::{self, ContextLayout, WindowCells};
+use crate::prompt_tokens::MediaChunk;
 use crate::token_selection::{LogitsAt, SelectedToken, TokenSelector};
-use crate::tokenizer::MediaChunk;
 
 pub use anet_lm::context::params::KvCacheType;
 

@@ -12,7 +12,7 @@ use anet_explain::chat::CompletionRequest;
 use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::grammar_engine::GrammarSource;
 use anet_explain::memory::RepackCpu;
-use anet_explain::sampler_config::{SampleStep, SamplerConfig, ShiftStep};
+use anet_explain::sampler_config::SamplerConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -369,17 +369,16 @@ fn schema_grammar() -> GrammarSource {
 }
 
 fn request(user_message: String, grammar: Option<GrammarSource>) -> CompletionRequest {
-    let mut sampler_config = SamplerConfig::new();
-    if let Some(source) = grammar {
-        sampler_config = sampler_config.shift(ShiftStep::Grammar { source });
-    }
     CompletionRequest {
         system_prompt: None,
         history: Vec::new(),
         user_message,
         tools: None,
         media: Vec::new(),
-        sampler_config: sampler_config.sample(SampleStep::Greedy),
+        sampler_config: SamplerConfig {
+            grammar,
+            ..SamplerConfig::greedy()
+        },
         max_response_tokens: Some(NonZeroU32::new(DECODED_TOKENS).expect("non-zero")),
         template_variables: Some(HashMap::from([("enable_thinking".to_string(), false)])),
         fresh_context: true,

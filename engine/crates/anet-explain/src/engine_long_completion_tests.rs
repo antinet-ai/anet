@@ -29,7 +29,7 @@ fn completion(prompt: &str, max_response_tokens: u32) -> TextCompletionRequest {
         prompt: TextPrompt::Raw {
             text: prompt.to_string(),
         },
-        sampler_config: SamplerPresets::greedy(),
+        sampler_config: SamplerConfig::greedy(),
         max_response_tokens,
         fresh_context: false,
     }

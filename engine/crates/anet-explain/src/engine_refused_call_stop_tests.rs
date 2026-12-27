@@ -55,7 +55,7 @@ fn stored_prefixes(engine: &mut Stepped<'_>) -> u64 {
 fn next_answer(engine: &mut Stepped<'_>) -> Ran {
     let request = CompletionRequest {
         fresh_context: false,
-        ..long_request(SamplerPresets::greedy())
+        ..long_request(SamplerConfig::greedy())
     };
     let (ran, _) = run(engine, request, None);
     assert!(ran.tokens.len() > FIRST_REFUSAL, "{ran:?}");
@@ -74,7 +74,7 @@ fn an_answer_finished_at_any_closing_token_ends_there_and_is_kept() {
     let mut finished_after_closing = 0;
     for steps_until_finished in 0.. {
         let mut engine = channel_engine(&model);
-        let mut output = engine.submit_request(FIRST, long_request(SamplerPresets::greedy()));
+        let mut output = engine.submit_request(FIRST, long_request(SamplerConfig::greedy()));
         let mut choices = TEXT_THEN_CALL.iter();
         while text_sent(&mut output) != "Q" {
             scripted_step(&mut engine, language_model, &mut choices).expect("text before the end");

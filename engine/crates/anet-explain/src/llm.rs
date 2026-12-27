@@ -25,7 +25,6 @@ use anet_trust::{
     Action, BundleKind, ModelRole, Resource, SecurityEvent, SecurityEventKind, SecurityLog,
     Session, Sha256Digest, VerifiedBundle, VerifiedDrafter,
 };
-use lazy_static::lazy_static;
 use std::num::NonZeroU32;
 use std::pin::pin;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -33,10 +32,10 @@ use tracing::{error, info, info_span, warn};
 
 #[derive(Debug)]
 pub(crate) struct GlobalInferenceLockToken;
-lazy_static! {
-    pub(crate) static ref GLOBAL_INFERENCE_LOCK: Mutex<GlobalInferenceLockToken> =
-        Mutex::new(GlobalInferenceLockToken);
-}
+
+/// Held while the runtime computes, which one thread may do at a time.
+pub(crate) static GLOBAL_INFERENCE_LOCK: Mutex<GlobalInferenceLockToken> =
+    Mutex::new(GlobalInferenceLockToken);
 
 pub(crate) static LM_BACKEND: LazyLock<LmBackend> =
     LazyLock::new(|| LmBackend::init().expect("Failed to initialize runtime backend"));
@@ -1551,29 +1550,10 @@ impl Drop for VerifiedCFile {
     }
 }
 
-/// Asynchronously loads the GGUF model of a verified bundle.
-///
-/// This function offloads the blocking model load operation to a background thread,
-/// allowing the async runtime to remain responsive. This is particularly useful when
-/// loading large models that can take several seconds to initialize.
-///
-/// # Arguments
-///
-/// * `bundle` - A base explanation bundle opened through the model store
-/// * `device` - The device that runs the model
-/// * `n_threads` - CPU threads the model may use, at most the budget's thread count
-/// * `budget` - The engine budget the model's memory is reserved from
-///
-/// # Returns
-///
-/// Returns a `Model` on success, or a `LoadModelError` on failure.
-///
-/// # Errors
-///
-/// This function will return an error if:
-/// * The bundle is not a base explanation model (`LoadModelError::NotAnExplanationModel`)
-/// * The model file is invalid or unsupported (`LoadModelError::InvalidModel`)
-/// * The communication channel closes unexpectedly (`LoadModelError::ModelChannelError`)
+/// As [`get_model`], on a thread of its own, so an async caller goes on
+/// while the model is read. Refuses what `get_model` refuses, and fails with
+/// `LoadModelError::ModelChannelError` where that thread ends without an
+/// answer.
 #[tracing::instrument(level = "info", skip(session, bundle, budget), fields(bundle = %bundle.digest()))]
 pub async fn get_model_async(
     session: Session,

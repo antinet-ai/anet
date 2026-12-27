@@ -2,61 +2,59 @@
 //! rule against calls (specs/0170, TCL-20).
 
 use super::*;
-use crate::sampler_config::{SampleStep, ShiftStep};
+use crate::sampler_config::tests::every_step;
+use crate::sampler_config::TokenDraw;
 use crate::small_models::model_with_tokens_and_template;
 
 fn sampler_configs() -> Vec<SamplerConfig> {
-    let steps = [
-        ShiftStep::TopK { top_k: 20 },
-        ShiftStep::TopP {
-            min_keep: 1,
-            top_p: 0.8,
+    let whole = every_step(TokenDraw::Random);
+    let none = || SamplerConfig::without_steps(TokenDraw::Random);
+    vec![
+        SamplerConfig {
+            top_k: whole.top_k,
+            ..none()
         },
-        ShiftStep::MinP {
-            min_keep: 1,
-            min_p: 0.05,
+        SamplerConfig {
+            top_p: whole.top_p,
+            ..none()
         },
-        ShiftStep::XTC {
-            xtc_probability: 0.5,
-            xtc_threshold: 0.001,
-            min_keep: 1,
+        SamplerConfig {
+            min_p: whole.min_p,
+            ..none()
         },
-        ShiftStep::TypicalP {
-            typ_p: 0.7,
-            min_keep: 1,
+        SamplerConfig {
+            xtc: whole.xtc,
+            ..none()
         },
-        ShiftStep::DRY {
-            multiplier: 0.8,
-            base: 1.75,
-            allowed_length: 2,
-            penalty_last_n: -1,
-            seq_breakers: vec!["\n".to_string()],
+        SamplerConfig {
+            typical_p: whole.typical_p,
+            ..none()
         },
-        ShiftStep::Penalties {
-            penalty_last_n: 64,
-            penalty_repeat: 1.3,
-            penalty_freq: 0.4,
-            penalty_present: 0.4,
+        SamplerConfig {
+            dry: whole.dry.clone(),
+            ..none()
         },
-        ShiftStep::Temperature { temperature: 1.4 },
-    ];
-    let mut configs: Vec<SamplerConfig> = steps
-        .into_iter()
-        .map(|step| SamplerConfig::new().shift(step).sample(SampleStep::Dist))
-        .collect();
-    configs.push(SamplerPresets::greedy());
-    for step in [
-        SampleStep::Dist,
-        SampleStep::MirostatV1 {
-            tau: 5.0,
-            eta: 0.1,
-            m: 100,
+        SamplerConfig {
+            penalties: whole.penalties,
+            ..none()
         },
-        SampleStep::MirostatV2 { tau: 5.0, eta: 0.1 },
-    ] {
-        configs.push(SamplerConfig::new().sample(step));
-    }
-    configs
+        SamplerConfig {
+            temperature: whole.temperature,
+            ..none()
+        },
+        whole,
+        SamplerConfig::greedy(),
+        none(),
+        SamplerConfig::without_steps(TokenDraw::Mirostat {
+            surprise: 5.0,
+            learning_rate: 0.1,
+            candidates: 100,
+        }),
+        SamplerConfig::without_steps(TokenDraw::MirostatV2 {
+            surprise: 5.0,
+            learning_rate: 0.1,
+        }),
+    ]
 }
 
 /// Runs every sampling step without the rule and then with one that names

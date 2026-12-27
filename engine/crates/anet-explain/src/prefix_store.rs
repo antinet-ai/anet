@@ -13,9 +13,9 @@ use anet_lm::context::session::SeqState;
 use tracing::info;
 
 use crate::budget::MemoryReservation;
-use crate::engine_request::PositionKey;
 use crate::errors::{InitWorkerError, SharedStepError};
 use crate::llm::Model;
+use crate::prompt_tokens::PositionKey;
 use crate::shared_steps::SharedStepContext;
 
 #[path = "prefix_store_save_points.rs"]

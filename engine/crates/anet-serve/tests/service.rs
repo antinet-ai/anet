@@ -4,6 +4,7 @@
 
 use anet_explain::chat::{Completion, CompletionStart, TokenStreamAsync};
 use anet_explain::llm::WriteOutput;
+use anet_explain::sampler_config::SamplerConfig;
 use anet_serve::engine::{
     CompletionHandle, CompletionOptions, Conversation, EmbeddingBatch, Engine, LoadedSummary,
     ModelInfo, UnloadReason,
@@ -1651,9 +1652,8 @@ async fn unknown_fields_are_ignored_banned_fields_never_reach_the_engine_and_sto
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["choices"][0]["message"]["content"], "Hello ");
     assert_eq!(answer["choices"][0]["finish_reason"], "stop");
-    let sampler = format!("{:?}", engine.calls.lock().unwrap()[0].1.sampler);
-    assert!(!sampler.contains("root ::= \"x\""), "{sampler}");
-    assert!(sampler.contains("Greedy"), "{sampler}");
+    let sampler = engine.calls.lock().unwrap()[0].1.sampler.clone();
+    assert_eq!(sampler, SamplerConfig::greedy());
     running.stop().await;
 }
 
@@ -2249,7 +2249,7 @@ async fn tool_requests_are_bounded_and_translated() {
             conversation.user_message,
             "{\"tool_responses\":[{\"tool_call_id\":\"call_a\",\"content\":\"18 C\"}]}"
         );
-        assert!(format!("{:?}", options.sampler).contains("Grammar"));
+        assert!(options.sampler.grammar.is_some());
     }
 
     // Streamed: the role chunk, one delta per call, the finish chunk.
@@ -2298,7 +2298,7 @@ async fn tool_requests_are_bounded_and_translated() {
         let calls = engine.calls.lock().unwrap();
         let (conversation, options) = calls.last().unwrap();
         assert_eq!(conversation.system_prompt.as_deref(), Some("be brief"));
-        assert!(!format!("{:?}", options.sampler).contains("Grammar"));
+        assert!(options.sampler.grammar.is_none());
     }
 
     // The Messages route translates both ways (VEN-18).

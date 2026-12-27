@@ -2,6 +2,7 @@
 //! TCL-8).
 
 use super::*;
+use crate::template_clock::{RenderingTime, TemplateClock};
 use crate::tool_conversation::ToolChoice;
 
 const WITH_TOOLS: &str = r#"{%- if tools %}

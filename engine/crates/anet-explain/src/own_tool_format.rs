@@ -1,7 +1,7 @@
 //! The tool format a model brings in its chat template (specs/0170, TCL-1 and TCL-2): whether it
 //! has one, the prompt of a conversation with tools, and what binds and reads the calls.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use anet_gguf::{GgufError, GgufHeader, MetadataArray, MetadataValue};
 use anet_lm::model::{AddBos, LmModel};
@@ -13,8 +13,7 @@ use serde_json::{json, Value};
 
 use crate::call_constraint::CallConstraint;
 use crate::errors::ToolCallError;
-use crate::sampler_config::ReasoningEffort;
-use crate::template_clock::{RenderingTime, TemplateClock};
+use crate::template::TemplateSettings;
 use crate::tool_conversation::{
     role_of, MessageRole, ToolChoice, ToolConversation, CALLS_KEY, CONTENT_KEY, FAILED_RESULT_KEY,
     REASONING_KEY,
@@ -70,24 +69,6 @@ pub(crate) struct CallReading {
     pub(crate) must_call: bool,
     pub(crate) reader: ToolAnswerReader,
     pub(crate) triggers: Vec<CallTrigger>,
-}
-
-/// The settings of a request that its template reads.
-pub(crate) struct TemplateSettings<'request> {
-    pub(crate) variables: Option<&'request HashMap<String, bool>>,
-    pub(crate) reasoning_effort: Option<ReasoningEffort>,
-    /// What the template takes for the present (specs/0176, RDO-6).
-    pub(crate) clock: TemplateClock,
-}
-
-impl TemplateSettings<'_> {
-    pub(crate) fn none() -> TemplateSettings<'static> {
-        TemplateSettings {
-            variables: None,
-            reasoning_effort: None,
-            clock: TemplateClock::at(RenderingTime::now()),
-        }
-    }
 }
 
 /// Whether the model of a file brings its own tool format, from the file's header alone (TCL-1).

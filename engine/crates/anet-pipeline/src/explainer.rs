@@ -12,8 +12,9 @@ use crate::{
 use anet_explain::chat::CompletionRequest;
 use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::errors::InitWorkerError;
+use anet_explain::grammar_engine::GrammarSource;
 use anet_explain::llm::Model;
-use anet_explain::sampler_config::{SampleStep, SamplerConfig, SamplerPresets};
+use anet_explain::sampler_config::SamplerConfig;
 use anet_trust::Session;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -104,9 +105,9 @@ impl ModelExplainer {
             version: model.version(),
         };
         let system_prompt = explanation_system_prompt(&config.language);
-        let sampler =
-            SamplerPresets::grammar(EXPLANATION_GRAMMAR.to_string()).sample(SampleStep::Greedy);
-        let sampler_seed = sampler.seed();
+        let sampler = SamplerConfig::greedy()
+            .with_grammar(GrammarSource::Lark(EXPLANATION_GRAMMAR.to_string()));
+        let sampler_seed = sampler.seed;
         let engine = ModelEngine::start(
             model,
             EngineSettings {

@@ -27,7 +27,7 @@ struct DrawnAnswer {
 /// from the scores of the same step: the engine's sampler draws once for
 /// each token, however many drafts were judged for it.
 fn draw_an_answer(engine: &mut Stepped<'_>, model: &Model, seed: u32) -> DrawnAnswer {
-    let sampler_config = SamplerPresets::temperature(TEMPERATURE as f32).with_seed(seed);
+    let sampler_config = SamplerConfig::at_temperature(TEMPERATURE as f32).with_seed(seed);
     let mut again = sampler_config
         .to_token_selector(model, ThinkingGate::Closed)
         .expect("the sampler is built");

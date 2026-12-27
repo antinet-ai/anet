@@ -4,7 +4,7 @@
 //! counted the same way (specs/0129, RPR-4 and RPR-5).
 
 use super::*;
-use crate::engine_request::PositionKey;
+use crate::prompt_tokens::PositionKey;
 use crate::shared_steps::{LogitsWanted, SharedStepContext, StepEntry};
 use crate::test_utils;
 use std::num::NonZeroU32;

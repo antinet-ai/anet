@@ -120,7 +120,7 @@ fn submit(engine: &mut Stepped<'_>, prompt: &Prompt, tokens: u32) -> Output {
             request: TextCompletionRequest {
                 owner: OWNER.to_string(),
                 prompt: TextPrompt::Raw { text },
-                sampler_config: SamplerPresets::greedy(),
+                sampler_config: SamplerConfig::greedy(),
                 max_response_tokens: tokens,
                 fresh_context: true,
             },

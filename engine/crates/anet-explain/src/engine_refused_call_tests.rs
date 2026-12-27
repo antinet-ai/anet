@@ -18,7 +18,7 @@ use crate::engine_loop::EngineSettings;
 use crate::llm::Model;
 use crate::reasoning_split::ReasoningFormat;
 use crate::refused_calls::{CallStarts, ChannelTokens};
-use crate::sampler_config::{SamplerConfig, SamplerPresets};
+use crate::sampler_config::SamplerConfig;
 use crate::small_models::{model_with_tokens, CONTROL_TOKEN, USER_DEFINED_TOKEN};
 use crate::token_selection::ThinkingMarkers;
 
@@ -102,7 +102,7 @@ fn is_first_refused_inside_a_draft(
     }));
     let mut engine = Stepped::new(model, 1).with_drafter(&script);
     engine.thread.call_starts = Some(Arc::new(starts.clone()));
-    let request = long_request(SamplerPresets::greedy());
+    let request = long_request(SamplerConfig::greedy());
     let _output = engine.submit_request(FIRST, request);
     loop {
         let drafts_before = script.borrow().read_after_a_pass.len();
@@ -122,7 +122,7 @@ fn is_first_refused_inside_a_draft(
 #[test]
 fn a_start_inside_a_draft_is_refused_as_without_drafts() {
     let model = model_with_tokens(&[]);
-    let greedy = || long_request(SamplerPresets::greedy());
+    let greedy = || long_request(SamplerConfig::greedy());
     let (_, unruled_text) = run(&mut without_drafts(&model), greedy(), None);
     let (unruled, _) = run(&mut without_drafts(&model), greedy(), None);
     let closing: Vec<LmToken> = unruled.tokens[..5].iter().copied().map(LmToken).collect();
@@ -329,7 +329,7 @@ fn thinking_engine(model: &Arc<Model>) -> Stepped<'_> {
 #[test]
 fn a_call_after_a_spent_thinking_budget_is_refused_in_the_answer() {
     let model = thinking_model();
-    let request = long_request(SamplerPresets::greedy().with_thinking_budget(2));
+    let request = long_request(SamplerConfig::greedy().with_thinking_budget(2));
     let choices: [&[&str]; 6] = [
         &["<think>"],
         &["X"],
@@ -359,7 +359,7 @@ fn an_answer_suspended_among_the_closing_tokens_goes_on_with_them() {
         ..request("a question")
     };
     let mut alone = Stepped::with_settings(&model, &settings(1));
-    let (unruled, _) = run(&mut alone, long_request(SamplerPresets::greedy()), None);
+    let (unruled, _) = run(&mut alone, long_request(SamplerConfig::greedy()), None);
     let closing: Vec<LmToken> = (0..CLOSING_TOKENS)
         .map(|index| LmToken(300 + (index % 40) as i32))
         .collect();

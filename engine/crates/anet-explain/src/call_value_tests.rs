@@ -6,7 +6,8 @@ use serde_json::{json, Value};
 use super::call_grammar_tests::{byte_tokens, is_read, rendered_with, tool};
 use super::CallConstraint;
 use crate::grammar_engine::TokenConstraint;
-use crate::own_tool_format::{OwnToolFormat, TemplateSettings};
+use crate::own_tool_format::OwnToolFormat;
+use crate::template::TemplateSettings;
 use crate::tool_conversation::{ToolChoice, ToolConversation};
 use crate::tool_templates::{MARKED_TEMPLATE, PYTHON_STYLE_TEMPLATE};
 

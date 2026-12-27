@@ -1,14 +1,12 @@
 //! One time for every rendering, in both template engines (specs/0176,
 //! RDO-6).
 
-use std::collections::HashMap;
-
 use serde_json::json;
 
 use super::*;
 use crate::chat::Message;
-use crate::own_tool_format::{OwnToolFormat, TemplateSettings};
-use crate::template::{ChatTemplate, ChatTemplateContext};
+use crate::own_tool_format::OwnToolFormat;
+use crate::template::{ChatTemplate, TemplateSettings};
 
 const A_DAY: i64 = 86_400;
 const NOON: RenderingTime = RenderingTime::from_seconds(1_766_577_600);
@@ -37,9 +35,8 @@ fn both_template_engines_write_the_time_they_are_given() {
     let expected = NOON.written_as(TO_THE_SECOND).expect("the time is written");
 
     let plain = ChatTemplate::new(TEMPLATE, "", "<|im_end|>").expect("the template is read");
-    let context = ChatTemplateContext::new(HashMap::new()).at(clock.clone());
     let without_tools = plain
-        .render(&[Message::new_user("hello".to_string())], &context)
+        .render(&[Message::new_user("hello".to_string())], &settings(&clock))
         .expect("the conversation is rendered");
     assert!(without_tools.starts_with(&expected), "{without_tools}");
     assert!(clock.was_read());
@@ -88,10 +85,7 @@ fn a_template_without_a_date_reads_no_time() {
     let clock = TemplateClock::at(NOON);
     let plain = ChatTemplate::new(&undated, "", "<|im_end|>").expect("the template is read");
     plain
-        .render(
-            &[Message::new_user("hello".to_string())],
-            &ChatTemplateContext::new(HashMap::new()).at(clock.clone()),
-        )
+        .render(&[Message::new_user("hello".to_string())], &settings(&clock))
         .expect("the conversation is rendered");
     let own = OwnToolFormat::of(&undated, "", "<|im_end|>").expect("a tool format");
     own.prompt(
@@ -114,7 +108,5 @@ fn a_format_that_cannot_be_written_fails_the_rendering() {
     .expect("the template is read");
     let messages = ["one", "two"].map(|text| Message::new_user(text.to_string()));
 
-    assert!(plain
-        .render(&messages, &ChatTemplateContext::new(HashMap::new()))
-        .is_err());
+    assert!(plain.render(&messages, &TemplateSettings::none()).is_err());
 }

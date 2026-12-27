@@ -21,69 +21,81 @@ pub enum Role {
     System,
 }
 
-#[derive(Deserialize, Serialize, Clone, Debug)]
-#[serde(untagged, deny_unknown_fields)]
-pub enum Message {
-    Message {
-        role: Role,
-        content: String,
-        /// An assistant message's reasoning, apart from its content
-        /// (specs/0139, RSN-7).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reasoning: Option<String>,
-    },
+impl Role {
+    /// The name chat templates know it by.
+    pub(crate) fn template_name(&self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::System => "system",
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Message {
+    role: Role,
+    content: String,
+    /// An assistant message's reasoning, apart from its content
+    /// (specs/0139, RSN-7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning: Option<String>,
 }
 
 impl Message {
-    pub fn role(&self) -> &Role {
-        match self {
-            Message::Message { role, .. } => role,
+    fn without_reasoning(role: Role, content: String) -> Self {
+        Self {
+            role,
+            content,
+            reasoning: None,
         }
     }
 
-    pub fn content(&self) -> &str {
-        match self {
-            Message::Message { content, .. } => content,
-        }
-    }
-
-    pub fn reasoning(&self) -> Option<&str> {
-        match self {
-            Message::Message { reasoning, .. } => reasoning.as_deref(),
-        }
+    pub fn new_system(content: String) -> Self {
+        Self::without_reasoning(Role::System, content)
     }
 
     pub fn new_user(content: String) -> Self {
-        Self::Message {
-            role: Role::User,
-            content,
-            reasoning: None,
-        }
+        Self::without_reasoning(Role::User, content)
     }
 
     pub fn new_assistant(content: String) -> Self {
-        Self::Message {
-            role: Role::Assistant,
-            content,
-            reasoning: None,
-        }
+        Self::without_reasoning(Role::Assistant, content)
     }
 
     /// An assistant message with the reasoning that came before its
     /// content (specs/0139, RSN-7).
     pub fn new_assistant_with_reasoning(content: String, reasoning: Option<String>) -> Self {
-        Self::Message {
+        Self {
             role: Role::Assistant,
             content,
             reasoning,
         }
     }
 
-    pub fn new_system(content: String) -> Self {
-        Self::Message {
-            role: Role::System,
-            content,
-            reasoning: None,
+    pub fn role(&self) -> &Role {
+        &self.role
+    }
+
+    pub fn content(&self) -> &str {
+        &self.content
+    }
+
+    pub fn into_content(self) -> String {
+        self.content
+    }
+
+    pub fn reasoning(&self) -> Option<&str> {
+        self.reasoning.as_deref()
+    }
+
+    /// The same message with each of its texts replaced by `text` of it.
+    pub(crate) fn with_texts(&self, text: impl Fn(&str) -> String) -> Self {
+        Self {
+            role: self.role.clone(),
+            content: text(&self.content),
+            reasoning: self.reasoning.as_deref().map(text),
         }
     }
 }
@@ -339,7 +351,7 @@ pub(crate) fn request_messages(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::template::{select_template, ChatTemplateContext};
+    use crate::template::{select_template, TemplateSettings};
     use crate::test_utils;
 
     /// specs/0018 CTL-1, CTL-6, CTL-7, CTL-8: on the test model, ordinary
@@ -394,10 +406,11 @@ mod tests {
 
         let template = select_template(vocabulary).unwrap();
         let tokenizer = crate::tokenizer::Tokenizer::new(vocabulary);
-        let context = ChatTemplateContext::new(std::collections::HashMap::from([(
-            "enable_thinking".to_string(),
-            false,
-        )]));
+        let variables = std::collections::HashMap::from([("enable_thinking".to_string(), false)]);
+        let settings = TemplateSettings {
+            variables: Some(&variables),
+            ..TemplateSettings::none()
+        };
         let long_conversation: Vec<Message> = (0..30)
             .flat_map(|turn| {
                 [
@@ -425,7 +438,7 @@ mod tests {
             long_conversation,
         ];
         for messages in conversations {
-            let rendered = template.render(&messages, &context).unwrap();
+            let rendered = template.render(&messages, &settings).unwrap();
             let read_alone = std::time::Instant::now();
             let expected: Vec<Option<i32>> = vocabulary
                 .str_to_token(&rendered, AddBos::Always)
@@ -436,7 +449,7 @@ mod tests {
             let alone = read_alone.elapsed();
             let checked = std::time::Instant::now();
             let tokens = tokenizer
-                .tokenize_conversation(&template, &messages, &context, &[])
+                .tokenize_conversation(&template, &messages, &settings, &[])
                 .unwrap();
             println!(
                 "{} tokens: {:?} with the check, {:?} for the rendered text alone",

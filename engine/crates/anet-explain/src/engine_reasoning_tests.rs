@@ -4,8 +4,9 @@
 
 use super::*;
 use crate::chat::{AnswerPiece, Message};
+use crate::grammar_engine::GrammarSource;
 use crate::reasoning_split::ReasoningFormat;
-use crate::sampler_config::{SampleStep, SamplerConfig, SamplerPresets};
+use crate::sampler_config::SamplerConfig;
 use crate::test_utils;
 
 const OWNER: &str = "application-one";
@@ -125,7 +126,7 @@ fn thinking_comes_back_as_reasoning_and_the_answer_without_markers() {
                 thinking_request(
                     Vec::new(),
                     "Say hi in one word.",
-                    SamplerPresets::greedy(),
+                    SamplerConfig::greedy(),
                     600,
                 ),
                 RequestClass::Standard,
@@ -157,7 +158,7 @@ fn a_thinking_block_withheld_from_a_grammar_comes_back_as_reasoning() {
                 thinking_request(
                     Vec::new(),
                     "Give one word for hello, as JSON.",
-                    SamplerPresets::json_schema(schema).sample(SampleStep::Greedy),
+                    SamplerConfig::greedy().with_grammar(GrammarSource::JsonSchema(schema)),
                     600,
                 ),
                 RequestClass::Standard,
@@ -177,7 +178,7 @@ fn an_earlier_answer_with_its_think_block_reads_as_one_sent_apart() {
         let request = thinking_request(
             vec![Message::new_user("What is 2+2?".to_string()), assistant],
             "And 3+3?",
-            SamplerPresets::greedy(),
+            SamplerConfig::greedy(),
             16,
         );
         engine

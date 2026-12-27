@@ -8,7 +8,7 @@ use anet_explain::chat::{CompletionRequest, Message};
 use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::infill::InfillFormat;
 use anet_explain::llm::{get_model, ComputeDevice};
-use anet_explain::sampler_config::SamplerPresets;
+use anet_explain::sampler_config::SamplerConfig;
 use anet_explain::text_prompt::TextPrompt;
 use anet_explain::tool_conversation::{ToolChoice, ToolConversation};
 use anet_explain::{EngineBudget, TextCompletionRequest};
@@ -213,7 +213,7 @@ async fn tracing_at_trace_level_holds_no_message_content() {
         user_message,
         tools: None,
         media: Vec::new(),
-        sampler_config: SamplerPresets::greedy(),
+        sampler_config: SamplerConfig::greedy(),
         max_response_tokens: Some(NonZeroU32::new(12).unwrap()),
         template_variables: Some(std::collections::HashMap::from([(
             "enable_thinking".to_string(),
@@ -256,7 +256,7 @@ async fn tracing_at_trace_level_holds_no_message_content() {
             .complete_text(TextCompletionRequest {
                 owner: "test".to_string(),
                 prompt,
-                sampler_config: SamplerPresets::greedy(),
+                sampler_config: SamplerConfig::greedy(),
                 max_response_tokens: 12,
                 fresh_context: false,
             })

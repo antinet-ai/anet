@@ -6,9 +6,10 @@ use std::collections::{HashMap, HashSet};
 use anet_engine::{Departure, EntryKind, LeavingSequence, RequestId, SequenceKeeper, Suspending};
 use tracing::info;
 
-use crate::engine_request::{ActiveRequest, PositionKey};
+use crate::engine_request::ActiveRequest;
 use crate::errors::SharedStepError;
 use crate::prefix_store::{Leaving, PrefixStore, Start, Stored};
+use crate::prompt_tokens::PositionKey;
 use crate::shared_steps::SharedStepContext;
 use crate::stops_on_the_way::StopsOnTheWay;
 

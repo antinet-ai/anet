@@ -22,7 +22,7 @@ use anet_explain::errors::{LoadModelError, Refusal, RequestError};
 use anet_explain::grammar_engine::GrammarSource;
 use anet_explain::llm::{ComputeDevice, Model, get_model};
 use anet_explain::memory::RepackCpu;
-use anet_explain::sampler_config::{SampleStep, SamplerConfig, ShiftStep};
+use anet_explain::sampler_config::SamplerConfig;
 use anet_host::BudgetError;
 use anet_test_support::{AccessFixture, private_directory};
 use anet_trust::{ModelStore, SecurityLog, SecurityLogConfig, Sha256Digest, SiteKey};
@@ -986,11 +986,10 @@ fn quantisation_from_name(file: &str) -> Option<String> {
 }
 
 fn greedy(grammar: Option<GrammarSource>) -> SamplerConfig {
-    let mut sampler = SamplerConfig::new();
-    if let Some(source) = grammar {
-        sampler = sampler.shift(ShiftStep::Grammar { source });
+    SamplerConfig {
+        grammar,
+        ..SamplerConfig::greedy()
     }
-    sampler.sample(SampleStep::Greedy)
 }
 
 fn conversation() -> Vec<Message> {
