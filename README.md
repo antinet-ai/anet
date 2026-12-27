@@ -16,7 +16,7 @@
 Install it on Linux (x86-64, glibc 2.34 or later), for your account and with no administrator rights:
 
 ```bash
-curl -fsSL https://github.com/antinet-ai/anet/releases/latest/download/install.sh | bash
+curl -fsSL https://antinet.co/install.sh | bash
 ```
 
 ```bash

@@ -5,10 +5,10 @@
 Releases are previews, for Linux on x86-64 with glibc 2.34 or later (RHEL 9, Debian 12, Ubuntu 22.04 and later). One command installs anet for your account, with no administrator rights:
 
 ```bash
-curl -fsSL https://github.com/antinet-ai/anet/releases/latest/download/install.sh | bash
+curl -fsSL https://antinet.co/install.sh | bash
 ```
 
-It needs `libgomp.so.1` and `libvulkan.so.1` (Debian and Ubuntu: `libgomp1 libvulkan1`), and names them when they are missing. It checks the release's SHA-256 and its Ed25519 signature by Antinet's release workflow, with the `ssh-keygen` the system already has, before anything is installed. Then:
+The address leads to `install.sh` on the newest release page of https://github.com/antinet-ai/anet, `https://github.com/antinet-ai/anet/releases/latest/download/install.sh`, which works in its place. It needs `libgomp.so.1` and `libvulkan.so.1` (Debian and Ubuntu: `libgomp1 libvulkan1`), and names them when they are missing. It checks the release's SHA-256 and its Ed25519 signature by Antinet's release workflow, with the `ssh-keygen` the system already has, before anything is installed. Then:
 
 ```bash
 anet chat qwen3:4b
@@ -139,7 +139,7 @@ cargo build --release -p anet-cli -p anet-serve --features anet-cli/cuda,anet-se
 Preview releases are on https://github.com/antinet-ai/anet. With `--enterprise`, its `install.sh` downloads the release for the machine, checks its SHA-256, its signature, its Sigstore provenance (with cosign) and its release key, then runs the install below, or an update:
 
 ```bash
-curl -fsSLO https://github.com/antinet-ai/anet/releases/latest/download/install.sh && bash install.sh --enterprise
+curl -fsSLO https://antinet.co/install.sh && bash install.sh --enterprise
 ```
 
 From an unpacked signed release, on Linux with systemd:
