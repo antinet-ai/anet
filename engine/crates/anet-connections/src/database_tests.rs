@@ -382,13 +382,13 @@ fn an_endless_query_ends_when_the_call_does() {
 fn many_rows_and_huge_values_are_cut_and_said_to_be() {
     let shop = Sample::new(
         "CREATE TABLE n (x INTEGER, body TEXT);
-         WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000)
+         WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000)
              INSERT INTO n SELECT x, 'v' FROM c;
          INSERT INTO n VALUES (0, printf('%.*c', 3000000, 'z'));",
     );
     let many = shop.query_within("SELECT x FROM n", 100_000).unwrap();
     assert!(many.was_cut);
-    assert!(many.text.contains("[Cut after 200 rows; there are more."));
+    assert!(many.text.contains("[Cut after 1000 rows; there are more."));
     let narrow = shop.query_within("SELECT x FROM n", 600).unwrap();
     assert!(narrow.was_cut && narrow.text.len() <= 600);
     let huge = shop.query("SELECT body FROM n WHERE x = 0").unwrap();

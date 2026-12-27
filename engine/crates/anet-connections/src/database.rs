@@ -22,7 +22,7 @@ use std::time::Duration;
 pub const TABLES_TOOL: &str = "tables";
 pub const QUERY_TOOL: &str = "query";
 
-const MAX_ROWS: usize = 200;
+const MAX_ROWS: usize = 1000;
 const MAX_LISTED_TABLES: usize = 500;
 /// The instructions of the database's virtual machine a statement may take,
 /// and how many pass between two looks at the clock.
