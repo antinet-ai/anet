@@ -35,7 +35,7 @@ pipeline_tag: text-classification
 
 # {model} for anet-typed
 
-[anet-typed](https://github.com/antinet-ai/antinet) package of {base_links}{by}.
+[anet-typed](https://github.com/antinet-ai/anet) package of {base_links}{by}.
 anet-typed runs open decision models locally, the way Ollama runs LLMs: typed questions in,
 calibrated answers out, behind a TypeSafe-compatible API.
 
@@ -82,7 +82,7 @@ pipeline_tag: text-classification
 
 # {model} for anet-typed
 
-[anet-typed](https://github.com/antinet-ai/antinet) package of {base_links}{by}.
+[anet-typed](https://github.com/antinet-ai/anet) package of {base_links}{by}.
 anet-typed runs open decision models locally, the way Ollama runs LLMs: typed questions in,
 calibrated answers out, behind a TypeSafe-compatible API.
 
