@@ -462,6 +462,59 @@ named. "Apache-2.0" is the text above; the other texts are at the end.
    Used for: how a chat template is compiled, its JSON filter and its refusals
    (engine/crates/anet-explain/src/template_environment.rs and python_json.rs).
 
+13. Prompt formats, option scoring and language detection of decision models,
+    written after the code of their authors.
+    Under MIT:
+     Copyright (c) 2026 Emanuele Menon (snap)
+     Copyright (c) 2026 Nicholas P. Waltz (Jeeves)
+     Copyright (c) 2026 Nood Co (github.com/blockbrain-ai) and contributors
+     Copyright (c) 2026 Winnow contributors
+     Copyright (c) TheoLeeCJ (SemIf)
+    Under Apache-2.0:
+     Copyright 2026 Argentos AI (AINode)
+     Copyright 2026 chaoliangUNSW (Jev-Style)
+     Copyright 2026 Codekins Pvt Ltd (Arbiter)
+     Copyright 2026 Jared Palmer (Kev)
+     Copyright 2026 the JevK5 authors
+     and, without a copyright line of their own: Clef by Cloudflare, CLM by
+     Contrastive-LM, Decider by Mapika, Decima by amyrmahdy, GLiClass by
+     Knowledgator, Laya by Convai Innovations, Nimble by Bespoke Labs,
+     Strands Decider by Strands Agents, Von by wfzyx.
+   Used for: typed decisions (typed/crates/anet-typed-decision and
+   anet-typed-lang).
+
+14. CsLibGuarded. BSD-2-Clause.
+     Copyright (c) 2016-2026 Ansel Sermersheim
+   Used for: accelerators/npu-card/chat/src/guarded/plain_guarded.hpp.
+
+15. SecLists. MIT.
+     Copyright (c) 2018 Daniel Miessler
+   Used for: the list of common passwords
+   (engine/crates/anet-trust/src/access/blocklist.txt).
+
+16. The AMD NPU driver's user interface header. GPL-2.0 with the Linux system call
+    note, which lets programs under any licence use it. Its text is in
+    engine/npu-lm/deps/kernel-header/LICENSE.
+     Copyright (C) 2022-2026, Advanced Micro Devices, Inc.
+   Used for: the four copies of amdxdna_accel.h in engine/npu-lm.
+
+17. STM32N6 HAL driver. BSD-3-Clause.
+     Copyright (c) 2023 STMicroelectronics
+   Used for: micro/targets/stm32n6570-dk/stm32n6xx_hal_conf.h.
+
+18. esp-tflite-micro. Apache-2.0.
+     Copyright 2021 The TensorFlow Authors
+     Copyright 2024 The TensorFlow Authors
+     Copyright 2025 The TensorFlow Authors
+     Copyright 2026 Espressif Systems (Shanghai) CO LTD
+   Used for: kernels for ESP32 chips
+   (micro/runtime/anet_runtime/micro/kernels/esp_nn).
+
+19. OpenVINO. Apache-2.0.
+     Copyright (C) 2018-2026 Intel Corporation
+   Used for: test models (engine/crates/anet-decide/tests/fixtures/onnx and
+   engine/crates/anet-onnx/tests/fixtures).
+
 Libraries kept unedited in a deps/ folder carry their own notices there.
 
 --------------------------------------------------------------------------------
@@ -484,6 +537,32 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+--------------------------------------------------------------------------------
+BSD 2-Clause License
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
 BSD 3-Clause License
