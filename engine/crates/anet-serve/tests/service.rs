@@ -2115,6 +2115,45 @@ async fn text_and_calls_of_a_models_own_format_reach_every_route() {
     running.stop().await;
 }
 
+/// specs/0180 CAR-8 and CAR-9: with one call too many, and with the model
+/// failing in what it writes after the last allowed one, every route sends
+/// the allowed calls as an answer that ended in calls.
+#[tokio::test]
+async fn an_answer_with_a_call_too_many_ends_well_on_every_route() {
+    let site = Site::prepare(true, |_| {});
+    let mut answer = vec!["Let me look."];
+    answer.extend(["call:get_weather:{\"city\":\"Paris\"}"; 6]);
+    let engine = StubEngine::writing_calls(answer, StubEnding::Interrupted);
+    let running = Running::start(&site, engine).await;
+    let paris_in = |text: &str| text.matches("Paris").count();
+    for route in TOOL_ROUTES {
+        let mut client = running.connect().await;
+        let (status, whole) = client
+            .json("POST", route, None, Some(tool_body(route, false)))
+            .await;
+        assert_eq!(status, 200, "{route}: {whole}");
+        assert_eq!(paris_in(&whole.to_string()), 4, "{route}: {whole}");
+        let (status, _, bytes) = client
+            .send("POST", route, None, Some(tool_body(route, true)))
+            .await;
+        assert_eq!(status, 200, "{route}");
+        let streamed = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(!streamed.contains("error\":{"), "{route}: {streamed}");
+        let (one_call, ending) = match route {
+            "/v1/chat/completions" => ("\"name\":\"get_weather\"", "\"tool_calls\"}"),
+            "/v1/messages" => ("\"type\":\"tool_use\"", "\"stop_reason\":\"tool_use\""),
+            "/v1/responses" => (
+                "\"type\":\"response.function_call_arguments.done\"",
+                "\"type\":\"response.completed\"",
+            ),
+            _ => ("\"name\":\"get_weather\"", "\"done\":true"),
+        };
+        assert_eq!(streamed.matches(one_call).count(), 4, "{route}: {streamed}");
+        assert!(streamed.contains(ending), "{route}: {streamed}");
+    }
+    running.stop().await;
+}
+
 /// specs/0170 TCL-4: the call that fails its check reaches no route.
 #[tokio::test]
 async fn a_call_with_arguments_its_schema_refuses_reaches_no_route() {
@@ -2600,6 +2639,15 @@ async fn the_network_listener_serves_persons_over_tls_1_3_only() {
     assert_eq!(
         status, 401,
         "a network peer acted as the bound program: {body}"
+    );
+    let (status, body) = first.json("GET", "/v1/models", Some("local"), None).await;
+    assert_eq!(status, 401, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown token"),
+        "a placeholder key counted as none on the network: {body}"
     );
     let token = first.login("operator", PERSON_PASSWORD).await;
     let (status, body) = first.json("GET", "/v1/models", Some(&token), None).await;
