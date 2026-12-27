@@ -20,7 +20,7 @@ curl -fsSLO $repository_page/releases/download/release-$number/install.sh && bas
 
 The licences of everything in the release are in its \`LICENSES.txt\`.
 
-Coming from release 1 or 2: \`anet update\` does not take this release, so remove the installed service first and then install. The site in \`/var/lib/anet\`, with its models and records, stays where it is.
+Coming from release 1 or 2: \`anet update\` does not take this release, so remove the installed service first and then install. The site in \`/var/lib/anet\`, with its models and records, stays where it is. Limits you set at the first install are not kept. If you set any, note them from the \`ExecStart\` line of \`/etc/systemd/system/anet.service\` first, remove the service, check and unpack the archive by hand as shown below, and run \`sudo ./anet service install --memory-mib <MiB> --threads <n>\` in its folder instead of \`install.sh\`.
 
 \`\`\`bash
 sudo anet service uninstall
