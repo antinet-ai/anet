@@ -45,9 +45,22 @@ pub(super) fn sources_text(evidence: &[Evidence]) -> Option<String> {
     if places.is_empty() {
         return None;
     }
+    let mut totals: Vec<&str> = evidence
+        .iter()
+        .flat_map(|call| &call.totals_left_out)
+        .map(String::as_str)
+        .collect();
+    totals.sort_unstable();
+    totals.dedup();
     let mut text = "Sources:\n".to_string();
     for (place, found) in places {
         text.push_str(&format!("  {}{}\n", on_one_line(&place), found.text()));
+    }
+    if !totals.is_empty() {
+        text.push_str(&format!(
+            "  not counted: the row of totals of {}\n",
+            on_one_line(&totals.join(", "))
+        ));
     }
     Some(text)
 }
@@ -127,6 +140,7 @@ mod tests {
             sources,
             result_sha256: String::new(),
             was_cut: false,
+            totals_left_out: Vec::new(),
             sees_prepared_change: false,
             change: None,
             error: error.map(str::to_string),
@@ -163,6 +177,27 @@ mod tests {
         assert_eq!(
             sources_text(&[read, again]).unwrap(),
             "Sources:\n  notes: flat.txt (lines 1 to 5, lines 9 to 13)\n  notes: bike.txt (line 2)\n"
+        );
+    }
+
+    #[test]
+    fn a_row_of_totals_that_was_not_counted_is_named_once() {
+        let query = |rows| Evidence {
+            connection: "this conversation".to_string(),
+            totals_left_out: vec!["table_1".to_string()],
+            ..call(
+                vec![EvidenceSource::Query {
+                    statement: format!("SELECT {rows}"),
+                    row_count: rows,
+                }],
+                None,
+            )
+        };
+        assert_eq!(
+            sources_text(&[query(1), query(2)]).unwrap(),
+            "Sources:\n  this conversation: SELECT 1 (1 row)\n  \
+             this conversation: SELECT 2 (2 rows)\n  \
+             not counted: the row of totals of table_1\n"
         );
     }
 

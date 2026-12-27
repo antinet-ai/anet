@@ -29,8 +29,9 @@ const REFUSED_TEXT: &str =
 /// What a call gave, as text for the model.
 struct Answered {
     text: String,
-    /// `None` where the call failed, and `text` says why.
-    result: Option<CallResult>,
+    /// What the evidence keeps: the result, or why there is none. `text` may
+    /// tell the model more than that about a call that failed.
+    result: Result<CallResult, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,17 +91,18 @@ impl Rounds {
                 // A call that ran is evidence even where the model could not
                 // be given what it read.
                 if was_read {
-                    self.note_evidence(tool, asked, &not_run.to_string(), None);
+                    let why = not_run.to_string();
+                    self.note_evidence(tool, asked, &why, Err(why.clone()));
                 }
                 return Ok(Some(not_run));
             }
             let Answered { text, result } = self.run(asked, tool, most_bytes, stop)?;
-            match self.put_in_prompt(asked, &text, result.is_none())? {
+            match self.put_in_prompt(asked, &text, result.is_err())? {
                 ResultInPrompt::Refused => {
                     self.refuse_result(asked, tool)?;
                     return Ok(None);
                 }
-                ResultInPrompt::TooLong if result.is_some() => {
+                ResultInPrompt::TooLong if result.is_ok() => {
                     most_bytes /= 2;
                     was_read = true;
                 }
@@ -131,7 +133,7 @@ impl Rounds {
         self.drafts.note_read_before(&tool.connection, read_before);
         let mut was_cut = false;
         loop {
-            match self.put_in_prompt(asked, &text, result.is_none())? {
+            match self.put_in_prompt(asked, &text, result.is_err())? {
                 ResultInPrompt::Fits => {
                     let result = result.map(|result| CallResult {
                         was_cut: result.was_cut || was_cut,
@@ -145,9 +147,10 @@ impl Rounds {
                     self.refuse_result(asked, tool)?;
                     return Ok(None);
                 }
-                ResultInPrompt::TooLong if result.is_none() || text.len() < LEAST_RESULT_BYTES => {
+                ResultInPrompt::TooLong if result.is_err() || text.len() < LEAST_RESULT_BYTES => {
                     self.drafts.go_back_to(earlier);
-                    self.note_evidence(tool, asked, &NotRun::NoRoom.to_string(), None);
+                    let why = NotRun::NoRoom.to_string();
+                    self.note_evidence(tool, asked, &why, Err(why.clone()));
                     return Ok(Some(NotRun::NoRoom));
                 }
                 ResultInPrompt::TooLong => {
@@ -198,13 +201,16 @@ impl Rounds {
             )),
             Ok(result) => Ok(Answered {
                 text: result.text.clone(),
-                result: Some(result),
+                result: Ok(result),
             }),
             Err(failure) => {
-                let mut text = format!("The call failed: {failure}");
-                text.truncate(text.floor_char_boundary(MOST_FAILURE_BYTES));
-                text.push_str(&self.help_after_failure(tool, &asked.call.arguments));
-                Ok(Answered { text, result: None })
+                let mut why = format!("The call failed: {failure}");
+                why.truncate(why.floor_char_boundary(MOST_FAILURE_BYTES));
+                let help = self.help_after_failure(tool, &asked.call.arguments);
+                Ok(Answered {
+                    text: format!("{why}{help}"),
+                    result: Err(why),
+                })
             }
         }
     }
@@ -239,22 +245,22 @@ impl Rounds {
         tool: &OfferedTool,
     ) -> Result<(), ServeError> {
         self.set_result(asked, REFUSED_TEXT, true)?;
-        self.note_evidence(tool, asked, REFUSED_TEXT, None);
+        self.note_evidence(tool, asked, REFUSED_TEXT, Err(REFUSED_TEXT.to_string()));
         Ok(())
     }
 
-    /// `result` is what the call gave; without one, `text` says why.
+    /// `text` is what the model was given.
     fn note_evidence(
         &mut self,
         tool: &OfferedTool,
         asked: &AskedCall<'_>,
         text: &str,
-        result: Option<CallResult>,
+        result: Result<CallResult, String>,
     ) {
-        let error = result.is_none().then(|| text.to_string());
-        let (sources, was_cut) = result
-            .map(|result| (result.sources, result.was_cut))
-            .unwrap_or_default();
+        let (sources, was_cut, error) = match result {
+            Ok(result) => (result.sources, result.was_cut, None),
+            Err(why) => (Vec::new(), false, Some(why)),
+        };
         let change = self
             .drafts
             .prepares(&tool.connection, &tool.tool)

@@ -52,14 +52,14 @@ impl NumberStyle {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DateStyle {
-    YearFirst,
-    DayFirst,
-    MonthFirst,
+pub(crate) enum FirstInDate {
+    Year,
+    Day,
+    Month,
 }
 
-impl DateStyle {
-    const ALL: [Self; 3] = [Self::YearFirst, Self::DayFirst, Self::MonthFirst];
+impl FirstInDate {
+    const ALL: [Self; 3] = [Self::Year, Self::Day, Self::Month];
 }
 
 /// The sign or unit that stands before or behind every number of a column.
@@ -96,7 +96,7 @@ pub(crate) enum Reading {
         style: NumberStyle,
         is_whole: bool,
     },
-    Dates(DateStyle),
+    Dates(FirstInDate),
     AsWritten(ColumnKind),
 }
 
@@ -171,7 +171,7 @@ pub(crate) fn reads_as_value(cell: &str) -> bool {
     NumberStyle::ALL
         .iter()
         .any(|&style| plain_number(number, style).is_some())
-        || DateStyle::ALL
+        || FirstInDate::ALL
             .iter()
             .any(|&style| plain_date(cell, style).is_some())
         || is_date_with_a_short_year(cell)
@@ -208,8 +208,8 @@ fn numbers_of(filled: &[&str]) -> Option<Reading> {
 }
 
 fn dates_of(filled: &[&str]) -> Option<Reading> {
-    let mut found: Option<(DateStyle, Vec<String>)> = None;
-    for style in DateStyle::ALL {
+    let mut found: Option<(FirstInDate, Vec<String>)> = None;
+    for style in FirstInDate::ALL {
         let Some(values) = filled
             .iter()
             .map(|cell| plain_date(cell, style))
@@ -314,17 +314,17 @@ fn without_groups(whole: &str, group_mark: char) -> Option<String> {
 }
 
 /// The date as `YYYY-MM-DD`, with its time behind it where it has one.
-fn plain_date(text: &str, style: DateStyle) -> Option<String> {
+fn plain_date(text: &str, style: FirstInDate) -> Option<String> {
     let (date, time) = match text.split_once(['T', ' ']) {
         Some((date, time)) => (date, Some(plain_time(time.trim())?)),
         None => (text, None),
     };
     let mark = date.chars().find(|character| !character.is_ascii_digit())?;
     let allowed_marks: &[char] = match style {
-        DateStyle::YearFirst => &['-', '/', '.'],
-        DateStyle::DayFirst => &['.', '/', '-'],
+        FirstInDate::Year => &['-', '/', '.'],
+        FirstInDate::Day => &['.', '/', '-'],
         // Nobody writes the month first with points.
-        DateStyle::MonthFirst => &['/', '-'],
+        FirstInDate::Month => &['/', '-'],
     };
     if !allowed_marks.contains(&mark) {
         return None;
@@ -334,9 +334,9 @@ fn plain_date(text: &str, style: DateStyle) -> Option<String> {
         return None;
     };
     let (year, month, day) = match style {
-        DateStyle::YearFirst => (first, second, third),
-        DateStyle::DayFirst => (third, second, first),
-        DateStyle::MonthFirst => (third, first, second),
+        FirstInDate::Year => (first, second, third),
+        FirstInDate::Day => (third, second, first),
+        FirstInDate::Month => (third, first, second),
     };
     let number = |part: &str, lengths: std::ops::RangeInclusive<usize>| {
         (lengths.contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit()))

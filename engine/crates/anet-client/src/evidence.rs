@@ -17,6 +17,10 @@ pub struct Evidence {
     /// Whether the connection holds more than the model was given.
     #[serde(default)]
     pub was_cut: bool,
+    /// The tables of the conversation (specs/0186) that were read without the
+    /// row of totals at their end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub totals_left_out: Vec<String>,
     /// Whether the call saw the changes this answer had prepared, and not
     /// only what is there.
     #[serde(default)]

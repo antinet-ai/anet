@@ -173,6 +173,6 @@ fn time_grows_with_the_length_of_the_text() {
     for sample in samples {
         let short = fastest(&sample(50_000)).max(Duration::from_millis(1));
         let long = fastest(&sample(200_000));
-        assert!(long < short * 9, "{:?}: {short:?}, {long:?}", &sample(3));
+        assert!(long < short * 9, "{:?}: {short:?}, {long:?}", sample(3));
     }
 }

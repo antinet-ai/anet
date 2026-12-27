@@ -9,7 +9,7 @@ const FEWEST_ROWS: usize = 5;
 const FEWEST_COLUMNS: usize = 2;
 const MOST_HEADER_CHARACTERS: usize = 80;
 const MARKDOWN_BAR: char = '|';
-const SEPARATORS: [u8; 3] = [b'\t', b';', b','];
+const SEPARATORS: [u8; 3] = *b"\t;,";
 
 /// A table as it stands in the text: its header, and rows of as many cells.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -243,7 +243,7 @@ fn markdown_table(block: &[&str], dashes: usize) -> Option<TableText> {
     let header = dashes.checked_sub(1)?;
     let holds_bar = |line: &&str| line.contains(MARKDOWN_BAR);
     // The lines above and below the table are sentences, or the table is not whole.
-    if block[..header].iter().any(|line| holds_bar(line)) {
+    if block[..header].iter().any(holds_bar) {
         return None;
     }
     let rows = &block[dashes + 1..];

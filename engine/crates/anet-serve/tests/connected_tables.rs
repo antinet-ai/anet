@@ -309,10 +309,14 @@ async fn a_statement_that_failed_is_explained_and_not_run_again() {
     assert_eq!(status, 200, "{answer}");
     let evidence = answer["evidence"].as_array().unwrap();
     assert_eq!(evidence.len(), 2, "the second was not run: {answer}");
-    let told = evidence[0]["error"].as_str().unwrap();
-    assert!(told.contains("no such column: missing"), "{told}");
-    assert!(told.contains("Send a different statement. There is table_1 with the columns city,"));
-    let second = &lab.engine.tool_prompts()[2];
+    let why = "The call failed: the database refused the statement: no such column: missing";
+    assert_eq!(evidence[0]["error"], why);
+    let prompts = lab.engine.tool_prompts();
+    let told = prompts[1].messages.last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(told.contains("no such column: missing. Send a different statement. There is table_1"));
+    let second = &prompts[2];
     let result = second.messages.last().unwrap()["content"].as_str().unwrap();
     assert!(result.contains("failed before"), "{result}");
 
