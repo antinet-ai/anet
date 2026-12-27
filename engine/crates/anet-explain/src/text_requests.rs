@@ -82,9 +82,11 @@ impl EngineThread<'_> {
                 context,
             }));
         }
-        let token_selector = request
-            .sampler_config
-            .to_token_selector(model, ThinkingGate::Closed)?;
+        let token_selector = request.sampler_config.to_token_selector(
+            model,
+            ThinkingGate::Closed,
+            context - prompt_tokens,
+        )?;
         let reasoning =
             ReasoningReader::for_prompt(&model.language_model, None, AnswerContent::Text, &[]);
         self.submit(NewRequest {

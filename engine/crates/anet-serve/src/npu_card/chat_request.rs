@@ -370,6 +370,17 @@ mod tests {
         assert!(refused.to_string().contains("thinking_budget"), "{refused}");
     }
 
+    /// specs/0184, RTA-5: the service asks for room to answer by itself, so a
+    /// worker that cannot keep it answers as before.
+    #[test]
+    fn a_request_that_keeps_room_to_answer_is_not_refused() {
+        let sampler = SamplerConfig::greedy().keeping_room_to_answer();
+        generate_message(&request(sampler.clone()), None, "an NPU card", CARD).unwrap();
+        let with_budget = request(sampler.with_thinking_budget(64));
+        let refused = generate_message(&with_budget, None, "an NPU card", CARD).unwrap_err();
+        assert!(refused.to_string().contains("thinking_budget"), "{refused}");
+    }
+
     /// specs/0108 INP-4 and INP-5: a count carries the conversation; media on a text model is
     /// refused naming the missing vision part.
     #[test]

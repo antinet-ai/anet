@@ -7,7 +7,8 @@
 use super::long_conversation::AnswerRoom;
 use super::media_room;
 use super::thinking_budget::{
-    AnswerLimit, ThinkingRequest, bound_thinking_budget, from_chat_fields, template_effort,
+    AnswerLimit, ThinkingRequest, bound_thinking_budget, from_chat_fields,
+    names_its_thinking_tokens, template_effort,
 };
 use super::tools::{self, ToolPlan, ToolResponse};
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
@@ -193,6 +194,9 @@ pub fn bound_request_for(
     let mut sampler = build_sampler(temperature, top_p, top_k, request.seed, grammar)?;
     if let Some(tokens) = thinking_budget {
         sampler = sampler.with_thinking_budget(tokens);
+    }
+    if !names_its_thinking_tokens(thinking_request.as_ref()) {
+        sampler = sampler.keeping_room_to_answer();
     }
     if let Some(effort) = reasoning_effort {
         sampler = sampler.with_reasoning_effort(effort);

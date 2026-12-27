@@ -2,7 +2,7 @@
 //! arrived in, bounded before any token is chosen (specs/0136, TBG-4 and
 //! TBG-5).
 
-use anet_explain::sampler_config::ReasoningEffort;
+use anet_explain::sampler_config::{ReasoningEffort, most_thinking_tokens};
 use serde_json::Value;
 
 use crate::errors::ServeError;
@@ -91,9 +91,7 @@ impl AnswerLimit {
         if self.in_effect == self.asked {
             return budget;
         }
-        let quarters_kept = 3;
-        let most = (self.in_effect / 4) * quarters_kept + (self.in_effect % 4) * quarters_kept / 4;
-        budget.min(most.max(1))
+        budget.min(most_thinking_tokens(self.in_effect))
     }
 }
 
@@ -111,6 +109,19 @@ pub fn bound_thinking_budget(
         }
         ThinkingRequest::Effort(value) => effort_budget(CHAT_EFFORT_FIELD, &value, limit),
         ThinkingRequest::Messages(asked) => messages_budget(&asked, limit),
+    }
+}
+
+/// Whether the caller chose the number of thinking tokens. The engine keeps
+/// room for the answer of any other request (specs/0184, RTA-1 to RTA-3).
+pub fn names_its_thinking_tokens(request: Option<&ThinkingRequest>) -> bool {
+    match request {
+        Some(ThinkingRequest::Tokens(_)) => true,
+        Some(ThinkingRequest::Messages(asked)) => asked
+            .thinking
+            .as_ref()
+            .is_some_and(|thinking| thinking["type"] == "enabled"),
+        Some(ThinkingRequest::Effort(_)) | None => false,
     }
 }
 
@@ -638,6 +649,48 @@ mod request_tests {
                 ..
             })
         ));
+    }
+
+    fn keeps_room(request: ChatCompletionRequest) -> bool {
+        bound_request(request, &ServeSettings::default())
+            .unwrap()
+            .options
+            .sampler
+            .keeps_room_to_answer
+    }
+
+    /// specs/0184, RTA-1 to RTA-3: only a number of tokens the caller names
+    /// stands as it is.
+    #[test]
+    fn every_request_that_names_no_number_keeps_room_to_answer() {
+        let with = |field: &str, value: Value| {
+            let mut body = json!({
+                "model": "assistant",
+                "max_tokens": 512,
+                "messages": [{ "role": "user", "content": "Name a pump." }]
+            });
+            body[field] = value;
+            body
+        };
+        let chat = |body: Value| keeps_room(serde_json::from_value(body).unwrap());
+        assert!(chat(with("temperature", json!(0.5))));
+        for effort in ["none", "low", "medium", "high", "max"] {
+            assert!(chat(with("reasoning_effort", json!(effort))), "{effort}");
+        }
+        assert!(!chat(with("thinking_budget_tokens", json!(512))));
+
+        let messages = |body: Value| {
+            let request: MessagesRequest = serde_json::from_value(body).unwrap();
+            keeps_room(translate(request).unwrap())
+        };
+        assert!(messages(with("temperature", json!(0.5))));
+        assert!(messages(with("thinking", json!({ "type": "adaptive" }))));
+        assert!(messages(with("thinking", json!({ "type": "disabled" }))));
+        assert!(messages(with("output_config", json!({ "effort": "high" }))));
+        assert!(!messages(with(
+            "thinking",
+            json!({ "type": "enabled", "budget_tokens": 100 })
+        )));
     }
 
     #[test]

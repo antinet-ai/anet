@@ -250,16 +250,18 @@ On Linux and Windows a personal site also answers apps built for a local model s
 
 ## Thinking budget
 
-A request can cap how many tokens a reasoning model spends thinking before it answers. When the budget is spent, the engine writes the model's own close marker and the answer continues; a request without a budget is answered as before.
+A model that thinks in `<think>` blocks always leaves room to answer: once its thinking has taken three quarters of the tokens the answer may take, the engine writes the model's own close marker and the model goes on to its answer. The tokens the answer may take are `max_tokens`, or what the context leaves after the prompt where that is less. An answer whose thinking ends by itself before that is not changed. An answer after thinking that was cut short can be wrong, so give a hard question a larger `max_tokens`.
+
+A request can also set the limit itself:
 
 | API | Field | Budget |
 |---|---|---|
 | Anthropic Messages | `thinking: {"type": "enabled", "budget_tokens": N}` | N tokens |
 | Anthropic Messages | `thinking: {"type": "disabled"}` | 0 |
 | OpenAI Chat Completions | `thinking_budget_tokens: N` | N tokens |
-| OpenAI Chat Completions | `reasoning_effort` | `none` and `minimal` 0, `low` 64, `medium` 256, `high`, `xhigh` and `max` no limit |
+| OpenAI Chat Completions | `reasoning_effort` | `none` and `minimal` 0, `low` 64, `medium` 256, `high`, `xhigh` and `max` only the three quarters above |
 
-A budget is at most the request's `max_tokens`, and any other value is refused with 400 naming the field. A `max_tokens` above the model's own limit (`serve.max_response_tokens`, or the limit set for that model) is lowered to it, and a budget in tokens then takes at most three quarters of the answer. An answer cut at the limit ends with `length`. A worker without the engine's own token choice, such as an NPU card, refuses a budget by name. With a budget, an answer has at most one thinking block: once the block is closed, or the answer started without one, the model cannot open another.
+A budget is at most the request's `max_tokens`, and any other value is refused with 400 naming the field. A `max_tokens` above the model's own limit (`serve.max_response_tokens`, or the limit set for that model) is lowered to it, and a budget in tokens then takes at most three quarters of the answer. Otherwise a budget in tokens stands as you name it, up to the whole answer; a budget by effort is also held to the three quarters. `/v1/responses` and `/api/chat` have no field for a number of tokens. An answer cut at the limit ends with `length`. A worker without the engine's own token choice, such as an NPU card, refuses a budget by name. With a budget, an answer has at most one thinking block: once the block is closed, or the answer started without one, the model cannot open another.
 
 ## Reasoning apart from the answer
 

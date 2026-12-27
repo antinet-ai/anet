@@ -91,6 +91,15 @@ impl ReasoningEffort {
     }
 }
 
+/// The most an answer with room for `answer_room` tokens may think, so that
+/// a quarter stays for the answer itself (specs/0184, RTA-1; specs/0180,
+/// CAR-7).
+pub fn most_thinking_tokens(answer_room: u32) -> u32 {
+    let quarters_kept = 3;
+    let most = (answer_room / 4) * quarters_kept + (answer_room % 4) * quarters_kept / 4;
+    most.max(1)
+}
+
 /// The settings of one answer. A step left out is not applied; the steps
 /// stand in the order they are applied in.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -114,6 +123,10 @@ pub struct SamplerConfig {
     /// before the engine closes it (specs/0136, TBG-1); `None` sets no
     /// limit.
     pub thinking_budget: Option<u32>,
+    /// Whether the engine closes the thinking block in time to leave room
+    /// for the answer (specs/0184, RTA-1). A runtime that cannot answers as
+    /// without it.
+    pub keeps_room_to_answer: bool,
     /// The effort given to a chat template that reads `reasoning_effort`
     /// (specs/0139, RSN-9); `None` gives it none.
     pub reasoning_effort: Option<ReasoningEffort>,
@@ -146,6 +159,7 @@ impl SamplerConfig {
             seed: DEFAULT_SEED,
             grammar: None,
             thinking_budget: None,
+            keeps_room_to_answer: false,
             reasoning_effort: None,
         }
     }
@@ -180,10 +194,31 @@ impl SamplerConfig {
         }
     }
 
+    pub fn keeping_room_to_answer(self) -> Self {
+        Self {
+            keeps_room_to_answer: true,
+            ..self
+        }
+    }
+
     pub fn with_reasoning_effort(self, effort: ReasoningEffort) -> Self {
         Self {
             reasoning_effort: Some(effort),
             ..self
+        }
+    }
+
+    /// The limit on the thinking of an answer that has room for
+    /// `answer_room` tokens.
+    fn thinking_limit(&self, answer_room: u32) -> Option<ThinkingBudget> {
+        let bound = self
+            .keeps_room_to_answer
+            .then(|| most_thinking_tokens(answer_room));
+        match (self.thinking_budget, bound) {
+            (Some(budget), Some(bound)) => Some(ThinkingBudget::new(budget.min(bound))),
+            (Some(budget), None) => Some(ThinkingBudget::new(budget)),
+            (None, Some(bound)) => Some(ThinkingBudget::keeping_room_to_answer(bound)),
+            (None, None) => None,
         }
     }
 
@@ -249,14 +284,16 @@ impl SamplerConfig {
         &self,
         model: &Model,
         thinking_gate: ThinkingGate,
+        answer_room: u32,
     ) -> Result<TokenSelector, GrammarEngineError> {
-        self.to_token_selector_in_order(model, thinking_gate, self.grammar_order())
+        self.to_token_selector_in_order(model, thinking_gate, answer_room, self.grammar_order())
     }
 
     pub(crate) fn to_token_selector_in_order(
         &self,
         model: &Model,
         thinking_gate: ThinkingGate,
+        answer_room: u32,
         grammar_order: GrammarOrder,
     ) -> Result<TokenSelector, GrammarEngineError> {
         let constraint = match &self.grammar {
@@ -270,7 +307,12 @@ impl SamplerConfig {
             }
             None => None,
         };
-        Ok(self.selector(&model.language_model, constraint, thinking_gate))
+        Ok(self.selector(
+            &model.language_model,
+            constraint,
+            thinking_gate,
+            answer_room,
+        ))
     }
 
     /// The selector of an answer that may or must hold tool calls in the
@@ -284,6 +326,7 @@ impl SamplerConfig {
         constraint: Option<CallConstraint>,
         must_call: bool,
         thinking_gate: ThinkingGate,
+        answer_room: u32,
     ) -> TokenSelector {
         let scope = if must_call {
             GrammarScope::TurnWithCalls
@@ -297,7 +340,7 @@ impl SamplerConfig {
                 GrammarOrder::CheckFirst,
             )
         });
-        self.selector(model, constraint, thinking_gate)
+        self.selector(model, constraint, thinking_gate, answer_room)
     }
 
     fn selector(
@@ -305,9 +348,10 @@ impl SamplerConfig {
         model: &LmModel,
         constraint: Option<(Box<dyn TokenConstraint>, GrammarScope, GrammarOrder)>,
         thinking_gate: ThinkingGate,
+        answer_room: u32,
     ) -> TokenSelector {
         let chain = self.sampling_chain(model);
-        let budget = self.thinking_budget.map(ThinkingBudget::new);
+        let budget = self.thinking_limit(answer_room);
         match constraint {
             Some((constraint, scope, order)) => {
                 TokenSelector::constrained(chain, constraint, scope, order, thinking_gate, budget)

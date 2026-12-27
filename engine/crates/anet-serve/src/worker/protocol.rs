@@ -39,8 +39,9 @@ pub use anet_worker_channel::framing::{
 /// (specs/0170, CNX-11); version 17 the precision of a chat model's cache
 /// (specs/0173, KVC-9 and KVC-11); version 19 the seed an answer is drawn
 /// with (specs/0015, SRV-25); version 20 the sampling settings as one struct
-/// (specs/0183, CCO-9).
-pub const PROTOCOL_VERSION: u32 = 20;
+/// (specs/0183, CCO-9); version 21 whether an answer keeps room after its
+/// thinking (specs/0184, RTA-1).
+pub const PROTOCOL_VERSION: u32 = 21;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -903,16 +904,19 @@ mod tests {
         ));
     }
 
-    /// specs/0136: a thinking budget reaches the worker as the request set it.
+    /// specs/0136 and specs/0184: a thinking budget and the wish for room to
+    /// answer reach the worker as the request set them.
     #[test]
-    fn a_thinking_budget_survives_the_wire() {
+    fn the_limits_on_thinking_survive_the_wire() {
         let request = CompletionRequest {
             system_prompt: None,
             history: Vec::new(),
             user_message: "now".to_string(),
             tools: None,
             media: Vec::new(),
-            sampler_config: SamplerConfig::default().with_thinking_budget(64),
+            sampler_config: SamplerConfig::default()
+                .with_thinking_budget(64)
+                .keeping_room_to_answer(),
             max_response_tokens: NonZeroU32::new(9),
             template_variables: None,
             fresh_context: false,
@@ -924,6 +928,7 @@ mod tests {
         let back: WireCompletion = serde_json::from_slice(&json).unwrap();
         let decoded = decode_completion(back, blobs).unwrap();
         assert_eq!(decoded.sampler_config.thinking_budget, Some(64));
+        assert!(decoded.sampler_config.keeps_room_to_answer);
     }
 
     /// specs/0015, SRV-25: the worker draws with the request's seed, and a

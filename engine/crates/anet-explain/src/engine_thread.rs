@@ -569,12 +569,21 @@ impl<'model> EngineThread<'model> {
             == Some(&false);
         let prompt_tail = prompt.text_after_media();
         let language_model = &self.context.model().language_model;
-        let thinking_gate = ThinkingGate::for_prompt(
-            language_model,
-            self.thinking_markers,
-            thinking_disabled,
-            &prompt_tail,
-        );
+        // Some templates ignore the switch, so it settles nothing where the
+        // answer is free to open a block (specs/0184, RTA-8).
+        let thinking_gate = |answer_starts_with_its_grammar: bool| {
+            ThinkingGate::for_prompt(
+                language_model,
+                self.thinking_markers,
+                thinking_disabled && answer_starts_with_its_grammar,
+                &prompt_tail,
+            )
+        };
+        let cells_after_prompt = self.context.context_cells().saturating_sub(prompt_cells);
+        let output_limit = request
+            .max_response_tokens
+            .map_or(cells_after_prompt, NonZeroU32::get);
+        let answer_room = output_limit.min(cells_after_prompt);
         let read_answer_as = |content: AnswerContent| {
             ReasoningReader::for_prompt(
                 language_model,
@@ -594,7 +603,8 @@ impl<'model> EngineThread<'model> {
                     language_model,
                     reading.constraint,
                     reading.must_call,
-                    thinking_gate,
+                    thinking_gate(reading.must_call),
+                    answer_room,
                 );
                 let reasoning = read_answer_as(AnswerContent::TextAndCalls);
                 let start = CallStart::of(&reading.triggers, reasoning.calls_are_messages());
@@ -602,9 +612,11 @@ impl<'model> EngineThread<'model> {
                 (selector, reasoning, Some(calls))
             }
             None => {
-                let selector = request
-                    .sampler_config
-                    .to_token_selector(self.context.model(), thinking_gate)?;
+                let selector = request.sampler_config.to_token_selector(
+                    self.context.model(),
+                    thinking_gate(request.sampler_config.grammar.is_some()),
+                    answer_room,
+                )?;
                 if request.sampler_config.grammar.is_some() {
                     (selector, read_answer_as(AnswerContent::UnderGrammar), None)
                 } else {
@@ -614,10 +626,6 @@ impl<'model> EngineThread<'model> {
                 }
             }
         };
-        let cells_after_prompt = self.context.context_cells().saturating_sub(prompt_cells);
-        let output_limit = request
-            .max_response_tokens
-            .map_or(cells_after_prompt, NonZeroU32::get);
         self.submit(NewRequest {
             id,
             class,

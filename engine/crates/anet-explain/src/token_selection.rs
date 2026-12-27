@@ -156,11 +156,33 @@ pub(crate) enum GrammarScope {
 pub(crate) struct ThinkingBudget {
     limit: u32,
     spent: u32,
+    /// Whether the request asked for it. A bound the engine set by itself
+    /// changes nothing in an answer that stays within it (specs/0184,
+    /// RTA-4).
+    asked_for: bool,
 }
 
 impl ThinkingBudget {
     pub(crate) fn new(limit: u32) -> Self {
-        Self { limit, spent: 0 }
+        Self {
+            limit,
+            spent: 0,
+            asked_for: true,
+        }
+    }
+
+    /// The bound that keeps room for the answer of a request that asked for
+    /// no budget (specs/0184, RTA-1).
+    pub(crate) fn keeping_room_to_answer(limit: u32) -> Self {
+        Self {
+            asked_for: false,
+            ..Self::new(limit)
+        }
+    }
+
+    /// Whether the block that is now over was the answer's last.
+    fn allows_no_other_block(&self) -> bool {
+        self.asked_for || self.is_spent()
     }
 
     fn is_spent(&self) -> bool {
@@ -176,9 +198,9 @@ impl ThinkingBudget {
     }
 }
 
-/// The thinking state of an answer without a grammar, kept only when the
-/// request set a thinking budget, so an answer without one is chosen
-/// exactly as before (specs/0136, TBG-3).
+/// The thinking state of an answer without a grammar, kept only where its
+/// thinking has a limit, so an answer without one is chosen exactly as
+/// before (specs/0136, TBG-3).
 pub(crate) struct BudgetedThinking {
     gate: ThinkingGate,
     budget: ThinkingBudget,
@@ -286,6 +308,7 @@ impl TokenSelector {
             order,
             gate,
             budget,
+            banned_token: None,
             candidates: LmTokenDataArray::new(Vec::new(), false),
             counts: SelectionCounts::default(),
         })
@@ -351,7 +374,9 @@ impl BudgetedThinking {
 
     fn close_block(&mut self, markers: ThinkingMarkers) {
         self.gate = ThinkingGate::Closed;
-        self.block_over = Some(markers);
+        if self.budget.allows_no_other_block() {
+            self.block_over = Some(markers);
+        }
     }
 }
 
@@ -362,6 +387,14 @@ fn refill(candidates: &mut LmTokenDataArray, ctx: &LmContext, logits_at: LogitsA
     }
     candidates.selected = None;
     candidates.sorted = false;
+}
+
+fn rule_out(candidates: &mut LmTokenDataArray, banned: LmToken) {
+    for candidate in &mut candidates.data {
+        if candidate.id() == banned {
+            candidate.set_logit(f32::NEG_INFINITY);
+        }
+    }
 }
 
 /// The chain's choice over the full logits, without advancing the chain.
@@ -387,11 +420,7 @@ fn choice_without(
     banned: LmToken,
 ) -> Result<LmToken, TokenSelectionError> {
     refill(candidates, ctx, logits_at);
-    for candidate in &mut candidates.data {
-        if candidate.id() == banned {
-            candidate.set_logit(f32::NEG_INFINITY);
-        }
-    }
+    rule_out(candidates, banned);
     chain.apply(candidates);
     candidates
         .selected_token()
@@ -540,6 +569,9 @@ pub(crate) struct ConstrainedSelector {
     order: GrammarOrder,
     gate: ThinkingGate,
     budget: Option<ThinkingBudget>,
+    /// The open marker, after a spent budget closed the block of an answer
+    /// whose grammar would let it open another (specs/0184, RTA-7).
+    banned_token: Option<LmToken>,
     candidates: LmTokenDataArray,
     counts: SelectionCounts,
 }
@@ -558,6 +590,9 @@ impl ConstrainedSelector {
             ThinkingGate::Open(markers) => {
                 let budget_spent = self.budget.is_some_and(|budget| budget.is_spent());
                 let token = if budget_spent {
+                    if self.scope == GrammarScope::CallsAfterThinking {
+                        self.banned_token = Some(markers.open);
+                    }
                     self.chain.accept(markers.close);
                     markers.close
                 } else {
@@ -637,7 +672,12 @@ impl ConstrainedSelector {
         ctx: &LmContext,
         logits_at: LogitsAt,
     ) -> Result<LmToken, TokenSelectionError> {
-        chain_choice(&self.chain, &mut self.candidates, ctx, logits_at)
+        match self.banned_token {
+            Some(banned) => {
+                choice_without(&self.chain, &mut self.candidates, ctx, logits_at, banned)
+            }
+            None => chain_choice(&self.chain, &mut self.candidates, ctx, logits_at),
+        }
     }
 
     fn select_under_grammar(
@@ -717,6 +757,9 @@ impl ConstrainedSelector {
     ) -> Result<LmToken, TokenSelectionError> {
         refill(&mut self.candidates, ctx, logits_at);
         self.grammar.mask(&mut self.candidates)?;
+        if let Some(banned) = self.banned_token {
+            rule_out(&mut self.candidates, banned);
+        }
         self.counts.full_vocabulary_masks += 1;
         let grammar_accepts_nothing = self
             .candidates

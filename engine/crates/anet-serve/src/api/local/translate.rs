@@ -452,6 +452,22 @@ mod tests {
         chat_request(serde_json::from_value(body).unwrap())
     }
 
+    /// specs/0184, RTA-1: these routes have no field for a number of
+    /// thinking tokens.
+    #[test]
+    fn a_request_keeps_room_to_answer_whether_or_not_it_thinks() {
+        for think in [json!(true), json!(false), json!("high"), json!(null)] {
+            let request = chat(json!({
+                "model": "m", "messages": [{"role": "user", "content": "hi"}], "think": think
+            }))
+            .unwrap();
+            let bounded =
+                crate::api::bounds::bound_request(request, &anet_trust::ServeSettings::default())
+                    .unwrap();
+            assert!(bounded.options.sampler.keeps_room_to_answer, "{think}");
+        }
+    }
+
     #[test]
     fn names_with_tags_map_to_stored_names() {
         assert_eq!(store_model_name("qwen3:4b"), "qwen3-4b");

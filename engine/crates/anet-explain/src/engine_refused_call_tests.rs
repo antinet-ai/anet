@@ -399,3 +399,6 @@ mod stop_tests;
 
 #[path = "engine_unrefused_answer_tests.rs"]
 mod unrefused_tests;
+
+#[path = "engine_answer_room_tests.rs"]
+mod answer_room_tests;

@@ -1653,7 +1653,7 @@ async fn unknown_fields_are_ignored_banned_fields_never_reach_the_engine_and_sto
     assert_eq!(answer["choices"][0]["message"]["content"], "Hello ");
     assert_eq!(answer["choices"][0]["finish_reason"], "stop");
     let sampler = engine.calls.lock().unwrap()[0].1.sampler.clone();
-    assert_eq!(sampler, SamplerConfig::greedy());
+    assert_eq!(sampler, SamplerConfig::greedy().keeping_room_to_answer());
     running.stop().await;
 }
 
