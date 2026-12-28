@@ -26,6 +26,11 @@ from dataclasses import asdict, dataclass
 from importlib.metadata import distributions
 from pathlib import Path
 
+import anet_checkpoint
+
+# The hub library reads this setting when it is loaded (specs/0189 DVF-4).
+anet_checkpoint.switch_hub_off()
+
 import numpy as np
 import torch
 from transformers import (
@@ -373,40 +378,17 @@ def checkpoint_source(checkpoint: Path, repository: str | None) -> dict:
     }
 
 
-# The pinned converter loads some tokenizers with `trust_remote_code=True`,
-# which would run Python shipped in the checkpoint on the build machine; a
-# checkpoint that ships code or names custom classes is refused instead
-# (specs/0027, CNV-15).
-CHECKPOINT_CODE_KEY = "auto_map"
-CHECKPOINT_CODE_CONFIGS = ("config.json", "tokenizer_config.json", "processor_config.json", "preprocessor_config.json")
-
-
 def require_checkpoint(checkpoint: Path) -> None:
     if not (checkpoint / CHECKPOINT_CONFIG).is_file():
         raise ConversionError(f"The checkpoint directory {checkpoint} has no {CHECKPOINT_CONFIG}")
     if not any(any(checkpoint.glob(pattern)) for pattern in CHECKPOINT_WEIGHT_PATTERNS):
         raise ConversionError(f"The checkpoint directory {checkpoint} has no safetensors or pytorch_model.bin")
-    require_no_checkpoint_code(checkpoint)
-
-
-def require_no_checkpoint_code(checkpoint: Path) -> None:
-    for path in sorted(checkpoint.rglob("*.py")):
-        if path.is_relative_to(checkpoint / DOWNLOAD_METADATA_DIRECTORY):
-            continue
-        raise ConversionError(
-            f"The checkpoint ships Python code ({path.relative_to(checkpoint)}), which the converter "
-            "could run on this machine; convert only checkpoints whose classes transformers provides"
-        )
-    for name in CHECKPOINT_CODE_CONFIGS:
-        path = checkpoint / name
-        if not path.is_file():
-            continue
-        content = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(content, dict) and CHECKPOINT_CODE_KEY in content:
-            raise ConversionError(
-                f"The checkpoint's {name} names custom classes ({CHECKPOINT_CODE_KEY}), which the converter "
-                "could load as code on this machine; convert only checkpoints whose classes transformers provides"
-            )
+    # The pinned converter loads some tokenizers with `trust_remote_code=True`,
+    # so this check alone keeps the checkpoint's code from running here.
+    try:
+        anet_checkpoint.refuse_unsafe_checkpoint(checkpoint)
+    except anet_checkpoint.UnsafeCheckpointError as error:
+        raise ConversionError(str(error)) from error
 
 
 # The converter and anet-convert (CNV-2, CNV-3)
@@ -813,9 +795,9 @@ def convert(
         raise ConversionError("Give --outtype, --quantize, or both")
     if outtype not in OUTPUT_TYPE_BOUNDS:
         raise ConversionError(f"--outtype {outtype} is not one of {sorted(OUTPUT_TYPE_BOUNDS)}")
+    require_checkpoint(checkpoint)
     lock = load_lock(lock_path)
     verify_converter(lock, converter_directory)
-    require_checkpoint(checkpoint)
     if output.exists():
         raise ConversionError(f"The output directory {output} exists; the tool writes a new one")
 

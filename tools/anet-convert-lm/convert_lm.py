@@ -6,8 +6,8 @@
          [--npu-max-prompt 1024] [--npu-min-response 128]]
 
 The export runs in a child process with no home directory, so the exporter's usage telemetry finds
-no consent and stays off, and with the Hugging Face libraries offline; a checkpoint that names code
-of its own is refused. The IR is then checked against the checkpoint: for each prefix of fixed
+no consent and stays off, and with the Hugging Face libraries offline; a checkpoint that could
+run code or write files here is refused (specs/0189). The IR is then checked against the checkpoint: for each prefix of fixed
 prompts, the greedy next token of the IR must equal the checkpoint's in the share the weight format
 allows, and the figures are written to `<out>/agreement.json`. The model's files are then named
 `<name>.xml` and `<name>.bin`, the name the service lists the model by (specs/0100 ILM-4).
@@ -32,6 +32,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import anet_checkpoint
 
 WEIGHT_FORMATS = {"int4": "int4", "int8": "int8", "f16": "fp16"}
 AGREEMENT_FLOOR = {"int4": 0.9, "int8": 0.9, "f16": 0.99}
@@ -80,19 +82,14 @@ class NpuTarget:
     min_response_len: int
 
 
-def refuse_remote_code(checkpoint: Path) -> None:
+def require_safe_checkpoint(checkpoint: Path) -> None:
     config_path = checkpoint / "config.json"
     if not config_path.is_file():
         raise ConversionError(f"{checkpoint} has no config.json; it is not a checkpoint")
-    config = json.loads(config_path.read_text())
-    if "auto_map" in config:
-        raise ConversionError(
-            f"{config_path} names code of its own (auto_map: {sorted(config['auto_map'])}); "
-            "remote code is never run"
-        )
-    tokenizer_config = checkpoint / "tokenizer_config.json"
-    if tokenizer_config.is_file() and "auto_map" in json.loads(tokenizer_config.read_text()):
-        raise ConversionError(f"{tokenizer_config} names code of its own; remote code is never run")
+    try:
+        anet_checkpoint.refuse_unsafe_checkpoint(checkpoint)
+    except anet_checkpoint.UnsafeCheckpointError as error:
+        raise ConversionError(str(error)) from error
 
 
 def isolated_environment(scratch: Path) -> dict[str, str]:
@@ -108,9 +105,7 @@ def isolated_environment(scratch: Path) -> dict[str, str]:
             "HOME": str(scratch / "no-home"),
             "HF_HOME": str(scratch / "hf"),
             "TORCH_HOME": str(scratch / "torch"),
-            "HF_HUB_OFFLINE": "1",
-            "TRANSFORMERS_OFFLINE": "1",
-            "HF_HUB_DISABLE_TELEMETRY": "1",
+            **anet_checkpoint.HUB_OFF_SETTINGS,
             ISOLATED: "1",
         }
     )
@@ -354,7 +349,7 @@ def main() -> int:
     checkpoint = arguments.checkpoint.resolve()
     out = arguments.out.resolve()
     try:
-        refuse_remote_code(checkpoint)
+        require_safe_checkpoint(checkpoint)
         check_name(arguments.name)
         npu_target = check_npu_target(
             arguments.npu_platform,

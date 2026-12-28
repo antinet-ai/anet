@@ -3,6 +3,8 @@ ANET_TEST_TSPULSE_CHECKPOINT set to the checkpoint directory."""
 
 import copy
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +13,8 @@ import pytest
 import torch
 
 import export_sensor_model as tool
+
+import huggingface_hub
 
 CHECKPOINT_VARIABLE = "ANET_TEST_TSPULSE_CHECKPOINT"
 
@@ -70,3 +74,19 @@ def test_scorer_matches_the_reference_errors(model):
     actual = np.array([float(output[0]) for output in outputs])
     expected = tool.reference_errors(model, window)
     assert np.allclose(actual, expected, rtol=1e-4, atol=1e-6)
+
+
+def test_a_checkpoint_that_names_code_is_refused_by_the_command(tmp_path):
+    """specs/0189 DVF-2, DVF-4."""
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    (checkpoint / "config.json").write_text('{"configuration_files": ["config.4.0.0.json"]}', encoding="utf-8")
+    (checkpoint / "model.safetensors").write_bytes(b"")
+    completed = subprocess.run(
+        [sys.executable, tool.__file__, checkpoint, tmp_path / "output"],
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode != 0
+    assert "other configuration files" in completed.stderr
+    assert huggingface_hub.constants.HF_HUB_OFFLINE

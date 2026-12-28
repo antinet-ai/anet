@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Converts a local Hugging Face language-model checkpoint to OpenVINO IR on the build machine, with an agreement check against the checkpoint (specs/0100)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "anet-checkpoint",
     "torch==2.11.0",
     "transformers==5.5.4",
     "openvino==2026.4.1",
@@ -19,3 +20,6 @@ dev = ["pytest>=8.4"]
 
 [tool.pytest.ini_options]
 testpaths = ["."]
+
+[tool.uv.sources]
+anet-checkpoint = { path = "../anet-checkpoint", editable = true }

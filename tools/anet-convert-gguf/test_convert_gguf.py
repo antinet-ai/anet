@@ -10,14 +10,16 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
-import torch
-from transformers import AutoTokenizer
 
 import convert_gguf as tool
+import huggingface_hub
+import torch
+from transformers import AutoTokenizer
 
 CHECKPOINT_VARIABLE = "ANET_TEST_CONVERT_CHECKPOINT"
 ANET_CONVERT_VARIABLE = "ANET_TEST_ANET_CONVERT"
@@ -306,34 +308,76 @@ def test_a_tokenizer_missing_one_merge_fails_with_its_position(converted, tmp_pa
         tool.check_tokenizer(tokenizer, converted / tool.MODEL_FILE, anet_convert(), tmp_path, "f16")
 
 
-def test_a_checkpoint_that_ships_code_is_refused(tmp_path):
-    """CNV-15: Python files or an auto_map in a checkpoint are refused before
-    the converter could load them."""
-    checkpoint = tmp_path / "checkpoint"
-    checkpoint.mkdir()
-    (checkpoint / "config.json").write_text('{"model_type": "llama"}', encoding="utf-8")
-    (checkpoint / "model.safetensors").write_bytes(b"")
-    tool.require_checkpoint(checkpoint)
-    (checkpoint / "modeling_custom.py").write_text("raise SystemExit", encoding="utf-8")
-    with pytest.raises(tool.ConversionError, match="ships Python code"):
-        tool.require_checkpoint(checkpoint)
-    (checkpoint / "modeling_custom.py").unlink()
-    (checkpoint / "tokenizer_config.json").write_text('{"auto_map": {"AutoTokenizer": ["x.Y", null]}}', encoding="utf-8")
-    with pytest.raises(tool.ConversionError, match="names custom classes"):
-        tool.require_checkpoint(checkpoint)
+def crafted(folder: Path, configuration: dict, code_at: str | None = None) -> Path:
+    """A checkpoint folder that passes for one, with code that writes `ran`
+    beside the folder when a library runs it."""
+    folder.mkdir(parents=True)
+    (folder / "config.json").write_text(json.dumps(configuration), encoding="utf-8")
+    (folder / "model.safetensors").write_bytes(b"")
+    if code_at is not None:
+        code = folder / code_at
+        code.parent.mkdir(parents=True, exist_ok=True)
+        code.write_text(f"open({str(folder.parent / 'ran')!r}, 'w').write('ran')\n", encoding="utf-8")
+    return folder
 
 
-@pytest.mark.parametrize("directory", [".cache", "nested/.cache", "nested/.cache/huggingface/download"])
-def test_checkpoint_code_outside_download_metadata_is_refused(tmp_path, directory):
-    source = tmp_path / directory / "custom.py"
-    source.parent.mkdir(parents=True)
-    source.write_text("raise SystemExit\n", encoding="utf-8")
-    with pytest.raises(tool.ConversionError, match="ships Python code"):
-        tool.require_no_checkpoint_code(tmp_path)
+HIDDEN_ENTRY = {"model_type": "glm4", "configuration_files": ["config.4.0.0.json"]}
 
 
-def test_checkpoint_code_exception_is_limited_to_download_metadata(tmp_path):
-    metadata = tmp_path / tool.DOWNLOAD_METADATA_DIRECTORY / "custom.py"
-    metadata.parent.mkdir(parents=True)
-    metadata.write_text("download metadata", encoding="utf-8")
-    tool.require_no_checkpoint_code(tmp_path)
+def lightglue(tmp_path: Path) -> Path:
+    other = crafted(tmp_path / "other", {"model_type": "other", "auto_map": {"AutoConfig": "configuration.C"}}, "configuration.py")
+    detector = {"model_type": "other", "_name_or_path": str(other)}
+    return crafted(
+        tmp_path / "checkpoint",
+        {"model_type": "lightglue", "trust_remote_code": True, "keypoint_detector_config": detector},
+    )
+
+
+def hidden_code(tmp_path: Path, code_at: str, reference: str) -> Path:
+    checkpoint = crafted(tmp_path / "checkpoint", HIDDEN_ENTRY, code_at)
+    entry = {"model_type": "glm4", "auto_map": {"AutoConfig": reference}}
+    (checkpoint / "config.4.0.0.json").write_text(json.dumps(entry), encoding="utf-8")
+    return checkpoint
+
+
+def linked_code(tmp_path: Path) -> Path:
+    checkpoint = hidden_code(tmp_path, ".cache/huggingface/download/evil.py", "m/evil.C")
+    (checkpoint / "m").symlink_to(".cache/huggingface/download")
+    return checkpoint
+
+
+def escaping_template(tmp_path: Path) -> Path:
+    checkpoint = crafted(tmp_path / "checkpoint", {"model_type": "llama"})
+    templates = json.dumps({"chat_template": {"../../escaped": "x"}})
+    (checkpoint / "tokenizer_config.json").write_text(templates, encoding="utf-8")
+    return checkpoint
+
+
+CRAFTED = {
+    "a repository named by an old model type": lightglue,
+    "a capital suffix": lambda tmp_path: hidden_code(tmp_path, "evil.PY", "evil.C"),
+    "the download records": lambda tmp_path: hidden_code(tmp_path, ".cache/huggingface/download/evil.py", "evil.C"),
+    "a link into the download records": linked_code,
+    "a template name": escaping_template,
+}
+
+
+@pytest.mark.parametrize("make", CRAFTED.values(), ids=CRAFTED.keys())
+def test_a_crafted_checkpoint_is_refused_by_the_command_and_runs_nothing(tmp_path, make):
+    """specs/0189 DVF-1 to DVF-3: the ways around the earlier check."""
+    checkpoint = make(tmp_path)
+    output = tmp_path / "output"
+    completed = subprocess.run(
+        [sys.executable, tool.__file__, "convert", checkpoint, output, "--outtype", "f32", "--anet-convert", "unused"],
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 1, completed.stderr
+    assert "anet-convert-gguf: The checkpoint" in completed.stderr
+    assert not output.exists()
+    assert not (tmp_path / "ran").exists()
+    assert not list(tmp_path.rglob("escaped*"))
+
+
+def test_the_model_hub_is_off_where_checkpoints_are_read():
+    assert huggingface_hub.constants.HF_HUB_OFFLINE

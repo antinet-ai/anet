@@ -9,6 +9,7 @@ import importlib.metadata
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,8 @@ import torch
 from torch.onnx._internal.exporter import _onnx_program
 
 import convert_decide as tool
+
+import huggingface_hub
 
 CHECKPOINT_VARIABLE = "ANET_TEST_DISTILBERT_CHECKPOINT"
 TASK = tool.TASKS["text-classification"]
@@ -200,3 +203,20 @@ def test_nonfinite_reference_removes_conversion_before_signing(tmp_path, signing
         tool.convert(checkpoint_directory(), output, TASK, "ir", SHAPES, signing)
     assert not output.exists()
     assert signed == []
+
+
+def test_a_checkpoint_that_names_code_is_refused_by_the_command(tmp_path):
+    """specs/0189 DVF-2, DVF-4."""
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    (checkpoint / "config.json").write_text('{"configuration_files": ["config.4.0.0.json"]}', encoding="utf-8")
+    (checkpoint / "model.safetensors").write_bytes(b"")
+    completed = subprocess.run(
+        [sys.executable, tool.__file__, "convert", checkpoint, tmp_path / "output", "--task", "feature-extraction",
+         "--format", "ir", "--shape", "input_ids=1,8", "--shape", "attention_mask=1,8"],
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode != 0
+    assert "other configuration files" in completed.stderr
+    assert huggingface_hub.constants.HF_HUB_OFFLINE

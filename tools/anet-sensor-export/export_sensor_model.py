@@ -17,6 +17,11 @@ from contextlib import contextmanager
 from importlib.metadata import version as installed_version
 from pathlib import Path
 
+import anet_checkpoint
+
+# The hub library reads this setting when it is loaded (specs/0189 DVF-4).
+anet_checkpoint.switch_hub_off()
+
 import numpy as np
 import openvino as ov
 import torch
@@ -47,6 +52,10 @@ class ExportError(Exception):
 
 
 def load_checkpoint(checkpoint: Path) -> TSPulseForReconstruction:
+    try:
+        anet_checkpoint.refuse_unsafe_checkpoint(checkpoint)
+    except anet_checkpoint.UnsafeCheckpointError as error:
+        raise ExportError(str(error)) from error
     model = TSPulseForReconstruction.from_pretrained(
         str(checkpoint), num_input_channels=1, mask_type="user"
     )

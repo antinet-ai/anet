@@ -13,20 +13,20 @@ def test_a_checkpoint_naming_its_own_code_is_refused(tmp_path: Path) -> None:
     (tmp_path / "config.json").write_text(
         json.dumps({"model_type": "custom", "auto_map": {"AutoModelForCausalLM": "modeling.Custom"}})
     )
-    with pytest.raises(convert_lm.ConversionError, match="remote code is never run"):
-        convert_lm.refuse_remote_code(tmp_path)
+    with pytest.raises(convert_lm.ConversionError, match="names custom classes"):
+        convert_lm.require_safe_checkpoint(tmp_path)
 
 
 def test_a_tokenizer_naming_its_own_code_is_refused(tmp_path: Path) -> None:
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"auto_map": {"AutoTokenizer": ["x.T", None]}}))
-    with pytest.raises(convert_lm.ConversionError, match="remote code is never run"):
-        convert_lm.refuse_remote_code(tmp_path)
+    with pytest.raises(convert_lm.ConversionError, match="names custom classes"):
+        convert_lm.require_safe_checkpoint(tmp_path)
 
 
 def test_a_folder_without_a_configuration_is_refused(tmp_path: Path) -> None:
     with pytest.raises(convert_lm.ConversionError, match="not a checkpoint"):
-        convert_lm.refuse_remote_code(tmp_path)
+        convert_lm.require_safe_checkpoint(tmp_path)
 
 
 def test_the_isolated_environment_declines_telemetry_and_stays_offline(tmp_path: Path) -> None:
@@ -195,3 +195,15 @@ def test_the_provenance_records_what_the_site_checks(tmp_path: Path) -> None:
         "min_response_len": 128,
         "blob_sha256": hashlib.sha256(blob).hexdigest(),
     }
+
+
+def test_the_command_refuses_a_template_name_that_leaves_the_output(tmp_path: Path) -> None:
+    """specs/0189 DVF-3: the exporter's library writes each template under its name."""
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    (checkpoint / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
+    (checkpoint / "tokenizer_config.json").write_text(json.dumps({"chat_template": {"../../escaped": "x"}}))
+    command = [sys.executable, convert_lm.__file__, checkpoint, tmp_path / "out", "--weights", "int4", "--name", "qwen3"]
+    completed = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert completed.returncode == 1
+    assert "names a chat template" in completed.stderr

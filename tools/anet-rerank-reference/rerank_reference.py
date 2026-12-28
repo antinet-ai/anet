@@ -13,6 +13,11 @@ import argparse
 import json
 from pathlib import Path
 
+import anet_checkpoint
+
+# The hub library reads this setting when it is loaded (specs/0189 DVF-4).
+anet_checkpoint.switch_hub_off()
+
 import torch
 from transformers import (
     AutoConfig,
@@ -82,6 +87,7 @@ def main() -> None:
     parser.add_argument("output", type=Path, help="where the reference JSON is written")
     parser.add_argument("--pairs", type=Path, default=Path(__file__).with_name("pairs.json"))
     arguments = parser.parse_args()
+    anet_checkpoint.refuse_unsafe_checkpoint(arguments.checkpoint)
 
     groups = json.loads(arguments.pairs.read_text(encoding="utf-8"))["groups"]
     pairs = [(group["query"], document) for group in groups for document in group["documents"]]

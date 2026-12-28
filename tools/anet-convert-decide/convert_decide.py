@@ -20,6 +20,11 @@ from dataclasses import dataclass
 from importlib.metadata import distributions
 from pathlib import Path
 
+import anet_checkpoint
+
+# The hub library reads this setting when it is loaded (specs/0189 DVF-4).
+anet_checkpoint.switch_hub_off()
+
 import numpy as np
 import openvino as ov
 import torch
@@ -238,6 +243,10 @@ def declared_shapes(task: Task, shape_arguments: list[str]) -> dict[str, list[in
 def load_model(checkpoint: Path, task: Task) -> torch.nn.Module:
     if not (checkpoint / CHECKPOINT_CONFIG).is_file():
         raise ConversionError(f"The checkpoint directory {checkpoint} has no {CHECKPOINT_CONFIG}")
+    try:
+        anet_checkpoint.refuse_unsafe_checkpoint(checkpoint)
+    except anet_checkpoint.UnsafeCheckpointError as error:
+        raise ConversionError(str(error)) from error
     model = task.model_class.from_pretrained(str(checkpoint), dtype=torch.float32, local_files_only=True)
     return model.eval()
 
