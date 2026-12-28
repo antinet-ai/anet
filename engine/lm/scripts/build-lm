@@ -64,7 +64,7 @@ docker run --rm --network none --platform "$docker_platform" --user "$(id -u):$(
     cp -r /tmp/externals/dlpack /tmp/externals/xgrammar/3rdparty/dlpack
     cmake -S /source -B /tmp/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DOpenVINO_DIR=/openvino/runtime/cmake \
-      -DENABLE_PYTHON=OFF -DENABLE_JS=OFF -DENABLE_SAMPLES=OFF -DENABLE_TESTS=OFF -DENABLE_TOOLS=OFF \
+      -DENABLE_PYTHON=OFF -DENABLE_TESTS=OFF \
       -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
       -DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=/tmp/externals/nlohmann-json \
       -DFETCHCONTENT_SOURCE_DIR_MINJA=/tmp/externals/minja \

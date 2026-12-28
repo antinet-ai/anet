@@ -69,7 +69,3 @@ endif()
 if(ENABLE_PYTHON)
     add_subdirectory(python)
 endif()
-
-if(ENABLE_JS)
-    add_subdirectory(js)
-endif()

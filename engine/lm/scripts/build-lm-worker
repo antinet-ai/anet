@@ -79,7 +79,7 @@ docker run --rm --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME
       -DCMAKE_INSTALL_BINDIR=bin -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_INCLUDEDIR=include \
       -DCMAKE_SKIP_RPATH=ON \
       -DOpenVINO_DIR=/openvino/runtime/cmake \
-      -DENABLE_PYTHON=OFF -DENABLE_JS=OFF -DENABLE_SAMPLES=OFF -DENABLE_TESTS=OFF -DENABLE_TOOLS=OFF \
+      -DENABLE_PYTHON=OFF -DENABLE_TESTS=OFF \
       -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
       -DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=/tmp/externals/nlohmann-json \
       -DFETCHCONTENT_SOURCE_DIR_MINJA=/tmp/externals/minja \

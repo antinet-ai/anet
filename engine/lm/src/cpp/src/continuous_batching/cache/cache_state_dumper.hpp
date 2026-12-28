@@ -14,8 +14,7 @@ namespace ov::anet_lm {
 const std::string DEFAULT_POSTFIX = std::string();
 
 
-/** Class to dump the current state of the KV block cache to disk as a number of text files, to be further parsed
-* and visualized by the `cacheviz` tool.
+/** Class to dump the current state of the KV block cache to disk as a number of text files.
 */
 class CacheStateDumper {
 public:

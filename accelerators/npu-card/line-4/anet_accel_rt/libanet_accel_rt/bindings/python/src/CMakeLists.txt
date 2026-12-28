@@ -34,12 +34,6 @@ if(UNIX)
     set(PYTHON_MODULE_EXTENSION ".cpython-${PYBIND11_PYTHON_VERSION_NO_DOT}-${CMAKE_SYSTEM_PROCESSOR}-linux-gnu.so")
 endif()
 
-get_filename_component(
-    ANET_ACCEL_PYANET_ACCEL_RT_DIR
-    "${CMAKE_CURRENT_LIST_DIR}/../platform/anet_accel_platform/pyanet_accel_rt/"
-    ABSOLUTE
-)
-
 option(LIBANET_ACCEL_RT_PATH "Path to libanet_accel_rt to link against" "")
 option(ANET_ACCEL_RT_INCLUDE_DIR "Path to include dir of libanet_accel_rt" "")
 
@@ -107,5 +101,5 @@ endif()
 
 install(
     TARGETS _pyanet_accel_rt
-    LIBRARY DESTINATION ${ANET_ACCEL_PYANET_ACCEL_RT_DIR}
+    LIBRARY DESTINATION anet_accel_platform/pyanet_accel_rt
 )
