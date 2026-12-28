@@ -10,10 +10,9 @@
 </p>
 
 <div align="center">
-  <p><b>The inference engine for AI agents.</b></p>
+  <p><b>Specialized inference engine for local AI agents.</b></p>
+  <p>Run open and ML models safely on CPUs, GPUs, NPUs, accelerator cards and microcontrollers.</p>
 </div>
-
-It checks every tool call, shows every source and runs on anything from a microcontroller to a GPU.
 
 ## Get started on Linux
 
