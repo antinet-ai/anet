@@ -21,21 +21,20 @@ curl -fsSL https://antinet.co/install.sh | bash
 anet chat gpt-oss:20b
 ```
 
-## Ask your own files
+## File work demo
 
-Connect a folder or a database. Answers cite the exact lines or the query.
 
 <p align="center">
-  <img src="docs/images/ask-your-files.svg" alt="anet answers two questions from a folder of contracts and a database, and lists its sources" width="800">
+  <img src="docs/images/ask-your-files.svg" alt="anet answers two questions from a folder" width="800">
 </p>
 
-## Bring your tools and models
+## Connects with tools
 
 ```bash
-anet code claude                       # Claude Code on a local model
-anet code codex                        # Codex on a local model
-anet import --from-ollama              # the models you already have in Ollama
-anet pull hf.co/<owner>/<repository>   # a GGUF model from Hugging Face
+anet code claude                      
+anet code codex                       
+anet import --from-ollama              
+anet pull hf.co/<owner>/<repository>  
 ```
 
 ## Use it from your code
@@ -46,9 +45,10 @@ from openai import OpenAI
 client = OpenAI(base_url="http://127.0.0.1:11434/v1", api_key="none")
 answer = client.chat.completions.create(
     model="gpt-oss-20b",
-    messages=[{"role": "user", "content": "Why is the sky blue?"}],
+    messages=[{"role": "user", "content": "What is inference?"}],
 )
 print(answer.choices[0].message.content)
 ```
 
-There are [SDKs](docs/sdks.md) for Python, Node, .NET, Rust and C++, and the [documentation](docs/README.md) covers everything else.
+- [SDKs](docs/sdks.md) 
+- [documentation](docs/README.md) 
