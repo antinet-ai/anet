@@ -13,7 +13,7 @@
   <p><b>Run open models safely on CPUs, GPUs, NPUs, accelerator cards and microcontrollers.</b></p>
 </div>
 
-One engine for language, vision, speech and decisions, and all of it is yours.
+One engine for the models that talk and the models that decide.
 
 ## Get started on Linux
 
