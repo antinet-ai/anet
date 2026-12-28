@@ -57,6 +57,9 @@ docker run --rm --network none --platform "$docker_platform" \
     set -euo pipefail
     # The runtime build compiles protobuf inside the externals folder, so it works on a copy.
     cp -r /externals-source /tmp/externals
+    # A build configured outside this image leaves its own protobuf build there, whose recorded
+    # paths make this one fail.
+    rm -rf /tmp/externals/protobuf-build
     cmake -S /source -B /tmp/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DANET_ACCEL_BUILD_TOOLS=OFF -DANET_ACCEL_EXTERNAL_DIR=/tmp/externals -DFETCHCONTENT_FULLY_DISCONNECTED=ON >/tmp/configure.log 2>&1 \
       || { cat /tmp/configure.log; exit 1; }
