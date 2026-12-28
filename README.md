@@ -10,10 +10,10 @@
 </p>
 
 <div align="center">
-  <p><b>The inference engine for AI agents on your own hardware.</b></p>
+  <p><b>The inference engine for AI agents.</b></p>
 </div>
 
-Agents need more from a local model than chat does. anet checks every tool call before your app acts on it, remembers what the model has already read, and lets agents work with your files, databases and programs. It runs the models that talk and the models that decide, from microcontrollers to GPUs, and your data stays with you.
+It checks every tool call, shows every source and runs on anything from a microcontroller to a GPU.
 
 ## Get started on Linux
 
