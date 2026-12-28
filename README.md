@@ -25,10 +25,12 @@ anet pull qwen3:4b
 anet chat qwen3:4b
 ```
 
-<h2 align="center">file work demo</h2>
+<h2 align="center">demos</h2>
 
 <p align="center">
-  <img src="docs/images/ask-your-files.svg" alt="anet answers two questions from a folder" width="800">
+  <a href="docs/images/demo-fix.svg"><img src="docs/images/demo-fix.svg" alt="a coding agent on a local model fixes a failing test" width="32%"></a>
+  <a href="docs/images/demo-completion.svg"><img src="docs/images/demo-completion.svg" alt="a local model completes code as it is typed" width="32%"></a>
+  <a href="docs/images/demo-invoices.svg"><img src="docs/images/demo-invoices.svg" alt="a local model turns eight invoices into a table" width="32%"></a>
 </p>
 
 <h2 align="center">benchmarks</h2>
