@@ -11,7 +11,7 @@
 
 <div align="center">
   <p><b>Specialized inference engine for local AI agents.</b></p>
-  <p>Run open and ML models safely on CPUs, GPUs, NPUs, accelerator cards and microcontrollers.</p>
+  <p>Run open-weight and ML models safely on CPUs, GPUs, NPUs, accelerator cards and microcontrollers.</p>
 </div>
 
 ## Get started on Linux
