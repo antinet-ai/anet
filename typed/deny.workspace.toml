@@ -1,0 +1,10 @@
+# The whole workspace, the development server and the test programs included
+# (specs/0189, DVF-10). What a release carries is checked with deny.toml.
+[graph]
+all-features = true
+
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; the tokenizer needs it (specs/0188)" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, with no flaw reported and no newer version to move to (specs/0189)" },
+]
