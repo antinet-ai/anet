@@ -11,7 +11,7 @@
 
 <div align="center">
   <p><b>Specialized inference engine for local AI agents.</b></p>
-  <p>Deploy &amp; run open weight and ML models safely on CPUs, GPUs, NPUs, accelerator cards and microcontrollers.</p>
+  <p> Run &amp; serve open weight and ML models safely on CPUs, GPUs, NPUs, accelerator cards and microcontrollers.</p>
 </div>
 
 <h2 align="center">get started on Linux</h2>
@@ -87,7 +87,7 @@ sudo anet import qwen3-4b.gguf --as admin
 sudo anet chat qwen3-4b --as admin
 ```
 
-[read more](docs/install.md#install-at-an-enterprise-site)
+- read more: [steps](docs/install.md#install-at-an-enterprise-site)
 
 - [SDKs](docs/sdks.md) 
 - [documentation](docs/README.md) 
