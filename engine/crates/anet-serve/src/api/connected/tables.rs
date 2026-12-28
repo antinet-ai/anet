@@ -271,10 +271,19 @@ impl Rounds {
         let next = match failure {
             ReadFailure::Call(CallError::UnsettledColumn { .. }) => String::new(),
             ReadFailure::Call(CallError::Database(why)) => {
-                match tables.tables.headings_used_as_names(arguments) {
-                    Some(headings) => format!("{headings}{CALL_IT_AGAIN}"),
-                    None if why.contains(UNKNOWN_COLUMN) => CORRECT_THE_NAMES.to_string(),
-                    None => DIFFERENT_STATEMENT.to_string(),
+                // Told one of two wrong names, a small model corrected that
+                // one and failed with the other until no call was left.
+                let corrections = [
+                    tables.tables.table_to_write(arguments),
+                    tables.tables.headings_used_as_names(arguments),
+                ];
+                let corrections: String = corrections.into_iter().flatten().collect();
+                if !corrections.is_empty() {
+                    format!("{corrections}{CALL_IT_AGAIN}")
+                } else if why.contains(UNKNOWN_COLUMN) {
+                    CORRECT_THE_NAMES.to_string()
+                } else {
+                    DIFFERENT_STATEMENT.to_string()
                 }
             }
             _ => DIFFERENT_STATEMENT.to_string(),

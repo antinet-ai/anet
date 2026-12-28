@@ -389,6 +389,26 @@ impl ConversationTables {
             .collect()
     }
 
+    /// Which table to write, where a failed statement names none that is
+    /// there, such as `FROM table`.
+    pub fn table_to_write(&self, arguments: &Value) -> Option<String> {
+        let statement = arguments["sql"].as_str().unwrap_or_default().to_lowercase();
+        let words: HashSet<&str> = statement
+            .split(|letter: char| !letter.is_alphanumeric() && letter != '_')
+            .collect();
+        if self
+            .tables
+            .iter()
+            .any(|table| words.contains(table.name.as_str()))
+        {
+            return None;
+        }
+        Some(match self.tables.as_slice() {
+            [table] => format!("The table's name is {0}: write FROM {0}. ", table.name),
+            _ => String::from("Write FROM with the name of one of the tables below. "),
+        })
+    }
+
     /// Which name to write for each heading a failed statement used as it
     /// stands in the table, such as `In stock` where the column is `in_stock`.
     pub fn headings_used_as_names(&self, arguments: &Value) -> Option<String> {

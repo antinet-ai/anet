@@ -190,6 +190,37 @@ fn a_heading_used_as_a_name_is_told_with_the_name_to_write() {
 }
 
 #[test]
+fn a_statement_that_names_no_table_is_told_which_to_write() {
+    let one = tables(&[VISITS]);
+    let told = |statement: &str| one.table_to_write(&json!({ "sql": statement }));
+    for statement in [
+        "SELECT site FROM table",
+        "SELECT site FROM visits;",
+        "SELECT site FROM table_10",
+        "",
+    ] {
+        assert_eq!(
+            told(statement).unwrap(),
+            "The table's name is table_1: write FROM table_1. ",
+            "{statement}"
+        );
+    }
+    for statement in ["SELECT sites FROM Table_1;", "SELECT 1 FROM \"table_1\""] {
+        assert_eq!(told(statement), None, "{statement}");
+    }
+    let two = tables(&[VISITS, "Part;Stock\na;1\nb;2\nc;3\nd;4\ne;5"]);
+    assert_eq!(
+        two.table_to_write(&json!({ "sql": "SELECT site FROM table" }))
+            .unwrap(),
+        "Write FROM with the name of one of the tables below. "
+    );
+    assert_eq!(
+        two.table_to_write(&json!({ "sql": "SELECT part FROM table_2" })),
+        None
+    );
+}
+
+#[test]
 fn a_reader_that_does_not_start_fails_the_call() {
     let limits = CallLimits {
         max_result_bytes: 4096,

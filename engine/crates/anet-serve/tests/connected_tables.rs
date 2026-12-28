@@ -19,13 +19,15 @@ const TABLE: &str = "City;State;Count\nIzmir;open;3\nAnkara;open;4\nBursa;closed
 const QUESTION: &str = "How many are there?";
 const STATEMENT: &str = "SELECT sum(count) FROM table_1";
 const RESULT: &str = "sum(count)\n25\n1 row";
-/// Answers as the reader does: refuses a statement about `missing`, waits
-/// for ever on one about `endless`, and gives [`RESULT`] to any other.
+/// Answers as the reader does: refuses a statement about `missing` and one
+/// `FROM table`, waits for ever on one about `endless`, and gives
+/// [`RESULT`] to any other.
 const FIXED_READER: &str = r#"
     IFS= read -r -d '' request
     case "$request" in
         *endless*) while :; do :; done ;;
         *missing*) printf '%s' '{"Err":{"database":"no such column: missing"}}' ;;
+        *'FROM table"'*) printf '%s' '{"Err":{"database":"near \"table\": syntax error"}}' ;;
         *) printf '%s' '{"Ok":{"text":"sum(count)\n25\n1 row","sources":[{"kind":"query","statement":"SELECT sum(count) FROM table_1","row_count":1}],"was_cut":false}}' ;;
     esac
 "#;
@@ -340,6 +342,33 @@ async fn a_statement_that_failed_is_explained_and_not_run_again() {
     for private in ["Izmir", "SELECT", "missing", QUESTION] {
         assert!(!log_text.contains(private), "the log holds {private:?}");
     }
+    lab.running.stop().await;
+}
+
+/// TQA-9: a statement may be wrong in more than one name.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_wrong_name_of_a_statement_is_told_at_once() {
+    let lab = lab().await;
+    let mut operator = lab.operator().await;
+    lab.engine.answer_with(vec![
+        vec![query("SELECT Water Cut FROM table")],
+        vec![Written::Text("I do not know.")],
+    ]);
+    let table = "Well;Water cut\nA;1\nB;2\nC;3\nD;4\nE;5\n\nWhich is the wettest?";
+    let (status, answer) = operator.request("POST", CHAT, Some(chat(table))).await;
+    assert_eq!(status, 200, "{answer}");
+    let prompts = lab.engine.tool_prompts();
+    let told = prompts[1].messages.last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        told.contains(
+            ". The table's name is table_1: write FROM table_1. Write water_cut for \
+             'Water cut'. Nothing was read; call query_table again now with that corrected. \
+             There is table_1 with the columns well, water_cut."
+        ),
+        "{told}"
+    );
     lab.running.stop().await;
 }
 
