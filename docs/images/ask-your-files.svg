@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 484" width="820" height="484" role="img" aria-label="A terminal: anet is connected to a folder and a database, and a local model answers two questions from them, with its sources.">
+<style>text{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;white-space:pre;fill:#d6d6d6}.cmd{fill:#fff}.src{fill:#9a9a9a}.time{fill:#757575}.p{fill:#757575}@keyframes k0{0%,2.63%{width:0}6.81%,100%{width:293px}}#c0{animation:k0 22.8s linear infinite}@keyframes k1{0%,8.57%{opacity:0}8.62%,100%{opacity:1}}#t1{animation:k1 22.8s linear infinite}@keyframes k2{0%,9.10%{opacity:0}9.15%,100%{opacity:1}}#t2{animation:k2 22.8s linear infinite}@keyframes k4{0%,10.94%{width:0}21.76%,100%{width:722px}}#c4{animation:k4 22.8s linear infinite}@keyframes k5{0%,28.78%{opacity:0}28.83%,100%{opacity:1}}#t5{animation:k5 22.8s linear infinite}@keyframes k7{0%,29.39%{opacity:0}29.44%,100%{opacity:1}}#t7{animation:k7 22.8s linear infinite}@keyframes k8{0%,29.92%{opacity:0}29.97%,100%{opacity:1}}#t8{animation:k8 22.8s linear infinite}@keyframes k9{0%,30.45%{opacity:0}30.50%,100%{opacity:1}}#t9{animation:k9 22.8s linear infinite}@keyframes k11{0%,41.42%{width:0}44.13%,100%{width:198px}}#c11{animation:k11 22.8s linear infinite}@keyframes k12{0%,45.88%{opacity:0}45.93%,100%{opacity:1}}#t12{animation:k12 22.8s linear infinite}@keyframes k14{0%,47.73%{width:0}59.53%,100%{width:785px}}#c14{animation:k14 22.8s linear infinite}@keyframes k15{0%,66.55%{opacity:0}66.60%,100%{opacity:1}}#t15{animation:k15 22.8s linear infinite}@keyframes k17{0%,67.16%{opacity:0}67.21%,100%{opacity:1}}#t17{animation:k17 22.8s linear infinite}@keyframes k18{0%,67.69%{opacity:0}67.74%,100%{opacity:1}}#t18{animation:k18 22.8s linear infinite}@keyframes k19{0%,68.22%{opacity:0}68.27%,100%{opacity:1}}#t19{animation:k19 22.8s linear infinite}@keyframes k20{0%,68.74%{opacity:0}68.79%,100%{opacity:1}}#t20{animation:k20 22.8s linear infinite}@keyframes k21{0%,69.27%{opacity:0}69.32%,100%{opacity:1}}#t21{animation:k21 22.8s linear infinite}@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style>
+<rect width="820" height="484" rx="10" fill="#111"/>
+<clipPath id="q0"><rect id="c0" x="24" y="14" height="20" width="293"/></clipPath>
+<text class="cmd" x="24" y="30" clip-path="url(#q0)" xml:space="preserve"><tspan class="p">$ </tspan>anet connect ~/Documents/contracts</text>
+<text class="out" id="t1" x="24" y="50" xml:space="preserve">connected contracts, the folder /home/ada/Documents/contracts</text>
+<text class="out" id="t2" x="24" y="70" xml:space="preserve">3 text files can be read</text>
+<clipPath id="q4"><rect id="c4" x="24" y="94" height="20" width="722"/></clipPath>
+<text class="cmd" x="24" y="110" clip-path="url(#q4)" xml:space="preserve"><tspan class="p">$ </tspan>anet run lfm2.5:8b-a1b "What would it cost us to end the Halden contract? One sentence."</text>
+<text class="out" id="t5" x="24" y="130" xml:space="preserve">Terminating the Halden contract would require two trips at 340 euros each, totaling 680 euros.</text>
+<text class="src" id="t7" x="24" y="170" xml:space="preserve">Sources:</text>
+<text class="src" id="t8" x="24" y="190" xml:space="preserve">  contracts: halden-logistics.txt (lines 1 to 2, lines 4 to 6)</text>
+<text class="time" id="t9" x="24" y="210" xml:space="preserve">26 seconds</text>
+<clipPath id="q11"><rect id="c11" x="24" y="234" height="20" width="198"/></clipPath>
+<text class="cmd" x="24" y="250" clip-path="url(#q11)" xml:space="preserve"><tspan class="p">$ </tspan>anet connect ~/shop.db</text>
+<text class="out" id="t12" x="24" y="270" xml:space="preserve">connected shop, the database /home/ada/shop.db</text>
+<clipPath id="q14"><rect id="c14" x="24" y="294" height="20" width="785"/></clipPath>
+<text class="cmd" x="24" y="310" clip-path="url(#q14)" xml:space="preserve"><tspan class="p">$ </tspan>anet run lfm2.5:8b-a1b "Which product brought in the most money in November 2026? One sentence."</text>
+<text class="out" id="t15" x="24" y="330" xml:space="preserve">The product that brought in the most money in November 2026 was the bearing kit.</text>
+<text class="src" id="t17" x="24" y="370" xml:space="preserve">Sources:</text>
+<text class="src" id="t18" x="24" y="390" xml:space="preserve">  shop, tables</text>
+<text class="src" id="t19" x="24" y="410" xml:space="preserve">  shop: SELECT product, SUM(total_eur) AS revenue FROM orders WHERE ordered_on LIKE '2026-11%'</text>
+<text class="src" id="t20" x="24" y="430" xml:space="preserve">    GROUP BY product ORDER BY revenue DESC LIMIT 1; (1 row)</text>
+<text class="time" id="t21" x="24" y="450" xml:space="preserve">33 seconds</text>
+</svg>
