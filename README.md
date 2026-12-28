@@ -18,6 +18,10 @@
 
 ```bash
 curl -fsSL https://antinet.co/install.sh | bash
+```
+
+```bash
+anet pull gpt-oss:20b
 anet chat gpt-oss:20b
 ```
 
