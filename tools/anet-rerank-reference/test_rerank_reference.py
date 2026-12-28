@@ -6,7 +6,7 @@ from pathlib import Path
 
 import rerank_reference as tool
 
-import huggingface_hub
+from huggingface_hub import constants as hub_settings
 
 
 def test_a_checkpoint_that_names_code_is_refused_by_the_command(tmp_path: Path) -> None:
@@ -18,4 +18,4 @@ def test_a_checkpoint_that_names_code_is_refused_by_the_command(tmp_path: Path) 
     assert completed.returncode != 0
     assert "remote code" in completed.stderr
     assert not output.exists()
-    assert huggingface_hub.constants.HF_HUB_OFFLINE
+    assert hub_settings.HF_HUB_OFFLINE

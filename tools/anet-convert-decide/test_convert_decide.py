@@ -19,7 +19,7 @@ from torch.onnx._internal.exporter import _onnx_program
 
 import convert_decide as tool
 
-import huggingface_hub
+from huggingface_hub import constants as hub_settings
 
 CHECKPOINT_VARIABLE = "ANET_TEST_DISTILBERT_CHECKPOINT"
 TASK = tool.TASKS["text-classification"]
@@ -219,4 +219,4 @@ def test_a_checkpoint_that_names_code_is_refused_by_the_command(tmp_path):
     )
     assert completed.returncode != 0
     assert "other configuration files" in completed.stderr
-    assert huggingface_hub.constants.HF_HUB_OFFLINE
+    assert hub_settings.HF_HUB_OFFLINE

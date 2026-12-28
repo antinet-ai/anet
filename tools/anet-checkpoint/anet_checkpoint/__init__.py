@@ -32,7 +32,7 @@ HUB_SNAPSHOTS_DIRECTORY = "snapshots"
 HUB_BLOBS_DIRECTORY = "blobs"
 HUB_REPOSITORY_PREFIX = "models--"
 
-HUB_LIBRARY = "huggingface_hub"
+HUB_SETTINGS_MODULE = "huggingface_hub.constants"
 HUB_OFF_SETTINGS = {
     "HF_HUB_OFFLINE": "1",
     "TRANSFORMERS_OFFLINE": "1",
@@ -50,10 +50,10 @@ def switch_hub_off() -> None:
     hub library reads the setting once, when it is loaded, so this comes before
     the first import of a library that uses it."""
     os.environ.update(HUB_OFF_SETTINGS)
-    loaded = sys.modules.get(HUB_LIBRARY)
-    if loaded is not None and not loaded.constants.HF_HUB_OFFLINE:
+    loaded = sys.modules.get(HUB_SETTINGS_MODULE)
+    if loaded is not None and not loaded.HF_HUB_OFFLINE:
         raise RuntimeError(
-            f"{HUB_LIBRARY} was loaded with the model hub on; call switch_hub_off before importing what uses it"
+            f"{HUB_SETTINGS_MODULE} was loaded with the model hub on; call switch_hub_off before importing what uses it"
         )
 
 

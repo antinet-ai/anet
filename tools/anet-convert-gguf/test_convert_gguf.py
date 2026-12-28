@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 import convert_gguf as tool
-import huggingface_hub
+from huggingface_hub import constants as hub_settings
 import torch
 from transformers import AutoTokenizer
 
@@ -380,4 +380,4 @@ def test_a_crafted_checkpoint_is_refused_by_the_command_and_runs_nothing(tmp_pat
 
 
 def test_the_model_hub_is_off_where_checkpoints_are_read():
-    assert huggingface_hub.constants.HF_HUB_OFFLINE
+    assert hub_settings.HF_HUB_OFFLINE
