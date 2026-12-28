@@ -117,7 +117,7 @@ impl Site {
             board_port: None,
             release: None,
             memory_bytes: 1 << 30,
-            threads: NonZeroU32::new(2).unwrap(),
+            threads: NonZeroU32::new(1).unwrap(),
             tasks: Vec::new(),
         }
     }
@@ -1818,7 +1818,7 @@ async fn status_reports_loaded_models_and_the_budget() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["loaded"][0]["name"], MODEL);
     assert_eq!(body["budget_bytes"], 1u64 << 30);
-    assert_eq!(body["threads"], 2);
+    assert_eq!(body["threads"], 1);
     let (status, body) = client
         .json(
             "POST",

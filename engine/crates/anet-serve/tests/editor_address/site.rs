@@ -107,7 +107,7 @@ impl Site {
             site_key: site_key(),
             vendor_anchors: Vec::new(),
             memory_bytes: 1 << 30,
-            threads: NonZeroU32::new(2).unwrap(),
+            threads: NonZeroU32::new(1).unwrap(),
             tasks: Vec::new(),
             worker: None,
             network: None,
