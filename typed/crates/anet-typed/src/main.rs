@@ -218,7 +218,10 @@ fn logging(default: &str, log_dir: Option<&std::path::Path>) -> Result<()> {
 async fn version() {
     let server = match anet_typed_api::Client::from_env() {
         Ok(c) => c.version().await.ok().map(|v| v.version),
-        Err(_) => None,
+        Err(error) => {
+            eprintln!("Warning: {error}");
+            None
+        }
     };
     match server {
         Some(v) => {

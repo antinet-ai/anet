@@ -1685,7 +1685,9 @@ Therefore:
 - **Startup warning.** When the bind address is not loopback and `ANET_TYPED_API_KEY` is unset, the
   server logs a warning at startup. It does not refuse to start: containers bind `0.0.0.0` behind
   port mapping, as Ollama's image does.
-- **TLS** is not terminated by the daemon. Put a reverse proxy in front for remote access.
+- **TLS** is not terminated by the daemon. Put a reverse proxy in front for remote access. The
+  `anet-typed` CLI and the `anet-typed-api` client refuse to send the key to another machine over plain
+  `http://`.
 
 **Browsers (CORS and DNS rebinding)**, mirroring Ollama:
 
@@ -1732,7 +1734,7 @@ These are the variables that change API behaviour.
 | Variable | Default | Effect |
 |---|---|---|
 | `ANET_TYPED_HOST` | `127.0.0.1:11435` | Server bind address; the client's target. `http://` is assumed if no scheme is given. A missing port means `11435` for `http` and `443` for `https`; an empty host means `127.0.0.1`. A path is kept as a prefix. With `127.0.0.1` or `localhost` the server also listens on `[::1]` at the same port, because Windows programs reach a WSL server at `localhost` over IPv6 first. |
-| `ANET_TYPED_API_KEY` | unset | Require `Authorization: Bearer <key>` ([§14](#14-security)); the client sends it |
+| `ANET_TYPED_API_KEY` | unset | Require `Authorization: Bearer <key>` ([§14](#14-security)); the client sends it, to another machine only over `https://` |
 | `ANET_TYPED_ORIGINS` | unset | Extra allowed browser origins |
 | `ANET_TYPED_KEEP_ALIVE` | `5m` | Default `keep_alive` ([§6](#6-keep_alive)) |
 | `ANET_TYPED_MAX_LOADED_MODELS` | `3` | Loaded-model limit |

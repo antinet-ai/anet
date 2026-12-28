@@ -75,7 +75,7 @@ async fn pull_streams_lines_split_across_reads() {
         b"{\"status\":\"success\"}\n".to_vec(),
     ])
     .await;
-    let client = Client::new(&base).unwrap().with_api_key("s3cret");
+    let client = Client::new(&base).unwrap().with_api_key("s3cret").unwrap();
     let mut seen = Vec::new();
     client
         .pull(&PullRequest::new("laya:en"), |p| seen.push(p.clone()))
@@ -222,4 +222,55 @@ async fn connection_refused_is_a_connect_error() {
         .await
         .unwrap_err();
     assert!(matches!(err, ClientError::Connect { .. }), "{err:?}");
+}
+
+#[test]
+fn a_key_is_refused_for_another_machine_without_encryption() {
+    for remote in [
+        "http://192.0.2.1:11435",
+        "192.0.2.1",
+        "http://models.example.com/typed",
+        "http://[2001:db8::1]:11435",
+    ] {
+        let error = Client::new(remote)
+            .unwrap()
+            .with_api_key("s3cret")
+            .unwrap_err();
+        assert!(
+            matches!(error, ClientError::KeyWithoutEncryption { .. }),
+            "{remote}: {error:?}"
+        );
+        let message = error.to_string();
+        assert!(message.contains("https://"), "{message}");
+        assert!(!message.contains("s3cret"), "{message}");
+    }
+}
+
+#[test]
+fn a_key_is_taken_for_this_machine_and_for_an_encrypted_address() {
+    for address in [
+        "",
+        "127.0.0.1:11435",
+        "http://localhost:11435",
+        "[::1]:11435",
+        "0.0.0.0",
+        "https://models.example.com/typed",
+    ] {
+        Client::new(address)
+            .unwrap()
+            .with_api_key("s3cret")
+            .unwrap_or_else(|error| panic!("{address}: {error}"));
+    }
+}
+
+#[tokio::test]
+async fn a_client_without_a_key_sends_none() {
+    let (base, server) =
+        serve_once(vec![ndjson_head(), b"{\"status\":\"success\"}\n".to_vec()]).await;
+    Client::new(&base)
+        .unwrap()
+        .pull(&PullRequest::new("laya:en"), |_| {})
+        .await
+        .unwrap();
+    assert!(!server.await.unwrap().contains("authorization"));
 }

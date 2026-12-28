@@ -310,7 +310,7 @@ impl Daemon {
         });
         let mut client = Client::new(&base).unwrap();
         if let Some(key) = &config.api_key {
-            client = client.with_api_key(key);
+            client = client.with_api_key(key).unwrap();
         }
         Daemon {
             base,

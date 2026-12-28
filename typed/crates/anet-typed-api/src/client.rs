@@ -51,6 +51,11 @@ pub enum ClientError {
     Incomplete { url: String },
     #[error(transparent)]
     InvalidHost(#[from] InvalidHost),
+    /// The API key would cross the network unencrypted.
+    #[error(
+        "{url} is another machine reached without encryption, so the API key is not sent there; use an https:// address, for example a reverse proxy with TLS in front of the server"
+    )]
+    KeyWithoutEncryption { url: String },
 }
 
 impl ClientError {
@@ -78,6 +83,7 @@ pub struct Client {
     base: String,
     http: reqwest::Client,
     api_key: Option<String>,
+    crosses_network_unencrypted: bool,
 }
 
 impl Client {
@@ -103,22 +109,27 @@ impl Client {
             base: host.base_url(),
             http,
             api_key: None,
+            crosses_network_unencrypted: host.scheme == "http" && !host.is_local(),
         })
     }
 
     /// `ANET_TYPED_HOST` and `ANET_TYPED_API_KEY`.
     pub fn from_env() -> Result<Self> {
         let client = Client::new(&std::env::var(crate::host::HOST_ENV).unwrap_or_default())?;
-        Ok(match std::env::var(API_KEY_ENV) {
+        match std::env::var(API_KEY_ENV) {
             Ok(key) if !key.trim().is_empty() => client.with_api_key(key.trim()),
-            _ => client,
-        })
+            _ => Ok(client),
+        }
     }
 
-    /// Send `Authorization: Bearer <key>` on every request.
-    pub fn with_api_key(mut self, key: impl Into<String>) -> Self {
+    /// Send `Authorization: Bearer <key>` on every request. Refused for a plain
+    /// `http://` address on another machine (specs/0189 DVF-11).
+    pub fn with_api_key(mut self, key: impl Into<String>) -> Result<Self> {
+        if self.crosses_network_unencrypted {
+            return Err(ClientError::KeyWithoutEncryption { url: self.base });
+        }
         self.api_key = Some(key.into());
-        self
+        Ok(self)
     }
 
     pub fn base_url(&self) -> &str {
