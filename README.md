@@ -10,10 +10,10 @@
 </p>
 
 <div align="center">
-  <p><b>Run open models safely on CPUs, GPUs, NPUs, accelerator cards and microcontrollers.</b></p>
+  <p><b>The inference engine for AI agents on your own hardware.</b></p>
 </div>
 
-One engine for the models that talk and the models that decide.
+Agents need more from a local model than chat does. anet checks every tool call before your app acts on it, remembers what the model has already read, and lets agents work with your files, databases and programs. It runs the models that talk and the models that decide, from microcontrollers to GPUs, and your data stays with you.
 
 ## Get started on Linux
 
