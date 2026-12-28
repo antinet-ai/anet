@@ -14,20 +14,20 @@
   <p>Deploy &amp; run open weight and ML models safely on CPUs, GPUs, NPUs, accelerator cards and microcontrollers.</p>
 </div>
 
-<h2 align="center">Get started on Linux</h2>
+<h2 align="center">get started on Linux</h2>
 
 ```bash
 curl -fsSL https://antinet.co/install.sh | bash
 anet chat gpt-oss:20b
 ```
 
-<h2 align="center">File work demo</h2>
+<h2 align="center">file work demo</h2>
 
 <p align="center">
   <img src="docs/images/ask-your-files.svg" alt="anet answers two questions from a folder" width="800">
 </p>
 
-<h2 align="center">Connects with tools</h2>
+<h2 align="center">connects with tools</h2>
 
 ```bash
 anet code claude                      
@@ -36,7 +36,7 @@ anet import --from-ollama
 anet pull hf.co/<owner>/<repository>  
 ```
 
-<h2 align="center">Use it from your code</h2>
+<h2 align="center">use it from your code</h2>
 
 ```python
 from openai import OpenAI
