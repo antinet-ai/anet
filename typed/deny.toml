@@ -1,0 +1,13 @@
+# What a release carries of this workspace: `anet-typed` as
+# engine/scripts/release.sh builds it (specs/0188, NCI-6).
+[graph]
+no-default-features = true
+features = ["runtime-from-bundle"]
+exclude-dev = true
+
+[advisories]
+ignore = [
+    # A macro crate under the tokenizer that runs at build time only. It is
+    # unmaintained, with no flaw reported and no newer version to move to.
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; the tokenizer needs it (specs/0188)" },
+]

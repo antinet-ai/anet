@@ -1,0 +1,136 @@
+# The necessary checks of the engine on every change to it (specs/0188): lint,
+# the tests that need no model, and the dependency rules, on the platform the
+# open release is built for. Whatever is left out is named here, so a new crate
+# is checked unless someone adds it to a list below. A new test program of
+# anet-serve or anet-cli has to be added to its step.
+name: checks
+
+on:
+  push:
+    branches: [main]
+    paths: &engine_files
+      - ".github/workflows/checks.yml"
+      - "LICENSE"
+      - "accelerators/externals.lock"
+      - "engine/.cargo/**"
+      - "engine/Cargo.lock"
+      - "engine/Cargo.toml"
+      - "engine/crates/**"
+      - "engine/deny.toml"
+      - "engine/runtime/**"
+      - "engine/trees/**"
+      - "micro/tests/trees/**"
+      - "typed/.cargo/**"
+      - "typed/Cargo.lock"
+      - "typed/Cargo.toml"
+      - "typed/crates/**"
+      - "typed/deny.toml"
+      - "!**/README.md"
+  pull_request:
+    branches: [main]
+    paths: *engine_files
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CARGO_DENY: cargo-deny-0.22.3-x86_64-unknown-linux-musl
+      CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-deny
+        run: |
+          archive="$RUNNER_TEMP/cargo-deny.tar.gz"
+          curl -sSfL -o "$archive" "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/$CARGO_DENY.tar.gz"
+          echo "$CARGO_DENY_SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" --strip-components=1 "$CARGO_DENY/cargo-deny"
+      - name: Vulnerabilities, banned crates, licences and sources of the engine
+        working-directory: engine
+        run: '"$RUNNER_TEMP/cargo-deny" --locked check'
+      - name: Vulnerabilities of the typed program
+        if: ${{ !cancelled() }}
+        working-directory: typed
+        run: '"$RUNNER_TEMP/cargo-deny" --locked --manifest-path crates/anet-typed/Cargo.toml --config deny.toml check advisories'
+
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RUST_TOOLCHAIN: "1.98.0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends libclang-dev libvulkan-dev glslc spirv-headers
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+      # A checkout gives every file and folder a new time, and cargo would build
+      # the native runtime again in every run. One fixed old time makes a cached
+      # build count as current, which is only right because the key holds the
+      # runtime's content and is matched whole.
+      - id: runtime
+        name: Name the native runtime by its content
+        run: |
+          echo "tree=$(git rev-parse HEAD:engine/runtime)" >>"$GITHUB_OUTPUT"
+          find runtime -exec touch --no-dereference --date=2020-01-01T00:00:00Z {} +
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            engine/target
+          key: engine-${{ env.RUST_TOOLCHAIN }}-${{ steps.runtime.outputs.tree }}-${{ hashFiles('engine/Cargo.lock', 'engine/.cargo/config.toml') }}
+      - id: lint
+        name: Lint every crate and test
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Lint the typed program as a release builds it
+        if: ${{ !cancelled() }}
+        working-directory: typed
+        run: cargo clippy -p anet-typed --no-default-features --features runtime-from-bundle --locked -- -D warnings
+      # Left out: the crates whose tests run a model. anet-serve and anet-cli
+      # follow with the test programs that need none.
+      - name: Test the crates that need no model
+        if: ${{ !cancelled() && steps.lint.outcome == 'success' }}
+        run: >-
+          cargo test --workspace --locked --no-fail-fast
+          --exclude anet-convert --exclude anet-decide --exclude anet-explain
+          --exclude anet-pipeline --exclude anet-sensors
+          --exclude anet-serve --exclude anet-cli
+      - name: Test the service without a model
+        if: ${{ !cancelled() && steps.lint.outcome == 'success' }}
+        run: >-
+          cargo test -p anet-serve --locked --no-fail-fast
+          --lib --test service --test editor_address
+          -- --skip fit:: --skip transcription::
+      - name: Test the command line without a model
+        if: ${{ !cancelled() && steps.lint.outcome == 'success' }}
+        run: >-
+          cargo test -p anet-cli --locked --no-fail-fast
+          --bins --test connected_programs --test connections --test editor
+          --test service --test setup --test start_screen
+          -- --skip a_header_decides_the_fit
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && steps.lint.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            engine/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
