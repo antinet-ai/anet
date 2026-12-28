@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Installs a signed anet preview release on Linux x86-64 (specs/0079 PUB-7,
-# PUB-12, PUB-17; specs/0147 TWI-9; specs/0181 OPR-8).
+# PUB-12, PUB-17; specs/0147 TWI-9; specs/0181 OPR-8; specs/0187).
 #
-#   install.sh [--release <n>] [--enterprise] [--no-provenance]
+#   install.sh [--release <n>] [--enterprise] [--no-provenance] [--no-shell-changes]
 #   install.sh --archive <anet-<n>-linux-x86_64.tar.gz> [--bundle <its .sigstore.json> --trusted-root <file>]
 #
 # By default anet is installed for this account, with no administrator
-# rights: `anet run <model>` then sets up a personal site and starts it.
+# rights: `anet pull <model>` then sets up a personal site and starts it. So
+# that `anet` is found, one line goes into the shell's start-up file and, when
+# a person typed the install, a new shell opens in the same window;
+# --no-shell-changes does neither and prints the lines instead.
 # --enterprise installs it on Linux as the system service for a site (or
 # updates the installed one).
 # Downloads the archive for this machine from the public release page and
@@ -16,6 +19,11 @@
 # checks that the engine carries the release key pinned below.
 #
 # --archive installs from files carried in, for a site with no network.
+
+# The whole install runs in this subshell, so a shell opened after it has the
+# umask and the variables of the person who typed the install, not the
+# script's. It ends with 3 when that shell is to be opened.
+(
 set -euo pipefail
 # Ubuntu's umask leaves new folders open to the account's group, and no site
 # opens under such a folder (specs/0164).
@@ -33,7 +41,7 @@ source_repository="antinet-ai/anet"
 source_repository_page="https://github.com/antinet-ai/anet"
 
 usage() {
-    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 fail() {
@@ -41,23 +49,92 @@ fail() {
     exit 1
 }
 
-# Says how `anet` is found: this terminal needs it once, and later ones read
-# it from the shell's own start-up file.
-explain_path() {
-    local line="export PATH=\"\$HOME/.local/bin:\$PATH\"" profile
-    case "${SHELL:-}" in
-        */zsh) profile=.zprofile ;;
-        */bash) [ -e "$HOME/.bash_profile" ] && profile=.bash_profile || profile=.profile ;;
-        *) profile=.profile ;;
+# The lines that put anet's folder on PATH: `path_line` in this terminal, and
+# `start_up_line` in every shell that reads it and does not have the folder.
+posix_path_line='export PATH="$HOME/.local/bin:$PATH"'
+posix_start_up_line='case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac'
+fish_line='contains -- "$HOME/.local/bin" $PATH; or set -gx PATH "$HOME/.local/bin" $PATH'
+
+# Sets `path_line`, `start_up_line` and `start_up_file` for the shell $SHELL
+# names. Fails for a shell that is none of the three or cannot be started,
+# with the lines most other shells read.
+find_start_up_file() {
+    path_line="$posix_path_line" start_up_line="$posix_start_up_line" start_up_file="$HOME/.profile"
+    [[ "${SHELL:-}" = /* ]] && [ -f "$SHELL" ] && [ -x "$SHELL" ] || return 1
+    case "${SHELL##*/}" in
+        bash) start_up_file="$HOME/.bashrc" ;;
+        zsh)
+            # ZDOTDIR is often set in ~/.zshenv without being exported, so
+            # only zsh knows it. What ~/.zshenv prints comes before the answer.
+            local folder
+            folder="$("$SHELL" -c 'print -r -- "${ZDOTDIR:-$HOME}"' </dev/null 2>/dev/null | tail -n 1)" || return 1
+            [[ "$folder" = /* ]] || return 1
+            start_up_file="$folder/.zshrc"
+            ;;
+        fish)
+            path_line="$fish_line" start_up_line="$fish_line"
+            start_up_file="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/anet.fish"
+            ;;
+        *) return 1 ;;
     esac
-    if grep -qs '\.local/bin' "$HOME/$profile"; then
-        echo "install.sh: ~/$profile adds anet's folder to PATH from your next login on; to use anet in this terminal, run: $line" >&2
+}
+
+# Appends `start_up_line` to `start_up_file` unless the file holds it.
+add_start_up_line() {
+    local separator=""
+    if [ -e "$start_up_file" ]; then
+        [ -f "$start_up_file" ] && [ -r "$start_up_file" ] && [ -w "$start_up_file" ] || return 1
+        if grep -qxF -- "$start_up_line" "$start_up_file"; then return 0; fi
+        [ -z "$(tail -c 1 "$start_up_file")" ] || separator=$'\n'
+    elif [ "${SHELL##*/}" = fish ]; then
+        mkdir -p "$(dirname "$start_up_file")" 2>/dev/null || return 1
+    fi
+    { printf '%s%s\n' "$separator" "$start_up_line" >>"$start_up_file"; } 2>/dev/null || return 1
+    echo "install.sh: added one line to $start_up_file, so that new terminals find anet" >&2
+}
+
+# Whether a person typed this install at a prompt. An interactive shell gives
+# each command a process group of its own and the foreground; a script keeps
+# its commands in its own group. sudo, ssh and expect do as the shell does,
+# so the parent must also be a shell. Whatever cannot be read counts as no.
+typed_in_a_terminal() {
+    [ -t 1 ] && [ -t 2 ] || return 1
+    local facts parent own_group parent_group foreground_group
+    # Counted from the last ")", since a process name can hold spaces and
+    # brackets: state, parent, group, session, terminal, foreground group.
+    facts="$(cat "/proc/$$/stat" 2>/dev/null)" || return 1
+    read -r _ parent own_group _ _ foreground_group _ <<<"${facts##*)}" || return 1
+    facts="$(cat "/proc/$parent/stat" 2>/dev/null)" || return 1
+    read -r _ _ parent_group _ <<<"${facts##*)}" || return 1
+    [ -n "$own_group" ] && [ -n "$parent_group" ] || return 1
+    case "$(cat "/proc/$parent/comm" 2>/dev/null)" in bash | zsh | fish) ;; *) return 1 ;; esac
+    [ "$own_group" != "$parent_group" ] && [ "$own_group" = "$foreground_group" ]
+}
+
+# Makes `anet` a command the person can type, here and in later terminals.
+make_anet_found() {
+    case ":$PATH:" in *":$HOME/.local/bin:"*) return 0 ;; esac
+    if ! find_start_up_file || [ "$shell_changes" = no ] || ! add_start_up_line; then
+        echo "install.sh: to use anet in this terminal, run: $path_line" >&2
+        echo "install.sh: to use it in new terminals, add this line to $start_up_file: $start_up_line" >&2
+    elif typed_in_a_terminal; then
+        opens_shell=yes
+        echo "install.sh: this is now a new shell; anet works in it and in every new terminal, and \`exit\` goes back to the old shell, which does not find anet" >&2
     else
-        echo "install.sh: to use anet, add its folder to PATH by running: echo '$line' >> ~/$profile && . ~/$profile" >&2
+        echo "install.sh: to use anet in this terminal, run: $path_line" >&2
     fi
 }
 
-release="" archive="" bundle="" trusted_root="" check_provenance=yes variant="" enterprise=no
+# A model that fits this machine: gpt-oss:20b is refused with the 12 GiB the
+# engine takes of 16 GiB (specs/0161), and a machine sold with 24 GB reports
+# a little less.
+suggested_model() {
+    local pages page_bytes
+    pages="$(getconf _PHYS_PAGES)" page_bytes="$(getconf PAGE_SIZE)"
+    if [ $((pages * page_bytes)) -ge $((22 * 1024 * 1024 * 1024)) ]; then echo gpt-oss:20b; else echo qwen3:4b; fi
+}
+
+release="" archive="" bundle="" trusted_root="" check_provenance=yes variant="" enterprise=no shell_changes=yes opens_shell=no
 while [ $# -gt 0 ]; do
     case "$1" in
         --release) release="${2:?--release needs a value}"; shift 2 ;;
@@ -67,6 +144,7 @@ while [ $# -gt 0 ]; do
         --trusted-root) trusted_root="${2:?--trusted-root needs a value}"; shift 2 ;;
         --no-provenance) check_provenance=no; shift ;;
         --enterprise) enterprise=yes; shift ;;
+        --no-shell-changes) shell_changes=no; shift ;;
         -h | --help) usage ;;
         *) echo "install.sh: unknown argument $1" >&2; usage ;;
     esac
@@ -114,7 +192,15 @@ if [ "${platform%%-*}" = linux ]; then
 fi
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+end_install() {
+    local code=$?
+    rm -rf "$work"
+    if [ "$code" = 0 ] && [ "$opens_shell" = yes ]; then exit 3; fi
+    # A command that failed with 3 of its own must not open a shell.
+    if [ "$code" = 3 ]; then exit 1; fi
+    exit "$code"
+}
+trap end_install EXIT
 
 if [ -n "$archive" ]; then
     [ -f "$archive" ] || fail "$archive is not a file"
@@ -214,11 +300,9 @@ if [ "$platform" = macos-aarch64 ] || [ "$enterprise" = no ]; then
     ln -sfn "$releases/$release" "$HOME/.local/share/anet/current"
     ln -sfn "$HOME/.local/share/anet/current/anet" "$HOME/.local/bin/anet"
     "$HOME/.local/bin/anet" version
-    case ":$PATH:" in
-        *":$HOME/.local/bin:"*) ;;
-        *) explain_path ;;
-    esac
-    echo "install.sh: anet release $release is installed for this account; chat with a model with: anet run qwen3:4b" >&2
+    model="$(suggested_model)"
+    make_anet_found
+    echo "install.sh: anet release $release is installed for this account; get a model and chat with it: anet pull $model, then anet chat $model" >&2
     exit 0
 fi
 
@@ -231,3 +315,12 @@ else
     "${as_root[@]}" "$folder/anet" service install
 fi
 echo "install.sh: anet release $release is installed and running" >&2
+)
+# Only the exit code of the subshell is read here, because any variable set
+# would reach the new shell. Its input is the terminal the messages went to:
+# the script's own is the pipe from curl, and /dev/tty would hide the
+# terminal's name from programs that ask for it.
+case $? in
+    3) PATH="$HOME/.local/bin:$PATH" exec "$SHELL" -i <&1 ;;
+    *) exit ;;
+esac

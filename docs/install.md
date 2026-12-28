@@ -8,7 +8,23 @@ Releases are previews, for Linux on x86-64 with glibc 2.34 or later (RHEL 9, Deb
 curl -fsSL https://antinet.co/install.sh | bash
 ```
 
-The address leads to `install.sh` on the newest release page of https://github.com/antinet-ai/anet, `https://github.com/antinet-ai/anet/releases/latest/download/install.sh`, which works in its place. It needs `libgomp.so.1` and `libvulkan.so.1` (Debian and Ubuntu: `libgomp1 libvulkan1`), and names them when they are missing. It checks the release's SHA-256 and its Ed25519 signature by Antinet's release workflow, with the `ssh-keygen` the system already has, before anything is installed. Then:
+The address leads to `install.sh` on the newest release page of https://github.com/antinet-ai/anet, `https://github.com/antinet-ai/anet/releases/latest/download/install.sh`, which works in its place. It needs `libgomp.so.1` and `libvulkan.so.1` (Debian and Ubuntu: `libgomp1 libvulkan1`), and names them when they are missing. It checks the release's SHA-256 and its Ed25519 signature by Antinet's release workflow, with the `ssh-keygen` the system already has, before anything is installed.
+
+So that your shell finds `anet`, which is linked into `~/.local/bin`, the installer adds one line to the shell's start-up file and says which file it was:
+
+| Shell | File |
+|---|---|
+| bash | `~/.bashrc` |
+| zsh | `.zshrc` in `$ZDOTDIR`, or in your home folder |
+| fish | `fish/conf.d/anet.fish` in `$XDG_CONFIG_HOME`, or in `~/.config` |
+
+To take it out again, delete the line that names `.local/bin` (for fish, delete `anet.fish`). When you type the install in a terminal, it ends by opening a new shell in the same window, where `anet` works at once; `exit` goes back to the old one. A script that runs the installer gets no new shell, and the installer prints the line that makes `anet` found there. When `~/.local/bin` is already on your `PATH`, neither happens. To have no file changed and no shell opened:
+
+```bash
+curl -fsSL https://antinet.co/install.sh | bash -s -- --no-shell-changes
+```
+
+Then:
 
 ```bash
 anet chat qwen3:4b
