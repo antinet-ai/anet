@@ -13,7 +13,7 @@
   <p><b>Run open models safely on CPUs, GPUs, NPUs, accelerator cards and microcontrollers.</b></p>
 </div>
 
-Open models that do real work, on files that never leave your machine.
+One engine for language, vision, speech and decisions, and all of it is yours.
 
 ## Get started on Linux
 
