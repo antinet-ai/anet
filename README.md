@@ -21,8 +21,8 @@ curl -fsSL https://antinet.co/install.sh | bash
 ```
 
 ```bash
-anet pull gpt-oss:20b
-anet chat gpt-oss:20b
+anet pull qwen3:4b
+anet chat qwen3:4b
 ```
 
 <h2 align="center">file work demo</h2>
@@ -60,7 +60,7 @@ from openai import OpenAI
 
 client = OpenAI(base_url="http://127.0.0.1:11434/v1", api_key="none")
 answer = client.chat.completions.create(
-    model="gpt-oss-20b",
+    model="qwen3-4b",
     messages=[{"role": "user", "content": "What is inference?"}],
 )
 print(answer.choices[0].message.content)
