@@ -27,6 +27,19 @@ anet chat gpt-oss:20b
   <img src="docs/images/ask-your-files.svg" alt="anet answers two questions from a folder" width="800">
 </p>
 
+<h2 align="center">benchmarks</h2>
+
+<div align="center">
+
+| LFM2 8B, Apple M4 CPU | anet | Ollama |
+|---|---|---|
+| Single request | **59 tokens/s** | 33 tokens/s |
+| Batch requests | **60 tokens/s** | 31 tokens/s |
+| Prompt latency | **11 s** | 37 s |
+| Batch latency | **65 s** | 163 s |
+
+</div>
+
 <h2 align="center">connects with tools</h2>
 
 ```bash
