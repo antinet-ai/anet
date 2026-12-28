@@ -83,7 +83,8 @@ print(answer.choices[0].message.content)
 
 ```bash
 curl -fsSLO https://antinet.co/install.sh && bash install.sh --enterprise
-sudo anet person add maria --as <administrator>
+sudo anet import qwen3-4b.gguf --as admin
+sudo anet chat qwen3-4b --as admin
 ```
 
 [read more](docs/install.md#install-at-an-enterprise-site)
