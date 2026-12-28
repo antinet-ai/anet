@@ -33,8 +33,6 @@ Connect a folder or a database. Answers cite the exact lines or the query.
   <img src="docs/images/ask-your-files.svg" alt="anet answers two questions from a folder of contracts and a database, and lists its sources" width="800">
 </p>
 
-<p align="center"><sub>Real recording, sped up. Runs offline on a laptop.</sub></p>
-
 ## What you can do
 
 | | Command |
@@ -81,8 +79,6 @@ print(answer.choices[0].message.content)
 Less memory? Start with `qwen3:4b`.
 
 ## More
-
-Releases are previews. They support Linux on x86-64, with glibc 2.34 or later, and install without administrator rights.
 
 - [Check a release by hand](docs/install.md#check-a-release-by-hand)
 - [Install with no network](docs/install.md#install-with-no-network)
