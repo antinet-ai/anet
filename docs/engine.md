@@ -270,7 +270,7 @@ On Linux and Windows a personal site also answers apps built for a local model s
 
 ## Thinking budget
 
-A model that thinks in `<think>` blocks always leaves room to answer: once its thinking has taken three quarters of the tokens the answer may take, the engine writes the model's own close marker and the model goes on to its answer. The tokens the answer may take are `max_tokens`, or what the context leaves after the prompt where that is less. An answer whose thinking ends by itself before that is not changed. An answer after thinking that was cut short can be wrong, so give a hard question a larger `max_tokens`.
+A model that thinks in `<think>` blocks always leaves room to answer: once its thinking has taken three quarters of the tokens the answer may take, the engine writes the model's own close marker and the model goes on to its answer. The tokens the answer may take are `max_tokens`, or what the context leaves after the prompt where that is less. An answer whose thinking ends by itself before that is not changed, unless it would end there without a word: after its thinking, however that ended, an answer goes on until it holds text or a call. An answer after thinking that was cut short can be wrong, so give a hard question a larger `max_tokens`.
 
 A request can also set the limit itself:
 

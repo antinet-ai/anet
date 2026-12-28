@@ -224,23 +224,27 @@ fn an_answer_that_may_call_opens_no_other_block_after_a_spent_limit() {
     ] {
         assert_eq!(markers_written(limit, tries_again), 1, "{limit:?}");
     }
-    let closes_itself: &[&[&str]] = &[OPENS, THINKS, CLOSES, OPENS, &["Q"], &["Z"], ENDS];
+    let closes_itself: &[&[&str]] = &[OPENS, THINKS, CLOSES, &["Q"], OPENS, &["Z"], ENDS];
     let bound = ThinkingBudget::keeping_room_to_answer(BOUND as u32);
     assert_eq!(markers_written(bound, closes_itself), 2);
 }
 
 const SPACE: &[&str] = &[" "];
 
-/// What the scripted answer holds after the block that a limit of two
-/// tokens closed.
-fn after_a_closed_block(offers_tools: bool, rest: &[&'static [&'static str]]) -> String {
-    let model = thinking_model();
+/// What the caller gets of an answer that makes `choices` with a limit on
+/// its thinking.
+fn answer_with_limit(
+    model: &Arc<Model>,
+    offers_tools: bool,
+    limit: u32,
+    choices: &[&[&str]],
+) -> String {
     let language_model = &model.language_model;
     let markers = ThinkingMarkers::of(language_model)
         .expect("a vocabulary")
         .expect("markers");
-    let mut engine = thinking_engine(&model);
-    let sampler = SamplerConfig::greedy().with_thinking_budget(2);
+    let mut engine = thinking_engine(model);
+    let sampler = SamplerConfig::greedy().with_thinking_budget(limit);
     let mut output = engine.submit_request(FIRST, with_room_for(64, sampler));
     if offers_tools {
         let active = engine.thread.active.get_mut(&FIRST).expect("it runs");
@@ -250,39 +254,58 @@ fn after_a_closed_block(offers_tools: bool, rest: &[&'static [&'static str]]) ->
             GrammarScope::CallsAfterThinking,
             GrammarOrder::CheckFirst,
             ThinkingGate::MayOpen(markers),
-            Some(ThinkingBudget::new(2)),
+            Some(ThinkingBudget::new(limit)),
         );
     }
-    let choices = thinking_for(2, rest);
     let mut choices = choices.iter();
     while scripted_step(&mut engine, language_model, &mut choices).is_some() {}
     whole_answer(&mut output).expect("it is answered")
 }
 
+/// A limit closes the block, the model closes it, or the model would end its
+/// answer inside it. Each has a limit and the choices up to the answer.
+fn ways_out_of_a_block() -> [(u32, Vec<&'static [&'static str]>); 3] {
+    [
+        (2, thinking_for(2, &[])),
+        (8, thinking_for(2, &[CLOSES])),
+        (8, thinking_for(2, &[ENDS])),
+    ]
+}
+
 /// specs/0186, TQA-18.
 #[test]
-fn an_answer_does_not_end_empty_after_the_engine_closed_its_block() {
+fn an_answer_does_not_end_empty_after_its_block() {
+    let model = thinking_model();
+    let mut only_spaces = vec![SPACE; 16];
+    only_spaces.extend::<[&[&str]; 2]>([&[" ", "Q"], ENDS]);
+    let answers: [(&[&'static [&'static str]], &str); 3] = [
+        (&[&["</s>", "Q"], ENDS], "Q"),
+        (&[SPACE, &["</s>", "Q"], &["Z"], ENDS], "QZ"),
+        (&only_spaces, "Q"),
+    ];
     for offers_tools in [false, true] {
-        let ends_at_once = after_a_closed_block(offers_tools, &[&["</s>", "Q"], ENDS]);
-        assert_eq!(ends_at_once.trim(), "Q", "tools: {offers_tools}");
-
-        let after_a_space: &[&[&str]] = &[SPACE, &["</s>", "Q"], &["Z"], ENDS];
-        let after_a_space = after_a_closed_block(offers_tools, after_a_space);
-        assert_eq!(after_a_space.trim(), "QZ", "tools: {offers_tools}");
-
-        let mut only_spaces = vec![SPACE; 16];
-        only_spaces.push(&[" ", "Q"]);
-        only_spaces.push(ENDS);
-        let only_spaces = after_a_closed_block(offers_tools, &only_spaces);
-        assert_eq!(only_spaces.trim(), "Q", "tools: {offers_tools}");
+        for (limit, start) in ways_out_of_a_block() {
+            for (rest, wanted) in answers {
+                let choices = [start.as_slice(), rest].concat();
+                let answer = answer_with_limit(&model, offers_tools, limit, &choices);
+                let case = format!("tools: {offers_tools}, limit: {limit}, {choices:?}");
+                assert_eq!(answer.trim(), wanted, "{case}");
+            }
+        }
     }
 }
 
-/// specs/0186, TQA-18: a block the model closed itself settles nothing.
+/// specs/0186, TQA-18: the bound the engine set by itself bars no second
+/// block, and still leaves no answer empty.
 #[test]
-fn a_model_that_closes_its_own_block_may_end_there() {
-    let choices: &[&[&str]] = &[OPENS, THINKS, CLOSES, ENDS];
-    let sampler = SamplerConfig::greedy().with_thinking_budget(8);
-    let answer = answer_to(with_room_for(ROOM, sampler), choices);
-    assert_eq!(answer, Ok(String::new()));
+fn an_answer_within_the_engines_own_bound_does_not_end_empty() {
+    let at_once: &[&[&str]] = &[&["</s>", "Q"], ENDS];
+    let after_another_block: &[&[&str]] = &[&["<think>", "Q"], ENDS];
+    for closes in [CLOSES, ENDS] {
+        for rest in [at_once, after_another_block] {
+            let choices = [&[OPENS, THINKS, closes], rest].concat();
+            let answer = answer_to(with_room_for(ROOM, keeping_room()), &choices);
+            assert_eq!(answer, Ok("Q".to_string()), "{choices:?}");
+        }
+    }
 }

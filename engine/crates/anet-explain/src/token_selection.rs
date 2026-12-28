@@ -386,9 +386,10 @@ impl BudgetedThinking {
         }
     }
 
-    fn owed_text(&self) -> Option<TextOwedAfterThinking> {
+    /// The markers of the block the answer is in.
+    fn open_block(&self) -> Option<ThinkingMarkers> {
         match self.gate {
-            ThinkingGate::Open(markers) => Some(TextOwedAfterThinking::new(markers)),
+            ThinkingGate::Open(markers) => Some(markers),
             ThinkingGate::MayOpen(_) | ThinkingGate::Closed => None,
         }
     }
@@ -501,8 +502,8 @@ pub(crate) struct UnconstrainedSelector {
     counts: SelectionCounts,
     thinking: Option<BudgetedThinking>,
     refused_calls: Option<RefusedCalls>,
-    /// Set once a spent limit closed the block, until the answer has text
-    /// (specs/0186, TQA-18).
+    /// Set once the block is closed, until the answer has text (specs/0186,
+    /// TQA-18).
     owed_text: Option<TextOwedAfterThinking>,
     candidates: LmTokenDataArray,
 }
@@ -521,31 +522,40 @@ impl UnconstrainedSelector {
             self.chain.accept(token);
             return Ok(self.keep(token, true));
         }
-        let (required, banned) = match &self.thinking {
-            Some(thinking) => (thinking.required_token(), thinking.banned_token()),
-            None => (None, None),
+        let (required, banned, open_block) = match &self.thinking {
+            Some(thinking) => (
+                thinking.required_token(),
+                thinking.banned_token(),
+                thinking.open_block(),
+            ),
+            None => (None, None, None),
         };
         if let Some(token) = required {
             self.chain.accept(token);
             self.follow(ctx.model, token);
-            self.owed_text = self.thinking.as_ref().and_then(BudgetedThinking::owed_text);
             return Ok(self.keep(token, false));
         }
-        if self.refused_calls.is_none() && banned.is_none() {
+        let no_rule_applies = self.refused_calls.is_none()
+            && banned.is_none()
+            && open_block.is_none()
+            && self.owed_text.is_none();
+        if no_rule_applies {
             let token = self.chain.sample(ctx, logits_at.sampler_index());
             return Ok(self.keep(token, false));
         }
-        self.select_by_the_rules(ctx, logits_at, banned)
+        self.select_by_the_rules(ctx, logits_at, banned, open_block)
     }
 
-    /// The chain's choice, unless it starts a call the answer may not hold.
-    /// The choice is made before the rule is asked, so an answer that starts
-    /// none is chosen as without the rule (specs/0170, TCL-20).
+    /// The chain's choice, unless it starts a call the answer may not hold
+    /// or would leave the answer empty after its thinking. The choice is made
+    /// before the rules are asked, so an answer that does neither is chosen
+    /// as without them (specs/0170, TCL-20; specs/0186, TQA-18).
     fn select_by_the_rules(
         &mut self,
         ctx: &LmContext,
         logits_at: LogitsAt,
         banned: Option<LmToken>,
+        open_block: Option<ThinkingMarkers>,
     ) -> Result<SelectedToken, TokenSelectionError> {
         let (chain, candidates) = (&self.chain, &mut self.candidates);
         let mut token = match banned {
@@ -582,6 +592,9 @@ impl UnconstrainedSelector {
                 }
             }
         }
+        if let Some(markers) = open_block.filter(|_| ctx.model.is_eog_token(token)) {
+            token = markers.close;
+        }
         self.owed_text = owed_text.and_then(|owed_text| owed_text.after(ctx.model, token));
         self.chain.accept(token);
         if !closes_a_refused_call {
@@ -598,6 +611,12 @@ impl UnconstrainedSelector {
 
     fn keep(&mut self, token: LmToken, closes_a_refused_call: bool) -> SelectedToken {
         if let Some(thinking) = &mut self.thinking {
+            let closed_block = thinking
+                .open_block()
+                .filter(|markers| token == markers.close);
+            if let Some(markers) = closed_block {
+                self.owed_text = Some(TextOwedAfterThinking::new(markers));
+            }
             thinking.note(token);
         }
         self.counts.kept_tokens += 1;
@@ -643,15 +662,20 @@ impl ConstrainedSelector {
         match self.gate {
             ThinkingGate::Open(markers) => {
                 let budget_spent = self.budget.is_some_and(|budget| budget.is_spent());
-                let token = if budget_spent {
-                    self.owed_text = Some(TextOwedAfterThinking::new(markers));
-                    self.chain.accept(markers.close);
+                let mut token = if budget_spent {
                     markers.close
                 } else {
-                    self.chain.sample(ctx, logits_at.sampler_index())
+                    self.chain_choice(ctx, logits_at)?
                 };
+                let owes_text_after_its_block = self.budget.is_some();
+                if owes_text_after_its_block && !withheld && ctx.model.is_eog_token(token) {
+                    token = markers.close;
+                }
+                self.chain.accept(token);
                 if token == markers.close {
                     self.close_block(markers);
+                    self.owed_text =
+                        owes_text_after_its_block.then(|| TextOwedAfterThinking::new(markers));
                 } else if let Some(budget) = self.budget.as_mut() {
                     budget.count_thinking_token();
                 }

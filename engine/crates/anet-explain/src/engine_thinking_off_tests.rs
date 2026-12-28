@@ -95,7 +95,8 @@ fn a_budget_bars_another_block_in_an_answer_that_may_call() {
         &["<think>"],
         &["X"],
         &["</think>"],
-        &["<think>", "Q"],
+        &["Q"],
+        &["<think>", "Z"],
         &["Z"],
         &["</s>"],
     ];
