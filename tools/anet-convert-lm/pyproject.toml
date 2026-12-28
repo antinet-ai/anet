@@ -5,7 +5,7 @@ description = "Converts a local Hugging Face language-model checkpoint to OpenVI
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "anet-checkpoint",
-    "torch==2.11.0",
+    "torch==2.13.0",
     "transformers==5.5.4",
     "openvino==2026.4.1",
     "openvino-tokenizers==2026.4.1.0",

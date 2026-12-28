@@ -5,11 +5,11 @@ description = "Scores query and document pairs with a reranker's own PyTorch cod
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "anet-checkpoint",
-    "torch==2.11.0",
-    "transformers==4.57.6",
+    "torch==2.16.0",
+    "transformers==5.27.1",
     "numpy==1.26.4",
     "sentencepiece==0.2.2",
-    "protobuf==4.25.9",
+    "protobuf==5.29.6",
 ]
 
 [dependency-groups]
