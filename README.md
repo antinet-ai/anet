@@ -31,7 +31,7 @@ anet chat gpt-oss:20b
 
 <div align="center">
 
-| LFM2 8B, Apple M4 CPU | anet | Ollama |
+| LFM2 8B CPU | anet | Ollama |
 |---|---|---|
 | Single request | **59 tokens/s** | 33 tokens/s |
 | Batch requests | **60 tokens/s** | 31 tokens/s |
