@@ -13,7 +13,7 @@
   <p><b>Run open models safely on CPUs, GPUs, NPUs, accelerator cards and microcontrollers.</b></p>
 </div>
 
-The files you can't paste into a chatbot are often the ones you most need help with, so anet brings the model to them and they never leave your machine. Ask what it would cost to end a contract, and you get the answer with the lines it came from. Ask which product earned the most, and it queries your database instead of guessing. It even runs Codex on your code with nothing but a laptop's processor and no internet connection.
+Open models that do real work, on files that never leave your machine.
 
 ## Get started on Linux
 
