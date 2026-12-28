@@ -25,24 +25,6 @@ anet pull qwen3:4b
 anet chat qwen3:4b
 ```
 
-<h2 align="center">get started at a company</h2>
-
-```bash
-curl -fsSLO https://antinet.co/install.sh && bash install.sh --enterprise
-```
-
-```bash
-sudo anet import <model>.gguf --as <administrator>
-sudo anet person add maria engineer --as <administrator>
-sudo usermod -aG anet maria
-```
-
-```bash
-anet chat <model> --as maria
-```
-
-- [people, programs and offline install](docs/install.md#install-at-an-enterprise-site)
-
 <h2 align="center">file work demo</h2>
 
 <p align="center">
@@ -96,6 +78,15 @@ answer = client.chat.completions.create(
 )
 print(answer.choices[0].message.content)
 ```
+
+<h2 align="center">for companies</h2>
+
+```bash
+curl -fsSLO https://antinet.co/install.sh && bash install.sh --enterprise
+sudo anet person add maria --as <administrator>
+```
+
+[read more](docs/install.md#install-at-an-enterprise-site)
 
 - [SDKs](docs/sdks.md) 
 - [documentation](docs/README.md) 

@@ -164,10 +164,28 @@ From an unpacked signed release, on Linux with systemd:
 sudo ./anet service install
 ```
 
-It creates the account `anet`, sets up the site in `/var/lib/anet` (asking for the first administrator's name and password, and printing the two keys for the auditor), and starts the capped, sandboxed service. The first administrator may do everything on the site. Add the people who use it, as `operator`, `engineer` or `admin`:
+It creates the account `anet`, sets up the site in `/var/lib/anet` (asking for the first administrator's name and password, and printing the two keys for the auditor), and starts the capped, sandboxed service. The first administrator may do everything on the site. Only accounts in the group `anet` reach the service, so add your own and each person's, which takes effect at their next login:
+
+```bash
+sudo usermod -aG anet maria
+```
+
+Import a model from its GGUF file:
+
+```bash
+anet import <model>.gguf --as <administrator>
+```
+
+Add the people who use it, as `operator`, `engineer` or `admin`:
 
 ```bash
 anet person add maria engineer --as <administrator>
+```
+
+Each person then chats under their own name:
+
+```bash
+anet chat <model> --as maria
 ```
 
 A program signs in as the computer account it runs under. Put that account in the group `anet`, then name the program:
