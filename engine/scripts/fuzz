@@ -59,6 +59,11 @@ if [ "$(uname -s)" = Darwin ]; then
   export ANET_METAL=OFF CMAKE_DISABLE_FIND_PACKAGE_OpenMP=TRUE
 fi
 
+# Without these the C and C++ parts are built plain: the fuzzer sees none of their branches and a
+# read past a buffer in them goes unnoticed (specs/0192, FAM-5).
+native_checks="-fsanitize=address,fuzzer-no-link -fno-omit-frame-pointer"
+export CFLAGS="${CFLAGS:-} $native_checks" CXXFLAGS="${CXXFLAGS:-} $native_checks"
+
 cd "$crate"
 CC="$llvm_bin/clang" CXX="$llvm_bin/clang++" AR="$llvm_bin/llvm-ar" \
   exec cargo +nightly fuzz "$@"

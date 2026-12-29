@@ -13,6 +13,7 @@ anet-lm = { path = "../../../runtime/lm" }
 anet-serve = { path = ".." }
 libfuzzer-sys = "0.4.10"
 serde_json = "1.0.140"
+tempfile = "3.27.0"
 
 # The fuzz crate needs a nightly toolchain, so it stays out of the engine
 # workspace and its stable builds.
@@ -57,6 +58,13 @@ bench = false
 [[bin]]
 name = "text_prompts"
 path = "fuzz_targets/text_prompts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "runtime_header"
+path = "fuzz_targets/runtime_header.rs"
 test = false
 doc = false
 bench = false
