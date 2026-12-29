@@ -11,7 +11,10 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anet_explain::EngineBudget;
-use anet_explain::measure::{MeasureError, Measurement, Measurer, Question, WeightsPlace, wire};
+use anet_explain::measure::{
+    MeasureError, Measurement, Measurer, Question, WeightsPlace, is_for_a_stored_model, measure,
+    wire,
+};
 
 /// The argument by which `anet` is started for this task and no other.
 pub const MEASURE_COMMAND: &str = "measure-model";
@@ -111,14 +114,19 @@ impl MeasuringProcess {
         Turn(self)
     }
 
-    fn start(&self) -> std::io::Result<Child> {
+    fn start(&self, question: &Question) -> std::io::Result<Child> {
         let kept = KEPT_VARIABLES
             .iter()
             .filter_map(|name| std::env::var_os(name).map(|value| (name, value)));
+        // Starting the driver of a card can take many times as long as the
+        // measurement.
+        let processor_only = matches!(question.model.place, WeightsPlace::Cpu { .. })
+            .then_some(("ANET_PROCESSOR_ONLY", "1"));
         Command::new(&self.executable)
             .args(&self.arguments)
             .env_clear()
             .envs(kept)
+            .envs(processor_only)
             // The runtime starts a debugger where it stops itself.
             .env("ANET_NO_BACKTRACE", "1")
             .current_dir(std::env::temp_dir())
@@ -167,6 +175,12 @@ impl Measurer for MeasuringProcess {
                 needed_bytes: wanted_bytes,
                 reason: refusal.to_string(),
             })?;
+        let on_a_card = matches!(question.model.place, WeightsPlace::Gpu { .. });
+        if on_a_card && is_for_a_stored_model() {
+            // The driver runs in this process already, and takes up to 20
+            // seconds to start in another one (specs/0191, MSR-8).
+            return measure(question);
+        }
         self.run(question, most_bytes).map_err(|error| match error {
             // It may also have ended itself for want of memory.
             MeasureError::HeldTooMuch(_) | MeasureError::Ended(_) if most_bytes < wanted_bytes => {
@@ -187,7 +201,7 @@ impl Measurer for MeasuringProcess {
 impl MeasuringProcess {
     fn run(&self, question: &Question, most_bytes: u64) -> Result<Measurement, MeasureError> {
         let failed = |error: std::io::Error| MeasureError::Process(error.to_string());
-        let mut process = Running(self.start().map_err(failed)?);
+        let mut process = Running(self.start(question).map_err(failed)?);
         #[cfg(windows)]
         let _cap = crate::worker::cap::apply(&process.0, most_bytes, None, None, "anet-measure")
             .map_err(|error| MeasureError::Process(error.to_string()))?;

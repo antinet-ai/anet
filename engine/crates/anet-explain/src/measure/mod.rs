@@ -10,7 +10,8 @@ pub(crate) use dry_run::account_of;
 pub use dry_run::measure;
 pub(crate) use known::between_measurements;
 pub use known::{
-    measure_here, measure_with, measured, only_what_is_known, wait_for_room, Measurer,
+    for_a_stored_model, is_for_a_stored_model, measure_here, measure_with, measured,
+    only_what_is_known, wait_for_room, Measurer,
 };
 pub use question::{
     CellStorage, ContextPair, MeasureError, MeasuredContext, MeasuredModel, MeasuredPair,

@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
+use std::thread::LocalKey;
 use std::time::{Duration, Instant};
 
 use anet_gguf::HeaderFile;
@@ -86,13 +87,33 @@ thread_local! {
 /// Runs `ask`, in which a question that was not answered before is refused
 /// with [`MeasureError::NotYet`] instead of being measured.
 pub fn only_what_is_known<T>(ask: impl FnOnce() -> T) -> T {
-    struct Before(bool);
+    with_flag(&ONLY_WHAT_IS_KNOWN, ask)
+}
+
+thread_local! {
+    static A_STORED_MODEL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `ask`, whose questions are about a model that is signed and stored
+/// here, and not about a header that somebody sent.
+pub fn for_a_stored_model<T>(ask: impl FnOnce() -> T) -> T {
+    with_flag(&A_STORED_MODEL, ask)
+}
+
+/// Whether the question that is being answered is one of those.
+pub fn is_for_a_stored_model() -> bool {
+    A_STORED_MODEL.get()
+}
+
+/// Runs `ask` with `flag` set, and puts back what it was.
+fn with_flag<T>(flag: &'static LocalKey<Cell<bool>>, ask: impl FnOnce() -> T) -> T {
+    struct Before(&'static LocalKey<Cell<bool>>, bool);
     impl Drop for Before {
         fn drop(&mut self) {
-            ONLY_WHAT_IS_KNOWN.set(self.0);
+            self.0.set(self.1);
         }
     }
-    let _before = Before(ONLY_WHAT_IS_KNOWN.replace(true));
+    let _before = Before(flag, flag.replace(true));
     ask()
 }
 

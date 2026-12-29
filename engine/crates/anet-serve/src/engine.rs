@@ -27,6 +27,7 @@ use anet_explain::embed::{Embedding, EmbeddingHandle};
 use anet_explain::engine_loop::{EngineCompletion, ModelEngine, RequestClass};
 use anet_explain::errors::{EmbedError, LoadModelError, RequestError};
 use anet_explain::llm::{ComputeDevice, get_model, load_unrecorded};
+use anet_explain::measure::for_a_stored_model;
 use anet_explain::memory::CacheChoice;
 use anet_explain::prefix_park::{ParkTag, PrefixPark};
 use anet_explain::rank::{RankRequest, RankedDocument};
@@ -1230,10 +1231,11 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             let store = load.store_megabytes_within(&header, companions, context, free_bytes)?;
             Ok((context, store))
         };
-        let (context, store) = shorter().map_err(|error| ServeError::Estimate {
-            model: info.name.clone(),
-            error,
-        })?;
+        let (context, store) =
+            for_a_stored_model(shorter).map_err(|error| ServeError::Estimate {
+                model: info.name.clone(),
+                error,
+            })?;
         let has_a_smaller_store = lacking == crate::room::LacksMemory::InTheBudget
             && settings.prefix_store_megabytes.is_none()
             && store < info.prefix_store_megabytes;
@@ -1346,7 +1348,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         settings: &ServeSettings,
     ) -> Result<RuntimeModel<R>, ServeError> {
         let outcome = crate::room::load_making_room(
-            || self.runtime.load(session, info, settings),
+            || for_a_stored_model(|| self.runtime.load(session, info, settings)),
             |lacking| self.free_one(session, lacking),
         );
         match (outcome, &info.cache) {

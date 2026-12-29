@@ -121,11 +121,17 @@ struct anet_backend_registry {
     std::vector<anet_backend_dev_t> devices;
 
     anet_backend_registry() {
+        // a process that only asks about the processor does not start the driver of a card, which takes seconds on some machines
+        [[maybe_unused]] const bool processor_only = getenv("ANET_PROCESSOR_ONLY") != nullptr;
 #ifdef ANET_USE_CUDA
-        register_backend(anet_backend_cuda_reg());
+        if (!processor_only) {
+            register_backend(anet_backend_cuda_reg());
+        }
 #endif
 #ifdef ANET_USE_METAL
-        register_backend(anet_backend_metal_reg());
+        if (!processor_only) {
+            register_backend(anet_backend_metal_reg());
+        }
 #endif
 #ifdef ANET_USE_HRX
         register_backend(anet_backend_hrx_reg());
@@ -135,7 +141,7 @@ struct anet_backend_registry {
 #endif
 #ifdef ANET_USE_VULKAN
     // Add runtime disable check
-    if (getenv("ANET_DISABLE_VULKAN") == nullptr) {
+    if (getenv("ANET_DISABLE_VULKAN") == nullptr && !processor_only) {
         register_backend(anet_backend_vk_reg());
     } else {
         ANET_LOG_DEBUG("Vulkan backend disabled by ANET_DISABLE_VULKAN environment variable\n");

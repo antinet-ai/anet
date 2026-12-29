@@ -6,7 +6,8 @@
 use anet_explain::EngineBudget;
 use anet_explain::llm::FlashAttention;
 use anet_explain::measure::{
-    ContextPair, MeasureError, MeasuredModel, Measurer, Question, WeightsPlace, measure,
+    ContextPair, MeasureError, MeasuredModel, Measurer, Question, WeightsPlace, for_a_stored_model,
+    measure,
 };
 use anet_explain::memory::ContextLayout;
 use anet_serve::measuring::{MEASURE_COMMAND, MeasuringLimits, MeasuringProcess};
@@ -102,6 +103,32 @@ fn a_process_that_holds_or_takes_too_much_is_ended() {
         ..MeasuringLimits::default()
     });
     assert_eq!(short, Err(MeasureError::TookTooLong(0)));
+}
+
+/// On a card a stored model is measured in the service, whose driver runs
+/// already. A header that somebody sent never is, whatever it costs. Runs
+/// only where `ANET_TEST_GPU` is set.
+#[test]
+fn only_a_stored_model_is_measured_beside_the_service_s_driver() {
+    if std::env::var_os("ANET_TEST_GPU").is_none() {
+        return;
+    }
+    let mut question = question(&test_model());
+    question.model.place = anet_explain::memory::whole_card().unwrap();
+    let without_a_program =
+        MeasuringProcess::new(PathBuf::from("no-such-program"), Vec::new(), budget());
+    let started = Instant::now();
+    let stored = for_a_stored_model(|| without_a_program.measure(&question)).unwrap();
+    println!("measured in {:?}", started.elapsed());
+    let sent = without_a_program.measure(&question);
+    assert!(matches!(sent, Err(MeasureError::Process(_))), "{sent:?}");
+    let started = Instant::now();
+    assert_eq!(anet(&budget()).measure(&question).unwrap(), stored);
+    println!("answered by a process in {:?}", started.elapsed());
+
+    question.model.place = WeightsPlace::Cpu { repack: true };
+    let on_the_processor = for_a_stored_model(|| without_a_program.measure(&question));
+    assert!(matches!(on_the_processor, Err(MeasureError::Process(_))));
 }
 
 /// MSR-9: a measurement waits for room, takes it from no model and is told

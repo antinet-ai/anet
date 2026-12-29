@@ -4,7 +4,7 @@
 
 use super::figures::FiguresQueue;
 use super::*;
-use anet_explain::measure::{MeasureError, only_what_is_known};
+use anet_explain::measure::{MeasureError, for_a_stored_model, only_what_is_known};
 
 /// Works out how a stored model is listed, which may have to measure it
 /// first. It holds nothing of the engine, so that a measurement can go on
@@ -160,6 +160,10 @@ impl Lister {
     /// The listing's view of one bundle, with what loading it reserves
     /// (MEM-10), which is measured here where it is not known.
     pub(super) fn info(self, entry: &ListedBundle) -> Result<ModelInfo, ServeError> {
+        for_a_stored_model(|| self.measured_info(entry))
+    }
+
+    fn measured_info(self, entry: &ListedBundle) -> Result<ModelInfo, ServeError> {
         let (mut info, to_measure) = self.unmeasured(entry)?;
         if let Some(to_measure) = to_measure {
             self.add_figures(&mut info, entry, &to_measure)
