@@ -345,10 +345,13 @@ fn big_budget() -> Arc<EngineBudget> {
     EngineBudget::new(16 << 30, test_thread_count()).expect("Failed to make the budget")
 }
 
-/// Every physical core but one (DEC-10 as amended), which is also within
-/// the budget's limit of every logical processor but one (specs/0004).
+/// The most threads that both the physical cores (specs/0194, OCS-5) and
+/// the budget (OCS-1) allow.
 fn test_thread_count() -> NonZeroU32 {
-    anet_host::cpu_inference_thread_cap().expect("these tests need at least two physical cores")
+    let cores = anet_host::cores_of_this_process().expect("Failed to read the cores");
+    anet_host::cpu_inference_thread_cap()
+        .expect("Failed to read the physical cores")
+        .min(anet_host::most_threads_of(cores))
 }
 
 // --- The one runtime of this process ---
@@ -743,7 +746,7 @@ fn corrupted_stored_weights_are_refused() {
     assert!(result.is_err(), "a corrupted bundle verified");
 }
 
-// --- DEC-8, DEC-10: model reservations and threads ---
+// --- DEC-8, OCS-6: model reservations and threads ---
 
 /// DEC-8 with the allowance of specs/0013 SEN-13 as the reservation.
 #[test]
@@ -915,9 +918,9 @@ fn threads_above_the_budget_are_refused() {
     assert_eq!(budget.reserved_bytes(), 0);
 }
 
-/// DEC-10 as amended on 2026-11-11: a CPU request above the physical cores
-/// less one is refused naming the counts, and the callers' limit is the
-/// smaller of the budget's and that cap.
+/// specs/0194, OCS-5 and OCS-6: a CPU request above what the physical cores
+/// allow is refused naming the counts, and the callers' limit is the smaller
+/// of the budget's and that cap.
 #[test]
 fn threads_above_the_physical_cores_are_refused() {
     use crate::model::check_physical_cores;
@@ -931,15 +934,26 @@ fn threads_above_the_physical_cores_are_refused() {
             physical: 6
         })
     ));
-    assert!(matches!(
-        check_physical_cores(NonZeroU32::MIN, NonZeroU32::MIN),
-        Err(LoadDecisionModelError::ThreadsAbovePhysicalCores { cap: 0, .. })
-    ));
+    for physical in [1, 2] {
+        let physical = NonZeroU32::new(physical).unwrap();
+        assert!(check_physical_cores(NonZeroU32::MIN, physical).is_ok());
+        assert!(matches!(
+            check_physical_cores(NonZeroU32::new(2).unwrap(), physical),
+            Err(LoadDecisionModelError::ThreadsAbovePhysicalCores {
+                requested: 2,
+                cap: 1,
+                ..
+            })
+        ));
+    }
 
     let cap = anet_host::cpu_inference_thread_cap().unwrap();
-    let logical = std::thread::available_parallelism().unwrap().get() as u32;
-    let budget = EngineBudget::new(16 << 30, NonZeroU32::new(logical - 1).unwrap()).unwrap();
-    assert_eq!(crate::cpu_thread_limit(&budget).unwrap(), cap);
+    let logical = anet_host::cores_of_this_process().unwrap();
+    let budget = EngineBudget::new(16 << 30, anet_host::most_threads_of(logical)).unwrap();
+    assert_eq!(
+        crate::cpu_thread_limit(&budget).unwrap(),
+        cap.min(budget.threads())
+    );
     let small = EngineBudget::new(16 << 30, NonZeroU32::MIN).unwrap();
     assert_eq!(crate::cpu_thread_limit(&small).unwrap(), NonZeroU32::MIN);
 }
@@ -1308,6 +1322,8 @@ fn helper_measures_memory_and_threads() {
         .iter()
         .filter(|policy| *policy == SCHED_IDLE_POLICY)
         .count();
+    // With one test thread the harness leaves the test's name on this line.
+    println!();
     println!(
         "growth_bytes={}",
         resident_after.saturating_sub(resident_before)

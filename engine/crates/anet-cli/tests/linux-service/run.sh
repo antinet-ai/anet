@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The service and release checks of specs/0053, 0054, 0060, 0061 and 0193, run as root
+# The service and release checks of specs/0053, 0054, 0060, 0061, 0193 and 0194, run as root
 # inside the container the Dockerfile beside this file describes, booted
 # with systemd and given three signed releases at /releases/1, /releases/2
 # (both from engine/scripts/release.sh) and /releases/3 (release 2 with an
@@ -71,6 +71,7 @@ show() { systemctl show anet -p "$1" --value; }
 [ "$(show User)" = anet ] && [ "$(show Group)" = anet ] && [ "$(show Type)" = notify ] && [ "$(show Restart)" = on-failure ] || fail "SVC-4 unit"
 [ "$(stat -c '%U %G %a' /run/anet)" = "anet anet 710" ] || fail "SVC-4 runtime directory $(stat -c '%U %G %a' /run/anet)"
 [ "$(stat -c '%U %G %a' /run/anet/anet.sock)" = "anet anet 660" ] || fail "SVC-9 socket $(stat -c '%U %G %a' /run/anet/anet.sock)"
+if journal | grep -q "leaves no core free"; then fail "OCS-8 the log claims that no core stays free with 2 threads"; fi
 pass "SVC-4 user, group, type, restart and directories; SVC-9 socket anet:anet 0660 in a 0710 folder"
 killed="$(main_pid)"
 kill -KILL "$killed"
@@ -99,7 +100,8 @@ pass "SVC-5 exposure $score, only loopback up or addressed in the service's netw
 [ "$(show CPUQuotaPerSecUSec)" = 3s ] || fail "SVC-6 CPUQuota $(show CPUQuotaPerSecUSec)"
 [ "$(show CPUWeight)" = idle ] || fail "SVC-6 CPUWeight $(show CPUWeight)"
 grep -q -- "--memory-mib 1024 --threads 2" /etc/systemd/system/anet.service || fail "SVC-6 budget"
-pass "SVC-6 MemoryMax 1536M, no swap, CPUQuota 300 % for 2 threads, CPUWeight idle"
+[ "$(show Slice)" = "-.slice" ] || fail "OCS-10 slice $(show Slice)"
+pass "SVC-6 MemoryMax 1536M, no swap, CPUQuota 300 % for 2 threads, CPUWeight idle; OCS-10 beside the slices"
 
 # SVC-7 and SVC-9: a member of the group reaches the service; others cannot.
 usermod -aG anet vendor
@@ -119,7 +121,7 @@ client_runs || fail "RLC-4 the vendor program: $(cat /tmp/client-status)"
 pass "RLC-4, SBC-2 g++ client.cpp -lanet_client builds a program that logs the administrator in and reads the status through libanet_client"
 
 # SVC-15: the memory of the idle service's control group.
-peak="$(cat /sys/fs/cgroup/system.slice/anet.service/memory.peak)"
+peak="$(cat /sys/fs/cgroup$(show ControlGroup)/memory.peak)"
 echo "MEASURE SVC-15 memory.peak of the idle service: $(( peak / 1024 / 1024 )) MiB"
 
 # REL-9: the service records the release it runs.
@@ -184,14 +186,29 @@ runuser -u anet -- /tmp/anet-audit export /var/lib/anet/log --from 1 --to "$stor
 pass "SBC-4 uninstall removes the four links"
 pass "SVC-8 uninstall removes the program and keeps a site whose security log verifies ($(wc -l </tmp/export.jsonl) records)"
 
-# CGM-6 and CGM-7: without an amount the budget is half of what a system
-# service may use, whatever limit the installing shell has, and the service
-# keeps it under its own lower MemoryMax.
+# CGM-6 and OCS-11: without an amount the budget is half of what a service
+# beside the slices may use, whatever limits system.slice and the installing
+# shell have, and the service keeps it under its own lower MemoryMax.
+usable_mib=$(($(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1024))
+limit="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo max)"
+if [ "$limit" != max ] && [ $((limit >> 20)) -lt "$usable_mib" ]; then usable_mib=$((limit >> 20)); fi
 systemctl set-property --runtime system.slice MemoryMax=2G
 systemd-run --quiet --scope -p MemoryMax=1G /releases/1/anet service install --admin "$ADMIN" --threads 2 </dev/null >/dev/null
-grep -q -- "--memory-mib 1024 --threads 2" /etc/systemd/system/anet.service || fail "CGM-7 $(grep ExecStart /etc/systemd/system/anet.service)"
+grep -q -- "--memory-mib $((usable_mib / 2)) --threads 2" /etc/systemd/system/anet.service || fail "OCS-11 expected $((usable_mib / 2)): $(grep ExecStart /etc/systemd/system/anet.service)"
 status_as vendor >/tmp/status || fail "CGM-6 status: $(cat /tmp/status)"
-grep -q "of 1 GB reserved" /tmp/status || fail "CGM-6 $(grep -i memory /tmp/status)"
+grep -q "of $(awk "BEGIN {printf \"%.1f\", $((usable_mib / 2)) / 1024}" | sed 's/\.0$//') GB reserved" /tmp/status || fail "CGM-6 $(grep -i reserved /tmp/status)"
 anet service uninstall
-pass "CGM-6, CGM-7 half of the 2 GB of system.slice, not of the shell's 1 GB, and the service keeps it"
+pass "CGM-6, OCS-11 half of the $usable_mib MiB beside the slices, not of system.slice's 2 GB or the shell's 1 GB, and the service keeps it"
+
+# OCS-3 and OCS-8: with one core and no --threads the service takes the
+# core and says so.
+systemctl set-property --runtime system.slice MemoryMax=infinity
+systemd-run --quiet --scope -p AllowedCPUs=0 /releases/1/anet service install --admin "$ADMIN" </dev/null >/dev/null
+grep -q -- "--threads 1\( \|$\)" /etc/systemd/system/anet.service || fail "OCS-3 $(grep ExecStart /etc/systemd/system/anet.service)"
+systemctl set-property --runtime anet AllowedCPUs=0
+systemctl restart anet
+status_as vendor >/tmp/status || fail "OCS-3 status: $(cat /tmp/status)"
+journal | grep "leaves no core free" | grep "cores=1" | grep -q "compute_priority=Idle" || fail "OCS-8 $(journal | tail -5)"
+anet service uninstall
+pass "OCS-3, OCS-8 the service runs on one core with one thread, and its log says that no core stays free"
 echo "ALL CHECKS PASSED"

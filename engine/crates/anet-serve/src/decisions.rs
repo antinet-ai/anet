@@ -578,8 +578,8 @@ impl Tasks {
         let task = (registration.build)(&task_settings.config)
             .map_err(|error| not_ready(format!("its settings do not build the task: {error}")))?;
         let device = device_for(task_settings.device);
-        // A CPU model gets every thread the budget allows up to the physical
-        // cores less one (specs/0005, DEC-10); other devices ignore the count.
+        // A CPU model gets every thread the budget and the physical cores
+        // allow (specs/0194, OCS-5); other devices ignore the count.
         let threads = match device {
             anet_decide::Device::Cpu => anet_decide::cpu_thread_limit(parts.budget)
                 .map_err(ServeError::DecisionModelLoad)?,

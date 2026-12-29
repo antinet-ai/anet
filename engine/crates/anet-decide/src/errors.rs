@@ -119,7 +119,7 @@ pub enum LoadDecisionModelError {
     #[error("The engine budget refused the load: {0}")]
     Budget(#[from] BudgetError),
     #[error(
-        "Requested {requested} CPU inference threads, but this machine has {physical} physical cores and one stays free, so at most {cap} are allowed"
+        "Requested {requested} CPU inference threads, but this machine has {physical} physical cores and at most {cap} may be used: one core stays free for other software wherever there is more than one"
     )]
     ThreadsAbovePhysicalCores {
         requested: u32,

@@ -1,9 +1,10 @@
 //! The memory and CPU the vendor's product lets the engine use (specs/0004).
 //! Every model and every context takes its memory from one shared budget,
-//! and the chat worker runs in the idle scheduling class so the vendor's
-//! software is never slowed by inference.
+//! and the chat worker runs in the idle scheduling class so that inference
+//! gives way to other software on its core.
 
 use crate::completions::OpenCompletions;
+use crate::cores::{cores_of_this_process, most_threads_of};
 use crate::errors::BudgetError;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +14,8 @@ use std::time::{Duration, Instant};
 /// The scheduling class the engine computes in (specs/0065, PRI-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ComputePriority {
-    /// The idle class, so that inference never slows the vendor's software.
+    /// The idle class, in which inference gives way to other software on its
+    /// core and in its control group (measured in specs/0194).
     #[default]
     Idle,
     /// The class the process already runs in.
@@ -36,6 +38,7 @@ pub trait SpareMemory: Send + Sync {
 pub struct EngineBudget {
     memory_bytes: u64,
     threads: NonZeroU32,
+    cores: NonZeroU32,
     reserved: Mutex<Reserved>,
     /// Told whenever something of the budget comes back.
     has_more_room: Condvar,
@@ -72,25 +75,31 @@ impl std::fmt::Debug for SpareHolders {
     }
 }
 
+/// A core stays free for other software wherever there is more than one
+/// (specs/0194, OCS-1).
+fn check_thread_count(threads: NonZeroU32, cores: NonZeroU32) -> Result<(), BudgetError> {
+    let most = most_threads_of(cores);
+    if threads > most {
+        return Err(BudgetError::TooManyThreads {
+            threads: threads.get(),
+            cores: cores.get(),
+            most: most.get(),
+        });
+    }
+    Ok(())
+}
+
 impl EngineBudget {
-    /// The thread count must leave at least one core to the vendor's
-    /// software (CAP-1).
     pub fn new(memory_bytes: u64, threads: NonZeroU32) -> Result<Arc<Self>, BudgetError> {
         if memory_bytes == 0 {
             return Err(BudgetError::ZeroMemory);
         }
-        let cores = std::thread::available_parallelism()
-            .map_err(BudgetError::CoreCountUnavailable)?
-            .get();
-        if usize::try_from(threads.get()).map_or(true, |threads| threads >= cores) {
-            return Err(BudgetError::ThreadsLeaveNoCoreFree {
-                threads: threads.get(),
-                cores,
-            });
-        }
+        let cores = cores_of_this_process().map_err(BudgetError::CoreCountUnavailable)?;
+        check_thread_count(threads, cores)?;
         Ok(Arc::new(Self {
             memory_bytes,
             threads,
+            cores,
             reserved: Mutex::default(),
             has_more_room: Condvar::new(),
             computes_at_normal_priority: AtomicBool::new(false),
@@ -133,6 +142,15 @@ impl EngineBudget {
 
     pub fn threads(&self) -> NonZeroU32 {
         self.threads
+    }
+
+    /// The cores the thread count was checked against.
+    pub fn cores(&self) -> NonZeroU32 {
+        self.cores
+    }
+
+    pub fn leaves_a_core_free(&self) -> bool {
+        self.threads < self.cores
     }
 
     fn lock_reserved(&self) -> MutexGuard<'_, Reserved> {
@@ -580,33 +598,46 @@ mod tests {
         assert_eq!(budget.reserved_bytes(), 0);
     }
 
-    fn cores() -> u32 {
-        u32::try_from(std::thread::available_parallelism().unwrap().get()).unwrap()
-    }
-
     fn threads(count: u32) -> NonZeroU32 {
         NonZeroU32::new(count).unwrap()
     }
 
-    /// CAP-1
+    /// OCS-1, OCS-2
     #[test]
-    fn budget_must_leave_a_core_free_and_allow_some_memory() {
-        let cores = cores();
-        assert!(cores >= 2, "these tests need at least two cores");
+    fn threads_above_the_most_are_refused_naming_the_counts() {
+        for (cores, most) in [(1, 1), (2, 1), (8, 7)] {
+            for accepted in 1..=most {
+                assert!(check_thread_count(threads(accepted), threads(cores)).is_ok());
+            }
+            for refused in [most + 1, most + 2] {
+                let error = check_thread_count(threads(refused), threads(cores)).unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "The engine budget asks for {refused} threads, but of the cores it may run on ({cores}) it uses at most {most}: one core stays free for other software wherever there is more than one"
+                    )
+                );
+            }
+        }
+    }
+
+    /// OCS-1
+    #[test]
+    fn a_budget_takes_the_most_threads_of_this_machine_and_some_memory() {
+        let cores = cores_of_this_process().unwrap();
+        let most = most_threads_of(cores);
         assert!(matches!(
-            EngineBudget::new(1, threads(cores)),
-            Err(BudgetError::ThreadsLeaveNoCoreFree { .. })
-        ));
-        assert!(matches!(
-            EngineBudget::new(1, threads(cores + 1)),
-            Err(BudgetError::ThreadsLeaveNoCoreFree { .. })
+            EngineBudget::new(1, threads(most.get() + 1)),
+            Err(BudgetError::TooManyThreads { .. })
         ));
         assert!(matches!(
             EngineBudget::new(0, threads(1)),
             Err(BudgetError::ZeroMemory)
         ));
-        let budget = EngineBudget::new(1, threads(cores - 1)).unwrap();
-        assert_eq!(budget.threads().get(), cores - 1);
+        let budget = EngineBudget::new(1, most).unwrap();
+        assert_eq!(budget.threads(), most);
+        assert_eq!(budget.cores(), cores);
+        assert_eq!(budget.leaves_a_core_free(), cores.get() > 1);
         assert_eq!(budget.memory_bytes(), 1);
         assert_eq!(budget.reserved_bytes(), 0);
     }

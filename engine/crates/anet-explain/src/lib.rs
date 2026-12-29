@@ -378,15 +378,14 @@ pub mod test_utils {
         }
     }
 
-    /// `ANET_TEST_THREADS`, or four, and never more than every core but one,
-    /// which the engine budget keeps free (specs/0004). The runtime's threads
-    /// spin while they wait for each other, so two test runs that each take
-    /// nearly every core all but stop.
+    /// `ANET_TEST_THREADS`, or four, and never more than the engine budget
+    /// allows (specs/0194). The runtime's threads spin while they wait for
+    /// each other, so two test runs that each take nearly every core all but
+    /// stop.
     pub fn test_thread_count() -> std::num::NonZeroU32 {
-        const DEFAULT_THREADS: usize = 4;
-        let cores = std::thread::available_parallelism()
-            .expect("Failed to read the CPU core count for tests")
-            .get();
+        const DEFAULT_THREADS: std::num::NonZeroU32 = std::num::NonZeroU32::new(4).unwrap();
+        let cores = anet_host::cores_of_this_process()
+            .expect("Failed to read the CPU core count for tests");
         let wanted = match std::env::var("ANET_TEST_THREADS") {
             Ok(threads) => threads
                 .parse()
@@ -394,10 +393,7 @@ pub mod test_utils {
             Err(std::env::VarError::NotPresent) => DEFAULT_THREADS,
             Err(error) => panic!("ANET_TEST_THREADS: {error}"),
         };
-        u32::try_from(wanted.min(cores - 1))
-            .ok()
-            .and_then(std::num::NonZeroU32::new)
-            .expect("The tests need a thread and at least two CPU cores")
+        wanted.min(anet_host::most_threads_of(cores))
     }
 
     /// A budget wide enough for the test model and its contexts.

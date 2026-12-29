@@ -28,12 +28,13 @@ pub fn usable_memory() -> io::Result<UsableMemory> {
     ))
 }
 
-/// The memory a system service of this machine may use. A command that
-/// installs one is usually in a login session, which has other limits.
-pub fn usable_memory_of_system_services() -> io::Result<UsableMemory> {
+/// The memory the installed engine may use, which runs beside systemd's
+/// slices (specs/0194, OCS-11). The command that installs it is usually in a
+/// login session, which has other limits.
+pub fn usable_memory_of_the_installed_service() -> io::Result<UsableMemory> {
     Ok(smaller_of(
         installed_memory_bytes()?,
-        platform::limit_of_system_services()?,
+        platform::limit_of_the_installed_service()?,
     ))
 }
 
@@ -53,7 +54,7 @@ fn smaller_of(installed_bytes: u64, limit: Option<MemoryLimit>) -> UsableMemory 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod platform {
     use super::MemoryLimit;
-    use crate::memory_limit::{smallest_limit, system_services_group};
+    use crate::memory_limit::{group_of_the_slices, smallest_limit};
     use std::io;
     use std::path::Path;
 
@@ -67,11 +68,11 @@ mod platform {
         )
     }
 
-    pub(super) fn limit_of_system_services() -> io::Result<Option<MemoryLimit>> {
+    pub(super) fn limit_of_the_installed_service() -> io::Result<Option<MemoryLimit>> {
         smallest_limit(
             Path::new("/proc/1/cgroup"),
             Path::new(GROUPS_MOUNT),
-            system_services_group,
+            group_of_the_slices,
         )
     }
 }
@@ -85,7 +86,7 @@ mod platform {
         Ok(None)
     }
 
-    pub(super) fn limit_of_system_services() -> io::Result<Option<MemoryLimit>> {
+    pub(super) fn limit_of_the_installed_service() -> io::Result<Option<MemoryLimit>> {
         Ok(None)
     }
 }

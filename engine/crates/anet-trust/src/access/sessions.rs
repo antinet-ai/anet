@@ -235,7 +235,7 @@ pub enum ServeDevice {
 }
 
 /// The scheduling class the service's models compute in (specs/0065,
-/// PRI-1). `Idle` keeps inference from ever slowing the vendor's software.
+/// PRI-1). `Idle` lets inference give way to other software on its core.
 /// `Normal` lets it compete for the threads the budget gives it, for a
 /// machine the site has given to the engine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

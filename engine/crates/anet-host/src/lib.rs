@@ -23,7 +23,7 @@ pub use budget::{
     enter_idle_class,
 };
 pub use completions::CompletionShare;
-pub use cores::{cpu_inference_thread_cap, physical_cores};
+pub use cores::{cores_of_this_process, cpu_inference_thread_cap, most_threads_of, physical_cores};
 pub use cpu::ensure_supported_cpu;
 pub use disk::free_disk_bytes;
 pub use errors::{BudgetError, CoreCountError, UnsupportedCpuError};
@@ -31,4 +31,4 @@ pub use errors::{BudgetError, CoreCountError, UnsupportedCpuError};
 pub use memory::private_memory_bytes_of;
 pub use memory::{private_memory_bytes, resident_memory_bytes};
 pub use process::{ProcessIdentity, ProcessWatch, ProcessWatchError};
-pub use usable::{UsableMemory, usable_memory, usable_memory_of_system_services};
+pub use usable::{UsableMemory, usable_memory, usable_memory_of_the_installed_service};

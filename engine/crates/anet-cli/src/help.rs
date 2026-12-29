@@ -335,7 +335,9 @@ Serves the site in the home until Ctrl-C or anet stop.
                             of the machine's, or of a container's limit where that
                             is lower (three quarters on a personal site, half on
                             any other)
-  --threads                 the threads models may use, instead of all cores but one
+  --threads                 the threads models may use, instead of all cores but
+                            one; with a single core a personal site takes it, and
+                            any other site needs --threads 1 to share it
   --vendor-keys             trust a vendor's key for the roles after `=`: role
                             names, prefixes such as detector-*, or * for all
   --socket-group            let one group's members open the socket (Unix)
@@ -364,7 +366,8 @@ Run as root (Administrator on Windows) from an unpacked signed release. It
 installs that release, creates the account anet, sets up an enterprise site in
 /var/lib/anet (%ProgramData%\\anet) and starts the service with its memory and
 threads capped, at half the machine's memory, or half of a container's limit where
-that is lower, unless --memory-mib says otherwise.
+that is lower, unless --memory-mib says otherwise. It takes all cores but one; with
+a single core it gives way to other software on Linux and needs --threads 1 on Windows.
 Uninstalling keeps the site.",
         in_prompt: true,
     },

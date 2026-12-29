@@ -148,6 +148,13 @@ impl Service {
         )?);
         let budget = EngineBudget::new(config.memory_bytes, config.threads)
             .map_err(|error| ServeError::Engine(error.to_string()))?;
+        if !budget.leaves_a_core_free() {
+            tracing::info!(
+                cores = budget.cores().get(),
+                compute_priority = ?access.settings().serve.compute_priority,
+                "the engine leaves no core free for other software"
+            );
+        }
         let measures_by_itself = config.measuring.is_some();
         if let Some(program) = config.measuring {
             let process =

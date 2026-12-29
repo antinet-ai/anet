@@ -105,8 +105,7 @@ fn sign_test_model() -> SignedModel {
 }
 
 fn threads() -> NonZeroU32 {
-    let cores = std::thread::available_parallelism().unwrap().get();
-    NonZeroU32::new(u32::try_from(cores - 1).unwrap()).expect("at least two cores")
+    anet_host::most_threads_of(anet_host::cores_of_this_process().unwrap())
 }
 
 /// The signed model, loaded once per test binary under a budget wide

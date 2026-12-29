@@ -162,16 +162,16 @@ fn a_limit_that_cannot_be_understood_is_an_error_naming_the_file() {
 }
 
 #[test]
-fn system_services_run_beside_the_first_process() {
-    for (first_process, services) in [
-        ("/init.scope", "/system.slice"),
-        ("/", "/system.slice"),
-        ("/docker/x/init.scope", "/docker/x/system.slice"),
-        ("/docker/x", "/docker/x/system.slice"),
+fn the_installed_engine_runs_beside_the_slices() {
+    for (first_process, slices) in [
+        ("/init.scope", "/"),
+        ("/", "/"),
+        ("/docker/x/init.scope", "/docker/x"),
+        ("/docker/x", "/docker/x"),
     ] {
         assert_eq!(
-            system_services_group(Path::new(first_process)),
-            Path::new(services)
+            group_of_the_slices(Path::new(first_process)),
+            Path::new(slices)
         );
     }
 }

@@ -14,16 +14,17 @@ use std::path::{Component, Path, PathBuf};
 const V2_LIMIT_FILES: &[&str] = &["memory.max", "memory.high"];
 const V1_LIMIT_FILES: &[&str] = &["memory.limit_in_bytes"];
 
-/// The group of the system services: systemd keeps itself, the first
-/// process, in `init.scope` beside `system.slice`.
-pub(crate) fn system_services_group(first_process_group: &Path) -> PathBuf {
-    let systemd_root = match first_process_group.file_name() {
-        Some(name) if name == "init.scope" => first_process_group.parent(),
-        _ => Some(first_process_group),
-    };
-    systemd_root
-        .unwrap_or(first_process_group)
-        .join("system.slice")
+/// The group that holds systemd's slices, and beside them the installed
+/// engine (specs/0194, OCS-10): systemd keeps itself, the first process, in
+/// `init.scope` there.
+pub(crate) fn group_of_the_slices(first_process_group: &Path) -> PathBuf {
+    match (
+        first_process_group.file_name(),
+        first_process_group.parent(),
+    ) {
+        (Some(name), Some(parent)) if name == "init.scope" => parent.to_path_buf(),
+        _ => first_process_group.to_path_buf(),
+    }
 }
 
 /// A mounted tree of groups and the place of one process in it.

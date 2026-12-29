@@ -12,10 +12,13 @@ pub const SOCKET: &str = "/run/anet/anet.sock";
 /// The unit for a budget of `memory_mib` and `threads` (SVC-4 to SVC-6).
 pub fn unit_text(memory_mib: u64, threads: u32) -> String {
     let memory_max_mib = memory_mib.saturating_add(MEMORY_ALLOWANCE_MIB);
-    // The engine keeps one of the cores it can see free (specs/0004, CAP-1),
+    // The engine keeps one of the cores it can see free (specs/0194, OCS-1),
     // and it counts cores through the quota, so the quota is one core above
     // its threads; CPUWeight=idle then gives the whole service only the CPU
-    // time the vendor's software leaves unused.
+    // time other software leaves unused. That weight counts only against the
+    // groups beside the service's, so the service stands beside the slices:
+    // inside system.slice it took half a core from logged-in people's
+    // programs (specs/0194, OCS-10).
     let cpu_quota_percent = (u64::from(threads) + 1) * 100;
     format!(
         "# Written by `anet service install` (specs/0053); `anet service install`
@@ -39,6 +42,7 @@ RuntimeDirectory=anet
 RuntimeDirectoryMode=0710
 
 # The caps cover the whole control group, child processes included.
+Slice=-.slice
 MemoryMax={memory_max_mib}M
 MemorySwapMax=0
 CPUQuota={cpu_quota_percent}%
@@ -96,6 +100,7 @@ mod tests {
         ));
         assert!(unit.contains(&format!("MemoryMax={}M\n", 2048 + MEMORY_ALLOWANCE_MIB)));
         assert!(unit.contains("CPUQuota=400%\nCPUWeight=idle\n"));
+        assert!(unit.contains("Slice=-.slice\n"));
         assert!(unit.contains("MemorySwapMax=0\n"));
         assert!(unit.contains("User=anet\nGroup=anet\n"));
         for setting in [

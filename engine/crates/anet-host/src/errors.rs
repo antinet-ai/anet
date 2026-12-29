@@ -1,9 +1,9 @@
 #[derive(Debug, thiserror::Error)]
 pub enum BudgetError {
     #[error(
-        "The engine budget asks for {threads} threads, but this machine has {cores} cores and at least one must stay free for the vendor's software"
+        "The engine budget asks for {threads} threads, but of the cores it may run on ({cores}) it uses at most {most}: one core stays free for other software wherever there is more than one"
     )]
-    ThreadsLeaveNoCoreFree { threads: u32, cores: usize },
+    TooManyThreads { threads: u32, cores: u32, most: u32 },
     #[error("The engine budget must allow at least one byte of memory")]
     ZeroMemory,
     #[error("Could not read the number of CPU cores: {0}")]
@@ -37,15 +37,11 @@ pub struct UnsupportedCpuError {
     pub minimum: &'static str,
 }
 
-/// The physical core count of specs/0005 DEC-10 could not be used.
+/// The physical core count of specs/0194 OCS-5 could not be used.
 #[derive(Debug, thiserror::Error)]
 pub enum CoreCountError {
     #[error("Could not read the machine's physical core count: {0}")]
     Unreadable(#[source] std::io::Error),
     #[error("The operating system reports no physical cores")]
     NoCores,
-    #[error(
-        "This machine has {physical} physical core, and one must stay free for the vendor's software, so no CPU inference threads are left"
-    )]
-    NoCoreFree { physical: u32 },
 }

@@ -1,10 +1,10 @@
-//! The machine's physical core count (specs/0005, DEC-10 as amended on
-//! 2026-11-11). OpenVINO's CPU plugin runs one inference thread per
+//! How many cores the engine counts and how many threads it may use of them
+//! (specs/0194). OpenVINO's CPU plugin runs one inference thread per
 //! physical core unless told to use simultaneous multithreading, so a CPU
-//! decision model is limited to the physical cores less one, the core the
-//! vendor's software keeps (specs/0004). The count comes from the operating
-//! system and fails closed: a machine that cannot say how many cores it has
-//! gets no CPU decision model.
+//! decision model is limited by the physical cores and everything else by
+//! the logical ones. The counts come from the operating system and fail
+//! closed: a machine that cannot say how many physical cores it has gets no
+//! CPU decision model.
 
 use crate::errors::CoreCountError;
 use std::num::NonZeroU32;
@@ -16,15 +16,23 @@ pub fn physical_cores() -> Result<NonZeroU32, CoreCountError> {
     NonZeroU32::new(cores).ok_or(CoreCountError::NoCores)
 }
 
-/// The most threads a CPU inference may use: the physical cores less one.
-pub fn cpu_inference_thread_cap() -> Result<NonZeroU32, CoreCountError> {
-    cap_for(physical_cores()?)
+/// The logical cores this process may run on. On Linux a limit on processor
+/// time counts too, rounded down to whole cores and never below one.
+pub fn cores_of_this_process() -> std::io::Result<NonZeroU32> {
+    let cores = std::thread::available_parallelism()?;
+    NonZeroU32::try_from(cores).map_err(std::io::Error::other)
 }
 
-fn cap_for(physical: NonZeroU32) -> Result<NonZeroU32, CoreCountError> {
-    NonZeroU32::new(physical.get() - 1).ok_or(CoreCountError::NoCoreFree {
-        physical: physical.get(),
-    })
+/// The most threads the engine may use of `cores`: one fewer, so that one
+/// stays free for other software, or one where there is only one (specs/0194,
+/// OCS-1 and OCS-5).
+pub fn most_threads_of(cores: NonZeroU32) -> NonZeroU32 {
+    NonZeroU32::new(cores.get() - 1).unwrap_or(NonZeroU32::MIN)
+}
+
+/// The most threads a CPU inference may use of the physical cores.
+pub fn cpu_inference_thread_cap() -> Result<NonZeroU32, CoreCountError> {
+    Ok(most_threads_of(physical_cores()?))
 }
 
 #[cfg(windows)]
@@ -186,14 +194,13 @@ mod tests {
         assert!(physical.get() as usize <= logical, "{physical} > {logical}");
     }
 
+    /// OCS-1, OCS-5
     #[test]
-    fn the_cap_keeps_one_physical_core_free() {
-        let four = NonZeroU32::new(4).unwrap();
-        assert_eq!(cap_for(four).unwrap().get(), 3);
-        assert!(matches!(
-            cap_for(NonZeroU32::MIN),
-            Err(CoreCountError::NoCoreFree { physical: 1 })
-        ));
+    fn one_core_stays_free_wherever_there_is_more_than_one() {
+        for (cores, most) in [(1, 1), (2, 1), (6, 5), (8, 7)] {
+            let cores = NonZeroU32::new(cores).unwrap();
+            assert_eq!(most_threads_of(cores).get(), most, "{cores} cores");
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]

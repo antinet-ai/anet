@@ -39,7 +39,6 @@ use anet_trust::{BundleKind, RolePatterns, SignerPublicKeys, TrustAnchor};
 use home::SiteHome;
 use output::print_line;
 use std::io::IsTerminal;
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -736,10 +735,7 @@ async fn serve_until(
     if options.service {
         let memory_mib =
             budget::memory_mib(options.memory_mib, options.personal_home()?.is_some())?;
-        let threads = match options.threads {
-            Some(threads) => threads,
-            None => budget::default_threads()?.get(),
-        };
+        let threads = budget::threads(options.threads, options.personal_home()?.is_some())?.get();
         service::windows::cap_this_process(
             (memory_mib + service::MEMORY_ALLOWANCE_MIB) << 20,
             threads,
@@ -775,11 +771,12 @@ async fn serve_until(
             roles.clone(),
         )?);
     }
-    let threads = match options.threads {
-        Some(threads) => NonZeroU32::new(threads)
-            .ok_or_else(|| CliError::Usage("--threads must be at least 1".to_string()))?,
-        None => budget::default_threads()?,
-    };
+    // The folder options can open another site than the account's personal
+    // one, and that site has to ask for the only core (specs/0194, OCS-4).
+    let serves_the_personal_site = options
+        .personal_home()?
+        .is_some_and(|home| home.access() == folders.access);
+    let threads = budget::threads(options.threads, serves_the_personal_site)?;
     let worker = match (&options.worker, &options.worker_cgroup) {
         (Some(executable), cgroup_directory) => Some(WorkerConfig {
             executable: executable.clone(),
@@ -962,13 +959,9 @@ async fn service_command(arguments: &[String]) -> Result<(), CliError> {
     match arguments.split_first() {
         Some((command, rest)) if command == "install" => {
             let options = Options::parse(rest)?;
-            let threads = match options.threads {
-                Some(threads) => threads,
-                None => budget::default_threads()?.get(),
-            };
             let budget = service::Budget {
                 memory_mib: budget::system_service_memory_mib(options.memory_mib)?,
-                threads,
+                threads: budget::system_service_threads(options.threads)?.get(),
             };
             let named = options.host_network.is_some()
                 || !options.host_interfaces.is_empty()

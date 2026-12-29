@@ -173,7 +173,8 @@ pub(crate) struct InferenceRequest {
 }
 
 /// The threads a CPU decision model may use under `budget`: the budget's
-/// limit or the physical cores less one, whichever is smaller (DEC-10).
+/// limit or the most of the physical cores, whichever is smaller (specs/0194,
+/// OCS-5).
 /// Callers that give a model all they may pass this rather than the
 /// budget's limit, which counts logical processors.
 pub fn cpu_thread_limit(budget: &EngineBudget) -> Result<NonZeroU32, LoadDecisionModelError> {
@@ -181,17 +182,17 @@ pub fn cpu_thread_limit(budget: &EngineBudget) -> Result<NonZeroU32, LoadDecisio
 }
 
 /// OpenVINO's CPU plugin runs one thread per physical core, so a request
-/// above the physical cores less one would be cut down after compiling
-/// (DEC-10); it is refused before anything is read instead.
+/// above what they allow would be cut down after compiling (specs/0194,
+/// OCS-6); it is refused before anything is read instead.
 pub(crate) fn check_physical_cores(
     requested: NonZeroU32,
     physical: NonZeroU32,
 ) -> Result<(), LoadDecisionModelError> {
-    let cap = physical.get().saturating_sub(1);
-    if requested.get() > cap {
+    let cap = anet_host::most_threads_of(physical);
+    if requested > cap {
         return Err(LoadDecisionModelError::ThreadsAbovePhysicalCores {
             requested: requested.get(),
-            cap,
+            cap: cap.get(),
             physical: physical.get(),
         });
     }
