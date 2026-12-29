@@ -1,12 +1,10 @@
-//! The machine's installed memory, which sizes a personal site's budget
-//! (specs/0147): on a person's own machine the engine may use most of it,
-//! where an enterprise site keeps the floor's fixed share beside other
-//! software.
+//! The machine's installed memory. A container or a systemd unit may be
+//! allowed less of it, so what sizes anything is `usable_memory` (specs/0193).
 
 use std::io;
 
 /// The bytes of memory installed in this machine.
-pub fn installed_memory_bytes() -> io::Result<u64> {
+pub(crate) fn installed_memory_bytes() -> io::Result<u64> {
     platform::installed_memory_bytes()
 }
 

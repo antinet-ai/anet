@@ -1,5 +1,5 @@
 //! How much memory and how many threads the engine may use when the command
-//! names neither (specs/0004, specs/0157).
+//! names neither (specs/0004, specs/0157, specs/0193).
 
 use crate::{CliError, io_error};
 use std::num::NonZeroU32;
@@ -11,24 +11,50 @@ const PERSONAL_PERCENT: u64 = 75;
 /// Any other site may share its machine with software that comes first.
 const SHARED_PERCENT: u64 = 50;
 
-/// The engine's memory in MiB: `chosen` when the command names it, else a
-/// share of what is installed.
+/// The memory of `anet serve` in MiB: `chosen` when the command names it,
+/// else a share of what this process may use.
 pub fn memory_mib(chosen: Option<u64>, personal: bool) -> Result<u64, CliError> {
     if let Some(memory_mib) = chosen {
         return Ok(memory_mib);
     }
-    let installed = anet_host::installed_memory_bytes()
-        .map_err(io_error("read", Path::new("the installed memory")))?;
-    Ok(share_mib(installed, personal))
+    let usable = anet_host::usable_memory().map_err(unknown_memory("anet serve"))?;
+    if let Some(file) = &usable.limited_by {
+        tracing::info!(
+            limit_bytes = usable.bytes,
+            file = %file.display(),
+            "the engine's memory follows a limit below the machine's memory"
+        );
+    }
+    Ok(share_mib(usable.bytes, personal))
 }
 
-fn share_mib(installed_bytes: u64, personal: bool) -> u64 {
+/// The memory of the system service in MiB, which runs under other limits
+/// than the shell that installs it.
+#[cfg(any(target_os = "linux", windows))]
+pub fn system_service_memory_mib(chosen: Option<u64>) -> Result<u64, CliError> {
+    if let Some(memory_mib) = chosen {
+        return Ok(memory_mib);
+    }
+    let usable = anet_host::usable_memory_of_system_services()
+        .map_err(unknown_memory("anet service install"))?;
+    Ok(share_mib(usable.bytes, false))
+}
+
+fn unknown_memory(command: &'static str) -> impl FnOnce(std::io::Error) -> CliError {
+    move |error| {
+        CliError::Failed(format!(
+            "cannot tell how much memory the engine may use: {error}; `{command} --memory-mib <n>` sets it by hand"
+        ))
+    }
+}
+
+fn share_mib(usable_bytes: u64, personal: bool) -> u64 {
     let percent = if personal {
         PERSONAL_PERCENT
     } else {
         SHARED_PERCENT
     };
-    (installed_bytes >> 20) * percent / 100
+    (usable_bytes >> 20) * percent / 100
 }
 
 /// One thread fewer than the cores, never fewer than one, as the engine's

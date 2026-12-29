@@ -332,8 +332,9 @@ folder, or ~/.anet where an older site already is.",
         explanation: "\
 Serves the site in the home until Ctrl-C or anet stop.
   --memory-mib              hold the models to this much memory, instead of a share
-                            of the machine's (three quarters on a personal site,
-                            half on any other)
+                            of the machine's, or of a container's limit where that
+                            is lower (three quarters on a personal site, half on
+                            any other)
   --threads                 the threads models may use, instead of all cores but one
   --vendor-keys             trust a vendor's key for the roles after `=`: role
                             names, prefixes such as detector-*, or * for all
@@ -362,7 +363,8 @@ without it the service holds no decision loop.",
 Run as root (Administrator on Windows) from an unpacked signed release. It
 installs that release, creates the account anet, sets up an enterprise site in
 /var/lib/anet (%ProgramData%\\anet) and starts the service with its memory and
-threads capped, at half the machine's memory unless --memory-mib says otherwise.
+threads capped, at half the machine's memory, or half of a container's limit where
+that is lower, unless --memory-mib says otherwise.
 Uninstalling keeps the site.",
         in_prompt: true,
     },

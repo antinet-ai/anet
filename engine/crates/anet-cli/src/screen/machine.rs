@@ -1,19 +1,29 @@
 //! The machine line of the screens (TCH-1): the processor's name and the
-//! installed memory, each read from the machine itself. What cannot be read
-//! is left out of the line rather than guessed.
+//! memory this command may use, each read from the machine itself. What
+//! cannot be read is left out of the line rather than guessed.
+
+use crate::output::memory_size;
+use anet_host::UsableMemory;
 
 /// "Apple M4 · 16 GB"; `None` when neither part could be read.
 pub fn machine_line() -> Option<String> {
     let processor = platform::processor_name()
         .map(|raw| clean_processor_name(&raw))
         .filter(|name| !name.is_empty());
-    let memory = anet_host::installed_memory_bytes()
-        .ok()
-        .map(memory_in_gigabytes);
+    let memory = anet_host::usable_memory().ok().map(memory_text);
     match (processor, memory) {
         (Some(processor), Some(memory)) => Some(format!("{processor} · {memory}")),
         (Some(only), None) | (None, Some(only)) => Some(only),
         (None, None) => None,
+    }
+}
+
+/// A limit is written as it is set; rounded up it would promise memory the
+/// models do not get.
+fn memory_text(usable: UsableMemory) -> String {
+    match usable.limited_by {
+        Some(_) => memory_size(usable.bytes),
+        None => memory_in_gigabytes(usable.bytes),
     }
 }
 
@@ -199,8 +209,28 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_is_never_rounded_up() {
+        for (bytes, text) in [
+            (3 << 30, "3 GB"),
+            ((2 << 30) + (900 << 20), "2.8 GB"),
+            (512 << 20, "512 MB"),
+        ] {
+            let limited = UsableMemory {
+                bytes,
+                limited_by: Some("memory.max".into()),
+            };
+            assert_eq!(memory_text(limited), text);
+        }
+        let whole_machine = UsableMemory {
+            bytes: 8_160_000_000,
+            limited_by: None,
+        };
+        assert_eq!(memory_text(whole_machine), "8 GB");
+    }
+
+    #[test]
     fn this_machine_has_a_line() {
         let line = machine_line().expect("the test machine names its memory");
-        assert!(line.ends_with(" GB"), "{line}");
+        assert!(line.ends_with(" GB") || line.ends_with(" MB"), "{line}");
     }
 }

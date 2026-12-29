@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The service and release checks of specs/0053, 0054, 0060 and 0061, run as root
+# The service and release checks of specs/0053, 0054, 0060, 0061 and 0193, run as root
 # inside the container the Dockerfile beside this file describes, booted
 # with systemd and given three signed releases at /releases/1, /releases/2
 # (both from engine/scripts/release.sh) and /releases/3 (release 2 with an
@@ -104,7 +104,7 @@ pass "SVC-6 MemoryMax 1536M, no swap, CPUQuota 300 % for 2 threads, CPUWeight id
 # SVC-7 and SVC-9: a member of the group reaches the service; others cannot.
 usermod -aG anet vendor
 status_as vendor >/tmp/status || fail "SVC-7 status as a member: $(cat /tmp/status)"
-grep -q "uptime:" /tmp/status || fail "SVC-7 status output"
+grep -q "^service: .* up " /tmp/status || fail "SVC-7 status output"
 if status_as outsider >/tmp/status 2>&1; then fail "SVC-9 an outsider reached the socket"; fi
 grep -q "Permission denied" /tmp/status || fail "SVC-9 outsider reason: $(cat /tmp/status)"
 pass "SVC-7 the service answers a member of anet; SVC-9 an outsider is stopped by the file system"
@@ -152,7 +152,7 @@ anet update rollback
 [ "$(current)" = 1 ] || fail "REL-8 current is $(current)"
 status_as vendor >/dev/null || fail "REL-8 release 1 does not answer"
 if anet update /releases/1 2>/tmp/refused; then fail "REL-5 release 1 installed again"; fi
-grep -q "older than release 3" /tmp/refused || fail "REL-5 reason: $(cat /tmp/refused)"
+grep -q "older than release 2" /tmp/refused || fail "REL-5 reason: $(cat /tmp/refused)"
 client_runs || fail "SBC-2 the vendor program after the rollback: $(cat /tmp/client-status)"
 pass "REL-8 rollback to release 1; REL-5 release 1 is still refused as an update"
 
@@ -183,4 +183,15 @@ runuser -u anet -- /tmp/anet-audit export /var/lib/anet/log --from 1 --to "$stor
 /tmp/anet-audit verify /tmp/export.jsonl --key-file /tmp/log-key >/dev/null || fail "SVC-8 the log does not verify"
 pass "SBC-4 uninstall removes the four links"
 pass "SVC-8 uninstall removes the program and keeps a site whose security log verifies ($(wc -l </tmp/export.jsonl) records)"
+
+# CGM-6 and CGM-7: without an amount the budget is half of what a system
+# service may use, whatever limit the installing shell has, and the service
+# keeps it under its own lower MemoryMax.
+systemctl set-property --runtime system.slice MemoryMax=2G
+systemd-run --quiet --scope -p MemoryMax=1G /releases/1/anet service install --admin "$ADMIN" --threads 2 </dev/null >/dev/null
+grep -q -- "--memory-mib 1024 --threads 2" /etc/systemd/system/anet.service || fail "CGM-7 $(grep ExecStart /etc/systemd/system/anet.service)"
+status_as vendor >/tmp/status || fail "CGM-6 status: $(cat /tmp/status)"
+grep -q "of 1 GB reserved" /tmp/status || fail "CGM-6 $(grep -i memory /tmp/status)"
+anet service uninstall
+pass "CGM-6, CGM-7 half of the 2 GB of system.slice, not of the shell's 1 GB, and the service keeps it"
 echo "ALL CHECKS PASSED"

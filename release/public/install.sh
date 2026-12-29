@@ -125,13 +125,33 @@ make_anet_found() {
     fi
 }
 
+# The smaller of $1 bytes and the limits on this process's cgroup v2 group and
+# the groups above it, which the engine follows too (specs/0193). What cannot
+# be read is no limit here, since only a suggestion depends on it.
+within_memory_limits() {
+    local smallest="$1" group file limit
+    group="$(cat /proc/self/cgroup 2>/dev/null | sed -n 's/^0:://p')" || group=""
+    case "$group/" in */../*) echo "$smallest"; return ;; esac
+    group="${group%/}"
+    while :; do
+        for file in memory.max memory.high; do
+            limit="$(cat "/sys/fs/cgroup$group/$file" 2>/dev/null)" || continue
+            case "$limit" in '' | *[!0-9]*) continue ;; esac
+            if [ "$limit" -lt "$smallest" ]; then smallest="$limit"; fi
+        done
+        [ -n "$group" ] || break
+        group="${group%/*}"
+    done
+    echo "$smallest"
+}
+
 # A model that fits this machine: gpt-oss:20b is refused with the 12 GiB the
 # engine takes of 16 GiB (specs/0161), and a machine sold with 24 GB reports
 # a little less.
 suggested_model() {
     local pages page_bytes
     pages="$(getconf _PHYS_PAGES)" page_bytes="$(getconf PAGE_SIZE)"
-    if [ $((pages * page_bytes)) -ge $((22 * 1024 * 1024 * 1024)) ]; then echo gpt-oss:20b; else echo qwen3:4b; fi
+    if [ "$(within_memory_limits $((pages * page_bytes)))" -ge $((22 * 1024 * 1024 * 1024)) ]; then echo gpt-oss:20b; else echo qwen3:4b; fi
 }
 
 release="" archive="" bundle="" trusted_root="" check_provenance=yes variant="" enterprise=no shell_changes=yes opens_shell=no

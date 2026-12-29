@@ -183,7 +183,7 @@ begin_case() {
     { run "$work/case-$case_name" "$work/install.sh" --archive "$archive" "$@" >"$work/case-$case_name.out" 2>&1 &&
         touch "$work/case-$case_name.passed"; } &
 }
-for case_name in content no-newline link read-only empty-shell dash missing-shell option memory-16 memory-24; do
+for case_name in content no-newline link read-only empty-shell dash missing-shell option memory-16 memory-24 limit-own limit-parent; do
     mkdir "$work/case-$case_name"
 done
 printf 'alias ll="ls -l"\n' >"$work/case-content/.bashrc"
@@ -198,6 +198,20 @@ chmod 444 "$work/case-read-only/.bashrc"
 mkdir "$work/bin-memory"
 printf '#!/bin/sh\n[ "$1" = _PHYS_PAGES ] && echo "$TEST_PAGES" || exec "%s" "$@"\n' "$(command -v getconf)" >"$work/bin-memory/getconf"
 chmod 755 "$work/bin-memory/getconf"
+# Reports the limits of a made-up cgroup, never those of the machine that
+# runs this test: $TEST_OWN_LIMIT on the installer's own group, and
+# $TEST_PARENT_LIMIT on the group above it.
+cat >"$work/bin-memory/cat" <<EOF
+#!/bin/sh
+case "\$1" in
+    /proc/self/cgroup) echo "0::/parent/own" ;;
+    /sys/fs/cgroup/parent/own/memory.max) echo "\${TEST_OWN_LIMIT:-max}" ;;
+    /sys/fs/cgroup/parent/memory.max) echo "\${TEST_PARENT_LIMIT:-max}" ;;
+    /sys/fs/cgroup/*) exit 1 ;;
+    *) exec "$(command -v cat)" "\$@" ;;
+esac
+EOF
+chmod 755 "$work/bin-memory/cat"
 page_bytes="$(getconf PAGE_SIZE)"
 
 begin_case content
@@ -210,6 +224,8 @@ test_shell=/no/such/bash begin_case missing-shell
 begin_case option --no-shell-changes
 TEST_PAGES=$((15600 * 1048576 / page_bytes)) PATH="$work/bin-memory:$PATH" begin_case memory-16
 TEST_PAGES=$((23600 * 1048576 / page_bytes)) PATH="$work/bin-memory:$PATH" begin_case memory-24
+TEST_OWN_LIMIT=$((9 << 30)) TEST_PAGES=$((23600 * 1048576 / page_bytes)) PATH="$work/bin-memory:$PATH" begin_case limit-own
+TEST_PARENT_LIMIT=$((9 << 30)) TEST_PAGES=$((23600 * 1048576 / page_bytes)) PATH="$work/bin-memory:$PATH" begin_case limit-parent
 wait
 for case_folder in "$work"/case-*/; do
     case_name="$(basename "$case_folder")"
@@ -250,4 +266,8 @@ done
     fail "a machine with 16 GB is not pointed to qwen3:4b"
 [ "$(tail -n 1 "$work/case-memory-24.out" | grep -c "anet pull gpt-oss:20b, then anet chat gpt-oss:20b")" = 1 ] ||
     fail "a machine with 24 GB is not pointed to gpt-oss:20b"
+for case_name in limit-own limit-parent; do
+    [ "$(tail -n 1 "$work/case-$case_name.out" | grep -c "anet pull qwen3:4b, then anet chat qwen3:4b")" = 1 ] ||
+        fail "$case_name: 24 GB under a limit of 9 GB is not pointed to qwen3:4b"
+done
 echo "install.sh: ALL CHECKS PASSED"

@@ -967,7 +967,7 @@ async fn service_command(arguments: &[String]) -> Result<(), CliError> {
                 None => budget::default_threads()?.get(),
             };
             let budget = service::Budget {
-                memory_mib: budget::memory_mib(options.memory_mib, false)?,
+                memory_mib: budget::system_service_memory_mib(options.memory_mib)?,
                 threads,
             };
             let named = options.host_network.is_some()
