@@ -501,6 +501,7 @@ struct anet_gallocr_buf_pool {
     struct vbuffer ** buffers; // [n_buffers]
     int n_buffers;
     uint64_t gen; // incremented when an allocator reallocates a buffer, or resets a buffer whose reset frees tensor state
+    size_t (*measured)[ANET_VBUFFER_MAX_CHUNKS]; // [n_buffers], the largest chunks of all graphs measured with anet_gallocr_reserve_n_size
 };
 
 struct anet_gallocr {
@@ -528,6 +529,9 @@ static struct anet_gallocr_buf_pool * anet_gallocr_buf_pool_new(int n_bufs) {
     pool->buffers = calloc(n_bufs, sizeof(struct vbuffer *));
     ANET_ASSERT(pool->buffers != NULL);
 
+    pool->measured = calloc(n_bufs, sizeof(*pool->measured));
+    ANET_ASSERT(pool->measured != NULL);
+
     pool->n_buffers = n_bufs;
     pool->n_users   = 1;
 
@@ -552,6 +556,7 @@ static void anet_gallocr_buf_pool_release(struct anet_gallocr_buf_pool * pool) {
         }
     }
     free(pool->buffers);
+    free(pool->measured);
     free(pool);
 }
 
@@ -1030,15 +1035,42 @@ static bool anet_gallocr_reserve_n_impl(
     return true;
 }
 
+// a buffer type that is used multiple times has one buffer, which counts for its first use alone
+static bool anet_gallocr_is_repeated_buffer(anet_gallocr_t galloc, int buffer_id) {
+    for (int i = 0; i < buffer_id; i++) {
+        if (galloc->buf_tallocs[i] == galloc->buf_tallocs[buffer_id]) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void anet_gallocr_reserve_n_size(
         anet_gallocr_t galloc, struct anet_cgraph * graph, const int * node_buffer_ids, const int * leaf_buffer_ids, size_t * sizes) {
     ANET_ASSERT(anet_gallocr_reserve_n_impl(galloc, graph, node_buffer_ids, leaf_buffer_ids, /*no_alloc =*/ true));
     for (int i = 0; i < galloc->n_buffers; i++) {
         sizes[i] = 0;
+        if (anet_gallocr_is_repeated_buffer(galloc, i)) {
+            continue;
+        }
         for (int c = 0; c < galloc->buf_tallocs[i]->n_chunks; c++) {
-            sizes[i] += galloc->buf_tallocs[i]->chunks[c]->max_size;
+            const size_t chunk_size = galloc->buf_tallocs[i]->chunks[c]->max_size;
+            sizes[i] += chunk_size;
+            if (galloc->pool->measured[i][c] < chunk_size) {
+                galloc->pool->measured[i][c] = chunk_size;
+            }
         }
     }
+}
+
+size_t anet_gallocr_get_measured_size(anet_gallocr_t galloc, int buffer_id) {
+    ANET_ASSERT(buffer_id >= 0 && buffer_id < galloc->n_buffers);
+
+    size_t size = 0;
+    for (int c = 0; c < ANET_VBUFFER_MAX_CHUNKS; c++) {
+        size += galloc->pool->measured[buffer_id][c];
+    }
+    return size;
 }
 
 bool anet_gallocr_reserve_n(anet_gallocr_t galloc, struct anet_cgraph * graph, const int * node_buffer_ids, const int * leaf_buffer_ids) {

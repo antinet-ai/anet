@@ -5451,6 +5451,10 @@ class extra_buffer_type : anet::cpu::extra_buffer_type {
     anet::cpu::tensor_traits * get_tensor_traits(const struct anet_tensor * op) override {
         if (op->op == ANET_OP_MUL_MAT || op->op == ANET_OP_MUL_MAT_ID) {
             if (op->src[0]->buffer && op->src[0]->buffer->buft == anet_backend_cpu_repack_buffer_type()) {
+                if (!op->src[0]->extra) {
+                    // the buffer of a model loaded without allocations sets no traits
+                    return const_cast<anet::cpu::tensor_traits *>(anet_repack_get_optimal_repack_type(op->src[0]));
+                }
                 return (anet::cpu::tensor_traits *) op->src[0]->extra;
             }
         }

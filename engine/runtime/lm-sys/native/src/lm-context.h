@@ -496,6 +496,7 @@ private:
     std::vector<anet_backend_t>             backend_ptrs;
     std::vector<anet_backend_buffer_type_t> backend_buft;
     std::vector<size_t>                     backend_buf_exp_size; // expected buffer sizes
+    std::vector<size_t>                     backend_work_exp_size; // expected work buffer sizes, only without allocations
 
     // Separate arenas give batches with and without outputs distinct CUDA graph cache keys.
     std::array<llm_graph_result_ptr, 2> gf_res_prev;

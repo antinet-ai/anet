@@ -1272,10 +1272,13 @@ void lm_context::sched_reserve() {
 
     const uint32_t n_outputs_pp = std::min(n_tokens, cparams.n_outputs_max);
 
+    // without allocations every graph is measured, and the scheduler keeps the largest of each buffer
+    std::vector<size_t> sizes_no_alloc(backend_ptrs.size(), 0);
+    size_t * graph_sizes = model.no_alloc() ? sizes_no_alloc.data() : nullptr;
+
     // reserve pp (prompt processing) graph first so that buffers are only allocated once
     {
-        auto * gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(),
-                model.no_alloc(), model.no_alloc() ? backend_buf_exp_size.data() : nullptr);
+        auto * gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(), model.no_alloc(), graph_sizes);
         if (!gf) {
             if (cparams.pipeline_parallel) {
                 LM_LOG_WARN("%s: compute buffer allocation failed, retrying without pipeline parallelism\n", __func__);
@@ -1303,7 +1306,7 @@ void lm_context::sched_reserve() {
     // the margin covers the small graphs that need more than the measured one, and the alignment and padding of the banks
     for (const auto & [backend, need] : borrow_need) {
         const size_t ib     = std::find(backend_ptrs.begin(), backend_ptrs.end(), backend) - backend_ptrs.begin();
-        const size_t have   = model.no_alloc() ? backend_buf_exp_size[ib] : anet_backend_sched_get_buffer_size(sched.get(), backend);
+        const size_t have   = model.no_alloc() ? sizes_no_alloc[ib] : anet_backend_sched_get_buffer_size(sched.get(), backend);
         const size_t margin = need/4;
         LM_LOG_INFO("%s: %s compute buffer = %.2f MiB, the small ubatches need %.2f MiB + %.2f MiB margin\n", __func__,
                 anet_backend_name(backend), have/1024.0/1024.0, need/1024.0/1024.0, margin/1024.0/1024.0);
@@ -1322,7 +1325,7 @@ void lm_context::sched_reserve() {
         n_splits_tg = n_splits_pp;
         n_nodes_tg  = n_nodes_pp;
     } else {
-        auto * gf = graph_reserve(n_seqs, n_seqs, n_seqs, mctx.get(), model.no_alloc());
+        auto * gf = graph_reserve(n_seqs, n_seqs, n_seqs, mctx.get(), model.no_alloc(), graph_sizes);
         if (!gf) {
             throw std::runtime_error("failed to allocate compute tg buffers");
         }
@@ -1344,10 +1347,10 @@ void lm_context::sched_reserve() {
                 // [TAG_RESERVE_DIAG_DECAY]
                 // the `inp_diag_decay` tensor size scales with `n_seq_tokens^2` which
                 // makes `n_seqs == 1` use more memory for the compute graph compared to `n_seqs > 1`
-                gf = graph_reserve(n_tokens, 1,      n_outputs_pp, mctx.get(), model.no_alloc());
+                gf = graph_reserve(n_tokens, 1,      n_outputs_pp, mctx.get(), model.no_alloc(), graph_sizes);
                 break;
             default:
-                gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(), model.no_alloc());
+                gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(), model.no_alloc(), graph_sizes);
         };
 
         if (!gf) {
@@ -1358,9 +1361,9 @@ void lm_context::sched_reserve() {
     for (size_t i = 0; i < backend_ptrs.size(); ++i) {
         anet_backend_t             backend = backend_ptrs[i];
         anet_backend_buffer_type_t buft    = backend_buft[i];
-        if (!model.no_alloc()) {
-            backend_buf_exp_size[i] = anet_backend_sched_get_buffer_size(sched.get(), backend);
-        }
+        backend_buf_exp_size[i] = model.no_alloc() ?
+            anet_backend_sched_get_measured_size(sched.get(), backend) :
+            anet_backend_sched_get_buffer_size  (sched.get(), backend);
         if (backend_buf_exp_size[i] > 1) {
             LM_LOG_INFO("%s: %10s compute buffer size = %8.2f MiB\n", __func__,
                     anet_backend_buft_name(buft),
@@ -3641,6 +3644,15 @@ anet_cgraph * lm_context::graph_reserve(
     if (split_only) {
         if (sizes) {
             anet_backend_sched_reserve_size(sched.get(), gf, sizes);
+
+            // the number of threads is otherwise set with each batch
+            for (const auto & [backend, set_n_threads] : set_n_threads_fns) {
+                set_n_threads(backend, std::max(cparams.n_threads, cparams.n_threads_batch));
+            }
+            backend_work_exp_size.resize(backend_ptrs.size(), 0);
+            for (size_t i = 0; i < backend_ptrs.size(); ++i) {
+                backend_work_exp_size[i] = std::max(backend_work_exp_size[i], anet_backend_sched_get_work_size(sched.get(), backend_ptrs[i]));
+            }
         } else {
             anet_backend_sched_split_graph(sched.get(), gf);
         }
@@ -4816,18 +4828,14 @@ lm_memory_breakdown lm_context::memory_breakdown() const {
             ret[buft].context += size;
         }
     }
-    if (model.no_alloc()) {
-        for (size_t i = 0; i < backends.size(); ++i) {
-            anet_backend_t             backend = backends[i].get();
-            anet_backend_buffer_type_t buft    = anet_backend_sched_get_buffer_type(sched.get(), backend);
-            ret[buft].compute += backend_buf_exp_size[i];
-        }
-    } else if (!sched_child) {
+    if (sched && !sched_child) {
         // the compute buffers shared with the parent context are counted by the parent
         for (const auto & backend_ptr : backends) {
             anet_backend_t             backend = backend_ptr.get();
             anet_backend_buffer_type_t buft    = anet_backend_sched_get_buffer_type(sched.get(), backend);
-            ret[buft].compute += anet_backend_sched_get_buffer_size(sched.get(), backend);
+            ret[buft].compute += model.no_alloc() ?
+                anet_backend_sched_get_measured_size(sched.get(), backend) :
+                anet_backend_sched_get_buffer_size  (sched.get(), backend);
         }
     }
     return ret;

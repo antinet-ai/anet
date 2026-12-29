@@ -190,6 +190,12 @@ static enum anet_status anet_backend_cpu_graph_compute(anet_backend_t backend, s
     return anet_graph_compute(cgraph, &cplan);
 }
 
+static size_t anet_backend_cpu_graph_work_size(anet_backend_t backend, const struct anet_cgraph * cgraph) {
+    const struct anet_backend_cpu_context * cpu_ctx = (const struct anet_backend_cpu_context *)backend->context;
+
+    return anet_graph_plan(cgraph, cpu_ctx->n_threads, cpu_ctx->threadpool).work_size;
+}
+
 static const struct anet_backend_i anet_backend_cpu_i = {
     /* .get_name                = */ anet_backend_cpu_get_name,
     /* .free                    = */ anet_backend_cpu_free,
@@ -760,6 +766,10 @@ static anet_backend_feature * anet_backend_cpu_get_features(anet_backend_reg_t r
 static void * anet_backend_cpu_get_proc_address(anet_backend_reg_t reg, const char * name) {
     if (strcmp(name, "anet_backend_set_n_threads") == 0) {
         anet_backend_set_n_threads_t fct = anet_backend_cpu_set_n_threads;
+        return (void *)fct;
+    }
+    if (strcmp(name, "anet_backend_graph_work_size") == 0) {
+        anet_backend_graph_work_size_t fct = anet_backend_cpu_graph_work_size;
         return (void *)fct;
     }
     if (strcmp(name, "anet_backend_dev_get_extra_bufts") == 0) {

@@ -2804,6 +2804,36 @@ size_t anet_backend_sched_get_buffer_size(anet_backend_sched_t sched, anet_backe
     return anet_gallocr_get_buffer_size(sched->galloc, backend_index);
 }
 
+size_t anet_backend_sched_get_measured_size(anet_backend_sched_t sched, anet_backend_t backend) {
+    ANET_ASSERT(sched);
+    int backend_index = anet_backend_sched_backend_id(sched, backend);
+    ANET_ASSERT(backend_index >= 0 && backend_index < sched->n_backends);
+
+    return anet_gallocr_get_measured_size(sched->galloc, backend_index);
+}
+
+size_t anet_backend_sched_get_work_size(anet_backend_sched_t sched, anet_backend_t backend) {
+    ANET_ASSERT(sched);
+    int backend_index = anet_backend_sched_backend_id(sched, backend);
+    ANET_ASSERT(backend_index >= 0 && backend_index < sched->n_backends);
+
+    anet_backend_dev_t dev = anet_backend_get_device(backend);
+    anet_backend_reg_t reg = dev ? anet_backend_dev_backend_reg(dev) : NULL;
+    auto graph_work_size = reg ? (anet_backend_graph_work_size_t) anet_backend_reg_get_proc_address(reg, "anet_backend_graph_work_size") : NULL;
+    if (!graph_work_size) {
+        return 0;
+    }
+
+    size_t work_size = 0;
+    for (int i = 0; i < sched->n_splits; i++) {
+        const struct anet_backend_sched_split * split = &sched->splits[i];
+        if (split->backend_id == backend_index) {
+            work_size = std::max(work_size, graph_work_size(backend, &split->graph));
+        }
+    }
+    return work_size;
+}
+
 void anet_backend_sched_set_tensor_backend(anet_backend_sched_t sched, struct anet_tensor * node, anet_backend_t backend) {
     ANET_ASSERT(sched);
     int backend_index = anet_backend_sched_backend_id(sched, backend);

@@ -232,6 +232,8 @@ extern "C" {
     typedef anet_backend_buffer_type_t   (*anet_backend_split_buffer_type_t)(int main_device, const float * tensor_split);
     // Set the number of threads for the backend
     typedef void                         (*anet_backend_set_n_threads_t)(anet_backend_t backend, int n_threads);
+    // Get the size of the work buffer that the backend keeps to compute the graph
+    typedef size_t                       (*anet_backend_graph_work_size_t)(anet_backend_t backend, const struct anet_cgraph * cgraph);
     // Get additional buffer types provided by the device (returns a NULL-terminated array)
     typedef anet_backend_buffer_type_t * (*anet_backend_dev_get_extra_bufts_t)(anet_backend_dev_t device);
     // Preprocess a graph before scheduling, e.g. to prefetch supports_op results for all nodes so that later calls are cheap
@@ -379,6 +381,11 @@ extern "C" {
 
     ANET_API anet_backend_buffer_type_t anet_backend_sched_get_buffer_type(anet_backend_sched_t sched, anet_backend_t backend);
     ANET_API size_t                     anet_backend_sched_get_buffer_size(anet_backend_sched_t sched, anet_backend_t backend);
+
+    // The buffer size that all graphs given to anet_backend_sched_reserve_size need, those of schedulers that share the buffers included
+    ANET_API size_t                     anet_backend_sched_get_measured_size(anet_backend_sched_t sched, anet_backend_t backend);
+    // What the backend allocates beside its buffers to compute the last graph, 0 if it does not tell
+    ANET_API size_t                     anet_backend_sched_get_work_size(anet_backend_sched_t sched, anet_backend_t backend);
 
     ANET_API void                 anet_backend_sched_set_tensor_backend(anet_backend_sched_t sched, struct anet_tensor * node, anet_backend_t backend);
     ANET_API anet_backend_t       anet_backend_sched_get_tensor_backend(anet_backend_sched_t sched, struct anet_tensor * node);

@@ -60,6 +60,13 @@ static void anet_blas_sgemm_on_calling_thread(
 }
 #endif
 
+// the room for the weight as F32
+static size_t anet_backend_blas_mul_mat_work_size(const struct anet_tensor * dst) {
+    const struct anet_tensor * src0 = dst->src[0];
+
+    return src0->type == ANET_TYPE_F32 ? 0 : anet_nelements(src0)*sizeof(float);
+}
+
 static void anet_backend_blas_mul_mat(anet_backend_blas_context * ctx, struct anet_tensor * dst) {
     const struct anet_tensor * src0 = dst->src[0];
     const struct anet_tensor * src1 = dst->src[1];
@@ -88,7 +95,7 @@ static void anet_backend_blas_mul_mat(anet_backend_blas_context * ctx, struct an
     const int64_t r3 = ne13/ne03;
 
     const int64_t ne_plane      = ne01*ne00;
-    const size_t  desired_wsize = type == ANET_TYPE_F32 ? 0 : ne03*ne02*ne_plane*sizeof(float);
+    const size_t  desired_wsize = anet_backend_blas_mul_mat_work_size(dst);
 
     if (ctx->work_size < desired_wsize) {
         ctx->work_data.reset(new char[desired_wsize]);
@@ -296,6 +303,19 @@ static enum anet_status anet_backend_blas_graph_compute(anet_backend_t backend, 
     }
 
     return ANET_STATUS_SUCCESS;
+
+    ANET_UNUSED(backend);
+}
+
+static size_t anet_backend_blas_graph_work_size(anet_backend_t backend, const struct anet_cgraph * cgraph) {
+    size_t work_size = 0;
+    for (int i = 0; i < cgraph->n_nodes; i++) {
+        const struct anet_tensor * node = cgraph->nodes[i];
+        if (node->op == ANET_OP_MUL_MAT && (node->flags & ANET_TENSOR_FLAG_COMPUTE) != 0) {
+            work_size = std::max(work_size, anet_backend_blas_mul_mat_work_size(node));
+        }
+    }
+    return work_size;
 
     ANET_UNUSED(backend);
 }
@@ -571,6 +591,10 @@ static anet_backend_dev_t anet_backend_blas_reg_get_device(anet_backend_reg_t re
 static void * anet_backend_blas_get_proc_address(anet_backend_reg_t reg, const char * name) {
     if (std::strcmp(name, "anet_backend_set_n_threads") == 0) {
         return (void *)anet_backend_blas_set_n_threads;
+    }
+    if (std::strcmp(name, "anet_backend_graph_work_size") == 0) {
+        anet_backend_graph_work_size_t fct = anet_backend_blas_graph_work_size;
+        return (void *)fct;
     }
     return NULL;
 
