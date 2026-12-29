@@ -17537,8 +17537,8 @@ static void anet_backend_vk_host_buffer_free_buffer(anet_backend_buffer_t buffer
 static anet_backend_buffer_t anet_backend_vk_host_buffer_type_alloc_buffer(anet_backend_buffer_type_t buft, size_t size) {
     VK_LOG_MEMORY("anet_backend_vk_host_buffer_type_alloc_buffer(" << size << ")");
 
-    size += 32;  // Behave like the CPU buffer type
-    void * ptr = anet_vk_host_malloc(size);
+    // Room to align in, as the CPU buffer type has. It is not part of the buffer's size: a dry run is told the size that is asked for, and a real buffer must not be larger
+    void * ptr = anet_vk_host_malloc(size + 32);
     if (ptr == nullptr) {
         ANET_LOG_WARN("anet_vulkan: Failed to allocate pinned memory\n");
         // fallback to cpu buffer
