@@ -1,5 +1,5 @@
 #pragma once
-#include "common.cuh"
+#include "common-context.cuh"
 
 #define CUDA_NEG_BLOCK_SIZE 256
 #define CUDA_STEP_BLOCK_SIZE 256
@@ -83,6 +83,8 @@ void anet_cuda_op_swiglu(anet_backend_cuda_context & ctx, anet_tensor * dst);
 
 void anet_cuda_op_swiglu_oai(anet_backend_cuda_context & ctx, anet_tensor * dst);
 
+void anet_cuda_op_swiglu_clamp(anet_backend_cuda_context & ctx, anet_tensor * dst);
+
 void anet_cuda_op_geglu_erf(anet_backend_cuda_context & ctx, anet_tensor * dst);
 
 void anet_cuda_op_geglu_quick(anet_backend_cuda_context & ctx, anet_tensor * dst);
@@ -111,4 +113,26 @@ __device__ __forceinline__ float anet_cuda_op_swiglu_oai_single(float x, float g
     float out_glu = x / (1.0f + expf(-x * alpha));
     out_glu = out_glu * (1.0f + g);
     return out_glu;
+}
+
+__device__ __forceinline__ float anet_cuda_op_swiglu_clamp_single(float gate, float up, float limit) {
+    gate = fminf(gate, limit);
+    up = fmaxf(fminf(up, limit), -limit);
+
+    return anet_cuda_op_silu_single(gate) * up;
+}
+
+__device__ __forceinline__ float anet_cuda_op_glu_single(anet_glu_op op, float gate, float up, float limit) {
+    switch (op) {
+        case ANET_GLU_OP_SWIGLU:
+            return up * anet_cuda_op_silu_single(gate);
+        case ANET_GLU_OP_GEGLU:
+            return up * anet_cuda_op_gelu_single(gate);
+        case ANET_GLU_OP_SWIGLU_OAI:
+            return anet_cuda_op_swiglu_oai_single(gate, up);
+        case ANET_GLU_OP_SWIGLU_CLAMP:
+            return anet_cuda_op_swiglu_clamp_single(gate, up, limit);
+        default:
+            return up * gate;
+    }
 }

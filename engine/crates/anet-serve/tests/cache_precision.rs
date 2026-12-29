@@ -174,8 +174,12 @@ async fn a_load_makes_the_cache_its_listing_named() {
             panic!("{cache_bytes:?}");
         };
         assert_eq!(full, automatic);
-        // A cell is 34 bytes for 32 values against 64 (KVC-5).
-        assert_eq!(eight_bit * 64, full * 34);
+        // A cell is 34 bytes for 32 values against 64 (KVC-5). Beside the
+        // cells each layer of the test model has a table of 128 by 128
+        // values that turns its keys, and one of 64 by 64 for its values.
+        const LAYERS: u64 = 28;
+        const TABLES: u64 = LAYERS * 4 * (128 * 128 + 64 * 64);
+        assert_eq!((eight_bit - TABLES) * 64, full * 34);
     }
 }
 

@@ -28,6 +28,10 @@ void lm_model_qwen3::load_arch_tensors(lm_model_loader &) {
     // output rerank head
     cls_out = create_tensor(tn(LLM_TENSOR_CLS_OUT, "weight"), {n_embd, hparams.n_cls_out}, TENSOR_NOT_REQUIRED);
 
+    // output embedding projection
+    dense_2_out_layers   = create_tensor(tn(LLM_TENSOR_DENSE_2_OUT, "weight"), {n_embd, hparams.n_embd_out()}, TENSOR_NOT_REQUIRED);
+    dense_2_out_layers_b = create_tensor(tn(LLM_TENSOR_DENSE_2_OUT, "bias"),   {hparams.n_embd_out()        }, TENSOR_NOT_REQUIRED);
+
     for (int i = 0; i < n_layer; ++i) {
         auto & layer = layers[i];
 
@@ -47,10 +51,20 @@ void lm_model_qwen3::load_arch_tensors(lm_model_loader &) {
 }
 
 std::unique_ptr<llm_graph_context> lm_model_qwen3::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+    return std::make_unique<graph>(params);
 }
 
-lm_model_qwen3::graph::graph(const lm_model & model, const llm_graph_params & params) : llm_graph_context(params) {
+lm_model_qwen3::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
+    anet_tensor * cur = build_backbone();
+
+    // lm_head
+    cur = build_lora_mm(model.output, cur);
+
+    cb(cur, "result_output", -1);
+    res->t_logits = cur;
+}
+
+anet_tensor * lm_model_qwen3::graph::build_backbone() {
     const int64_t n_embd_head = hparams.n_embd_head_v();
 
     ANET_ASSERT(n_embd_head == hparams.n_embd_head_k());
@@ -64,7 +78,9 @@ lm_model_qwen3::graph::graph(const lm_model & model, const llm_graph_params & pa
     // inp_pos - contains the positions
     anet_tensor * inp_pos = build_inp_pos();
 
-    auto * inp_attn = build_attn_inp_kv();
+    const bool has_swa = hparams.is_swa_any();
+    llm_graph_input_attn_kv      * inp_attn      = has_swa ? nullptr : build_attn_inp_kv();
+    llm_graph_input_attn_kv_iswa * inp_attn_iswa = has_swa ? build_attn_inp_kv_iswa() : nullptr;
 
     anet_tensor * inp_out_ids = build_inp_out_ids();
 
@@ -88,28 +104,24 @@ lm_model_qwen3::graph::graph(const lm_model & model, const llm_graph_params & pa
             Qcur = build_norm(Qcur, model.layers[il].attn_q_norm, NULL, LLM_NORM_RMS, il);
             cb(Qcur, "Qcur_normed", il);
 
-            Qcur = anet_rope_ext(
-                    ctx0, Qcur, inp_pos, nullptr,
-                    n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                    ext_factor, attn_factor, beta_fast, beta_slow
-                    );
+            Qcur = build_rope(Qcur, inp_pos, il);
 
             Kcur = build_norm(Kcur, model.layers[il].attn_k_norm, NULL, LLM_NORM_RMS, il);
             cb(Kcur, "Kcur_normed", il);
 
-            Kcur = anet_rope_ext(
-                    ctx0, Kcur, inp_pos, nullptr,
-                    n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                    ext_factor, attn_factor, beta_fast, beta_slow
-                    );
+            Kcur = build_rope(Kcur, inp_pos, il);
 
             cb(Qcur, "Qcur", il);
             cb(Kcur, "Kcur", il);
             cb(Vcur, "Vcur", il);
 
-            cur = build_attn(inp_attn,
-                    model.layers[il].wo, model.layers[il].wo_b, model.layers[il].wo_s,
-                    Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
+            cur = has_swa
+                ? build_attn(inp_attn_iswa,
+                        model.layers[il].wo, model.layers[il].wo_b,
+                        Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il)
+                : build_attn(inp_attn,
+                        model.layers[il].wo, model.layers[il].wo_b,
+                        Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
         }
         if (il == n_layer - 1 && inp_out_ids) {
             cur   = anet_get_rows(ctx0,   cur, inp_out_ids);
@@ -125,9 +137,9 @@ lm_model_qwen3::graph::graph(const lm_model & model, const llm_graph_params & pa
         cb(cur, "ffn_norm", il);
 
         cur = build_ffn(cur,
-                model.layers[il].ffn_up,   NULL, model.layers[il].ffn_up_s,
-                model.layers[il].ffn_gate, NULL, model.layers[il].ffn_gate_s,
-                model.layers[il].ffn_down, NULL, model.layers[il].ffn_down_s,
+                model.layers[il].ffn_up,   NULL,
+                model.layers[il].ffn_gate, NULL,
+                model.layers[il].ffn_down, NULL,
                 NULL,
                 LLM_FFN_SILU, LLM_FFN_PAR, il);
         cb(cur, "ffn_out", il);
@@ -149,13 +161,5 @@ lm_model_qwen3::graph::graph(const lm_model & model, const llm_graph_params & pa
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    if (cparams.gives_vocabulary_scores()) {
-        // lm_head
-        cur = build_lora_mm(model.output, cur, model.output_s);
-
-        cb(cur, "result_output", -1);
-        res->t_logits = cur;
-    }
-
-    anet_build_forward_expand(gf, cur);
+    return cur;
 }

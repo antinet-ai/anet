@@ -12,6 +12,7 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <random>
 #include <unordered_map>
 #include <vector>
 
@@ -121,13 +122,20 @@ struct common_sampler {
 
     lm_token_data_array cur_p;
 
+    // for rejection sampling; independent of the draft, or the target distribution is not preserved
+    std::mt19937 rng;
+
+    // k of the chain's top-k when every sampler before it is a no-op, else 0
+    int32_t k_first = 0;
+
     void reset() {
         prev.clear();
 
         lm_sampler_reset(chain);
     }
 
-    void set_logits(struct lm_context * ctx, int idx) {
+    // top_k > 0: the first sampler that changes the candidates is a top-k with this k, so the logits it drops can be left out
+    void set_logits(struct lm_context * ctx, int idx, int32_t top_k) {
         const float *       sampled_probs  = lm_get_sampled_probs_ith     (ctx, idx);
         const float *       sampled_logits = lm_get_sampled_logits_ith    (ctx, idx);
         const lm_token * sampled_ids    = lm_get_sampled_candidates_ith(ctx, idx);
@@ -152,9 +160,11 @@ struct common_sampler {
         } else {
             const auto * logits = lm_get_logits_ith(ctx, idx);
             ANET_ASSERT(logits != nullptr);
-            cur.resize(n_vocab);
-            for (lm_token token_id = 0; token_id < n_vocab; token_id++) {
-                cur[token_id] = lm_token_data{token_id, logits[token_id], 0.0f};
+            if (!common_sampler_top_k_logits(logits, n_vocab, top_k, cur)) {
+                cur.resize(n_vocab);
+                for (lm_token token_id = 0; token_id < n_vocab; token_id++) {
+                    cur[token_id] = lm_token_data{token_id, logits[token_id], 0.0f};
+                }
             }
         }
 
@@ -184,9 +194,28 @@ std::string common_params_sampling::print() const {
     return std::string(result);
 }
 
-struct common_sampler * common_sampler_init(const struct lm_model * model, struct common_params_sampling & params) {
+struct common_sampler * common_sampler_init(
+        const struct lm_model * model,
+        struct common_params_sampling & params) {
+    if (!std::isfinite(params.penalty_repeat) ||
+        params.penalty_repeat <= 0.0f ||
+        !std::isfinite(1.0f/params.penalty_repeat)) {
+        throw std::invalid_argument("penalty_repeat must be finite and greater than 0");
+    }
+    if (!std::isfinite(params.penalty_freq)) {
+        throw std::invalid_argument("penalty_freq must be finite");
+    }
+    if (!std::isfinite(params.penalty_present)) {
+        throw std::invalid_argument("penalty_present must be finite");
+    }
     const lm_vocab * vocab = lm_model_get_vocab(model);
-
+    if (!common_grammar_value(params.grammar).empty()) {
+        for (const auto & b : params.logit_bias) {
+            if (b.bias == -INFINITY && lm_vocab_is_eog(vocab, b.token)) {
+                throw std::invalid_argument("EOG tokens cannot be banned when a grammar is set");
+            }
+        }
+    }
     lm_sampler_chain_params lparams = lm_sampler_chain_default_params();
 
     lparams.no_perf = params.no_perf;
@@ -196,13 +225,14 @@ struct common_sampler * common_sampler_init(const struct lm_model * model, struc
     lm_sampler * chain = lm_sampler_chain_init(lparams);
 
     std::vector<lm_sampler *> samplers;
+    lm_sampler * smpl_top_k = nullptr;
 
     const std::string & grammar_str = common_grammar_value(params.grammar);
     if (grammar_str.compare(0, 11, "%llguidance") == 0) {
 #ifdef LM_USE_LLGUIDANCE
         grmr = lm_sampler_init_llg(vocab, "lark", grammar_str.c_str());
 #else
-        ANET_ABORT("llguidance (cmake -DLM_LLGUIDANCE=ON) is not enabled");
+        throw std::runtime_error("failed to parse grammar: llguidance is not enabled");
 #endif // LM_USE_LLGUIDANCE
     } else {
         std::vector<std::string> trigger_patterns;
@@ -239,7 +269,8 @@ struct common_sampler * common_sampler_init(const struct lm_model * model, struc
                     break;
                 }
                 default:
-                    ANET_ASSERT(false && "unknown trigger type");
+                    throw std::runtime_error(
+                        "unknown grammar trigger type: " + std::to_string(trigger.type));
             }
         }
 
@@ -338,11 +369,12 @@ struct common_sampler * common_sampler_init(const struct lm_model * model, struc
                         for (const auto & str : params.dry_sequence_breakers) {
                             c_breakers.push_back(str.c_str());
                         }
-                        samplers.push_back(lm_sampler_init_dry(vocab, lm_model_n_ctx_train(model), params.dry_multiplier, params.dry_base, params.dry_allowed_length, params.dry_penalty_last_n, c_breakers.data(), c_breakers.size()));
+                        samplers.push_back(lm_sampler_init_dry(vocab, params.dry_multiplier, params.dry_base, params.dry_allowed_length, params.dry_penalty_last_n, c_breakers.data(), c_breakers.size()));
                     }
                     break;
                 case COMMON_SAMPLER_TYPE_TOP_K:
                     samplers.push_back(lm_sampler_init_top_k(params.top_k));
+                    smpl_top_k = samplers.back();
                     break;
                 case COMMON_SAMPLER_TYPE_TOP_P:
                     samplers.push_back(lm_sampler_init_top_p(params.top_p, params.min_keep));
@@ -366,7 +398,7 @@ struct common_sampler * common_sampler_init(const struct lm_model * model, struc
                     samplers.push_back(lm_sampler_init_infill(vocab));
                     break;
                 case COMMON_SAMPLER_TYPE_PENALTIES:
-                    samplers.push_back(lm_sampler_init_penalties(params.penalty_last_n, params.penalty_repeat, params.penalty_freq, params.penalty_present));
+                    samplers.push_back(lm_sampler_init_penalties(lm_vocab_n_tokens(vocab), params.penalty_last_n, params.penalty_repeat, params.penalty_freq, params.penalty_present));
                     break;
                 case COMMON_SAMPLER_TYPE_ADAPTIVE_P:
                     // the `adaptive-p` sampler is like `dist` and `mirostat` in that it selects
@@ -383,8 +415,11 @@ struct common_sampler * common_sampler_init(const struct lm_model * model, struc
             // only if user explicitly included adaptive-p sampler
             samplers.push_back(lm_sampler_init_adaptive_p(params.adaptive_target, params.adaptive_decay, params.seed));
         } else {
-            // default: sample from distribution
-            samplers.push_back(lm_sampler_init_dist(params.seed));
+            // Keep distribution sampling when callers request probabilities.
+            const bool greedy = params.n_probs == 0 && !params.samplers.empty() &&
+                ((params.samplers.back() == COMMON_SAMPLER_TYPE_TEMPERATURE && params.temp == 0.0f && params.dynatemp_range == 0.0f) ||
+                 (params.samplers.back() == COMMON_SAMPLER_TYPE_TOP_K && params.top_k == 1));
+            samplers.push_back(greedy ? lm_sampler_init_greedy() : lm_sampler_init_dist(params.seed));
         }
     } else if (params.mirostat == 1) {
         samplers.push_back(lm_sampler_init_temp(params.temp));
@@ -412,6 +447,20 @@ struct common_sampler * common_sampler_init(const struct lm_model * model, struc
         params.backend_sampling = false;
     }
 
+    // "?"-named samplers come from lm_sampler_init_empty and do not change the candidates
+    int32_t k_first = 0;
+    if (smpl_top_k && params.top_k > 0 && !params.backend_sampling) {
+        for (const auto * smpl : samplers) {
+            if (smpl == smpl_top_k) {
+                k_first = params.top_k;
+                break;
+            }
+            if (lm_sampler_name(smpl)[0] != '?') {
+                break;
+            }
+        }
+    }
+
     auto * result = new common_sampler {
         /* .params  = */ params,
         /* .grmr    = */ grmr,
@@ -420,6 +469,9 @@ struct common_sampler * common_sampler_init(const struct lm_model * model, struc
         /* .prev    = */ ring_buffer<lm_token>(std::max(32, params.n_prev)),
         /* .cur     = */ {},
         /* .cur_p   = */ {},
+        // mix it, the chain and the draft are seeded from this one too
+        /* .rng     = */ std::mt19937(lm_sampler_get_seed(chain) ^ 0x9e3779b9u),
+        /* .k_first = */ k_first,
     };
 
     return result;
@@ -503,7 +555,31 @@ struct common_sampler * common_sampler_clone(common_sampler * gsmpl) {
         /* .prev    = */ gsmpl->prev,
         /* .cur     = */ gsmpl->cur,
         /* .cur_p   = */ gsmpl->cur_p,
+        /* .rng     = */ gsmpl->rng,
+        /* .k_first = */ gsmpl->k_first,
     };
+}
+
+void common_sampler_copy(const common_sampler * src, common_sampler * dst) {
+    if (!src || !dst || src == dst) {
+        return;
+    }
+
+    ANET_ASSERT((src->grmr == nullptr) == (dst->grmr == nullptr));
+    ANET_ASSERT((src->rbudget == nullptr) == (dst->rbudget == nullptr));
+
+    lm_sampler_copy(src->grmr,    dst->grmr);
+    lm_sampler_copy(src->rbudget, dst->rbudget);
+    lm_sampler_copy(src->chain,   dst->chain);
+
+    dst->params     = src->params;
+    dst->prev       = src->prev;
+    dst->cur        = src->cur;
+    dst->cur_p      = src->cur_p;
+    dst->cur_p.data = src->cur_p.data ? dst->cur.data() : nullptr; // re-point to dst's buffer
+    dst->rng        = src->rng;
+    dst->k_first    = src->k_first;
+    dst->t_total_us = src->t_total_us;
 }
 
 void common_perf_print(const struct lm_context * ctx, const struct common_sampler * gsmpl) {
@@ -546,6 +622,7 @@ void common_perf_print(const struct lm_context * ctx, const struct common_sample
         LOG_INF("%s:       total time = %10.2f ms / %5d tokens\n", __func__, (t_end_ms - data.t_start_ms), (data.n_p_eval + data.n_eval));
         LOG_INF("%s: unaccounted time = %10.2f ms / %5.1f %%      (total - sampling - prompt eval - eval) / (total)\n", __func__, t_unacc_ms, t_unacc_pc);
         LOG_INF("%s:    graphs reused = %10d\n", __func__, data.n_reused);
+        LOG_INF("%s:   graph reallocs = %10d    / %5d        (same size) / (changed size)\n", __func__, data.n_reallocs_same, data.n_reallocs_diff);
 
         common_memory_breakdown_print(ctx);
     }
@@ -572,7 +649,11 @@ lm_token common_sampler_sample(struct common_sampler * gsmpl, struct lm_context 
     auto & chain = gsmpl->chain;
     auto & cur_p = gsmpl->cur_p; // initialized by set_logits
 
-    gsmpl->set_logits(ctx, idx);
+    // the reasoning budget changes logits only while forcing, the grammar only when applied first
+    const bool use_top_k = common_reasoning_budget_get_state(rbudget) != REASONING_BUDGET_FORCING &&
+                           !(grammar_first && grammar_should_apply(gsmpl));
+
+    gsmpl->set_logits(ctx, idx, use_top_k ? gsmpl->k_first : 0);
 
     // Check if a backend sampler has already sampled a token in which case we
     // return that token id directly.
@@ -626,7 +707,8 @@ lm_token common_sampler_sample(struct common_sampler * gsmpl, struct lm_context 
 
     // resampling:
     // if the token is not valid, sample again, but first apply the grammar sampler and then the sampling chain
-    gsmpl->set_logits(ctx, idx);
+    // the grammar changes the logits before the chain, so it needs all of them
+    gsmpl->set_logits(ctx, idx, 0);
 
     lm_sampler_apply(rbudget,  &cur_p);
 
@@ -649,6 +731,8 @@ std::vector<lm_token> common_sampler_sample_and_accept_n(struct common_sampler *
     std::vector<lm_token> result;
     result.reserve(idxs.size());
 
+    const lm_vocab * vocab = lm_model_get_vocab(lm_get_model(ctx));
+
     size_t i = 0;
     for (; i < draft.size(); i++) {
         const lm_token id = common_sampler_sample(gsmpl, ctx, idxs[i], grammar_first);
@@ -657,9 +741,129 @@ std::vector<lm_token> common_sampler_sample_and_accept_n(struct common_sampler *
 
         result.push_back(id);
 
-        if (draft[i] != id) {
+        // do not accept draft tokens after an EOG - they are not output but would stay in the context
+        // on replay the last token is from the target and can be EOG, so a trailing EOG is still accepted
+        if (draft[i] != id || (lm_vocab_is_eog(vocab, id) && i + 1 < draft.size())) {
             break;
         }
+    }
+
+    if (i == draft.size()) {
+        const lm_token id = common_sampler_sample(gsmpl, ctx, idxs[i], grammar_first);
+
+        common_sampler_accept(gsmpl, id, true);
+
+        result.push_back(id);
+    }
+
+    return result;
+}
+
+static float prob_of(const lm_token_data * data, size_t n, lm_token id) {
+    for (size_t k = 0; k < n; ++k) {
+        if (data[k].id == id) {
+            return data[k].p;
+        }
+    }
+    return 0.0f;
+}
+
+// Accept a drafted token with probability min(1, p/q), else draw from norm(max(0, p - q)).
+// Preserves the target distribution exactly, and accepts more often than matching does when the
+// draft samples instead of taking its argmax.
+std::vector<lm_token> common_sampler_sample_and_accept_n_rejection(struct common_sampler * gsmpl, struct lm_context * ctx, const std::vector<int> & idxs, const lm_tokens & draft, const std::vector<std::vector<lm_token_data>> & draft_q, bool grammar_first) {
+    ANET_ASSERT(idxs.size()    == draft.size() + 1 && "idxs.size() must be draft.size() + 1");
+    ANET_ASSERT(draft_q.size() == draft.size() && "draft_q must have one entry per draft token");
+
+    std::vector<lm_token> result;
+    result.reserve(idxs.size());
+
+    // draws come from the sampler's own stream, so they stay independent of what was drafted
+    std::uniform_real_distribution<float> uni(0.0f, 1.0f);
+
+    std::vector<lm_token_data> residual;
+
+    std::vector<lm_token_data> cand; // candidate array masked by the grammar, if there is one
+
+    size_t i = 0;
+    for (; i < draft.size(); i++) {
+        // leaves the target distribution in the candidate array
+        const lm_token id_tgt = common_sampler_sample(gsmpl, ctx, idxs[i], grammar_first);
+
+        const auto * cur_p = common_sampler_get_candidates(gsmpl, true);
+        const auto & q     = draft_q[i];
+
+        const bool masked = !grammar_first && grammar_should_apply(gsmpl);
+        if (masked) {
+            cand.assign(cur_p->data, cur_p->data + cur_p->size);
+            lm_token_data_array arr = { cand.data(), cand.size(), -1, false };
+            lm_sampler_apply(gsmpl->grmr, &arr);
+        }
+
+        // a candidate the grammar rejects carries no probability, whatever the target thinks
+        auto p_raw = [&](size_t k) {
+            return masked && cand[k].logit == -INFINITY ? 0.0f : cur_p->data[k].p;
+        };
+
+        // masking drops probability mass, so rescale what is left or the residual is over-weighted
+        float p_sum = 0.0f;
+        if (masked) {
+            for (size_t k = 0; k < cur_p->size; ++k) {
+                p_sum += p_raw(k);
+            }
+        }
+
+        const float p_norm = masked && p_sum > 0.0f ? 1.0f/p_sum : 1.0f;
+
+        auto p_of = [&](size_t k) {
+            return p_raw(k)*p_norm;
+        };
+
+        // q_x is never 0 for a token the draft produced, but guard the divide
+        const float q_x = prob_of(q.data(), q.size(), draft[i]);
+
+        float p_x = 0.0f;
+        for (size_t k = 0; k < cur_p->size; ++k) {
+            if (cur_p->data[k].id == draft[i]) {
+                p_x = p_of(k);
+                break;
+            }
+        }
+
+        if (q_x > 0.0f && (p_x >= q_x || uni(gsmpl->rng) < p_x / q_x)) {
+            common_sampler_accept(gsmpl, draft[i], true);
+            result.push_back(draft[i]);
+            continue;
+        }
+
+        // rejected: tokens outside q's support keep all of p
+        residual.clear();
+        float sum = 0.0f;
+        for (size_t k = 0; k < cur_p->size; ++k) {
+            const float r = p_of(k) - prob_of(q.data(), q.size(), cur_p->data[k].id);
+            if (r > 0.0f) {
+                residual.push_back({ cur_p->data[k].id, 0.0f, r });
+                sum += r;
+            }
+        }
+
+        lm_token id = id_tgt;
+        if (sum > 0.0f) {
+            float u = uni(gsmpl->rng) * sum;
+            id = residual.back().id;
+            for (const auto & e : residual) {
+                u -= e.p;
+                if (u <= 0.0f) {
+                    id = e.id;
+                    break;
+                }
+            }
+        }
+
+        common_sampler_accept(gsmpl, id, true);
+        result.push_back(id);
+
+        break;
     }
 
     if (i == draft.size()) {
@@ -725,6 +929,68 @@ lm_token_data_array * common_sampler_get_candidates(struct common_sampler * gsmp
 
 lm_token common_sampler_last(const struct common_sampler * gsmpl) {
     return gsmpl->prev.rat(0);
+}
+
+bool common_sampler_top_k_logits(const float * logits, int32_t n_vocab, int32_t k, std::vector<lm_token_data> & out) {
+    constexpr int32_t k_max = 128;
+
+    // an insertion moves up to k values, so a large k is left to lm_sampler_top_k
+    if (k < 1 || k > k_max || k >= n_vocab) {
+        return false;
+    }
+
+    // the k largest logits so far, in descending order
+    float top[k_max];
+
+    out.clear();
+
+    // insert into the sorted top[0, n), top[n] is overwritten
+    const auto insert = [&](int32_t n, int32_t id, float v) {
+        int32_t j = n;
+        for (; j > 0 && top[j - 1] < v; --j) {
+            top[j] = top[j - 1];
+        }
+        top[j] = v;
+        out.push_back({ id, v, 0.0f });
+    };
+
+    for (int32_t i = 0; i < k; ++i) {
+        if (std::isnan(logits[i])) {
+            return false;
+        }
+        insert(i, i, logits[i]);
+    }
+
+    // std::partial_sort in lm_sampler_top_k skips each logit that is not above the k-th largest before it, so leave those out
+    float thr = top[k - 1];
+
+    // most blocks have no logit above thr: check a whole block before the per-element loop
+    constexpr int32_t nb = 64;
+
+    for (int32_t i = k; i < n_vocab; i += nb) {
+        const int32_t ie = std::min(i + nb, n_vocab);
+
+        int hit = 0;
+        for (int32_t j = i; j < ie; ++j) {
+            hit |= !(logits[j] <= thr);
+        }
+        if (!hit) {
+            continue;
+        }
+
+        for (int32_t j = i; j < ie; ++j) {
+            const float v = logits[j];
+            if (std::isnan(v)) {
+                return false;
+            }
+            if (v > thr) {
+                insert(k - 1, j, v);
+                thr = top[k - 1];
+            }
+        }
+    }
+
+    return true;
 }
 
 std::string common_sampler_print(const struct common_sampler * gsmpl) {
@@ -884,4 +1150,42 @@ std::vector<common_sampler_type> common_sampler_types_from_chars(const std::stri
     }
 
     return samplers;
+}
+
+void common_sampling_add_preserved_tokens(common_params_sampling & sampling, const lm_vocab * vocab, const std::vector<std::string> & tokens) {
+    ANET_ASSERT(vocab != nullptr);
+    for (const auto & t : tokens) {
+        auto ids = common_tokenize(vocab, t, false, true);
+        if (ids.size() == 1) {
+            sampling.preserved_tokens.insert(ids[0]);
+        }
+    }
+}
+
+void common_sampling_add_grammar_triggers(common_params_sampling & sampling, const lm_vocab * vocab, std::vector<common_grammar_trigger> triggers) {
+    ANET_ASSERT(vocab != nullptr);
+    for (auto & trigger : triggers) {
+        if (trigger.type == COMMON_GRAMMAR_TRIGGER_TYPE_WORD) {
+            const auto & word = trigger.value;
+            auto ids = common_tokenize(vocab, word, false, true);
+            if (ids.size() == 1) {
+                auto token = ids[0];
+                if (std::find(sampling.preserved_tokens.begin(), sampling.preserved_tokens.end(), (lm_token) token) == sampling.preserved_tokens.end()) {
+                    throw std::runtime_error("Grammar trigger word should be marked as preserved token: " + word);
+                }
+                common_grammar_trigger token_trigger;
+                token_trigger.type  = COMMON_GRAMMAR_TRIGGER_TYPE_TOKEN;
+                token_trigger.value = word;
+                token_trigger.token = token;
+                sampling.grammar_triggers.push_back(std::move(token_trigger));
+            } else {
+                sampling.grammar_triggers.push_back({COMMON_GRAMMAR_TRIGGER_TYPE_WORD, word});
+            }
+        } else {
+            sampling.grammar_triggers.push_back(std::move(trigger));
+        }
+    }
+    if (sampling.grammar_lazy && sampling.grammar_triggers.empty()) {
+        throw std::runtime_error("Error: no triggers set for lazy grammar!");
+    }
 }

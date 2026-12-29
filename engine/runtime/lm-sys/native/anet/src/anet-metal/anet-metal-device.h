@@ -109,6 +109,8 @@ struct anet_metal_pipeline_with_params anet_metal_library_compile_pipeline(anet_
 
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_base              (anet_metal_library_t lib, enum anet_op op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_cpy               (anet_metal_library_t lib, enum anet_type tsrc, enum anet_type tdst);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_cpy_transpose     (anet_metal_library_t lib, enum anet_type tsrc, enum anet_type tdst);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mat_scale     (anet_metal_library_t lib);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_pool_1d           (anet_metal_library_t lib, const struct anet_tensor * op, enum anet_op_pool op_pool);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_pool_2d           (anet_metal_library_t lib, const struct anet_tensor * op, enum anet_op_pool op_pool);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_get_rows          (anet_metal_library_t lib, enum anet_type tsrc);
@@ -117,6 +119,7 @@ struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_diag     
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_repeat            (anet_metal_library_t lib, enum anet_type tsrc);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_concat            (anet_metal_library_t lib, enum anet_type tsrc);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_unary             (anet_metal_library_t lib, const struct anet_tensor * op);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_silu_back         (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_glu               (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_sum               (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_sum_rows          (anet_metal_library_t lib, const struct anet_tensor * op);
@@ -124,29 +127,43 @@ struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_cumsum_bl
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_cumsum_add        (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_tri               (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_soft_max          (anet_metal_library_t lib, const struct anet_tensor * op);
-struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_conv          (anet_metal_library_t lib, const struct anet_tensor * op);
-struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_conv_batched  (anet_metal_library_t lib, const struct anet_tensor * op, int ssm_conv_bs);
-struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_scan          (anet_metal_library_t lib, const struct anet_tensor * op);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_lightning_indexer (anet_metal_library_t lib, const struct anet_tensor * op);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_top_k_mask        (anet_metal_library_t lib, const struct anet_tensor * op, bool fill, bool has_score, bool has_blocks, bool has_extra, bool vec);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_dsv4_hc           (anet_metal_library_t lib, const struct anet_tensor * op);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_conv          (anet_metal_library_t lib, const struct anet_tensor * op, int32_t nc, bool use_silu);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_conv_batched  (anet_metal_library_t lib, const struct anet_tensor * op, int ssm_conv_bs, int32_t nc, bool use_silu);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_scan          (anet_metal_library_t lib, const struct anet_tensor * op, bool tail);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_scan_ssd_mma  (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_rwkv              (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_gated_delta_net   (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_solve_tri         (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv_ext        (anet_metal_library_t lib, const struct anet_tensor * op, int nsg, int nxpsg, int r1ptg);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv_mma        (anet_metal_library_t lib, const struct anet_tensor * op, int nsg, int nt, int rt, bool add);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv_mma_auto   (anet_metal_library_t lib, const struct anet_tensor * op, bool add);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mm            (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv            (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mm_id_map0    (anet_metal_library_t lib, int ne02, int ne20);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mm_id_zero    (anet_metal_library_t lib);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mm_id         (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv_id         (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_argmax            (anet_metal_library_t lib, const struct anet_tensor * op);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_argmax_part       (anet_metal_library_t lib);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_argmax_final      (anet_metal_library_t lib);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_argsort           (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_argsort_merge     (anet_metal_library_t lib, const struct anet_tensor * op);
-struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_fwht              (anet_metal_library_t lib, int n);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_fwht              (anet_metal_library_t lib, int n, enum anet_type tsrc);
+
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_top_k             (anet_metal_library_t lib, const struct anet_tensor * op);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_top_k_radix       (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_top_k_merge       (anet_metal_library_t lib, const struct anet_tensor * op);
-struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_bin               (anet_metal_library_t lib, const struct anet_tensor * op, int32_t n_fuse );
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_topk_moe          (anet_metal_library_t lib, int32_t n_expert, int32_t top_k, bool with_norm, int32_t gating, bool pbias);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_moe_reduce        (anet_metal_library_t lib, int32_t n_expert_used);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_bin               (anet_metal_library_t lib, const struct anet_tensor * op, int32_t n_fuse);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_bin_one           (anet_metal_library_t lib, enum anet_op op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_l2_norm           (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_group_norm        (anet_metal_library_t lib, const struct anet_tensor * op);
-struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_norm              (anet_metal_library_t lib, const struct anet_tensor * op, int32_t n_fuse);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_norm              (anet_metal_library_t lib, const struct anet_tensor * op, int32_t n_fuse, enum anet_type add_type);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_norm_scale        (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_rope              (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_im2col            (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_conv_transpose_1d (anet_metal_library_t lib, const struct anet_tensor * op);
@@ -154,6 +171,8 @@ struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_conv_tran
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_col2im_1d         (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_snake             (anet_metal_library_t lib, enum anet_type type);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_conv_2d           (anet_metal_library_t lib, const struct anet_tensor * op);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_conv_2d_mm        (anet_metal_library_t lib, const struct anet_tensor * op);
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_conv_2d_mm_reduce (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_conv_2d_dw        (anet_metal_library_t lib, const struct anet_tensor * op, bool tiled);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_conv_3d           (anet_metal_library_t lib, const struct anet_tensor * op);
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_upscale           (anet_metal_library_t lib, const struct anet_tensor * op);
@@ -171,13 +190,27 @@ struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_att
         anet_metal_library_t lib,
         const struct anet_tensor * op,
         bool    has_mask,
+        bool    has_rows,
         int32_t ncpsg);
+
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_kv_f16(
+        anet_metal_library_t lib,
+        const struct anet_tensor * op);
 
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_blk(
         anet_metal_library_t lib,
         const struct anet_tensor * op,
         int32_t nqptg,
         int32_t ncpsg);
+
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_tensor(
+        anet_metal_library_t lib,
+        const struct anet_tensor * op,
+        bool has_mask,
+        bool has_sinks,
+        bool has_bias,
+        bool has_scap,
+        enum anet_type kv_type);
 
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext(
         anet_metal_library_t lib,
@@ -187,7 +220,19 @@ struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_att
         bool    has_bias,
         bool    has_scap,
         bool    has_kvpad,
-        int32_t nsg);
+        int32_t nsg,
+        enum anet_type kv_type,
+        int32_t ns10,
+        int32_t ns20);
+
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_rows(
+        anet_metal_library_t lib,
+        const struct anet_tensor * op,
+        enum anet_type kv_type);
+
+struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_vec_idx(
+        anet_metal_library_t lib,
+        const struct anet_tensor * op);
 
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_vec(
         anet_metal_library_t lib,
@@ -197,8 +242,15 @@ struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_att
         bool    has_bias,
         bool    has_scap,
         bool    has_kvpad,
+        bool    has_sparse,
+        bool    has_rows,
+        int32_t nqpsg,
+        int32_t ne,
         int32_t nsg,
-        int32_t nwg);
+        int32_t nwg,
+        enum anet_type kv_type,
+        int32_t ns10,
+        int32_t ns20);
 
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_vec_reduce(
         anet_metal_library_t lib,
@@ -242,10 +294,15 @@ enum anet_metal_device_id {
     ANET_METAL_DEVICE_M5_PRO,
     ANET_METAL_DEVICE_M5_MAX,
     ANET_METAL_DEVICE_M5_ULTRA,
+    ANET_METAL_DEVICE_A18_PRO,
 };
+
+const char * anet_metal_device_id_token(enum anet_metal_device_id id);
 
 struct anet_metal_device_props {
     int device;
+    int device_phys;
+    int device_virt;
     char name[128];
     char desc[128];
 
@@ -261,9 +318,8 @@ struct anet_metal_device_props {
     bool use_residency_sets;
     bool use_shared_buffers;
 
-    bool supports_gpu_family_apple7;
-
     enum anet_metal_device_id device_id;
+    int gpu_family;
 
     int op_offload_min_batch_size;
 };
@@ -273,10 +329,10 @@ typedef struct anet_metal_event * anet_metal_event_t;
 void anet_metal_event_encode_signal(anet_metal_event_t ev, anet_metal_cmd_buf_t cmd_buf);
 void anet_metal_event_encode_wait  (anet_metal_event_t ev, anet_metal_cmd_buf_t cmd_buf);
 
-anet_metal_device_t anet_metal_device_init(int device);
+anet_metal_device_t anet_metal_device_init(int device, int n_devices);
 void anet_metal_device_free(anet_metal_device_t dev);
 
-anet_metal_device_t anet_metal_device_get(int device);
+anet_metal_device_t anet_metal_device_get(int device, int n_devices);
 
 void * anet_metal_device_get_obj  (anet_metal_device_t dev); // id<MTLDevice>
 void * anet_metal_device_get_queue(anet_metal_device_t dev); // id<MTLCommandQueue>
@@ -297,6 +353,11 @@ bool anet_metal_device_supports_op(anet_metal_device_t dev, const struct anet_te
 
 const struct anet_metal_device_props * anet_metal_device_get_props(anet_metal_device_t dev);
 
+struct anet_metal_fusion_info;
+
+// the device-owned fusion debugging context (NULL unless fusion debugging is enabled)
+struct anet_metal_fusion_info * anet_metal_device_get_fusion_info(anet_metal_device_t dev);
+
 //
 // device buffers
 //
@@ -313,7 +374,10 @@ bool   anet_metal_buffer_is_shared(anet_metal_buffer_t buf);
 void   anet_metal_buffer_memset_tensor(anet_metal_buffer_t buf, struct anet_tensor * tensor, uint8_t value, size_t offset, size_t size);
 void   anet_metal_buffer_set_tensor   (anet_metal_buffer_t buf, struct anet_tensor * tensor, const void * data, size_t offset, size_t size);
 void   anet_metal_buffer_get_tensor   (anet_metal_buffer_t buf, const struct anet_tensor * tensor, void * data, size_t offset, size_t size);
+void   anet_metal_buffer_set_tensor_n (anet_metal_buffer_t buf, struct anet_tensor * const * tensors, const void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors);
+void   anet_metal_buffer_get_tensor_n (anet_metal_buffer_t buf, const struct anet_tensor * const * tensors,       void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors);
 bool   anet_metal_buffer_cpy_tensor   (anet_metal_buffer_t buf, const struct anet_tensor * src, struct anet_tensor * dst);
+bool   anet_metal_buffer_cpy_tensor_n (anet_metal_buffer_t buf, const struct anet_tensor * const * srcs, struct anet_tensor * const * dsts, size_t n_tensors);
 void   anet_metal_buffer_clear        (anet_metal_buffer_t buf, uint8_t value);
 
 // finds the Metal buffer that contains the tensor data on the GPU device

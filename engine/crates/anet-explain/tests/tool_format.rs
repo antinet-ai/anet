@@ -50,23 +50,21 @@ fn any_arguments() -> Value {
 }
 
 fn format() -> ToolFormat {
-    ToolFormat::new(TEMPLATE_WITH_TOOLS, "", "<|im_end|>").expect("the template is read")
+    ToolFormat::new(TEMPLATE_WITH_TOOLS, "", "<|im_end|>", None).expect("the template is read")
 }
 
 fn rendered(parameters: Value, tool_choice: &str) -> Value {
-    let text = format()
+    let rendered = format()
         .render(&request(parameters, tool_choice))
         .expect("the conversation is rendered");
-    serde_json::from_str(&text).expect("the library returns JSON")
+    serde_json::from_str(&rendered.json).expect("the library returns JSON")
 }
 
-fn reader(rendered: &Value) -> ToolAnswerReader {
-    ToolAnswerReader::new(
-        rendered["format_id"].as_i64().expect("a number") as i32,
-        rendered["generation_prompt"].as_str().expect("a text"),
-        rendered["parser"].as_str().expect("a text"),
-    )
-    .expect("the reader is built")
+fn reader(parameters: Value, tool_choice: &str) -> ToolAnswerReader {
+    format()
+        .render(&request(parameters, tool_choice))
+        .expect("the conversation is rendered")
+        .reader
 }
 
 #[test]
@@ -85,16 +83,17 @@ fn a_conversation_with_tools_is_rendered_with_the_grammar_of_its_calls() {
 
 #[test]
 fn an_answer_is_read_whole_and_in_part() {
-    let reader = reader(&rendered(any_arguments(), "auto"));
+    let reader = reader(any_arguments(), "auto");
     let answer = "Let me look.\n<tool_call>\n{\"name\": \"find_invoice\", \"arguments\": {\"item\": \"bike\"}}\n</tool_call>";
-    let whole: Value = serde_json::from_str(&reader.read(answer, false).unwrap()).unwrap();
+    let whole: Value =
+        serde_json::from_str(&reader.read(answer, &[], &[], false).unwrap()).unwrap();
     assert_eq!(whole["content"].as_str().unwrap().trim(), "Let me look.");
     assert_eq!(whole["tool_calls"][0]["name"], "find_invoice");
     assert_eq!(whole["tool_calls"][0]["arguments"], r#"{"item": "bike"}"#);
 
     for end in 1..answer.len() {
         let part: Value =
-            serde_json::from_str(&reader.read(&answer[..end], true).unwrap()).unwrap();
+            serde_json::from_str(&reader.read(&answer[..end], &[], &[], true).unwrap()).unwrap();
         assert!(
             !part["content"].as_str().unwrap().contains('<'),
             "markup reached the text after {end} bytes: {part}"
@@ -105,7 +104,7 @@ fn an_answer_is_read_whole_and_in_part() {
 /// The reader runs on the engine's thread, which has Rust's default stack of 2 MiB.
 #[test]
 fn an_answer_nested_too_deeply_is_an_error_and_the_next_one_is_read() {
-    let reader = reader(&rendered(any_arguments(), "auto"));
+    let reader = reader(any_arguments(), "auto");
     let deep = |levels: usize| {
         format!(
             "<tool_call>\n{{\"name\": \"find_invoice\", \"arguments\": {{\"item\": {}{}}}}}\n</tool_call>",
@@ -117,10 +116,12 @@ fn an_answer_nested_too_deeply_is_an_error_and_the_next_one_is_read() {
         .stack_size(2 * 1024 * 1024)
         .spawn(move || {
             (
-                reader.read(&deep(32), false).map(|_| ()),
-                reader.read(&deep(100_000), false).map(|_| ()),
-                reader.read(&deep(100_000)[..50_000], true).map(|_| ()),
-                reader.read("Good.", false).map(|_| ()),
+                reader.read(&deep(32), &[], &[], false).map(|_| ()),
+                reader.read(&deep(100_000), &[], &[], false).map(|_| ()),
+                reader
+                    .read(&deep(100_000)[..50_000], &[], &[], true)
+                    .map(|_| ()),
+                reader.read("Good.", &[], &[], false).map(|_| ()),
             )
         })
         .expect("the thread starts")
@@ -140,27 +141,28 @@ fn an_answer_nested_too_deeply_is_an_error_and_the_next_one_is_read() {
 #[test]
 fn what_the_library_refuses_is_an_error_that_names_the_step_and_quotes_nothing() {
     assert!(matches!(
-        ToolFormat::new("{% if %}", "", ""),
+        ToolFormat::new("{% if %}", "", "", None),
         Err(ToolFormatError::Template)
     ));
     assert!(matches!(
-        ToolFormat::new("", "", ""),
+        ToolFormat::new("", "", "", None),
         Err(ToolFormatError::Template)
     ));
     let format = format();
-    assert_eq!(format.render("not JSON"), Err(ToolFormatError::Render));
-    assert_eq!(format.render("a\0b"), Err(ToolFormatError::NulByte));
-    let unanchored = json!({
+    assert_eq!(
+        format.render("not JSON").unwrap_err(),
+        ToolFormatError::Render
+    );
+    assert_eq!(format.render("a\0b").unwrap_err(), ToolFormatError::NulByte);
+    let malformed = json!({
         "type": "object",
-        "properties": { "item": { "type": "string", "pattern": "secret-pattern" } }
+        "properties": { "item": { "type": "string", "pattern": "^(secret-pattern$" } }
     });
     let refused = format
-        .render(&request(unanchored, "auto"))
-        .expect_err("the converter takes only anchored patterns");
+        .render(&request(malformed, "auto"))
+        .expect_err("the converter takes no pattern that is not one");
     assert_eq!(refused, ToolFormatError::Render);
     assert!(!refused.to_string().contains("secret-pattern"));
-    assert!(ToolAnswerReader::new(99, "", "{}").is_err());
-    assert!(ToolAnswerReader::new(2, "", "not a parser").is_err());
     format
         .render(&request(any_arguments(), "auto"))
         .expect("the next conversation is rendered");
@@ -170,10 +172,11 @@ fn what_the_library_refuses_is_an_error_that_names_the_step_and_quotes_nothing()
 /// JSON. Whoever takes the call checks them (TCL-4).
 #[test]
 fn half_a_call_comes_back_with_arguments_that_are_not_json() {
-    let reader = reader(&rendered(any_arguments(), "auto"));
+    let reader = reader(any_arguments(), "auto");
     let half = "<tool_call>\n{\"name\": \"find_invoice\", \"arguments\": {\"item\": \"bi";
     for is_partial in [true, false] {
-        let message: Value = serde_json::from_str(&reader.read(half, is_partial).unwrap()).unwrap();
+        let message: Value =
+            serde_json::from_str(&reader.read(half, &[], &[], is_partial).unwrap()).unwrap();
         let arguments = message["tool_calls"][0]["arguments"].as_str().unwrap();
         assert!(
             serde_json::from_str::<Value>(arguments).is_err(),

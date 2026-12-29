@@ -14,6 +14,8 @@ const GRAMMAR_ROOT: &str = "root";
 
 /// What the prompt ends with where a model writes messages to named channels and recipients.
 const CHANNEL_TURN: &str = "<|start|>assistant";
+const CHANNEL_MARK: &str = "<|channel|>";
+const CHANNEL_MARK_IN_A_PATTERN: &str = r"<\|channel\|>";
 /// Such a turn without a call: its reasoning, if any, and the answer. Nothing else may follow the
 /// reasoning, because a model that still wants to call goes on reasoning, or writes the call into
 /// a message for the reader.
@@ -42,7 +44,12 @@ impl CallConstraint {
         model: &LmModel,
         rendered: &RenderedCalls,
     ) -> Result<Self, ToolCallError> {
-        if rendered.generation_prompt == CHANNEL_TURN {
+        // Other formats open a turn with the same words and have no channels.
+        let names_channels = rendered.triggers.iter().any(|trigger| {
+            let word = trigger.word.as_deref().unwrap_or(&trigger.pattern);
+            word.contains(CHANNEL_MARK) || word.contains(CHANNEL_MARK_IN_A_PATTERN)
+        });
+        if rendered.generation_prompt == CHANNEL_TURN && names_channels {
             return Self::from_grammar_text(model, CHANNEL_TURN_WITHOUT_CALLS);
         }
         let mut start_tokens = Vec::new();
@@ -100,9 +107,8 @@ impl CallConstraint {
         })
     }
 
-    /// The constraint of an answer that must hold a call. The grammar covers what the prompt wrote
-    /// of the model's turn, so that is read first.
-    pub(crate) fn from_the_first_token(
+    /// The constraint of an answer that must hold a call.
+    pub(crate) fn of_a_must(
         model: &LmModel,
         rendered: &RenderedCalls,
         call_starts: &[CallTrigger],
@@ -115,6 +121,18 @@ impl CallConstraint {
                 .map_err(|_| ToolCallError::Tokens)?,
             _ => Vec::new(),
         };
+        Ok(Self {
+            call_start,
+            ..Self::from_the_first_token(model, rendered)?
+        })
+    }
+
+    /// The constraint of an answer that may hold calls, by a grammar that finds their start itself.
+    /// It covers what the prompt wrote of the model's turn, so that is read first.
+    pub(crate) fn from_the_first_token(
+        model: &LmModel,
+        rendered: &RenderedCalls,
+    ) -> Result<Self, ToolCallError> {
         let mut grammar = LmSampler::grammar(model, &rendered.grammar, GRAMMAR_ROOT)
             .map_err(|_| ToolCallError::Grammar)?;
         for token in prompt_tokens_of_the_turn(model, &rendered.generation_prompt)? {
@@ -124,7 +142,7 @@ impl CallConstraint {
         }
         Ok(Self {
             rule: CallRule::Grammar(grammar),
-            call_start,
+            call_start: Vec::new(),
         })
     }
 }
@@ -143,20 +161,25 @@ fn prompt_tokens_of_the_turn(
     model: &LmModel,
     generation_prompt: &str,
 ) -> Result<Vec<LmToken>, ToolCallError> {
-    let mut tokens = model
+    let tokens = model
         .str_to_token(generation_prompt, AddBos::Never)
         .map_err(|_| ToolCallError::Tokens)?;
-    // Some vocabularies put a space before the text they are given, which the grammar does not
-    // know of.
-    if let Some(first) = tokens.first() {
-        let first_text = model
-            .token_to_piece_bytes(*first, 64, true, None)
+    // Some vocabularies put a space before the text they are given and after each control token,
+    // which the grammar does not know of.
+    let mut rest = generation_prompt.as_bytes();
+    let mut written = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        let text = model
+            .token_to_piece_bytes(token, 64, true, None)
             .map_err(|_| ToolCallError::Tokens)?;
-        if first_text == b" " && !generation_prompt.starts_with(' ') {
-            tokens.remove(0);
+        match rest.strip_prefix(text.as_slice()) {
+            Some(after) => rest = after,
+            None if text == b" " => continue,
+            None => {}
         }
+        written.push(token);
     }
-    Ok(tokens)
+    Ok(written)
 }
 
 fn grammar_failed(_: impl std::error::Error) -> TokenSelectionError {
@@ -265,7 +288,12 @@ mod tests {
     fn accepted(model: &LmModel, answer: &str) -> String {
         let rendered = RenderedCalls {
             grammar: String::new(),
-            triggers: Vec::new(),
+            triggers: vec![CallTrigger {
+                word: Some(format!(
+                    "{CHANNEL_TURN}{CHANNEL_MARK}commentary to=functions."
+                )),
+                pattern: String::new(),
+            }],
             generation_prompt: CHANNEL_TURN.to_string(),
         };
         let mut constraint = CallConstraint::without_calls(model, &rendered).expect("a constraint");
@@ -278,6 +306,20 @@ mod tests {
             text.extend(model.token_to_piece_bytes(token, 64, true, None).unwrap());
         }
         String::from_utf8(text).unwrap()
+    }
+
+    /// A format without channels may open a turn with the same words.
+    #[test]
+    fn channels_bind_only_the_formats_that_have_them() {
+        let model = crate::small_models::model_with_tokens(&[]);
+        let rendered = RenderedCalls {
+            grammar: String::new(),
+            triggers: Vec::new(),
+            generation_prompt: CHANNEL_TURN.to_string(),
+        };
+        let constraint =
+            CallConstraint::without_calls(&model.language_model, &rendered).expect("a constraint");
+        assert!(matches!(constraint.rule, CallRule::NoCall(starts) if starts.is_empty()));
     }
 
     /// specs/0174, DRM-2: a draft is judged without moving the grammar.

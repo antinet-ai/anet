@@ -243,6 +243,7 @@ int32_t llm_chat_apply_template(
     llm_chat_template tmpl,
     const std::vector<const lm_chat_message *> & chat,
     std::string & dest, bool add_ass) {
+    // Taken from the research:
     std::stringstream ss;
     if (tmpl == LLM_CHAT_TEMPLATE_CHATML) {
         // chatml template

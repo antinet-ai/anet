@@ -11,13 +11,12 @@
 
 #include "native/common/common.h"
 #include "native/common/fit.h"
+#include "native/common/json.h"
 #include "native/common/json-schema-to-grammar.h"
 #include "native/common/speculative.h"
 #include "native/include/lm.h"
 #include "native/src/lm-ext.h"
 #include "wrapper_utils.h"
-
-#include <nlohmann/json.hpp>
 
 extern "C" lm_ext_status lm_ext_json_schema_to_grammar(
     const char * schema_json,
@@ -29,7 +28,7 @@ extern "C" lm_ext_status lm_ext_json_schema_to_grammar(
 
     *out_grammar = nullptr;
     try {
-        const auto schema = nlohmann::ordered_json::parse(schema_json);
+        const auto schema = common_json::parse(schema_json);
         const auto grammar = json_schema_to_grammar(schema, force_gbnf);
         *out_grammar = lm_ext_dup_string(grammar);
         return *out_grammar ? LM_EXT_STATUS_OK : LM_EXT_STATUS_ALLOCATION_FAILED;
@@ -149,13 +148,14 @@ extern "C" int lm_ext_fit_params(
     uint32_t n_ctx_min,
     enum anet_log_level log_level) {
     return static_cast<int>(common_fit_params(
-        path_model,
+        { path_model },
         mparams,
         cparams,
         tensor_split,
         tensor_buft_overrides,
         margins,
         n_ctx_min,
+        /* extra = */ nullptr,
         log_level));
 }
 
@@ -186,6 +186,17 @@ static bool lm_ext_mtp_batch_compatible(const struct lm_batch & batch) {
         }
     }
     return true;
+}
+
+// The tokens the target has just read, as the drivers take them: they go by the place, the first
+// position and the first sequence of each.
+static common_batch lm_ext_batch_of(const struct lm_batch & batch) {
+    common_batch res;
+    res.tokens.reserve(batch.n_tokens);
+    for (int32_t i = 0; i < batch.n_tokens; ++i) {
+        res.add(batch.token[i], batch.pos[i], batch.seq_id[i][0], batch.logits && batch.logits[i] != 0);
+    }
+    return res;
 }
 
 static void lm_ext_assign_tokens(
@@ -270,7 +281,7 @@ extern "C" lm_ext_status lm_ext_mtp_speculative_process(
     }
 
     try {
-        return common_speculative_process(spec->spec, *batch)
+        return common_speculative_process(spec->spec, lm_ext_batch_of(*batch))
             ? LM_EXT_STATUS_OK
             : LM_EXT_STATUS_EXCEPTION;
     } catch (...) {
@@ -357,6 +368,16 @@ struct lm_ext_block_drafter {
     std::vector<lm_tokens> results;
 };
 
+// The target may go on without a drafter, and copies the rows a drafter reads for nobody then.
+static void lm_ext_stop_copying_rows(struct lm_context * ctx_tgt, const struct lm_context * ctx_dft) {
+    const lm_model * model_dft = lm_get_model(ctx_dft);
+    const int32_t * layers = lm_model_target_layer_ids(model_dft);
+    for (uint32_t i = 0; i < lm_model_target_layer_ids_n(model_dft); ++i) {
+        lm_set_embeddings_layer_inp(ctx_tgt, (uint32_t) layers[i], false);
+    }
+    lm_set_embeddings_layer_inp_attn(ctx_tgt, false);
+}
+
 extern "C" struct lm_ext_block_drafter * lm_ext_block_drafter_init(
     struct lm_context * ctx_tgt,
     struct lm_context * ctx_dft,
@@ -380,11 +401,13 @@ extern "C" struct lm_ext_block_drafter * lm_ext_block_drafter_init(
 
         drafter->spec = common_speculative_init(drafter->params, n_seq);
         if (!drafter->spec) {
+            lm_ext_stop_copying_rows(ctx_tgt, ctx_dft);
             return nullptr;
         }
 
         return drafter.release();
     } catch (...) {
+        lm_ext_stop_copying_rows(ctx_tgt, ctx_dft);
         return nullptr;
     }
 }
@@ -397,12 +420,7 @@ extern "C" void lm_ext_block_drafter_free(struct lm_ext_block_drafter * drafter)
         common_speculative_free(drafter->spec);
         drafter->spec = nullptr;
 
-        // The target may go on without a drafter, and copies these for nobody then.
-        const lm_model * model_dft = lm_get_model(drafter->params.draft.ctx_dft);
-        const int32_t * layers = lm_model_target_layer_ids(model_dft);
-        for (uint32_t i = 0; i < lm_model_target_layer_ids_n(model_dft); ++i) {
-            lm_set_embeddings_layer_inp(drafter->params.draft.ctx_tgt, (uint32_t) layers[i], false);
-        }
+        lm_ext_stop_copying_rows(drafter->params.draft.ctx_tgt, drafter->params.draft.ctx_dft);
     }
     delete drafter;
 }
@@ -412,7 +430,7 @@ extern "C" lm_ext_status lm_ext_block_drafter_process(
     const struct lm_batch * batch,
     const lm_seq_id * seq_ids,
     size_t count) {
-    if (!drafter || !drafter->spec || !batch || !batch->token || batch->embd || !seq_ids) {
+    if (!drafter || !drafter->spec || !batch || !batch->token || batch->embd || !batch->pos || !batch->seq_id || !seq_ids) {
         return LM_EXT_STATUS_INVALID_ARGUMENT;
     }
 
@@ -426,16 +444,12 @@ extern "C" lm_ext_status lm_ext_block_drafter_process(
             }
             is_read[seq_ids[i]] = true;
         }
-        lm_seq_id no_sequence = -1;
-        std::vector<lm_seq_id *> sequences(batch->seq_id, batch->seq_id + batch->n_tokens);
-        for (auto & sequence : sequences) {
-            const lm_seq_id seq_id = sequence[0];
-            if (seq_id < 0 || (uint32_t) seq_id >= drafter->n_seq || !is_read[seq_id]) {
-                sequence = &no_sequence;
+        common_batch read_batch = lm_ext_batch_of(*batch);
+        for (auto & token : read_batch.tokens) {
+            if (token.seq_id < 0 || (uint32_t) token.seq_id >= drafter->n_seq || !is_read[token.seq_id]) {
+                token.seq_id = -1;
             }
         }
-        lm_batch read_batch = *batch;
-        read_batch.seq_id = sequences.data();
 
         return common_speculative_process(drafter->spec, read_batch)
             ? LM_EXT_STATUS_OK
@@ -469,14 +483,13 @@ extern "C" lm_ext_status lm_ext_block_drafter_draft(
             const lm_seq_id seq_id = seq_ids[i];
             drafter->results[seq_id].clear();
             auto & params = common_speculative_get_draft_params(drafter->spec, seq_id);
-            params = {
-                true,
-                drafter->params.draft.n_max,
-                n_pasts[i],
-                id_lasts[i],
-                &no_prompt,
-                &drafter->results[seq_id],
-            };
+            params = {};
+            params.drafting = true;
+            params.n_max    = drafter->params.draft.n_max;
+            params.pos0     = n_pasts[i];
+            params.id_last  = id_lasts[i];
+            params.prompt   = &no_prompt;
+            params.result   = &drafter->results[seq_id];
         }
 
         common_speculative_draft(drafter->spec);

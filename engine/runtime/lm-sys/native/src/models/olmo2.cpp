@@ -1,14 +1,27 @@
 #include "models.h"
 
+float lm_model_olmo2::get_yarn_attn_factor(const lm_cparams & cparams) const {
+    // old OLMo 3 converters stored the final YaRN magnitude in rope.scaling.attn_factor, so skip the default magnitude
+    const float rope_attn_factor = hparams.rope_attn_factor;
+    if (cparams.yarn_ext_factor == 0.0f || rope_attn_factor == 1.0f ||
+            hparams.rope_scaling_type_train != LM_ROPE_SCALING_TYPE_YARN ||
+            cparams.rope_scaling_type != LM_ROPE_SCALING_TYPE_YARN) {
+        return lm_model::get_yarn_attn_factor(cparams);
+    }
+
+    LM_LOG_WARN("%s: applying legacy rope.scaling.attn_factor = %.4f as the final YaRN magnitude\n",
+            __func__, rope_attn_factor);
+
+    return 1.0f;
+}
+
 void lm_model_olmo2::load_arch_hparams(lm_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
 
     const bool found_swa = ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW, hparams.n_swa, false);
     if (found_swa && hparams.n_swa > 0) {
         hparams.swa_type = LM_SWA_TYPE_STANDARD;
-        uint32_t swa_period = 4;
-        ml.get_key_or_arr(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN, swa_period, false);
-        hparams.set_swa_pattern(swa_period);
+        load_swa_pattern(ml, 4);
 
         hparams.rope_freq_base_train_swa  = hparams.rope_freq_base_train;
         hparams.rope_freq_scale_train_swa = 1.0; // See olmo2.cpp
@@ -53,16 +66,31 @@ void lm_model_olmo2::load_arch_tensors(lm_model_loader &) {
     }
 }
 
+lm_rope_params lm_model_olmo2::get_rope_params(const lm_cparams & cparams, int il) const {
+    auto res = lm_model::get_rope_params(cparams, il);
+
+    res.freq_base = cparams.rope_freq_base;
+
+    // regular RoPE on the SWA layers, without YaRN
+    if (hparams.is_swa(il)) {
+        res.freq_scale  = 1.0f;
+        res.ext_factor  = 0.0f;
+        res.attn_factor = 1.0f;
+    }
+
+    return res;
+}
+
 std::unique_ptr<llm_graph_context> lm_model_olmo2::build_arch_graph(const llm_graph_params & params) const {
     if (hparams.swa_type == LM_SWA_TYPE_STANDARD) {
-        return std::make_unique<graph<true>>(*this, params);
+        return std::make_unique<graph<true>>(params);
     } else {
-        return std::make_unique<graph<false>>(*this, params);
+        return std::make_unique<graph<false>>(params);
     }
 }
 
 template <bool iswa>
-lm_model_olmo2::graph<iswa>::graph(const lm_model & model, const llm_graph_params & params) : llm_graph_context(params) {
+lm_model_olmo2::graph<iswa>::graph(const llm_graph_params & params) : llm_graph_context(params) {
     const int64_t n_embd_head = hparams.n_embd_head_v();
 
     ANET_ASSERT(n_embd_head == hparams.n_embd_head_k());
@@ -93,14 +121,13 @@ lm_model_olmo2::graph<iswa>::graph(const lm_model & model, const llm_graph_param
 
         // self_attention
         {
-            // compute Q and K and RoPE them
-            anet_tensor * Qcur = build_lora_mm(model.layers[il].wq, cur);
+            auto [Qcur, Kcur, Vcur] = build_qkv(model.layers[il], cur,
+                    n_embd_head, n_head,
+                    n_embd_head, n_head_kv,
+                    n_embd_head, n_head_kv,
+                    il, false);
             cb(Qcur, "Qcur", il);
-
-            anet_tensor * Kcur = build_lora_mm(model.layers[il].wk, cur);
             cb(Kcur, "Kcur", il);
-
-            anet_tensor * Vcur = build_lora_mm(model.layers[il].wv, cur);
             cb(Vcur, "Vcur", il);
 
             Qcur = build_norm(Qcur, model.layers[il].attn_q_norm, NULL,
@@ -115,42 +142,14 @@ lm_model_olmo2::graph<iswa>::graph(const lm_model & model, const llm_graph_param
             Kcur = anet_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
             Vcur = anet_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
 
-            const bool is_swa = hparams.is_swa(il);
-
-            if (is_swa) {
-                // For sliding window layers, Olmo3 use regular rope with no yarn rope scaling.
-                // This is achieved here by setting freq_scale and attn_factor to 1.
-                // We also set ext_factor to 0 to avoid a few unnecessary computations.
-                Qcur = anet_rope_ext(
-                    ctx0, Qcur, inp_pos, nullptr,
-                    n_rot, rope_type, n_ctx_orig, freq_base, 1.0,
-                    0.0, 1.0, beta_fast, beta_slow
-                    );
-
-                Kcur = anet_rope_ext(
-                    ctx0, Kcur, inp_pos, nullptr,
-                    n_rot, rope_type, n_ctx_orig, freq_base, 1.0,
-                    0.0, 1.0, beta_fast, beta_slow
-                    );
-            } else {
-                Qcur = anet_rope_ext(
-                    ctx0, Qcur, inp_pos, nullptr,
-                    n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                    ext_factor, attn_factor, beta_fast, beta_slow
-                    );
-
-                Kcur = anet_rope_ext(
-                    ctx0, Kcur, inp_pos, nullptr,
-                    n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                    ext_factor, attn_factor, beta_fast, beta_slow
-                    );
-            }
+            Qcur = build_rope(Qcur, inp_pos, il);
+            Kcur = build_rope(Kcur, inp_pos, il);
             cb(Qcur, "Qcur", il);
             cb(Kcur, "Kcur", il);
             cb(Vcur, "Vcur", il);
 
             cur = build_attn(inp_attn,
-                    model.layers[il].wo, NULL, model.layers[il].wo_s,
+                    model.layers[il].wo, NULL,
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
         }
         if (il == n_layer - 1 && inp_out_ids) {
@@ -167,9 +166,9 @@ lm_model_olmo2::graph<iswa>::graph(const lm_model & model, const llm_graph_param
 
         // feed-forward network
         cur = build_ffn(ffn_inp,
-                model.layers[il].ffn_up,   NULL, NULL,
-                model.layers[il].ffn_gate, NULL, NULL,
-                model.layers[il].ffn_down, NULL, NULL,
+                model.layers[il].ffn_up,   NULL,
+                model.layers[il].ffn_gate, NULL,
+                model.layers[il].ffn_down, NULL,
                 NULL,
                 LLM_FFN_SILU, LLM_FFN_PAR, il);
         cb(cur, "ffn_out", il);
@@ -198,12 +197,10 @@ lm_model_olmo2::graph<iswa>::graph(const lm_model & model, const llm_graph_param
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-
-    anet_build_forward_expand(gf, cur);
 }
 
 // Explicit template instantiations

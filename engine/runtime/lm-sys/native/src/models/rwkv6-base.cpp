@@ -2,9 +2,8 @@
 
 #include "lm-memory-recurrent.h"
 
-llm_build_rwkv6_base::llm_build_rwkv6_base(const lm_model & model, const llm_graph_params & params) :
-    llm_graph_context(params),
-    model(model) {}
+llm_build_rwkv6_base::llm_build_rwkv6_base(const llm_graph_params & params) :
+    llm_graph_context(params) {}
 
 anet_tensor * llm_build_rwkv6_base::build_rwkv6_channel_mix(const lm_layer * layer,
                                                             anet_tensor *       cur,
@@ -56,13 +55,13 @@ anet_tensor * llm_build_rwkv6_base::build_rwkv6_time_mix(llm_graph_input_rs * in
 
     anet_tensor * xxx = anet_add(ctx0, anet_mul(ctx0, sx, layer.time_mix_lerp_x), cur);
 
-    xxx = anet_reshape_4d(ctx0, anet_tanh(ctx0, anet_mul_mat(ctx0, layer.time_mix_w1, xxx)),
+    xxx = anet_reshape_4d(ctx0, anet_tanh(ctx0, build_lora_mm(layer.time_mix_w1, xxx)),
                           layer.time_mix_w1->ne[1] / 5, 1, 5, n_tokens);
 
     xxx = anet_cont(ctx0, anet_permute(ctx0, xxx, 0, 1, 3, 2));
 
-    xxx = anet_mul_mat(
-        ctx0, anet_reshape_4d(ctx0, layer.time_mix_w2, layer.time_mix_w2->ne[0], layer.time_mix_w2->ne[1], 1, 5), xxx);
+    xxx = build_lora_mm(
+        anet_reshape_4d(ctx0, layer.time_mix_w2, layer.time_mix_w2->ne[0], layer.time_mix_w2->ne[1], 1, 5), xxx);
 
     anet_tensor *xw, *xk, *xv, *xr, *xg;
     if (layer.time_mix_lerp_fused) {
@@ -120,7 +119,7 @@ anet_tensor * llm_build_rwkv6_base::build_rwkv6_time_mix(llm_graph_input_rs * in
     r = anet_reshape_3d(ctx0, r, head_size, n_head, n_tokens);
 
     anet_tensor * w =
-        anet_mul_mat(ctx0, layer.time_mix_decay_w2, anet_tanh(ctx0, anet_mul_mat(ctx0, layer.time_mix_decay_w1, xw)));
+        build_lora_mm(layer.time_mix_decay_w2, anet_tanh(ctx0, build_lora_mm(layer.time_mix_decay_w1, xw)));
 
     w = anet_add(ctx0, w, layer.time_mix_decay);
     w = anet_exp(ctx0, anet_neg(ctx0, anet_exp(ctx0, w)));

@@ -8,24 +8,28 @@
 extern "C" {
 #endif
 
-    #define ANET_BACKEND_API_VERSION 2
+    #define ANET_BACKEND_API_VERSION 3
 
     //
     // Backend buffer type
     //
 
     struct anet_backend_buffer_type_i {
-        const char *          (*get_name)      (anet_backend_buffer_type_t buft);
+        const char *          (*get_name)        (anet_backend_buffer_type_t buft);
         // allocate a buffer of this type
-        anet_backend_buffer_t (*alloc_buffer)  (anet_backend_buffer_type_t buft, size_t size);
+        anet_backend_buffer_t (*alloc_buffer)    (anet_backend_buffer_type_t buft, size_t size);
+        // (optional) allocate tensors from a list into a buffer of this type (defaults to alloc_buffer + linear allocator)
+        anet_backend_buffer_t (*alloc_buffer_n)  (anet_backend_buffer_type_t buft, struct anet_tensor ** tensors, int n_tensors);
         // tensor alignment
-        size_t                (*get_alignment) (anet_backend_buffer_type_t buft);
+        size_t                (*get_alignment)   (anet_backend_buffer_type_t buft);
         // (optional) max buffer size that can be allocated (defaults to SIZE_MAX)
-        size_t                (*get_max_size)  (anet_backend_buffer_type_t buft);
+        size_t                (*get_max_size)    (anet_backend_buffer_type_t buft);
         // (optional) data size needed to allocate the tensor, including padding (defaults to anet_nbytes)
-        size_t                (*get_alloc_size)(anet_backend_buffer_type_t buft, const struct anet_tensor * tensor);
+        size_t                (*get_alloc_size)  (anet_backend_buffer_type_t buft, const struct anet_tensor * tensor);
+        // (optional) total data size needed to allocate the given tensors, including padding and splitting (defaults to per-tensor get_alloc_size)
+        size_t                (*get_alloc_size_n)(anet_backend_buffer_type_t buft, struct anet_tensor ** tensors, int n_tensors);
         // (optional) check if tensor data is in host memory and uses standard anet tensor layout (defaults to false)
-        bool                  (*is_host)       (anet_backend_buffer_type_t buft);
+        bool                  (*is_host)         (anet_backend_buffer_type_t buft);
     };
 
     struct anet_backend_buffer_type {
@@ -34,10 +38,17 @@ extern "C" {
         void * context;
     };
 
+    // [TAG_ALLOC_SIZE_EXPAND]
+    // returns true for ops that may require additional memory for fleeting data on some backends,
+    // i.e. the backend buffer type's get_alloc_size may return more than anet_nbytes for the output tensor
+    ANET_API bool anet_op_alloc_size_may_expand(enum anet_op op);
+
     //
     // Backend buffer
     //
 
+    // TODO: remove `set_tensor`, `get_tensor`, `set_tensor_2d`, `get_tensor_2d` and `cpy_tensor` from the buffer interface
+    //       they are superseded by the `set_tensor_n`, `get_tensor_n`, `cpy_tensor_n` interface
     struct anet_backend_buffer_i {
         // (optional) free the buffer
         void         (*free_buffer)  (anet_backend_buffer_t buffer);
@@ -45,8 +56,9 @@ extern "C" {
         void *       (*get_base)     (anet_backend_buffer_t buffer);
         // (optional) initialize a tensor in the buffer (eg. add tensor extras)
         enum anet_status (*init_tensor)(anet_backend_buffer_t buffer, struct anet_tensor * tensor);
-        // tensor data access
+        // (optional) fill tensor data with a value, anet_backend_tensor_memset falls back to set_tensor
         void         (*memset_tensor)(anet_backend_buffer_t buffer,       struct anet_tensor * tensor,     uint8_t value, size_t offset, size_t size);
+        // tensor data access
         void         (*set_tensor)   (anet_backend_buffer_t buffer,       struct anet_tensor * tensor, const void * data, size_t offset, size_t size);
         void         (*get_tensor)   (anet_backend_buffer_t buffer, const struct anet_tensor * tensor,       void * data, size_t offset, size_t size);
         // (optional) 2d data copies
@@ -59,6 +71,11 @@ extern "C" {
         void         (*clear)        (anet_backend_buffer_t buffer, uint8_t value);
         // (optional) reset any internal state due to tensor initialization, such as tensor extras
         void         (*reset)        (anet_backend_buffer_t buffer);
+        // (optional) batched tensor data copies
+        void         (*set_tensor_n) (anet_backend_buffer_t buffer,       struct anet_tensor * const * tensors, const void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors);
+        void         (*get_tensor_n) (anet_backend_buffer_t buffer, const struct anet_tensor * const * tensors,       void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors);
+        // (optional) batched tensor copies: returns true if all copies were performed, false if unsupported and no copies were performed
+        bool         (*cpy_tensor_n) (anet_backend_buffer_t buffer, const struct anet_tensor * const * srcs, struct anet_tensor * const * dsts, size_t n_tensors);
     };
 
     struct anet_backend_buffer {
@@ -83,6 +100,7 @@ extern "C" {
     ANET_API anet_backend_buffer_t anet_backend_multi_buffer_alloc_buffer(anet_backend_buffer_t * buffers, size_t n_buffers);
     ANET_API bool                  anet_backend_buffer_is_multi_buffer(anet_backend_buffer_t buffer);
     ANET_API void                  anet_backend_multi_buffer_set_usage(anet_backend_buffer_t buffer, enum anet_backend_buffer_usage usage);
+    ANET_API void                  anet_backend_meta_buffer_set_usage (anet_backend_buffer_t buffer, enum anet_backend_buffer_usage usage);
 
     //
     // Backend (meta)
@@ -95,12 +113,28 @@ extern "C" {
     ANET_API size_t         anet_backend_meta_n_backends    (anet_backend_t meta_backend);
     ANET_API anet_backend_t anet_backend_meta_simple_backend(anet_backend_t meta_backend, size_t index);
 
-    // temporary workaround to statically allocate tensors from a context in a deduplicated way:
-    ANET_API struct anet_backend_buffer * anet_backend_meta_alloc_ctx_tensors_from_buft(struct anet_context * ctx, anet_backend_buffer_type_t buft);
-
     //
     // Backend (stream)
     //
+
+    // passed to graph_optimize so the backend can add allocation dependencies:
+    // if the backend executes parts of the graph out of order (e.g. on concurrent streams),
+    // it must keep the affected tensors allocated until a node where execution is known to have joined
+    struct anet_backend_graph_optimize_params {
+        // keep `tensor` allocated at least until `until` (a node of the same graph) has been computed
+        // can be called multiple times for the same tensor: the longest lifetime applies
+        void (*add_alloc_dep)(void * user_data, struct anet_tensor * tensor, struct anet_tensor * until);
+
+        // reserve `nbytes` of memory in the compute buffer of the backend, e.g. for data that several nodes share
+        // the memory is reserved from before `first` is computed until `last` has been computed: outside of that range the
+        // allocator can give it to other tensors, so its contents do not carry over between evaluations of the graph
+        // `first` and `last` are nodes of the same graph, and `last` must not come before `first` in the optimized graph
+        // returns a 1-d ANET_TYPE_I8 tensor that is not a node of the graph, its data is set when the graph is allocated
+        // the backend can keep references to the tensor itself until the scheduler splits the next graph
+        struct anet_tensor * (*add_scratch)(void * user_data, size_t nbytes, struct anet_tensor * first, struct anet_tensor * last);
+
+        void * user_data;
+    };
 
     struct anet_backend_i {
         const char * (*get_name)(anet_backend_t backend);
@@ -136,7 +170,7 @@ extern "C" {
         void (*event_wait)  (anet_backend_t backend, anet_backend_event_t event);
 
         // (optional) sort/optimize the nodes in the graph
-        void                      (*graph_optimize)    (anet_backend_t backend, struct anet_cgraph * cgraph);
+        void                      (*graph_optimize)    (anet_backend_t backend, struct anet_cgraph * cgraph, struct anet_backend_graph_optimize_params * params);
     };
 
     struct anet_backend {

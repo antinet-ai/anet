@@ -1,6 +1,7 @@
 #define _CRT_SECURE_NO_DEPRECATE // Disables "unsafe" warnings on Windows
 #define _USE_MATH_DEFINES // For M_PI on MSVC
 
+#include "anet-version.h"
 #include "anet-backend.h"
 #include "anet-impl.h"
 #include "anet-threading.h"
@@ -53,6 +54,8 @@
 
 #define UNUSED ANET_UNUSED
 
+static_assert(ANET_VERSION_MAJOR == 1, "major version update requires attending to all [TAG_ANET_VERSION_MAJOR_UPDATE] tags");
+
 uint64_t anet_graph_next_uid(void) {
 #ifdef _MSC_VER
 #if defined(_WIN32)
@@ -70,12 +73,12 @@ uint64_t anet_graph_next_uid(void) {
 
 // Needed for anet_fp32_to_bf16_row()
 #if defined(__AVX512BF16__)
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #define m512i(p) p
 #else
 #include <immintrin.h>
 #define m512i(p) (__m512i)(p)
-#endif // defined(_MSC_VER)
+#endif // defined(_MSC_VER) && !defined(__clang__)
 #endif // defined(__AVX512BF16__)
 
 #if defined(__linux__) || \
@@ -161,8 +164,8 @@ void anet_print_backtrace(void) {
     }
 #if defined(__APPLE__)
     // On macOS, fork+debugger attachment is problematic due to:
-    // 1. libdispatch "poisons" child processes created by fork()
-    // 2. lldb has issues attaching to the parent from such a child
+    // 1. libdispatch "poisons" child processes
+    // 2. lldb has issues attaching to the parent from a child
     // Use simple backtrace() instead to avoid Terminal.app crashes
     const char * ANET_BACKTRACE_LLDB = getenv("ANET_BACKTRACE_LLDB");
     if (!ANET_BACKTRACE_LLDB) {
@@ -327,6 +330,17 @@ void anet_log_callback_default(enum anet_log_level level, const char * text, voi
 #endif
 
 
+// the thread sanitizer does not intercept vm_allocate and vm_deallocate, so it produces false positives
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define ANET_TSAN_ENABLED 1
+#endif
+#else
+#if defined(__SANITIZE_THREAD__)
+#define ANET_TSAN_ENABLED 1
+#endif
+#endif
+
 void * anet_aligned_malloc(size_t size) {
 #if defined(__s390x__)
     const int alignment = 256;
@@ -344,7 +358,8 @@ void * anet_aligned_malloc(size_t size) {
     void * aligned_memory = NULL;
   #ifdef ANET_USE_CPU_HBM
     int result = hbw_posix_memalign(&aligned_memory, alignment, size);
-  #elif TARGET_OS_OSX
+  #elif defined(__APPLE__) && !defined(ANET_TSAN_ENABLED)
+    // libmalloc can keep freed pages in the process footprint, vm_deallocate returns them at once
     ANET_UNUSED(alignment);
     kern_return_t alloc_status = vm_allocate((vm_map_t) mach_task_self(), (vm_address_t *) &aligned_memory, size, VM_FLAGS_ANYWHERE);
     int result = EFAULT;
@@ -391,7 +406,7 @@ void anet_aligned_free(void * ptr, size_t size) {
     if (ptr != NULL) {
         hbw_free(ptr);
     }
-#elif TARGET_OS_OSX
+#elif defined(__APPLE__) && !defined(ANET_TSAN_ENABLED)
     if (ptr != NULL) {
         vm_deallocate((vm_map_t)mach_task_self(), (vm_address_t)ptr, size);
     }
@@ -471,27 +486,25 @@ void anet_fp16_to_fp32_row(const anet_fp16_t * x, float * y, int64_t n) {
 }
 
 void anet_fp32_to_fp16_row(const float * x, anet_fp16_t * y, int64_t n) {
-    int i = 0;
-    for (; i < n; ++i) {
+    for (int64_t i = 0; i < n; i++) {
         y[i] = ANET_FP32_TO_FP16(x[i]);
     }
 }
 
 void anet_bf16_to_fp32_row(const anet_bf16_t * x, float * y, int64_t n) {
-    int i = 0;
-    for (; i < n; ++i) {
+    for (int64_t i = 0; i < n; i++) {
         y[i] = ANET_BF16_TO_FP32(x[i]);
     }
 }
 
 void anet_fp32_to_bf16_row_ref(const float * x, anet_bf16_t * y, int64_t n) {
-    for (int i = 0; i < n; i++) {
+    for (int64_t i = 0; i < n; i++) {
         y[i] = anet_compute_fp32_to_bf16(x[i]);
     }
 }
 
 void anet_fp32_to_bf16_row(const float * x, anet_bf16_t * y, int64_t n) {
-  int i = 0;
+    int64_t i = 0;
 #if defined(__AVX512BF16__)
   // subnormals are flushed to zero on this platform
   for (; i + 32 <= n; i += 32) {
@@ -533,9 +546,6 @@ static BOOL CALLBACK anet_time_init_once(PINIT_ONCE once, PVOID param, PVOID *ct
     QueryPerformanceFrequency(&t);
     timer_freq = t.QuadPart;
 
-    // The multiplication by 1000 or 1000000 below can cause an overflow if timer_freq
-    // and the uptime is high enough.
-    // We subtract the program start time to reduce the likelihood of that happening.
     QueryPerformanceCounter(&t);
     timer_start = t.QuadPart;
 
@@ -548,12 +558,12 @@ void anet_time_init(void) {
 int64_t anet_time_ms(void) {
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
-    return ((t.QuadPart-timer_start) * 1000) / timer_freq;
+    return (int64_t) (((double) (t.QuadPart - timer_start) / timer_freq) * 1000);
 }
 int64_t anet_time_us(void) {
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
-    return ((t.QuadPart-timer_start) * 1000000) / timer_freq;
+    return (int64_t) (((double) (t.QuadPart - timer_start) / timer_freq) * 1000000);
 }
 #else
 void anet_time_init(void) {}
@@ -705,13 +715,13 @@ static const struct anet_type_traits type_traits[ANET_TYPE_COUNT] = {
         .from_float_ref           = (anet_from_float_t) quantize_row_q4_1_ref,
     },
     [4] = { // ANET_TYPE_Q4_2
-        .type_name                = "DEPRECATED",
+        .type_name                = "REMOVED",
         .blck_size                = 0,
         .type_size                = 0,
         .is_quantized             = false,
     },
     [5] = { // ANET_TYPE_Q4_3
-        .type_name                = "DEPRECATED",
+        .type_name                = "REMOVED",
         .blck_size                = 0,
         .type_size                = 0,
         .is_quantized             = false,
@@ -762,6 +772,14 @@ static const struct anet_type_traits type_traits[ANET_TYPE_COUNT] = {
         .is_quantized             = true,
         .to_float                 = (anet_to_float_t) dequantize_row_nvfp4,
         .from_float_ref           = (anet_from_float_t)quantize_row_nvfp4_ref,
+    },
+    [ANET_TYPE_F8_E4M3] = {
+        .type_name                = "f8_e4m3",
+        .blck_size                = 1,
+        .type_size                = sizeof(anet_fp8_e4m3_t),
+        .is_quantized             = false,
+        .to_float                 = (anet_to_float_t) dequantize_row_f8_e4m3,
+        .from_float_ref           = (anet_from_float_t) quantize_row_f8_e4m3_ref,
     },
     [ANET_TYPE_Q2_K] = {
         .type_name                = "q2_K",
@@ -923,6 +941,14 @@ static const struct anet_type_traits type_traits[ANET_TYPE_COUNT] = {
         .to_float                 = (anet_to_float_t) dequantize_row_tq2_0,
         .from_float_ref           = (anet_from_float_t) quantize_row_tq2_0_ref,
     },
+    [ANET_TYPE_PTQ1_0] = {
+        .type_name                = "ptq1_0",
+        .blck_size                = QK_PTQ1_0,
+        .type_size                = sizeof(block_ptq1_0),
+        .is_quantized             = true,
+        .to_float                 = (anet_to_float_t) dequantize_row_ptq1_0,
+        .from_float_ref           = (anet_from_float_t) quantize_row_ptq1_0_ref,
+    },
     [36] = { // ANET_TYPE_IQ4_NL_4_4
         .type_name                = "TYPE_IQ4_NL_4_4 REMOVED, use IQ4_NL with runtime repacking",
         .blck_size                = 0,
@@ -980,6 +1006,8 @@ struct anet_context {
 
     struct anet_object * objects_begin;
     struct anet_object * objects_end;
+
+    enum anet_type compute_type;
 };
 
 //
@@ -992,7 +1020,6 @@ static const char * ANET_OP_NAME[ANET_OP_COUNT] = {
     "DUP",
     "ADD",
     "ADD_ID",
-    "ADD1",
     "ACC",
     "SUB",
     "MUL",
@@ -1034,8 +1061,6 @@ static const char * ANET_OP_NAME[ANET_OP_COUNT] = {
     "GET_ROWS_BACK",
     "SET_ROWS",
     "DIAG",
-    "DIAG_MASK_INF",
-    "DIAG_MASK_ZERO",
     "SOFT_MAX",
     "SOFT_MAX_BACK",
     "ROPE",
@@ -1082,6 +1107,7 @@ static const char * ANET_OP_NAME[ANET_OP_COUNT] = {
     "DSV4_HC_COMB",
     "DSV4_HC_PRE",
     "DSV4_HC_POST",
+    "TOP_K_MASK",
 
     "UNARY",
 
@@ -1097,6 +1123,10 @@ static const char * ANET_OP_NAME[ANET_OP_COUNT] = {
     "OPT_STEP_SGD",
 
     "GLU",
+
+    "SLEEP",
+
+    "SIGMOID_BACK",
 };
 
 static_assert(ANET_OP_COUNT == 101, "ANET_OP_COUNT != 101");
@@ -1107,7 +1137,6 @@ static const char * ANET_OP_SYMBOL[ANET_OP_COUNT] = {
     "x",
     "x+y",
     "x[i]+y",
-    "x+y",
     "view(x,nb,offset)+=y->x",
     "x-y",
     "x*y",
@@ -1149,8 +1178,6 @@ static const char * ANET_OP_SYMBOL[ANET_OP_COUNT] = {
     "get_rows_back(x)",
     "set_rows(x)",
     "diag(x)",
-    "diag_mask_inf(x)",
-    "diag_mask_zero(x)",
     "soft_max(x)",
     "soft_max_back(x)",
     "rope(x)",
@@ -1197,6 +1224,7 @@ static const char * ANET_OP_SYMBOL[ANET_OP_COUNT] = {
     "dsv4_hc_comb(mixes, scale, base)",
     "dsv4_hc_pre(x, weights)",
     "dsv4_hc_post(x, residual, post, comb)",
+    "top_k_mask(mask, top_k, score, blocks, extra)",
 
     "unary(x)",
 
@@ -1212,6 +1240,10 @@ static const char * ANET_OP_SYMBOL[ANET_OP_COUNT] = {
     "sgd(x)",
 
     "glu(x)",
+
+    "sleep(x)",
+
+    "sigmoid_back(x)",
 };
 
 static_assert(ANET_OP_COUNT == 101, "ANET_OP_COUNT != 101");
@@ -1252,10 +1284,10 @@ static const char * ANET_GLU_OP_NAME[ANET_GLU_OP_COUNT] = {
     "SWIGLU_OAI",
     "GEGLU_ERF",
     "GEGLU_QUICK",
+    "SWIGLU_CLAMP",
 };
 
-static_assert(ANET_GLU_OP_COUNT == 6, "ANET_GLU_OP_COUNT != 6");
-
+static_assert(ANET_GLU_OP_COUNT == 7, "ANET_GLU_OP_COUNT != 7");
 
 static_assert(sizeof(struct anet_object)%ANET_MEM_ALIGN == 0, "anet_object size must be a multiple of ANET_MEM_ALIGN");
 static_assert(sizeof(struct anet_tensor)%ANET_MEM_ALIGN == 0, "anet_tensor size must be a multiple of ANET_MEM_ALIGN");
@@ -1341,12 +1373,6 @@ size_t anet_row_size(enum anet_type type, int64_t ne) {
     return anet_type_size(type)*ne/anet_blck_size(type);
 }
 
-double anet_type_sizef(enum anet_type type) {
-    assert(type >= 0);
-    assert(type < ANET_TYPE_COUNT);
-    return ((double)(type_traits[type].type_size))/type_traits[type].blck_size;
-}
-
 const char * anet_type_name(enum anet_type type) {
     assert(type >= 0);
     assert(type < ANET_TYPE_COUNT);
@@ -1357,6 +1383,18 @@ bool anet_is_quantized(enum anet_type type) {
     assert(type >= 0);
     assert(type < ANET_TYPE_COUNT);
     return type_traits[type].is_quantized;
+}
+
+bool anet_needs_scale(enum anet_type type) {
+    assert(type >= 0);
+    assert(type < ANET_TYPE_COUNT);
+    switch (type) {
+        case ANET_TYPE_NVFP4:
+        case ANET_TYPE_F8_E4M3:
+            return true;
+        default:
+            return false;
+    }
 }
 
 const char * anet_op_name(enum anet_op op) {
@@ -1383,6 +1421,10 @@ const char * anet_op_desc(const struct anet_tensor * t) {
     if (t->op == ANET_OP_GLU) {
         enum anet_glu_op gop = anet_get_glu_op(t);
         return anet_glu_op_name(gop);
+    }
+    const char * id = anet_internal_op_id(t);
+    if (id != NULL) {
+        return id;
     }
     return anet_op_name(t->op);
 }
@@ -1433,11 +1475,13 @@ enum anet_type anet_ftype_to_anet_type(enum anet_ftype ftype) {
         case ANET_FTYPE_MOSTLY_Q4_1:          wtype = ANET_TYPE_Q4_1;  break;
         case ANET_FTYPE_MOSTLY_Q1_0:          wtype = ANET_TYPE_Q1_0;  break;
         case ANET_FTYPE_MOSTLY_Q2_0:          wtype = ANET_TYPE_Q2_0;  break;
+        case ANET_FTYPE_MOSTLY_PTQ1_0:        wtype = ANET_TYPE_PTQ1_0; break;
         case ANET_FTYPE_MOSTLY_Q5_0:          wtype = ANET_TYPE_Q5_0;  break;
         case ANET_FTYPE_MOSTLY_Q5_1:          wtype = ANET_TYPE_Q5_1;  break;
         case ANET_FTYPE_MOSTLY_Q8_0:          wtype = ANET_TYPE_Q8_0;  break;
         case ANET_FTYPE_MOSTLY_MXFP4:         wtype = ANET_TYPE_MXFP4; break;
         case ANET_FTYPE_MOSTLY_NVFP4:         wtype = ANET_TYPE_NVFP4; break;
+        case ANET_FTYPE_MOSTLY_F8_E4M3:       wtype = ANET_TYPE_F8_E4M3; break;
         case ANET_FTYPE_MOSTLY_Q2_K:          wtype = ANET_TYPE_Q2_K;  break;
         case ANET_FTYPE_MOSTLY_Q3_K:          wtype = ANET_TYPE_Q3_K;  break;
         case ANET_FTYPE_MOSTLY_Q4_K:          wtype = ANET_TYPE_Q4_K;  break;
@@ -1637,6 +1681,7 @@ struct anet_context * anet_init(struct anet_init_params params) {
         /*.n_objects          =*/ 0,
         /*.objects_begin      =*/ NULL,
         /*.objects_end        =*/ NULL,
+        /*.compute_type       =*/ ANET_TYPE_F32,
     };
 
     ANET_ASSERT(ctx->mem_buffer != NULL);
@@ -1699,6 +1744,29 @@ size_t anet_get_max_tensor_size(const struct anet_context * ctx) {
     }
 
     return max_size;
+}
+
+void anet_set_compute_type(struct anet_context * ctx, enum anet_type type) {
+    ANET_ASSERT(type == ANET_TYPE_F32 || type == ANET_TYPE_BF16);
+    ctx->compute_type = type;
+}
+
+enum anet_type anet_get_compute_type(const struct anet_context * ctx) {
+    return ctx->compute_type;
+}
+
+void anet_set_type(struct anet_tensor * tensor, enum anet_type type) {
+    ANET_ASSERT(tensor->op == ANET_OP_MUL_MAT || tensor->op == ANET_OP_MUL_MAT_ID);
+    ANET_ASSERT(type == ANET_TYPE_F32 || type == ANET_TYPE_BF16);
+    ANET_ASSERT(tensor->data == NULL && tensor->buffer == NULL && tensor->view_src == NULL);
+
+    // the result is contiguous, so its strides follow from the new type
+    tensor->type  = type;
+    tensor->nb[0] = anet_type_size(type);
+    tensor->nb[1] = tensor->nb[0]*(tensor->ne[0]/anet_blck_size(type));
+    for (int i = 2; i < ANET_MAX_DIMS; i++) {
+        tensor->nb[i] = tensor->nb[i - 1]*tensor->ne[i - 1];
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1766,6 +1834,7 @@ static struct anet_tensor * anet_new_tensor_impl(
         enum   anet_type      type,
         int                   n_dims,
         const int64_t       * ne,
+        const size_t        * nb,
         struct anet_tensor  * view_src,
         size_t                view_offs) {
 
@@ -1778,12 +1847,19 @@ static struct anet_tensor * anet_new_tensor_impl(
         view_src   = view_src->view_src;
     }
 
+    // validate number of elements to fit in int64_t
+    int64_t current_nelements = ne[0];
+    for (int i = 1; i < n_dims; i++) {
+        if (ne[i] > 1) {
+            ANET_ASSERT(INT64_MAX / ne[i] > current_nelements);
+            current_nelements *= ne[i];
+        }
+    }
+
     size_t data_size = anet_row_size(type, ne[0]);
     for (int i = 1; i < n_dims; i++) {
         data_size *= ne[i];
     }
-
-    ANET_ASSERT(view_src == NULL || data_size == 0 || data_size + view_offs <= anet_nbytes(view_src));
 
     void * data = view_src != NULL ? view_src->data : NULL;
     if (data != NULL) {
@@ -1828,11 +1904,22 @@ static struct anet_tensor * anet_new_tensor_impl(
         result->ne[i] = ne[i];
     }
 
-    result->nb[0] = anet_type_size(type);
-    result->nb[1] = result->nb[0]*(result->ne[0]/anet_blck_size(type));
-    for (int i = 2; i < ANET_MAX_DIMS; i++) {
-        result->nb[i] = result->nb[i - 1]*result->ne[i - 1];
+    // a view built with strides takes them from the caller, any other tensor is contiguous
+    if (nb != NULL) {
+        for (int i = 0; i < ANET_MAX_DIMS; i++) {
+            result->nb[i] = nb[i];
+        }
+    } else {
+        result->nb[0] = anet_type_size(type);
+        result->nb[1] = result->nb[0]*(result->ne[0]/anet_blck_size(type));
+        for (int i = 2; i < ANET_MAX_DIMS; i++) {
+            result->nb[i] = result->nb[i - 1]*result->ne[i - 1];
+        }
     }
+
+    // a view stays inside its source, over the bytes its strides actually reach
+    const size_t view_size = anet_nbytes(result);
+    ANET_ASSERT(view_src == NULL || view_size == 0 || view_size + view_offs <= anet_nbytes(view_src));
 
     ctx->n_objects++;
 
@@ -1844,7 +1931,7 @@ struct anet_tensor * anet_new_tensor(
         enum   anet_type      type,
         int                   n_dims,
         const int64_t       * ne) {
-    return anet_new_tensor_impl(ctx, type, n_dims, ne, NULL, 0);
+    return anet_new_tensor_impl(ctx, type, n_dims, ne, NULL, NULL, 0);
 }
 
 struct anet_tensor * anet_new_tensor_1d(
@@ -1961,12 +2048,8 @@ struct anet_tensor * anet_format_name(struct anet_tensor * tensor, const char * 
 struct anet_tensor * anet_view_tensor(
         struct anet_context * ctx,
         struct anet_tensor  * src) {
-    struct anet_tensor * result = anet_new_tensor_impl(ctx, src->type, ANET_MAX_DIMS, src->ne, src, 0);
+    struct anet_tensor * result = anet_new_tensor_impl(ctx, src->type, ANET_MAX_DIMS, src->ne, src->nb, src, 0);
     anet_format_name(result, "%s (view)", src->name);
-
-    for (int i = 0; i < ANET_MAX_DIMS; i++) {
-        result->nb[i] = src->nb[i];
-    }
 
     return result;
 }
@@ -2137,39 +2220,6 @@ struct anet_tensor * anet_add_id(
     return result;
 }
 
-// anet_add1
-
-static struct anet_tensor * anet_add1_impl(
-        struct anet_context * ctx,
-        struct anet_tensor  * a,
-        struct anet_tensor  * b,
-        bool                  inplace) {
-    ANET_ASSERT(anet_is_scalar(b));
-    ANET_ASSERT(anet_is_padded_1d(a));
-
-    struct anet_tensor * result = inplace ? anet_view_tensor(ctx, a) : anet_dup_tensor(ctx, a);
-
-    result->op     = ANET_OP_ADD1;
-    result->src[0] = a;
-    result->src[1] = b;
-
-    return result;
-}
-
-struct anet_tensor * anet_add1(
-        struct anet_context * ctx,
-        struct anet_tensor  * a,
-        struct anet_tensor  * b) {
-    return anet_add1_impl(ctx, a, b, false);
-}
-
-struct anet_tensor * anet_add1_inplace(
-        struct anet_context * ctx,
-        struct anet_tensor  * a,
-        struct anet_tensor  * b) {
-    return anet_add1_impl(ctx, a, b, true);
-}
-
 // anet_acc
 
 static struct anet_tensor * anet_acc_impl(
@@ -2188,6 +2238,7 @@ static struct anet_tensor * anet_acc_impl(
 
     struct anet_tensor * result = inplace ? anet_view_tensor(ctx, a) : anet_dup_tensor(ctx, a);
 
+    ANET_ASSERT(offset < (size_t)(1 << 30));
     int32_t params[] = { nb1, nb2, nb3, offset, inplace ? 1 : 0 };
     anet_set_op_params(result, params, sizeof(params));
 
@@ -2869,6 +2920,21 @@ struct anet_tensor * anet_silu_back(
     return result;
 }
 
+// anet_sigmoid_back
+
+struct anet_tensor * anet_sigmoid_back(
+        struct anet_context * ctx,
+        struct anet_tensor  * a,
+        struct anet_tensor  * b) {
+    struct anet_tensor * result = anet_dup_tensor(ctx, a);
+
+    result->op     = ANET_OP_SIGMOID_BACK;
+    result->src[0] = a;
+    result->src[1] = b;
+
+    return result;
+}
+
 // anet hardswish
 
 struct anet_tensor * anet_hardswish(
@@ -2916,7 +2982,7 @@ static struct anet_tensor * anet_glu_impl(
     }
 
     int64_t ne[ANET_MAX_DIMS] = { a->ne[0] / 2 }; for (int i = 1; i < ANET_MAX_DIMS; i++) ne[i] = a->ne[i];
-    struct anet_tensor * result = anet_new_tensor_impl(ctx, a->type, ANET_MAX_DIMS, b ? a->ne : ne, NULL, 0);
+    struct anet_tensor * result = anet_new_tensor_impl(ctx, a->type, ANET_MAX_DIMS, b ? a->ne : ne, NULL, NULL, 0);
 
     anet_set_op_params_i32(result, 0, (int32_t) op);
     anet_set_op_params_i32(result, 1, (int32_t) swapped);
@@ -3118,6 +3184,17 @@ struct anet_tensor * anet_swiglu_oai(
     return result;
 }
 
+struct anet_tensor * anet_swiglu_clamp(
+        struct anet_context * ctx,
+        struct anet_tensor  * a,
+        struct anet_tensor  * b,
+        float                 limit) {
+    struct anet_tensor * result = anet_glu_impl(ctx, a, b, ANET_GLU_OP_SWIGLU_CLAMP, false);
+    anet_set_op_params_f32(result, 3, limit);
+
+    return result;
+}
+
 // anet_norm
 
 static struct anet_tensor * anet_norm_impl(
@@ -3264,6 +3341,87 @@ struct anet_tensor * anet_l2_norm_inplace(
     return anet_l2_norm_impl(ctx, a, eps, true);
 }
 
+// anet_prec
+
+bool anet_prec_set_acc(
+        struct anet_tensor * a,
+        enum anet_prec       prec) {
+    switch (a->op) {
+        case ANET_OP_MUL_MAT:
+        case ANET_OP_MUL_MAT_ID:
+            {
+                const int32_t prec_i32 = (int32_t) prec;
+                anet_set_op_params_i32(a, 0, prec_i32);
+            }
+            break;
+        case ANET_OP_FLASH_ATTN_EXT:
+            {
+                const int32_t prec_i32 = (int32_t) prec;
+                anet_set_op_params_i32(a, 3, prec_i32);
+            }
+            break;
+        default:
+            return false;
+    };
+
+    return true;
+}
+
+bool anet_prec_set_src(
+        struct anet_tensor * a,
+        enum anet_prec       prec,
+        int                  idx) {
+    ANET_ASSERT(idx >= 0 && idx < ANET_MAX_SRC);
+
+    switch (a->op) {
+        case ANET_OP_MUL_MAT:
+        case ANET_OP_MUL_MAT_ID:
+            {
+                if (idx != 1) {
+                    return false;
+                }
+
+                const int32_t prec_i32 = (int32_t) prec;
+                anet_set_op_params_i32(a, 2 + idx, prec_i32);
+            }
+            break;
+        default:
+            return false;
+    };
+
+    return true;
+}
+
+enum anet_prec anet_prec_get_acc(
+        const struct anet_tensor * a) {
+    switch (a->op) {
+        case ANET_OP_MUL_MAT:
+        case ANET_OP_MUL_MAT_ID:
+            return (enum anet_prec) anet_get_op_params_i32(a, 0);
+        case ANET_OP_FLASH_ATTN_EXT:
+            return (enum anet_prec) anet_get_op_params_i32(a, 3);
+        default:
+            return ANET_PREC_UNDEFINED;
+    };
+}
+
+enum anet_prec anet_prec_get_src(
+        const struct anet_tensor * a,
+        int                        idx) {
+    ANET_ASSERT(idx >= 0 && idx < ANET_MAX_SRC);
+
+    switch (a->op) {
+        case ANET_OP_MUL_MAT:
+        case ANET_OP_MUL_MAT_ID:
+            if (idx != 1) {
+                return ANET_PREC_UNDEFINED;
+            }
+            return (enum anet_prec) anet_get_op_params_i32(a, 2 + idx);
+        default:
+            return ANET_PREC_UNDEFINED;
+    };
+}
+
 // anet_mul_mat
 
 static inline bool anet_can_mul_mat(const struct anet_tensor * t0, const struct anet_tensor * t1) {
@@ -3278,27 +3436,50 @@ struct anet_tensor * anet_mul_mat(
         struct anet_context * ctx,
         struct anet_tensor  * a,
         struct anet_tensor  * b) {
+    if (anet_needs_scale(a->type)) {
+        ANET_LOG_ERROR("%s: tensor type %s requires a scale for a; use anet_mul_mat_ext instead\n",
+                __func__, anet_type_name(a->type));
+        ANET_ABORT("fatal error");
+    }
+
+    return anet_mul_mat_ext(ctx, a, b, NULL, NULL);
+}
+
+struct anet_tensor * anet_mul_mat_ext(
+        struct anet_context * ctx,
+        struct anet_tensor  * a,
+        struct anet_tensor  * b,
+        struct anet_tensor  * scale_a,
+        struct anet_tensor  * scale_b) {
     ANET_ASSERT(anet_can_mul_mat(a, b));
     ANET_ASSERT(!anet_is_transposed(a));
+    ANET_ASSERT(!anet_needs_scale(a->type) || scale_a != NULL);
+    if (anet_needs_scale(b->type)) {
+        ANET_LOG_ERROR("%s: tensor type %s is currently not supported as operand b\n",
+                __func__, anet_type_name(b->type));
+        ANET_ABORT("fatal error");
+    }
+    ANET_ASSERT(scale_a == NULL || scale_a->type == ANET_TYPE_F32);
+    ANET_ASSERT(scale_b == NULL || scale_b->type == ANET_TYPE_F32);
 
     const int64_t ne[4] = { a->ne[1], b->ne[1], b->ne[2], b->ne[3] };
-    struct anet_tensor * result = anet_new_tensor(ctx, ANET_TYPE_F32, 4, ne);
+    struct anet_tensor * result = anet_new_tensor(ctx, ctx->compute_type, 4, ne);
 
     result->op     = ANET_OP_MUL_MAT;
     result->src[0] = a;
     result->src[1] = b;
 
+    if (scale_a) {
+        ANET_ASSERT(anet_is_scalar(scale_a) || (anet_is_vector(scale_a) && scale_a->ne[0] == a->ne[1]));
+        result->src[2] = scale_a;
+    }
+
+    if (scale_b) {
+        ANET_ASSERT(anet_is_scalar(scale_b));
+        result->src[3] = scale_b;
+    }
+
     return result;
-}
-
-void anet_mul_mat_set_prec(
-        struct anet_tensor * a,
-        enum anet_prec       prec) {
-    ANET_ASSERT(a->op == ANET_OP_MUL_MAT);
-
-    const int32_t prec_i32 = (int32_t) prec;
-
-    anet_set_op_params_i32(a, 0, prec_i32);
 }
 
 void anet_mul_mat_set_hint(
@@ -3324,14 +3505,40 @@ void anet_mul_mat_set_hint(
     in b, n_expert_used can be broadcasted to match the n_expert_used of ids
 
     c ~= as[:,:,i] @ b[:,i%r,t], i = ids[e,t] for all e,t in ids
+
+    an id of -1 skips the slot: no matrix is selected, c[:,e,t] is set to zero
 */
 struct anet_tensor * anet_mul_mat_id(
         struct anet_context * ctx,
         struct anet_tensor  * as,
         struct anet_tensor  * b,
         struct anet_tensor  * ids) {
+    if (anet_needs_scale(as->type)) {
+        ANET_LOG_ERROR("%s: tensor type %s requires a scale for as; use anet_mul_mat_id_ext instead\n",
+                __func__, anet_type_name(as->type));
+        ANET_ABORT("fatal error");
+    }
+
+    return anet_mul_mat_id_ext(ctx, as, b, ids, NULL, NULL);
+}
+
+struct anet_tensor * anet_mul_mat_id_ext(
+        struct anet_context * ctx,
+        struct anet_tensor  * as,
+        struct anet_tensor  * b,
+        struct anet_tensor  * ids,
+        struct anet_tensor  * scale_as,
+        struct anet_tensor  * scale_b) {
     ANET_ASSERT(!anet_is_transposed(as));
     ANET_ASSERT(ids->type == ANET_TYPE_I32);
+    if (anet_needs_scale(b->type)) {
+        ANET_LOG_ERROR("%s: tensor type %s is currently not supported as operand b\n",
+                __func__, anet_type_name(b->type));
+        ANET_ABORT("fatal error");
+    }
+    ANET_ASSERT(!anet_needs_scale(as->type) || scale_as != NULL);
+    ANET_ASSERT(scale_as == NULL || scale_as->type == ANET_TYPE_F32);
+    ANET_ASSERT(scale_b == NULL || scale_b->type == ANET_TYPE_F32);
 
     ANET_ASSERT(as->ne[3] == 1); // as is 3d (one matrix per expert)
     ANET_ASSERT(b->ne[3] == 1); // b is 3d
@@ -3341,12 +3548,29 @@ struct anet_tensor * anet_mul_mat_id(
     ANET_ASSERT(ids->ne[0] % b->ne[1] == 0); // can broadcast
 
     const int64_t ne[4] = { as->ne[1], ids->ne[0], b->ne[2], 1 };
-    struct anet_tensor * result = anet_new_tensor(ctx, ANET_TYPE_F32, 4, ne);
+    struct anet_tensor * result = anet_new_tensor(ctx, ctx->compute_type, 4, ne);
 
     result->op     = ANET_OP_MUL_MAT_ID;
     result->src[0] = as;
     result->src[1] = b;
     result->src[2] = ids;
+
+    if (scale_as) {
+        struct anet_tensor * s = scale_as;
+        const bool per_tensor = anet_is_scalar(s);
+        const bool per_expert = anet_is_vector(s) && s->ne[0] == as->ne[2];
+        const bool per_ch_exp = s->ne[0] == as->ne[1] && s->ne[1] == as->ne[2] && s->ne[2] == 1 && s->ne[3] == 1;
+        ANET_ASSERT(per_tensor || per_expert || per_ch_exp);
+        result->src[3] = s;
+    }
+
+    if (scale_b) {
+        struct anet_tensor * s = scale_b;
+        const bool per_tensor = anet_is_scalar(s);
+        const bool per_expert = anet_is_vector(s) && s->ne[0] == as->ne[2];
+        ANET_ASSERT(per_tensor || per_expert);
+        result->src[4] = s;
+    }
 
     return result;
 }
@@ -3387,7 +3611,7 @@ static struct anet_tensor * anet_scale_impl(
         float                 s,
         float                 b,
         bool                  inplace) {
-    ANET_ASSERT(anet_is_padded_1d(a));
+    ANET_ASSERT(anet_is_contiguous_rows(a));
 
     struct anet_tensor * result = inplace ? anet_view_tensor(ctx, a) : anet_dup_tensor(ctx, a);
 
@@ -3631,7 +3855,7 @@ struct anet_tensor * anet_reshape(
     // as only the shape of b is relevant, and not its memory layout, b is allowed to be non contiguous.
     ANET_ASSERT(anet_nelements(a) == anet_nelements(b));
 
-    struct anet_tensor * result = anet_new_tensor_impl(ctx, a->type, ANET_MAX_DIMS, b->ne, a, 0);
+    struct anet_tensor * result = anet_new_tensor_impl(ctx, a->type, ANET_MAX_DIMS, b->ne, NULL, a, 0);
     anet_format_name(result, "%s (reshaped)", a->name);
 
     result->op     = ANET_OP_RESHAPE;
@@ -3648,7 +3872,7 @@ struct anet_tensor * anet_reshape_1d(
     ANET_ASSERT(anet_nelements(a) == ne0);
 
     const int64_t ne[1] = { ne0 };
-    struct anet_tensor * result = anet_new_tensor_impl(ctx, a->type, 1, ne, a, 0);
+    struct anet_tensor * result = anet_new_tensor_impl(ctx, a->type, 1, ne, NULL, a, 0);
     anet_format_name(result, "%s (reshaped)", a->name);
 
     result->op     = ANET_OP_RESHAPE;
@@ -3666,7 +3890,7 @@ struct anet_tensor * anet_reshape_2d(
     ANET_ASSERT(anet_nelements(a) == ne0*ne1);
 
     const int64_t ne[2] = { ne0, ne1 };
-    struct anet_tensor * result = anet_new_tensor_impl(ctx, a->type, 2, ne, a, 0);
+    struct anet_tensor * result = anet_new_tensor_impl(ctx, a->type, 2, ne, NULL, a, 0);
     anet_format_name(result, "%s (reshaped)", a->name);
 
     result->op     = ANET_OP_RESHAPE;
@@ -3685,7 +3909,7 @@ struct anet_tensor * anet_reshape_3d(
     ANET_ASSERT(anet_nelements(a) == ne0*ne1*ne2);
 
     const int64_t ne[3] = { ne0, ne1, ne2 };
-    struct anet_tensor * result = anet_new_tensor_impl(ctx, a->type, 3, ne, a, 0);
+    struct anet_tensor * result = anet_new_tensor_impl(ctx, a->type, 3, ne, NULL, a, 0);
     anet_format_name(result, "%s (reshaped)", a->name);
 
     result->op     = ANET_OP_RESHAPE;
@@ -3705,7 +3929,7 @@ struct anet_tensor * anet_reshape_4d(
     ANET_ASSERT(anet_nelements(a) == ne0*ne1*ne2*ne3);
 
     const int64_t ne[4] = { ne0, ne1, ne2, ne3 };
-    struct anet_tensor * result = anet_new_tensor_impl(ctx, a->type, 4, ne, a, 0);
+    struct anet_tensor * result = anet_new_tensor_impl(ctx, a->type, 4, ne, NULL, a, 0);
     anet_format_name(result, "%s (reshaped)", a->name);
 
     result->op     = ANET_OP_RESHAPE;
@@ -3719,8 +3943,12 @@ static struct anet_tensor * anet_view_impl(
         struct anet_tensor  * a,
         int                   n_dims,
         const int64_t       * ne,
+        const size_t        * nb,
         size_t                offset) {
-    struct anet_tensor * result = anet_new_tensor_impl(ctx, a->type, n_dims, ne, a, offset);
+    // a strided view counts its strides from elements that are contiguous along dim 0 of its source
+    ANET_ASSERT(nb == NULL || a->nb[0] == anet_type_size(a->type));
+
+    struct anet_tensor * result = anet_new_tensor_impl(ctx, a->type, n_dims, ne, nb, a, offset);
     anet_format_name(result, "%s (view)", a->name);
 
     anet_set_op_params(result, &offset, sizeof(offset));
@@ -3738,7 +3966,7 @@ struct anet_tensor * anet_view_1d(
         struct anet_tensor  * a,
         int64_t               ne0,
         size_t                offset) {
-    struct anet_tensor * result = anet_view_impl(ctx, a, 1, &ne0, offset);
+    struct anet_tensor * result = anet_view_impl(ctx, a, 1, &ne0, NULL, offset);
 
     return result;
 }
@@ -3753,12 +3981,9 @@ struct anet_tensor * anet_view_2d(
         size_t                nb1,
         size_t                offset) {
     const int64_t ne[2] = { ne0, ne1 };
+    const size_t  nb[4] = { anet_type_size(a->type), nb1, nb1*ne1, nb1*ne1 };
 
-    struct anet_tensor * result = anet_view_impl(ctx, a, 2, ne, offset);
-
-    result->nb[1] = nb1;
-    result->nb[2] = result->nb[1]*ne1;
-    result->nb[3] = result->nb[2];
+    struct anet_tensor * result = anet_view_impl(ctx, a, 2, ne, nb, offset);
 
     return result;
 }
@@ -3775,12 +4000,9 @@ struct anet_tensor * anet_view_3d(
         size_t                nb2,
         size_t                offset) {
     const int64_t ne[3] = { ne0, ne1, ne2 };
+    const size_t  nb[4] = { anet_type_size(a->type), nb1, nb2, nb2*ne2 };
 
-    struct anet_tensor * result = anet_view_impl(ctx, a, 3, ne, offset);
-
-    result->nb[1] = nb1;
-    result->nb[2] = nb2;
-    result->nb[3] = result->nb[2]*ne2;
+    struct anet_tensor * result = anet_view_impl(ctx, a, 3, ne, nb, offset);
 
     return result;
 }
@@ -3799,12 +4021,9 @@ struct anet_tensor * anet_view_4d(
         size_t                nb3,
         size_t                offset) {
     const int64_t ne[4] = { ne0, ne1, ne2, ne3 };
+    const size_t  nb[4] = { anet_type_size(a->type), nb1, nb2, nb3 };
 
-    struct anet_tensor * result = anet_view_impl(ctx, a, 4, ne, offset);
-
-    result->nb[1] = nb1;
-    result->nb[2] = nb2;
-    result->nb[3] = nb3;
+    struct anet_tensor * result = anet_view_impl(ctx, a, 4, ne, nb, offset);
 
     return result;
 }
@@ -3833,8 +4052,8 @@ struct anet_tensor * anet_permute(
     struct anet_tensor * result = anet_view_tensor(ctx, a);
     anet_format_name(result, "%s (permuted)", a->name);
 
-    int ne[ANET_MAX_DIMS];
-    int nb[ANET_MAX_DIMS];
+    int64_t ne[ANET_MAX_DIMS];
+    size_t nb[ANET_MAX_DIMS];
 
     ne[axis0] = a->ne[0];
     ne[axis1] = a->ne[1];
@@ -3945,7 +4164,7 @@ struct anet_tensor * anet_set_rows(
     ANET_ASSERT(b->ne[2] % c->ne[1] == 0);
     ANET_ASSERT(b->ne[3] % c->ne[2] == 0);
     ANET_ASSERT(c->ne[3] == 1);
-    ANET_ASSERT(b->type == ANET_TYPE_F32 || b->type == ANET_TYPE_F16);
+    ANET_ASSERT(b->type == ANET_TYPE_F32 || b->type == ANET_TYPE_F16 || b->type == ANET_TYPE_BF16);
     ANET_ASSERT(c->type == ANET_TYPE_I64 || c->type == ANET_TYPE_I32);
 
     ANET_ASSERT(anet_is_contiguous_rows(a));
@@ -3956,7 +4175,7 @@ struct anet_tensor * anet_set_rows(
     result->op     = ANET_OP_SET_ROWS;
     result->src[0] = b;
     result->src[1] = c;
-    result->src[2] = a; // note: the order is kept for compatibility with older graphs
+    result->src[2] = a; // note: order is weird due to legacy reasons
 
     return result;
 }
@@ -3977,68 +4196,39 @@ struct anet_tensor * anet_diag(
     return result;
 }
 
-// anet_diag_mask_inf
+// anet_clamp
 
-static struct anet_tensor * anet_diag_mask_inf_impl(
+static struct anet_tensor * anet_clamp_impl(
         struct anet_context * ctx,
         struct anet_tensor  * a,
-        int                   n_past,
+        float                 min,
+        float                 max,
         bool                  inplace) {
     struct anet_tensor * result = inplace ? anet_view_tensor(ctx, a) : anet_dup_tensor(ctx, a);
 
-    int32_t params[] = { n_past };
+    float params[] = { min, max };
     anet_set_op_params(result, params, sizeof(params));
 
-    result->op     = ANET_OP_DIAG_MASK_INF;
+    result->op     = ANET_OP_CLAMP;
     result->src[0] = a;
 
     return result;
 }
 
-struct anet_tensor * anet_diag_mask_inf(
-        struct anet_context * ctx,
-        struct anet_tensor  * a,
-        int                   n_past) {
-    return anet_diag_mask_inf_impl(ctx, a, n_past, false);
+struct anet_tensor * anet_clamp(
+    struct anet_context * ctx,
+    struct anet_tensor  * a,
+    float                 min,
+    float                 max) {
+    return anet_clamp_impl(ctx, a, min, max, false);
 }
 
-struct anet_tensor * anet_diag_mask_inf_inplace(
-        struct anet_context * ctx,
-        struct anet_tensor  * a,
-        int                   n_past) {
-    return anet_diag_mask_inf_impl(ctx, a, n_past, true);
-}
-
-// anet_diag_mask_zero
-
-static struct anet_tensor * anet_diag_mask_zero_impl(
-        struct anet_context * ctx,
-        struct anet_tensor  * a,
-        int                   n_past,
-        bool                  inplace) {
-    struct anet_tensor * result = inplace ? anet_view_tensor(ctx, a) : anet_dup_tensor(ctx, a);
-
-    int32_t params[] = { n_past };
-    anet_set_op_params(result, params, sizeof(params));
-
-    result->op     = ANET_OP_DIAG_MASK_ZERO;
-    result->src[0] = a;
-
-    return result;
-}
-
-struct anet_tensor * anet_diag_mask_zero(
-        struct anet_context * ctx,
-        struct anet_tensor  * a,
-        int                   n_past) {
-    return anet_diag_mask_zero_impl(ctx, a, n_past, false);
-}
-
-struct anet_tensor * anet_diag_mask_zero_inplace(
-        struct anet_context * ctx,
-        struct anet_tensor  * a,
-        int                   n_past) {
-    return anet_diag_mask_zero_impl(ctx, a, n_past, true);
+struct anet_tensor * anet_clamp_inplace(
+    struct anet_context * ctx,
+    struct anet_tensor  * a,
+    float                 min,
+    float                 max) {
+    return anet_clamp_impl(ctx, a, min, max, true);
 }
 
 // anet_soft_max
@@ -4199,7 +4389,7 @@ static struct anet_tensor * anet_rope_impl(
 
     struct anet_tensor * result = inplace ? anet_view_tensor(ctx, a) : anet_dup_tensor(ctx, a);
 
-    int32_t params[15] = { /*n_past*/ 0, n_dims, mode, /*n_ctx*/ 0, n_ctx_orig };
+    int32_t params[16] = { /*n_past*/ 0, n_dims, mode, /*no_trunc*/ 0, n_ctx_orig };
     memcpy(params +  5, &freq_base,    sizeof(float));
     memcpy(params +  6, &freq_scale,   sizeof(float));
     memcpy(params +  7, &ext_factor,   sizeof(float));
@@ -4211,6 +4401,8 @@ static struct anet_tensor * anet_rope_impl(
     } else {
         memset(params + 11, 0,         sizeof(int32_t) * ANET_MROPE_SECTIONS);
     }
+    params[15] = 0; // n_offs, set via anet_rope_set_offset()
+
     anet_set_op_params(result, params, sizeof(params));
 
     result->op     = ANET_OP_ROPE;
@@ -4325,44 +4517,6 @@ struct anet_tensor * anet_rope_ext_inplace(
     );
 }
 
-struct anet_tensor * anet_rope_custom(
-        struct anet_context * ctx,
-        struct anet_tensor  * a,
-        struct anet_tensor  * b,
-        int                   n_dims,
-        int                   mode,
-        int                   n_ctx_orig,
-        float                 freq_base,
-        float                 freq_scale,
-        float                 ext_factor,
-        float                 attn_factor,
-        float                 beta_fast,
-        float                 beta_slow) {
-    return anet_rope_impl(
-        ctx, a, b, NULL, n_dims, NULL, mode, n_ctx_orig, freq_base, freq_scale,
-        ext_factor, attn_factor, beta_fast, beta_slow, false
-    );
-}
-
-struct anet_tensor * anet_rope_custom_inplace(
-        struct anet_context * ctx,
-        struct anet_tensor  * a,
-        struct anet_tensor  * b,
-        int                   n_dims,
-        int                   mode,
-        int                   n_ctx_orig,
-        float                 freq_base,
-        float                 freq_scale,
-        float                 ext_factor,
-        float                 attn_factor,
-        float                 beta_fast,
-        float                 beta_slow) {
-    return anet_rope_impl(
-        ctx, a, b, NULL, n_dims, NULL, mode, n_ctx_orig, freq_base, freq_scale,
-        ext_factor, attn_factor, beta_fast, beta_slow, true
-    );
-}
-
 // Apparently solving `n_rot = 2pi * x * base^((2 * max_pos_emb) / n_dims)` for x, we get
 // `corr_dim(n_rot) = n_dims * log(max_pos_emb / (n_rot * 2pi)) / (2 * log(base))`
 static float anet_rope_yarn_corr_dim(int n_dims, int n_ctx_orig, float n_rot, float base) {
@@ -4370,11 +4524,15 @@ static float anet_rope_yarn_corr_dim(int n_dims, int n_ctx_orig, float n_rot, fl
 }
 
 void anet_rope_yarn_corr_dims(
-    int n_dims, int n_ctx_orig, float freq_base, float beta_fast, float beta_slow, float dims[2]
+    int n_dims, int n_ctx_orig, float freq_base, float beta_fast, float beta_slow, bool truncate, float dims[2]
 ) {
     // start and end correction dims
-    float start = floorf(anet_rope_yarn_corr_dim(n_dims, n_ctx_orig, beta_fast, freq_base));
-    float end   =  ceilf(anet_rope_yarn_corr_dim(n_dims, n_ctx_orig, beta_slow, freq_base));
+    float start = anet_rope_yarn_corr_dim(n_dims, n_ctx_orig, beta_fast, freq_base);
+    float end   = anet_rope_yarn_corr_dim(n_dims, n_ctx_orig, beta_slow, freq_base);
+    if (truncate) {
+        start = floorf(start);
+        end   = ceilf(end);
+    }
     dims[0] = MAX(0, start);
     dims[1] = MIN(n_dims - 1, end);
 }
@@ -4421,23 +4579,31 @@ struct anet_tensor * anet_rope_multi_back(
     result->op = ANET_OP_ROPE_BACK;
     return result;
 }
-// anet_clamp
 
-struct anet_tensor * anet_clamp(
-        struct anet_context * ctx,
+struct anet_tensor * anet_rope_set_offset(
         struct anet_tensor  * a,
-        float                 min,
-        float                 max) {
-    // TODO: when implement backward, fix this:
-    struct anet_tensor * result = anet_view_tensor(ctx, a);
+        int                   n_offs) {
+    ANET_ASSERT(a->op == ANET_OP_ROPE || a->op == ANET_OP_ROPE_BACK);
+    ANET_ASSERT(n_offs >= 0);
 
-    float params[] = { min, max };
-    anet_set_op_params(result, params, sizeof(params));
+    const int32_t mode = anet_get_op_params_i32(a, 2);
+    ANET_ASSERT(mode != ANET_ROPE_TYPE_VISION);
 
-    result->op     = ANET_OP_CLAMP;
-    result->src[0] = a;
+    anet_set_op_params_i32(a, 15, n_offs);
+    return a;
+}
 
-    return result;
+struct anet_tensor * anet_rope_set_truncate(
+        struct anet_tensor * a,
+        bool                 truncate) {
+    ANET_ASSERT(a->op == ANET_OP_ROPE || a->op == ANET_OP_ROPE_BACK);
+    anet_set_op_params_i32(a, 3, !truncate);
+    return a;
+}
+
+bool anet_rope_get_truncate(const struct anet_tensor * a) {
+    ANET_ASSERT(a->op == ANET_OP_ROPE || a->op == ANET_OP_ROPE_BACK);
+    return anet_get_op_params_i32(a, 3) == 0;
 }
 
 static int64_t anet_calc_conv_output_size(int64_t ins, int64_t ks, int s, int p, int d) {
@@ -4531,7 +4697,8 @@ struct anet_tensor * anet_conv_1d(
                 anet_reshape_2d(ctx, im2col, im2col->ne[0], (im2col->ne[2] * im2col->ne[1])), // [N, OL, IC * K] => [N*OL, IC * K]
                 anet_reshape_2d(ctx, a, (a->ne[0] * a->ne[1]), a->ne[2]));                    // [OC，IC, K] => [OC, IC * K]
 
-    result = anet_reshape_3d(ctx, result, im2col->ne[1], a->ne[2], im2col->ne[2]); // [N, OC, OL]
+    result = anet_reshape_3d(ctx, result, im2col->ne[1], im2col->ne[2], a->ne[2]); // [OC, N, OL]
+    result = anet_cont(ctx, anet_permute(ctx, result, 0, 2, 1, 3));                // [N, OC, OL]
 
     return result;
 }
@@ -5089,17 +5256,6 @@ struct anet_tensor * anet_upscale(
     return anet_interpolate_impl(ctx, a, a->ne[0] * scale_factor, a->ne[1] * scale_factor, a->ne[2], a->ne[3], mode);
 }
 
-struct anet_tensor * anet_upscale_ext(
-        struct anet_context * ctx,
-        struct anet_tensor  * a,
-        int                   ne0,
-        int                   ne1,
-        int                   ne2,
-        int                   ne3,
-        enum anet_scale_mode  mode) {
-    return anet_interpolate_impl(ctx, a, ne0, ne1, ne2, ne3, mode);
-}
-
 struct anet_tensor * anet_interpolate(
         struct anet_context * ctx,
         struct anet_tensor  * a,
@@ -5230,10 +5386,10 @@ struct anet_tensor * anet_roll(
         int                   shift2,
         int                   shift3) {
     ANET_ASSERT(a->nb[0] == anet_type_size(a->type));
-    ANET_ASSERT(abs(shift0) < a->ne[0]);
-    ANET_ASSERT(abs(shift1) < a->ne[1]);
-    ANET_ASSERT(abs(shift2) < a->ne[2]);
-    ANET_ASSERT(abs(shift3) < a->ne[3]);
+    ANET_ASSERT(shift0 > -a->ne[0] && shift0 < a->ne[0]);
+    ANET_ASSERT(shift1 > -a->ne[1] && shift1 < a->ne[1]);
+    ANET_ASSERT(shift2 > -a->ne[2] && shift2 < a->ne[2]);
+    ANET_ASSERT(shift3 > -a->ne[3] && shift3 < a->ne[3]);
 
     struct anet_tensor * result = anet_dup_tensor(ctx, a);
 
@@ -5273,7 +5429,7 @@ struct anet_tensor * anet_tri(
     struct anet_context * ctx,
     struct anet_tensor  * a,
     enum anet_tri_type    type) {
-    ANET_ASSERT(a->type == ANET_TYPE_F32);
+    ANET_ASSERT(a->type == ANET_TYPE_F32 || a->type == ANET_TYPE_F16 || a->type == ANET_TYPE_BF16);
 
     ANET_ASSERT(anet_is_contiguous(a));
     ANET_ASSERT(a->ne[0] == a->ne[1]);
@@ -5295,7 +5451,7 @@ static struct anet_tensor * anet_fill_impl(
     struct anet_tensor  * a,
     float                 c,
     bool                  inplace) {
-    ANET_ASSERT(a->type == ANET_TYPE_F32 || a->type == ANET_TYPE_F16);
+    ANET_ASSERT(a->type == ANET_TYPE_F32 || a->type == ANET_TYPE_F16 || a->type == ANET_TYPE_BF16);
     ANET_ASSERT(anet_is_contiguous(a));
 
     struct anet_tensor * result = inplace ? anet_view_tensor(ctx, a) : anet_dup_tensor(ctx, a);
@@ -5398,20 +5554,32 @@ struct anet_tensor * anet_arange(
 
 // anet_flash_attn_ext
 
-struct anet_tensor * anet_flash_attn_ext(
+static struct anet_tensor * anet_flash_attn_ext_impl(
         struct anet_context * ctx,
         struct anet_tensor  * q,
         struct anet_tensor  * k,
         struct anet_tensor  * v,
         struct anet_tensor  * mask,
+        struct anet_tensor  * kv_rows,
         float                 scale,
         float                 max_bias,
         float                 logit_softcap) {
     ANET_ASSERT(anet_can_mul_mat(k, q));
+    ANET_ASSERT(anet_is_contiguous_rows(q));
+    ANET_ASSERT(q->nb[1] % 16 == 0 && q->nb[2] % 16 == 0 && q->nb[3] % 16 == 0);
     // TODO: check if vT can be multiplied by (k*qT)
 
-    ANET_ASSERT(q->ne[3] == k->ne[3]);
-    ANET_ASSERT(q->ne[3] == v->ne[3]);
+    if (kv_rows) {
+        // k and v are shared by all q slices, kv_rows picks the rows of each slice
+        ANET_ASSERT(mask && mask->ne[0] == kv_rows->ne[0]);
+        ANET_ASSERT(kv_rows->type == ANET_TYPE_I32 && anet_is_contiguous(kv_rows));
+        ANET_ASSERT(kv_rows->ne[1] == q->ne[3] && kv_rows->ne[2] == 1 && kv_rows->ne[3] == 1);
+        ANET_ASSERT(k->ne[3] == 1);
+        ANET_ASSERT(v->ne[3] == 1);
+    } else {
+        ANET_ASSERT(q->ne[3] == k->ne[3]);
+        ANET_ASSERT(q->ne[3] == v->ne[3]);
+    }
 
     if (mask) {
         ANET_ASSERT(mask->type == ANET_TYPE_F16);
@@ -5438,20 +5606,36 @@ struct anet_tensor * anet_flash_attn_ext(
     result->src[1] = k;
     result->src[2] = v;
     result->src[3] = mask;
+    result->src[5] = kv_rows;
 
     return result;
 }
 
-
-void anet_flash_attn_ext_set_prec(
-        struct anet_tensor * a,
-        enum anet_prec       prec) {
-    ANET_ASSERT(a->op == ANET_OP_FLASH_ATTN_EXT);
-
-    const int32_t prec_i32 = (int32_t) prec;
-
-    anet_set_op_params_i32(a, 3, prec_i32); // scale is on first pos, max_bias on second
+struct anet_tensor * anet_flash_attn_ext(
+        struct anet_context * ctx,
+        struct anet_tensor  * q,
+        struct anet_tensor  * k,
+        struct anet_tensor  * v,
+        struct anet_tensor  * mask,
+        float                 scale,
+        float                 max_bias,
+        float                 logit_softcap) {
+    return anet_flash_attn_ext_impl(ctx, q, k, v, mask, NULL, scale, max_bias, logit_softcap);
 }
+
+struct anet_tensor * anet_flash_attn_ext_rows(
+        struct anet_context * ctx,
+        struct anet_tensor  * q,
+        struct anet_tensor  * k,
+        struct anet_tensor  * v,
+        struct anet_tensor  * mask,
+        struct anet_tensor  * kv_rows,
+        float                 scale,
+        float                 max_bias,
+        float                 logit_softcap) {
+    return anet_flash_attn_ext_impl(ctx, q, k, v, mask, kv_rows, scale, max_bias, logit_softcap);
+}
+
 
 enum anet_prec anet_flash_attn_ext_get_prec(
         const struct anet_tensor * a) {
@@ -5462,7 +5646,16 @@ enum anet_prec anet_flash_attn_ext_get_prec(
     return (enum anet_prec) prec_i32;
 }
 
-void anet_flash_attn_ext_add_sinks(
+void anet_flash_attn_ext_set_n_kv_max(
+        struct anet_tensor * a,
+        int32_t              n_kv_max) {
+    ANET_ASSERT(a->op == ANET_OP_FLASH_ATTN_EXT);
+    ANET_ASSERT(n_kv_max >= 0);
+
+    anet_set_op_params_i32(a, 4, n_kv_max);
+}
+
+void anet_flash_attn_ext_set_sinks(
         struct anet_tensor * a,
         struct anet_tensor * sinks) {
     if (!sinks) {
@@ -5471,11 +5664,100 @@ void anet_flash_attn_ext_add_sinks(
     }
 
     ANET_ASSERT(a->op == ANET_OP_FLASH_ATTN_EXT);
-    ANET_ASSERT(a->src[4] == NULL);
     ANET_ASSERT(a->src[0]->ne[2] == sinks->ne[0]);
     ANET_ASSERT(sinks->type == ANET_TYPE_F32);
 
     a->src[4] = sinks;
+}
+
+// deprecated
+void anet_flash_attn_ext_add_sinks(
+        struct anet_tensor * a,
+        struct anet_tensor * sinks) {
+    anet_flash_attn_ext_set_sinks(a, sinks);
+}
+
+// deprecated
+bool anet_flash_attn_ext_has_indexed_bias(const struct anet_tensor * a) {
+    return anet_flash_attn_ext_bias_is_indexed(a);
+}
+
+static bool anet_flash_attn_ext_set_bias_validate(const struct anet_tensor * a) {
+    ANET_ASSERT(a->op == ANET_OP_FLASH_ATTN_EXT);
+
+    if (!anet_flash_attn_ext_has_bias(a)) {
+        return a->src[7] == NULL;
+    }
+
+    const struct anet_tensor * q         = a->src[0];
+    const struct anet_tensor * k         = a->src[1];
+    const struct anet_tensor * mask      = a->src[3];
+    const struct anet_tensor * rows      = a->src[5];
+    const struct anet_tensor * bias      = a->src[6];
+    const struct anet_tensor * bias_idxs = a->src[7];
+
+    if (!q || !k || !a->src[2] || !mask) {
+        return false;
+    }
+    if (mask->type != ANET_TYPE_F16 || !anet_is_contiguous(mask)) {
+        return false;
+    }
+    if (mask->ne[0] != (rows ? rows->ne[0] : k->ne[1]) || mask->ne[1] != q->ne[1]) {
+        return false;
+    }
+    if (mask->ne[2] != 1 || mask->ne[3] != q->ne[3]) {
+        return false;
+    }
+    if (rows && (rows->type != ANET_TYPE_I32 || !anet_is_contiguous(rows) ||
+                !anet_is_matrix(rows) || rows->ne[1] != q->ne[3])) {
+        return false;
+    }
+    if (bias->type != ANET_TYPE_F32 || !anet_is_contiguous(bias)) {
+        return false;
+    }
+
+    if (!bias_idxs) {
+        // TODO: support dense bias in the backends
+        ANET_ASSERT(false);
+        return false;
+    }
+
+    if (bias->ne[0] == 0 || bias->ne[1] != q->ne[2] || bias->ne[3] != 1) {
+        return false;
+    }
+    if (q->ne[1] != 0 && q->ne[3] > INT64_MAX/q->ne[1]) {
+        return false;
+    }
+    if (bias->ne[2] != q->ne[1]*q->ne[3]) {
+        return false;
+    }
+    if (bias_idxs->type != ANET_TYPE_I32 || !anet_is_contiguous(bias_idxs) || !anet_is_matrix(bias_idxs)) {
+        return false;
+    }
+    if (bias_idxs->ne[0] != mask->ne[0] || bias_idxs->ne[1] != bias->ne[2]) {
+        return false;
+    }
+    return true;
+}
+
+void anet_flash_attn_ext_set_bias(
+        struct anet_tensor * a,
+        struct anet_tensor * bias,
+        struct anet_tensor * bias_idxs) {
+    ANET_ASSERT(a->op == ANET_OP_FLASH_ATTN_EXT);
+    a->src[6] = bias;
+    a->src[7] = bias_idxs;
+    ANET_ASSERT(anet_flash_attn_ext_set_bias_validate(a));
+}
+
+// deprecated
+void anet_flash_attn_ext_add_indexed_bias(
+        struct anet_tensor * a,
+        struct anet_tensor * bias,
+        struct anet_tensor * bias_idxs) {
+    ANET_ASSERT(a->op == ANET_OP_FLASH_ATTN_EXT);
+    ANET_ASSERT((bias == NULL) == (bias_idxs == NULL));
+    anet_flash_attn_ext_set_bias(a, bias, bias_idxs);
 }
 
 // anet_flash_attn_back
@@ -5557,6 +5839,7 @@ struct anet_tensor * anet_ssm_conv(
         struct anet_tensor  * c) {
     ANET_ASSERT(anet_is_3d(sx));
     ANET_ASSERT(anet_is_matrix(c));
+    ANET_ASSERT(sx->type == ANET_TYPE_F32 || sx->type == ANET_TYPE_F16 || sx->type == ANET_TYPE_BF16);
 
     const int64_t d_conv  = c->ne[0];
     const int64_t d_inner = c->ne[1];
@@ -5568,7 +5851,7 @@ struct anet_tensor * anet_ssm_conv(
     ANET_ASSERT(sx->ne[1] == d_inner);
     ANET_ASSERT(n_t >= 0);
 
-    struct anet_tensor * result = anet_new_tensor_3d(ctx, ANET_TYPE_F32, d_inner, n_t, n_s);
+    struct anet_tensor * result = anet_new_tensor_3d(ctx, sx->type, d_inner, n_t, n_s);
 
     result->op     = ANET_OP_SSM_CONV;
     result->src[0] = sx;
@@ -5587,7 +5870,10 @@ struct anet_tensor * anet_ssm_scan(
         struct anet_tensor  * A,
         struct anet_tensor  * B,
         struct anet_tensor  * C,
-        struct anet_tensor  * ids) {
+        struct anet_tensor  * ids,
+        int64_t               K) {
+    ANET_ASSERT(K >= 1);
+    ANET_ASSERT(K <= INT32_MAX);
     ANET_ASSERT(anet_is_contiguous(s));
     ANET_ASSERT(anet_is_contiguous(dt));
     ANET_ASSERT(anet_is_contiguous(A));
@@ -5624,11 +5910,12 @@ struct anet_tensor * anet_ssm_scan(
         if (A->ne[0] != 1) {
             // Mamba-1 has more granular decay factors
             ANET_ASSERT(A->ne[0] == d_state);
+            ANET_ASSERT(K == 1);
         }
     }
 
     // concatenated y + ssm_states
-    struct anet_tensor * result = anet_new_tensor_1d(ctx, ANET_TYPE_F32, anet_nelements(x) + s->ne[0]*s->ne[1]*s->ne[2]*ids->ne[0]);
+    struct anet_tensor * result = anet_new_tensor_1d(ctx, ANET_TYPE_F32, anet_nelements(x) + K*s->ne[0]*s->ne[1]*s->ne[2]*ids->ne[0]);
 
     result->op   = ANET_OP_SSM_SCAN;
     result->src[0] = s;
@@ -5638,6 +5925,8 @@ struct anet_tensor * anet_ssm_scan(
     result->src[4] = B;
     result->src[5] = C;
     result->src[6] = ids;
+
+    anet_set_op_params_i32(result, 0, (int32_t) K);
 
     return result;
 }
@@ -6068,6 +6357,9 @@ struct anet_tensor * anet_map_custom3_inplace(
     return anet_map_custom3_impl(ctx, a, b, c, fun, n_tasks, userdata, true);
 }
 
+// the params of an internal op follow the custom op params
+static_assert(sizeof(struct anet_custom_op_params) <= ANET_INTERNAL_OP_PARAMS*sizeof(int32_t), "ANET_INTERNAL_OP_PARAMS is too small");
+
 struct anet_tensor * anet_custom_4d(
         struct anet_context * ctx,
         enum anet_type        type,
@@ -6082,6 +6374,7 @@ struct anet_tensor * anet_custom_4d(
         void                * userdata) {
 
     ANET_ASSERT(n_args < ANET_MAX_SRC);
+    ANET_ASSERT(fun != NULL || userdata != NULL); // an internal op needs its id
 
     struct anet_tensor * result = anet_new_tensor_4d(ctx, type, ne0, ne1, ne2, ne3);
 
@@ -6110,6 +6403,7 @@ struct anet_tensor * anet_custom_inplace(
         void                * userdata) {
 
     ANET_ASSERT(n_args < ANET_MAX_SRC - 1);
+    ANET_ASSERT(fun != NULL || userdata != NULL); // an internal op needs its id
 
     struct anet_tensor * result = anet_view_tensor(ctx, a);
 
@@ -6128,6 +6422,27 @@ struct anet_tensor * anet_custom_inplace(
 
     return result;
 }
+
+// anet_sleep
+
+// the result aliases a, the op only delays and never touches the data
+struct anet_tensor * anet_sleep(
+        struct anet_context * ctx,
+        struct anet_tensor  * a,
+        int32_t               us) {
+    ANET_ASSERT(us >= 0);
+
+    struct anet_tensor * result = anet_view_tensor(ctx, a);
+    anet_format_name(result, "%s (sleep)", a->name);
+
+    anet_set_op_params_i32(result, 0, us);
+
+    result->op     = ANET_OP_SLEEP;
+    result->src[0] = a;
+
+    return result;
+}
+
 // anet_cross_entropy_loss
 
 struct anet_tensor * anet_cross_entropy_loss(
@@ -6252,7 +6567,7 @@ struct anet_tensor * anet_solve_tri(
 
 // anet_gated_delta_net
 
-struct anet_tensor * anet_gated_delta_net(
+static struct anet_tensor * anet_gated_delta_net_impl(
         struct anet_context * ctx,
         struct anet_tensor  * q,
         struct anet_tensor  * k,
@@ -6260,7 +6575,12 @@ struct anet_tensor * anet_gated_delta_net(
         struct anet_tensor  * g,
         struct anet_tensor  * beta,
         struct anet_tensor  * state,
-        int64_t               K) {
+        struct anet_tensor  * pend_k,
+        struct anet_tensor  * pend_v,
+        struct anet_tensor  * pend_gb,
+        struct anet_tensor  * n_rep,
+        int64_t               K,
+        bool                  keep) {
     ANET_ASSERT(anet_is_contiguous_rows(q));
     ANET_ASSERT(anet_is_contiguous_rows(k));
     ANET_ASSERT(anet_is_contiguous_rows(v));
@@ -6268,9 +6588,9 @@ struct anet_tensor * anet_gated_delta_net(
     ANET_ASSERT(anet_is_contiguous(beta));
     ANET_ASSERT(anet_is_contiguous(state));
 
-    ANET_ASSERT(q->type == ANET_TYPE_F32);
-    ANET_ASSERT(k->type == ANET_TYPE_F32);
-    ANET_ASSERT(v->type == ANET_TYPE_F32);
+    ANET_ASSERT(q->type == ANET_TYPE_F32 || q->type == ANET_TYPE_BF16);
+    ANET_ASSERT(k->type == q->type);
+    ANET_ASSERT(v->type == q->type);
     ANET_ASSERT(g->type == ANET_TYPE_F32);
     ANET_ASSERT(beta->type == ANET_TYPE_F32);
     ANET_ASSERT(state->type == ANET_TYPE_F32);
@@ -6304,7 +6624,59 @@ struct anet_tensor * anet_gated_delta_net(
     result->src[4] = beta;
     result->src[5] = state;
 
+    const bool replay = pend_k != NULL;
+    ANET_ASSERT((pend_v != NULL) == replay && (pend_gb != NULL) == replay && (n_rep != NULL) == replay);
+    ANET_ASSERT(replay || !keep);
+    if (replay) {
+        const int64_t n_pend = pend_k->ne[2];
+
+        ANET_ASSERT(K == 1);
+        ANET_ASSERT(pend_k->type == ANET_TYPE_F32 && pend_v->type == ANET_TYPE_F32 && pend_gb->type == ANET_TYPE_F32);
+        ANET_ASSERT(n_rep->type == ANET_TYPE_I32);
+        ANET_ASSERT(pend_k->nb[0] == sizeof(float) && pend_v->nb[0] == sizeof(float) && pend_gb->nb[0] == sizeof(float));
+        ANET_ASSERT(pend_k->ne[0]  == k->ne[0] && pend_k->ne[1]  == k->ne[1] && pend_k->ne[3]  == n_seqs);
+        ANET_ASSERT(pend_v->ne[0]  == S_v      && pend_v->ne[1]  == H        && pend_v->ne[2]  == n_pend   && pend_v->ne[3]  == n_seqs);
+        ANET_ASSERT(pend_gb->ne[0] == g->ne[0] && pend_gb->ne[1] == H        && pend_gb->ne[2] == 2*n_pend && pend_gb->ne[3] == n_seqs);
+        ANET_ASSERT(anet_is_contiguous(n_rep) && anet_nelements(n_rep) == n_seqs);
+
+        anet_set_op_params_i32(result, 1, (int32_t) n_pend);
+        anet_set_op_params_i32(result, 2, keep ? 1 : 0);
+
+        result->src[6] = pend_k;
+        result->src[7] = pend_v;
+        result->src[8] = pend_gb;
+        result->src[9] = n_rep;
+    }
+
     return result;
+}
+
+struct anet_tensor * anet_gated_delta_net_ext(
+        struct anet_context * ctx,
+        struct anet_tensor  * q,
+        struct anet_tensor  * k,
+        struct anet_tensor  * v,
+        struct anet_tensor  * g,
+        struct anet_tensor  * beta,
+        struct anet_tensor  * state,
+        struct anet_tensor  * pend_k,
+        struct anet_tensor  * pend_v,
+        struct anet_tensor  * pend_gb,
+        struct anet_tensor  * n_rep,
+        bool                  keep) {
+    return anet_gated_delta_net_impl(ctx, q, k, v, g, beta, state, pend_k, pend_v, pend_gb, n_rep, 1, keep);
+}
+
+struct anet_tensor * anet_gated_delta_net(
+        struct anet_context * ctx,
+        struct anet_tensor  * q,
+        struct anet_tensor  * k,
+        struct anet_tensor  * v,
+        struct anet_tensor  * g,
+        struct anet_tensor  * beta,
+        struct anet_tensor  * state,
+        int64_t               K) {
+    return anet_gated_delta_net_impl(ctx, q, k, v, g, beta, state, NULL, NULL, NULL, NULL, K, false);
 }
 
 // anet_lightning_indexer
@@ -6396,12 +6768,14 @@ struct anet_tensor * anet_dsv4_hc_comb(
 
 // anet_dsv4_hc_pre
 
-struct anet_tensor * anet_dsv4_hc_pre(
+static struct anet_tensor * anet_dsv4_hc_pre_impl(
         struct anet_context * ctx,
         struct anet_tensor  * x,
-        struct anet_tensor  * weights) {
-    ANET_ASSERT(x->type == ANET_TYPE_F32);
-    ANET_ASSERT(weights->type == ANET_TYPE_F32);
+        struct anet_tensor  * weights,
+        float                 scale,
+        bool                  gated) {
+    ANET_ASSERT(x->type == ANET_TYPE_F32 || x->type == ANET_TYPE_BF16);
+    ANET_ASSERT(weights->type == x->type);
 
     const int64_t n_embd   = x->ne[0];
     const int64_t hc       = x->ne[1];
@@ -6409,18 +6783,42 @@ struct anet_tensor * anet_dsv4_hc_pre(
 
     ANET_ASSERT(hc > 0);
     ANET_ASSERT(x->ne[3] == 1);
-    ANET_ASSERT(weights->ne[0] == hc);
-    ANET_ASSERT(weights->ne[1] == n_tokens);
-    ANET_ASSERT(weights->ne[2] == 1);
+    if (gated) {
+        ANET_ASSERT(weights->ne[0] == n_embd);
+        ANET_ASSERT(weights->ne[1] == hc);
+        ANET_ASSERT(weights->ne[2] == n_tokens);
+    } else {
+        ANET_ASSERT(weights->ne[0] == hc);
+        ANET_ASSERT(weights->ne[1] == n_tokens);
+        ANET_ASSERT(weights->ne[2] == 1);
+    }
     ANET_ASSERT(weights->ne[3] == 1);
 
-    struct anet_tensor * result = anet_new_tensor_2d(ctx, ANET_TYPE_F32, n_embd, n_tokens);
+    struct anet_tensor * result = anet_new_tensor_2d(ctx, x->type, n_embd, n_tokens);
+
+    anet_set_op_params_f32(result, 0, scale);
+    anet_set_op_params_i32(result, 1, gated ? 1 : 0);
 
     result->op     = ANET_OP_DSV4_HC_PRE;
     result->src[0] = x;
     result->src[1] = weights;
 
     return result;
+}
+
+struct anet_tensor * anet_dsv4_hc_pre(
+        struct anet_context * ctx,
+        struct anet_tensor  * x,
+        struct anet_tensor  * weights) {
+    return anet_dsv4_hc_pre_impl(ctx, x, weights, 1.0f, false);
+}
+
+struct anet_tensor * anet_dsv4_hc_pre_gated(
+        struct anet_context * ctx,
+        struct anet_tensor  * x,
+        struct anet_tensor  * gate,
+        float                 scale) {
+    return anet_dsv4_hc_pre_impl(ctx, x, gate, scale, true);
 }
 
 // anet_dsv4_hc_post
@@ -6431,10 +6829,9 @@ struct anet_tensor * anet_dsv4_hc_post(
         struct anet_tensor  * residual,
         struct anet_tensor  * post,
         struct anet_tensor  * comb) {
-    ANET_ASSERT(x->type == ANET_TYPE_F32);
-    ANET_ASSERT(residual->type == ANET_TYPE_F32);
-    ANET_ASSERT(post->type == ANET_TYPE_F32);
-    ANET_ASSERT(comb->type == ANET_TYPE_F32);
+    ANET_ASSERT(residual->type == ANET_TYPE_F32 || residual->type == ANET_TYPE_BF16);
+    ANET_ASSERT(x->type == residual->type);
+    ANET_ASSERT(post->type == residual->type);
 
     const int64_t n_embd   = x->ne[0];
     const int64_t n_tokens = x->ne[1];
@@ -6453,18 +6850,63 @@ struct anet_tensor * anet_dsv4_hc_post(
     ANET_ASSERT(post->ne[2] == 1);
     ANET_ASSERT(post->ne[3] == 1);
 
-    ANET_ASSERT(comb->ne[0] == hc);
-    ANET_ASSERT(comb->ne[1] == hc);
-    ANET_ASSERT(comb->ne[2] == n_tokens);
-    ANET_ASSERT(comb->ne[3] == 1);
+    if (comb) {
+        ANET_ASSERT(comb->type == residual->type);
+        ANET_ASSERT(comb->ne[0] == hc);
+        ANET_ASSERT(comb->ne[1] == hc);
+        ANET_ASSERT(comb->ne[2] == n_tokens);
+        ANET_ASSERT(comb->ne[3] == 1);
+    }
 
-    struct anet_tensor * result = anet_new_tensor_3d(ctx, ANET_TYPE_F32, n_embd, hc, n_tokens);
+    struct anet_tensor * result = anet_new_tensor_3d(ctx, residual->type, n_embd, hc, n_tokens);
 
     result->op     = ANET_OP_DSV4_HC_POST;
     result->src[0] = x;
     result->src[1] = residual;
     result->src[2] = post;
     result->src[3] = comb;
+
+    return result;
+}
+
+// anet_top_k_mask
+
+struct anet_tensor * anet_top_k_mask(
+        struct anet_context * ctx,
+        struct anet_tensor  * mask,
+        struct anet_tensor  * top_k,
+        struct anet_tensor  * score,
+        struct anet_tensor  * blocks,
+        struct anet_tensor  * extra) {
+    ANET_ASSERT(mask->type == ANET_TYPE_F16 || mask->type == ANET_TYPE_F32);
+    ANET_ASSERT(mask->nb[0] == anet_type_size(mask->type));
+    ANET_ASSERT(top_k->type == ANET_TYPE_I32);
+    ANET_ASSERT(top_k->ne[1] % mask->ne[1] == 0 && top_k->ne[2] % mask->ne[2] == 0 && top_k->ne[3] % mask->ne[3] == 0);
+
+    if (score) {
+        ANET_ASSERT(score->type == ANET_TYPE_F32);
+        ANET_ASSERT(score->ne[1] == top_k->ne[1] && score->ne[2] == top_k->ne[2] && score->ne[3] == top_k->ne[3]);
+    }
+
+    if (blocks) {
+        ANET_ASSERT(blocks->type == ANET_TYPE_I32);
+        ANET_ASSERT(blocks->ne[2] == 1 && blocks->ne[3] == 1);
+        ANET_ASSERT(!score || blocks->ne[1] == score->ne[0]);
+    }
+
+    if (extra) {
+        ANET_ASSERT(extra->type == ANET_TYPE_I32);
+        ANET_ASSERT(extra->ne[1] == top_k->ne[1] && extra->ne[2] == top_k->ne[2] && extra->ne[3] == top_k->ne[3]);
+    }
+
+    struct anet_tensor * result = anet_new_tensor_4d(ctx, mask->type, mask->ne[0], top_k->ne[1], top_k->ne[2], top_k->ne[3]);
+
+    result->op     = ANET_OP_TOP_K_MASK;
+    result->src[0] = mask;
+    result->src[1] = top_k;
+    result->src[2] = score;
+    result->src[3] = blocks;
+    result->src[4] = extra;
 
     return result;
 }
@@ -6577,22 +7019,6 @@ static void anet_acc_or_set(
     anet_build_forward_expand(cgraph, cgraph->grads[isrc]);
 }
 
-static void anet_add1_or_set(
-        struct anet_context * ctx,
-        struct anet_cgraph  * cgraph,
-        size_t                isrc,
-        struct anet_tensor  * tensor) {
-    struct anet_tensor * src = cgraph->visited_hash_set.keys[isrc];
-    ANET_ASSERT(src);
-    if (cgraph->grads[isrc]) {
-        cgraph->grads[isrc] = anet_add1_impl(ctx, cgraph->grads[isrc], tensor, cgraph->grad_accs[isrc]);
-    } else {
-        cgraph->grads[isrc] = anet_repeat(ctx, tensor, src);
-    }
-    anet_format_name(cgraph->grads[isrc], "grad for %s", src->name);
-    anet_build_forward_expand(cgraph, cgraph->grads[isrc]);
-}
-
 static void anet_sub_or_set(
         struct anet_context * ctx,
         struct anet_cgraph  * cgraph,
@@ -6645,14 +7071,6 @@ static void anet_compute_backward(
                     tmp = anet_repeat_back(ctx, tmp, src1);
                 }
                 anet_add_or_set(ctx, cgraph, isrc1, tmp);
-            }
-        } break;
-        case ANET_OP_ADD1: {
-            if (src0_needs_grads) {
-                anet_add_or_set(ctx, cgraph, isrc0, grad);
-            }
-            if (src1_needs_grads) {
-                anet_add_or_set(ctx, cgraph, isrc1, anet_mean(ctx, grad)); // TODO: should probably be sum instead of mean
             }
         } break;
         case ANET_OP_ACC: {
@@ -6727,7 +7145,7 @@ static void anet_compute_backward(
         } break;
         case ANET_OP_SUM: {
             if (src0_needs_grads) {
-                anet_add1_or_set(ctx, cgraph, isrc0, grad);
+                anet_add_or_set(ctx, cgraph, isrc0, anet_repeat(ctx, grad, src0));
             }
         } break;
         case ANET_OP_SUM_ROWS: {
@@ -6737,7 +7155,7 @@ static void anet_compute_backward(
         } break;
         case ANET_OP_MEAN: {
             if (src0_needs_grads) {
-                anet_add1_or_set(ctx, cgraph, isrc0, anet_scale_impl(ctx, grad, 1.0f/src0->ne[0], 0.0, false));
+                anet_add_or_set(ctx, cgraph, isrc0, anet_repeat(ctx, anet_scale_impl(ctx, grad, 1.0f/src0->ne[0], 0.0, false), src0));
             }
         } break;
         case ANET_OP_REPEAT: {
@@ -6927,18 +7345,9 @@ static void anet_compute_backward(
                 // noop
             }
         } break;
-        case ANET_OP_DIAG_MASK_INF: {
+        case ANET_OP_TRI: {
             if (src0_needs_grads) {
-                /* anet_diag_mask_inf_impl() shouldn't be here */
-                /* ref: */
-                const int n_past = ((const int32_t *) tensor->op_params)[0];
-                anet_add_or_set(ctx, cgraph, isrc0, anet_diag_mask_zero_impl(ctx, grad, n_past, false));
-            }
-        } break;
-        case ANET_OP_DIAG_MASK_ZERO: {
-            if (src0_needs_grads) {
-                const int n_past = ((const int32_t *) tensor->op_params)[0];
-                anet_add_or_set(ctx, cgraph, isrc0, anet_diag_mask_zero_impl(ctx, grad, n_past, false));
+                anet_add_or_set(ctx, cgraph, isrc0, anet_tri(ctx, grad, (enum anet_tri_type) anet_get_op_params_i32(tensor, 0)));
             }
         } break;
         case ANET_OP_SOFT_MAX: {
@@ -6958,7 +7367,6 @@ static void anet_compute_backward(
                 //const int n_past = ((int32_t *) tensor->op_params)[0];
                 const int n_dims     = ((const int32_t *) tensor->op_params)[1];
                 const int mode       = ((const int32_t *) tensor->op_params)[2];
-                //const int n_ctx      = ((int32_t *) tensor->op_params)[3];
                 const int n_ctx_orig = ((const int32_t *) tensor->op_params)[4];
                 float freq_base, freq_scale, ext_factor, attn_factor, beta_fast, beta_slow;
                 int sections[4] = {0, 0, 0, 0};
@@ -6976,6 +7384,7 @@ static void anet_compute_backward(
                         mode, n_ctx_orig, freq_base, freq_scale, ext_factor, attn_factor, beta_fast, beta_slow) :
                     anet_rope_multi_back(ctx, grad, src1, src2, n_dims, sections,
                         mode, n_ctx_orig, freq_base, freq_scale, ext_factor, attn_factor, beta_fast, beta_slow);
+                anet_rope_set_truncate(rope_back, anet_rope_get_truncate(tensor));
                 anet_add_or_set(ctx, cgraph, isrc0, rope_back);
             }
             ANET_ASSERT((!src2 || !src2_needs_grads) && "gradients for freq factors not implemented");
@@ -7036,6 +7445,11 @@ static void anet_compute_backward(
                         anet_add_or_set(ctx, cgraph, isrc0, anet_silu_back(ctx, grad, src0));
                     }
                 } break;
+                case ANET_UNARY_OP_SIGMOID: {
+                    if (src0_needs_grads) {
+                        anet_add_or_set(ctx, cgraph, isrc0, anet_sigmoid_back(ctx, grad, src0));
+                    }
+                } break;
                 case ANET_UNARY_OP_EXP: {
                     if (src0_needs_grads) {
                         anet_add_or_set(ctx, cgraph, isrc0, anet_mul(ctx, tensor, grad));
@@ -7049,6 +7463,13 @@ static void anet_compute_backward(
                 case ANET_UNARY_OP_SOFTPLUS: {
                     if (src0_needs_grads) {
                         anet_add_or_set(ctx, cgraph, isrc0, anet_mul(ctx, grad, anet_sigmoid(ctx, src0)));
+                    }
+                } break;
+                case ANET_UNARY_OP_TANH: {
+                    if (src0_needs_grads) {
+                        struct anet_tensor * tanh_sq  = anet_sqr(ctx, tensor);
+                        struct anet_tensor * one_m_sq = anet_scale_bias(ctx, tanh_sq, -1.0f, 1.0f);
+                        anet_add_or_set(ctx, cgraph, isrc0, anet_mul(ctx, grad, one_m_sq));
                     }
                 } break;
                 default: {
@@ -7078,6 +7499,23 @@ static void anet_compute_backward(
                 default: {
                     ANET_ABORT("unsupported glu op for backward pass: %s", anet_glu_op_name(anet_get_glu_op(tensor)));
                 } //break;
+            }
+        } break;
+        case ANET_OP_CONCAT: {
+            const int32_t dim = anet_get_op_params_i32(tensor, 0);
+            if (src0_needs_grads) {
+                size_t offset = 0;
+                struct anet_tensor * grad_a = anet_view_4d(ctx, grad,
+                    src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3],
+                    grad->nb[1], grad->nb[2], grad->nb[3], offset);
+                anet_add_or_set(ctx, cgraph, isrc0, anet_cont(ctx, grad_a));
+            }
+            if (src1_needs_grads) {
+                size_t offset = src0->ne[dim] * grad->nb[dim];
+                struct anet_tensor * grad_b = anet_view_4d(ctx, grad,
+                    src1->ne[0], src1->ne[1], src1->ne[2], src1->ne[3],
+                    grad->nb[1], grad->nb[2], grad->nb[3], offset);
+                anet_add_or_set(ctx, cgraph, isrc1, anet_cont(ctx, grad_b));
             }
         } break;
         case ANET_OP_NONE: {
@@ -7199,6 +7637,10 @@ void anet_build_forward_expand(struct anet_cgraph * cgraph, struct anet_tensor *
     anet_build_forward_impl(cgraph, tensor, true, true);
 }
 
+void anet_build_forward_order(struct anet_cgraph * cgraph, struct anet_tensor * tensor) {
+    anet_build_forward_impl(cgraph, tensor, true, false);
+}
+
 void anet_build_backward_expand(
         struct anet_context *  ctx,
         struct anet_cgraph  *  cgraph,
@@ -7272,7 +7714,7 @@ void anet_build_backward_expand(
         }
 
         // inplace operations are currently not supported
-        ANET_ASSERT(!node->view_src || node->op == ANET_OP_CPY || node->op == ANET_OP_VIEW ||
+        ANET_ASSERT(!node->view_src || node->op == ANET_OP_CPY || node->op == ANET_OP_SET_ROWS || node->op == ANET_OP_VIEW ||
             node->op == ANET_OP_RESHAPE || node->op == ANET_OP_PERMUTE || node->op == ANET_OP_TRANSPOSE);
 
         const size_t ihash = anet_hash_find(&cgraph->visited_hash_set, node);
@@ -7307,7 +7749,7 @@ static void * incr_ptr_aligned(void ** p, size_t size, size_t align) {
 
 static size_t anet_graph_nbytes(size_t size, bool grads) {
     size_t hash_size = anet_hash_size(size * 2);
-    void * p = 0;
+    void * p = (char *) 1024; // workaround for ubsan error "applying non-zero offset X to null pointer"
     incr_ptr_aligned(&p, sizeof(struct anet_cgraph), 1);
     incr_ptr_aligned(&p, size * sizeof(struct anet_tensor *), sizeof(struct anet_tensor *)); // nodes
     incr_ptr_aligned(&p, size * sizeof(struct anet_tensor *), sizeof(struct anet_tensor *)); // leafs
@@ -7320,7 +7762,7 @@ static size_t anet_graph_nbytes(size_t size, bool grads) {
     incr_ptr_aligned(&p, anet_bitset_size(hash_size) * sizeof(anet_bitset_t), sizeof(anet_bitset_t));
 
     size_t nbytes = (size_t) p;
-    return nbytes;
+    return nbytes - 1024;
 }
 
 size_t anet_graph_overhead_custom(size_t size, bool grads) {
@@ -7645,8 +8087,9 @@ bool anet_can_fuse_subgraph_ext(const struct anet_cgraph * cgraph,
             return false;
         }
 
+        // start at the node itself: anet_cast uses itself as src[1]
         int subgraph_uses = 0;
-        for (int j = i + 1; j < count; ++j) {
+        for (int j = i; j < count; ++j) {
             const struct anet_tensor * other_node = cgraph->nodes[node_idxs[j]];
             for (int src_idx = 0; src_idx < ANET_MAX_SRC; src_idx++) {
                 if (other_node->src[src_idx] == node) {
@@ -7849,6 +8292,7 @@ void anet_graph_dump_dot(const struct anet_cgraph * gb, const struct anet_cgraph
 ////////////////////////////////////////////////////////////////////////////////
 
 void anet_set_input(struct anet_tensor * tensor) {
+    ANET_ASSERT(tensor->op == ANET_OP_NONE);
     tensor->flags |= ANET_TENSOR_FLAG_INPUT;
 }
 
@@ -7945,6 +8389,7 @@ size_t anet_quantize_chunk(
         case ANET_TYPE_Q8_0:    result = quantize_q8_0   (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case ANET_TYPE_MXFP4:   result = quantize_mxfp4  (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case ANET_TYPE_NVFP4:   result = quantize_nvfp4  (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
+        case ANET_TYPE_F8_E4M3: result = quantize_f8_e4m3(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case ANET_TYPE_Q2_K:    result = quantize_q2_K   (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case ANET_TYPE_Q3_K:    result = quantize_q3_K   (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case ANET_TYPE_Q4_K:    result = quantize_q4_K   (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
@@ -7952,6 +8397,7 @@ size_t anet_quantize_chunk(
         case ANET_TYPE_Q6_K:    result = quantize_q6_K   (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case ANET_TYPE_TQ1_0:   result = quantize_tq1_0  (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case ANET_TYPE_TQ2_0:   result = quantize_tq2_0  (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
+        case ANET_TYPE_PTQ1_0:  result = quantize_ptq1_0 (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case ANET_TYPE_IQ2_XXS: result = quantize_iq2_xxs(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case ANET_TYPE_IQ2_XS:  result = quantize_iq2_xs (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case ANET_TYPE_IQ3_XXS: result = quantize_iq3_xxs(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;

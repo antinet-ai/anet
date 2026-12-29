@@ -81,10 +81,10 @@ void lm_model_mamba::load_arch_tensors(lm_model_loader &) {
 }
 
 std::unique_ptr<llm_graph_context> lm_model_mamba::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+    return std::make_unique<graph>(params);
 }
 
-lm_model_mamba::graph::graph(const lm_model & model, const llm_graph_params & params) : llm_build_mamba_base(params) {
+lm_model_mamba::graph::graph(const llm_graph_params & params) : llm_build_mamba_base(params) {
     anet_tensor * cur;
     anet_tensor * inpL;
 
@@ -101,9 +101,9 @@ lm_model_mamba::graph::graph(const lm_model & model, const llm_graph_params & pa
         cb(cur, "attn_norm", il);
 
         if (model.arch == LLM_ARCH_MAMBA2) {
-            cur = build_mamba2_layer(rs_inp, cur, model, ubatch, il);
+            cur = build_mamba2_layer(rs_inp, cur, ubatch, il);
         } else {
-            cur = build_mamba_layer(rs_inp, cur, model, ubatch, il);
+            cur = build_mamba_layer(rs_inp, cur, ubatch, il);
         }
 
         if (il == n_layer - 1 && inp_out_ids) {
@@ -128,10 +128,8 @@ lm_model_mamba::graph::graph(const lm_model & model, const llm_graph_params & pa
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-
-    anet_build_forward_expand(gf, cur);
 }

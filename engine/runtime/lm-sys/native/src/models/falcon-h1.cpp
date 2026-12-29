@@ -105,11 +105,28 @@ void lm_model_falcon_h1::load_arch_tensors(lm_model_loader &) {
     }
 }
 
-std::unique_ptr<llm_graph_context> lm_model_falcon_h1::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+lm_model::memory_layers lm_model_falcon_h1::get_memory_layers(const lm_memory_params &, const lm_cparams &) const {
+    memory_layers res;
+
+    res.attn = [](uint32_t) { return true; };
+    res.recr = [](uint32_t) { return true; };
+
+    return res;
 }
 
-lm_model_falcon_h1::graph::graph(const lm_model & model, const llm_graph_params & params) :
+lm_rope_params lm_model_falcon_h1::get_rope_params(const lm_cparams & cparams, int il) const {
+    auto res = lm_model::get_rope_params(cparams, il);
+
+    res.factors = nullptr;
+
+    return res;
+}
+
+std::unique_ptr<llm_graph_context> lm_model_falcon_h1::build_arch_graph(const llm_graph_params & params) const {
+    return std::make_unique<graph>(params);
+}
+
+lm_model_falcon_h1::graph::graph(const llm_graph_params & params) :
     llm_build_mamba_base(params) {
     const int64_t n_embd_head = hparams.n_embd_head_v();
 
@@ -139,18 +156,15 @@ lm_model_falcon_h1::graph::graph(const lm_model & model, const llm_graph_params 
         auto [Qcur, Kcur, Vcur] = build_qkv(model.layers[il], cur,
                 n_embd_head, n_head, n_head_kv, il);
 
-        Qcur = anet_rope_ext(ctx0, Qcur, inp_pos, nullptr, n_rot, hparams.rope_type, n_ctx_orig, freq_base, freq_scale,
-                             ext_factor, attn_factor, beta_fast, beta_slow);
-
-        Kcur = anet_rope_ext(ctx0, Kcur, inp_pos, nullptr, n_rot, hparams.rope_type, n_ctx_orig, freq_base, freq_scale,
-                             ext_factor, attn_factor, beta_fast, beta_slow);
+        Qcur = build_rope(Qcur, inp_pos, il);
+        Kcur = build_rope(Kcur, inp_pos, il);
 
         cb(Qcur, "Qcur-post-rope", il);
         cb(Kcur, "Kcur-post-rope", il);
         cb(Vcur, "Vcur-post-rope", il);
 
         anet_tensor * attn_out = build_attn(inp->get_attn(),
-                                    model.layers[il].wo, NULL, model.layers[il].wo_s,
+                                    model.layers[il].wo, NULL,
                                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
         cb(attn_out, "attn_out", il);
 
@@ -158,7 +172,7 @@ lm_model_falcon_h1::graph::graph(const lm_model & model, const llm_graph_params 
         // Mamba2 layer
         cb(cur, "ssm_in", il);
 
-        anet_tensor * ssm_out = build_mamba2_layer(inp->get_recr(), cur, model, ubatch, il);
+        anet_tensor * ssm_out = build_mamba2_layer(inp->get_recr(), cur, ubatch, il);
         cb(ssm_out, "ssm_out", il);
 
         // // Aggregation
@@ -178,9 +192,9 @@ lm_model_falcon_h1::graph::graph(const lm_model & model, const llm_graph_params 
         cb(cur, "ffn_norm", il);
 
         cur = build_ffn(cur,
-                model.layers[il].ffn_up, model.layers[il].ffn_up_b, NULL,
-                model.layers[il].ffn_gate, model.layers[il].ffn_gate_b, NULL,
-                model.layers[il].ffn_down, model.layers[il].ffn_down_b, NULL,
+                model.layers[il].ffn_up, model.layers[il].ffn_up_b,
+                model.layers[il].ffn_gate, model.layers[il].ffn_gate_b,
+                model.layers[il].ffn_down, model.layers[il].ffn_down_b,
                 NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
         cb(cur, "ffn_out", il);
 
@@ -200,10 +214,8 @@ lm_model_falcon_h1::graph::graph(const lm_model & model, const llm_graph_params 
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-
-    anet_build_forward_expand(gf, cur);
 }

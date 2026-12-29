@@ -1,6 +1,6 @@
 #include "models.h"
 
-anet_cgraph * clip_graph_step3vl::build() {
+anet_cgraph * mtmd_graph_step3vl::build() {
     ANET_ASSERT(model.class_embedding == nullptr);
     ANET_ASSERT(model.patch_embeddings_0 != nullptr);
     ANET_ASSERT(model.position_embeddings != nullptr);
@@ -18,7 +18,7 @@ anet_cgraph * clip_graph_step3vl::build() {
     anet_tensor * inp = build_inp();
     anet_tensor * learned_pos_embd = resize_position_embeddings();
 
-    auto add_pos = [&](anet_tensor * cur, const clip_layer &) {
+    auto add_pos = [&](anet_tensor * cur, const mtmd_layer &) {
         return build_rope_2d(ctx0, cur, pos_w, pos_h, hparams.rope_theta, false);
     };
 

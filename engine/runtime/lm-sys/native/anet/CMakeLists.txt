@@ -3,8 +3,8 @@ cmake_minimum_required(VERSION 3.14...3.28) # for add_link_options and implicit 
 project("anet" C CXX ASM)
 
 ### ANET Version
-set(ANET_VERSION_MAJOR 0)
-set(ANET_VERSION_MINOR 18)
+set(ANET_VERSION_MAJOR 1)
+set(ANET_VERSION_MINOR 3)
 set(ANET_VERSION_PATCH 0)
 set(ANET_VERSION_BASE "${ANET_VERSION_MAJOR}.${ANET_VERSION_MINOR}.${ANET_VERSION_PATCH}")
 
@@ -197,15 +197,17 @@ set(ANET_BLAS_VENDOR ${ANET_BLAS_VENDOR_DEFAULT} CACHE STRING
 option(ANET_SGEMM                       "anet: use SGEMM"                             ${ANET_SGEMM_DEFAULT})
 
 option(ANET_CUDA                            "anet: use CUDA"                                  OFF)
+set   (ANET_CUDA_CCCL_VERSION "" CACHE STRING "anet: CCCL git tag to fetch, empty to use the version bundled with the installed CUDA Toolkit")
 option(ANET_MUSA                            "anet: use MUSA"                                  OFF)
+option(ANET_HGGC                            "anet: use HGGC"                                  OFF)
 option(ANET_CUDA_FORCE_MMQ                  "anet: use mmq kernels instead of cuBLAS"         OFF)
 option(ANET_CUDA_FORCE_CUBLAS               "anet: always use cuBLAS instead of mmq kernels"  OFF)
-set   (ANET_CUDA_PEER_MAX_BATCH_SIZE "128" CACHE STRING
-                                            "anet: max. batch size for using peer access")
 option(ANET_CUDA_NO_PEER_COPY               "anet: do not use peer to peer copies"            OFF)
 option(ANET_CUDA_NO_VMM                     "anet: do not try to use CUDA VMM"                OFF)
 option(ANET_CUDA_FA                         "anet: compile anet FlashAttention CUDA kernels"  ON)
 option(ANET_CUDA_FA_ALL_QUANTS              "anet: compile all quants for FlashAttention"     OFF)
+set   (ANET_CUDA_FA_QUANTS "q4_0-q4_0;q8_0-q8_0;f16-f16;bf16-bf16;f8_e4m3-f8_e4m3" CACHE STRING
+                                            "anet: FlashAttention K-V type combinations to compile, \"all\" or a list such as \"q8_0-q8_0;q8_0-q4_0\"")
 option(ANET_CUDA_GRAPHS                     "anet: use CUDA graphs (the runtime only)"          ${ANET_CUDA_GRAPHS_DEFAULT})
 option(ANET_CUDA_NCCL                       "anet: use NVIDIA Collective Comm. Library"       ON)
 set   (ANET_CUDA_COMPRESSION_MODE "size" CACHE STRING
@@ -216,10 +218,11 @@ option(ANET_HIP                             "anet: use HIP"                     
 option(ANET_HIP_GRAPHS                      "anet: use HIP graph"                              ON)
 option(ANET_HIP_RCCL                        "anet: use ROCm Collective Comm. Library"         OFF)
 option(ANET_HIP_NO_VMM                      "anet: do not try to use HIP VMM"                 ON)
-option(ANET_HIP_MMQ_MFMA                    "anet: enable MFMA MMA for CDNA in MMQ"           ON)
+option(ANET_HRX                             "anet: use HRX (experimental)"                    OFF)
 option(ANET_HIP_EXPORT_METRICS              "anet: enable kernel perf metrics output"         OFF)
 option(ANET_MUSA_GRAPHS                     "anet: use MUSA graph, experimental, unstable"    OFF)
 option(ANET_MUSA_MUDNN_COPY                 "anet: enable muDNN for accelerated copy"         OFF)
+option(ANET_HGGC_PCCL                       "anet: link PCCL"                                 OFF)
 option(ANET_VULKAN                          "anet: use Vulkan"                                OFF)
 option(ANET_VULKAN_CHECK_RESULTS            "anet: run Vulkan op checks"                      OFF)
 option(ANET_VULKAN_DEBUG                    "anet: enable Vulkan debug output"                OFF)
@@ -227,6 +230,7 @@ option(ANET_VULKAN_MEMORY_DEBUG             "anet: enable Vulkan memory debug ou
 option(ANET_VULKAN_SHADER_DEBUG_INFO        "anet: enable Vulkan shader debug info"           OFF)
 option(ANET_VULKAN_VALIDATE                 "anet: enable Vulkan validation"                  OFF)
 option(ANET_VULKAN_RUN_TESTS                "anet: run Vulkan tests"                          OFF)
+option(ANET_VULKAN_SHADERC_SHARED           "anet: build Shaderc as a separate shared library" OFF)
 option(ANET_WEBGPU                          "anet: use WebGPU"                                OFF)
 option(ANET_WEBGPU_DEBUG                    "anet: enable WebGPU debug output"                OFF)
 option(ANET_WEBGPU_CPU_PROFILE              "anet: enable WebGPU profiling (CPU)"             OFF)
@@ -242,14 +246,18 @@ option(ANET_METAL_EMBED_LIBRARY             "anet: embed Metal library"         
 set   (ANET_METAL_MACOSX_VERSION_MIN "" CACHE STRING
                                             "anet: metal minimum macOS version")
 set   (ANET_METAL_STD "" CACHE STRING       "anet: metal standard version (-std flag)")
+set   (ANET_METAL_TARGET_OS "macos" CACHE STRING
+                                            "anet: metal -mtargetos OS name (macos, ios, xros, tvos)")
 option(ANET_OPENMP                          "anet: use OpenMP"                                ON)
 option(ANET_RPC                             "anet: use RPC"                                   OFF)
 option(ANET_SYCL                            "anet: use SYCL"                                  OFF)
 option(ANET_SYCL_F16                        "anet: use 16 bit floats for sycl calculations"   OFF)
+option(ANET_SYCL_SUPPORT_XMX                "anet: build the XMX (DPAS) code paths in the SYCL backend" ON)
 option(ANET_SYCL_GRAPH                      "anet: enable graphs in the SYCL backend"         ON)
 option(ANET_SYCL_HOST_MEM_FALLBACK          "anet: allow host memory fallback in SYCL reorder (requires kernel 6.8+)" ON)
 option(ANET_SYCL_SUPPORT_LEVEL_ZERO_API     "anet: use Level Zero API in SYCL backend"  ON)
 option(ANET_SYCL_DNN                        "anet: enable oneDNN in the SYCL backend"         ON)
+option(ANET_SYCL_XMX_EMULATION              "anet: compute XMX (dpas, joint_matrix) in software in the SYCL backend, for debugging" OFF)
 set   (ANET_SYCL_TARGET "INTEL" CACHE STRING
                                             "anet: sycl target device")
 set   (ANET_SYCL_DEVICE_ARCH "" CACHE STRING
@@ -263,10 +271,13 @@ option(ANET_OPENCL                          "anet: use OpenCL"                  
 option(ANET_OPENCL_PROFILING                "anet: use OpenCL profiling (increases overhead)" OFF)
 option(ANET_OPENCL_EMBED_KERNELS            "anet: embed kernels"                             ON)
 option(ANET_OPENCL_USE_ADRENO_KERNELS       "anet: use optimized kernels for Adreno"          ON)
+option(ANET_OPENCL_USE_ADRENO_BIN_KERNELS   "anet: load the Adreno binary kernel library"     OFF)
+option(ANET_OPENCL_ADRENO_BIN_KERNELS_FETCH "anet: fetch the Adreno binary kernel library"    OFF)
 set   (ANET_OPENCL_TARGET_VERSION "300" CACHE STRING
                                             "anet: OpenCL API version to target")
 
 option(ANET_HEXAGON                         "anet: enable Hexagon backend"                    OFF)
+option(ANET_HEXAGON_STUB                    "anet: build Hexagon backend with stubbed HTP/FastRPC (no Hexagon SDK)" OFF)
 
 # toolchain for vulkan-shaders-gen
 set   (ANET_VULKAN_SHADERS_GEN_TOOLCHAIN "" CACHE FILEPATH "anet: toolchain file for vulkan-shaders-gen")
@@ -341,9 +352,6 @@ set(ANET_PUBLIC_HEADERS
     include/gguf.h)
 
 set_target_properties(anet PROPERTIES PUBLIC_HEADER "${ANET_PUBLIC_HEADERS}")
-#if (ANET_METAL)
-#    set_target_properties(anet PROPERTIES RESOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/anet-metal.metal")
-#endif()
 install(TARGETS anet LIBRARY PUBLIC_HEADER)
 install(TARGETS anet-base LIBRARY)
 
@@ -402,19 +410,15 @@ configure_package_config_file(
               ANET_BIN_INSTALL_DIR)
 
 write_basic_package_version_file(
-        ${CMAKE_CURRENT_BINARY_DIR}/anet-version.cmake
+        ${CMAKE_CURRENT_BINARY_DIR}/anet-config-version.cmake
     VERSION ${ANET_INSTALL_VERSION}
     COMPATIBILITY SameMajorVersion)
 
-target_compile_definitions(anet-base PRIVATE
-    ANET_VERSION="${ANET_INSTALL_VERSION}"
-    ANET_COMMIT="${ANET_BUILD_COMMIT}"
-)
 message(STATUS "anet version: ${ANET_INSTALL_VERSION}")
 message(STATUS "anet commit:  ${ANET_BUILD_COMMIT}")
 
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/anet-config.cmake
-              ${CMAKE_CURRENT_BINARY_DIR}/anet-version.cmake
+              ${CMAKE_CURRENT_BINARY_DIR}/anet-config-version.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/anet)
 
 if (MSVC)

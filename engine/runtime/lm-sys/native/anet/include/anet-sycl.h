@@ -22,7 +22,7 @@ ANET_BACKEND_API bool anet_backend_is_sycl(anet_backend_t backend);
 ANET_BACKEND_API anet_backend_buffer_type_t anet_backend_sycl_buffer_type(int device);
 
 // split tensor buffer that splits matrices by rows across multiple devices
-ANET_BACKEND_API anet_backend_buffer_type_t anet_backend_sycl_split_buffer_type(const float * tensor_split);
+ANET_BACKEND_API anet_backend_buffer_type_t anet_backend_sycl_split_buffer_type(int main_device, const float * tensor_split);
 
 // Tensor parallelism (--split-mode tensor): comm_init/free/allreduce_tensor
 // trio queried by the meta-backend via anet_backend_reg_get_proc_address.
@@ -33,6 +33,8 @@ ANET_BACKEND_API void   anet_backend_sycl_comm_free(void * comm_ctx);
 ANET_BACKEND_API bool   anet_backend_sycl_comm_allreduce_tensor(void * comm_ctx, struct anet_tensor ** tensors);
 
 // pinned host buffer for use with the CPU backend for faster copies between CPU and GPU
+// pins on device 0 - a copy between another device and this memory can fail,
+// use anet_backend_dev_host_buffer_type to pin on the device that does the copy
 ANET_BACKEND_API anet_backend_buffer_type_t anet_backend_sycl_host_buffer_type(void);
 
 ANET_BACKEND_API void anet_backend_sycl_print_sycl_devices(void);
@@ -40,7 +42,7 @@ ANET_BACKEND_API void anet_backend_sycl_get_gpu_list(int *id_list, int max_len);
 ANET_BACKEND_API void anet_backend_sycl_get_device_description(int device,
                                                        char *description,
                                                        size_t description_size);
-ANET_BACKEND_API int  anet_backend_sycl_get_device_count();
+ANET_BACKEND_API int  anet_backend_sycl_get_device_count(void);
 ANET_BACKEND_API void anet_backend_sycl_get_device_memory(int device, size_t *free, size_t *total);
 
 // SYCL doesn't support registering host memory, keep here for reference

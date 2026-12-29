@@ -12,7 +12,7 @@ list(APPEND CMAKE_PREFIX_PATH  ${ROCM_PATH})
 list(APPEND CMAKE_PREFIX_PATH "${ROCM_PATH}/lib64/cmake")
 
 if (NOT DEFINED CMAKE_HIP_FLAGS_DEBUG)
-    set(CMAKE_HIP_FLAGS_DEBUG "-g -O2")
+    set(CMAKE_HIP_FLAGS_DEBUG "-g -Xarch_device -O2 -Xarch_host -O0")
 endif()
 
 # CMake on Windows doesn't support the HIP language yet
@@ -51,8 +51,8 @@ if (ANET_HIP_RCCL)
     find_package(rccl REQUIRED)
 endif()
 
-if (${hip_VERSION} VERSION_LESS 6.1)
-    message(FATAL_ERROR "At least ROCM/HIP V6.1 is required")
+if (${hip_VERSION} VERSION_LESS 6.3)
+    message(FATAL_ERROR "At least ROCM/HIP V6.3 is required")
 endif()
 
 message(STATUS "HIP and hipBLAS found")
@@ -61,31 +61,20 @@ file(GLOB   ANET_HEADERS_ROCM "../anet-cuda/*.cuh")
 list(APPEND ANET_HEADERS_ROCM "../../include/anet-cuda.h")
 
 file(GLOB   ANET_SOURCES_ROCM "../anet-cuda/*.cu")
-file(GLOB   SRCS "../anet-cuda/template-instances/fattn-tile*.cu")
-list(APPEND ANET_SOURCES_ROCM ${SRCS})
-file(GLOB   SRCS "../anet-cuda/template-instances/fattn-mma*.cu")
-list(APPEND ANET_SOURCES_ROCM ${SRCS})
 file(GLOB   SRCS "../anet-cuda/template-instances/mmq*.cu")
 list(APPEND ANET_SOURCES_ROCM ${SRCS})
 file(GLOB   SRCS "../anet-cuda/template-instances/mmf*.cu")
 list(APPEND ANET_SOURCES_ROCM ${SRCS})
 
-if (ANET_CUDA_FA_ALL_QUANTS)
-    file(GLOB   SRCS "../anet-cuda/template-instances/fattn-vec*.cu")
-    list(APPEND ANET_SOURCES_ROCM ${SRCS})
-    add_compile_definitions(ANET_CUDA_FA_ALL_QUANTS)
-else()
-    list(APPEND ANET_SOURCES_ROCM
-        ../anet-cuda/template-instances/fattn-vec-instance-f16-f16.cu
-        ../anet-cuda/template-instances/fattn-vec-instance-q4_0-q4_0.cu
-        ../anet-cuda/template-instances/fattn-vec-instance-q8_0-q8_0.cu
-        ../anet-cuda/template-instances/fattn-vec-instance-bf16-bf16.cu)
-endif()
+anet_cuda_fattn_instances(${CMAKE_CURRENT_SOURCE_DIR}/../anet-cuda SRCS)
+list(APPEND ANET_SOURCES_ROCM ${SRCS})
 
 anet_add_backend_library(anet-hip
                          ${ANET_HEADERS_ROCM}
                          ${ANET_SOURCES_ROCM}
                         )
+
+target_compile_options(anet-hip PRIVATE "-include" "${CMAKE_CURRENT_SOURCE_DIR}/../anet-cuda/device-pass.h")
 
 # TODO: do not use CUDA definitions for HIP
 if (NOT ANET_BACKEND_DL)
@@ -114,10 +103,6 @@ if (ANET_HIP_NO_VMM)
     add_compile_definitions(ANET_HIP_NO_VMM)
 endif()
 
-if (NOT ANET_HIP_MMQ_MFMA)
-    add_compile_definitions(ANET_HIP_NO_MMQ_MFMA)
-endif()
-
 if (ANET_HIP_RCCL)
     add_compile_definitions(ANET_USE_NCCL) # RCCL has the same interface as NCCL.
 endif()
@@ -125,9 +110,6 @@ endif()
 if (ANET_HIP_EXPORT_METRICS)
     set(CMAKE_HIP_FLAGS "${CMAKE_HIP_FLAGS} -Rpass-analysis=kernel-resource-usage --save-temps")
 endif()
-
-# Fast math for HIP, like CUDA's -use_fast_math. Not -ffast-math: that implies -ffinite-math-only, which breaks anet's INFINITY masking and produces NaNs.
-set(CMAKE_HIP_FLAGS "${CMAKE_HIP_FLAGS} -funsafe-math-optimizations")
 
 if (NOT ANET_CUDA_FA)
     add_compile_definitions(ANET_CUDA_NO_FA)

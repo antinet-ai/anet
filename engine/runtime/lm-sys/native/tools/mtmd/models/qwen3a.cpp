@@ -1,17 +1,18 @@
 #include "models.h"
 
-anet_cgraph * clip_graph_qwen3a::build() {
-
-    // inp_raw: [n_frames, n_mel, 1]  (nx=n_frames, ny=n_mel)
-    anet_tensor * inp = build_inp_raw(1);
-
-    const int64_t n_frames   = inp->ne[0]; // total frames, padded to multiple of chunk_size
+anet_tensor * mtmd_graph_qwen3a::build_conv_stem(anet_tensor * inp) {
     const int64_t n_mel      = inp->ne[1]; // 128
     const int64_t chunk_size = 100;        // n_window * 2 (n_window=50 from model config)
-    const int64_t n_chunks   = n_frames / chunk_size;
+    const int64_t n_chunks   = (inp->ne[0] + chunk_size - 1) / chunk_size;
+    const int64_t n_pre_pad  = inp->ne[0];
 
-    ANET_ASSERT(n_frames % chunk_size == 0); // preprocessor should already pad the input
     ANET_ASSERT(inp->type == ANET_TYPE_F32);
+
+    // zero-pad the last chunk to chunk_size, as the reference pads all chunks to the longest one
+    if (n_pre_pad % chunk_size > 0) {
+        inp = anet_pad(ctx0, inp, n_chunks * chunk_size - n_pre_pad, 0, 0, 0);
+    }
+    const int64_t n_frames = inp->ne[0];
 
     // View mel spectrogram as batched 100-frame chunks: [chunk_size, n_mel, 1, n_chunks]
     inp = anet_view_4d(ctx0, inp,
@@ -54,12 +55,35 @@ anet_cgraph * clip_graph_qwen3a::build() {
     }
     cb(inp, "after_conv_out", -1);
 
+    return inp;
+}
+
+anet_tensor * mtmd_graph_qwen3a::build_projector(anet_tensor * cur) {
+    // MLP projector
+    cur = build_ffn(cur,
+        model.mm_1_w, model.mm_1_b,
+        nullptr, nullptr,
+        model.mm_2_w, model.mm_2_b,
+        FFN_GELU_ERF, -1);
+    cb(cur, "projected", -1);
+    return cur;
+}
+
+anet_cgraph * mtmd_graph_qwen3a::build() {
+    // Ref implementation:
+
+    // inp_raw: [n_frames, n_mel, 1]  (nx=n_frames, ny=n_mel)
+    anet_tensor * inp = build_inp_raw(1);
+    const int64_t n_pre_pad = inp->ne[0];
+
+    inp = build_conv_stem(inp);
+
     const int64_t n_pos = inp->ne[1]; // 25 * n_chunks
 
     // Per-chunk positional embeddings: repeat pos[0:13] for each chunk
     // (position indices reset 0..12 per chunk, not sequential across chunks)
     {
-        const int64_t tokens_per_chunk = n_pos / n_chunks; // 13
+        const int64_t tokens_per_chunk = 13;
         anet_tensor * pos_tmp = anet_view_2d(ctx0, model.position_embeddings,
             model.position_embeddings->ne[0], tokens_per_chunk,
             model.position_embeddings->nb[1], 0);
@@ -68,19 +92,17 @@ anet_cgraph * clip_graph_qwen3a::build() {
         inp = anet_add(ctx0, inp, anet_repeat(ctx0, pos_tmp, tgt));
     }
 
-    anet_tensor * cur = build_vit(inp, n_pos,
+    // drop the outputs of the padding in the last chunk
+    const int64_t n_out = qwen3a_tokens_for_frames(n_pre_pad);
+    inp = anet_view_2d(ctx0, inp, inp->ne[0], n_out, inp->nb[1], 0);
+
+    anet_tensor * cur = build_vit(inp, n_out,
         NORM_TYPE_NORMAL, hparams.ffn_op,
         nullptr,  // pos embd already added above
         nullptr);
     cb(cur, "after_transformer", -1);
 
-    // MLP projector
-    cur = build_ffn(cur,
-        model.mm_1_w, model.mm_1_b,
-        nullptr, nullptr,
-        model.mm_2_w, model.mm_2_b,
-        FFN_GELU_ERF, -1);
-    cb(cur, "projected", -1);
+    cur = build_projector(cur);
 
     anet_build_forward_expand(gf, cur);
     return gf;

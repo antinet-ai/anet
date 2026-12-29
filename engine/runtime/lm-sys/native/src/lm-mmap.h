@@ -2,8 +2,12 @@
 
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 #include <cstdio>
+
+// staging buffer size for direct I/O reads, 64MB works well for NVMe drives
+#define LM_DIRECT_IO_BUFFER_SIZE (64 * 1024 * 1024)
 
 struct lm_file;
 struct lm_mmap;
@@ -34,6 +38,7 @@ struct lm_file {
     void write_u32(uint32_t val) const;
 
     size_t read_alignment() const;
+    const char * path() const;
     bool has_direct_io() const;
 private:
     struct impl;
@@ -41,8 +46,12 @@ private:
 };
 
 struct lm_mmap {
+    // list of [first, last) byte ranges within a file
+    using ranges = std::vector<std::pair<size_t, size_t>>;
+
     lm_mmap(const lm_mmap &) = delete;
-    lm_mmap(struct lm_file * file, size_t prefetch = (size_t) -1, bool numa = false);
+    lm_mmap(struct lm_file * file, size_t prefetch = (size_t) -1, bool numa = false,
+               const ranges & lazy_ranges = {});
     ~lm_mmap();
 
     size_t size() const;
@@ -71,4 +80,12 @@ private:
     std::unique_ptr<impl> pimpl;
 };
 
-size_t lm_path_max();
+struct lm_memory_range {
+    const void * addr;
+    size_t size;
+};
+
+using lm_memory_ranges = std::vector<lm_memory_range>;
+
+// Prefetch the host pages covering these memory ranges.
+void lm_prefetch(lm_memory_ranges mr);

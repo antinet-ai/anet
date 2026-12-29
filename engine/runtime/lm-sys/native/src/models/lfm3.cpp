@@ -1,8 +1,6 @@
 #include "models.h"
 #include "../lm-memory-hybrid-iswa.h"
 
-#include <algorithm>
-
 void lm_model_lfm3::load_arch_hparams(lm_model_loader & ml) {
     ml.get_key(LLM_KV_SHORTCONV_L_CACHE,           hparams.n_shortconv_l_cache);
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
@@ -11,6 +9,7 @@ void lm_model_lfm3::load_arch_hparams(lm_model_loader & ml) {
         hparams.is_recr_impl[il] = hparams.n_head_kv(il) == 0;
     }
 
+    // LFM3 always mixes full and sliding window attention layers
     ml.get_arr(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN, hparams.is_swa_impl);
     if (!hparams.is_swa_any()) {
         throw std::runtime_error("LFM3 requires sliding window attention layers");
@@ -19,6 +18,11 @@ void lm_model_lfm3::load_arch_hparams(lm_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW, hparams.n_swa);
 
     ml.get_key(LLM_KV_ROPE_FREQ_BASE_SWA, hparams.rope_freq_base_train_swa);
+
+    // d1: full attention layers read the prompt both ways, sliding window layers stay causal
+    if (!hparams.causal_attn) {
+        hparams.non_causal_type = LM_NON_CAUSAL_TYPE_DENSE_ONLY;
+    }
 
     switch (hparams.n_ff()) {
         case 7680: type = LLM_TYPE_1_7B; break;
@@ -43,6 +47,7 @@ void lm_model_lfm3::load_arch_tensors(lm_model_loader &) {
 
         layer.attn_norm      = create_tensor(tn(LLM_TENSOR_ATTN_NORM,      "weight", i), {n_embd}, 0);
         layer.ffn_norm       = create_tensor(tn(LLM_TENSOR_FFN_NORM,       "weight", i), {n_embd}, 0);
+        // absent when use_sandwich_norm is false
         layer.attn_post_norm = create_tensor(tn(LLM_TENSOR_ATTN_POST_NORM, "weight", i), {n_embd}, TENSOR_NOT_REQUIRED);
         layer.ffn_post_norm  = create_tensor(tn(LLM_TENSOR_FFN_POST_NORM,  "weight", i), {n_embd}, TENSOR_NOT_REQUIRED);
         if ((layer.attn_post_norm == nullptr) != (layer.ffn_post_norm == nullptr)) {
@@ -54,7 +59,7 @@ void lm_model_lfm3::load_arch_tensors(lm_model_loader &) {
         layer.ffn_up   = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", i), {n_embd,   n_ff}, 0);
 
         if (!hparams.is_recr(i)) {
-            // the query width is the head size times the head count, which may differ from n_embd
+            // note: n_embd_head_k * n_head may differ from n_embd
             const int64_t n_embd_q = n_embd_head_k * n_head;
             const int64_t n_embd_k = hparams.n_embd_k_gqa(i);
             const int64_t n_embd_v = hparams.n_embd_v_gqa(i);
@@ -71,7 +76,6 @@ void lm_model_lfm3::load_arch_tensors(lm_model_loader &) {
 
             layer.wqkv_gate = create_tensor(tn(LLM_TENSOR_ATTN_GATE, "weight", i), {n_embd, n_head}, 0);
 
-            // only full-attention layers carry rope factors; every one shares the first copy
             if (!hparams.is_swa(i)) {
                 layer.rope_freqs = create_tensor(tn(LLM_TENSOR_ROPE_FREQS, "weight", i), {n_embd_head_k / 2}, rope_freqs_flag);
                 rope_freqs_flag = TENSOR_DUPLICATED;
@@ -84,35 +88,32 @@ void lm_model_lfm3::load_arch_tensors(lm_model_loader &) {
     }
 }
 
-std::unique_ptr<llm_graph_context> lm_model_lfm3::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+lm_memory_i * lm_model_lfm3::create_memory(const lm_memory_params & params, const lm_cparams & cparams) const {
+    // the non-causal decision graph reads the whole prompt in one batch, nothing is kept
+    if (!hparams.causal_attn) {
+        return nullptr;
+    }
+
+    return lm_model_base::create_memory(params, cparams);
 }
 
-lm_model_lfm3::graph::graph(const lm_model & model, const llm_graph_params & params) :
-    llm_graph_context(params) {
-    auto build_dense_feed_forward = [&model, this](anet_tensor * cur, int il) -> anet_tensor * {
-        ANET_ASSERT(!model.layers[il].ffn_up_b);
-        ANET_ASSERT(!model.layers[il].ffn_gate_b);
-        ANET_ASSERT(!model.layers[il].ffn_down_b);
-        return build_ffn(cur,
-            model.layers[il].ffn_up,   NULL, NULL,
-            model.layers[il].ffn_gate, NULL, NULL,
-            model.layers[il].ffn_down, NULL, NULL,
-            NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
-    };
-    auto build_attn_block = [&model, this](anet_tensor *                  cur_in,
-                                           anet_tensor *                  inp_pos,
-                                           llm_graph_input_attn_kv_iswa * inp_attn,
-                                           int                            il) -> anet_tensor * {
+std::unique_ptr<llm_graph_context> lm_model_lfm3::build_arch_graph(const llm_graph_params & params) const {
+    if (!hparams.causal_attn) {
+        return std::make_unique<graph<true>>(params);
+    }
+    return std::make_unique<graph<false>>(params);
+}
+
+template <bool decision>
+lm_model_lfm3::graph<decision>::graph(const llm_graph_params & params) :
+    llm_build_lfm_base(params) {
+    auto build_attn_block = [this](anet_tensor * cur_in,
+                                   anet_tensor * inp_pos,
+                                   auto *        inp_attn,
+                                   int           il) -> anet_tensor * {
         const int64_t n_embd_head = hparams.n_embd_head_k(il);
         const int64_t n_head_il   = hparams.n_head(il);
         const int64_t n_head_kv   = hparams.n_head_kv(il);
-
-        const int     n_rot_l      = hparams.n_rot(il);
-        const float   freq_base_l  = model.get_rope_freq_base (cparams, il);
-        const float   freq_scale_l = model.get_rope_freq_scale(cparams, il);
-
-        anet_tensor * rope_factors = hparams.is_swa(il) ? nullptr : model.layers[il].rope_freqs;
 
         auto [q, k, v] = build_qkv(model.layers[il], cur_in, n_embd_head, n_head_il, n_head_kv, il);
 
@@ -121,95 +122,27 @@ lm_model_lfm3::graph::graph(const lm_model & model, const llm_graph_params & par
         k = build_norm(k, model.layers[il].attn_k_norm, NULL, LLM_NORM_RMS, il);
         cb(k, "model.layers.{}.self_attn.k_layernorm", il);
 
-        q = anet_rope_ext(ctx0, q, inp_pos, rope_factors, n_rot_l, rope_type, n_ctx_orig,
-                          freq_base_l, freq_scale_l, ext_factor, attn_factor, beta_fast, beta_slow);
-        k = anet_rope_ext(ctx0, k, inp_pos, rope_factors, n_rot_l, rope_type, n_ctx_orig,
-                          freq_base_l, freq_scale_l, ext_factor, attn_factor, beta_fast, beta_slow);
+        q = build_rope(q, inp_pos, il);
+        k = build_rope(k, inp_pos, il);
 
         anet_tensor * attn_out = build_attn(inp_attn,
-                NULL, NULL, NULL,
+                NULL, NULL,
                 q, k, v, nullptr, nullptr, nullptr, 1.0f / sqrtf(float(n_embd_head)), il);
         cb(attn_out, "attn_out", il);
 
-        // one sigmoid gate per head, read from the layer input
         anet_tensor * gate = build_lora_mm(model.layers[il].wqkv_gate, cur_in);
         gate = anet_sigmoid(ctx0, gate);
         cb(gate, "model.layers.{}.self_attn.gate", il);
 
         anet_tensor * attn_3d = anet_reshape_3d(ctx0, attn_out, n_embd_head, n_head_il, n_tokens);
         anet_tensor * gate_3d = anet_reshape_3d(ctx0, gate,     1,           n_head_il, n_tokens);
-        attn_3d  = anet_mul(ctx0, attn_3d, gate_3d);
+        attn_3d = anet_mul(ctx0, attn_3d, gate_3d);
         attn_out = anet_reshape_2d(ctx0, attn_3d, n_embd_head * n_head_il, n_tokens);
 
-        anet_tensor * out = build_lora_mm(model.layers[il].wo, attn_out, model.layers[il].wo_s);
+        anet_tensor * out = build_lora_mm(model.layers[il].wo, attn_out);
         cb(out, "model.layers.{}.self_attn.out_proj", il);
 
         return out;
-    };
-    auto build_shortconv_block = [&model, this](anet_tensor *        cur,
-                                                llm_graph_input_rs * inp_recr,
-                                                int                  il) -> anet_tensor * {
-        const auto * mctx_cur = static_cast<const lm_memory_hybrid_iswa_context *>(mctx)->get_recr();
-        const uint32_t kv_head      = mctx_cur->get_head();
-        const int64_t  n_seq_tokens = ubatch.n_seq_tokens;
-        const int64_t  n_seqs       = ubatch.n_seqs;
-        ANET_ASSERT(n_seqs != 0);
-        ANET_ASSERT(ubatch.equal_seqs());
-        ANET_ASSERT(ubatch.n_tokens == n_seq_tokens * n_seqs);
-
-        ANET_ASSERT(hparams.n_shortconv_l_cache > 1);
-        const uint32_t d_conv = hparams.n_shortconv_l_cache - 1;
-
-        cur = anet_reshape_3d(ctx0, cur, cur->ne[0], n_seq_tokens, n_seqs);
-
-        auto * bcx = build_lora_mm(model.layers[il].shortconv.in_proj, cur);
-        cb(bcx, "model.layers.{}.conv.in_proj", il);
-
-        constexpr auto n_chunks = 3;
-        ANET_ASSERT(bcx->ne[0] % n_chunks == 0);
-        const auto chunk_size = bcx->ne[0] / n_chunks;
-        auto *     b          = anet_view_3d(ctx0, bcx, chunk_size, bcx->ne[1], bcx->ne[2], bcx->nb[1], bcx->nb[2],
-                                             0 * chunk_size * anet_element_size(bcx));
-        auto *     c          = anet_view_3d(ctx0, bcx, chunk_size, bcx->ne[1], bcx->ne[2], bcx->nb[1], bcx->nb[2],
-                                             1 * chunk_size * anet_element_size(bcx));
-        auto *     x          = anet_view_3d(ctx0, bcx, chunk_size, bcx->ne[1], bcx->ne[2], bcx->nb[1], bcx->nb[2],
-                                             2 * chunk_size * anet_element_size(bcx));
-
-        auto * bx = anet_transpose(ctx0, anet_mul(ctx0, b, x));
-
-        auto * conv_state = mctx_cur->get_r_l(il);
-        auto * conv_rs    = build_rs(inp_recr, conv_state, hparams.n_embd_r(), n_seqs);
-        auto * conv       = anet_reshape_3d(ctx0, conv_rs, d_conv, hparams.n_embd, n_seqs);
-
-        bx = anet_concat(ctx0, conv, bx, 0);
-        ANET_ASSERT(bx->ne[0] > conv->ne[0]);
-
-        // plane 0 holds the state after the last token, plane s the state s tokens before it, so a
-        // sequence cut back by up to n_rs_seq tokens resumes from the plane the cut lands on
-        const int64_t planes    = hparams.causal_attn && cparams.n_rs_seq > 0 ? (int64_t) cparams.n_rs_seq + 1 : 1;
-        const int64_t n_written = std::min<int64_t>(n_seq_tokens, planes);
-        const auto    mem_size  = mctx_cur->get_size();
-        const size_t  row_size  = anet_row_size(conv_state->type, (int64_t) d_conv * n_embd);
-
-        for (int64_t plane = 0; plane < n_written; ++plane) {
-            auto * conv_snapshot = anet_view_3d(ctx0, bx, d_conv, bx->ne[1], bx->ne[2], bx->nb[1], bx->nb[2],
-                                                (bx->ne[0] - d_conv - plane) * anet_element_size(bx));
-            anet_build_forward_expand(gf, anet_cpy(ctx0, conv_snapshot,
-                                                   anet_view_2d(ctx0, conv_state, (int64_t) d_conv * n_embd, n_seqs,
-                                                                conv_state->nb[1],
-                                                                ((size_t) plane * mem_size + kv_head) * row_size)));
-        }
-
-        auto * conv_kernel = model.layers[il].shortconv.conv;
-        auto * conv_out    = anet_ssm_conv(ctx0, bx, conv_kernel);
-        cb(conv_out, "model.layers.{}.conv.conv", il);
-
-        auto * y = anet_mul(ctx0, c, conv_out);
-        y        = build_lora_mm(model.layers[il].shortconv.out_proj, y);
-        cb(y, "model.layers.{}.conv.out_proj", il);
-        y = anet_reshape_2d(ctx0, y, y->ne[0], n_seq_tokens * n_seqs);
-
-        return y;
     };
 
     anet_tensor * cur = build_inp_embd(model.tok_embd);
@@ -217,7 +150,9 @@ lm_model_lfm3::graph::graph(const lm_model & model, const llm_graph_params & par
 
     anet_build_forward_expand(gf, cur);
 
-    auto * inp_hybrid = build_inp_mem_hybrid_iswa();
+    // decision: no memory, the whole prompt is read in one batch
+    auto * inp_hybrid = decision ? nullptr : build_inp_mem_hybrid_iswa();
+    auto * inp_attn   = decision ? build_attn_inp_no_cache() : nullptr;
 
     anet_tensor * inp_pos     = build_inp_pos();
     anet_tensor * inp_out_ids = build_inp_out_ids();
@@ -230,8 +165,18 @@ lm_model_lfm3::graph::graph(const lm_model & model, const llm_graph_params & par
         cur = build_norm(cur, model.layers[il].attn_norm, NULL, LLM_NORM_RMS, il);
         cb(cur, "model.layers.{}.operator_norm", il);
 
-        cur = hparams.is_recr(il) ? build_shortconv_block(cur, inp_hybrid->get_recr(), il) :
-                                    build_attn_block(cur, inp_pos, inp_hybrid->get_attn(), il);
+        if (hparams.is_recr(il)) {
+            if constexpr (decision) {
+                cur = build_lfm_shortconv(cur, il);
+            } else {
+                const auto * mctx_recr = static_cast<const lm_memory_hybrid_iswa_context *>(mctx)->get_recr();
+                cur = build_lfm_shortconv(mctx_recr, inp_hybrid->get_recr(), cur, il);
+            }
+        } else if constexpr (decision) {
+            cur = build_attn_block(cur, inp_pos, inp_attn, il);
+        } else {
+            cur = build_attn_block(cur, inp_pos, inp_hybrid->get_attn(), il);
+        }
 
         if (model.layers[il].attn_post_norm) {
             cur = build_norm(cur, model.layers[il].attn_post_norm, NULL, LLM_NORM_RMS, il);
@@ -243,13 +188,12 @@ lm_model_lfm3::graph::graph(const lm_model & model, const llm_graph_params & par
             prev_cur = anet_get_rows(ctx0, prev_cur, inp_out_ids);
         }
 
-        // the norm output is the first operand so Metal fuses RMS_NORM+MUL+ADD correctly
         cur = anet_add(ctx0, cur, prev_cur);
 
         auto * ffn_norm_out = build_norm(cur, model.layers[il].ffn_norm, NULL, LLM_NORM_RMS, il);
         cb(ffn_norm_out, "model.layers.{}.ffn_norm", il);
 
-        anet_tensor * ffn_out = build_dense_feed_forward(ffn_norm_out, il);
+        anet_tensor * ffn_out = build_lfm_dense_ffn(ffn_norm_out, il);
 
         if (model.layers[il].ffn_post_norm) {
             ffn_out = build_norm(ffn_out, model.layers[il].ffn_post_norm, NULL, LLM_NORM_RMS, il);
@@ -266,12 +210,11 @@ lm_model_lfm3::graph::graph(const lm_model & model, const llm_graph_params & par
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    if (!cparams.embeddings) {
-        cur = build_lora_mm(model.output, cur, model.output_s);
-        cb(cur, "result_output", -1);
+    cur = build_lora_mm(model.output, cur);
+    cb(cur, "result_output", -1);
 
-        res->t_logits = cur;
-    }
-
-    anet_build_forward_expand(gf, cur);
+    res->t_logits = cur;
 }
+
+template struct lm_model_lfm3::graph<false>;
+template struct lm_model_lfm3::graph<true>;

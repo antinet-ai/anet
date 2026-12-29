@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <numeric>
 
 //
 // lm_kv_cache_dsa
@@ -13,6 +14,7 @@
 
 lm_kv_cache_dsa::lm_kv_cache_dsa(
         const lm_model & model,
+                     bool   no_alloc,
                 anet_type   type_k,
                 anet_type   type_v,
                      bool   v_trans,
@@ -20,19 +22,22 @@ lm_kv_cache_dsa::lm_kv_cache_dsa(
                      bool   unified,
                  uint32_t   kv_size,
                  uint32_t   n_seq_max,
-                 uint32_t   n_pad,
                  uint32_t   n_swa,
            lm_swa_type   swa_type,
-    const layer_filter_cb & filter,
-    const  layer_reuse_cb & reuse) :
+    const layer_filter_cb & filter_mla,
+    const layer_filter_cb & filter_lid,
+    const  layer_reuse_cb & reuse,
+               const char * mmap_dir,
+    const layer_filter_cb & filter_mmap) :
     hparams_lid(model.hparams), n_stream(unified ? 1 : n_seq_max) {
 
     LM_LOG_INFO("%s: creating main KV cache, size = %u cells\n", __func__, kv_size);
 
     kv_mla = std::make_unique<lm_kv_cache>(
-            model, model.hparams, type_k, type_v,
-            v_trans, offload, unified, kv_size, n_seq_max, n_pad,
-            n_swa, swa_type, nullptr, filter, reuse, nullptr);
+            model, no_alloc, model.hparams, type_k, type_v,
+            v_trans, offload, unified, kv_size, n_seq_max,
+            n_swa, swa_type, nullptr, filter_mla, reuse, nullptr,
+            "", false, mmap_dir, filter_mmap);
 
     // we use lm_kv_cache for caching indexer keys
     // by hand-tweaking some hparams we fool it to create
@@ -41,14 +46,23 @@ lm_kv_cache_dsa::lm_kv_cache_dsa(
     // DSA lightning indexer uses MQA with single key head
     std::fill(hparams_lid.n_head_kv_arr.begin(), hparams_lid.n_head_kv_arr.end(), 1);
     hparams_lid.n_embd_head_k_full = model.hparams.indexer_head_size;
-    hparams_lid.rope_type          = LM_ROPE_TYPE_NEOX;
+
+    // a pooled indexer (hy_v4_flash) caches the value and the gate of each token, the pooled key is built from them in the graph
+    // the cached rows carry no position, the pooled key is rotated in the graph, so a K-shift must leave them alone
+    if (model.hparams.indexer_kpool > 0) {
+        hparams_lid.n_embd_head_k_full *= 2;
+        std::fill(hparams_lid.rope_pattern.begin(), hparams_lid.rope_pattern.end(), 0);
+    }
+
+    // KV sharing applies to the MLA cache only, each indexer owns its keys
+    std::iota(hparams_lid.kv_source_impl.begin(), hparams_lid.kv_source_impl.end(), 0);
 
     LM_LOG_INFO("%s: creating indexer KV cache, size = %u cells\n", __func__, kv_size);
 
     kv_lid = std::make_unique<lm_kv_cache>(
-            model, hparams_lid, type_k, type_v,
-            v_trans, offload, unified, kv_size, n_seq_max, n_pad,
-            n_swa, swa_type, nullptr, filter, reuse, nullptr);
+            model, no_alloc, hparams_lid, type_k, type_v,
+            v_trans, offload, unified, kv_size, n_seq_max,
+            n_swa, swa_type, nullptr, filter_lid, nullptr, nullptr, "", true);
 }
 
 void lm_kv_cache_dsa::clear(bool data) {
@@ -91,6 +105,10 @@ lm_pos lm_kv_cache_dsa::seq_pos_min(lm_seq_id seq_id) const {
 
 lm_pos lm_kv_cache_dsa::seq_pos_max(lm_seq_id seq_id) const {
     return kv_mla->seq_pos_max(seq_id);
+}
+
+uint32_t lm_kv_cache_dsa::n_layers_in_file() const {
+    return get_mla()->n_layers_in_file();
 }
 
 std::map<anet_backend_buffer_type_t, size_t> lm_kv_cache_dsa::memory_breakdown() const {
@@ -166,7 +184,15 @@ void lm_kv_cache_dsa::state_write(lm_io_write_i & io, lm_seq_id seq_id, lm_state
 
 void lm_kv_cache_dsa::state_read(lm_io_read_i & io, lm_seq_id seq_id, lm_state_seq_flags flags) {
     kv_mla->state_read(io, seq_id, flags);
-    kv_lid->state_read(io, seq_id, flags);
+
+    try {
+        kv_lid->state_read(io, seq_id, flags);
+    } catch (...) {
+        // the MLA part is already restored - undo it, so that a failed restore leaves nothing behind
+        kv_mla->state_clear(seq_id);
+
+        throw;
+    }
 }
 
 lm_kv_cache * lm_kv_cache_dsa::get_mla() const {

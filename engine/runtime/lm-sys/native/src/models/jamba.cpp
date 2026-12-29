@@ -29,7 +29,7 @@ void lm_model_jamba::load_arch_tensors(lm_model_loader &) {
     const int64_t dt_rank = hparams.ssm_dt_rank;
 
     // only an expansion factor of 2 is supported for now
-    ANET_ASSERT(2 * n_embd == d_inner);
+    LM_FILE_CHECK(2 * n_embd == d_inner);
 
     tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
 
@@ -102,10 +102,10 @@ void lm_model_jamba::load_arch_tensors(lm_model_loader &) {
 }
 
 std::unique_ptr<llm_graph_context> lm_model_jamba::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+    return std::make_unique<graph>(params);
 }
 
-lm_model_jamba::graph::graph(const lm_model & model, const llm_graph_params & params) : llm_build_mamba_base(params) {
+lm_model_jamba::graph::graph(const llm_graph_params & params) : llm_build_mamba_base(params) {
     const int64_t n_embd_head = hparams.n_embd_head_v();
 
     anet_tensor * cur;
@@ -125,7 +125,7 @@ lm_model_jamba::graph::graph(const lm_model & model, const llm_graph_params & pa
         cb(cur, "attn_norm", il);
 
         if (n_head_kv == 0) {
-            cur = build_mamba_layer(inp_hybrid->get_recr(), cur, model, ubatch, il);
+            cur = build_mamba_layer(inp_hybrid->get_recr(), cur, ubatch, il);
         } else {
             // Attention
 
@@ -134,7 +134,7 @@ lm_model_jamba::graph::graph(const lm_model & model, const llm_graph_params & pa
 
             // No RoPE :)
             cur = build_attn(inp_hybrid->get_attn(),
-                    model.layers[il].wo, NULL, model.layers[il].wo_s,
+                    model.layers[il].wo, NULL,
                     Qcur, Kcur, Vcur, NULL, NULL, NULL, 1.0f/sqrtf(float(n_embd_head)), il);
         }
         if (il == n_layer - 1 && inp_out_ids) {
@@ -152,9 +152,9 @@ lm_model_jamba::graph::graph(const lm_model & model, const llm_graph_params & pa
         if (model.layers[il].ffn_gate_inp == nullptr) {
             // FFN
             cur = build_ffn(cur,
-                    model.layers[il].ffn_up,   NULL, NULL,
-                    model.layers[il].ffn_gate, NULL, NULL,
-                    model.layers[il].ffn_down, NULL, NULL,
+                    model.layers[il].ffn_up,   NULL,
+                    model.layers[il].ffn_gate, NULL,
+                    model.layers[il].ffn_down, NULL,
                     NULL,
                     LLM_FFN_SILU, LLM_FFN_PAR, il);
             cb(cur, "ffn_out", il);
@@ -189,10 +189,8 @@ lm_model_jamba::graph::graph(const lm_model & model, const llm_graph_params & pa
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-
-    anet_build_forward_expand(gf, cur);
 }

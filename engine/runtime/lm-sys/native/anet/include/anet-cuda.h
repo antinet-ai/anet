@@ -13,6 +13,9 @@ extern "C" {
 #elif defined(ANET_USE_MUSA)
 #define ANET_CUDA_NAME "MUSA"
 #define ANET_CUBLAS_NAME "muBLAS"
+#elif defined(ANET_USE_HGGC)
+#define ANET_CUDA_NAME "HGGC"
+#define ANET_CUBLAS_NAME "ACBLAS"
 #else
 #define ANET_CUDA_NAME "CUDA"
 #define ANET_CUBLAS_NAME "cuBLAS"

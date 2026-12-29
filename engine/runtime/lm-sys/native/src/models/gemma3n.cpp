@@ -1,13 +1,16 @@
 #include "models.h"
 
 void lm_model_gemma3n::load_arch_hparams(lm_model_loader & ml) {
-    uint32_t swa_period = 5;
-    ml.get_key_or_arr(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN, swa_period, false);
     hparams.swa_type = LM_SWA_TYPE_STANDARD;
-    hparams.set_swa_pattern(swa_period);
+    load_swa_pattern(ml, 5);
 
     hparams.n_layer_kv_from_start = 20;
     hparams.f_attention_scale     = 1.0f;
+
+    // shared layers read the KV of the last layer with own KV and the same SWA type
+    for (uint32_t il = hparams.n_layer_kv_from_start; il < hparams.n_layer_all; il++) {
+        hparams.kv_source_impl[il] = hparams.n_layer_kv_from_start - (hparams.is_swa(il) ? 2 : 1);
+    }
 
     ml.get_key(LLM_KV_ROPE_FREQ_BASE_SWA,          hparams.rope_freq_base_train_swa, false);
     ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW,    hparams.n_swa);
@@ -27,13 +30,13 @@ void lm_model_gemma3n::load_arch_tensors(lm_model_loader &) {
     const int64_t laurel_rank  = hparams.laurel_rank;
     const int64_t n_embd_altup = hparams.n_embd_altup;
 
+    tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
+
     output = create_tensor(tn(LLM_TENSOR_OUTPUT, "weight"), {n_embd, n_vocab}, TENSOR_NOT_REQUIRED);
     // if output is NULL, init from the input tok embed
     if (output == NULL) {
         output = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, TENSOR_DUPLICATED);
     }
-
-    tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
 
     altup_proj        = create_tensor(tn(LLM_TENSOR_ALTUP_PROJ,        "weight"), {n_embd, n_embd, n_altup - 1}, 0);
     altup_unembd_proj = create_tensor(tn(LLM_TENSOR_ALTUP_UNEMBD_PROJ, "weight"), {n_embd, n_embd, n_altup - 1}, 0);
@@ -77,20 +80,29 @@ void lm_model_gemma3n::load_arch_tensors(lm_model_loader &) {
     }
 }
 
+lm_model::memory_layers lm_model_gemma3n::get_memory_layers(const lm_memory_params &, const lm_cparams &) const {
+    memory_layers res;
+
+    res.reuse = [this](int32_t il) -> int32_t {
+        return hparams.has_kv(il) ? -1 : (int32_t) hparams.kv_source(il);
+    };
+
+    return res;
+}
+
 std::unique_ptr<llm_graph_context> lm_model_gemma3n::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+    return std::make_unique<graph>(params);
 }
 
 // get 2D slice view from a 3D tensor, the idx corresponds to the 3rd dim
-static anet_tensor * anet_view_2d_slice(anet_context * ctx0, anet_tensor * x, int idx) {
+static anet_tensor * gemma3n_view_2d_slice(anet_context * ctx0, anet_tensor * x, int idx) {
     ANET_ASSERT(idx < (int) x->ne[2]);
     return anet_view_2d(ctx0, x, x->ne[0], x->ne[1], anet_row_size(x->type, x->ne[0]),
                         idx * x->ne[0] * x->ne[1] * anet_element_size(x));
 }
 
-lm_model_gemma3n::graph::graph(const lm_model & model, const llm_graph_params & params) :
+lm_model_gemma3n::graph::graph(const llm_graph_params & params) :
     llm_graph_context(params),
-    model(model),
     n_embd_head(model.hparams.n_embd_head_k()),
     n_embd_altup(model.hparams.n_embd_altup),
     n_altup(model.hparams.n_altup),
@@ -98,10 +110,8 @@ lm_model_gemma3n::graph::graph(const lm_model & model, const llm_graph_params & 
     anet_tensor * cur;
     anet_tensor * inpL;
 
-    inpL = build_inp_embd(model.tok_embd);
-
     // important: do not normalize weights for raw embeddings input (i.e. encoded image embeddings)
-    inpL = anet_scale(ctx0, inpL, ubatch.token ? sqrtf(n_embd) : 1.0f);
+    inpL = build_inp_embd(model.tok_embd, sqrtf(n_embd));
     cb(inpL, "inp_scaled", -1);
 
     // inp_pos - contains the positions
@@ -122,7 +132,7 @@ lm_model_gemma3n::graph::graph(const lm_model & model, const llm_graph_params & 
         anet_tensor * target_magnitude = calc_magnitude(inpL);
         anet_tensor * inp_repeated     = anet_repeat_4d(ctx0, inpL, n_embd, n_tokens, n_altup - 1, 1);
         anet_tensor * altup_added =
-            anet_mul_mat(ctx0, model.altup_proj, inp_repeated);  // shape: [n_embd, n_tokens, n_altup - 1]
+            build_lora_mm(model.altup_proj, inp_repeated);  // shape: [n_embd, n_tokens, n_altup - 1]
         anet_tensor * new_magnitude = calc_magnitude(altup_added);
         altup_added                 = anet_div(ctx0, anet_mul(ctx0, altup_added, target_magnitude), new_magnitude);
         inpL                        = anet_concat(ctx0, inpL, altup_added, 2);  // shape: [n_embd, n_tokens, n_altup]
@@ -132,14 +142,12 @@ lm_model_gemma3n::graph::graph(const lm_model & model, const llm_graph_params & 
 
     for (int il = 0; il < n_layer; ++il) {
         // this block is made to be closely resemble Gemma3p5DecoderLayer on python code
-        const float freq_base_l  = model.get_rope_freq_base(cparams, il);
-        const float freq_scale_l = model.get_rope_freq_scale(cparams, il);
 
         anet_tensor * cur         = inpL;                    // [n_embd, n_tokens, n_altup]
         anet_tensor * predictions = altup_predict(cur, il);  // [n_embd, n_tokens, n_altup]
 
         // predicted value will go through self-attention and laurel
-        anet_tensor * active_prediction = anet_view_2d_slice(ctx0, predictions, i_altup_act);  // [n_embd, n_tokens]
+        anet_tensor * active_prediction = gemma3n_view_2d_slice(ctx0, predictions, i_altup_act);  // [n_embd, n_tokens]
         cur = active_prediction;
         cb(cur, "active_prediction", il);
 
@@ -162,33 +170,36 @@ lm_model_gemma3n::graph::graph(const lm_model & model, const llm_graph_params & 
             cb(Kcur, "Kcur_normed", il);
             cb(Vcur, "Vcur_normed", il);
 
-            Qcur = anet_rope_ext(ctx0, Qcur, inp_pos, nullptr, n_rot, rope_type, n_ctx_orig, freq_base_l, freq_scale_l,
-                                 ext_factor, attn_factor, beta_fast, beta_slow);
-
-            Kcur = anet_rope_ext(ctx0, Kcur, inp_pos, nullptr, n_rot, rope_type, n_ctx_orig, freq_base_l, freq_scale_l,
-                                 ext_factor, attn_factor, beta_fast, beta_slow);
+            Qcur = build_rope(Qcur, inp_pos, il);
+            Kcur = build_rope(Kcur, inp_pos, il);
 
             cb(Qcur, "Qcur_pos", il);
             cb(Kcur, "Kcur_pos", il);
 
             cur = build_attn(inp_attn, model.layers[il].wo,
-                    NULL, model.layers[il].wo_s, Qcur, Kcur, Vcur, nullptr, nullptr, nullptr,
+                    NULL, Qcur, Kcur, Vcur, nullptr, nullptr, nullptr,
                     hparams.f_attention_scale, il);
         } else {
             // reuse KV cache of earlier layers
-            anet_tensor * Qcur = build_lora_mm(model.layers[il].wq, cur);
+            anet_tensor * Qcur;
+            if (model.layers[il].wqkv) {
+                anet_tensor * qkv = build_lora_mm(model.layers[il].wqkv, cur);
+                const int64_t q_dim = n_embd_head * n_head;
+                Qcur = anet_cont(ctx0, anet_view_2d(ctx0, qkv, q_dim, n_tokens, qkv->nb[1], 0));
+            } else {
+                Qcur = build_lora_mm(model.layers[il].wq, cur);
+            }
             cb(Qcur, "Qcur", il);
             Qcur = anet_reshape_3d(ctx0, Qcur, n_embd_head, n_head, n_tokens);
 
             Qcur = build_norm(Qcur, model.layers[il].attn_q_norm, NULL, LLM_NORM_RMS, il);
             cb(Qcur, "Qcur_normed", il);
 
-            Qcur = anet_rope_ext(ctx0, Qcur, inp_pos, nullptr, n_rot, rope_type, n_ctx_orig, freq_base_l, freq_scale_l,
-                                 ext_factor, attn_factor, beta_fast, beta_slow);
+            Qcur = build_rope(Qcur, inp_pos, il);
             cb(Qcur, "Qcur_pos", il);
 
             cur = build_attn(inp_attn,
-                    model.layers[il].wo, NULL, model.layers[il].wo_s,
+                    model.layers[il].wo, NULL,
                     Qcur, nullptr, nullptr, nullptr, nullptr, nullptr, hparams.f_attention_scale, il);
         }
         cur = build_norm(cur, model.layers[il].attn_post_norm, NULL, LLM_NORM_RMS, il);
@@ -229,13 +240,13 @@ lm_model_gemma3n::graph::graph(const lm_model & model, const llm_graph_params & 
 
         anet_tensor * first_prediction;                                                   // [n_embd, n_tokens]
         {
-            first_prediction = anet_view_2d_slice(ctx0, corrected, i_altup_act);          // [n_embd, n_tokens]
+            first_prediction = gemma3n_view_2d_slice(ctx0, corrected, i_altup_act);       // [n_embd, n_tokens]
             first_prediction = anet_mul(ctx0, first_prediction, model.layers[il].altup_correct_scale);
             first_prediction = build_lora_mm(model.layers[il].per_layer_inp_gate, first_prediction);
             first_prediction = anet_gelu(ctx0, first_prediction);                 // [n_embd_altup, n_tokens]
             cb(first_prediction, "first_prediction_gated", il);
 
-            anet_tensor * inp_this_layer = anet_view_2d_slice(ctx0, inp_per_layer, il);   // [n_embd_altup, n_tokens]
+            anet_tensor * inp_this_layer = gemma3n_view_2d_slice(ctx0, inp_per_layer, il);   // [n_embd_altup, n_tokens]
             first_prediction = anet_mul(ctx0, first_prediction, inp_this_layer);  // [n_embd_altup, n_tokens]
             cb(first_prediction, "first_prediction_scaled", il);
 
@@ -246,7 +257,7 @@ lm_model_gemma3n::graph::graph(const lm_model & model, const llm_graph_params & 
         }
         // equivalent to python code: corrected_predictions[1:] += first_prediction
         {
-            anet_tensor * slice_first = anet_view_2d_slice(ctx0, corrected, 0);
+            anet_tensor * slice_first = gemma3n_view_2d_slice(ctx0, corrected, 0);
             anet_tensor * slice_rest  = anet_view_3d(
                 ctx0, corrected, n_embd, n_tokens, n_altup - 1, anet_row_size(corrected->type, n_embd),
                 anet_row_size(corrected->type, n_embd * n_tokens), n_embd * n_tokens * anet_element_size(corrected));
@@ -264,21 +275,21 @@ lm_model_gemma3n::graph::graph(const lm_model & model, const llm_graph_params & 
 
     // cur now has multiple altup(s), we want to merge them back to 1 altup
     {
-        anet_tensor * target_magnitude = calc_magnitude(anet_view_2d_slice(ctx0, cur, i_altup_act));  // [n_embd, n_tokens]
+        anet_tensor * target_magnitude = calc_magnitude(gemma3n_view_2d_slice(ctx0, cur, i_altup_act));  // [n_embd, n_tokens]
         // do a view to skip the first slice (active altup)
         anet_tensor * alt_slice =
             anet_view_3d(ctx0, cur, n_embd, n_tokens, n_altup - 1, anet_row_size(cur->type, n_embd),
                          anet_row_size(cur->type, n_embd * n_tokens), n_embd * n_tokens * anet_element_size(cur));
         anet_tensor * altup_unembd =
-            anet_mul_mat(ctx0, model.altup_unembd_proj, alt_slice);  // shape: [n_embd, n_tokens, n_altup - 1]
+            build_lora_mm(model.altup_unembd_proj, alt_slice);  // shape: [n_embd, n_tokens, n_altup - 1]
         anet_tensor * new_magnitude = calc_magnitude(altup_unembd);
         altup_unembd                = anet_div(ctx0, anet_mul(ctx0, altup_unembd, target_magnitude), new_magnitude);
         cb(altup_unembd, "altup_unembd", -1);
 
         // equivalent to torch.mean(hidden_states, dim=0)
-        cur = anet_view_2d_slice(ctx0, cur, 0);  // [n_embd, n_tokens]
+        cur = gemma3n_view_2d_slice(ctx0, cur, 0);  // [n_embd, n_tokens]
         for (int i = 0; i < n_altup - 1; ++i) {
-            cur = anet_add(ctx0, cur, anet_view_2d_slice(ctx0, altup_unembd, i));
+            cur = anet_add(ctx0, cur, gemma3n_view_2d_slice(ctx0, altup_unembd, i));
         }
         cur = anet_scale(ctx0, cur, 1.0f / float(n_altup));  // [n_embd, n_tokens]
         cb(cur, "unembd_merged", -1);
@@ -296,7 +307,7 @@ lm_model_gemma3n::graph::graph(const lm_model & model, const llm_graph_params & 
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
 
     {
         // final logit soft-capping
@@ -306,8 +317,6 @@ lm_model_gemma3n::graph::graph(const lm_model & model, const llm_graph_params & 
     }
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-
-    anet_build_forward_expand(gf, cur);
 }
 
 anet_tensor * lm_model_gemma3n::graph::calc_magnitude(anet_tensor * x) {
@@ -320,6 +329,7 @@ anet_tensor * lm_model_gemma3n::graph::build_inp_per_layer() {
     auto inp = std::make_unique<llm_graph_input_embd>(n_embd);
     anet_tensor * inp_per_layer;
     float tok_embd_scale = sqrtf((float) n_embd_altup);
+    // mixed ubatch: embd rows have token id 0, same padding row as below
     if (ubatch.token) {
         inp->tokens = anet_new_tensor_1d(ctx0, ANET_TYPE_I32, ubatch.n_tokens);
         anet_set_input(inp->tokens);
@@ -354,7 +364,7 @@ anet_tensor * lm_model_gemma3n::graph::project_per_layer_inputs(anet_tensor * in
     const float per_layer_input_scale      = 1.0f / sqrtf(2.0f);
 
     anet_tensor * per_layer_proj;
-    per_layer_proj = anet_mul_mat   (ctx0, model.per_layer_model_proj, inp_batch);
+    per_layer_proj = build_lora_mm(model.per_layer_model_proj, inp_batch);
     per_layer_proj = anet_scale     (ctx0, per_layer_proj, per_layer_projection_scale);
     per_layer_proj = anet_reshape_3d(ctx0, per_layer_proj, n_embd_altup, n_layer, n_tokens);
 
@@ -405,14 +415,14 @@ anet_tensor * lm_model_gemma3n::graph::altup_compute_router_modalities(anet_tens
     // router_input_scale
     router_inputs = anet_scale(ctx0, router_inputs, 1.0f / (float) n_embd);
 
-    anet_tensor * output = anet_mul_mat(ctx0, model.layers[il].altup_router, router_inputs);
+    anet_tensor * output = build_lora_mm(model.layers[il].altup_router, router_inputs);
     return anet_tanh(ctx0, output);  // [n_altup, n_tokens]
 }
 
 // input cur shape: [n_embd, n_tokens, n_altup]
 // output    shape: [n_embd, n_tokens, n_altup]
 anet_tensor * lm_model_gemma3n::graph::altup_predict(anet_tensor * cur, int il) {
-    anet_tensor * activated  = anet_view_2d_slice(ctx0, cur, i_altup_act);      // [n_embd, n_tokens]
+    anet_tensor * activated  = gemma3n_view_2d_slice(ctx0, cur, i_altup_act);   // [n_embd, n_tokens]
     anet_tensor * modalities = altup_compute_router_modalities(activated, il);  // [n_altup, n_tokens]
     cb(modalities, "modalities", il);
 
@@ -440,7 +450,7 @@ anet_tensor * lm_model_gemma3n::graph::altup_correct(anet_tensor * predictions, 
     anet_tensor * modalities = altup_compute_router_modalities(activated, il);  // [n_altup, n_tokens]
     cb(modalities, "modalities", il);
 
-    anet_tensor * active_prediction = anet_view_2d_slice(ctx0, predictions, i_altup_act);
+    anet_tensor * active_prediction = gemma3n_view_2d_slice(ctx0, predictions, i_altup_act);
     anet_tensor * innovation        = anet_sub(ctx0, activated, active_prediction);  // [n_embd, n_tokens]
     cb(innovation, "innovation", il);
 

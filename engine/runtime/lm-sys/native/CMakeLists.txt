@@ -2,6 +2,25 @@ cmake_minimum_required(VERSION 3.14...3.28) # for add_link_options and implicit 
 project("anet-lm" C CXX)
 include(CheckIncludeFileCXX)
 
+### The runtime version
+set(LM_VERSION_MAJOR 1)
+set(LM_VERSION_MINOR 2)
+set(LM_VERSION_PATCH 0)
+set(LM_VERSION_BASE "${LM_VERSION_MAJOR}.${LM_VERSION_MINOR}.${LM_VERSION_PATCH}")
+
+# whether this is a development/nightly build
+# set this to OFF when making a release from a release tag (vX.Y.Z)
+option(LM_BUILD_IS_DEV "lm: dev build" ON)
+
+if (LM_BUILD_IS_DEV)
+    set(LM_VERSION "${LM_VERSION_BASE}-dev")
+else()
+    # TODO: check that the current commit is tagged correctly according to the version specified above
+    set(LM_VERSION "${LM_VERSION_BASE}")
+endif()
+
+message(STATUS "the runtime version: ${LM_VERSION}")
+
 #set(CMAKE_WARN_DEPRECATED YES)
 set(CMAKE_WARN_UNUSED_CLI YES)
 
@@ -24,9 +43,6 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(LM_STANDALONE ON)
 
     include(git-vars)
-
-    # configure project version
-    # TODO
 else()
     set(LM_STANDALONE OFF)
 endif()
@@ -86,7 +102,7 @@ endif()
 
 # subprocess spawning isn't a supported/sandbox-friendly operation on mobile OSes or in WASM
 if (CMAKE_SYSTEM_NAME STREQUAL "iOS" OR CMAKE_SYSTEM_NAME STREQUAL "Android" OR ANDROID
-        OR CMAKE_SYSTEM_NAME STREQUAL "Emscripten" OR EMSCRIPTEN)
+        OR CMAKE_SYSTEM_NAME STREQUAL "Emscripten" OR EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
     set(LM_SUBPROCESS_DEFAULT OFF)
 else()
     set(LM_SUBPROCESS_DEFAULT ON)
@@ -117,8 +133,9 @@ option(LM_BUILD_TOOLS     "lm: build tools"                                     
 option(LM_BUILD_EXAMPLES  "lm: build examples"                                                             ${LM_STANDALONE})
 option(LM_BUILD_SERVER    "lm: build server example"                                                       ${LM_STANDALONE})
 option(LM_BUILD_APP       "lm: build the unified binary"                                                   ${LM_STANDALONE})
-option(LM_BUILD_UI        "lm: build the embedded Web UI for server"                                       ON)
-option(LM_USE_PREBUILT_UI "lm: use prebuilt UI from HF Bucket when available (requires LM_BUILD_UI=ON)" ON)
+option(LM_BUILD_UI        "lm: build Llama Chat, the embedded chat app, for server"                         OFF)
+option(LM_USE_PREBUILT_UI "lm: use prebuilt UI from HF Bucket when available" ON)
+option(LM_CONNECT         "lm: include the lm-connect tool (downloads a prebuilt binary)"               OFF)
 
 option(LM_TOOLS_INSTALL "lm: install tools" ${LM_TOOLS_INSTALL_DEFAULT})
 option(LM_TESTS_INSTALL "lm: install tests" ON)
@@ -132,6 +149,7 @@ option(LM_LLGUIDANCE "lm-common: include LLGuidance library for structured outpu
 # Required for relocatable CMake package
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/build-info.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/common.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/win-app.cmake)
 
 if (NOT DEFINED LM_BUILD_NUMBER)
     set(LM_BUILD_NUMBER        ${BUILD_NUMBER})
@@ -139,7 +157,6 @@ endif()
 if (NOT DEFINED LM_BUILD_COMMIT)
     set(LM_BUILD_COMMIT        ${BUILD_COMMIT})
 endif()
-set(LM_INSTALL_VERSION 0.0.${LM_BUILD_NUMBER})
 
 # override anet options
 set(ANET_ALL_WARNINGS   ${LM_ALL_WARNINGS})
@@ -182,6 +199,16 @@ include("cmake/license.cmake")
 license_add_file("anet-lm" "LICENSE")
 
 #
+# compile options
+#
+
+# clang stores the modification time of the precompiled header sources inside the
+# header and rejects it when they differ, so the timestamp is left out of it
+add_compile_options(
+    "$<$<COMPILE_LANG_AND_ID:C,Clang,IntelLLVM>:SHELL:-Xclang -fno-pch-timestamp>"
+    "$<$<COMPILE_LANG_AND_ID:CXX,Clang,IntelLLVM>:SHELL:-Xclang -fno-pch-timestamp>")
+
+#
 # 3rd-party
 #
 
@@ -208,9 +235,10 @@ add_subdirectory(src)
 # utils, programs, examples and tests
 #
 
+add_subdirectory(deps)
+
 if (LM_BUILD_COMMON)
     add_subdirectory(common)
-    add_subdirectory(deps/cpp-httplib)
 endif()
 
 if (LM_BUILD_COMMON AND LM_BUILD_TESTS AND NOT CMAKE_JS_VERSION)
@@ -240,6 +268,8 @@ option(LM_BUILD_MTMD "lm: build tools/mtmd library standalone" OFF)
 if (LM_BUILD_MTMD AND NOT (LM_BUILD_COMMON AND LM_BUILD_TOOLS))
     add_subdirectory(tools/mtmd)
 endif()
+
+lm_apply_app_manifests()
 
 #
 # install
@@ -275,12 +305,12 @@ configure_package_config_file(
               LM_BIN_INSTALL_DIR )
 
 write_basic_package_version_file(
-        ${CMAKE_CURRENT_BINARY_DIR}/lm-version.cmake
-    VERSION ${LM_INSTALL_VERSION}
+        ${CMAKE_CURRENT_BINARY_DIR}/lm-config-version.cmake
+        VERSION ${LM_VERSION}
     COMPATIBILITY SameMajorVersion)
 
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/lm-config.cmake
-              ${CMAKE_CURRENT_BINARY_DIR}/lm-version.cmake
+              ${CMAKE_CURRENT_BINARY_DIR}/lm-config-version.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/lm)
 
 configure_file(cmake/lm.pc.in

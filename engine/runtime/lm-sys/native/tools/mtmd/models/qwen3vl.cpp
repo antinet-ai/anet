@@ -1,6 +1,6 @@
 #include "models.h"
 
-anet_cgraph * clip_graph_qwen3vl::build() {
+anet_cgraph * mtmd_graph_qwen3vl::build() {
     ANET_ASSERT(model.patch_bias != nullptr);
     ANET_ASSERT(model.position_embeddings != nullptr);
     ANET_ASSERT(model.class_embedding == nullptr);
@@ -13,7 +13,7 @@ anet_cgraph * clip_graph_qwen3vl::build() {
 
     int mrope_sections[4] = {d_head/4, d_head/4, d_head/4, d_head/4};
 
-    anet_tensor * inp = build_inp_with_temporal_merge();
+    anet_tensor * inp = build_inp_temporal_merge();
 
     // spatial merge
     {

@@ -5,6 +5,8 @@
 #include "lm-kv-cells.h"
 #include "lm-memory.h"
 
+#include <memory>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -98,6 +100,7 @@ public:
     //       likely through `struct lm_memory_params`
     lm_kv_cache(
             const lm_model & model,
+                         bool   no_alloc,
           const lm_hparams & hparams,
                     anet_type   type_k,
                     anet_type   type_v,
@@ -106,15 +109,27 @@ public:
                          bool   unified,
                      uint32_t   kv_size,
                      uint32_t   n_seq_max,
-                     uint32_t   n_pad,
                      uint32_t   n_swa,
                lm_swa_type   swa_type,
                lm_memory_t   mem_other,
         const layer_filter_cb & filter,
         const  layer_reuse_cb & reuse,
-        const  layer_share_cb & share);
+        const  layer_share_cb & share,
+        // a model can hold more than one cache, so the tensor names have to stay unique
+                 const char *   name_tag = "",
+        // lightning indexer keys are rotated with the indexer RoPE parameters
+                       bool   is_indexer = false,
+        // keep the K/V of the filtered layers (all if filter_mmap is null) in a file in this dir, mapped to host memory
+                 const char *   mmap_dir = nullptr,
+        const layer_filter_cb & filter_mmap = nullptr);
 
     ~lm_kv_cache() = default;
+
+    // the K/V of layer il are in the file-backed host buffer
+    bool layer_in_file(int32_t il) const { return kv_file_layers.count(il) > 0; }
+
+    // t (or the tensor it views) is in a --kv-offload-dir file, also in a no-alloc load
+    static bool tensor_in_file(const anet_tensor * t);
 
     //
     // lm_memory_i
@@ -144,6 +159,8 @@ public:
 
     std::map<anet_backend_buffer_type_t, size_t> memory_breakdown() const override;
 
+    uint32_t n_layers_in_file() const override;
+
     // state write/load
 
     void state_write(lm_io_write_i & io, lm_seq_id seq_id = -1, lm_state_seq_flags flags = 0) const override;
@@ -154,6 +171,7 @@ public:
     //
 
     uint32_t get_size()     const;
+    uint32_t get_n_seq_max() const;
     uint32_t get_n_stream() const;
 
     bool get_has_shift() const;
@@ -170,21 +188,50 @@ public:
     std::vector<uint32_t> get_layer_ids() const;
     anet_tensor * get_k_storage(int32_t il) const;
 
+    const lm_kv_cells & get_cells(lm_seq_id seq_id) const;
+
+    // The stream holding seq_id's cells.
+    uint32_t get_stream(lm_seq_id seq_id) const;
+
+    // state_read, plus the cells the restored tokens were placed in
+    // a cache that mirrors another one (the qwen4exp indexer) must not search for its own cells: two searches agree only by luck
+    //   sinfos_out: if set, filled with the layout used; a stream with no cells leaves an empty entry
+    //   sinfos_in : if set, the layout to use instead of searching. one entry per stream, cell count must match the blob
+    void state_read_sinfo(
+            lm_io_read_i & io,
+               lm_seq_id   seq_id,
+      lm_state_seq_flags   flags,
+            slot_info_vec_t * sinfos_out,
+      const slot_info_vec_t * sinfos_in);
+
+    // undo a state_read() of seq_id (-1 for the whole cache) that another memory module failed to complete
+    void state_clear(lm_seq_id seq_id);
+
     //
     // graph_build API
     //
 
     uint32_t get_n_kv(const slot_info & sinfo) const;
 
+    // attention over the cells of each sequence of the ubatch instead of the whole cache (see anet_flash_attn_ext_rows)
+    // the ubatch splits into n_slices groups of tokens with one sequence each
+    // if it cannot (f.ex. interleaved or coupled sequences), it is a single slice over the cells of all its sequences
+    // TODO: allow slices with coupled sequences
+    static uint32_t get_n_kv_slices(const lm_ubatch & ubatch);
+
+    // padded length of the longest cell list of the slices; 0 if kv_rows are not used (multiple streams)
+    uint32_t get_n_kv_rows(const lm_ubatch & ubatch) const;
+
     // get views of the current state of the cache
     anet_tensor * get_k(anet_context * ctx, int32_t il, uint32_t n_kv, const slot_info & sinfo) const;
     anet_tensor * get_v(anet_context * ctx, int32_t il, uint32_t n_kv, const slot_info & sinfo) const;
-    anet_tensor * get_k_idx(anet_context * ctx, int32_t il, uint32_t n_kv, const slot_info & sinfo) const;
+
+    anet_tensor * get_k_scale(int32_t il) const;
+    anet_tensor * get_v_scale(int32_t il) const;
 
     // store k_cur and v_cur in the cache based on the provided head location
     anet_tensor * cpy_k(anet_context * ctx, anet_tensor * k_cur, anet_tensor * k_idxs, int32_t il, const slot_info & sinfo) const;
     anet_tensor * cpy_v(anet_context * ctx, anet_tensor * v_cur, anet_tensor * v_idxs, int32_t il, const slot_info & sinfo) const;
-    anet_tensor * cpy_k_idx(anet_context * ctx, anet_tensor * k_idx_cur, anet_tensor * k_idxs, int32_t il, const slot_info & sinfo) const;
 
     //
     // preparation API
@@ -215,19 +262,40 @@ public:
     anet_tensor * build_input_k_idxs(anet_context * ctx, const lm_ubatch & ubatch) const;
     anet_tensor * build_input_v_idxs(anet_context * ctx, const lm_ubatch & ubatch) const;
 
-    anet_tensor * build_input_k_rot(anet_context * ctx) const;
-    anet_tensor * build_input_v_rot(anet_context * ctx) const;
+    std::vector<anet_tensor *> get_k_rot() const;
+    std::vector<anet_tensor *> get_v_rot() const;
 
     void set_input_k_idxs(anet_tensor * dst, const lm_ubatch * ubatch, const slot_info & sinfo) const;
     void set_input_v_idxs(anet_tensor * dst, const lm_ubatch * ubatch, const slot_info & sinfo) const;
 
     void set_input_k_shift(anet_tensor * dst) const;
 
-    void set_input_kq_mask   (anet_tensor * dst, const lm_ubatch * ubatch, bool causal_attn) const;
+    void set_input_attn_mask (const llm_attn_mask & attn_mask, const lm_ubatch * ubatch, bool causal_attn) const;
     void set_input_pos_bucket(anet_tensor * dst, const lm_ubatch * ubatch) const;
 
-    void set_input_k_rot(anet_tensor * dst) const;
-    void set_input_v_rot(anet_tensor * dst) const;
+    // pools of kpool consecutive tokens of a sequence, in the order of their positions, for a pooled indexer (hy_v4_flash)
+    // the pools are rebuilt from the cells for every ubatch, so no sequence edit can leave them stale
+    //   pool_idxs [kpool, n_pool]          I32: member cells of each complete pool, cell 0 for an unused one
+    //   pool_pos  [n_pool*n_pos_per_embd]  I32: position of the first member, where the pooled key is rotated
+    //   pool_mask [n_pool, n_tokens]       F16: 0 for a pool of the token's sequence that ends before the token's own pool, else -inf
+    //   tail_idxs [kpool, n_tokens]        I32: cells of the token's own pool, the token's cell for the members it does not have yet
+    void set_input_kpool(anet_tensor * pool_idxs, anet_tensor * pool_pos, anet_tensor * pool_mask, anet_tensor * tail_idxs,
+            const lm_ubatch * ubatch, const slot_info & sinfo, uint32_t kpool, uint32_t n_kv) const;
+    void set_input_relative_pos(anet_tensor * dst, const lm_ubatch * ubatch, uint32_t extent) const;
+
+    // true if lm_kv_cell_ext holds information that has to survive a state save/restore
+    bool has_cell_ext() const;
+
+    // for every token of the ubatch, the ids of the n tokens that precede it in its sequence
+    // example for M-RoPE image case: tokens A B X X X C, where X is a 3-token image at pos 2 spanning positions 2..4:
+    //   tok: A B X X X C
+    //   pos: 0 1 2 2 2 5
+    //   prev, n=2: A -> [NULL, NULL], B -> [NULL, A], 3rd X -> [X, X], C -> [X, X]
+    // note: used by n-gram input embeddings
+    void get_prev_tokens(const lm_ubatch & ubatch, uint32_t n, std::vector<lm_token> & res) const;
+
+    // collect cell indices in [0, n_kv) for seq_id with position in [p0, p1)
+    void get_cells_in_pos_range(lm_seq_id seq_id, lm_pos p0, lm_pos p1, uint32_t n_kv, std::vector<uint32_t> & res) const;
 
 private:
     const lm_model & model;
@@ -240,11 +308,15 @@ private:
 
         anet_tensor * k;
         anet_tensor * v;
-        anet_tensor * k_idx;   // MSA single-head indexer keys, F32
+
+        anet_tensor * k_scale;
+        anet_tensor * v_scale;
 
         std::vector<anet_tensor *> k_stream;
         std::vector<anet_tensor *> v_stream;
-        std::vector<anet_tensor *> k_idx_stream;
+
+        anet_tensor * k_rot = nullptr;
+        anet_tensor * v_rot = nullptr;
     };
 
     bool v_trans = true;  // the value tensor is transposed
@@ -252,14 +324,14 @@ private:
     const uint32_t n_seq_max = 1;
     const uint32_t n_stream  = 1;
 
-    // required padding
-    const uint32_t n_pad = 1;
-
     // SWA
     const uint32_t n_swa = 0;
 
-    bool attn_rot_k = false;
-    bool attn_rot_v = false;
+    const bool is_indexer = false;
+
+    // env: LM_ATTN_ROT_DISABLE
+    uint32_t n_rot_k = 0;
+    uint32_t n_rot_v = 0;
 
     // if all layers participating in the cache have constant head size, the value is stored here
     // otherwise the value is -1
@@ -269,17 +341,29 @@ private:
     // pre-computed hadamard martrices
     std::unordered_map<int64_t, std::vector<float>> attn_rot_hadamard;
 
+    // keep constants separate from mutable KV buffers
+    lm_memory_bufs attn_rot_bufs;
+
+    void init_rotation(const char * name_tag);
+
     // env: LM_KV_CACHE_DEBUG
     int debug = 0;
-
-    // set when a k_idx (indexer) cache exists and the stream layout supports MSA (single seq, or one stream per seq)
-    bool msa_strict_slots = false;
 
     // this is the SWA type of the cache - not to be confused with the model SWA type
     const lm_swa_type swa_type = LM_SWA_TYPE_NONE;
 
+    // K/V of the sparse attention layers in a file mapped to host memory (--kv-offload-dir)
+    struct kv_file_map {
+        void * addr = nullptr;
+        size_t size = 0;
+        int    fd   = -1;
+        ~kv_file_map();
+    };
+    std::unique_ptr<kv_file_map> kv_file;
+    std::set<int32_t>            kv_file_layers;
+
     // anet contexts for the KV cache along with the allocated backend buffers:
-    std::vector<std::pair<anet_context_ptr, anet_backend_buffer_ptr>> ctxs_bufs;
+    lm_memory_bufs ctxs_bufs;
 
     // the current index from where we start searching for a free slot in the ring buffer of KV cells (see find_slot())
     // note: this is not part of the KV state and it's only used to speed-up the find_slot() method
@@ -307,17 +391,13 @@ private:
 
     size_t size_k_bytes() const;
     size_t size_v_bytes() const;
-    size_t size_k_idx_bytes() const;
 
     anet_tensor * build_rope_shift(
             const lm_cparams & cparams,
                    anet_context * ctx,
-                    anet_tensor * cur,
+                    anet_tensor * k,
                     anet_tensor * shift,
                     anet_tensor * rot,
-                    anet_tensor * factors,
-                          float   freq_base,
-                          float   freq_scale,
                        uint32_t   il) const;
 
     anet_cgraph * build_graph_shift(
@@ -333,8 +413,11 @@ private:
     void state_write_meta(lm_io_write_i & io, const cell_ranges_t & cr, lm_seq_id seq_id = -1) const;
     void state_write_data(lm_io_write_i & io, const cell_ranges_t & cr) const;
 
-    bool state_read_meta(lm_io_read_i & io, uint32_t strm, uint32_t cell_count,       slot_info & sinfo, lm_seq_id dest_seq_id = -1);
+    // sinfo_in, when set, replaces the find_slot call: the cells are given by the caller
+    bool state_read_meta(lm_io_read_i & io, uint32_t strm, uint32_t cell_count,       slot_info & sinfo, lm_seq_id dest_seq_id = -1, const slot_info * sinfo_in = nullptr);
     bool state_read_data(lm_io_read_i & io, uint32_t strm, uint32_t cell_count, const slot_info & sinfo);
+
+    void state_clear(lm_seq_id seq_id, uint32_t strm, const slot_info & sinfo);
 };
 
 class lm_kv_cache_context : public lm_memory_context_i {
@@ -380,6 +463,7 @@ public:
     //
 
     uint32_t get_n_kv() const;
+    uint32_t get_n_kv_rows() const;
 
     anet_type type_k() const;
     anet_type type_v() const;
@@ -387,7 +471,9 @@ public:
     // get views of the current state of the cache
     anet_tensor * get_k(anet_context * ctx, int32_t il) const;
     anet_tensor * get_v(anet_context * ctx, int32_t il) const;
-    anet_tensor * get_k_idx(anet_context * ctx, int32_t il) const;
+
+    anet_tensor * get_k_scale(int32_t il) const;
+    anet_tensor * get_v_scale(int32_t il) const;
 
     // store k_cur and v_cur in the cache based on the provided head location
     // note: the heads in k_cur and v_cur should be laid out contiguously in memory
@@ -397,7 +483,6 @@ public:
     //   - v_idxs [n_tokens] or [n_tokens*n_embd_v_gqa] depending if V cache is transposed
     anet_tensor * cpy_k(anet_context * ctx, anet_tensor * k_cur, anet_tensor * k_idxs, int32_t il) const;
     anet_tensor * cpy_v(anet_context * ctx, anet_tensor * v_cur, anet_tensor * v_idxs, int32_t il) const;
-    anet_tensor * cpy_k_idx(anet_context * ctx, anet_tensor * k_idx_cur, anet_tensor * k_idxs, int32_t il) const;
 
     // create destination indices for each head of the current batch for where it would be written in the KV cache
     // the indices address the global KV cache (not per stream) - this is not relevant for the user of this API, but
@@ -405,18 +490,21 @@ public:
     anet_tensor * build_input_k_idxs(anet_context * ctx, const lm_ubatch & ubatch) const;
     anet_tensor * build_input_v_idxs(anet_context * ctx, const lm_ubatch & ubatch) const;
 
-    anet_tensor * build_input_k_rot(anet_context * ctx) const;
-    anet_tensor * build_input_v_rot(anet_context * ctx) const;
+    std::vector<anet_tensor *> get_k_rot() const;
+    std::vector<anet_tensor *> get_v_rot() const;
 
     void set_input_k_idxs(anet_tensor * dst, const lm_ubatch * ubatch) const;
     void set_input_v_idxs(anet_tensor * dst, const lm_ubatch * ubatch) const;
 
     void set_input_k_shift   (anet_tensor * dst) const;
-    void set_input_kq_mask   (anet_tensor * dst, const lm_ubatch * ubatch, bool causal_attn) const;
+    void set_input_attn_mask (const llm_attn_mask & attn_mask, const lm_ubatch * ubatch, bool causal_attn) const;
     void set_input_pos_bucket(anet_tensor * dst, const lm_ubatch * ubatch) const;
+    void set_input_kpool(anet_tensor * pool_idxs, anet_tensor * pool_pos, anet_tensor * pool_mask, anet_tensor * tail_idxs,
+            const lm_ubatch * ubatch, uint32_t kpool) const;
+    void set_input_relative_pos(anet_tensor * dst, const lm_ubatch * ubatch, uint32_t extent) const;
 
-    void set_input_k_rot(anet_tensor * dst) const;
-    void set_input_v_rot(anet_tensor * dst) const;
+    // see lm_kv_cache::get_prev_tokens()
+    void get_prev_tokens(const lm_ubatch & ubatch, uint32_t n, std::vector<lm_token> & res) const;
 
 private:
     lm_memory_status status;
@@ -450,4 +538,7 @@ private:
     // a heuristic, to avoid attending the full cache if it is not yet utilized
     // as the cache gets filled, the benefit from this heuristic disappears
     int32_t n_kv;
+
+    // see lm_kv_cache::get_n_kv_rows
+    uint32_t n_kv_rows = 0;
 };

@@ -131,15 +131,9 @@ endif()
 # POSIX conformance
 #
 
-# clock_gettime came in POSIX.1b (1993)
-# CLOCK_MONOTONIC came in POSIX.1-2001 / SUSv3 as optional
-# posix_memalign came in POSIX.1-2001 / SUSv3
-# M_PI is an XSI extension since POSIX.1-2001 / SUSv3, came in XPG1 (1985)
-
-# Somehow in OpenBSD whenever POSIX conformance is specified
-# some string functions rely on locale_t availability,
-# which was introduced in POSIX.1-2008, forcing us to go higher
-if (CMAKE_SYSTEM_NAME MATCHES "OpenBSD")
+# POSIX.1-2001 with XSI extensions provides clock_gettime, CLOCK_MONOTONIC, posix_memalign and M_PI.
+# OpenBSD needs POSIX.1-2008 for locale_t. FreeBSD needs it for F_DUPFD_CLOEXEC and strnlen.
+if (CMAKE_SYSTEM_NAME MATCHES "OpenBSD|FreeBSD")
     add_compile_definitions(_XOPEN_SOURCE=700)
 elseif (CMAKE_SYSTEM_NAME MATCHES "AIX")
     # Don't define _XOPEN_SOURCE.  We need _ALL_SOURCE, which is the default,
@@ -213,7 +207,15 @@ set_target_properties(anet-base PROPERTIES
     SOVERSION ${ANET_VERSION_MAJOR}
 )
 
-target_include_directories(anet-base PRIVATE .)
+configure_file(anet-version.h.in ${CMAKE_CURRENT_BINARY_DIR}/anet-version.h @ONLY)
+
+target_include_directories(anet-base PRIVATE . ${CMAKE_CURRENT_BINARY_DIR})
+
+# icx/icpx default to -fp-model=fast, which contracts and reassociates the reference quantizers, so their output
+# depends on the compiler; keep anet-base IEEE-exact so the CPU reference matches gcc/clang builds
+if (CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM")
+    target_compile_options(anet-base PRIVATE -fp-model=precise)
+endif()
 if (ANET_BACKEND_DL)
     target_compile_definitions(anet-base PUBLIC ANET_BACKEND_DL)
 endif()
@@ -225,6 +227,8 @@ endif()
 if (ANET_OPENMP)
     find_package(OpenMP)
     if (OpenMP_FOUND)
+        set(ANET_OPENMP_TARGET_C OpenMP::OpenMP_C)
+        set(ANET_OPENMP_TARGET_CXX OpenMP::OpenMP_CXX)
         set(ANET_OPENMP_ENABLED "ON" CACHE INTERNAL "")
     else()
         set(ANET_OPENMP_ENABLED "OFF" CACHE INTERNAL "")
@@ -236,7 +240,7 @@ endif()
 
 if (ANET_OPENMP_ENABLED)
     target_compile_definitions(anet-base PRIVATE ANET_USE_OPENMP)
-    target_link_libraries(anet-base PRIVATE OpenMP::OpenMP_C OpenMP::OpenMP_CXX)
+    target_link_libraries(anet-base PRIVATE ${ANET_OPENMP_TARGET_C} ${ANET_OPENMP_TARGET_CXX})
 endif()
 
 add_library(anet
@@ -346,6 +350,8 @@ function(anet_add_cpu_backend_variant tag_name)
             set(ANET_INTERNAL_${feat} ON)
         endforeach()
     elseif (ANET_SYSTEM_ARCH STREQUAL "s390x")
+        set(ANET_NATIVE OFF)
+
         foreach (feat VXE2 NNPA)
             set(ANET_INTERNAL_${feat} OFF)
         endforeach()
@@ -453,6 +459,14 @@ if (ANET_CPU_ALL_VARIANTS)
         if (CMAKE_SYSTEM_NAME MATCHES "Linux")
             anet_add_cpu_backend_variant(z15    Z15 VXE2)
             anet_add_cpu_backend_variant(z16    Z16 VXE2 NNPA)
+
+            # check if compiler supports "-march=z17" codename
+            check_cxx_compiler_flag("-march=arch15" ANET_CXX_SUPPORTS_Z17)
+            if (ANET_CXX_SUPPORTS_Z17)
+                anet_add_cpu_backend_variant(arch15 Z17 VXE2 NNPA)
+            else()
+                message(WARNING "Skipping z17 target: compiler must be GCC 15.1 and later")
+            endif()
         else()
             message(FATAL_ERROR "Unsupported s390x target OS: ${CMAKE_SYSTEM_NAME}")
         endif()
@@ -475,8 +489,10 @@ anet_add_backend(CANN)
 anet_add_backend(CUDA)
 anet_add_backend(ET)
 anet_add_backend(HIP)
+anet_add_backend(HRX)
 anet_add_backend(METAL)
 anet_add_backend(MUSA)
+anet_add_backend(HGGC)
 anet_add_backend(RPC)
 anet_add_backend(VirtGPU)
 anet_add_backend(SYCL)
@@ -495,7 +511,7 @@ endforeach()
 
 target_link_libraries(anet-base PRIVATE Threads::Threads)
 
-if (DEFINED MATH_LIBRARY)
+if (MATH_LIBRARY)
     target_link_libraries(anet-base PRIVATE ${MATH_LIBRARY})
 elseif (NOT WIN32 AND NOT DEFINED ENV{ONEAPI_ROOT})
     target_link_libraries(anet-base PRIVATE m)
@@ -511,7 +527,11 @@ endif()
 
 if (BUILD_SHARED_LIBS)
     foreach (target anet-base anet)
-        set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        set_target_properties(${target} PROPERTIES
+            POSITION_INDEPENDENT_CODE ON
+            C_VISIBILITY_PRESET hidden
+            CXX_VISIBILITY_PRESET hidden
+        )
         target_compile_definitions(${target} PRIVATE ANET_BUILD)
         target_compile_definitions(${target} PUBLIC  ANET_SHARED)
     endforeach()

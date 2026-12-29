@@ -3,3 +3,5 @@
 #include "../mmq.cuh"
 
 DECL_MMQ_CASE(ANET_TYPE_MXFP4);
+
+DECL_MMQ_CASE_W4A4(ANET_TYPE_MXFP4);

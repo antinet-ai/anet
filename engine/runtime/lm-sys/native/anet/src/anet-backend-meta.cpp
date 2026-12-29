@@ -132,6 +132,8 @@ static void anet_backend_meta_device_get_props(anet_backend_dev_t dev, anet_back
         /* .host_buffer           = */ false, // Not implemented.
         /* .buffer_from_host_ptr  = */ false, // Not implemented.
         /* .events                = */ false, // Not implemented.
+        /* .mmap_support          = */ true,
+        /* .fast_async_host_input = */ false,
     };
     for (anet_backend_dev_t simple_dev : meta_dev_ctx->simple_devs) {
         anet_backend_dev_props tmp_props;
@@ -140,6 +142,7 @@ static void anet_backend_meta_device_get_props(anet_backend_dev_t dev, anet_back
         props->caps.host_buffer          = props->caps.host_buffer          && tmp_props.caps.host_buffer;
         props->caps.buffer_from_host_ptr = props->caps.buffer_from_host_ptr && tmp_props.caps.buffer_from_host_ptr;
         props->caps.events               = props->caps.events               && tmp_props.caps.events;
+        props->caps.mmap_support         = props->caps.mmap_support         && tmp_props.caps.mmap_support;
     }
 }
 
@@ -150,6 +153,10 @@ static anet_backend_buffer_type_t anet_backend_meta_device_get_buffer_type(anet_
 static anet_backend_buffer_type_t anet_backend_meta_device_get_host_buffer_type(anet_backend_dev_t dev);
 
 static bool anet_backend_meta_device_supports_op(anet_backend_dev_t dev, const anet_tensor * op) {
+    if (anet_flash_attn_ext_has_bias(op)) {
+        return false;
+    }
+
     ANET_ASSERT(anet_backend_dev_is_meta(dev));
     const anet_backend_meta_device_context * meta_dev_ctx = (const anet_backend_meta_device_context *) dev->context;
     return std::all_of(meta_dev_ctx->simple_devs.begin(), meta_dev_ctx->simple_devs.end(),
@@ -288,6 +295,8 @@ static anet_backend_buffer_type_t anet_backend_meta_buft_simple_buft(anet_backen
 
 static anet_backend_buffer_t anet_backend_meta_buffer_type_alloc_buffer(anet_backend_buffer_type_t buft, size_t size);
 
+static anet_backend_buffer_t anet_backend_meta_buffer_type_alloc_buffer_n(anet_backend_buffer_type_t buft, anet_tensor ** tensors, int n_tensors);
+
 static size_t anet_backend_meta_buffer_type_get_alignment(anet_backend_buffer_type_t buft) {
     const size_t n_simple_bufts = anet_backend_meta_buft_n_bufts(buft);
     size_t max_alignment = 1;
@@ -329,12 +338,14 @@ static bool anet_backend_meta_buffer_type_is_host(anet_backend_buffer_type_t buf
 }
 
 static const struct anet_backend_buffer_type_i anet_backend_meta_buffer_type_iface = {
-    /* .get_name         = */ anet_backend_meta_buffer_type_get_name,
-    /* .alloc_buffer     = */ anet_backend_meta_buffer_type_alloc_buffer,
-    /* .get_alignment    = */ anet_backend_meta_buffer_type_get_alignment,
-    /* .get_max_size     = */ anet_backend_meta_buffer_type_get_max_size,
-    /* .get_alloc_size   = */ anet_backend_meta_buffer_type_get_alloc_size,
-    /* .is_host          = */ anet_backend_meta_buffer_type_is_host,
+    /* .get_name            = */ anet_backend_meta_buffer_type_get_name,
+    /* .alloc_buffer        = */ anet_backend_meta_buffer_type_alloc_buffer,
+    /* .alloc_buffer_n      = */ anet_backend_meta_buffer_type_alloc_buffer_n,
+    /* .get_alignment       = */ anet_backend_meta_buffer_type_get_alignment,
+    /* .get_max_size        = */ anet_backend_meta_buffer_type_get_max_size,
+    /* .get_alloc_size      = */ anet_backend_meta_buffer_type_get_alloc_size,
+    /* .get_alloc_size_n    = */ NULL,
+    /* .is_host             = */ anet_backend_meta_buffer_type_is_host,
 };
 
 bool anet_backend_buft_is_meta(anet_backend_buffer_type_t buft) {
@@ -483,6 +494,32 @@ static struct anet_tensor * anet_backend_meta_buffer_simple_tensor(const struct 
     return it->second[index];
 }
 
+// bytes spanned by all dims except skip_dim
+static size_t anet_backend_meta_inner_extent(const struct anet_tensor * tensor, int skip_dim) {
+    size_t extent = 0;
+    for (int i = 0; i < ANET_MAX_DIMS; i++) {
+        if (i != skip_dim && tensor->ne[i] > 1) {
+            extent += (size_t) (tensor->ne[i] - 1) * tensor->nb[i];
+        }
+    }
+    return extent;
+}
+
+// the view dim that holds the split axis of src, or -1
+// all other dims of src and view must stay inside one slab of that axis
+static int anet_backend_meta_view_slab_dim(const struct anet_tensor * view, const struct anet_tensor * src, int axis) {
+    const size_t slab = src->nb[axis];
+    if (anet_backend_meta_inner_extent(src, axis) >= slab) {
+        return -1;
+    }
+    for (int dim = 0; dim < ANET_MAX_DIMS; dim++) {
+        if (view->ne[dim] == src->ne[axis] && view->nb[dim] == slab) {
+            return anet_backend_meta_inner_extent(view, dim) < slab ? dim : -1;
+        }
+    }
+    return -1;
+}
+
 static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(const struct anet_tensor * tensor, bool assume_sync);
 
 static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
@@ -496,6 +533,14 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
     auto split_states_equal = [&](const anet_backend_meta_split_state & a, const anet_backend_meta_split_state & b) -> bool {
         if (a.axis != b.axis) {
             return false;
+        }
+        if (a.axis == ANET_BACKEND_SPLIT_AXIS_NONE) {
+            for (size_t j = 0; j < n_bufs; j++) {
+                if ((a.ne[j] == 0) != (b.ne[j] == 0)) {
+                    return false;
+                }
+            }
+            return true;
         }
         for (size_t j = 0; j < n_bufs; j++) {
             int64_t sum_a = 0;
@@ -514,20 +559,21 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
     };
 
     auto handle_generic = [&](const std::vector<anet_backend_meta_split_state> & src_ss, bool scalar_only) -> anet_backend_meta_split_state {
-        anet_backend_meta_split_state ret = {ANET_BACKEND_SPLIT_AXIS_NONE, {0}, {1}, 1};
+        anet_backend_meta_split_state ret = {ANET_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
         for (size_t i = 0; i < ANET_MAX_SRC; i++) {
             if (tensor->src[i] == nullptr || tensor->src[i] == tensor) {
                 continue;
             }
-            if (ret.axis == ANET_BACKEND_SPLIT_AXIS_NONE) {
+            // The first valid source sets the split state from the UNKNOWN default:
+            if (ret.axis == ANET_BACKEND_SPLIT_AXIS_UNKNOWN) {
                 ret = src_ss[i];
-            } else if (!split_states_equal(src_ss[i], ret)) {
+                continue;
+            }
+            // If after the first source there is an inconsistency, restore the UNKNOWN default and terminate the loop:
+            if (!split_states_equal(src_ss[i], ret)) {
                 ret = {ANET_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
                 break;
             }
-        }
-        if (ret.axis == ANET_BACKEND_SPLIT_AXIS_NONE) {
-            ret = {ANET_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
         }
         if (scalar_only && ret.axis >= 0 && ret.axis < ANET_MAX_DIMS) {
             ret = {ANET_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
@@ -590,7 +636,18 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
             ANET_ASSERT(split_states_equal(src_ss[0], src_ss[1]));
             return {assume_sync ? ANET_BACKEND_SPLIT_AXIS_MIRRORED : ANET_BACKEND_SPLIT_AXIS_PARTIAL, {0}, {1}, 1};
         }
-        ANET_ABORT("fatal error");
+        if (src_ss[0].axis == src_ss[1].axis && src_ss[0].axis >= ANET_BACKEND_SPLIT_AXIS_2 &&
+                src_ss[0].axis < ANET_MAX_DIMS) {
+            ANET_ASSERT(split_states_equal(src_ss[0], src_ss[1]));
+            return src_ss[0];
+        }
+        // batched matmul with the batches split across devices and a replicated activation
+        if (src_ss[0].axis >= ANET_BACKEND_SPLIT_AXIS_2 && src_ss[0].axis < ANET_MAX_DIMS &&
+                src_ss[1].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED) {
+            return src_ss[0];
+        }
+        ANET_ABORT("unsupported mul_mat split states: node=%s src0=%s axis=%d src1=%s axis=%d",
+            tensor->name, tensor->src[0]->name, (int) src_ss[0].axis, tensor->src[1]->name, (int) src_ss[1].axis);
         //return {ANET_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
     };
 
@@ -600,27 +657,40 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
             case ANET_BACKEND_SPLIT_AXIS_1:
             case ANET_BACKEND_SPLIT_AXIS_2:
             case ANET_BACKEND_SPLIT_AXIS_3: {
-                ANET_ASSERT(src_ss[0].n_segments == 1);
-                if (src_ss[0].axis == anet_n_dims(tensor->src[0]) - 1 && src_ss[0].nr[0] == 1) {
-                    return {anet_backend_meta_split_axis(anet_n_dims(tensor) - 1), {0}, {1}, 1};
-                }
-                int64_t base_ne_in = tensor->src[0]->ne[0];
-                for (int dim = 1; dim <= src_ss[0].axis; dim++) {
+                int64_t base_ne_in = 1;
+                for (int dim = 0; dim <= src_ss[0].axis; dim++) {
                     base_ne_in *= tensor->src[0]->ne[dim];
                 }
-                base_ne_in /= src_ss[0].nr[0];
+                if (src_ss[0].n_segments == 1) {
+                    base_ne_in /= src_ss[0].nr[0];
+                    if (src_ss[0].axis == anet_n_dims(tensor->src[0]) - 1 && src_ss[0].nr[0] == 1) {
+                        return {anet_backend_meta_split_axis(anet_n_dims(tensor) - 1), {0}, {1}, 1};
+                    }
+                    if (src_ss[0].axis == ANET_BACKEND_SPLIT_AXIS_0 && tensor->ne[0] == tensor->src[0]->ne[0] &&
+                            tensor->ne[1] == 1 && src_ss[0].nr[0] == 1) {
+                        bool complete_rows = true;
+                        for (size_t j = 0; j < n_bufs; j++) {
+                            const int64_t ne = src_ss[0].ne[j];
+                            complete_rows = complete_rows && (ne == 0 || ne == tensor->src[0]->ne[0]);
+                        }
+                        if (complete_rows) {
+                            // Move a complete dim-0 split to the following singleton dimension.
+                            return {ANET_BACKEND_SPLIT_AXIS_1, {0}, {1}, 1};
+                        }
+                    }
+                }
+                // Reshape outputs use one segment; split-state propagation merges source segments.
                 int64_t base_ne_out = 1;
                 for (int dim = 0; dim < ANET_MAX_DIMS; dim++) {
-                    const int64_t base_ne_out_next = base_ne_out *= tensor->ne[dim];
-                    if (base_ne_out_next % base_ne_in == 0) {
-                        return {anet_backend_meta_split_axis(dim), {0}, {uint32_t(base_ne_out_next/base_ne_in)}, 1};
+                    base_ne_out *= tensor->ne[dim];
+                    if (base_ne_out % base_ne_in == 0) {
+                        return {anet_backend_meta_split_axis(dim), {0}, {uint32_t(base_ne_out/base_ne_in)}, 1};
                     }
-                    if (base_ne_out_next > base_ne_in) {
+                    if (base_ne_out > base_ne_in) {
                         ANET_ASSERT(src_ss[0].n_segments == 1);
                         ANET_ASSERT(src_ss[0].nr[0]      == 1);
                         return {anet_backend_meta_split_axis(dim), {0}, {1}, 1};
                     }
-                    base_ne_out = base_ne_out_next;
                 }
                 ANET_ABORT("shape mismatch for %s", anet_op_name(tensor->op));
             }
@@ -643,11 +713,9 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
     };
 
     auto handle_view = [&](const std::vector<anet_backend_meta_split_state> & src_ss) -> anet_backend_meta_split_state {
-        if (anet_is_contiguous(tensor) && anet_is_contiguous(tensor->src[0])) {
-            return handle_reshape(src_ss);
-        }
         const int axis = src_ss[0].axis;
         {
+            // Keep the split axis when strides match; reshape is ambiguous across singleton dimensions.
             bool all_strides_the_same = true;
             for (int dim = 0; dim < ANET_MAX_DIMS; dim++) {
                 if (tensor->ne[dim] == 1 && tensor->src[0]->ne[dim] == 1) {
@@ -662,6 +730,9 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
                 return src_ss[0];
             }
         }
+        if (anet_is_contiguous(tensor) && anet_is_contiguous(tensor->src[0])) {
+            return handle_reshape(src_ss);
+        }
         if (!anet_is_permuted(tensor) && !anet_is_permuted(tensor->src[0]) && axis >= 0 && axis < ANET_MAX_DIMS-1) {
             for (int dim = 0; dim < ANET_MAX_DIMS-1; dim++) {
                 if (tensor->nb[dim+1] == tensor->src[0]->nb[axis+1]) {
@@ -670,8 +741,38 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
             }
             ANET_ABORT("fatal error");
         }
+        // permuted view: split the view dim that spans the src split axis, other dims must be inside one element of it or outside the span
+        if (anet_is_permuted(tensor) && !anet_is_permuted(tensor->src[0]) && axis >= 0 && axis < ANET_MAX_DIMS-1) {
+            const size_t nb_axis = tensor->src[0]->nb[axis];
+            const size_t nb_next = tensor->src[0]->nb[axis+1];
+            for (int dim = 0; dim < ANET_MAX_DIMS; dim++) {
+                if (tensor->ne[dim] == 1 || tensor->nb[dim] < nb_axis || tensor->nb[dim]*tensor->ne[dim] != nb_next) {
+                    continue;
+                }
+                bool others_ok = true;
+                for (int i = 0; i < ANET_MAX_DIMS; i++) {
+                    if (i == dim || tensor->ne[i] == 1) {
+                        continue;
+                    }
+                    others_ok = others_ok && (tensor->nb[i]*tensor->ne[i] <= tensor->nb[dim] || tensor->nb[i] % nb_next == 0);
+                }
+                if (others_ok) {
+                    return {anet_backend_meta_split_axis(dim), {0}, {1}, 1};
+                }
+            }
+        }
         if (src_ss[0].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED || src_ss[0].axis == ANET_BACKEND_SPLIT_AXIS_PARTIAL) {
             return src_ss[0];
+        }
+        // a view that only regroups dims inside one slab of the split axis keeps the split,
+        // the per-device strides are only rescaled above nb[axis] (e.g. the KV streams of a permuted q)
+        if (axis >= 0 && axis < ANET_MAX_DIMS && tensor->view_offs == tensor->src[0]->view_offs) {
+            const int dim = anet_backend_meta_view_slab_dim(tensor, tensor->src[0], axis);
+            if (dim >= 0) {
+                anet_backend_meta_split_state ret = src_ss[0];
+                ret.axis = anet_backend_meta_split_axis(dim);
+                return ret;
+            }
         }
         ANET_ABORT("view of permuted tensor not implemented");
         //return {ANET_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
@@ -745,12 +846,33 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
     };
 
     auto handle_flash_attn_ext = [&](const std::vector<anet_backend_meta_split_state> & src_ss) -> anet_backend_meta_split_state {
-        ANET_ASSERT(                             src_ss[0].axis == ANET_BACKEND_SPLIT_AXIS_2);
-        ANET_ASSERT(                             src_ss[1].axis == ANET_BACKEND_SPLIT_AXIS_2);
-        ANET_ASSERT(                             src_ss[2].axis == ANET_BACKEND_SPLIT_AXIS_2);
-        ANET_ASSERT(tensor->src[4] == nullptr || src_ss[3].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED);
+        ANET_ASSERT(tensor->src[3] == nullptr || src_ss[3].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED);
+        // every device reads its K/V heads through the full row lists
+        ANET_ASSERT(tensor->src[5] == nullptr || src_ss[5].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED);
+
+        if (src_ss[0].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED) {
+            ANET_ASSERT(src_ss[1].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED);
+            ANET_ASSERT(src_ss[2].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED);
+            ANET_ASSERT(tensor->src[4] == nullptr || src_ss[4].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED);
+            return {ANET_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
+        }
+
+        ANET_ASSERT(src_ss[0].axis == ANET_BACKEND_SPLIT_AXIS_2);
+        const bool kv_split = src_ss[1].axis == ANET_BACKEND_SPLIT_AXIS_2 &&
+                src_ss[2].axis == ANET_BACKEND_SPLIT_AXIS_2;
+        const bool kv_mirrored = src_ss[1].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED &&
+                src_ss[2].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED;
+        ANET_ASSERT(kv_split || kv_mirrored);
         ANET_ASSERT(tensor->src[4] == nullptr || src_ss[4].axis == ANET_BACKEND_SPLIT_AXIS_0);
         return {ANET_BACKEND_SPLIT_AXIS_1, {0}, {1}, 1};
+    };
+
+    auto handle_lightning_indexer = [&](
+            const std::vector<anet_backend_meta_split_state> & src_ss) -> anet_backend_meta_split_state {
+        for (size_t i = 0; i < 4; i++) {
+            ANET_ASSERT(src_ss[i].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED);
+        }
+        return {ANET_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
     };
 
     auto handle_ssm_conv = [&](const std::vector<anet_backend_meta_split_state> & src_ss) -> anet_backend_meta_split_state {
@@ -766,10 +888,21 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
     };
 
     auto handle_gated_delta_net = [&](const std::vector<anet_backend_meta_split_state> & src_ss) -> anet_backend_meta_split_state {
+        // replay (src 6..9): the pending k, v and gates/betas are split by heads like k, v and g, n_rep is per seq
+        const bool replay = tensor->src[6] != nullptr;
         if (src_ss[0].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED && src_ss[1].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED &&
                 src_ss[2].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED && src_ss[3].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED &&
                 src_ss[4].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED && src_ss[5].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED) {
+            for (int i = 6; replay && i < 10; i++) {
+                ANET_ASSERT(src_ss[i].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED);
+            }
             return src_ss[0];
+        }
+        if (replay) {
+            ANET_ASSERT(src_ss[6].axis == ANET_BACKEND_SPLIT_AXIS_1);
+            ANET_ASSERT(src_ss[7].axis == ANET_BACKEND_SPLIT_AXIS_1);
+            ANET_ASSERT(src_ss[8].axis == ANET_BACKEND_SPLIT_AXIS_1);
+            ANET_ASSERT(src_ss[9].axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED);
         }
         ANET_ASSERT(src_ss[0].axis == ANET_BACKEND_SPLIT_AXIS_1);
         ANET_ASSERT(src_ss[1].axis == ANET_BACKEND_SPLIT_AXIS_1);
@@ -790,35 +923,103 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
             anet_backend_dev_t dev = anet_backend_buft_get_device(anet_backend_buffer_get_type(tensor->buffer));
             const anet_backend_meta_device_context * dev_ctx = (const anet_backend_meta_device_context *) dev->context;
             anet_backend_meta_split_state ret = dev_ctx->get_split_state(tensor, dev_ctx->get_split_state_ud);
-            if (ret.axis >= 0 && ret.axis <= ANET_MAX_DIMS) {
+            if (ret.axis >= 0 && ret.axis < ANET_MAX_DIMS) {
                 const int64_t granularity = ret.axis == ANET_BACKEND_SPLIT_AXIS_0 ? anet_blck_size(tensor->type) : 1;
                 int64_t ne_sum = 0;
+                int64_t ne_dev[ANET_BACKEND_META_MAX_DEVICES] = {0};
                 for (size_t s = 0; s < ret.n_segments; s++) {
                     for (size_t j = 0; j < n_bufs; j++) {
                         ANET_ASSERT(ret.ne[s*n_bufs + j] % granularity == 0);
-                        ne_sum += ret.ne[s*n_bufs + j] * ret.nr[s];
+                        const int64_t ne_sj = ret.ne[s*n_bufs + j] * ret.nr[s];
+                        ne_sum += ne_sj;
+                        ne_dev[j] += ne_sj;
                     }
                 }
                 ANET_ASSERT(ne_sum == tensor->ne[ret.axis]);
+                // override split state with NONE if all data is on the same device:
+                if (n_bufs > 1) {
+                    size_t n_active_devs = 0;
+                    size_t j_single = 0;
+                    for (size_t j = 0; j < n_bufs; j++) {
+                        if (ne_dev[j] > 0) {
+                            n_active_devs++;
+                            j_single = j;
+                        }
+                    }
+                    if (n_active_devs == 1) {
+                        ret.axis = ANET_BACKEND_SPLIT_AXIS_NONE;
+                        memset(ret.ne, 0, sizeof(ret.ne));
+                        ret.ne[j_single] = 1;
+                        ret.nr[0] = 1;
+                        ret.n_segments = 1;
+                    }
+                }
+            } else if (ret.axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED || ret.axis == ANET_BACKEND_SPLIT_AXIS_PARTIAL || ret.axis == ANET_BACKEND_SPLIT_AXIS_NONE) {
+                ANET_ASSERT(ret.n_segments == 1);
+                ANET_ASSERT(ret.nr[0] == 1);
             }
             return ret;
         }
 
-        std::vector<anet_backend_meta_split_state> src_ss(ANET_MAX_SRC, {ANET_BACKEND_SPLIT_AXIS_NONE, {0}, {1}, 1});
+        if (tensor->op == ANET_OP_NONE) {
+            if (tensor->view_src != nullptr) {
+                // full-tensor view created with anet_view_tensor (including scheduler alloc_dep nodes),
+                // transparent for the split state regardless of any dummy src[] entries
+                return anet_backend_meta_get_split_state(stc, tensor->view_src, assume_sync);
+            }
+            return {ANET_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
+        }
+
+        std::vector<anet_backend_meta_split_state> src_ss(ANET_MAX_SRC, {ANET_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1});
         for (size_t i = 0; i < ANET_MAX_SRC; i++) {
             if (tensor->src[i] == nullptr || tensor->src[i] == tensor) {
-                src_ss[i] = {ANET_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
                 continue;
             }
             src_ss[i] = anet_backend_meta_get_split_state(stc, tensor->src[i], /*assume_sync =*/ true);
             ANET_ASSERT(src_ss[i].axis != ANET_BACKEND_SPLIT_AXIS_UNKNOWN);
         }
 
+        bool has_none_axis = false;
+        bool all_axes_none_or_mirrored = true;
+        anet_backend_meta_split_state single_dev_ss = {ANET_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
+        for (size_t i = 0; i < ANET_MAX_SRC; i++) {
+            if (tensor->src[i] == nullptr || tensor->src[i] == tensor) {
+                continue;
+            }
+            if (src_ss[i].axis == ANET_BACKEND_SPLIT_AXIS_NONE) {
+                if (!has_none_axis) {
+                    single_dev_ss = src_ss[i];
+                    has_none_axis = true;
+                } else if (!split_states_equal(src_ss[i], single_dev_ss)) {
+                    all_axes_none_or_mirrored = false;
+                    break;
+                }
+            } else if (src_ss[i].axis != ANET_BACKEND_SPLIT_AXIS_MIRRORED) {
+                all_axes_none_or_mirrored = false;
+                break;
+            }
+        }
+        if (has_none_axis) {
+            // if at least one NONE, then all other sources must be NONE with same dev or MIRRORED:
+            ANET_ASSERT(all_axes_none_or_mirrored);
+            if (tensor->op == ANET_OP_MUL_MAT || tensor->op == ANET_OP_MUL_MAT_ID) {
+                // the synchronization pattern is to sync and restore MIRRORED after 2 matrix multiplications,
+                //   therefore if src1 is already NONE, then we should transition back to PARTIAL/MIRRORED
+                if (src_ss[0].axis == ANET_BACKEND_SPLIT_AXIS_NONE && src_ss[1].axis == ANET_BACKEND_SPLIT_AXIS_NONE) {
+                    return {assume_sync ? ANET_BACKEND_SPLIT_AXIS_MIRRORED : ANET_BACKEND_SPLIT_AXIS_PARTIAL, {0}, {1}, 1};
+                }
+            } else if (tensor->op == ANET_OP_CPY) {
+                ANET_ASSERT(src_ss[1].axis == ANET_BACKEND_SPLIT_AXIS_NONE);
+            } else if (tensor->op == ANET_OP_SET_ROWS) {
+                ANET_ASSERT(src_ss[2].axis == ANET_BACKEND_SPLIT_AXIS_NONE);
+            } else if (tensor->op == ANET_OP_SET || tensor->op == ANET_OP_ACC) {
+                ANET_ASSERT(src_ss[0].axis == ANET_BACKEND_SPLIT_AXIS_NONE);
+            }
+            return single_dev_ss;
+        }
+
         anet_backend_meta_split_state split_state;
         switch (tensor->op) {
-            case ANET_OP_NONE: {
-                split_state = {ANET_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
-            } break;
             case ANET_OP_DUP: {
                 split_state = handle_generic(src_ss, /*scalar_only =*/ true);
             } break;
@@ -826,7 +1027,6 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
             case ANET_OP_ADD_ID: {
                 split_state = handle_bin_bcast(src_ss);
             } break;
-            case ANET_OP_ADD1:
             case ANET_OP_ACC: {
                 split_state = handle_generic(src_ss, /*scalar_only =*/ true);
             } break;
@@ -859,7 +1059,8 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
             case ANET_OP_CONCAT: {
                 split_state = handle_concat(src_ss);
             } break;
-            case ANET_OP_SILU_BACK: {
+            case ANET_OP_SILU_BACK:
+            case ANET_OP_SIGMOID_BACK: {
                 split_state = handle_generic(src_ss, /*scalar_only =*/ false);
             } break;
             case ANET_OP_NORM:
@@ -907,9 +1108,7 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
             case ANET_OP_SET_ROWS: {
                 split_state = handle_set_rows(src_ss);
             } break;
-            case ANET_OP_DIAG:
-            case ANET_OP_DIAG_MASK_INF:
-            case ANET_OP_DIAG_MASK_ZERO: {
+            case ANET_OP_DIAG: {
                 split_state = handle_generic(src_ss, /*scalar_only =*/ true);
             } break;
             case ANET_OP_SOFT_MAX:
@@ -920,7 +1119,7 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
                 split_state = handle_rope(src_ss);
             } break;
             case ANET_OP_ROPE_BACK: {
-                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+                split_state = handle_rope(src_ss);
             } break;
             case ANET_OP_CLAMP: {
                 split_state = handle_generic(src_ss, /*scalar_only =*/ false);
@@ -943,8 +1142,13 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
                 split_state = handle_pad(src_ss);
             } break;
             case ANET_OP_PAD_REFLECT_1D:
-            case ANET_OP_ROLL:
-            case ANET_OP_ARANGE:
+            case ANET_OP_ROLL: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case ANET_OP_ARANGE: {
+                // no sources, every device computes the full range
+                split_state = {ANET_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
+            } break;
             case ANET_OP_TIMESTEP_EMBEDDING: {
                 split_state = handle_generic(src_ss, /*scalar_only =*/ true);
             } break;
@@ -984,9 +1188,13 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
             case ANET_OP_GATED_DELTA_NET: {
                 split_state = handle_gated_delta_net(src_ss);
             } break;
+            case ANET_OP_LIGHTNING_INDEXER: {
+                split_state = handle_lightning_indexer(src_ss);
+            } break;
             case ANET_OP_DSV4_HC_COMB:
             case ANET_OP_DSV4_HC_PRE:
-            case ANET_OP_DSV4_HC_POST: {
+            case ANET_OP_DSV4_HC_POST:
+            case ANET_OP_TOP_K_MASK: {
                 split_state = handle_generic(src_ss, /*scalar_only =*/ true);
             } break;
             case ANET_OP_UNARY: {
@@ -1068,13 +1276,14 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
         if (buf_ctx->debug > 0) {
             std::string srcs_info;
             for (size_t i = 0; i < ANET_MAX_SRC; i++) {
-                if (tensor->src[i] == nullptr) {
+                if (tensor->src[i] == nullptr || tensor->src[i] == tensor) {
                     continue;
                 }
                 if (!srcs_info.empty()) {
                     srcs_info += ", ";
                 }
-                const anet_backend_meta_split_state split_state = anet_backend_meta_get_split_state(tensor->src[0], true);
+                const anet_backend_meta_split_state split_state =
+                        anet_backend_meta_get_split_state(tensor->src[i], true);
                 ANET_ASSERT(split_state.n_segments == 1);
                 const char * axis_name = anet_backend_meta_split_axis_name(split_state.axis);
                 std::string ne_info;
@@ -1100,7 +1309,6 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
     }
 
     anet_backend_meta_split_state ret = buf_ctx->split_state_cache[key].first;
-    ANET_ASSERT(ret.axis != ANET_BACKEND_SPLIT_AXIS_NONE);
 #ifndef NDEBUG
     if (ret.axis >= 0 && ret.axis < ANET_MAX_DIMS) {
         int64_t ne_ret = 0;
@@ -1115,8 +1323,21 @@ static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(
     return ret;
 }
 
+static bool anet_backend_meta_is_host_view(const struct anet_tensor * tensor) {
+    return anet_is_view(tensor) && anet_backend_buffer_is_host(tensor->view_src->buffer);
+}
+
 static struct anet_backend_meta_split_state anet_backend_meta_get_split_state(const struct anet_tensor * tensor, bool assume_sync) {
-    ANET_ASSERT(anet_backend_buffer_is_meta(tensor->buffer));
+    // [TAG_META_HOST_VIEWS]
+    // TODO: technically, this check should not be needed if the backend scheduler correctly prevents assigning
+    //       such host-buffer views to the meta backend. figure out how to update the scheduler logic to achieve that
+    if (!anet_backend_buffer_is_meta(tensor->buffer)) {
+        ANET_ASSERT(anet_backend_meta_is_host_view(tensor));
+
+        // the view is not allocated in the meta buffer, it is not split across the sub-devices
+        return { ANET_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1 };
+    }
+
     anet_backend_meta_buffer_context * buf_ctx = (anet_backend_meta_buffer_context *) tensor->buffer->context;
     return anet_backend_meta_get_split_state(buf_ctx->get_simple_tensor_container(tensor), tensor, assume_sync);
 }
@@ -1136,12 +1357,6 @@ static enum anet_status anet_backend_meta_buffer_init_tensor_impl(anet_backend_m
     ANET_ASSERT(split_state.n_segments <= 16);
 
     int split_dim = split_state.axis;
-    int64_t ne[ANET_MAX_DIMS];
-    size_t  nb[ANET_MAX_DIMS];
-    for (size_t k = 0; k < ANET_MAX_DIMS; k++) {
-        ne[k] = tensor->ne[k];
-        nb[k] = tensor->nb[k];
-    }
 
     std::vector<anet_tensor *> simple_tensors;
     simple_tensors.reserve(n_simple_bufs);
@@ -1149,8 +1364,11 @@ static enum anet_status anet_backend_meta_buffer_init_tensor_impl(anet_backend_m
         anet_context          * simple_ctx = stc.ctxs[j].get();
         anet_backend_buffer_t   simple_buf = buf_ctx->bufs[j].get();
 
-        if ((simple_buf != nullptr) && anet_backend_buffer_is_multi_buffer(simple_buf)) {
-            ANET_ABORT("multi buffers are not supported by the meta backend");
+        int64_t ne[ANET_MAX_DIMS];
+        size_t  nb[ANET_MAX_DIMS];
+        for (size_t k = 0; k < ANET_MAX_DIMS; k++) {
+            ne[k] = tensor->ne[k];
+            nb[k] = tensor->nb[k];
         }
 
         if (split_dim >= 0 && split_dim < ANET_MAX_DIMS) {
@@ -1164,6 +1382,11 @@ static enum anet_status anet_backend_meta_buffer_init_tensor_impl(anet_backend_m
                 if (tensor->nb[i] > tensor->nb[split_dim]) {
                     nb[i] = tensor->nb[i] * ne[split_dim]/tensor->ne[split_dim];
                 }
+            }
+        } else if (split_dim == ANET_BACKEND_SPLIT_AXIS_NONE && split_state.ne[j] == 0) {
+            for (int i = 0; i < ANET_MAX_DIMS; i++) {
+                ne[i] = 0;
+                nb[i] = 0;
             }
         }
 
@@ -1200,13 +1423,31 @@ static enum anet_status anet_backend_meta_buffer_init_tensor_impl(anet_backend_m
                 }
             }
         }
+        // TODO: revisit once the graph allocator has been refactored, see
+        anet_backend_buffer_t init_buf = simple_buf;
         if (t_ij->view_src != nullptr) {
             t_ij->data = (char *) t_ij->view_src->data + t_ij->view_offs;
+            // views inherit the source slice's concrete sub-buffer (issue 22197)
+            if (tensor->view_src != nullptr && anet_backend_buffer_is_meta(tensor->view_src->buffer)
+                    && t_ij->view_src->buffer != nullptr) {
+                t_ij->buffer = t_ij->view_src->buffer;
+                init_buf     = t_ij->view_src->buffer;
+            }
         } else if (simple_buf != nullptr) {
+            if (anet_backend_buffer_is_multi_buffer(simple_buf)) {
+                ANET_ABORT("multi buffers are not supported by the meta backend");
+            }
             t_ij->data = (char *) anet_backend_buffer_get_base(simple_buf)
                 + size_t(tensor->data) - size_t(anet_backend_buffer_get_base(tensor->buffer));
         }
-        t_ij->extra = tensor->extra;
+
+        if (init_buf) {
+            // the backend that owns the buffer will set .extra
+            anet_backend_buffer_init_tensor(init_buf, t_ij);
+        } else {
+            t_ij->extra = tensor->extra;
+        }
+
         for (int i = 0; i < ANET_MAX_SRC; i++) {
             t_ij->src[i] = tensor->src[i];
             if (tensor->src[i] == tensor) {
@@ -1219,6 +1460,14 @@ static enum anet_status anet_backend_meta_buffer_init_tensor_impl(anet_backend_m
         simple_tensors.push_back(t_ij);
     }
 
+    if (split_state.axis == ANET_BACKEND_SPLIT_AXIS_NONE) {
+        for (size_t j = 0; j < n_simple_bufs; j++) {
+            if (split_state.ne[j] == 0) {
+                simple_tensors[j]->flags &= ~ANET_TENSOR_FLAG_COMPUTE;
+            }
+        }
+    }
+
     // If one of the sources has a zero-sized slice, disable the computation:
     for (int i = 0; i < ANET_MAX_SRC; i++) {
         if (tensor->src[i] == nullptr || !anet_backend_buffer_is_meta(tensor->src[i]->buffer)) {
@@ -1226,6 +1475,14 @@ static enum anet_status anet_backend_meta_buffer_init_tensor_impl(anet_backend_m
         }
 
         const anet_backend_meta_split_state split_state_src = anet_backend_meta_get_split_state(tensor->src[i], /*assume_sync =*/ true);
+        if (split_state_src.axis == ANET_BACKEND_SPLIT_AXIS_NONE) {
+            for (size_t j = 0; j < n_simple_bufs; j++) {
+                if (split_state_src.ne[j] == 0) {
+                    simple_tensors[j]->flags &= ~ANET_TENSOR_FLAG_COMPUTE;
+                }
+            }
+            continue;
+        }
         if (split_state_src.axis < 0 || split_state_src.axis >= ANET_MAX_DIMS) {
             continue;
         }
@@ -1240,6 +1497,25 @@ static enum anet_status anet_backend_meta_buffer_init_tensor_impl(anet_backend_m
         }
     }
 
+    if (tensor->extra != nullptr) {
+        // - anet_tensor::extra can hold arbitrary data
+        // - the CUDA backend stores a pointer to a scratch tensor
+        // - this is NOT the case in general so casting anet_tensor::extra is also not valid in general
+        // - however, because stc.simple_tensors only uses valid pointers as keys this is safe to do here
+        auto it = stc.simple_tensors.find((const anet_tensor *) tensor->extra);
+        if (it != stc.simple_tensors.end()) {
+            const anet_tensor * extra_meta = (const anet_tensor *) tensor->extra;
+            for (size_t j = 0; j < n_simple_bufs; j++) {
+                if (simple_tensors[j]->extra == nullptr) {
+                    simple_tensors[j]->extra = it->second[j];
+                    if (extra_meta->extra == tensor && it->second[j]->extra == nullptr) {
+                        it->second[j]->extra = simple_tensors[j];
+                    }
+                }
+            }
+        }
+    }
+
     stc.simple_tensors[tensor] = simple_tensors;
 
     return ANET_STATUS_SUCCESS;
@@ -1250,6 +1526,116 @@ static enum anet_status anet_backend_meta_buffer_init_tensor(anet_backend_buffer
     anet_backend_meta_buffer_context * buf_ctx = (anet_backend_meta_buffer_context *) buffer->context;
     buf_ctx->stc_compute_index = buf_ctx->stc_compute_index_next;
     return anet_backend_meta_buffer_init_tensor_impl(buf_ctx->get_simple_tensor_container(tensor), tensor);
+}
+
+static void anet_backend_meta_buffer_memset_tensor(
+        anet_backend_buffer_t buffer, anet_tensor * tensor, uint8_t value, size_t offset, size_t size) {
+    const size_t n_bufs = anet_backend_meta_buffer_n_bufs(buffer);
+    const anet_backend_meta_split_state split_state =
+            anet_backend_meta_get_split_state(tensor, /*assume_sync =*/ false);
+    ANET_ASSERT(anet_is_contiguous(tensor) || split_state.axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED);
+
+    if (split_state.n_segments != 1 || split_state.nr[0] != 1) {
+        ANET_ASSERT(split_state.axis >= 0 && split_state.axis < ANET_MAX_DIMS);
+        ANET_ASSERT(split_state.nr[0] != 0);
+        ANET_ASSERT(tensor->ne[3] == 1);
+
+        std::vector<size_t> simple_offsets(n_bufs, 0);
+        if (split_state.axis == ANET_BACKEND_SPLIT_AXIS_0) {
+            ANET_ASSERT(tensor->ne[2] == 1);
+
+            const size_t row_stride = tensor->nb[1];
+            ANET_ASSERT(offset % row_stride == 0);
+            ANET_ASSERT(size   % row_stride == 0);
+            const int64_t row_start = offset / row_stride;
+            const int64_t row_count = size   / row_stride;
+            ANET_ASSERT(row_start + row_count <= tensor->ne[1]);
+
+            const int64_t blck_size = anet_blck_size(tensor->type);
+            for (size_t s = 0; s < split_state.n_segments; s++) {
+                for (size_t r = 0; r < split_state.nr[s]; r++) {
+                    for (size_t j = 0; j < n_bufs; j++) {
+                        anet_tensor * simple_tensor = anet_backend_meta_buffer_simple_tensor(tensor, j);
+                        ANET_ASSERT(split_state.ne[s*n_bufs + j] % blck_size == 0);
+                        const size_t nbytes = split_state.ne[s*n_bufs + j]/blck_size * tensor->nb[0];
+                        for (int64_t row = 0; row < row_count; row++) {
+                            anet_backend_tensor_memset(simple_tensor, value,
+                                    simple_offsets[j] + (row_start + row)*simple_tensor->nb[1], nbytes);
+                        }
+                        simple_offsets[j] += nbytes;
+                    }
+                }
+            }
+            return;
+        }
+
+        ANET_ASSERT(split_state.axis == ANET_BACKEND_SPLIT_AXIS_1);
+
+        const size_t row_stride = tensor->nb[2];
+        ANET_ASSERT(offset % row_stride == 0);
+        ANET_ASSERT(size   % row_stride == 0);
+        const int64_t row_start = offset / row_stride;
+        const int64_t row_count = size   / row_stride;
+        ANET_ASSERT(row_start + row_count <= tensor->ne[2]);
+
+        for (size_t s = 0; s < split_state.n_segments; s++) {
+            for (size_t r = 0; r < split_state.nr[s]; r++) {
+                for (size_t j = 0; j < n_bufs; j++) {
+                    anet_tensor * simple_tensor = anet_backend_meta_buffer_simple_tensor(tensor, j);
+                    const size_t nbytes = split_state.ne[s*n_bufs + j] * tensor->nb[1];
+                    for (int64_t row = 0; row < row_count; row++) {
+                        anet_backend_tensor_memset(simple_tensor, value,
+                                simple_offsets[j] + (row_start + row)*simple_tensor->nb[2], nbytes);
+                    }
+                    simple_offsets[j] += nbytes;
+                }
+            }
+        }
+        return;
+    }
+
+    switch (split_state.axis) {
+        case ANET_BACKEND_SPLIT_AXIS_0:
+        case ANET_BACKEND_SPLIT_AXIS_1:
+        case ANET_BACKEND_SPLIT_AXIS_2: {
+            const size_t chunk_size_full = tensor->nb[split_state.axis + 1];
+            ANET_ASSERT(offset % chunk_size_full == 0);
+            ANET_ASSERT(size   % chunk_size_full == 0);
+            const int64_t i_start =  offset        / chunk_size_full;
+            const int64_t i_stop  = (offset + size) / chunk_size_full;
+            for (size_t j = 0; j < n_bufs; j++) {
+                anet_tensor * simple_tensor = anet_backend_meta_buffer_simple_tensor(tensor, j);
+                const size_t chunk_size = simple_tensor->nb[split_state.axis + 1];
+                if (chunk_size == 0) {
+                    continue;
+                }
+                for (int64_t i = i_start; i < i_stop; i++) {
+                    anet_backend_tensor_memset(simple_tensor, value, i*chunk_size, chunk_size);
+                }
+            }
+        } break;
+        case ANET_BACKEND_SPLIT_AXIS_PARTIAL: {
+            ANET_ASSERT(value == 0);
+            [[fallthrough]];
+        }
+        case ANET_BACKEND_SPLIT_AXIS_MIRRORED: {
+            for (size_t j = 0; j < n_bufs; j++) {
+                anet_tensor * simple_tensor = anet_backend_meta_buffer_simple_tensor(tensor, j);
+                anet_backend_tensor_memset(simple_tensor, value, offset, size);
+            }
+        } break;
+        case ANET_BACKEND_SPLIT_AXIS_NONE: {
+            for (size_t j = 0; j < n_bufs; j++) {
+                if (split_state.ne[j] != 0) {
+                    anet_tensor * simple_tensor = anet_backend_meta_buffer_simple_tensor(tensor, j);
+                    anet_backend_tensor_memset(simple_tensor, value, offset, size);
+                }
+            }
+        } break;
+        default: {
+            ANET_ABORT("fatal error");
+        }
+    }
 }
 
 static void anet_backend_meta_buffer_set_tensor(anet_backend_buffer_t buffer, anet_tensor * tensor, const void * data, size_t offset, size_t size) {
@@ -1347,17 +1733,39 @@ static void anet_backend_meta_buffer_set_tensor(anet_backend_buffer_t buffer, an
                 anet_backend_tensor_set(simple_tensor, data, offset, size);
             }
         } break;
+        case ANET_BACKEND_SPLIT_AXIS_NONE: {
+            for (size_t j = 0; j < n_bufs; j++) {
+                if (split_state.ne[j] != 0) {
+                    anet_tensor * simple_tensor = anet_backend_meta_buffer_simple_tensor(tensor, j);
+                    anet_backend_tensor_set(simple_tensor, data, offset, size);
+                }
+            }
+        } break;
         case ANET_BACKEND_SPLIT_AXIS_PARTIAL: {
             ANET_ASSERT(tensor->type == ANET_TYPE_F32);
-            const int64_t ne = anet_nelements(tensor);
-            std::vector<float> tmp;
-            tmp.reserve(ne);
-            for (int64_t i = 0; i < ne; i++) {
-                tmp.push_back(((const float *) data)[i] / n_bufs);
+            ANET_ASSERT(offset % sizeof(float) == 0);
+            ANET_ASSERT(size   % sizeof(float) == 0);
+            const size_t n_values = size / sizeof(float);
+            size_t n_contributors = 0;
+            for (size_t j = 0; j < n_bufs; j++) {
+                n_contributors += split_state.ne[j] != 0;
+            }
+            const bool has_contributor_mask = n_contributors != 0;
+            if (!has_contributor_mask) {
+                n_contributors = n_bufs;
+            }
+            std::vector<float> tmp(n_values);
+            for (size_t i = 0; i < n_values; i++) {
+                tmp[i] = ((const float *) data)[i] / n_contributors;
+            }
+            std::vector<float> zero;
+            if (has_contributor_mask) {
+                zero.resize(n_values, 0.0f);
             }
             for (size_t j = 0; j < n_bufs; j++) {
                 anet_tensor * simple_tensor = anet_backend_meta_buffer_simple_tensor(tensor, j);
-                anet_backend_tensor_set(simple_tensor, tmp.data(), offset, size);
+                const float * partial = has_contributor_mask && split_state.ne[j] == 0 ? zero.data() : tmp.data();
+                anet_backend_tensor_set(simple_tensor, partial, offset, size);
             }
         } break;
         default: {
@@ -1460,6 +1868,15 @@ static void anet_backend_meta_buffer_get_tensor(anet_backend_buffer_t buffer, co
             const anet_tensor * simple_tensor = anet_backend_meta_buffer_simple_tensor(tensor, 0);
             anet_backend_tensor_get(simple_tensor, data, offset, size);
         } break;
+        case ANET_BACKEND_SPLIT_AXIS_NONE: {
+            for (size_t j = 0; j < n_bufs; j++) {
+                if (split_state.ne[j] != 0) {
+                    const anet_tensor * simple_tensor = anet_backend_meta_buffer_simple_tensor(tensor, j);
+                    anet_backend_tensor_get(simple_tensor, data, offset, size);
+                    break;
+                }
+            }
+        } break;
         default: {
             ANET_ABORT("fatal error");
         }
@@ -1485,7 +1902,7 @@ static const anet_backend_buffer_i anet_backend_meta_buffer_iface = {
     /* .free_buffer     = */ anet_backend_meta_buffer_free_buffer,
     /* .get_base        = */ anet_backend_meta_buffer_get_base,
     /* .init_tensor     = */ anet_backend_meta_buffer_init_tensor,
-    /* .memset_tensor   = */ nullptr, // TODO implement
+    /* .memset_tensor   = */ anet_backend_meta_buffer_memset_tensor,
     /* .set_tensor      = */ anet_backend_meta_buffer_set_tensor,
     /* .get_tensor      = */ anet_backend_meta_buffer_get_tensor,
     /* .set_tensor_2d   = */ nullptr,
@@ -1493,10 +1910,23 @@ static const anet_backend_buffer_i anet_backend_meta_buffer_iface = {
     /* .cpy_tensor      = */ nullptr,
     /* .clear           = */ anet_backend_meta_buffer_clear,
     /* .reset           = */ anet_backend_meta_buffer_reset,
+    /* .set_tensor_n    = */ NULL,
+    /* .get_tensor_n    = */ NULL,
+    /* .cpy_tensor_n    = */ NULL,
 };
 
 bool anet_backend_buffer_is_meta(anet_backend_buffer_t buf) {
     return buf != nullptr && buf->iface.free_buffer == anet_backend_meta_buffer_iface.free_buffer;
+}
+
+void anet_backend_meta_buffer_set_usage(anet_backend_buffer_t buffer, enum anet_backend_buffer_usage usage) {
+    ANET_ASSERT(anet_backend_buffer_is_meta(buffer));
+    anet_backend_meta_buffer_context * buf_ctx = (anet_backend_meta_buffer_context *) buffer->context;
+    for (size_t i = 0; i < buf_ctx->bufs.size(); i++) {
+        if (buf_ctx->bufs[i]) {
+            anet_backend_buffer_set_usage(buf_ctx->bufs[i].get(), usage);
+        }
+    }
 }
 
 static anet_backend_buffer_t anet_backend_meta_buffer_type_alloc_buffer(anet_backend_buffer_type_t buft, size_t size) {
@@ -1524,17 +1954,18 @@ static anet_backend_buffer_t anet_backend_meta_buffer_type_alloc_buffer(anet_bac
     return anet_backend_buffer_init(buft, anet_backend_meta_buffer_iface, buf_ctx, max_size);
 }
 
-struct anet_backend_buffer * anet_backend_meta_alloc_ctx_tensors_from_buft(struct anet_context * ctx, anet_backend_buffer_type_t buft) {
+static anet_backend_buffer_t anet_backend_meta_buffer_type_alloc_buffer_n(anet_backend_buffer_type_t buft, anet_tensor ** tensors, int n_tensors) {
     const size_t n_simple_bufts = anet_backend_meta_buft_n_bufts(buft);
 
     constexpr size_t compute_headroom = 16; // Maximum number of views per statically allocated tensor that can be created between evals.
+    constexpr size_t compute_headroom_min = 256; // A buffer with few tensors can still get many views, e.g. a KV cache shared by many layers.
     const anet_init_params params_static = {
-        /*.mem_size   =*/ anet_get_mem_size(ctx),
+        /*.mem_size   =*/ n_tensors * anet_tensor_overhead(),
         /*.mem_buffer =*/ nullptr,
         /*.no_alloc   =*/ true,
     };
     const anet_init_params params_compute = {
-        /*.mem_size   =*/ compute_headroom*anet_get_mem_size(ctx),
+        /*.mem_size   =*/ std::max(compute_headroom * n_tensors, compute_headroom_min) * anet_tensor_overhead(),
         /*.mem_buffer =*/ nullptr,
         /*.no_alloc   =*/ true,
     };
@@ -1546,7 +1977,8 @@ struct anet_backend_buffer * anet_backend_meta_alloc_ctx_tensors_from_buft(struc
     anet_backend_meta_buffer_context * meta_buf_ctx = new anet_backend_meta_buffer_context(stc_static, stc_compute_0, stc_compute_1, bufs);
 
     anet_backend_buffer_t meta_buf = anet_backend_buffer_init(buft, anet_backend_meta_buffer_iface, meta_buf_ctx, 0);
-    for (anet_tensor * t = anet_get_first_tensor(ctx); t != nullptr; t = anet_get_next_tensor(ctx, t)) {
+    for (int i = 0; i < n_tensors; i++) {
+        anet_tensor * t = tensors[i];
         t->buffer = meta_buf;
         anet_backend_meta_buffer_init_tensor_impl(meta_buf_ctx->stc_static, t);
         t->data = (void *) 0x2000000000000000; // FIXME
@@ -1718,6 +2150,14 @@ static void anet_backend_meta_set_tensor_async(anet_backend_t backend, anet_tens
                     anet_backend_meta_simple_backend(backend, j), anet_backend_meta_buffer_simple_tensor(tensor, j), data, offset, size);
             }
         } break;
+        case ANET_BACKEND_SPLIT_AXIS_NONE: {
+            for (size_t j = 0; j < n_backends; j++) {
+                if (split_state.ne[j] != 0) {
+                    anet_backend_tensor_set_async(
+                        anet_backend_meta_simple_backend(backend, j), anet_backend_meta_buffer_simple_tensor(tensor, j), data, offset, size);
+                }
+            }
+        } break;
         default: {
             ANET_ABORT("fatal error");
         }
@@ -1763,6 +2203,16 @@ static void anet_backend_meta_get_tensor_async(anet_backend_t backend, const ane
             const anet_tensor * simple_tensor = anet_backend_meta_buffer_simple_tensor(tensor, 0);
             anet_backend_tensor_get_async(simple_backend, simple_tensor, data, offset, size);
         } break;
+        case ANET_BACKEND_SPLIT_AXIS_NONE: {
+            for (size_t j = 0; j < n_backends; j++) {
+                if (split_state.ne[j] != 0) {
+                    anet_backend_t simple_backend = anet_backend_meta_simple_backend(backend, j);
+                    const anet_tensor * simple_tensor = anet_backend_meta_buffer_simple_tensor(tensor, j);
+                    anet_backend_tensor_get_async(simple_backend, simple_tensor, data, offset, size);
+                    break;
+                }
+            }
+        } break;
         default: {
             ANET_ABORT("fatal error");
         }
@@ -1804,8 +2254,17 @@ static enum anet_status anet_backend_meta_graph_compute(anet_backend_t backend, 
             }
         }
         for (int i = 0; i < cgraph->n_nodes; i++) {
-            if (anet_backend_buffer_is_meta(cgraph->nodes[i]->buffer)) {
-                used_buffers.emplace(cgraph->nodes[i]->buffer);
+            const anet_tensor * node = cgraph->nodes[i];
+            if (anet_backend_buffer_is_meta(node->buffer)) {
+                used_buffers.emplace(node->buffer);
+            }
+            // The sources also need to be considered: the scheduler can allocate views of them that are not nodes of this graph,
+            //     e.g. the alloc_dep nodes for the weights, which would otherwise never be freed.
+            for (int j = 0; j < ANET_MAX_SRC; j++) {
+                const anet_tensor * src = node->src[j];
+                if (src != nullptr && anet_backend_buffer_is_meta(src->buffer)) {
+                    used_buffers.emplace(src->buffer);
+                }
             }
         }
         for (anet_backend_buffer_t buf : used_buffers) {
@@ -1825,9 +2284,11 @@ static enum anet_status anet_backend_meta_graph_compute(anet_backend_t backend, 
 
             for (int i = 0; i < cgraph->n_nodes; i++) {
                 anet_tensor * node = cgraph->nodes[i];
-                if (node->view_src != nullptr && node->view_src->op == ANET_OP_NONE && anet_backend_buffer_is_host(node->view_src->buffer)) {
-                    // FIXME s_copy_main is on the CPU and its view seems to be incorrectly added to the graph nodes.
-                    // For regular usage this doesn't matter since it's a noop but trying to call anet_backend_meta_buffer_simple_tensor results in a crash.
+                if (!anet_backend_buffer_is_meta(node->buffer)) {
+                    // [TAG_META_HOST_VIEWS]
+                    ANET_ASSERT(anet_backend_meta_is_host_view(node));
+
+                    // keep the node as is, mapping it to a simple tensor is not possible
                     bcj.nodes[i] = node;
                     continue;
                 }
@@ -1838,7 +2299,7 @@ static enum anet_status anet_backend_meta_graph_compute(anet_backend_t backend, 
 
         {
             // For MoE models it may make sense to delay the AllReduce in order to reduce I/O:
-            auto get_i_delayed = [&](const int i) -> int {
+            auto get_i_delayed_branch = [&](const int i) -> int {
                 int id = i; // i_delayed
                 int idr = i; // i_delayed return, last safe return value
 
@@ -1873,8 +2334,28 @@ static enum anet_status anet_backend_meta_graph_compute(anet_backend_t backend, 
                     }
                 };
 
-                skip_unrelated();
-                if (id + 1 >= cgraph->n_nodes) {
+                // Chain of MULs with MIRRORED src[1], returns false at the end of the graph
+                auto absorb_muls = [&]() -> bool {
+                    while (true) {
+                        skip_unrelated();
+                        if (id + 1 >= cgraph->n_nodes) {
+                            return false;
+                        }
+                        anet_tensor * next = cgraph->nodes[id+1];
+                        if (next->op == ANET_OP_MUL && next->src[0] == node &&
+                                anet_backend_meta_get_split_state(next->src[1], false).axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED) {
+                            node = next;
+                            id++;
+                            idr = id;
+                            n_used = anet_node_get_use_count(cgraph, id);
+                        } else {
+                            return true;
+                        }
+                    }
+                };
+
+                // MULs before the PARTIAL bias (e.g. a per-expert weight scale): sum_j(s*p_j + b/n) == s*sum_j(p_j) + b
+                if (!absorb_muls()) {
                     return idr;
                 }
                 {
@@ -1888,22 +2369,8 @@ static enum anet_status anet_backend_meta_graph_compute(anet_backend_t backend, 
                         n_used = anet_node_get_use_count(cgraph, id);
                     }
                 }
-                // Chain of MULs with MIRRORED src[1]
-                while (true) {
-                    skip_unrelated();
-                    if (id + 1 >= cgraph->n_nodes) {
-                        return idr;
-                    }
-                    anet_tensor * next = cgraph->nodes[id+1];
-                    if (next->op == ANET_OP_MUL && next->src[0] == node &&
-                            anet_backend_meta_get_split_state(next->src[1], false).axis == ANET_BACKEND_SPLIT_AXIS_MIRRORED) {
-                        node = next;
-                        id++;
-                        idr = id;
-                        n_used = anet_node_get_use_count(cgraph, id);
-                    } else {
-                        break;
-                    }
+                if (!absorb_muls()) {
+                    return idr;
                 }
 
                 if (n_used != node->ne[1] || id + 2*n_used-1 >= cgraph->n_nodes) {
@@ -1938,6 +2405,62 @@ static enum anet_status anet_backend_meta_graph_compute(anet_backend_t backend, 
                 return idr;
             };
 
+            // AllReduce(a) + AllReduce(b) == AllReduce(a + b) for independent partial branches.
+            auto get_i_delayed = [&](const int i) -> int {
+                const int i_delayed = get_i_delayed_branch(i);
+                anet_tensor * node = cgraph->nodes[i_delayed];
+
+                if (anet_node_get_use_count(cgraph, i_delayed) != 1) {
+                    return i_delayed;
+                }
+
+                for (int id = i_delayed + 1; id < cgraph->n_nodes; id++) {
+                    anet_tensor * next = cgraph->nodes[id];
+                    if (next->view_src == node) {
+                        return i_delayed;
+                    }
+                    for (int s = 0; s < ANET_MAX_SRC; s++) {
+                        if (next->src[s] == node) {
+                            return i_delayed;
+                        }
+                    }
+
+                    if (next->view_src != nullptr && next->view_src->op == ANET_OP_NONE && anet_backend_buffer_is_host(next->view_src->buffer)) {
+                        continue;
+                    }
+                    if (anet_backend_meta_get_split_state(next, false).axis != ANET_BACKEND_SPLIT_AXIS_PARTIAL) {
+                        continue;
+                    }
+
+                    const int i_other = id;
+                    const int i_other_delayed = get_i_delayed_branch(i_other);
+                    anet_tensor * other = cgraph->nodes[i_other_delayed];
+                    if (anet_node_get_use_count(cgraph, i_other_delayed) != 1 || i_other_delayed + 1 >= cgraph->n_nodes) {
+                        return i_delayed;
+                    }
+
+                    anet_tensor * sum = cgraph->nodes[i_other_delayed + 1];
+                    if (sum->op != ANET_OP_ADD ||
+                            !anet_are_same_shape(node, other) || node->type != other->type || sum->type != node->type ||
+                            !((sum->src[0] == node && sum->src[1] == other) ||
+                              (sum->src[0] == other && sum->src[1] == node)) ||
+                            anet_backend_meta_get_split_state(sum, false).axis != ANET_BACKEND_SPLIT_AXIS_MIRRORED) {
+                        return i_delayed;
+                    }
+
+                    for (size_t j = 0; j < n_backends; j++) {
+                        auto & bcj = backend_ctx->backend_configs[j];
+                        const bool compute       = bcj.nodes[i]->flags       & ANET_TENSOR_FLAG_COMPUTE;
+                        const bool compute_other = bcj.nodes[i_other]->flags & ANET_TENSOR_FLAG_COMPUTE;
+                        if (compute != compute_other) {
+                            return i_delayed;
+                        }
+                    }
+                    return i_other_delayed + 1;
+                }
+                return i_delayed;
+            };
+
             int i_start = 0;
             for (int i = 0; i < cgraph->n_nodes; i++) {
                 anet_tensor * node = cgraph->nodes[i];
@@ -1958,13 +2481,30 @@ static enum anet_status anet_backend_meta_graph_compute(anet_backend_t backend, 
                 // If we can delay the AllReduce we need to consider the interaction with zero-sized tensor slices.
                 // A backend with such a slice would normally have valid data after participating in the AllReduce with a node that has
                 //     its compute flag disabled and thus gets its data zeroed out.
-                // If the AllReduce is delayed then the nodes until that point also need to have their compute flag disabled.
+                // If the AllReduce is delayed then the dependent nodes until that point also need to have their compute flag disabled,
+                //     while unrelated nodes skipped over by get_i_delayed must keep their compute flag intact.
                 if (i_delayed > i) {
                     for (size_t j = 0; j < n_backends; j++) {
                         auto & bcj = backend_ctx->backend_configs[j];
                         if ((bcj.nodes[i]->flags & ANET_TENSOR_FLAG_COMPUTE) == 0) {
+                            std::set<const anet_tensor *> disabled;
+                            disabled.insert(bcj.nodes[i]);
                             for (int ii = i + 1; ii <= i_delayed; ii++) {
-                                bcj.nodes[ii]->flags &= ~ANET_TENSOR_FLAG_COMPUTE;
+                                anet_tensor * node_ii = bcj.nodes[ii];
+                                if ((node_ii->flags & ANET_TENSOR_FLAG_COMPUTE) == 0) {
+                                    disabled.insert(node_ii);
+                                    continue;
+                                }
+                                bool depends = node_ii->view_src != nullptr && disabled.count(node_ii->view_src);
+                                for (int s = 0; !depends && s < ANET_MAX_SRC; s++) {
+                                    if (node_ii->src[s] != nullptr && disabled.count(node_ii->src[s])) {
+                                        depends = true;
+                                    }
+                                }
+                                if (depends) {
+                                    node_ii->flags &= ~ANET_TENSOR_FLAG_COMPUTE;
+                                    disabled.insert(node_ii);
+                                }
                             }
                         }
                     }
@@ -2010,8 +2550,8 @@ static enum anet_status anet_backend_meta_graph_compute(anet_backend_t backend, 
             backend_ctx->ctx.reset(anet_init(params));
             for (size_t j = 0; j < n_backends; j++) {
                 auto & bcj = backend_ctx->backend_configs[j];
-                for (size_t i = 0; i < n_subgraphs; i++) {
-                    bcj.cgraphs[i].cgraph_main = anet_new_graph_custom(backend_ctx->ctx.get(), cgraph->n_nodes, /*grads =*/ false);
+                for (size_t i = 0; i < backend_ctx->max_subgraphs; i++) {
+                    bcj.cgraphs[i].cgraph_main = anet_new_graph_custom(backend_ctx->ctx.get(), backend_ctx->max_nnodes, /*grads =*/ false);
                 }
             }
             backend_ctx->cgraphs_aux.resize(n_backends*n_cgraphs_per_device*backend_ctx->max_subgraphs);
@@ -2084,20 +2624,22 @@ static enum anet_status anet_backend_meta_graph_compute(anet_backend_t backend, 
             if (node->flags & ANET_TENSOR_FLAG_COMPUTE) {
                 continue;
             }
-            anet_tensor * node_zero = get_node_aux(node);
-            node_zero->op = ANET_OP_SCALE; // FIXME 0.0f * NaN == NaN
-            node_zero->src[0] = node;
-            anet_set_op_params_f32(node_zero, 0, 0.0f);
-            node_zero->data = node->data;
-            node_zero->buffer = node->buffer;
-            node_zero->flags |= ANET_TENSOR_FLAG_COMPUTE;
+            if (anet_nelements(node) > 0) {
+                anet_tensor * node_zero = get_node_aux(node);
+                node_zero->op = ANET_OP_FILL;
+                node_zero->src[0] = node; // only used for the shape, the data is not read
+                anet_set_op_params_f32(node_zero, 0, 0.0f);
+                node_zero->data = node->data;
+                node_zero->buffer = node->buffer;
+                node_zero->flags |= ANET_TENSOR_FLAG_COMPUTE;
 
-            step_cgraphs[j] = get_cgraph_aux();
-            step_cgraphs[j]->nodes[0] = node_zero;
-            step_cgraphs[j]->n_nodes = 1;
-            const anet_status status = anet_backend_graph_compute_async(bcj.backend, step_cgraphs[j]);
-            if (status != ANET_STATUS_SUCCESS) {
-                return status;
+                step_cgraphs[j] = get_cgraph_aux();
+                step_cgraphs[j]->nodes[0] = node_zero;
+                step_cgraphs[j]->n_nodes = 1;
+                const anet_status status = anet_backend_graph_compute_async(bcj.backend, step_cgraphs[j]);
+                if (status != ANET_STATUS_SUCCESS) {
+                    return status;
+                }
             }
         }
         std::fill(step_cgraphs.begin(), step_cgraphs.end(), nullptr);
@@ -2223,6 +2765,29 @@ static enum anet_status anet_backend_meta_graph_compute(anet_backend_t backend, 
     return ANET_STATUS_SUCCESS;
 }
 
+static void anet_backend_meta_graph_optimize(
+        anet_backend_t backend, struct anet_cgraph * cgraph, struct anet_backend_graph_optimize_params * params) {
+    ANET_ASSERT(anet_backend_is_meta(backend));
+    const size_t n_backends = anet_backend_meta_n_backends(backend);
+    if (n_backends == 0) {
+        return;
+    }
+
+    anet_backend_t simple_0 = anet_backend_meta_simple_backend(backend, 0);
+    auto graph_optimize_0 = simple_0->iface.graph_optimize;
+    if (graph_optimize_0 == nullptr) {
+        return;
+    }
+
+    for (size_t j = 1; j < n_backends; j++) {
+        if (anet_backend_meta_simple_backend(backend, j)->iface.graph_optimize != graph_optimize_0) {
+            return;
+        }
+    }
+
+    graph_optimize_0(simple_0, cgraph, params);
+}
+
 static const anet_backend_i anet_backend_meta_i = {
     /* .get_name                = */ anet_backend_meta_get_name,
     /* .free                    = */ anet_backend_meta_free,
@@ -2239,7 +2804,7 @@ static const anet_backend_i anet_backend_meta_i = {
     /* .graph_compute           = */ anet_backend_meta_graph_compute,
     /* .event_record            = */ nullptr,
     /* .event_wait              = */ nullptr,
-    /* .graph_optimize          = */ nullptr,
+    /* .graph_optimize          = */ anet_backend_meta_graph_optimize,
 };
 
 bool anet_backend_is_meta(anet_backend_t backend) {

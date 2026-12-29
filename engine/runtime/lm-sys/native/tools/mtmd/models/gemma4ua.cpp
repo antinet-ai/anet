@@ -1,7 +1,7 @@
 #include "models.h"
 #include <cmath>
 
-anet_cgraph * clip_graph_gemma4ua::build() {
+anet_cgraph * mtmd_graph_gemma4ua::build() {
     anet_tensor * inp = build_inp_raw(1);
 
     auto cur = anet_cont(ctx0, anet_permute(ctx0, inp, 1, 0, 2, 3));

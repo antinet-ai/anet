@@ -54,8 +54,6 @@ const UNSUPPORTED: &[&str] = &["deepseek4", "kimi-linear", "nanbeige", "qwen3nex
 /// It works beside a model and is no model to load alone.
 pub(crate) const BLOCK_DRAFTER: &str = "dflash";
 
-const EXAONE4_LAYERS_WITH_WINDOW: u32 = 64;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelShape {
     pub architecture: String,
@@ -118,8 +116,12 @@ fn swa_pattern(n_layer: u32, period: u32, dense_first: bool) -> Vec<bool> {
 }
 
 enum WindowPattern {
-    Period { default: u32, dense_first: bool },
-    PeriodOrLayers { default: u32, dense_first: bool },
+    /// The header names each layer, or how many layers apart the full ones
+    /// are.
+    PeriodOrLayers {
+        default: u32,
+        dense_first: bool,
+    },
     Layers,
 }
 
@@ -462,7 +464,7 @@ impl Keys<'_> {
         let (n_swa, pattern) = match self.architecture {
             "gemma2" => (
                 window.unwrap_or(4096),
-                WindowPattern::Period {
+                WindowPattern::PeriodOrLayers {
                     default: 2,
                     dense_first: false,
                 },
@@ -470,7 +472,7 @@ impl Keys<'_> {
             "gemma3" => match window {
                 Some(n_swa) if n_swa > 0 => (
                     n_swa,
-                    WindowPattern::Period {
+                    WindowPattern::PeriodOrLayers {
                         default: 6,
                         dense_first: false,
                     },
@@ -479,7 +481,7 @@ impl Keys<'_> {
             },
             "gemma3n" => (
                 required_window()?,
-                WindowPattern::Period {
+                WindowPattern::PeriodOrLayers {
                     default: 5,
                     dense_first: false,
                 },
@@ -489,7 +491,7 @@ impl Keys<'_> {
                 Some(0) => return Ok(none),
                 _ => (
                     8192,
-                    WindowPattern::Period {
+                    WindowPattern::PeriodOrLayers {
                         default: 4,
                         dense_first: false,
                     },
@@ -497,7 +499,7 @@ impl Keys<'_> {
             },
             "cohere2" => (
                 required_window()?,
-                WindowPattern::Period {
+                WindowPattern::PeriodOrLayers {
                     default: 4,
                     dense_first: false,
                 },
@@ -511,32 +513,22 @@ impl Keys<'_> {
             ),
             "gpt-oss" => (
                 required_window()?,
-                WindowPattern::Period {
+                WindowPattern::PeriodOrLayers {
                     default: 2,
-                    dense_first: false,
-                },
-            ),
-            // The runtime gives only the 32B model of this architecture a
-            // window, whatever window the smaller ones name.
-            "exaone4" if n_layer != EXAONE4_LAYERS_WITH_WINDOW => return Ok(none),
-            "exaone4" => (
-                window.unwrap_or(4096),
-                WindowPattern::Period {
-                    default: 4,
                     dense_first: false,
                 },
             ),
             "exaone-moe" => (
                 required_window()?,
-                WindowPattern::Period {
+                WindowPattern::PeriodOrLayers {
                     default: 4,
                     dense_first: false,
                 },
             ),
-            "olmo2" | "afmoe" => match window {
+            "olmo2" | "afmoe" | "exaone4" => match window {
                 Some(n_swa) if n_swa > 0 => (
                     n_swa,
-                    WindowPattern::Period {
+                    WindowPattern::PeriodOrLayers {
                         default: 4,
                         dense_first: false,
                     },
@@ -546,7 +538,7 @@ impl Keys<'_> {
             "smallthinker" => match window {
                 Some(n_swa) if n_swa > 0 => (
                     4096,
-                    WindowPattern::Period {
+                    WindowPattern::PeriodOrLayers {
                         default: 4,
                         dense_first: true,
                     },
@@ -556,7 +548,7 @@ impl Keys<'_> {
             "laguna" => match window {
                 Some(n_swa) if n_swa > 0 => (
                     n_swa,
-                    WindowPattern::Period {
+                    WindowPattern::PeriodOrLayers {
                         default: 4,
                         dense_first: true,
                     },
@@ -576,7 +568,7 @@ impl Keys<'_> {
             "plamo3" => match window {
                 Some(n_swa) if n_swa > 0 => (
                     n_swa,
-                    WindowPattern::Period {
+                    WindowPattern::PeriodOrLayers {
                         default: 8,
                         dense_first: false,
                     },
@@ -605,13 +597,6 @@ impl Keys<'_> {
             n_layer
         };
         let mut layers = match pattern {
-            WindowPattern::Period {
-                default,
-                dense_first,
-            } => {
-                let period = self.header.u32(&pattern_key)?.unwrap_or(default);
-                swa_pattern(layers_with_pattern, period, dense_first)
-            }
             WindowPattern::PeriodOrLayers {
                 default,
                 dense_first,

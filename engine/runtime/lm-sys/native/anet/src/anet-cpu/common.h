@@ -43,6 +43,14 @@ static inline float f32_to_f32(float x) {
     return x;
 }
 
+static inline float f8_e4m3_to_f32(anet_fp8_e4m3_t x) {
+    return anet_f8_e4m3_to_fp32(x.bits);
+}
+
+static inline anet_fp8_e4m3_t f32_to_f8_e4m3(float x) {
+    return { anet_fp32_to_f8_e4m3(x) };
+}
+
 // TODO - merge this into the traits table, after using row-based conversions
 template <class T>
 struct type_conversion_table;
@@ -63,6 +71,12 @@ template <>
 struct type_conversion_table<anet_bf16_t> {
     static constexpr float (*to_f32)(anet_bf16_t) = bf16_to_f32;
     static constexpr anet_bf16_t (*from_f32)(float) = f32_to_bf16;
+};
+
+template <>
+struct type_conversion_table<anet_fp8_e4m3_t> {
+    static constexpr float (*to_f32)(anet_fp8_e4m3_t) = f8_e4m3_to_f32;
+    static constexpr anet_fp8_e4m3_t (*from_f32)(float) = f32_to_f8_e4m3;
 };
 
 template <>

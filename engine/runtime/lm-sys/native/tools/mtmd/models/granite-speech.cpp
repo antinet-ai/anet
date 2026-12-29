@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-anet_cgraph * clip_graph_granite_speech::build() {
+anet_cgraph * mtmd_graph_granite_speech::build() {
     const int n_frames     = img.nx();
     const int context_size = hparams.audio_chunk_size;
     const int ctc_layer    = n_layer / 2;
@@ -143,9 +143,7 @@ anet_cgraph * clip_graph_granite_speech::build() {
             }
             cb(x, "conv_glu", il);
 
-            x = anet_pad(ctx0, x, conv_pad, 0, 0, 0);
-            x = anet_roll(ctx0, x, conv_pad, 0, 0, 0);
-            x = anet_pad(ctx0, x, conv_pad, 0, 0, 0);
+            x = anet_pad_ext(ctx0, x, conv_pad, conv_pad, 0, 0, 0, 0, 0, 0);
             x = anet_ssm_conv(ctx0, x, layer.conv_dw_w);
             cb(x, "conv_dw", il);
 
@@ -191,7 +189,7 @@ anet_cgraph * clip_graph_granite_speech::build() {
                 } else {
                     concat_result = anet_concat(ctx0, concat_result, cur, 0);
                 }
-                cb(concat_result, string_format("feature_layer_%d", il + 1).c_str(), il);
+                cb(concat_result, mtmd_format("feature_layer_%d", il + 1).c_str(), il);
             }
         }
 

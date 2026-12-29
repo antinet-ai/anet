@@ -661,6 +661,7 @@ fn main() {
     // `app` (the unified `lm` binary) defaults to ON when the runtime is the
     // top-level CMake project; it pulls in server/tool internals we don't build.
     config.define("LM_BUILD_APP", "OFF");
+    config.define("LM_SUBPROCESS", "OFF");
     config.define(
         "LM_BUILD_COMMON",
         if cfg!(feature = "common") {
@@ -1135,7 +1136,10 @@ fn main() {
             .pic(true);
 
         if matches!(target_os, TargetOs::Windows(WindowsVariant::Msvc)) {
-            mtmd_build.flag("/std:c++17").flag(MSVC_EXCEPTIONS);
+            mtmd_build
+                .flag("/std:c++17")
+                .flag(MSVC_EXCEPTIONS)
+                .define("_USE_MATH_DEFINES", None);
         }
 
         // When static-stdcxx is enabled on Android, suppress the cc crate's automatic
@@ -1150,7 +1154,11 @@ fn main() {
                 Ok(path) => {
                     // Skip CLI / deprecation-warning binaries — we only want the library sources
                     let filename = path.file_name().unwrap().to_str().unwrap();
-                    if filename == "mtmd-cli.cpp" || filename == "deprecation-warning.cpp" {
+                    // The video helper starts an outside program, which the engine never does.
+                    if filename == "mtmd-cli.cpp"
+                        || filename == "deprecation-warning.cpp"
+                        || filename == "mtmd-helper-video-ffmpeg.cpp"
+                    {
                         continue;
                     }
                     mtmd_build.file(&path);
@@ -1159,7 +1167,36 @@ fn main() {
             }
         }
 
+        mtmd_build
+            .file(lm_src.join("deps/hash/hash.cpp"))
+            .include(lm_src.join("deps/hash"));
         mtmd_build.compile("mtmd");
+
+        let deps = lm_src.join("deps");
+        let mut sha1_build = cc::Build::new();
+        sha1_build
+            .cpp(true)
+            .include(deps.join("hash"))
+            .file(deps.join("hash/sha1/sha1.c"))
+            .warnings(false)
+            .pic(true);
+        if matches!(target_os, TargetOs::Windows(WindowsVariant::Msvc)) {
+            // This C++ source is named .c, by which that compiler takes it for C.
+            sha1_build.flag("/TP");
+        }
+        sha1_build.compile("anet_media_sha1");
+        cc::Build::new()
+            .include(&deps)
+            .include(deps.join("hash"))
+            .file(deps.join("hash/xxhash/xxhash.c"))
+            .file(deps.join("hash/sha256/sha256.c"))
+            .file(deps.join("wuffs/wuffs-image.c"))
+            .file(deps.join("wuffs/wuffs-v0.4-impl.c"))
+            .flag_if_supported("-std=c11")
+            .flag_if_supported("-fvisibility=hidden")
+            .warnings(false)
+            .pic(true)
+            .compile("anet_media_deps");
     }
 
     // Search paths

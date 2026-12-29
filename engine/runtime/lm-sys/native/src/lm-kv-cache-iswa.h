@@ -15,6 +15,7 @@ class lm_kv_cache_iswa : public lm_memory_i {
 public:
     lm_kv_cache_iswa(
             const lm_model & model,
+                         bool   no_alloc,
                     anet_type   type_k,
                     anet_type   type_v,
                          bool   v_trans,
@@ -24,7 +25,6 @@ public:
                      uint32_t   kv_size,
                      uint32_t   n_seq_max,
                      uint32_t   n_ubatch,
-                     uint32_t   n_pad,
                lm_memory_t   mem_other,
         const layer_filter_cb & filter,
         const  layer_reuse_cb & reuse,
@@ -32,7 +32,8 @@ public:
 
     lm_kv_cache_iswa(
             const lm_model & model,
-            const lm_hparams & hparams,
+                         bool   no_alloc,
+          const lm_hparams & hparams,
                     anet_type   type_k,
                     anet_type   type_v,
                          bool   v_trans,
@@ -42,7 +43,6 @@ public:
                      uint32_t   kv_size,
                      uint32_t   n_seq_max,
                      uint32_t   n_ubatch,
-                     uint32_t   n_pad,
                lm_memory_t   mem_other,
         const layer_filter_cb & filter,
         const  layer_reuse_cb & reuse,

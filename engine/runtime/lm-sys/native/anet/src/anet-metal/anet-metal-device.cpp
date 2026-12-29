@@ -1,6 +1,8 @@
 #include "anet-metal-device.h"
+#include "anet-metal-common.h"
 
 #include "anet-metal-impl.h"
+#include "anet-metal-tuning.h"
 
 #include "anet-impl.h"
 
@@ -17,10 +19,10 @@ struct anet_metal_device_deleter {
 
 typedef std::unique_ptr<anet_metal_device, anet_metal_device_deleter> anet_metal_device_ptr;
 
-anet_metal_device_t anet_metal_device_get(int device) {
+anet_metal_device_t anet_metal_device_get(int device, int n_devices) {
     static std::vector<anet_metal_device_ptr> devs;
 
-    devs.emplace_back(anet_metal_device_init(device));
+    devs.emplace_back(anet_metal_device_init(device, n_devices));
 
     return devs.back().get();
 }
@@ -52,11 +54,12 @@ void anet_metal_pipelines_add(anet_metal_pipelines_t ppls, const char * name, an
 }
 
 anet_metal_pipeline_t anet_metal_pipelines_get(anet_metal_pipelines_t ppls, const char * name) {
-    if (ppls->data.find(name) == ppls->data.end()) {
+    const auto it = ppls->data.find(name);
+    if (it == ppls->data.end()) {
         return nullptr;
     }
 
-    return ppls->data[name];
+    return it->second;
 }
 
 struct anet_metal_pipeline_with_params anet_metal_library_get_pipeline_base(anet_metal_library_t lib, anet_op op) {
@@ -90,6 +93,32 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_cpy(anet_metal_l
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
         res = anet_metal_library_compile_pipeline(lib, base, name, nullptr);
+    }
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_cpy_transpose(anet_metal_library_t lib, anet_type tsrc, anet_type tdst) {
+    char base[256];
+    char name[256];
+
+    snprintf(base, 256, "kernel_cpy_transpose_%s_%s", anet_type_name(tsrc), anet_type_name(tdst));
+    snprintf(name, 256, "%s", base);
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = anet_metal_library_compile_pipeline(lib, base, name, nullptr);
+    }
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mat_scale(anet_metal_library_t lib) {
+    const char * name = "kernel_mul_mat_scale";
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = anet_metal_library_compile_pipeline(lib, name, name, nullptr);
     }
 
     return res;
@@ -317,6 +346,7 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_glu(anet_metal_l
                 case ANET_GLU_OP_SWIGLU_OAI:   op_str = "swiglu_oai";   break;
                 case ANET_GLU_OP_GEGLU_ERF:    op_str = "geglu_erf";    break;
                 case ANET_GLU_OP_GEGLU_QUICK:  op_str = "geglu_quick";  break;
+                case ANET_GLU_OP_SWIGLU_CLAMP: op_str = "swiglu_clamp"; break;
                 default: ANET_ABORT("fatal error");
             } break;
         default: ANET_ABORT("fatal error");
@@ -367,9 +397,10 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_sum_rows(anet_me
     const char * t0_str = anet_type_name(op->src[0]->type);
     const char * t_str  = anet_type_name(op->type);
 
-    const bool is_c4 = op->src[0]->ne[0] % 4 == 0;
+    const bool is_short = op->src[0]->ne[0] <= N_SHORT_ROW_NCOLS;
+    const bool is_c4    = op->src[0]->ne[0] % 4 == 0 && !is_short;
 
-    snprintf(base, 256, "kernel_sum_rows_%s_%s%s", t0_str, t_str, is_c4 ? "_4" : "");
+    snprintf(base, 256, "kernel_sum_rows_%s%s_%s%s", is_short ? "short_" : "", t0_str, t_str, is_c4 ? "_4" : "");
     snprintf(name, 256, "%s_op=%d", base, op_num);
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
@@ -383,7 +414,7 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_sum_rows(anet_me
         anet_metal_cv_free(cv);
     }
 
-    res.smem = 32*sizeof(float);
+    res.smem = is_short ? 0 : 32*sizeof(float);
 
     if (is_c4) {
         res.smem *= 4;
@@ -458,13 +489,15 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_soft_max(anet_me
 
     const char * suffix = "";
 
-    if (op->src[0]->ne[0] % 4 == 0) {
+    const bool is_short = op->src[0]->ne[0] <= N_SHORT_ROW_NCOLS;
+
+    if (op->src[0]->ne[0] % 4 == 0 && !is_short) {
         suffix = "_4";
     }
 
     const anet_type tsrc1 = op->src[1] ? op->src[1]->type : ANET_TYPE_F32;
 
-    snprintf(base, 256, "kernel_soft_max_%s%s", anet_type_name(tsrc1), suffix);
+    snprintf(base, 256, "kernel_soft_max_%s%s%s", is_short ? "short_" : "", anet_type_name(tsrc1), suffix);
     snprintf(name, 256, "%s", base);
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
@@ -472,12 +505,121 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_soft_max(anet_me
         res = anet_metal_library_compile_pipeline(lib, base, name, nullptr);
     }
 
-    res.smem = 32*sizeof(float);
+    res.smem = is_short ? 0 : 32*sizeof(float);
 
     return res;
 }
 
-anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_conv(anet_metal_library_t lib, const anet_tensor * op) {
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_lightning_indexer(
+        anet_metal_library_t lib,
+        const anet_tensor * op) {
+    ANET_ASSERT(op->op == ANET_OP_LIGHTNING_INDEXER);
+
+    char base[256];
+    char name[256];
+
+    const int16_t nh = op->src[0]->ne[1];
+
+    snprintf(base, 256, "kernel_lightning_indexer_%s", anet_type_name(op->src[1]->type));
+    snprintf(name, 256, "%s_nh=%d", base, nh);
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        anet_metal_cv_t cv = anet_metal_cv_init();
+
+        anet_metal_cv_set_int16(cv, nh, FC_LIGHTNING_INDEXER + 0);
+
+        res = anet_metal_library_compile_pipeline(lib, base, name, cv);
+
+        anet_metal_cv_free(cv);
+    }
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_top_k_mask(
+        anet_metal_library_t lib,
+        const anet_tensor * op,
+        bool    fill,
+        bool    has_score,
+        bool    has_blocks,
+        bool    has_extra,
+        bool    vec) {
+    ANET_ASSERT(op->op == ANET_OP_TOP_K_MASK);
+
+    char base[256];
+    char name[256];
+
+    snprintf(base, 256, "kernel_top_k_mask%s_%s", fill ? "_fill" : "", anet_type_name(op->type));
+
+    anet_metal_pipeline_with_params res;
+
+    anet_metal_cv_t cv = anet_metal_cv_init();
+
+    if (fill) {
+        snprintf(name, 256, "%s_vec=%d", base, vec ? 1 : 0);
+
+        anet_metal_cv_set_bool(cv, vec, FC_TOP_K_MASK + 3);
+    } else {
+        snprintf(name, 256, "%s_sc=%d_bl=%d_ex=%d", base, has_score ? 1 : 0, has_blocks ? 1 : 0, has_extra ? 1 : 0);
+
+        anet_metal_cv_set_bool(cv, has_score,  FC_TOP_K_MASK + 0);
+        anet_metal_cv_set_bool(cv, has_blocks, FC_TOP_K_MASK + 1);
+        anet_metal_cv_set_bool(cv, has_extra,  FC_TOP_K_MASK + 2);
+    }
+
+    res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = anet_metal_library_compile_pipeline(lib, base, name, cv);
+    }
+
+    anet_metal_cv_free(cv);
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_dsv4_hc(anet_metal_library_t lib, const anet_tensor * op) {
+    char name[256];
+    const char * base = nullptr;
+
+    switch (op->op) {
+        case ANET_OP_DSV4_HC_COMB:
+            base = "kernel_dsv4_hc_comb_f32";
+            snprintf(name, 256, "%s", base);
+            break;
+        case ANET_OP_DSV4_HC_PRE:
+            base = anet_get_op_params_i32(op, 1) != 0 ? "kernel_dsv4_hc_pre_gated_f32" : "kernel_dsv4_hc_pre_f32";
+            snprintf(name, 256, "%s_n_hc=%d", base, (int) op->src[0]->ne[1]);
+            break;
+        case ANET_OP_DSV4_HC_POST:
+            base = op->src[3] ? "kernel_dsv4_hc_post_f32" : "kernel_dsv4_hc_post_nocomb_f32";
+            snprintf(name, 256, "%s", base);
+            break;
+        default:
+            ANET_ABORT("fatal error");
+    }
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        anet_metal_cv_t cv = nullptr;
+
+        if (op->op == ANET_OP_DSV4_HC_PRE) {
+            cv = anet_metal_cv_init();
+            anet_metal_cv_set_int32(cv, (int32_t) op->src[0]->ne[1], FC_DSV4_HC + 0);
+        }
+
+        res = anet_metal_library_compile_pipeline(lib, base, name, cv);
+
+        if (cv) {
+            anet_metal_cv_free(cv);
+        }
+    }
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_conv(
+        anet_metal_library_t lib, const anet_tensor * op, int32_t nc, bool use_silu) {
     ANET_ASSERT(op->src[0]->type == ANET_TYPE_F32);
     ANET_ASSERT(op->src[1]->type == ANET_TYPE_F32);
 
@@ -494,17 +636,24 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_conv(anet_me
     }
 
     snprintf(base, 256, "kernel_ssm_conv_%s_%s%s", anet_type_name(op->src[0]->type), anet_type_name(op->src[1]->type), suffix);
-    snprintf(name, 256, "%s", base);
+    snprintf(name, 256, "%s_nc=%d_silu=%d", base, nc, use_silu ? 1 : 0);
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
-        res = anet_metal_library_compile_pipeline(lib, base, name, nullptr);
+        anet_metal_cv_t cv = anet_metal_cv_init();
+        anet_metal_cv_set_bool(cv, use_silu, FC_SSM_CONV + 1);
+        anet_metal_cv_set_int32(cv, nc,      FC_SSM_CONV + 2);
+
+        res = anet_metal_library_compile_pipeline(lib, base, name, cv);
+
+        anet_metal_cv_free(cv);
     }
 
     return res;
 }
 
-anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_conv_batched(anet_metal_library_t lib, const anet_tensor * op, int ssm_conv_bs) {
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_conv_batched(
+        anet_metal_library_t lib, const anet_tensor * op, int ssm_conv_bs, int32_t nc, bool use_silu) {
     ANET_ASSERT(op->src[0]->type == ANET_TYPE_F32);
     ANET_ASSERT(op->src[1]->type == ANET_TYPE_F32);
 
@@ -520,13 +669,15 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_conv_batched
     }
 
     snprintf(base, 256, "kernel_ssm_conv_%s_%s_batched%s", anet_type_name(op->src[0]->type), anet_type_name(op->src[1]->type), suffix);
-    snprintf(name, 256, "%s_ssm_conv_bs=%d", base, ssm_conv_bs);
+    snprintf(name, 256, "%s_ssm_conv_bs=%d_nc=%d_silu=%d", base, ssm_conv_bs, nc, use_silu ? 1 : 0);
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
         anet_metal_cv_t cv = anet_metal_cv_init();
 
         anet_metal_cv_set_int16(cv, ssm_conv_bs, FC_SSM_CONV + 0);
+        anet_metal_cv_set_bool(cv, use_silu,     FC_SSM_CONV + 1);
+        anet_metal_cv_set_int32(cv, nc,          FC_SSM_CONV + 2);
 
         res = anet_metal_library_compile_pipeline(lib, base, name, cv);
 
@@ -536,7 +687,7 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_conv_batched
     return res;
 }
 
-anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_scan(anet_metal_library_t lib, const anet_tensor * op)  {
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_scan(anet_metal_library_t lib, const anet_tensor * op, bool tail)  {
     ANET_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
 
     char base[256];
@@ -544,7 +695,7 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_scan(anet_me
 
     const int nsg = (ne00 + 31)/32;
 
-    snprintf(base, 256, "kernel_ssm_scan_%s", anet_type_name(op->src[0]->type));
+    snprintf(base, 256, "kernel_ssm_scan_%s%s", anet_type_name(op->src[0]->type), tail ? "_tail" : "");
     snprintf(name, 256, "%s_nsg=%d", base, nsg);
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
@@ -557,7 +708,28 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_scan(anet_me
     // - sgptg floats for shared_x_dt (nsg)
     // - sgptg floats for shared_dA (nsg)
     // Total: nsg * (32 + 2) floats
-    res.smem = (32 + 2)*sizeof(float)*nsg;
+    res.smem = ANET_PAD((32 + 2)*sizeof(float)*nsg, 16);
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_ssm_scan_ssd_mma(anet_metal_library_t lib, const anet_tensor * op)  {
+    char base[256];
+    char name[256];
+
+    snprintf(base, 256, "kernel_ssm_scan_ssd_mma_%s", anet_type_name(op->src[0]->type));
+    snprintf(name, 256, "%s", base);
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = anet_metal_library_compile_pipeline(lib, base, name, nullptr);
+    }
+
+    // acs/exp(acs)/state-decay vectors + dtX + SAM rows + two 8x8 tiles per simdgroup
+    res.smem = (3*OP_SSM_SCAN_SSD_CS +
+                OP_SSM_SCAN_SSD_CS*OP_SSM_SCAN_SSD_HD +
+                OP_SSM_SCAN_SSD_NSG*8*OP_SSM_SCAN_SSD_CS +
+                OP_SSM_SCAN_SSD_NSG*2*8*8)*sizeof(float);
 
     return res;
 }
@@ -610,6 +782,8 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_gated_delta_net(
     const int ne30 = op->src[3]->ne[0]; // G
     // state is src[5], 4D [S_v, S_v, H_v, n_seqs] (s0 only); K is op param 0.
     const int K = anet_get_op_params_i32(op, 0);
+    // replay of pending tokens, see anet_gated_delta_net_ext
+    const bool replay = op->src[6] != nullptr;
 
     const int nsg = op->src[2]->ne[0]/32;
 
@@ -618,15 +792,16 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_gated_delta_net(
     ANET_ASSERT(ne20 % 32 == 0);
 
     snprintf(base, 256, "kernel_gated_delta_net_%s_%d", anet_type_name(op->src[0]->type), nsg);
-    snprintf(name, 256, "%s_ne20=%d_ne30=%d_K=%d", base, ne20, ne30, K);
+    snprintf(name, 256, "%s_ne20=%d_ne30=%d_K=%d_rep=%d", base, ne20, ne30, K, replay ? 1 : 0);
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
         anet_metal_cv_t cv = anet_metal_cv_init();
 
-        anet_metal_cv_set_int16(cv, ne20, FC_GATED_DELTA_NET + 0);
-        anet_metal_cv_set_int16(cv, ne30, FC_GATED_DELTA_NET + 1);
-        anet_metal_cv_set_int16(cv, K,    FC_GATED_DELTA_NET + 2);
+        anet_metal_cv_set_int16(cv, ne20,   FC_GATED_DELTA_NET + 0);
+        anet_metal_cv_set_int16(cv, ne30,   FC_GATED_DELTA_NET + 1);
+        anet_metal_cv_set_int16(cv, K,      FC_GATED_DELTA_NET + 2);
+        anet_metal_cv_set_bool (cv, replay, FC_GATED_DELTA_NET + 3);
 
         res = anet_metal_library_compile_pipeline(lib, base, name, cv);
 
@@ -701,6 +876,150 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv_ext(anet_
     return res;
 }
 
+// threadgroups needed to fill the GPU
+// TODO: dedup
+static constexpr int64_t ANET_METAL_MIN_THREADGROUPS = 128;
+
+// few-row MMA mat-mul: 8x8 simdgroup matrices for the src1 rows of anet_metal_mul_mat_use_mma
+static constexpr int     ANET_METAL_MMA_TILE          = 8;
+static constexpr int     ANET_METAL_MMA_NT_MAX        = 4;
+static constexpr int     ANET_METAL_MMA_SMEM_MAX      = 16384;
+
+// simdgroups per threadgroup for at most FEW_ROWS, at most MANY_ROWS, and more src0 rows
+static constexpr int64_t ANET_METAL_MMA_FEW_ROWS      = 64;
+static constexpr int64_t ANET_METAL_MMA_MANY_ROWS     = 6144;
+static constexpr int     ANET_METAL_MMA_NSG_FEW_ROWS  = 32;
+static constexpr int     ANET_METAL_MMA_NSG_MID_ROWS  = 16;
+static constexpr int     ANET_METAL_MMA_NSG_MANY_ROWS = 8;
+
+struct anet_metal_mma_tiling {
+    int nsg; // simdgroups per threadgroup, each over a slice of K
+    int nt;  // 8-row src0 tiles per threadgroup
+    int rt;  // 8-row src1 tiles per threadgroup
+};
+
+// halves n while it is above limit
+static int anet_metal_halve_to_limit(int n, int64_t limit) {
+    while (n > 1 && n > limit) {
+        n /= 2;
+    }
+    return n;
+}
+
+static size_t anet_metal_mul_mv_mma_smem(int nsg, int nt, int rt, bool lut256) {
+    // one 8x8 float simdgroup matrix per output tile
+    constexpr size_t tile_bytes = 8*8*sizeof(float);
+    return (size_t) nsg*nt*rt*tile_bytes + (lut256 ? 256*sizeof(uint16_t) : 0);
+}
+
+// fewer src0 rows need more simdgroups per threadgroup (a finer K split) to fill the GPU.
+// the tiles become narrower when the K-slice reduction buffer is too large or when too few threadgroups fill the GPU.
+static anet_metal_mma_tiling anet_metal_op_mul_mat_mma_tiling(const anet_tensor * op) {
+    const anet_type type = op->src[0]->type;
+    const int64_t   ne00 = op->src[0]->ne[0];
+    const int64_t   ne01 = op->src[0]->ne[1];
+
+    anet_metal_mma_tiling res;
+    res.rt = anet_metal_mul_mv_mma_rt(op);
+
+    const int64_t n_steps = ne00/anet_metal_mul_mv_mma_k_step(type, res.rt);
+
+    int nsg = ANET_METAL_MMA_NSG_MANY_ROWS;
+    if (ne01 <= ANET_METAL_MMA_FEW_ROWS) {
+        nsg = ANET_METAL_MMA_NSG_FEW_ROWS;
+    } else if (ne01 <= ANET_METAL_MMA_MANY_ROWS) {
+        nsg = ANET_METAL_MMA_NSG_MID_ROWS;
+    }
+    res.nsg = anet_metal_halve_to_limit(nsg, n_steps);
+
+    const int64_t nt_smem   = ANET_METAL_MMA_SMEM_MAX/(int64_t) anet_metal_mul_mv_mma_smem(res.nsg, 1, res.rt, op->src[0]->type == ANET_TYPE_F8_E4M3);
+    const int64_t nt_rows   = ne01/(ANET_METAL_MIN_THREADGROUPS*ANET_METAL_MMA_TILE);
+    res.nt = anet_metal_halve_to_limit(ANET_METAL_MMA_NT_MAX, std::min(nt_smem, nt_rows));
+
+    return res;
+}
+
+// the pipeline for the tiling, with fewer simdgroups when the device cannot run that many threads
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv_mma_auto(anet_metal_library_t lib, const anet_tensor * op, bool add) {
+    anet_metal_mma_tiling tiling = anet_metal_op_mul_mat_mma_tiling(op);
+
+    auto pipeline = anet_metal_library_get_pipeline_mul_mv_mma(lib, op, tiling.nsg, tiling.nt, tiling.rt, add);
+    while (tiling.nsg > 1 && anet_metal_pipeline_max_theads_per_threadgroup(pipeline) < tiling.nsg*32) {
+        tiling.nsg /= 2;
+        pipeline = anet_metal_library_get_pipeline_mul_mv_mma(lib, op, tiling.nsg, tiling.nt, tiling.rt, add);
+    }
+
+    return pipeline;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv_mma(anet_metal_library_t lib, const anet_tensor * op, int nsg, int nt, int rt, bool add) {
+    char base[256];
+    char name[256];
+
+    const anet_type tsrc0 = op->src[0]->type;
+    const anet_type tsrc1 = op->src[1]->type;
+    const int       ne12  = op->src[1]->ne[2];
+    const int       r2    = ne12 / op->src[0]->ne[2];
+    const int       r3    = op->src[1]->ne[3] / op->src[0]->ne[3];
+
+    ANET_ASSERT(ne12 <= INT16_MAX && r2 <= INT16_MAX && r3 <= INT16_MAX);
+
+    // the specialized kernels unroll over a compile-time row length
+    const int ne00 = anet_metal_mul_mv_mma_kind(tsrc0, rt) != ANET_METAL_MMA_KIND_GEN ? op->src[0]->ne[0] : 0;
+
+    snprintf(base, 256, "kernel_mul_mv_mma_%s_%s_nt%d_rt%d", anet_type_name(tsrc0), anet_type_name(tsrc1), nt, rt);
+    snprintf(name, 256, "%s_nsg=%d_ne12=%d_r2=%d_r3=%d_ne00=%d_add=%d", base, nsg, ne12, r2, r3, ne00, add);
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        anet_metal_cv_t cv = anet_metal_cv_init();
+
+        anet_metal_cv_set_int32(cv, ne00,           FC_MUL_MV_MMA + 4);
+        anet_metal_cv_set_int16(cv, nsg,            FC_MUL_MV_MMA + 0);
+        anet_metal_cv_set_int16(cv, (int16_t) ne12, FC_MUL_MV_MMA + 1);
+        anet_metal_cv_set_int16(cv, (int16_t) r2,   FC_MUL_MV_MMA + 2);
+        anet_metal_cv_set_int16(cv, (int16_t) r3,   FC_MUL_MV_MMA + 3);
+        anet_metal_cv_set_bool (cv, add,            FC_MUL_MV_MMA + 5);
+
+        res = anet_metal_library_compile_pipeline(lib, base, name, cv);
+
+        anet_metal_cv_free(cv);
+    }
+
+    res.nsg  = nsg;
+    res.smem = anet_metal_mul_mv_mma_smem(nsg, nt, rt, tsrc0 == ANET_TYPE_F8_E4M3);
+
+    res.nr0 = ANET_METAL_MMA_TILE*nt;
+    res.nr1 = ANET_METAL_MMA_TILE*rt;
+
+    return res;
+}
+
+// matrix loads require 16-byte aligned addresses for float and 8-byte aligned addresses for half and bfloat
+// ref: https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf (Table 2.5)
+static bool anet_metal_mul_mm_is_aligned(const anet_tensor * t) {
+    size_t align = 1;
+
+    switch (t->type) {
+        case ANET_TYPE_F32:  align = 16; break;
+        case ANET_TYPE_F16:  align = 8;  break;
+        case ANET_TYPE_BF16: align = 8;  break;
+        default: break;
+    }
+
+    if ((uintptr_t) t->data % align != 0) {
+        return false;
+    }
+
+    for (int i = 1; i < ANET_MAX_DIMS; ++i) {
+        if (t->ne[i] > 1 && t->nb[i] % align != 0) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mm(anet_metal_library_t lib, const anet_tensor * op) {
     char base[256];
     char name[256];
@@ -708,12 +1027,22 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mm(anet_meta
     const anet_type tsrc0 = op->src[0]->type;
     const anet_type tsrc1 = op->src[1]->type;
 
-    const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
+    const bool bc_inp = op->src[0]->ne[0] % 32 != 0 ||
+        !anet_metal_mul_mm_is_aligned(op->src[0]) ||
+        !anet_metal_mul_mm_is_aligned(op->src[1]);
 
     constexpr int NRA = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
     constexpr int NRB = SZ_SIMDGROUP * N_MM_BLOCK_X * N_MM_SIMD_GROUP_X;
 
-    const bool has_tensor = anet_metal_device_get_props(anet_metal_library_get_device(lib))->has_tensor;
+    const anet_metal_device_props * props_dev = anet_metal_device_get_props(anet_metal_library_get_device(lib));
+
+    const bool has_tensor = props_dev->has_tensor;
+
+    const bool prec_bf16 = props_dev->has_bfloat &&
+        anet_prec_get_src(op, 1) == ANET_PREC_BF16 && tsrc1 == ANET_TYPE_F32 &&
+        (has_tensor ? tsrc0 == ANET_TYPE_F32 : tsrc0 != ANET_TYPE_BF16);
+
+    const bool prec_f32 = anet_prec_get_src(op, 1) == ANET_PREC_F32 && tsrc1 == ANET_TYPE_F32;
 
     const bool bc_out = has_tensor
         ? (op->ne[0] % NRA != 0 || op->ne[1] % NRB != 0)
@@ -725,7 +1054,16 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mm(anet_meta
     const int16_t r2   = (int16_t) (ne12 / op->src[0]->ne[2]);
     const int16_t r3   = (int16_t) (ne13 / op->src[0]->ne[3]);
 
-    snprintf(base, 256, "kernel_mul_mm_%s_%s", anet_type_name(tsrc0), anet_type_name(tsrc1));
+    const bool use_tensor = has_tensor && !prec_f32;
+
+    // src0 in the operand type can wrap device memory directly, which requires aligned rows
+    const bool direct = use_tensor &&
+        (tsrc0 == ANET_TYPE_F16 || (tsrc0 == ANET_TYPE_BF16 && props_dev->has_bfloat)) &&
+        (op->src[0]->nb[1] % 16 == 0) && ((uintptr_t) op->src[0]->data % 16 == 0);
+
+    const char * infix = direct ? "_tensor_direct" : (use_tensor ? "_tensor" : "");
+    const char * suffix = prec_f32 ? "_prec_f32" : (prec_bf16 ? "_prec_bf16" : "");
+    snprintf(base, 256, "kernel_mul_mm%s_%s_%s%s", infix, anet_type_name(tsrc0), anet_type_name(tsrc1), suffix);
     snprintf(name, 256, "%s_bci=%d_bco=%d_ne12=%d_ne13=%d_r2=%d_r3=%d",
              base, bc_inp, bc_out, ne12, ne13, r2, r3);
 
@@ -745,17 +1083,25 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mm(anet_meta
         anet_metal_cv_free(cv);
     }
 
-    if (has_tensor) {
+    if (use_tensor) {
         res.nr0 = NRA;
         res.nr1 = NRB;
 
         const size_t smem_a = NRA * N_MM_NK_TOTAL * sizeof(anet_fp16_t);
-        res.smem = smem_a;
+        res.smem = direct ? 0 : smem_a;
+
+        if (tsrc0 == ANET_TYPE_F8_E4M3) {
+            res.smem += 256*sizeof(uint16_t);
+        }
     } else {
         res.nr0 = 64;
         res.nr1 = 32;
 
-        res.smem = bc_out ? 8192 : (4096 + 2048);
+        res.smem = prec_f32 ? 12288 : (bc_out ? 8192 : (4096 + 2048));
+
+        if (tsrc0 == ANET_TYPE_F8_E4M3 && !prec_f32) {
+            res.smem += 256*sizeof(uint16_t);
+        }
     }
 
     res.nsg = N_MM_SIMD_GROUP_X * N_MM_SIMD_GROUP_Y;
@@ -781,6 +1127,8 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv(anet_meta
 
     const char * suffix = "";
 
+    bool split = false;
+
     // use custom matrix x vector kernel
     switch (tsrc0) {
         case ANET_TYPE_F32:
@@ -789,8 +1137,8 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv(anet_meta
             {
                 if (ne00 < 32) {
                     nsg = 1;
-                    nr0 = 32;
-                    nr1 = 1;
+                    nr0 = std::min(ne01, 32);
+                    nr1 = 32/nr0;
                     suffix = "_short";
                 } else {
                     nsg = std::min(4, (ne00 + 127) / 128);
@@ -840,7 +1188,17 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv(anet_meta
             {
                 nsg = N_SG_MXFP4;
                 nr0 = N_R0_MXFP4;
-                smem = 32*sizeof(float);
+            } break;
+        case ANET_TYPE_NVFP4:
+            {
+                nsg = N_SG_NVFP4;
+                nr0 = N_R0_NVFP4;
+            } break;
+        case ANET_TYPE_F8_E4M3:
+            {
+                nsg = N_SG_F8_E4M3;
+                nr0 = N_R0_F8_E4M3;
+                smem = 32*sizeof(float)*nr0 + 256*sizeof(float);
             } break;
         case ANET_TYPE_Q2_K:
             {
@@ -872,39 +1230,82 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv(anet_meta
                 nsg = N_SG_IQ2_XXS;
                 nr0 = N_R0_IQ2_XXS;
                 smem = 256*8+128;
+
+                const int nb32 = ne00/32;
+                if (nb32 < 32 && (32 % nb32) == 0) {
+                    nr0 = N_R0_IQ2_XXS_SPLIT;
+                    split = true;
+                }
             } break;
         case ANET_TYPE_IQ2_XS:
             {
                 nsg = N_SG_IQ2_XS;
                 nr0 = N_R0_IQ2_XS;
                 smem = 512*8+128;
+
+                const int nb32 = ne00/32;
+                if (nb32 < 32 && (32 % nb32) == 0) {
+                    nr0 = N_R0_IQ2_XS_SPLIT;
+                    split = true;
+                }
             } break;
         case ANET_TYPE_IQ3_XXS:
             {
                 nsg = N_SG_IQ3_XXS;
                 nr0 = N_R0_IQ3_XXS;
                 smem = 256*4+128;
+
+                // split the rows across threads when there are fewer than 32 chunks per row
+                const int nb32 = ne00/32;
+                if (nb32 < 32 && (32 % nb32) == 0) {
+                    nr0 = N_R0_IQ3_XXS_SPLIT;
+                    split = true;
+                }
             } break;
         case ANET_TYPE_IQ3_S:
             {
                 nsg = N_SG_IQ3_S;
                 nr0 = N_R0_IQ3_S;
                 smem = 512*4;
+
+                const int nb32 = ne00/32;
+                if (nb32 < 32 && (32 % nb32) == 0) {
+                    nr0 = N_R0_IQ3_S_SPLIT;
+                    split = true;
+                }
             } break;
         case ANET_TYPE_IQ2_S:
             {
                 nsg = N_SG_IQ2_S;
                 nr0 = N_R0_IQ2_S;
+
+                const int nb32 = ne00/32;
+                if (nb32 < 32 && (32 % nb32) == 0) {
+                    nr0 = N_R0_IQ2_S_SPLIT;
+                    split = true;
+                }
             } break;
         case ANET_TYPE_IQ1_S:
             {
                 nsg = N_SG_IQ1_S;
                 nr0 = N_R0_IQ1_S;
+
+                const int nb32 = ne00/32;
+                if (nb32 < 32 && (32 % nb32) == 0) {
+                    nr0 = N_R0_IQ1_S_SPLIT;
+                    split = true;
+                }
             } break;
         case ANET_TYPE_IQ1_M:
             {
                 nsg = N_SG_IQ1_M;
                 nr0 = N_R0_IQ1_M;
+
+                const int nb32 = ne00/32;
+                if (nb32 < 32 && (32 % nb32) == 0) {
+                    nr0 = N_R0_IQ1_M_SPLIT;
+                    split = true;
+                }
             } break;
         case ANET_TYPE_IQ4_NL:
             {
@@ -918,6 +1319,16 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv(anet_meta
                 nr0 = N_R0_IQ4_XS;
                 smem = 32*sizeof(float);
             } break;
+        case ANET_TYPE_TQ2_0:
+            {
+                nsg = N_SG_TQ2_0;
+                nr0 = N_R0_TQ2_0;
+            } break;
+        case ANET_TYPE_TQ1_0:
+            {
+                nsg = N_SG_TQ1_0;
+                nr0 = N_R0_TQ1_0;
+            } break;
         default:
             {
                 ANET_LOG_ERROR("Asserting on type %d\n", (int) tsrc0);
@@ -930,7 +1341,7 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv(anet_meta
     const int16_t r3 = (int16_t) (ne13 / ne03);
 
     snprintf(base, 256, "kernel_mul_mv_%s_%s%s", anet_type_name(tsrc0), anet_type_name(tsrc1), suffix);
-    snprintf(name, 256, "%s_nsg=%d_ne12=%d_r2=%d_r3=%d", base, nsg, ne12, r2, r3);
+    snprintf(name, 256, "%s_nsg=%d_ne12=%d_r2=%d_r3=%d_split=%d", base, nsg, ne12, r2, r3, split);
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
@@ -940,6 +1351,7 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv(anet_meta
         anet_metal_cv_set_int16(cv, (int16_t) ne12, FC_MUL_MV + 2);
         anet_metal_cv_set_int16(cv, r2,             FC_MUL_MV + 3);
         anet_metal_cv_set_int16(cv, r3,             FC_MUL_MV + 4);
+        anet_metal_cv_set_bool (cv, split,          FC_MUL_MV + 5);
 
         res = anet_metal_library_compile_pipeline(lib, base, name, cv);
 
@@ -963,10 +1375,26 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mm_id_map0(a
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
-        res = anet_metal_library_compile_pipeline(lib, base, name, nullptr);
+        anet_metal_cv_t cv = anet_metal_cv_init();
+        anet_metal_cv_set_int32(cv, ne02, FC_MUL_MM + 7);
+
+        res = anet_metal_library_compile_pipeline(lib, base, name, cv);
+
+        anet_metal_cv_free(cv);
     }
 
-    res.smem = (size_t) ne02*ne20*sizeof(uint16_t);
+    // per expert: entry count + base offset, followed by the staging of the ids of ntg tokens
+    res.smem = 2*(size_t) ne02*sizeof(uint32_t) + (size_t) ne02*ne20*sizeof(uint16_t);
+    res.smem = ANET_PAD(res.smem, 16);
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mm_id_zero(anet_metal_library_t lib) {
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, "kernel_mul_mm_id_zero");
+    if (!res.pipeline) {
+        res = anet_metal_library_compile_pipeline(lib, "kernel_mul_mm_id_zero", "kernel_mul_mm_id_zero", nullptr);
+    }
 
     return res;
 }
@@ -978,9 +1406,23 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mm_id(anet_m
     const anet_type tsrc0 = op->src[0]->type;
     const anet_type tsrc1 = op->src[1]->type;
 
-    const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
+    const anet_metal_device_props * props_dev = anet_metal_device_get_props(anet_metal_library_get_device(lib));
 
-    snprintf(base, 256, "kernel_mul_mm_id_%s_%s", anet_type_name(tsrc0), anet_type_name(tsrc1));
+    const bool prec_bf16 = props_dev->has_bfloat &&
+        anet_prec_get_src(op, 1) == ANET_PREC_BF16 && tsrc1 == ANET_TYPE_F32 &&
+        tsrc0 != ANET_TYPE_BF16 && tsrc0 != ANET_TYPE_MXFP4 && tsrc0 != ANET_TYPE_NVFP4 && tsrc0 != ANET_TYPE_F8_E4M3;
+
+    const bool prec_f32 = anet_prec_get_src(op, 1) == ANET_PREC_F32 && tsrc1 == ANET_TYPE_F32;
+
+    const bool bc_inp = op->src[0]->ne[0] % 32 != 0 ||
+        !anet_metal_mul_mm_is_aligned(op->src[0]) ||
+        !anet_metal_mul_mm_is_aligned(op->src[1]);
+
+    const bool use_tensor = props_dev->has_tensor && !prec_f32;
+
+    const char * infix = use_tensor ? "_tensor" : "";
+    const char * suffix = prec_f32 ? "_prec_f32" : (prec_bf16 ? "_prec_bf16" : "");
+    snprintf(base, 256, "kernel_mul_mm_id%s_%s_%s%s", infix, anet_type_name(tsrc0), anet_type_name(tsrc1), suffix);
     snprintf(name, 256, "%s_bci=%d", base, bc_inp);
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
@@ -994,7 +1436,7 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mm_id(anet_m
         anet_metal_cv_free(cv);
     }
 
-    res.smem = 8192;
+    res.smem = prec_f32 ? 12288 : 8192;
 
     return res;
 }
@@ -1016,6 +1458,8 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv_id(anet_m
     const anet_type tsrc1 = op->src[1]->type;
 
     const char * suffix = "";
+
+    bool split = false;
 
         // use custom matrix x vector kernel
     switch (tsrc0) {
@@ -1069,7 +1513,17 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv_id(anet_m
             {
                 nsg = N_SG_MXFP4;
                 nr0 = N_R0_MXFP4;
-                smem = 32*sizeof(float);
+            } break;
+        case ANET_TYPE_NVFP4:
+            {
+                nsg = N_SG_NVFP4;
+                nr0 = N_R0_NVFP4;
+            } break;
+        case ANET_TYPE_F8_E4M3:
+            {
+                nsg = N_SG_F8_E4M3;
+                nr0 = N_R0_F8_E4M3;
+                smem = 32*sizeof(float)*nr0 + 256*sizeof(float);
             } break;
         case ANET_TYPE_Q2_K:
             {
@@ -1085,55 +1539,111 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv_id(anet_m
             {
                 nsg = N_SG_Q4_K;
                 nr0 = N_R0_Q4_K;
+                if (ne00 <= N_R0_ID_SHORT_MAX) {
+                    suffix = "_r4";
+                    nr0 = N_R0_ID_Q4_K;
+                }
             } break;
         case ANET_TYPE_Q5_K:
             {
                 nsg = N_SG_Q5_K;
-                nr0 = N_R0_Q5_K;
+                nr0 = N_R0_ID_Q5_K;
+                if (ne00 == 512) {
+                    // rows of 2 super-blocks leave half of the lanes idle: two row groups a simdgroup
+                    suffix = "_rg2";
+                    nr0 *= 2;
+                }
             } break;
         case ANET_TYPE_Q6_K:
             {
                 nsg = N_SG_Q6_K;
                 nr0 = N_R0_Q6_K;
+                if (ne00 <= N_R0_ID_SHORT_MAX) {
+                    suffix = "_r4";
+                    nr0 = N_R0_ID_Q6_K;
+                }
             } break;
         case ANET_TYPE_IQ2_XXS:
             {
                 nsg = N_SG_IQ2_XXS;
                 nr0 = N_R0_IQ2_XXS;
                 smem = 256*8+128;
+
+                const int nb32 = ne00/32;
+                if (nb32 < 32 && (32 % nb32) == 0) {
+                    nr0 = N_R0_IQ2_XXS_SPLIT;
+                    split = true;
+                }
             } break;
         case ANET_TYPE_IQ2_XS:
             {
                 nsg = N_SG_IQ2_XS;
                 nr0 = N_R0_IQ2_XS;
                 smem = 512*8+128;
+
+                const int nb32 = ne00/32;
+                if (nb32 < 32 && (32 % nb32) == 0) {
+                    nr0 = N_R0_IQ2_XS_SPLIT;
+                    split = true;
+                }
             } break;
         case ANET_TYPE_IQ3_XXS:
             {
                 nsg = N_SG_IQ3_XXS;
                 nr0 = N_R0_IQ3_XXS;
                 smem = 256*4+128;
+
+                // split the rows across threads when there are fewer than 32 chunks per row
+                const int nb32 = ne00/32;
+                if (nb32 < 32 && (32 % nb32) == 0) {
+                    nr0 = N_R0_IQ3_XXS_SPLIT;
+                    split = true;
+                }
             } break;
         case ANET_TYPE_IQ3_S:
             {
                 nsg = N_SG_IQ3_S;
                 nr0 = N_R0_IQ3_S;
                 smem = 512*4;
+
+                const int nb32 = ne00/32;
+                if (nb32 < 32 && (32 % nb32) == 0) {
+                    nr0 = N_R0_IQ3_S_SPLIT;
+                    split = true;
+                }
             } break;
         case ANET_TYPE_IQ2_S:
             {
                 nsg = N_SG_IQ2_S;
                 nr0 = N_R0_IQ2_S;
+
+                const int nb32 = ne00/32;
+                if (nb32 < 32 && (32 % nb32) == 0) {
+                    nr0 = N_R0_IQ2_S_SPLIT;
+                    split = true;
+                }
             } break;
         case ANET_TYPE_IQ1_S:
             {
                 nsg = N_SG_IQ1_S;
                 nr0 = N_R0_IQ1_S;
+
+                const int nb32 = ne00/32;
+                if (nb32 < 32 && (32 % nb32) == 0) {
+                    nr0 = N_R0_IQ1_S_SPLIT;
+                    split = true;
+                }
             } break;
         case ANET_TYPE_IQ1_M:
             {
                 nsg = N_SG_IQ1_M;
                 nr0 = N_R0_IQ1_M;
+
+                const int nb32 = ne00/32;
+                if (nb32 < 32 && (32 % nb32) == 0) {
+                    nr0 = N_R0_IQ1_M_SPLIT;
+                    split = true;
+                }
             } break;
         case ANET_TYPE_IQ4_NL:
             {
@@ -1144,8 +1654,18 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv_id(anet_m
         case ANET_TYPE_IQ4_XS:
             {
                 nsg = N_SG_IQ4_XS;
-                nr0 = N_R0_IQ4_XS;
+                nr0 = N_R0_ID_IQ4_XS;
                 smem = 32*sizeof(float);
+            } break;
+        case ANET_TYPE_TQ2_0:
+            {
+                nsg = N_SG_TQ2_0;
+                nr0 = N_R0_TQ2_0;
+            } break;
+        case ANET_TYPE_TQ1_0:
+            {
+                nsg = N_SG_TQ1_0;
+                nr0 = N_R0_TQ1_0;
             } break;
         default:
             {
@@ -1155,7 +1675,7 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv_id(anet_m
     };
 
     snprintf(base, 256, "kernel_mul_mv_id_%s_%s%s", anet_type_name(tsrc0), anet_type_name(tsrc1), suffix);
-    snprintf(name, 256, "%s_nsg=%d", base, nsg);
+    snprintf(name, 256, "%s_nsg=%d_split=%d", base, nsg, split);
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
@@ -1165,6 +1685,7 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_mul_mv_id(anet_m
         anet_metal_cv_set_int16(cv, 1,   FC_MUL_MV + 2);
         anet_metal_cv_set_int16(cv, 1,   FC_MUL_MV + 3);
         anet_metal_cv_set_int16(cv, 1,   FC_MUL_MV + 4);
+        anet_metal_cv_set_bool (cv, split, FC_MUL_MV + 5);
 
         res = anet_metal_library_compile_pipeline(lib, base, name, cv);
 
@@ -1193,6 +1714,28 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_argmax(anet_meta
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
         res = anet_metal_library_compile_pipeline(lib, base, name, nullptr);
+    }
+
+    res.smem = 32*(sizeof(float) + sizeof(int32_t));
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_argmax_part(anet_metal_library_t lib) {
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, "kernel_argmax_part_f32");
+    if (!res.pipeline) {
+        res = anet_metal_library_compile_pipeline(lib, "kernel_argmax_part_f32", "kernel_argmax_part_f32", nullptr);
+    }
+
+    res.smem = 32*(sizeof(float) + sizeof(int32_t));
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_argmax_final(anet_metal_library_t lib) {
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, "kernel_argmax_final_f32");
+    if (!res.pipeline) {
+        res = anet_metal_library_compile_pipeline(lib, "kernel_argmax_final_f32", "kernel_argmax_final_f32", nullptr);
     }
 
     res.smem = 32*(sizeof(float) + sizeof(int32_t));
@@ -1252,11 +1795,11 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_argsort_merge(an
     return res;
 }
 
-anet_metal_pipeline_with_params anet_metal_library_get_pipeline_fwht(anet_metal_library_t lib, int n) {
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_fwht(anet_metal_library_t lib, int n, anet_type tsrc) {
     char base[256];
     char name[256];
 
-    snprintf(base, 256, "kernel_fwht_f32_%d", n);
+    snprintf(base, 256, "kernel_fwht_%s_%d", anet_type_name(tsrc), n);
     snprintf(name, 256, "%s", base);
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
@@ -1267,7 +1810,7 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_fwht(anet_metal_
     return res;
 }
 
-// note: reuse the argsort kernel for top_k
+// note: reuse the argsort kernel for the bitonic top_k fallback
 anet_metal_pipeline_with_params anet_metal_library_get_pipeline_top_k(anet_metal_library_t lib, const anet_tensor * op) {
     assert(op->op == ANET_OP_TOP_K);
 
@@ -1285,6 +1828,23 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_top_k(anet_metal
     };
 
     snprintf(base, 256, "kernel_argsort_%s_%s_%s", anet_type_name(op->src[0]->type), anet_type_name(op->type), order_str);
+    snprintf(name, 256, "%s", base);
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = anet_metal_library_compile_pipeline(lib, base, name, nullptr);
+    }
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_top_k_radix(anet_metal_library_t lib, const anet_tensor * op) {
+    assert(op->op == ANET_OP_TOP_K);
+
+    char base[256];
+    char name[256];
+
+    snprintf(base, 256, "kernel_top_k_%s_%s", anet_type_name(op->src[0]->type), anet_type_name(op->type));
     snprintf(name, 256, "%s", base);
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
@@ -1321,10 +1881,57 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_top_k_merge(anet
     return res;
 }
 
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_topk_moe(
+        anet_metal_library_t lib, int32_t n_expert, int32_t top_k, bool with_norm, int32_t gating, bool pbias) {
+    char base[256];
+    char name[256];
+
+    snprintf(base, 256, "kernel_topk_moe_f32");
+    snprintf(name, 256, "%s_n_expert=%d_top_k=%d_with_norm=%d_gating=%d_pbias=%d",
+            base, n_expert, top_k, with_norm ? 1 : 0, gating, pbias ? 1 : 0);
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        anet_metal_cv_t cv = anet_metal_cv_init();
+        anet_metal_cv_set_bool (cv, with_norm, FC_TOPK_MOE + 0);
+        anet_metal_cv_set_int32(cv, n_expert,  FC_TOPK_MOE + 1);
+        anet_metal_cv_set_int32(cv, top_k,     FC_TOPK_MOE + 2);
+        anet_metal_cv_set_int32(cv, gating,    FC_TOPK_MOE + 3);
+        anet_metal_cv_set_bool (cv, pbias,     FC_TOPK_MOE + 4);
+
+        res = anet_metal_library_compile_pipeline(lib, base, name, cv);
+
+        anet_metal_cv_free(cv);
+    }
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_moe_reduce(anet_metal_library_t lib, int32_t n_expert_used) {
+    char base[256];
+    char name[256];
+
+    snprintf(base, 256, "kernel_moe_reduce_f32");
+    snprintf(name, 256, "%s_n_expert_used=%d", base, n_expert_used);
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        anet_metal_cv_t cv = anet_metal_cv_init();
+        anet_metal_cv_set_int32(cv, n_expert_used, FC_MOE_REDUCE + 0);
+
+        res = anet_metal_library_compile_pipeline(lib, base, name, cv);
+
+        anet_metal_cv_free(cv);
+    }
+
+    return res;
+}
+
 anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_pad(
         anet_metal_library_t lib,
         const struct anet_tensor * op,
         bool    has_mask,
+        bool    has_rows,
         int32_t ncpsg) {
     assert(op->op == ANET_OP_FLASH_ATTN_EXT);
     ANET_UNUSED(op);
@@ -1335,9 +1942,10 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_p
     snprintf(base, 256, "kernel_%s",
             "flash_attn_ext_pad");
 
-    snprintf(name, 256, "%s_mask=%d_ncpsg=%d",
+    snprintf(name, 256, "%s_mask=%d_rows=%d_ncpsg=%d",
             base,
             has_mask,
+            has_rows,
             ncpsg);
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
@@ -1345,6 +1953,7 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_p
         anet_metal_cv_t cv = anet_metal_cv_init();
 
         anet_metal_cv_set_bool(cv, has_mask,  FC_FLASH_ATTN_EXT_PAD + 0);
+        anet_metal_cv_set_bool(cv, has_rows,  FC_FLASH_ATTN_EXT_PAD + 1);
         //anet_metal_cv_set_bool(cv, has_sinks, FC_FLASH_ATTN_EXT_PAD + 1);
         //anet_metal_cv_set_bool(cv, has_bias,  FC_FLASH_ATTN_EXT_PAD + 2);
         //anet_metal_cv_set_bool(cv, has_scap,  FC_FLASH_ATTN_EXT_PAD + 3);
@@ -1359,6 +1968,23 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_p
         res = anet_metal_library_compile_pipeline(lib, base, name, cv);
 
         anet_metal_cv_free(cv);
+    }
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_kv_f16(
+        anet_metal_library_t lib,
+        const anet_tensor * op) {
+    assert(op->op == ANET_OP_FLASH_ATTN_EXT);
+
+    char base[256];
+
+    snprintf(base, 256, "kernel_flash_attn_ext_kv_%s_f16", anet_type_name(op->src[1]->type));
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, base);
+    if (!res.pipeline) {
+        res = anet_metal_library_compile_pipeline(lib, base, base, nullptr);
     }
 
     return res;
@@ -1407,15 +2033,14 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_b
     return res;
 }
 
-anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext(
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_tensor(
         anet_metal_library_t lib,
         const anet_tensor * op,
-        bool    has_mask,
-        bool    has_sinks,
-        bool    has_bias,
-        bool    has_scap,
-        bool    has_kvpad,
-        int32_t nsg) {
+        bool has_mask,
+        bool has_sinks,
+        bool has_bias,
+        bool has_scap,
+        enum anet_type kv_type) {
     assert(op->op == ANET_OP_FLASH_ATTN_EXT);
 
     char base[256];
@@ -1424,15 +2049,56 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext(
     const int32_t dk = (int32_t) op->src[1]->ne[0];
     const int32_t dv = (int32_t) op->src[2]->ne[0];
 
-    const int32_t ns10 = op->src[1]->nb[1]/op->src[1]->nb[0];
-    const int32_t ns20 = op->src[2]->nb[1]/op->src[2]->nb[0];
+    const char * type = anet_type_name(kv_type);
+
+    snprintf(base, 256, "kernel_flash_attn_ext_tensor_%s_dk%d_dv%d", type, dk, dv);
+    snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d", base, has_mask, has_sinks, has_bias, has_scap);
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        anet_metal_cv_t cv = anet_metal_cv_init();
+
+        anet_metal_cv_set_bool(cv, has_mask,  FC_FLASH_ATTN_EXT_TENSOR + 0);
+        anet_metal_cv_set_bool(cv, has_sinks, FC_FLASH_ATTN_EXT_TENSOR + 1);
+        anet_metal_cv_set_bool(cv, has_bias,  FC_FLASH_ATTN_EXT_TENSOR + 2);
+        anet_metal_cv_set_bool(cv, has_scap,  FC_FLASH_ATTN_EXT_TENSOR + 3);
+
+        res = anet_metal_library_compile_pipeline(lib, base, name, cv);
+
+        anet_metal_cv_free(cv);
+    }
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext(
+        anet_metal_library_t lib,
+        const anet_tensor * op,
+        bool    has_mask,
+        bool    has_sinks,
+        bool    has_bias,
+        bool    has_scap,
+        bool    has_kvpad,
+        int32_t nsg,
+        enum anet_type kv_type,
+        int32_t ns10,
+        int32_t ns20) {
+    assert(op->op == ANET_OP_FLASH_ATTN_EXT);
+
+    char base[256];
+    char name[256];
+
+    const int32_t dk = (int32_t) op->src[1]->ne[0];
+    const int32_t dv = (int32_t) op->src[2]->ne[0];
+
+    const char * type = anet_type_name(kv_type);
 
     // do bounds checks for the mask?
     const bool bc_mask = op->src[3] && (op->src[3]->ne[1] % 8 != 0);
 
     snprintf(base, 256, "kernel_%s_%s_dk%d_dv%d",
             "flash_attn_ext",
-            anet_type_name(op->src[1]->type),
+            type,
             dk,
             dv);
 
@@ -1472,6 +2138,48 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext(
     return res;
 }
 
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_rows(
+        anet_metal_library_t lib,
+        const anet_tensor * op,
+        enum anet_type kv_type) {
+    assert(op->op == ANET_OP_FLASH_ATTN_EXT);
+
+    char base[256];
+
+    const char * type = anet_type_name(kv_type);
+
+    snprintf(base, 256, "kernel_flash_attn_ext_rows_%s", type);
+
+    ANET_UNUSED(op);
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, base);
+    if (!res.pipeline) {
+        res = anet_metal_library_compile_pipeline(lib, base, base, nullptr);
+    }
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_vec_idx(
+        anet_metal_library_t lib,
+        const anet_tensor * op) {
+    assert(op->op == ANET_OP_FLASH_ATTN_EXT);
+    assert(op->src[3]);
+
+    char name[256];
+
+    snprintf(name, 256, "kernel_flash_attn_ext_vec_idx");
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = anet_metal_library_compile_pipeline(lib, name, name, nullptr);
+    }
+
+    ANET_UNUSED(op);
+
+    return res;
+}
+
 anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_vec(
         anet_metal_library_t lib,
         const anet_tensor * op,
@@ -1480,8 +2188,15 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_v
         bool    has_bias,
         bool    has_scap,
         bool    has_kvpad,
+        bool    has_sparse,
+        bool    has_rows,
+        int32_t nqpsg,
+        int32_t ne,
         int32_t nsg,
-        int32_t nwg) {
+        int32_t nwg,
+        enum anet_type kv_type,
+        int32_t ns10,
+        int32_t ns20) {
     assert(op->op == ANET_OP_FLASH_ATTN_EXT);
 
     char base[256];
@@ -1490,22 +2205,29 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_v
     const int32_t dk = (int32_t) op->src[1]->ne[0];
     const int32_t dv = (int32_t) op->src[2]->ne[0];
 
-    const int32_t ns10 = op->src[1]->nb[1]/op->src[1]->nb[0];
-    const int32_t ns20 = op->src[2]->nb[1]/op->src[2]->nb[0];
+    const char * type = anet_type_name(kv_type);
 
-    snprintf(base, 256, "kernel_%s_%s_dk%d_dv%d",
+    char qne_suffix[16] = {0};
+    if (!(nqpsg == 1 && ne == anet_metal_tuning::fa_vec_baseline_ne(dk, dv))) {
+        snprintf(qne_suffix, sizeof(qne_suffix), "_q%d_ne%d", nqpsg, ne);
+    }
+
+    snprintf(base, 256, "kernel_%s_%s_dk%d_dv%d%s",
             "flash_attn_ext_vec",
-            anet_type_name(op->src[1]->type),
+            type,
             dk,
-            dv);
+            dv,
+            qne_suffix);
 
-    snprintf(name, 256, "%s_mask=%d_sink=%d_bias=%d_scap=%d_kvpad=%d_ns10=%d_ns20=%d_nsg=%d_nwg=%d",
+    snprintf(name, 256, "%s_mask=%d_sink=%d_bias=%d_scap=%d_kvpad=%d_sparse=%d_rows=%d_ns10=%d_ns20=%d_nsg=%d_nwg=%d",
             base,
             has_mask,
             has_sinks,
             has_bias,
             has_scap,
             has_kvpad,
+            has_sparse,
+            has_rows,
             ns10,
             ns20,
             nsg, nwg);
@@ -1518,7 +2240,9 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_flash_attn_ext_v
         anet_metal_cv_set_bool(cv, has_sinks, FC_FLASH_ATTN_EXT_VEC + 1);
         anet_metal_cv_set_bool(cv, has_bias,  FC_FLASH_ATTN_EXT_VEC + 2);
         anet_metal_cv_set_bool(cv, has_scap,  FC_FLASH_ATTN_EXT_VEC + 3);
-        anet_metal_cv_set_bool(cv, has_kvpad, FC_FLASH_ATTN_EXT_VEC + 4);
+        anet_metal_cv_set_bool(cv, has_kvpad,  FC_FLASH_ATTN_EXT_VEC + 4);
+        anet_metal_cv_set_bool(cv, has_sparse, FC_FLASH_ATTN_EXT_VEC + 5);
+        anet_metal_cv_set_bool(cv, has_rows,   FC_FLASH_ATTN_EXT_VEC + 6);
 
         anet_metal_cv_set_int32(cv, ns10, FC_FLASH_ATTN_EXT_VEC + 20);
         anet_metal_cv_set_int32(cv, ns20, FC_FLASH_ATTN_EXT_VEC + 21);
@@ -1581,7 +2305,8 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_bin(anet_metal_l
     const char * t1_str = anet_type_name(op->src[1]->type);
     const char * t_str  = anet_type_name(op->type);
 
-    const bool is_c4 = (op->src[0]->ne[0] % 4 == 0) && (op->src[1]->ne[0] % 4 == 0);
+    const bool is_c4 = (op->src[0]->ne[0] % 4 == 0) && (op->src[1]->ne[0] % 4 == 0) &&
+        op->src[0]->type != ANET_TYPE_F8_E4M3 && op->src[0]->type != ANET_TYPE_BF16;
 
     const bool is_cb = op->src[0]->ne[0] != op->src[1]->ne[0];
     const bool is_rb = anet_is_contiguous(op->src[0]) && anet_is_contiguous(op->src[1]) && (anet_nrows(op->src[1]) == 1) && anet_nelements(op) < 65536;
@@ -1670,17 +2395,34 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_l2_norm(anet_met
 anet_metal_pipeline_with_params anet_metal_library_get_pipeline_group_norm(anet_metal_library_t lib, const anet_tensor * op) {
     assert(op->op == ANET_OP_GROUP_NORM);
 
-    ANET_ASSERT(anet_is_contiguous(op->src[0]));
+    ANET_ASSERT(anet_is_contiguous_rows(op->src[0]));
 
     char base[256];
     char name[256];
 
     snprintf(base, 256, "kernel_group_norm_f32");
-    snprintf(name, 256, "%s", base);
+
+    const anet_tensor * src0 = op->src[0];
+
+    const bool flat = src0->nb[1] == src0->ne[0]*src0->nb[0] &&
+                      src0->nb[2] == src0->nb[1]*src0->ne[1] &&
+                      op->nb[1]   == op->ne[0] *op->nb[0]    &&
+                      op->nb[2]   == op->nb[1] *op->ne[1];
+
+    if (flat) {
+        snprintf(name, 256, "%s", base);
+    } else {
+        snprintf(name, 256, "%s_strided", base);
+    }
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
-        res = anet_metal_library_compile_pipeline(lib, base, name, nullptr);
+        anet_metal_cv_t cv = anet_metal_cv_init();
+        anet_metal_cv_set_bool(cv, flat, FC_GROUP_NORM + 0);
+
+        res = anet_metal_library_compile_pipeline(lib, base, name, cv);
+
+        anet_metal_cv_free(cv);
     }
 
     res.smem = 32*sizeof(float);
@@ -1688,7 +2430,7 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_group_norm(anet_
     return res;
 }
 
-anet_metal_pipeline_with_params anet_metal_library_get_pipeline_norm(anet_metal_library_t lib, const anet_tensor * op, int n_fuse) {
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_norm(anet_metal_library_t lib, const anet_tensor * op, int n_fuse, anet_type add_type) {
     assert(op->op == ANET_OP_NORM || op->op == ANET_OP_RMS_NORM);
 
     ANET_ASSERT(anet_is_contiguous_rows(op->src[0]));
@@ -1710,6 +2452,16 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_norm(anet_metal_
                 default: ANET_ABORT("fatal error");
             } break;
         case ANET_OP_RMS_NORM:
+            if (op->src[0]->type == ANET_TYPE_BF16) {
+                switch (n_fuse) {
+                    case 1: snprintf(base, 256, "kernel_rms_norm_bf16");                 break;
+                    case 2: snprintf(base, 256, "kernel_rms_norm_mul_bf16");             break;
+                    case 3: snprintf(base, 256, "kernel_rms_norm_mul_add_bf16_%s",
+                            add_type == ANET_TYPE_BF16 ? "bf16" : "f32");                break;
+                    default: ANET_ABORT("fatal error");
+                }
+                break;
+            }
             switch (n_fuse) {
                 case 1: snprintf(base, 256, "kernel_rms_norm_f32%s", suffix);         break;
                 case 2: snprintf(base, 256, "kernel_rms_norm_mul_f32%s", suffix);     break;
@@ -1723,7 +2475,48 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_norm(anet_metal_
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
-        res = anet_metal_library_compile_pipeline(lib, base, name, nullptr);
+        anet_metal_cv_t cv = anet_metal_cv_init();
+        anet_metal_cv_set_bool(cv, false, FC_NORM + 0);
+
+        res = anet_metal_library_compile_pipeline(lib, base, name, cv);
+
+        anet_metal_cv_free(cv);
+    }
+
+    res.smem = 32*sizeof(float);
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_norm_scale(anet_metal_library_t lib, const anet_tensor * op) {
+    assert(op->op == ANET_OP_NORM || op->op == ANET_OP_RMS_NORM);
+
+    ANET_ASSERT(anet_is_contiguous_rows(op->src[0]));
+
+    char base[256];
+    char name[256];
+
+    const char * suffix = "";
+    if (op->ne[0] % 4 == 0) {
+        suffix = "_4";
+    }
+
+    switch (op->op) {
+        case ANET_OP_NORM:     snprintf(base, 256, "kernel_norm_mul_f32%s", suffix);     break;
+        case ANET_OP_RMS_NORM: snprintf(base, 256, "kernel_rms_norm_mul_f32%s", suffix); break;
+        default: ANET_ABORT("fatal error");
+    }
+
+    snprintf(name, 256, "%s_use_scale", base);
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        anet_metal_cv_t cv = anet_metal_cv_init();
+        anet_metal_cv_set_bool(cv, true, FC_NORM + 0);
+
+        res = anet_metal_library_compile_pipeline(lib, base, name, cv);
+
+        anet_metal_cv_free(cv);
     }
 
     res.smem = 32*sizeof(float);
@@ -1782,7 +2575,7 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_im2col(anet_meta
 
     ANET_ASSERT(anet_is_contiguous(op->src[1]));
     ANET_ASSERT(op->src[1]->type == ANET_TYPE_F32);
-    ANET_ASSERT(op->type         == ANET_TYPE_F16 || op->type == ANET_TYPE_F32);
+    ANET_ASSERT(op->type         == ANET_TYPE_F16 || op->type == ANET_TYPE_F32 || op->type == ANET_TYPE_BF16);
 
     const bool is_2D = ((const int32_t *)(op->op_params))[6] == 1;
     const int64_t KH = is_2D ? ne01 : 1;
@@ -1911,10 +2704,75 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_conv_2d(anet_met
     return res;
 }
 
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_conv_2d_mm(anet_metal_library_t lib, const anet_tensor * op) {
+    assert(op->op == ANET_OP_CONV_2D);
+
+    ANET_ASSERT(anet_is_contiguous(op->src[0]));
+    ANET_ASSERT(op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_F32);
+    ANET_ASSERT(op->src[1]->type == ANET_TYPE_F32);
+    ANET_ASSERT(op->type         == ANET_TYPE_F32);
+
+    char base[256];
+    char name[256];
+
+    const bool has_tensor = anet_metal_device_get_props(anet_metal_library_get_device(lib))->has_tensor;
+
+    if (has_tensor) {
+        // nr0 output positions per threadgroup, nr1 output channels, same tiles as kernel_mul_mm
+        snprintf(base, 256, "kernel_conv_2d_mm_tensor_%s_%s", anet_type_name(op->src[0]->type), anet_type_name(op->src[1]->type));
+        snprintf(name, 256, "%s", base);
+
+        anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+        if (!res.pipeline) {
+            res = anet_metal_library_compile_pipeline(lib, base, name, nullptr);
+        }
+
+        res.nr0  = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
+        res.nr1  = SZ_SIMDGROUP * N_MM_BLOCK_X * N_MM_SIMD_GROUP_X;
+        res.nsg  = N_MM_SIMD_GROUP_X * N_MM_SIMD_GROUP_Y;
+        res.smem = res.nr0 * N_MM_NK_TOTAL * sizeof(anet_fp16_t);
+
+        return res;
+    }
+
+    const int nr0 = op->src[0]->ne[3] <= 32 ? 32 : 64;
+    const int nr1 = 2048/nr0;
+
+    snprintf(base, 256, "kernel_conv_2d_mm_%s_%s_%dx%d", anet_type_name(op->src[0]->type), anet_type_name(op->src[1]->type), nr0, nr1);
+    snprintf(name, 256, "%s", base);
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = anet_metal_library_compile_pipeline(lib, base, name, nullptr);
+    }
+
+    res.nr0 = nr0;
+    res.nr1 = nr1;
+    res.nsg = N_SG_CONV_2D;
+
+    res.smem = nr0*nr1*sizeof(float);
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_conv_2d_mm_reduce(anet_metal_library_t lib, const anet_tensor * op) {
+    assert(op->op == ANET_OP_CONV_2D);
+    ANET_UNUSED(op);
+
+    const char * name = "kernel_conv_2d_mm_reduce";
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = anet_metal_library_compile_pipeline(lib, name, name, nullptr);
+    }
+
+    return res;
+}
+
 anet_metal_pipeline_with_params anet_metal_library_get_pipeline_conv_2d_dw(anet_metal_library_t lib, const anet_tensor * op, bool tiled) {
     assert(op->op == ANET_OP_CONV_2D_DW);
 
-    ANET_ASSERT(op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_F32);
+    ANET_ASSERT(op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_BF16 || op->src[0]->type == ANET_TYPE_F32);
     ANET_ASSERT(op->src[1]->type == ANET_TYPE_F32);
     ANET_ASSERT(op->type         == ANET_TYPE_F32);
 
@@ -2013,21 +2871,21 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_pad(anet_metal_l
     char base[256];
     char name[256];
 
-    // note: this is slower
-    //const bool is_c4 = op->src[0]->ne[0] % 4 == 0 && op->ne[0] % 4 == 0;
-    const bool is_c4 = false;
+    const bool circular = anet_get_op_params_i32(op, 8) != 0;
 
-    snprintf(base, 256, "kernel_pad_%s%s", anet_type_name(op->src[0]->type), is_c4 ? "_4" : "");
-    snprintf(name, 256, "%s", base);
+    snprintf(base, 256, "kernel_pad_%s", anet_type_name(op->src[0]->type));
+    snprintf(name, 256, "%s_circular=%d", base, circular);
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
-    if (res.pipeline) {
-        return res;
+    if (!res.pipeline) {
+        anet_metal_cv_t cv = anet_metal_cv_init();
+
+        anet_metal_cv_set_bool(cv, circular, FC_PAD + 0);
+
+        res = anet_metal_library_compile_pipeline(lib, base, name, cv);
+
+        anet_metal_cv_free(cv);
     }
-
-    res = anet_metal_library_compile_pipeline(lib, base, name, nullptr);
-
-    res.c4 = is_c4;
 
     return res;
 }
@@ -2107,6 +2965,23 @@ anet_metal_pipeline_with_params anet_metal_library_get_pipeline_opt_step_sgd(ane
     char name[256];
 
     snprintf(base, 256, "kernel_opt_step_sgd_%s", anet_type_name(op->src[0]->type));
+    snprintf(name, 256, "%s", base);
+
+    anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = anet_metal_library_compile_pipeline(lib, base, name, nullptr);
+    }
+
+    return res;
+}
+
+anet_metal_pipeline_with_params anet_metal_library_get_pipeline_silu_back(anet_metal_library_t lib, const anet_tensor * op) {
+    assert(op->op == ANET_OP_SILU_BACK);
+
+    char base[256];
+    char name[256];
+
+    snprintf(base, 256, "kernel_silu_back_%s", anet_type_name(op->src[0]->type));
     snprintf(name, 256, "%s", base);
 
     anet_metal_pipeline_with_params res = anet_metal_library_get_pipeline(lib, name);

@@ -100,18 +100,6 @@ void lm_model_eagle3::load_arch_tensors(lm_model_loader &) {
     }
 }
 
-std::unique_ptr<llm_graph_context> lm_model_eagle3::build_arch_graph(const llm_graph_params & params) const {
-    switch (params.gtype) {
-        case LLM_GRAPH_TYPE_ENCODER:
-            return std::make_unique<graph<true>>(*this, params);
-        case LLM_GRAPH_TYPE_DEFAULT:
-        case LLM_GRAPH_TYPE_DECODER:
-            return std::make_unique<graph<false>>(*this, params);
-        default:
-            ANET_ABORT("invalid graph type");
-    };
-}
-
 template <>
 anet_tensor * lm_model_eagle3::graph<true>::build_inp_embd_enc() const {
     anet_tensor * cur = nullptr;
@@ -134,7 +122,7 @@ anet_tensor * lm_model_eagle3::graph<true>::build_inp_embd_enc() const {
 // Input: target_features e.g. [12288, n_tokens] from target model layers low, middle, high
 // Output: g_embeddings e.g. [4096, n_tokens] stored in context
 template <>
-lm_model_eagle3::graph<true>::graph(const lm_model & model, const llm_graph_params & params) : llm_graph_context(params) {
+lm_model_eagle3::graph<true>::graph(const llm_graph_params & params) : llm_graph_context(params) {
     anet_tensor * cur = nullptr;
 
     cur = build_inp_embd_enc();
@@ -161,7 +149,7 @@ lm_model_eagle3::graph<true>::graph(const lm_model & model, const llm_graph_para
 // Input: draft tokens + g_embeddings from encoder
 // Output: draft logits
 template <>
-lm_model_eagle3::graph<false>::graph(const lm_model & model, const llm_graph_params & params) : llm_graph_context(params) {
+lm_model_eagle3::graph<false>::graph(const llm_graph_params & params) : llm_graph_context(params) {
     const int64_t n_embd_head = hparams.n_embd_head_v();
 
     ANET_ASSERT(n_embd_head == hparams.n_embd_head_k());
@@ -246,26 +234,15 @@ lm_model_eagle3::graph<false>::graph(const lm_model & model, const llm_graph_par
         Kcur = anet_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
         Vcur = anet_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
 
-        // rope freq factors, returns nullptr if not available
-        anet_tensor * rope_factors = model.get_rope_factors(cparams, il);
-
         // RoPE
-        Qcur = anet_rope_ext(
-                ctx0, Qcur, inp_pos, rope_factors,
-                n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                ext_factor, attn_factor, beta_fast, beta_slow
-                );
-        Kcur = anet_rope_ext(
-                ctx0, Kcur, inp_pos, rope_factors,
-                n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                ext_factor, attn_factor, beta_fast, beta_slow
-                );
+        Qcur = build_rope(Qcur, inp_pos, il);
+        Kcur = build_rope(Kcur, inp_pos, il);
 
         cb(Qcur, "Qcur_rope", il);
         cb(Kcur, "Kcur_rope", il);
 
         cur = build_attn(inp_attn,
-                model.layers[il].wo, NULL, nullptr,
+                model.layers[il].wo, NULL,
                 Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
 
         // Add residual and update it
@@ -279,9 +256,9 @@ lm_model_eagle3::graph<false>::graph(const lm_model & model, const llm_graph_par
         cb(cur, "post_attn_norm", il);
 
         cur = build_ffn(cur,
-                model.layers[il].ffn_up,   NULL, NULL,
-                model.layers[il].ffn_gate, NULL, NULL,
-                model.layers[il].ffn_down, NULL, NULL,
+                model.layers[il].ffn_up,   NULL,
+                model.layers[il].ffn_gate, NULL,
+                model.layers[il].ffn_down, NULL,
                 NULL,
                 LLM_FFN_SILU, LLM_FFN_PAR, il);
         cb(cur, "ffn_out", il);
@@ -333,6 +310,16 @@ lm_model_eagle3::graph<false>::graph(const lm_model & model, const llm_graph_par
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
+}
 
-    anet_build_forward_expand(gf, cur);
+std::unique_ptr<llm_graph_context> lm_model_eagle3::build_arch_graph(const llm_graph_params & params) const {
+    switch (params.gtype) {
+        case LLM_GRAPH_TYPE_ENCODER:
+            return std::make_unique<graph<true>>(params);
+        case LLM_GRAPH_TYPE_DEFAULT:
+        case LLM_GRAPH_TYPE_DECODER:
+            return std::make_unique<graph<false>>(params);
+        default:
+            ANET_ABORT("invalid graph type");
+    };
 }

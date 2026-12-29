@@ -267,7 +267,10 @@ enum Asking {
 
 impl Asking {
     fn submit(self, engine: &mut Stepped<'_>) -> Output {
-        const QUESTION: &str = "which tray holds the letters of the second dock";
+        // Along the answer to this one the likeliest token leads by far more
+        // than the rounding of a step's length. For another question two
+        // tokens were 0.0000007 apart, and x86 chose either.
+        const QUESTION: &str = "which tray holds the keys of the second dock";
         match self {
             Self::Chat => engine.submit_request(FIRST, chat(QUESTION, LONG_ANSWER)),
             Self::Completion => {

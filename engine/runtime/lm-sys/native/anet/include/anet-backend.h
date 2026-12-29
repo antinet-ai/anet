@@ -4,7 +4,7 @@
 #include "anet-alloc.h"
 
 #ifdef ANET_BACKEND_SHARED
-#    if defined(_WIN32) && !defined(__MINGW32__)
+#    if defined(_WIN32) && !defined(__MINGW32__) && !defined(ANET_IS_DEVICE_COMPILE)
 #        ifdef ANET_BACKEND_BUILD
 #            define ANET_BACKEND_API __declspec(dllexport) extern
 #        else
@@ -34,13 +34,15 @@ extern "C" {
     // Backend buffer type
     //
 
-    ANET_API const char *          anet_backend_buft_name          (anet_backend_buffer_type_t buft);
-    ANET_API anet_backend_buffer_t anet_backend_buft_alloc_buffer  (anet_backend_buffer_type_t buft, size_t size);
-    ANET_API size_t                anet_backend_buft_get_alignment (anet_backend_buffer_type_t buft);
-    ANET_API size_t                anet_backend_buft_get_max_size  (anet_backend_buffer_type_t buft);
-    ANET_API size_t                anet_backend_buft_get_alloc_size(anet_backend_buffer_type_t buft, const struct anet_tensor * tensor);
-    ANET_API bool                  anet_backend_buft_is_host       (anet_backend_buffer_type_t buft);
-    ANET_API anet_backend_dev_t    anet_backend_buft_get_device    (anet_backend_buffer_type_t buft);
+    ANET_API const char *          anet_backend_buft_name            (anet_backend_buffer_type_t buft);
+    ANET_API anet_backend_buffer_t anet_backend_buft_alloc_buffer    (anet_backend_buffer_type_t buft, size_t size);
+    ANET_API anet_backend_buffer_t anet_backend_buft_alloc_buffer_n  (anet_backend_buffer_type_t buft, struct anet_tensor ** tensors, int n_tensors);
+    ANET_API size_t                anet_backend_buft_get_alignment   (anet_backend_buffer_type_t buft);
+    ANET_API size_t                anet_backend_buft_get_max_size    (anet_backend_buffer_type_t buft);
+    ANET_API size_t                anet_backend_buft_get_alloc_size  (anet_backend_buffer_type_t buft, const struct anet_tensor * tensor);
+    ANET_API size_t                anet_backend_buft_get_alloc_size_n(anet_backend_buffer_type_t buft, struct anet_tensor ** tensors, int n_tensors);
+    ANET_API bool                  anet_backend_buft_is_host         (anet_backend_buffer_type_t buft);
+    ANET_API anet_backend_dev_t    anet_backend_buft_get_device      (anet_backend_buffer_type_t buft);
 
     //
     // Backend buffer
@@ -68,7 +70,8 @@ extern "C" {
     ANET_API void                           anet_backend_buffer_reset         (anet_backend_buffer_t buffer);
 
     // tensor copy between different backends
-    ANET_API void anet_backend_tensor_copy(const struct anet_tensor * src, struct anet_tensor * dst);
+    ANET_API void anet_backend_tensor_copy  (const struct anet_tensor * src, struct anet_tensor * dst);
+    ANET_API void anet_backend_tensor_copy_n(const struct anet_tensor * const * srcs, struct anet_tensor * const * dsts, size_t n_tensors);
 
     //
     // Backend (stream)
@@ -93,6 +96,8 @@ extern "C" {
     ANET_API void anet_backend_tensor_get   (const struct anet_tensor * tensor,       void * data, size_t offset, size_t size);
     ANET_API void anet_backend_tensor_set_2d(      struct anet_tensor * tensor, const void * data, size_t offset, size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data);
     ANET_API void anet_backend_tensor_get_2d(const struct anet_tensor * tensor,       void * data, size_t offset, size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data);
+    ANET_API void anet_backend_tensor_set_n (      struct anet_tensor * const * tensors, const void * data, const size_t * offsets, const size_t * sizes, const size_t * data_offsets, size_t n_tensors);
+    ANET_API void anet_backend_tensor_get_n (const struct anet_tensor * const * tensors,       void * data, const size_t * offsets, const size_t * sizes, const size_t * data_offsets, size_t n_tensors);
     ANET_API void anet_backend_tensor_memset(      struct anet_tensor * tensor,     uint8_t value, size_t offset, size_t size);
 
     ANET_API void anet_backend_synchronize(anet_backend_t backend);
@@ -154,6 +159,10 @@ extern "C" {
         bool buffer_from_host_ptr;
         // event synchronization
         bool events;
+        // mmap is supported for loading
+        bool mmap_support;
+        // set_tensor_async from host memory can be ordered with the graph computation and can therefore be faster than a blocking write
+        bool fast_async_host_input;
     };
 
     // all the device properties
@@ -204,6 +213,18 @@ extern "C" {
 
     // Context management and operations for faster communication between backends, used for tensor parallelism (meta backend)
     typedef void * (*anet_backend_comm_init_t)(anet_backend_t * backends, size_t n_backends);
+
+    // Builds the communicator for the case where each rank is a separate process, so a process
+    // owns one backend of the communicator rather than all of them.
+    //
+    // The caller provides bootstrap_callback, which moves bytes between the ranks before the
+    // communicator exists. Each rank passes size bytes in send_buf, and recv_buf receives
+    // world_size * size bytes in rank order. The backend decides what to exchange and how many
+    // times to call it, and every rank must make the same calls in the same order.
+    // comm_init_rank blocks until all world_size ranks have joined.
+    typedef bool   (*anet_backend_comm_bootstrap_callback)(void * user_data, const void * send_buf, void * recv_buf, size_t size);
+    typedef void * (*anet_backend_comm_init_rank_t)(anet_backend_t backend, int rank, int world_size, anet_backend_comm_bootstrap_callback bootstrap_callback, void * bootstrap_callback_data);
+
     typedef void   (*anet_backend_comm_free_t)(void * comm_ctx);
     typedef bool   (*anet_backend_comm_allreduce_tensor_t)(void * comm_ctx, struct anet_tensor ** tensors);
 
@@ -213,6 +234,8 @@ extern "C" {
     typedef void                         (*anet_backend_set_n_threads_t)(anet_backend_t backend, int n_threads);
     // Get additional buffer types provided by the device (returns a NULL-terminated array)
     typedef anet_backend_buffer_type_t * (*anet_backend_dev_get_extra_bufts_t)(anet_backend_dev_t device);
+    // Preprocess a graph before scheduling, e.g. to prefetch supports_op results for all nodes so that later calls are cheap
+    typedef void                         (*anet_backend_dev_graph_preprocess_t)(anet_backend_dev_t device, const struct anet_cgraph * graph);
     // Set the abort callback for the backend
     typedef void                         (*anet_backend_set_abort_callback_t)(anet_backend_t backend, anet_abort_callback abort_callback, void * abort_callback_data);
     // Get a list of feature flags supported by the backend (returns a NULL-terminated array)
@@ -313,13 +336,39 @@ extern "C" {
     //
     typedef bool (*anet_backend_sched_eval_callback)(struct anet_tensor * t, bool ask, void * user_data);
 
+    // Callback while copying input weights of a split
+    // if the user returns false the scheduler simply copies the entire weight
+    // the callback is called only for input weights in host buffers
+    // the callback is called after all non-weight inputs of the split have been copied
+    // `src` is the tensor in the previous split
+    // `dst` is the copy of `src` in the split
+    // `graph` is the compute graph of the split
+    typedef bool (*anet_backend_sched_copy_callback)(anet_backend_t backend, const struct anet_tensor * src, struct anet_tensor * dst, struct anet_cgraph * graph, void * user_data);
+
+    // Callback when the buffers reserved for a graph are not sufficient and have to be reserved again
+    // it happens on the graph allocation path and costs a synchronization of the backends
+    // `sched` is the scheduler
+    // `graph` is the compute graph being allocated
+    // `backend_ids_changed` is true if the backend assignment of the graph nodes changed since the last allocation
+    // `graph_size_changed` is true if the graph size changed since the last allocation
+    typedef void (*anet_backend_sched_realloc_callback)(anet_backend_sched_t sched, struct anet_cgraph * graph, bool backend_ids_changed, bool graph_size_changed, void * user_data);
+
     // Initialize a backend scheduler, backends with low index are given priority over backends with high index
+    // graph_size is the initial number of graph nodes, the scheduler grows to fit larger graphs
     ANET_API anet_backend_sched_t anet_backend_sched_new(anet_backend_t * backends, anet_backend_buffer_type_t * bufts, int n_backends, size_t graph_size, bool parallel, bool op_offload);
     ANET_API void                 anet_backend_sched_free(anet_backend_sched_t sched);
 
     // Initialize backend buffers from a measure graph
     ANET_API void                 anet_backend_sched_reserve_size(anet_backend_sched_t sched, struct anet_cgraph * measure_graph, size_t * sizes);
     ANET_API bool                 anet_backend_sched_reserve(anet_backend_sched_t sched, struct anet_cgraph * measure_graph); // returns success
+
+    // Create a scheduler that allocates its graphs in the compute buffers of parent, the backends must use the same devices and buffer types
+    // The buffers grow to fit the graphs of the parent and of all its children, see anet_gallocr_new_child
+    // Schedulers that share buffers must not compute at the same time: the caller synchronizes one before the other uses the buffers
+    ANET_API anet_backend_sched_t anet_backend_sched_new_child(anet_backend_sched_t parent, anet_backend_t * backends, anet_backend_buffer_type_t * bufts, int n_backends, size_t graph_size, bool parallel, bool op_offload);
+
+    // Returns false if not allocated yet, or if a scheduler that uses the same buffers reallocated them since: build and allocate the graph again
+    ANET_API bool                 anet_backend_sched_can_reuse(anet_backend_sched_t sched);
 
     ANET_API int                  anet_backend_sched_get_n_backends(anet_backend_sched_t sched);
     ANET_API anet_backend_t       anet_backend_sched_get_backend(anet_backend_sched_t sched, int i);
@@ -351,6 +400,12 @@ extern "C" {
     // Set a callback to be called for each resulting node during graph compute
     ANET_API void                 anet_backend_sched_set_eval_callback(anet_backend_sched_t sched, anet_backend_sched_eval_callback callback, void * user_data);
 
+    // Set a callback to be called when the inputs weights of a split are being copied
+    ANET_API void                 anet_backend_sched_set_copy_callback(anet_backend_sched_t sched, anet_backend_sched_copy_callback callback, void * user_data);
+
+    // Set a callback to be called when the compute buffers of a graph are being reallocated
+    ANET_API void                 anet_backend_sched_set_realloc_callback(anet_backend_sched_t sched, anet_backend_sched_realloc_callback callback, void * user_data);
+
     //
     // Meta backend
     //
@@ -366,9 +421,9 @@ extern "C" {
 
         ANET_BACKEND_SPLIT_AXIS_MIRRORED = 10, // all values on all backends
         ANET_BACKEND_SPLIT_AXIS_PARTIAL  = 11, // each backend has a partial sum
+        ANET_BACKEND_SPLIT_AXIS_NONE     = 98, // the entire data is on a single device, effectively running without parallelization
 
         // for internal bookkeeping only:
-        ANET_BACKEND_SPLIT_AXIS_NONE    = 98,
         ANET_BACKEND_SPLIT_AXIS_UNKNOWN = 99,
     };
     ANET_API const char * anet_backend_meta_split_axis_name(enum anet_backend_meta_split_axis split_axis);
@@ -381,6 +436,7 @@ extern "C" {
         //   - most tensors have n_segments == 1 and a contiguous slice of the tensor data
         //   - some tensors have an inhomogenenous data layout along the split axis,
         //     those tensors are divided into segments which are each individually split across devices
+        //     (this usually happens when multiple tensors are fused into a single one)
         //   - ne has one entry per segment and device and that segment repeats nr times,
         //     in total when accounting for repetitions the segments add up to anet_tensor::ne for that axis,
         //     the outer/inner loops are over segments/devices like [seg0_dev0_r0, seg0_dev1_r0, seg0_dev0_r1, seg0_dev1_r1, seg1_dev0_r0, seg1_dev1_r0],
@@ -388,6 +444,11 @@ extern "C" {
         //     that each need to be split individually across devices so that each device gets a slice of Q, K, and V,
         //     the Q matrix can be larger than the K and V matrices so this can either be expressed as 3 segments or as 2 segments
         //     where the segment for K/V repeats twice
+        // for tensors with axis == MIRRORED || axis == PARTIAL || axis == NONE:
+        //   - n_segments == 1
+        //   - nr[0] == 1
+        // for tensors with axis == NONE:
+        //   - ne[i] is nonzero if and only if the ith device holds the data
         int64_t  ne[16*ANET_BACKEND_META_MAX_DEVICES];
         uint32_t nr[16];
         uint32_t n_segments;

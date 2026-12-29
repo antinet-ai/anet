@@ -1,0 +1,4 @@
+#pragma once
+
+#define LM_VERSION "@LM_VERSION@"
+#define LM_COMMIT  "@LM_BUILD_COMMIT@"

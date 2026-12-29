@@ -537,25 +537,35 @@ void anet_compute_forward_dup(
     switch (src0->type) {
         case ANET_TYPE_F16:
             {
-                /**/ if (dst->type == ANET_TYPE_F16)  anet_compute_forward_dup_flt<anet_fp16_t, anet_fp16_t>(params, dst);
-                else if (dst->type == ANET_TYPE_BF16) anet_compute_forward_dup_flt<anet_fp16_t, anet_bf16_t>(params, dst);
-                else if (dst->type == ANET_TYPE_F32)  anet_compute_forward_dup_flt<anet_fp16_t, float      >(params, dst);
+                /**/ if (dst->type == ANET_TYPE_F16)     anet_compute_forward_dup_flt<anet_fp16_t, anet_fp16_t>(params, dst);
+                else if (dst->type == ANET_TYPE_BF16)    anet_compute_forward_dup_flt<anet_fp16_t, anet_bf16_t>(params, dst);
+                else if (dst->type == ANET_TYPE_F32)     anet_compute_forward_dup_flt<anet_fp16_t, float      >(params, dst);
+                else if (dst->type == ANET_TYPE_F8_E4M3) anet_compute_forward_dup_flt<anet_fp16_t, anet_fp8_e4m3_t>(params, dst);
                 else anet_compute_forward_dup_to_q<anet_fp16_t>(params, dst);
             } break;
         case ANET_TYPE_BF16:
             {
-                /**/ if (dst->type == ANET_TYPE_F16)  anet_compute_forward_dup_flt<anet_bf16_t, anet_fp16_t>(params, dst);
-                else if (dst->type == ANET_TYPE_BF16) anet_compute_forward_dup_flt<anet_bf16_t, anet_bf16_t>(params, dst);
-                else if (dst->type == ANET_TYPE_F32)  anet_compute_forward_dup_flt<anet_bf16_t, float      >(params, dst);
+                /**/ if (dst->type == ANET_TYPE_F16)     anet_compute_forward_dup_flt<anet_bf16_t, anet_fp16_t>(params, dst);
+                else if (dst->type == ANET_TYPE_BF16)    anet_compute_forward_dup_flt<anet_bf16_t, anet_bf16_t>(params, dst);
+                else if (dst->type == ANET_TYPE_F32)     anet_compute_forward_dup_flt<anet_bf16_t, float      >(params, dst);
+                else if (dst->type == ANET_TYPE_F8_E4M3) anet_compute_forward_dup_flt<anet_bf16_t, anet_fp8_e4m3_t>(params, dst);
                 else anet_compute_forward_dup_to_q<anet_bf16_t>(params, dst);
             } break;
         case ANET_TYPE_F32:
             {
-                /**/ if (dst->type == ANET_TYPE_F16)  anet_compute_forward_dup_flt<float, anet_fp16_t>(params, dst);
-                else if (dst->type == ANET_TYPE_BF16) anet_compute_forward_dup_flt<float, anet_bf16_t>(params, dst);
-                else if (dst->type == ANET_TYPE_F32)  anet_compute_forward_dup_flt<float, float      >(params, dst);
-                else if (dst->type == ANET_TYPE_I32)  anet_compute_forward_dup_flt<float, int32_t    >(params, dst);
+                /**/ if (dst->type == ANET_TYPE_F16)     anet_compute_forward_dup_flt<float, anet_fp16_t>(params, dst);
+                else if (dst->type == ANET_TYPE_BF16)    anet_compute_forward_dup_flt<float, anet_bf16_t>(params, dst);
+                else if (dst->type == ANET_TYPE_F32)     anet_compute_forward_dup_flt<float, float      >(params, dst);
+                else if (dst->type == ANET_TYPE_F8_E4M3) anet_compute_forward_dup_flt<float, anet_fp8_e4m3_t>(params, dst);
+                else if (dst->type == ANET_TYPE_I32)     anet_compute_forward_dup_flt<float, int32_t    >(params, dst);
                 else anet_compute_forward_dup_to_q<float>(params, dst);
+            } break;
+        case ANET_TYPE_F8_E4M3:
+            {
+                /**/ if (dst->type == ANET_TYPE_F16)  anet_compute_forward_dup_flt<anet_fp8_e4m3_t, anet_fp16_t>(params, dst);
+                else if (dst->type == ANET_TYPE_BF16) anet_compute_forward_dup_flt<anet_fp8_e4m3_t, anet_bf16_t>(params, dst);
+                else if (dst->type == ANET_TYPE_F32)  anet_compute_forward_dup_flt<anet_fp8_e4m3_t, float      >(params, dst);
+                else ANET_ABORT("not implemented");
             } break;
         case ANET_TYPE_I32:
             {
@@ -605,8 +615,9 @@ static void anet_compute_forward_add_q_f32(
     ANET_ASSERT(nb1 <= nb2);
     ANET_ASSERT(nb2 <= nb3);
 
-    ANET_ASSERT(anet_is_quantized(src0->type));
+    ANET_ASSERT(anet_is_quantized(src0->type) || anet_needs_scale(src0->type));
     ANET_ASSERT(src1->type == ANET_TYPE_F32);
+    ANET_ASSERT(ne00 % anet_blck_size(type) == 0);
 
     // rows per thread
     const int dr = (nr + nth - 1)/nth;
@@ -635,8 +646,6 @@ static void anet_compute_forward_add_q_f32(
         void  * src0_row = (void *) ((char *) src0->data + (i01*nb01 + i02*nb02 + i03*nb03));
         float * src1_row = (float *)((char *) src1->data + (i11*nb11 + i12*nb12 + i13*nb13));
         void  * dst_row  = (void *) ((char *)  dst->data + ( i1*nb1  +  i2*nb2  +  i3*nb3));
-
-        assert(ne00 % 32 == 0);
 
         // unquantize row from src0 to temp buffer
         dequantize_row_q(src0_row, wdata, ne00);
@@ -673,6 +682,7 @@ void anet_compute_forward_add(
         case ANET_TYPE_Q8_0:
         case ANET_TYPE_MXFP4:
         case ANET_TYPE_NVFP4:
+        case ANET_TYPE_F8_E4M3:
         case ANET_TYPE_Q2_K:
         case ANET_TYPE_Q3_K:
         case ANET_TYPE_Q4_K:
@@ -680,6 +690,7 @@ void anet_compute_forward_add(
         case ANET_TYPE_Q6_K:
         case ANET_TYPE_TQ1_0:
         case ANET_TYPE_TQ2_0:
+        case ANET_TYPE_PTQ1_0:
         case ANET_TYPE_IQ2_XXS:
         case ANET_TYPE_IQ2_XS:
         case ANET_TYPE_IQ3_XXS:
@@ -743,12 +754,17 @@ static void anet_compute_forward_add_id_f32(
         // src1 indices
         const int i11 = *(int32_t *) ((char *) src2->data + i1*nb20 + i2*nb21);
 
-        ANET_ASSERT(i11 >= 0 && i11 < ne11);
+        ANET_ASSERT(i11 == -1 || (i11 >= 0 && i11 < ne11));
 
-        anet_vec_add_f32(ne0,
-                (float *) ((char *) dst->data  + i3*nb3  + i2*nb2  + i1*nb1 ),
-                (float *) ((char *) src0->data + i3*nb03 + i2*nb02 + i1*nb01),
-                (float *) ((char *) src1->data + i11*nb11));
+        float       * dst_row  = (float *) ((char *) dst->data  + i3*nb3  + i2*nb2  + i1*nb1 );
+        const float * src0_row = (float *) ((char *) src0->data + i3*nb03 + i2*nb02 + i1*nb01);
+
+        if (i11 == -1) {
+            memcpy(dst_row, src0_row, ne0*sizeof(float));
+            continue;
+        }
+
+        anet_vec_add_f32(ne0, dst_row, src0_row, (float *) ((char *) src1->data + i11*nb11));
     }
 }
 
@@ -950,7 +966,7 @@ static void anet_compute_forward_add1_q_f32(
     ANET_ASSERT(nb1 <= nb2);
     ANET_ASSERT(nb2 <= nb3);
 
-    ANET_ASSERT(anet_is_quantized(src0->type));
+    ANET_ASSERT(anet_is_quantized(src0->type) || anet_needs_scale(src0->type));
     ANET_ASSERT(dst->type == src0->type);
     ANET_ASSERT(src1->type == ANET_TYPE_F32);
 
@@ -1125,6 +1141,7 @@ void anet_compute_forward_add1(
         case ANET_TYPE_Q8_1:
         case ANET_TYPE_MXFP4:
         case ANET_TYPE_NVFP4:
+        case ANET_TYPE_F8_E4M3:
         case ANET_TYPE_Q2_K:
         case ANET_TYPE_Q3_K:
         case ANET_TYPE_Q4_K:
@@ -1132,6 +1149,7 @@ void anet_compute_forward_add1(
         case ANET_TYPE_Q6_K:
         case ANET_TYPE_TQ1_0:
         case ANET_TYPE_TQ2_0:
+        case ANET_TYPE_PTQ1_0:
         case ANET_TYPE_IQ2_XXS:
         case ANET_TYPE_IQ2_XS:
         case ANET_TYPE_IQ3_XXS:
@@ -1256,6 +1274,7 @@ void anet_compute_forward_acc(
         case ANET_TYPE_Q8_1:
         case ANET_TYPE_MXFP4:
         case ANET_TYPE_NVFP4:
+        case ANET_TYPE_F8_E4M3:
         case ANET_TYPE_Q2_K:
         case ANET_TYPE_Q3_K:
         case ANET_TYPE_Q4_K:
@@ -1263,6 +1282,7 @@ void anet_compute_forward_acc(
         case ANET_TYPE_Q6_K:
         case ANET_TYPE_TQ1_0:
         case ANET_TYPE_TQ2_0:
+        case ANET_TYPE_PTQ1_0:
         case ANET_TYPE_IQ2_XXS:
         case ANET_TYPE_IQ2_XS:
         case ANET_TYPE_IQ3_XXS:
@@ -1292,24 +1312,37 @@ static void anet_compute_forward_sum_f32(
     }
 
     assert(anet_is_scalar(dst));
-    assert(src0->nb[0] == sizeof(float));
 
     ANET_TENSOR_LOCALS(int64_t, ne0, src0, ne)
     ANET_TENSOR_LOCALS(size_t,  nb0, src0, nb)
 
-    anet_float sum     = 0;
-    anet_float row_sum = 0;
+    anet_float sum = 0;
 
-    for (int64_t i03 = 0; i03 < ne03; i03++) {
-        for (int64_t i02 = 0; i02 < ne02; i02++) {
-            for (int64_t i01 = 0; i01 < ne01; i01++) {
-                anet_vec_sum_f32_ggf(ne00,
-                        &row_sum,
-                        (float *) ((char *) src0->data + i01*nb01 + i02*nb02 + i03*nb03));
-                sum += row_sum;
+    if (nb00 == sizeof(float)) {
+        anet_float row_sum = 0;
+        for (int64_t i03 = 0; i03 < ne03; i03++) {
+            for (int64_t i02 = 0; i02 < ne02; i02++) {
+                for (int64_t i01 = 0; i01 < ne01; i01++) {
+                    anet_vec_sum_f32_ggf(ne00,
+                            &row_sum,
+                            (float *) ((char *) src0->data + i01*nb01 + i02*nb02 + i03*nb03));
+                    sum += row_sum;
+                }
+            }
+        }
+    } else {
+        for (int64_t i03 = 0; i03 < ne03; i03++) {
+            for (int64_t i02 = 0; i02 < ne02; i02++) {
+                for (int64_t i01 = 0; i01 < ne01; i01++) {
+                    const char * row = (const char *) src0->data + i01*nb01 + i02*nb02 + i03*nb03;
+                    for (int64_t i00 = 0; i00 < ne00; i00++) {
+                        sum += (anet_float) *(const float *) (row + i00*nb00);
+                    }
+                }
             }
         }
     }
+
     ((float *) dst->data)[0] = sum;
 }
 
@@ -1896,182 +1929,41 @@ void anet_compute_forward_repeat_back(
 
 // anet_compute_forward_concat
 
-static void anet_compute_forward_concat_any(
-    const anet_compute_params * params,
-    anet_tensor * dst) {
+// rows of dst copied together, so that a strided source is read along neighboring rows
+static constexpr int64_t ANET_CONCAT_TILE = 32;
 
-    const anet_tensor * src0 = dst->src[0];
-    const anet_tensor * src1 = dst->src[1];
-
-    const size_t len = anet_type_size(src0->type);
-
-    const int ith = params->ith;
-    const int nth = params->nth;
-
-    ANET_TENSOR_BINARY_OP_LOCALS
-
-    const int32_t dim = anet_get_op_params_i32(dst, 0);
-
-    ANET_ASSERT(dim >= 0 && dim < 4);
-
-    int64_t o[4] = {0, 0, 0, 0};
-    if (dim == 0) {
-        o[dim] = src0->ne[dim]/anet_blck_size(src0->type);
-    } else {
-        o[dim] = src0->ne[dim];
-    }
-
-    const char * x;
-
-    // TODO: smarter multi-theading
-    for (int i3 = 0; i3 < ne3; i3++) {
-        for (int i2 = ith; i2 < ne2; i2 += nth) {
-            for (int i1 = 0; i1 < ne1; i1++) {
-                for (int i0 = 0; i0 < ne0/anet_blck_size(dst->type); i0++) {
-                    if (i0 < ne00/anet_blck_size(src0->type) && i1 < ne01 && i2 < ne02 && i3 < ne03) {
-                        x = (const char *)src0->data + (i0       )*nb00 + (i1       )*nb01 + (i2       )*nb02 + (i3       )*nb03;
-                    } else {
-                        x = (const char *)src1->data + (i0 - o[0])*nb10 + (i1 - o[1])*nb11 + (i2 - o[2])*nb12 + (i3 - o[3])*nb13;
-                    }
-
-                    char * y = (char *)dst->data + i0*nb0 + i1*nb1 + i2*nb2 + i3*nb3;
-
-                    memcpy(y, x, len);
-                }
-            }
+// copy n_rows rows of n elements of es bytes from a source with element stride nb0, element by element
+template <size_t es>
+static void anet_concat_copy_strided(char * y, size_t nby, const char * x, size_t nbx, size_t nb0, int64_t n, int64_t n_rows) {
+    for (int64_t i0 = 0; i0 < n; i0++) {
+        for (int64_t r = 0; r < n_rows; r++) {
+            memcpy(y + r*nby + i0*es, x + r*nbx + i0*nb0, es);
         }
     }
 }
 
-static void anet_compute_forward_concat_i8(
-    const anet_compute_params * params,
-    anet_tensor * dst) {
+// copy n_rows rows of n elements of src into dst, rows are nbx bytes apart in src and nby bytes apart in dst
+static void anet_concat_copy_rows(char * y, size_t nby, const anet_tensor * src, const char * x, size_t nbx, int64_t n, int64_t n_rows) {
+    const size_t es = anet_type_size(src->type);
 
-    const anet_tensor * src0 = dst->src[0];
-    const anet_tensor * src1 = dst->src[1];
-
-    ANET_ASSERT(anet_type_size(src0->type) == sizeof(int8_t));
-
-    const int ith = params->ith;
-    const int nth = params->nth;
-
-    ANET_TENSOR_BINARY_OP_LOCALS
-
-    const int32_t dim = anet_get_op_params_i32(dst, 0);
-
-    ANET_ASSERT(dim >= 0 && dim < 4);
-
-    int64_t o[4] = {0, 0, 0, 0};
-    o[dim] = src0->ne[dim];
-
-    const int8_t * x;
-
-    // TODO: smarter multi-theading
-    for (int i3 = 0; i3 < ne3; i3++) {
-        for (int i2 = ith; i2 < ne2; i2 += nth) {
-            for (int i1 = 0; i1 < ne1; i1++) {
-                for (int i0 = 0; i0 < ne0; i0++) {
-                    if (i0 < ne00 && i1 < ne01 && i2 < ne02 && i3 < ne03) {
-                        x = (const int8_t *) ((const char *)src0->data + (i0       )*nb00 + (i1       )*nb01 + (i2       )*nb02 + (i3       )*nb03);
-                    } else {
-                        x = (const int8_t *) ((const char *)src1->data + (i0 - o[0])*nb10 + (i1 - o[1])*nb11 + (i2 - o[2])*nb12 + (i3 - o[3])*nb13);
-                    }
-
-                    int8_t * y = (int8_t *)((char *)dst->data + i0*nb0 + i1*nb1 + i2*nb2 + i3*nb3);
-
-                    *y = *x;
-                }
-            }
+    if (src->nb[0] == es) {
+        const size_t row_size = anet_row_size(src->type, n);
+        for (int64_t r = 0; r < n_rows; r++) {
+            memcpy(y + r*nby, x + r*nbx, row_size);
         }
+        return;
+    }
+
+    switch (es) {
+        case 1: anet_concat_copy_strided<1>(y, nby, x, nbx, src->nb[0], n, n_rows); break;
+        case 2: anet_concat_copy_strided<2>(y, nby, x, nbx, src->nb[0], n, n_rows); break;
+        case 4: anet_concat_copy_strided<4>(y, nby, x, nbx, src->nb[0], n, n_rows); break;
+        case 8: anet_concat_copy_strided<8>(y, nby, x, nbx, src->nb[0], n, n_rows); break;
+        default: ANET_ABORT("unsupported element size");
     }
 }
 
-static void anet_compute_forward_concat_f16(
-    const anet_compute_params * params,
-    anet_tensor * dst) {
-
-    const anet_tensor * src0 = dst->src[0];
-    const anet_tensor * src1 = dst->src[1];
-
-    ANET_ASSERT(anet_type_size(src0->type) == sizeof(anet_fp16_t));
-
-    const int ith = params->ith;
-    const int nth = params->nth;
-
-    ANET_TENSOR_BINARY_OP_LOCALS
-
-    const int32_t dim = anet_get_op_params_i32(dst, 0);
-
-    ANET_ASSERT(dim >= 0 && dim < 4);
-
-    int64_t o[4] = {0, 0, 0, 0};
-    o[dim] = src0->ne[dim];
-
-    const anet_fp16_t * x;
-
-    // TODO: smarter multi-theading
-    for (int i3 = 0; i3 < ne3; i3++) {
-        for (int i2 = ith; i2 < ne2; i2 += nth) {
-            for (int i1 = 0; i1 < ne1; i1++) {
-                for (int i0 = 0; i0 < ne0; i0++) {
-                    if (i0 < ne00 && i1 < ne01 && i2 < ne02 && i3 < ne03) {
-                        x = (const anet_fp16_t *) ((const char *)src0->data + (i0       )*nb00 + (i1       )*nb01 + (i2       )*nb02 + (i3       )*nb03);
-                    } else {
-                        x = (const anet_fp16_t *) ((const char *)src1->data + (i0 - o[0])*nb10 + (i1 - o[1])*nb11 + (i2 - o[2])*nb12 + (i3 - o[3])*nb13);
-                    }
-
-                    anet_fp16_t * y = (anet_fp16_t *)((char *)dst->data + i0*nb0 + i1*nb1 + i2*nb2 + i3*nb3);
-
-                    *y = *x;
-                }
-            }
-        }
-    }
-}
-
-static void anet_compute_forward_concat_f32(
-    const anet_compute_params * params,
-    anet_tensor * dst) {
-
-    const anet_tensor * src0 = dst->src[0];
-    const anet_tensor * src1 = dst->src[1];
-
-    ANET_ASSERT(anet_type_size(src0->type) == sizeof(float));
-
-    const int ith = params->ith;
-    const int nth = params->nth;
-
-    ANET_TENSOR_BINARY_OP_LOCALS
-
-    const int32_t dim = anet_get_op_params_i32(dst, 0);
-
-    ANET_ASSERT(dim >= 0 && dim < 4);
-
-    int64_t o[4] = {0, 0, 0, 0};
-    o[dim] = src0->ne[dim];
-
-    const float * x;
-
-    // TODO: smarter multi-theading
-    for (int i3 = 0; i3 < ne3; i3++) {
-        for (int i2 = ith; i2 < ne2; i2 += nth) {
-            for (int i1 = 0; i1 < ne1; i1++) {
-                for (int i0 = 0; i0 < ne0; i0++) {
-                    if (i0 < ne00 && i1 < ne01 && i2 < ne02 && i3 < ne03) {
-                        x = (const float *) ((const char *)src0->data + (i0       )*nb00 + (i1       )*nb01 + (i2       )*nb02 + (i3       )*nb03);
-                    } else {
-                        x = (const float *) ((const char *)src1->data + (i0 - o[0])*nb10 + (i1 - o[1])*nb11 + (i2 - o[2])*nb12 + (i3 - o[3])*nb13);
-                    }
-
-                    float * y = (float *)((char *)dst->data + i0*nb0 + i1*nb1 + i2*nb2 + i3*nb3);
-
-                    *y = *x;
-                }
-            }
-        }
-    }
-}
-
+// each dst row comes from src0 or src1, or for dim 0 from the row of src0 followed by the row of src1
 void anet_compute_forward_concat(
     const anet_compute_params * params,
     anet_tensor * dst) {
@@ -2079,33 +1971,84 @@ void anet_compute_forward_concat(
     const anet_tensor * src0 = dst->src[0];
     const anet_tensor * src1 = dst->src[1];
 
-    if (anet_is_quantized(src0->type)) {
-        ANET_ASSERT(anet_is_contiguous_rows(src0));
-        ANET_ASSERT(anet_is_contiguous_rows(src1));
-        ANET_ASSERT(src0->ne[0] % anet_blck_size(src0->type) == 0);
-        ANET_ASSERT(src1->ne[0] % anet_blck_size(src1->type) == 0);
-    }
+    ANET_TENSOR_BINARY_OP_LOCALS
 
-    switch (src0->type) {
-        case ANET_TYPE_F16:
-        case ANET_TYPE_BF16:
-        case ANET_TYPE_I16:
-            {
-                anet_compute_forward_concat_f16(params, dst);
-            } break;
-        case ANET_TYPE_I8:
-            {
-                anet_compute_forward_concat_i8(params, dst);
-            } break;
-        case ANET_TYPE_F32:
-        case ANET_TYPE_I32:
-            {
-                anet_compute_forward_concat_f32(params, dst);
-            } break;
-        default:
-            {
-                anet_compute_forward_concat_any(params, dst);
-            }
+    const int32_t dim = anet_get_op_params_i32(dst, 0);
+
+    ANET_ASSERT(dim >= 0 && dim < 4);
+    ANET_ASSERT(nb0 == anet_type_size(dst->type));
+    ANET_ASSERT(!anet_is_quantized(dst->type) || (nb00 == nb0 && nb10 == nb0));
+    ANET_ASSERT(dim != 0 || (ne00 % anet_blck_size(dst->type) == 0 && ne10 % anet_blck_size(dst->type) == 0));
+
+    const size_t y1 = dim == 0 ? anet_row_size(dst->type, ne00) : 0;
+
+    const int64_t nr = ne1*ne2*ne3;
+    const int64_t dr = (nr + params->nth - 1)/params->nth;
+
+    const int64_t ir0 = dr*params->ith;
+    const int64_t ir1 = MIN(ir0 + dr, nr);
+
+    for (int64_t ir = ir0; ir < ir1; ) {
+        int64_t i[4] = { 0, ir % ne1, (ir/ne1) % ne2, ir/(ne1*ne2) };
+
+        // a tile of consecutive rows sharing i2, i3 and their source
+        int64_t nt = MIN(MIN(ir1 - ir, ne1 - i[1]), ANET_CONCAT_TILE);
+        if (dim == 1 && i[1] < ne01) {
+            nt = MIN(nt, ne01 - i[1]);
+        }
+
+        char * y = (char *) dst->data + i[1]*nb1 + i[2]*nb2 + i[3]*nb3;
+
+        if (dim == 0 || i[dim] < src0->ne[dim]) {
+            anet_concat_copy_rows(y, nb1, src0, (const char *) src0->data + i[1]*nb01 + i[2]*nb02 + i[3]*nb03, nb01, ne00, nt);
+        }
+
+        if (dim == 0 || i[dim] >= src0->ne[dim]) {
+            i[dim] -= src0->ne[dim]; // i[0] does not address rows
+            anet_concat_copy_rows(y + y1, nb1, src1, (const char *) src1->data + i[1]*nb11 + i[2]*nb12 + i[3]*nb13, nb11, ne10, nt);
+        }
+
+        ir += nt;
+    }
+}
+
+// row loop shared by the BF16 unary ops
+template <void (*vec_op)(const int, anet_bf16_t *, const anet_bf16_t *)>
+static void anet_compute_forward_unary_bf16_rows(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+
+    const anet_tensor * src0 = dst->src[0];
+
+    assert(anet_is_contiguous_rows(src0));
+    assert(anet_are_same_shape(src0, dst));
+
+    ANET_TENSOR_LOCALS(int64_t, ne0, src0, ne)
+    ANET_TENSOR_LOCALS(size_t,  nb0, src0, nb)
+    ANET_TENSOR_LOCALS(int64_t, ne,  dst,  ne)
+    ANET_TENSOR_LOCALS(size_t,  nb,  dst,  nb)
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    const int nc = src0->ne[0];
+    const int nr = anet_nrows(src0);
+
+    // rows per thread
+    const int dr = (nr + nth - 1)/nth;
+
+    // row range for this thread
+    const int ir0 = dr*ith;
+    const int ir1 = MIN(ir0 + dr, nr);
+
+    for (int ir = ir0; ir < ir1; ++ir) {
+        const int i3 = ir/(ne02*ne01);
+        const int i2 = (ir - i3*ne02*ne01)/ne01;
+        const int i1 = (ir - i3*ne02*ne01 - i2*ne01);
+
+        vec_op(nc,
+                (anet_bf16_t *) ((char *) dst->data  + i3*nb3  + i2*nb2  + i1*nb1),
+                (anet_bf16_t *) ((char *) src0->data + i3*nb03 + i2*nb02 + i1*nb01));
     }
 }
 
@@ -2206,6 +2149,12 @@ static void anet_compute_forward_gelu_f16(
     }
 }
 
+static void anet_compute_forward_gelu_bf16(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+    anet_compute_forward_unary_bf16_rows<anet_vec_gelu_bf16>(params, dst);
+}
+
 static void anet_compute_forward_gelu(
         const anet_compute_params * params,
         anet_tensor * dst) {
@@ -2220,6 +2169,10 @@ static void anet_compute_forward_gelu(
         case ANET_TYPE_F16:
             {
                 anet_compute_forward_gelu_f16(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_gelu_bf16(params, dst);
             } break;
         default:
             {
@@ -2268,6 +2221,25 @@ static void anet_compute_forward_fill_f16(const anet_compute_params * params, an
     }
 }
 
+static void anet_compute_forward_fill_bf16(const anet_compute_params * params, anet_tensor * dst) {
+    const anet_bf16_t c = ANET_FP32_TO_BF16(anet_get_op_params_f32(dst, 0));
+
+    ANET_TENSOR_LOCALS(int64_t, ne, dst, ne);
+    ANET_TENSOR_LOCALS(size_t,  nb, dst, nb);
+
+    const auto [ir0, ir1] = get_thread_range(params, dst);
+
+    for (int64_t ir = ir0; ir < ir1; ++ir) {
+        const int64_t i03 = ir/(ne2*ne1);
+        const int64_t i02 = (ir - i03*ne2*ne1)/ne1;
+        const int64_t i01 = (ir - i03*ne2*ne1 - i02*ne1);
+
+        anet_bf16_t * dst_ptr  = (anet_bf16_t *) ((char *) dst->data + i03*nb3 + i02*nb2 + i01*nb1);
+
+        anet_vec_set_bf16(ne0, dst_ptr, c);
+    }
+}
+
 void anet_compute_forward_fill(const anet_compute_params * params, anet_tensor * dst) {
     const anet_tensor * src0 = dst->src[0];
 
@@ -2280,6 +2252,10 @@ void anet_compute_forward_fill(const anet_compute_params * params, anet_tensor *
             {
                 anet_compute_forward_fill_f16(params, dst);
             } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_fill_bf16(params, dst);
+            } break;
         default:
             {
                 ANET_ABORT("unsupported type for anet_compute_forward_fill: %s", anet_type_name(src0->type));
@@ -2287,9 +2263,23 @@ void anet_compute_forward_fill(const anet_compute_params * params, anet_tensor *
     }
 }
 
+// anet_compute_forward_sleep
+
+void anet_compute_forward_sleep(const anet_compute_params * params, anet_tensor * dst) {
+    if (params->ith != 0) {
+        return;
+    }
+
+    // same clock as anet_time_us() callers; on macOS steady_clock is CLOCK_MONOTONIC_RAW, which can run faster
+    const int64_t t_end = anet_time_us() + anet_get_op_params_i32(dst, 0);
+
+    while (anet_time_us() < t_end) {}
+}
+
 // anet_compute_tri
 
-static void anet_compute_forward_tri_f32(const anet_compute_params * params, anet_tensor * dst) {
+template <typename T>
+static void anet_compute_forward_tri_t(const anet_compute_params * params, anet_tensor * dst) {
     const anet_tensor * src0 = dst->src[0];
 
     const anet_tri_type ttype = (anet_tri_type) anet_get_op_params_i32(dst, 0);
@@ -2315,11 +2305,11 @@ static void anet_compute_forward_tri_f32(const anet_compute_params * params, ane
         const int64_t i02 = (ir - i03*ne02*ne01)/ne01;
         const int64_t i01 = (ir - i03*ne02*ne01 - i02*ne01);
 
-        const float * src_ptr = (const float  *) ((const char *) src0->data + i03*nb03 + i02*nb02 + i01*nb01);
-              float * dst_ptr = (      float  *) ((      char *) dst->data  + i03*nb3  + i02*nb2  + i01*nb1);
+        const T * src_ptr = (const T *) ((const char *) src0->data + i03*nb03 + i02*nb02 + i01*nb01);
+              T * dst_ptr = (      T *) ((      char *) dst->data  + i03*nb3  + i02*nb2  + i01*nb1);
 
         for (int i0 = 0; i0 < ne0; ++i0) {
-            dst_ptr[i0] = bipred(i0, i01) ? src_ptr[i0] : 0.0f;
+            dst_ptr[i0] = bipred(i0, i01) ? src_ptr[i0] : T(0);
         }
     }
 }
@@ -2330,7 +2320,12 @@ void anet_compute_forward_tri(const anet_compute_params * params, anet_tensor * 
     switch (src0->type) {
         case ANET_TYPE_F32:
             {
-                anet_compute_forward_tri_f32(params, dst);
+                anet_compute_forward_tri_t<uint32_t>(params, dst);
+            } break;
+        case ANET_TYPE_F16:
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_tri_t<uint16_t>(params, dst);
             } break;
         default:
             {
@@ -2436,6 +2431,12 @@ static void anet_compute_forward_gelu_erf_f16(
     }
 }
 
+static void anet_compute_forward_gelu_erf_bf16(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+    anet_compute_forward_unary_bf16_rows<anet_vec_gelu_erf_bf16>(params, dst);
+}
+
 static void anet_compute_forward_gelu_erf(
         const anet_compute_params * params,
         anet_tensor * dst) {
@@ -2450,6 +2451,10 @@ static void anet_compute_forward_gelu_erf(
         case ANET_TYPE_F16:
             {
                 anet_compute_forward_gelu_erf_f16(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_gelu_erf_bf16(params, dst);
             } break;
         default:
             {
@@ -2555,6 +2560,12 @@ static void anet_compute_forward_gelu_quick_f16(
     }
 }
 
+static void anet_compute_forward_gelu_quick_bf16(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+    anet_compute_forward_unary_bf16_rows<anet_vec_gelu_quick_bf16>(params, dst);
+}
+
 static void anet_compute_forward_gelu_quick(
         const anet_compute_params * params,
         anet_tensor * dst) {
@@ -2569,6 +2580,10 @@ static void anet_compute_forward_gelu_quick(
         case ANET_TYPE_F16:
             {
                 anet_compute_forward_gelu_quick_f16(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_gelu_quick_bf16(params, dst);
             } break;
         default:
             {
@@ -2674,6 +2689,12 @@ static void anet_compute_forward_silu_f16(
     }
 }
 
+static void anet_compute_forward_silu_bf16(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+    anet_compute_forward_unary_bf16_rows<anet_vec_silu_bf16>(params, dst);
+}
+
 static void anet_compute_forward_silu(
         const anet_compute_params * params,
         anet_tensor * dst) {
@@ -2688,6 +2709,10 @@ static void anet_compute_forward_silu(
         case ANET_TYPE_F16:
             {
                 anet_compute_forward_silu_f16(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_silu_bf16(params, dst);
             } break;
         default:
             {
@@ -2727,7 +2752,8 @@ static void anet_compute_forward_leaky_relu_f32(
     }
 }
 
-static void anet_compute_forward_leaky_relu_f16(
+template <typename T>
+static void anet_compute_forward_leaky_relu_half(
     const anet_compute_params * params,
     anet_tensor * dst) {
 
@@ -2747,13 +2773,16 @@ static void anet_compute_forward_leaky_relu_f16(
     float negative_slope;
     memcpy(&negative_slope, dst->op_params, sizeof(float));
 
-    assert(dst->nb[0]  == sizeof(anet_fp16_t));
-    assert(src0->nb[0] == sizeof(anet_fp16_t));
+    assert(dst->nb[0]  == sizeof(T));
+    assert(src0->nb[0] == sizeof(T));
 
     for (int i = 0; i < n; i++) {
-        anet_vec_leaky_relu_f16(nc,
-                (anet_fp16_t *) ((char *) dst->data  + i*( dst->nb[1])),
-                (anet_fp16_t *) ((char *) src0->data + i*(src0->nb[1])), negative_slope);
+        T       * y = (T *)       ((char *)       dst->data  + i*( dst->nb[1]));
+        const T * x = (const T *) ((const char *) src0->data + i*(src0->nb[1]));
+        for (int k = 0; k < nc; k++) {
+            const float v = type_conversion_table<T>::to_f32(x[k]);
+            y[k] = type_conversion_table<T>::from_f32(((v > 0.f) ? v : 0.f) + negative_slope * ((v < 0.0f) ? v : 0.f));
+        }
     }
 }
 
@@ -2770,7 +2799,11 @@ void anet_compute_forward_leaky_relu(
             } break;
         case ANET_TYPE_F16:
             {
-                anet_compute_forward_leaky_relu_f16(params, dst);
+                anet_compute_forward_leaky_relu_half<anet_fp16_t>(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_leaky_relu_half<anet_bf16_t>(params, dst);
             } break;
         default:
             {
@@ -2890,7 +2923,172 @@ void anet_compute_forward_silu_back(
     }
 }
 
+
+// anet_compute_forward_sigmoid_back
+
+static void anet_compute_forward_sigmoid_back_f32(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+
+    const anet_tensor * grad = dst->src[0];
+    const anet_tensor * src1 = dst->src[1];
+
+    ANET_ASSERT(anet_is_contiguous_1(grad));
+    ANET_ASSERT(anet_is_contiguous_1(src1));
+    ANET_ASSERT(anet_is_contiguous_1(dst));
+    ANET_ASSERT(anet_are_same_shape(src1, dst));
+    ANET_ASSERT(anet_are_same_shape(src1, grad));
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    const int nc = src1->ne[0];
+    const int nr = anet_nrows(src1);
+
+    // rows per thread
+    const int dr = (nr + nth - 1)/nth;
+
+    // row range for this thread
+    const int ir0 = dr*ith;
+    const int ir1 = MIN(ir0 + dr, nr);
+
+    for (int i1 = ir0; i1 < ir1; i1++) {
+        anet_vec_sigmoid_backward_f32(nc,
+                (float *) ((char *) dst->data  + i1*( dst->nb[1])),
+                (float *) ((char *) src1->data + i1*(src1->nb[1])),
+                (float *) ((char *) grad->data + i1*(grad->nb[1])));
+
+#ifndef NDEBUG
+        for (int k = 0; k < nc; k++) {
+            const float x = ((float *) ((char *) dst->data + i1*( dst->nb[1])))[k];
+            ANET_UNUSED(x);
+            assert(!isnan(x));
+            assert(!isinf(x));
+        }
+#endif // NDEBUG
+    }
+}
+
+static void anet_compute_forward_sigmoid_back_f16(
+    const anet_compute_params * params,
+    anet_tensor * dst) {
+
+    const anet_tensor * grad = dst->src[0];
+    const anet_tensor * src1 = dst->src[1];
+
+    ANET_ASSERT(anet_is_contiguous_1(grad));
+    ANET_ASSERT(anet_is_contiguous_1(src1));
+    ANET_ASSERT(anet_is_contiguous_1(dst));
+    ANET_ASSERT(anet_are_same_shape(src1, dst));
+    ANET_ASSERT(anet_are_same_shape(src1, grad));
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    const int nc = src1->ne[0];
+    const int nr = anet_nrows(src1);
+
+    // rows per thread
+    const int dr = (nr + nth - 1)/nth;
+
+    // row range for this thread
+    const int ir0 = dr*ith;
+    const int ir1 = MIN(ir0 + dr, nr);
+
+    for (int i1 = ir0; i1 < ir1; i1++) {
+        anet_vec_sigmoid_backward_f16(nc,
+                (anet_fp16_t *) ((char *) dst->data  + i1*( dst->nb[1])),
+                (anet_fp16_t *) ((char *) src1->data + i1*(src1->nb[1])),
+                (anet_fp16_t *) ((char *) grad->data + i1*(grad->nb[1])));
+
+#ifndef NDEBUG
+        for (int k = 0; k < nc; k++) {
+            const float x = ((anet_fp16_t *) ((char *) dst->data + i1*( dst->nb[1])))[k];
+            const float v = ANET_CPU_FP16_TO_FP32(x);
+            ANET_UNUSED(v);
+            assert(!isnan(v));
+            assert(!isinf(v));
+        }
+#endif // NDEBUG
+    }
+}
+
+void anet_compute_forward_sigmoid_back(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+
+    const anet_tensor * src0 = dst->src[0];
+
+    switch (src0->type) {
+        case ANET_TYPE_F32:
+            {
+                anet_compute_forward_sigmoid_back_f32(params, dst);
+            } break;
+        case ANET_TYPE_F16:
+            {
+                anet_compute_forward_sigmoid_back_f16(params, dst);
+            } break;
+        default:
+            {
+                ANET_ABORT("fatal error");
+            }
+    }
+}
+
 // anet_compute_forward_reglu
+
+// row loop shared by the BF16 GLU ops
+template <void (*vec_op)(const int, anet_bf16_t *, const anet_bf16_t *, const anet_bf16_t *)>
+static void anet_compute_forward_glu_bf16_rows(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+
+    const anet_tensor * src0 = dst->src[0];
+    const anet_tensor * src1 = dst->src[1];
+    char * src0_d = (char *) src0->data;
+    char * src1_d = (char *) (src1 ? src1->data : src0->data);
+    const size_t src0_o = src0->nb[1];
+    const size_t src1_o = src1 ? src1->nb[1] : src0->nb[1];
+
+    ANET_ASSERT(anet_is_contiguous_1(src0));
+    ANET_ASSERT(anet_is_contiguous_1(dst));
+
+    if (src1) {
+        ANET_ASSERT(anet_is_contiguous_1(src1));
+        ANET_ASSERT(src0->type == src1->type);
+    }
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+    const int nr = anet_nrows(src0);
+
+    ANET_ASSERT(dst->ne[0] == nc);
+    ANET_ASSERT(anet_nrows(dst) == nr);
+
+    const int32_t swapped = anet_get_op_params_i32(dst, 1);
+
+    // rows per thread
+    const int dr = (nr + nth - 1)/nth;
+
+    // row range for this thread
+    const int ir0 = dr*ith;
+    const int ir1 = MIN(ir0 + dr, nr);
+
+    for (int i1 = ir0; i1 < ir1; i1++) {
+        const anet_bf16_t * src0_p = (const anet_bf16_t *) (src0_d + i1*src0_o);
+        const anet_bf16_t * src1_p = (const anet_bf16_t *) (src1_d + i1*src1_o);
+        anet_bf16_t       * dst_p  = (anet_bf16_t *) ((char *) dst->data + i1*(dst->nb[1]));
+
+        if (!src1) {
+            src0_p += swapped ? nc : 0;
+            src1_p += swapped ? 0 : nc;
+        }
+
+        vec_op(nc, dst_p, src0_p, src1_p);
+    }
+}
 
 static void anet_compute_forward_reglu_f32(
         const anet_compute_params * params,
@@ -3011,6 +3209,12 @@ static void anet_compute_forward_reglu_f16(
     }
 }
 
+static void anet_compute_forward_reglu_bf16(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+    anet_compute_forward_glu_bf16_rows<anet_vec_reglu_bf16>(params, dst);
+}
+
 static void anet_compute_forward_reglu(
         const anet_compute_params * params,
         anet_tensor * dst) {
@@ -3025,6 +3229,10 @@ static void anet_compute_forward_reglu(
         case ANET_TYPE_F16:
             {
                 anet_compute_forward_reglu_f16(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_reglu_bf16(params, dst);
             } break;
         default:
             {
@@ -3154,6 +3362,12 @@ static void anet_compute_forward_geglu_f16(
     }
 }
 
+static void anet_compute_forward_geglu_bf16(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+    anet_compute_forward_glu_bf16_rows<anet_vec_geglu_bf16>(params, dst);
+}
+
 static void anet_compute_forward_geglu(
         const anet_compute_params * params,
         anet_tensor * dst) {
@@ -3168,6 +3382,10 @@ static void anet_compute_forward_geglu(
         case ANET_TYPE_F16:
             {
                 anet_compute_forward_geglu_f16(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_geglu_bf16(params, dst);
             } break;
         default:
             {
@@ -3297,6 +3515,12 @@ static void anet_compute_forward_swiglu_f16(
     }
 }
 
+static void anet_compute_forward_swiglu_bf16(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+    anet_compute_forward_glu_bf16_rows<anet_vec_swiglu_bf16>(params, dst);
+}
+
 static void anet_compute_forward_swiglu(
         const anet_compute_params * params,
         anet_tensor * dst) {
@@ -3311,6 +3535,10 @@ static void anet_compute_forward_swiglu(
         case ANET_TYPE_F16:
             {
                 anet_compute_forward_swiglu_f16(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_swiglu_bf16(params, dst);
             } break;
         default:
             {
@@ -3388,6 +3616,74 @@ static void anet_compute_forward_swiglu_oai_f32(
     }
 }
 
+template <typename T>
+static void anet_compute_forward_swiglu_oai_half(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+
+    const anet_tensor * src0 = dst->src[0];
+    const anet_tensor * src1 = dst->src[1];
+    char * src0_d = (char *) src0->data;
+    char * src1_d = (char *) (src1 ? src1->data : src0->data);
+    const size_t src0_o = src0->nb[1];
+    const size_t src1_o = src1 ? src1->nb[1] : src0->nb[1];
+
+    ANET_ASSERT(anet_is_contiguous_1(src0));
+    ANET_ASSERT(anet_is_contiguous_1(dst));
+
+    if (src1) {
+        ANET_ASSERT(anet_is_contiguous_1(src1));
+        ANET_ASSERT(src0->type == src1->type);
+    }
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+    const int nr = anet_nrows(src0);
+
+    ANET_ASSERT(dst->ne[0] == nc);
+    ANET_ASSERT(anet_nrows(dst) == nr);
+
+    const int32_t swapped = anet_get_op_params_i32(dst, 1);
+    const float alpha = anet_get_op_params_f32(dst, 2);
+    const float limit = anet_get_op_params_f32(dst, 3);
+
+    // rows per thread
+    const int dr = (nr + nth - 1)/nth;
+
+    // row range for this thread
+    const int ir0 = dr*ith;
+    const int ir1 = MIN(ir0 + dr, nr);
+
+    for (int i1 = ir0; i1 < ir1; i1++) {
+        T * src0_p = (T *) (src0_d + i1*src0_o);
+        T * src1_p = (T *) (src1_d + i1*src1_o);
+        T * dst_p  = (T *) ((char *) dst->data + i1*(dst->nb[1]));
+
+        if (!src1) {
+            src0_p += swapped ? nc : 0;
+            src1_p += swapped ? 0 : nc;
+        }
+
+        for (int k = 0; k < nc; k++) {
+            const float x = std::min(type_conversion_table<T>::to_f32(src0_p[k]), limit);
+            const float y = std::clamp(type_conversion_table<T>::to_f32(src1_p[k]), -limit, limit);
+            const float out_glu = x / (1.f + expf(alpha * (-x)));
+            dst_p[k] = type_conversion_table<T>::from_f32(out_glu * (y + 1.f));
+        }
+
+#ifndef NDEBUG
+        for (int k = 0; k < nc; k++) {
+            const float x = type_conversion_table<T>::to_f32(dst_p[k]);
+            ANET_UNUSED(x);
+            assert(!isnan(x));
+            assert(!isinf(x));
+        }
+#endif // NDEBUG
+    }
+}
+
 static void anet_compute_forward_swiglu_oai(
         const anet_compute_params * params,
         anet_tensor * dst) {
@@ -3399,10 +3695,155 @@ static void anet_compute_forward_swiglu_oai(
             {
                 anet_compute_forward_swiglu_oai_f32(params, dst);
             } break;
+        case ANET_TYPE_F16:
+            {
+                anet_compute_forward_swiglu_oai_half<anet_fp16_t>(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_swiglu_oai_half<anet_bf16_t>(params, dst);
+            } break;
         default:
             {
                 ANET_ABORT("fatal error");
             }
+    }
+}
+
+// anet_compute_forward_swiglu_clamp
+
+static void anet_compute_forward_swiglu_clamp_f32(const anet_compute_params * params, anet_tensor * dst) {
+    const anet_tensor * src0   = dst->src[0];
+    const anet_tensor * src1   = dst->src[1];
+    char *              src0_d = (char *) src0->data;
+    char *              src1_d = (char *) (src1 ? src1->data : src0->data);
+    const size_t        src0_o = src0->nb[1];
+    const size_t        src1_o = src1 ? src1->nb[1] : src0->nb[1];
+
+    ANET_ASSERT(anet_is_contiguous_1(src0));
+    ANET_ASSERT(anet_is_contiguous_1(dst));
+
+    if (src1) {
+        ANET_ASSERT(anet_is_contiguous_1(src1));
+        ANET_ASSERT(src0->type == src1->type);
+    }
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+    const int nr = anet_nrows(src0);
+
+    ANET_ASSERT(dst->ne[0] == nc);
+    ANET_ASSERT(anet_nrows(dst) == nr);
+
+    const int32_t swapped = anet_get_op_params_i32(dst, 1);
+    const float   limit   = anet_get_op_params_f32(dst, 3);
+
+    const int dr  = (nr + nth - 1) / nth;
+    const int ir0 = dr * ith;
+    const int ir1 = MIN(ir0 + dr, nr);
+
+    for (int i1 = ir0; i1 < ir1; i1++) {
+        float * src0_p = (float *) (src0_d + i1 * src0_o);
+        float * src1_p = (float *) (src1_d + i1 * src1_o);
+        float * dst_p  = (float *) ((char *) dst->data + i1 * (dst->nb[1]));
+
+        if (!src1) {
+            src0_p += swapped ? nc : 0;
+            src1_p += swapped ? 0 : nc;
+        }
+
+        for (int k = 0; k < nc; k++) {
+            const float gate = std::min(src0_p[k], limit);
+            const float up   = std::clamp(src1_p[k], -limit, limit);
+            dst_p[k]         = gate / (1.f + expf(-gate)) * up;
+        }
+
+#ifndef NDEBUG
+        for (int k = 0; k < nc; k++) {
+            const float x = dst_p[k];
+            ANET_UNUSED(x);
+            assert(!isnan(x));
+            assert(!isinf(x));
+        }
+#endif  // NDEBUG
+    }
+}
+
+template <typename T>
+static void anet_compute_forward_swiglu_clamp_half(const anet_compute_params * params, anet_tensor * dst) {
+    const anet_tensor * src0   = dst->src[0];
+    const anet_tensor * src1   = dst->src[1];
+    char *              src0_d = (char *) src0->data;
+    char *              src1_d = (char *) (src1 ? src1->data : src0->data);
+    const size_t        src0_o = src0->nb[1];
+    const size_t        src1_o = src1 ? src1->nb[1] : src0->nb[1];
+
+    ANET_ASSERT(anet_is_contiguous_1(src0));
+    ANET_ASSERT(anet_is_contiguous_1(dst));
+
+    if (src1) {
+        ANET_ASSERT(anet_is_contiguous_1(src1));
+        ANET_ASSERT(src0->type == src1->type);
+    }
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+    const int nr = anet_nrows(src0);
+
+    ANET_ASSERT(dst->ne[0] == nc);
+    ANET_ASSERT(anet_nrows(dst) == nr);
+
+    const int32_t swapped = anet_get_op_params_i32(dst, 1);
+    const float   limit   = anet_get_op_params_f32(dst, 3);
+
+    const int dr  = (nr + nth - 1) / nth;
+    const int ir0 = dr * ith;
+    const int ir1 = MIN(ir0 + dr, nr);
+
+    for (int i1 = ir0; i1 < ir1; i1++) {
+        T * src0_p = (T *) (src0_d + i1 * src0_o);
+        T * src1_p = (T *) (src1_d + i1 * src1_o);
+        T * dst_p  = (T *) ((char *) dst->data + i1 * (dst->nb[1]));
+
+        if (!src1) {
+            src0_p += swapped ? nc : 0;
+            src1_p += swapped ? 0 : nc;
+        }
+
+        for (int k = 0; k < nc; k++) {
+            const float gate = std::min(type_conversion_table<T>::to_f32(src0_p[k]), limit);
+            const float up   = std::clamp(type_conversion_table<T>::to_f32(src1_p[k]), -limit, limit);
+            dst_p[k]         = type_conversion_table<T>::from_f32(gate / (1.f + expf(-gate)) * up);
+        }
+
+#ifndef NDEBUG
+        for (int k = 0; k < nc; k++) {
+            const float x = type_conversion_table<T>::to_f32(dst_p[k]);
+            ANET_UNUSED(x);
+            assert(!isnan(x));
+            assert(!isinf(x));
+        }
+#endif  // NDEBUG
+    }
+}
+
+static void anet_compute_forward_swiglu_clamp(const anet_compute_params * params, anet_tensor * dst) {
+    switch (dst->src[0]->type) {
+        case ANET_TYPE_F32:
+            anet_compute_forward_swiglu_clamp_f32(params, dst);
+            break;
+        case ANET_TYPE_F16:
+            anet_compute_forward_swiglu_clamp_half<anet_fp16_t>(params, dst);
+            break;
+        case ANET_TYPE_BF16:
+            anet_compute_forward_swiglu_clamp_half<anet_bf16_t>(params, dst);
+            break;
+        default:
+            ANET_ABORT("fatal error");
     }
 }
 
@@ -3527,6 +3968,12 @@ static void anet_compute_forward_geglu_erf_f16(
     }
 }
 
+static void anet_compute_forward_geglu_erf_bf16(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+    anet_compute_forward_glu_bf16_rows<anet_vec_geglu_erf_bf16>(params, dst);
+}
+
 static void anet_compute_forward_geglu_erf(
         const anet_compute_params * params,
         anet_tensor * dst) {
@@ -3541,6 +3988,10 @@ static void anet_compute_forward_geglu_erf(
         case ANET_TYPE_F16:
             {
                 anet_compute_forward_geglu_erf_f16(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_geglu_erf_bf16(params, dst);
             } break;
         default:
             {
@@ -3670,6 +4121,12 @@ static void anet_compute_forward_geglu_quick_f16(
     }
 }
 
+static void anet_compute_forward_geglu_quick_bf16(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+    anet_compute_forward_glu_bf16_rows<anet_vec_geglu_quick_bf16>(params, dst);
+}
+
 static void anet_compute_forward_geglu_quick(
         const anet_compute_params * params,
         anet_tensor * dst) {
@@ -3684,6 +4141,10 @@ static void anet_compute_forward_geglu_quick(
         case ANET_TYPE_F16:
             {
                 anet_compute_forward_geglu_quick_f16(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_geglu_quick_bf16(params, dst);
             } break;
         default:
             {
@@ -3856,6 +4317,50 @@ static void anet_compute_forward_rms_norm_f32(
     }
 }
 
+static void anet_compute_forward_rms_norm_bf16(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+
+    const anet_tensor * src0 = dst->src[0];
+
+    ANET_ASSERT(anet_are_same_shape(src0, dst));
+    ANET_ASSERT(src0->nb[0] == sizeof(anet_bf16_t));
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    ANET_TENSOR_UNARY_OP_LOCALS
+
+    float eps;
+    memcpy(&eps, dst->op_params, sizeof(float));
+    ANET_ASSERT(eps >= 0.0f);
+
+    for (int64_t i03 = 0; i03 < ne03; i03++) {
+        for (int64_t i02 = 0; i02 < ne02; i02++) {
+            for (int64_t i01 = ith; i01 < ne01; i01 += nth) {
+                const anet_bf16_t * x = (anet_bf16_t *) ((char *) src0->data + i01*nb01 + i02*nb02 + i03*nb03);
+                anet_bf16_t       * y = (anet_bf16_t *) ((char *)  dst->data + i01*nb1  + i02*nb2  + i03*nb3);
+
+                anet_float sum = 0.0;
+                for (int64_t i00 = 0; i00 < ne00; i00++) {
+                    const float v = ANET_BF16_TO_FP32(x[i00]);
+                    sum += (anet_float)(v*v);
+                }
+
+                const float mean  = sum/ne00;
+                const float scale = 1.0f/sqrtf(mean + eps);
+
+                // if you hit this, likely you got an inf somewhere earlier
+                assert(scale > 0.0f);
+
+                for (int64_t i00 = 0; i00 < ne00; i00++) {
+                    y[i00] = ANET_FP32_TO_BF16(ANET_BF16_TO_FP32(x[i00])*scale);
+                }
+            }
+        }
+    }
+}
+
 void anet_compute_forward_rms_norm(
         const anet_compute_params * params,
         anet_tensor * dst) {
@@ -3866,6 +4371,10 @@ void anet_compute_forward_rms_norm(
         case ANET_TYPE_F32:
             {
                 anet_compute_forward_rms_norm_f32<ANET_RMS_NORM_FUSE_OP_NONE>(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_rms_norm_bf16(params, dst);
             } break;
         default:
             {
@@ -4045,6 +4554,7 @@ static void anet_compute_forward_rms_norm_back_f32(
                 float * dx = (float *) ((char *) dst->data + i01*nb1 + i02*nb2 + i03*nb3);
 
                 // dx[i00] = (dz + x*(-sum_xdz/sum_eps)) * rrms
+                // note:
                 const float scale_x = (float) (-sum_xdz) / sum_eps;
                 for (int64_t i00 = 0; i00 < ne00; i00++) {
                     dx[i00] = (dz[i00] + x[i00] * scale_x) * rrms;
@@ -4527,6 +5037,7 @@ void anet_compute_forward_out_prod(
         case ANET_TYPE_Q8_0:
         case ANET_TYPE_MXFP4:
         case ANET_TYPE_NVFP4:
+        case ANET_TYPE_F8_E4M3:
         case ANET_TYPE_Q2_K:
         case ANET_TYPE_Q3_K:
         case ANET_TYPE_Q4_K:
@@ -4534,6 +5045,7 @@ void anet_compute_forward_out_prod(
         case ANET_TYPE_Q6_K:
         case ANET_TYPE_TQ1_0:
         case ANET_TYPE_TQ2_0:
+        case ANET_TYPE_PTQ1_0:
         case ANET_TYPE_IQ2_XXS:
         case ANET_TYPE_IQ2_XS:
         case ANET_TYPE_IQ3_XXS:
@@ -4569,8 +5081,8 @@ static void anet_compute_forward_scale_f32(
 
     const anet_tensor * src0 = dst->src[0];
 
-    ANET_ASSERT(anet_is_contiguous(src0));
-    ANET_ASSERT(anet_is_contiguous(dst));
+    ANET_ASSERT(anet_is_contiguous_rows(src0));
+    ANET_ASSERT(anet_is_contiguous_rows(dst));
     ANET_ASSERT(anet_are_same_shape(src0, dst));
 
     float s; // scale factor
@@ -4585,6 +5097,8 @@ static void anet_compute_forward_scale_f32(
     const int nc = src0->ne[0];
     const int nr = anet_nrows(src0);
 
+    ANET_TENSOR_UNARY_OP_LOCALS
+
     // rows per thread
     const int dr = (nr + nth - 1)/nth;
 
@@ -4592,25 +5106,68 @@ static void anet_compute_forward_scale_f32(
     const int ir0 = dr*ith;
     const int ir1 = MIN(ir0 + dr, nr);
 
-    const size_t nb01 = src0->nb[1];
+    for (int i = ir0; i < ir1; i++) {
+        const int64_t i1 = i % ne01;
+        const int64_t i2 = (i / ne01) % ne02;
+        const int64_t i3 = i / (ne01*ne02);
 
-    const size_t nb1 = dst->nb[1];
+        float *       y = (float *)       ((char *) dst->data  + i1*nb1  + i2*nb2  + i3*nb3);
+        const float * x = (const float *) ((char *) src0->data + i1*nb01 + i2*nb02 + i3*nb03);
 
-    if (b == 0.0f) {
-        for (int i1 = ir0; i1 < ir1; i1++) {
+        if (b == 0.0f) {
             if (dst->data != src0->data) {
                 // src0 is same shape as dst => same indices
                 // TODO: add x parameter to anet_vec_scale_f32 and remove this memcpy
-                memcpy((char *)dst->data + i1*nb1, (char *)src0->data + i1*nb01, nc * sizeof(float));
+                memcpy(y, x, nc * sizeof(float));
             }
-            anet_vec_scale_f32(nc, (float *) ((char *) dst->data + i1*nb1), s);
+            anet_vec_scale_f32(nc, y, s);
+        } else {
+            anet_vec_mad1_f32(nc, y, x, s, b);
         }
-    } else {
-        for (int i1 = ir0; i1 < ir1; i1++) {
-            anet_vec_mad1_f32(nc,
-                (float *) ((char *) dst->data  + i1*nb1),
-                (float *) ((char *) src0->data + i1*nb1),
-                s, b);
+    }
+}
+
+template <typename T>
+static void anet_compute_forward_scale_half(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+
+    const anet_tensor * src0 = dst->src[0];
+
+    ANET_ASSERT(anet_is_contiguous_rows(src0));
+    ANET_ASSERT(anet_is_contiguous_rows(dst));
+    ANET_ASSERT(anet_are_same_shape(src0, dst));
+
+    float s; // scale factor
+    float b; // bias
+
+    memcpy(&s, (float *) dst->op_params + 0, sizeof(float));
+    memcpy(&b, (float *) dst->op_params + 1, sizeof(float));
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    const int nc = src0->ne[0];
+    const int nr = anet_nrows(src0);
+
+    ANET_TENSOR_UNARY_OP_LOCALS
+
+    // rows per thread
+    const int dr = (nr + nth - 1)/nth;
+
+    // row range for this thread
+    const int ir0 = dr*ith;
+    const int ir1 = MIN(ir0 + dr, nr);
+
+    for (int i = ir0; i < ir1; i++) {
+        const int64_t i1 = i % ne01;
+        const int64_t i2 = (i / ne01) % ne02;
+        const int64_t i3 = i / (ne01*ne02);
+
+        const T * x = (const T *) ((const char *) src0->data + i1*nb01 + i2*nb02 + i3*nb03);
+        T       * y = (T *)       ((char *)       dst->data  + i1*nb1  + i2*nb2  + i3*nb3);
+        for (int k = 0; k < nc; k++) {
+            y[k] = type_conversion_table<T>::from_f32(s*type_conversion_table<T>::to_f32(x[k]) + b);
         }
     }
 }
@@ -4625,6 +5182,14 @@ void anet_compute_forward_scale(
         case ANET_TYPE_F32:
             {
                 anet_compute_forward_scale_f32(params, dst);
+            } break;
+        case ANET_TYPE_F16:
+            {
+                anet_compute_forward_scale_half<anet_fp16_t>(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_scale_half<anet_bf16_t>(params, dst);
             } break;
         default:
             {
@@ -4804,6 +5369,7 @@ void anet_compute_forward_set(
         case ANET_TYPE_Q8_1:
         case ANET_TYPE_MXFP4:
         case ANET_TYPE_NVFP4:
+        case ANET_TYPE_F8_E4M3:
         case ANET_TYPE_Q2_K:
         case ANET_TYPE_Q3_K:
         case ANET_TYPE_Q4_K:
@@ -4811,6 +5377,7 @@ void anet_compute_forward_set(
         case ANET_TYPE_Q6_K:
         case ANET_TYPE_TQ1_0:
         case ANET_TYPE_TQ2_0:
+        case ANET_TYPE_PTQ1_0:
         case ANET_TYPE_IQ2_XXS:
         case ANET_TYPE_IQ2_XS:
         case ANET_TYPE_IQ3_XXS:
@@ -5029,6 +5596,7 @@ void anet_compute_forward_get_rows(
         case ANET_TYPE_Q8_1:
         case ANET_TYPE_MXFP4:
         case ANET_TYPE_NVFP4:
+        case ANET_TYPE_F8_E4M3:
         case ANET_TYPE_Q2_K:
         case ANET_TYPE_Q3_K:
         case ANET_TYPE_Q4_K:
@@ -5036,6 +5604,7 @@ void anet_compute_forward_get_rows(
         case ANET_TYPE_Q6_K:
         case ANET_TYPE_TQ1_0:
         case ANET_TYPE_TQ2_0:
+        case ANET_TYPE_PTQ1_0:
         case ANET_TYPE_IQ2_XXS:
         case ANET_TYPE_IQ2_XS:
         case ANET_TYPE_IQ3_XXS:
@@ -5102,7 +5671,7 @@ static void anet_compute_forward_set_rows_impl(
     assert(ne0  == nc);
     assert(ne2  == ne02);
     assert(ne3  == ne03);
-    ANET_ASSERT(src0->type == ANET_TYPE_F32 || src0->type == ANET_TYPE_F16);
+    ANET_ASSERT(src0->type == ANET_TYPE_F32 || src0->type == ANET_TYPE_F16 || src0->type == ANET_TYPE_BF16);
     assert(ne02 % ne11 == 0);
     assert(ne03 % ne12 == 0);
 
@@ -5149,6 +5718,20 @@ static void anet_compute_forward_set_rows_impl(
                         from_float(wdata,
                                 ((char *) dst->data + i1*nb1 + i02*nb2 + i03*nb3), nc);
                     }
+                } else if constexpr (std::is_same_v<src_t, anet_bf16_t>) {
+                    if (dst->type == ANET_TYPE_BF16) {
+                        memcpy(
+                                            ((char *)  dst->data + i1*nb1  + i02*nb2  + i03*nb3),
+                                            ((char *) src0->data +  i*nb01 + i02*nb02 + i03*nb03),
+                                            rs);
+                    } else {
+                        float * wdata = (float *) params->wdata + (nc + CACHE_LINE_SIZE_F32) * ith;
+                        anet_bf16_to_fp32_row(
+                                (const anet_bf16_t *) ((char *) src0->data + i*nb01 + i02*nb02 + i03*nb03),
+                                wdata, nc);
+                        from_float(wdata,
+                                ((char *) dst->data + i1*nb1 + i02*nb2 + i03*nb3), nc);
+                    }
                 } else {
                     ANET_ABORT("src0->type = %d (%s) not supported", src0->type, anet_type_name(src0->type));
                 }
@@ -5181,6 +5764,16 @@ void anet_compute_forward_set_rows(
                     anet_compute_forward_set_rows_impl<anet_fp16_t, int64_t>(params, dst);
                 } else if (src1->type == ANET_TYPE_I32) {
                     anet_compute_forward_set_rows_impl<anet_fp16_t, int32_t>(params, dst);
+                } else {
+                    ANET_ABORT("src1->type = %d (%s) not supported", src1->type, anet_type_name(src1->type));
+                }
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                if (src1->type == ANET_TYPE_I64) {
+                    anet_compute_forward_set_rows_impl<anet_bf16_t, int64_t>(params, dst);
+                } else if (src1->type == ANET_TYPE_I32) {
+                    anet_compute_forward_set_rows_impl<anet_bf16_t, int32_t>(params, dst);
                 } else {
                     ANET_ABORT("src1->type = %d (%s) not supported", src1->type, anet_type_name(src1->type));
                 }
@@ -5220,6 +5813,8 @@ static void anet_compute_forward_get_rows_back_f32_f16(
     for (int i = 0; i < nr; ++i) {
         const int r = ((int32_t *) src1->data)[i];
 
+        ANET_ASSERT(r >= 0 && r < dst->ne[1]);
+
         for (int j = 0; j < nc; ++j) {
             anet_fp16_t v = ((anet_fp16_t *) ((char *) src0->data + i*src0->nb[1]))[j];
             ((float *) ((char *) dst->data + r*dst->nb[1]))[j] += ANET_CPU_FP16_TO_FP32(v);
@@ -5252,6 +5847,8 @@ static void anet_compute_forward_get_rows_back_f32(
 
     for (int i = 0; i < nr; ++i) {
         const int r = ((int32_t *) src1->data)[i];
+
+        ANET_ASSERT(r >= 0 && r < dst->ne[1]);
 
         anet_vec_add_f32(nc,
                 (float *) ((char *)  dst->data + r*dst->nb[1]),
@@ -5302,7 +5899,8 @@ void anet_compute_forward_get_rows_back(
 
 // anet_compute_forward_diag
 
-static void anet_compute_forward_diag_f32(
+template <typename T>
+static void anet_compute_forward_diag_t(
         const anet_compute_params * params,
         anet_tensor * dst) {
 
@@ -5322,14 +5920,14 @@ static void anet_compute_forward_diag_f32(
     ANET_ASSERT(ne02 == ne2);
     ANET_ASSERT(ne03 == ne3);
 
-    ANET_ASSERT(nb00 == sizeof(float));
-    ANET_ASSERT(nb0  == sizeof(float));
+    ANET_ASSERT(nb00 == sizeof(T));
+    ANET_ASSERT(nb0  == sizeof(T));
 
     for (int i3 = 0; i3 < ne3; i3++) {
         for (int i2 = 0; i2 < ne2; i2++) {
             for (int i1 = 0; i1 < ne1; i1++) {
-                float * d = (float *)((char *)  dst->data + i3*nb3  + i2*nb2 + i1*nb1);
-                float * s = (float *)((char *) src0->data + i3*nb03 + i2*nb02);
+                T * d = (T *)((char *)  dst->data + i3*nb3  + i2*nb2 + i1*nb1);
+                T * s = (T *)((char *) src0->data + i3*nb03 + i2*nb02);
                 for (int i0 = 0; i0 < i1; i0++) {
                     d[i0] = 0;
                 }
@@ -5351,95 +5949,12 @@ void anet_compute_forward_diag(
     switch (src0->type) {
         case ANET_TYPE_F32:
             {
-                anet_compute_forward_diag_f32(params, dst);
+                anet_compute_forward_diag_t<uint32_t>(params, dst);
             } break;
-        default:
+        case ANET_TYPE_F16:
+        case ANET_TYPE_BF16:
             {
-                ANET_ABORT("fatal error");
-            }
-    }
-}
-
-// anet_compute_forward_diag_mask_inf
-
-static void anet_compute_forward_diag_mask_f32(
-        const anet_compute_params * params,
-        anet_tensor * dst,
-        const float value) {
-
-    const anet_tensor * src0 = dst->src[0];
-
-    const int ith = params->ith;
-    const int nth = params->nth;
-
-    const int  n_past  = ((int32_t *) dst->op_params)[0];
-    const bool inplace = src0->data == dst->data;
-
-    ANET_ASSERT(n_past >= 0);
-
-    if (!inplace) {
-        if (ith == 0) {
-            // memcpy needs to be synchronized across threads to avoid race conditions.
-            // => do it in INIT phase
-            ANET_ASSERT(anet_nelements(dst) == anet_nelements(src0));
-            ANET_ASSERT(anet_is_contiguous(dst) && anet_is_contiguous(src0));
-            memcpy(
-                ((char *)  dst->data),
-                ((char *) src0->data),
-                anet_nbytes(dst));
-        }
-        anet_barrier(params->threadpool);
-    }
-
-    // TODO: handle transposed/permuted matrices
-
-    const int n  = anet_nrows(src0);
-    const int nc = src0->ne[0];
-    const int nr = src0->ne[1];
-    const int nz = n/nr;
-
-    ANET_ASSERT( dst->nb[0] == sizeof(float));
-    ANET_ASSERT(src0->nb[0] == sizeof(float));
-
-    for (int k = 0; k < nz; k++) {
-        for (int j = ith; j < nr; j += nth) {
-            for (int i = n_past; i < nc; i++) {
-                if (i > n_past + j) {
-                    *(float *)((char *) dst->data + k*dst->nb[2] + j*dst->nb[1] + i*dst->nb[0]) = value;
-                }
-            }
-        }
-    }
-}
-
-void anet_compute_forward_diag_mask_inf(
-        const anet_compute_params * params,
-        anet_tensor * dst) {
-
-    const anet_tensor * src0 = dst->src[0];
-
-    switch (src0->type) {
-        case ANET_TYPE_F32:
-            {
-                anet_compute_forward_diag_mask_f32(params, dst, -INFINITY);
-            } break;
-        default:
-            {
-                ANET_ABORT("fatal error");
-            }
-    }
-}
-
-void anet_compute_forward_diag_mask_zero(
-        const anet_compute_params * params,
-        anet_tensor * dst) {
-
-    const anet_tensor * src0 = dst->src[0];
-
-    switch (src0->type) {
-        case ANET_TYPE_F32:
-            {
-                anet_compute_forward_diag_mask_f32(params, dst, 0);
+                anet_compute_forward_diag_t<uint16_t>(params, dst);
             } break;
         default:
             {
@@ -5487,8 +6002,6 @@ static void anet_compute_forward_soft_max_f32(
     const float m0 = powf(2.0f, -(max_bias       ) / n_head_log2);
     const float m1 = powf(2.0f, -(max_bias / 2.0f) / n_head_log2);
 
-    float * wp = (float *) params->wdata + (ne00 + CACHE_LINE_SIZE_F32) * ith;
-
     const bool use_f16 = (src1 && src1->type == ANET_TYPE_F16);
 
     // sinks
@@ -5512,36 +6025,67 @@ static void anet_compute_forward_soft_max_f32(
                 anet_fp16_t * mp_f16 = src1 ? (anet_fp16_t *)((char *) src1->data + i11*nb11 + i12*nb12 + i13*nb13) : NULL;
                 float       * mp_f32 = src1 ? (float       *)((char *) src1->data + i11*nb11 + i12*nb12 + i13*nb13) : NULL;
 
-                anet_vec_cpy_f32  (ne00, wp, sp);
-                anet_vec_scale_f32(ne00, wp, scale);
+                // scale src0 and add the mask/ALiBi bias straight into dst, saving the per-thread workspace and one to two sweeps per row.
                 if (mp_f32) {
                     if (use_f16) {
+                        // f16 mask: f16->f32 blocks SIMD, keep scalar
+                        // one expression: two statements store dp[i] twice
                         for (int i = 0; i < ne00; ++i) {
-                            wp[i] += slope*ANET_CPU_FP16_TO_FP32(mp_f16[i]);
+                            dp[i] = sp[i]*scale + slope*ANET_CPU_FP16_TO_FP32(mp_f16[i]);
                         }
                     } else {
-                        for (int i = 0; i < ne00; ++i) {
-                            wp[i] += slope*mp_f32[i];
+#if defined(ANET_SIMD)
+                        // f32 mask: one vectorized scale + mask pass
+#if defined(__ARM_FEATURE_SVE)
+                        const int f32_epr  = svcntw();
+                        const int f32_arr  = 2;
+                        const int f32_step = f32_epr * f32_arr;
+#else
+                        const int f32_epr  = ANET_F32_EPR;
+                        const int f32_arr  = ANET_F32_ARR;
+                        const int f32_step = ANET_F32_STEP;
+#endif
+                        const int np = (ne00 / f32_step) * f32_step;
+                        const ANET_F32_VEC vscale = ANET_F32_VEC_SET1(scale);
+                        const ANET_F32_VEC vslope = ANET_F32_VEC_SET1(slope);
+                        for (int i = 0; i < np; i += f32_step) {
+                            for (int j = 0; j < f32_arr; j++) {
+                                ANET_F32_VEC va = ANET_F32_VEC_LOAD(sp + i + j*f32_epr);
+                                va = ANET_F32_VEC_MUL(va, vscale);
+                                ANET_F32_VEC vm = ANET_F32_VEC_LOAD(mp_f32 + i + j*f32_epr);
+                                va = ANET_F32_VEC_FMA(va, vm, vslope);
+                                ANET_F32_VEC_STORE(dp + i + j*f32_epr, va);
+                            }
                         }
+                        for (int i = np; i < ne00; ++i) {
+                            dp[i] = sp[i]*scale + slope*mp_f32[i];
+                        }
+#else
+                        for (int i = 0; i < ne00; ++i) {
+                            dp[i] = sp[i]*scale + slope*mp_f32[i];
+                        }
+#endif
                     }
+                } else {
+                    anet_vec_mad1_f32(ne00, dp, sp, scale, 0.0f);
                 }
 
 #ifndef NDEBUG
                 for (int i = 0; i < ne00; ++i) {
-                    //printf("p[%d] = %f\n", i, p[i]);
-                    assert(!isnan(wp[i]));
+                    assert(!isnan(dp[i]));
                 }
 #endif // NDEBUG
 
                 float max = -INFINITY;
-                anet_vec_max_f32(ne00, &max, wp);
+                anet_vec_max_f32(ne00, &max, dp);
 
                 // if we have sinks, make a correction as if they were included in the softmax
                 if (sk) {
                     max = MAX(max, sk[i02]);
                 }
 
-                anet_float sum = anet_vec_soft_max_f32(ne00, dp, wp, max);
+                // y == x is safe: each output only depends on the scalar max
+                anet_float sum = anet_vec_soft_max_f32(ne00, dp, dp, max);
                 assert(sum > 0.0);
 
                 if (sk) {
@@ -5652,11 +6196,10 @@ static void anet_compute_forward_soft_max_ext_back_f32(
 
         // linear runtime, no additional memory
         float dot_y_dy = 0;
-        anet_vec_dot_f32  (nc, &dot_y_dy, 0, y, 0, dy, 0, 1);
-        anet_vec_cpy_f32  (nc, dx, dy);
-        anet_vec_acc1_f32 (nc, dx, -dot_y_dy);
-        anet_vec_mul_f32  (nc, dx, dx, y);
-        anet_vec_scale_f32(nc, dx, scale);
+        anet_vec_dot_f32(nc, &dot_y_dy, 0, y, 0, dy, 0, 1);
+        for (int i = 0; i < nc; i++) {
+            dx[i] = scale * (dy[i] - dot_y_dy) * y[i];
+        }
 
 #ifndef NDEBUG
         for (int i = 0; i < nc; ++i) {
@@ -5704,18 +6247,18 @@ static void anet_compute_forward_clamp_f32(
     const int n  = anet_nrows(src0);
     const int nc = src0->ne[0];
 
-    const size_t nb00 = src0->nb[0];
-    const size_t nb01 = src0->nb[1];
-
-    const size_t nb0 = dst->nb[0];
-    const size_t nb1 = dst->nb[1];
+    ANET_TENSOR_UNARY_OP_LOCALS
 
     ANET_ASSERT( nb0 == sizeof(float));
     ANET_ASSERT(nb00 == sizeof(float));
 
     for (int j = ith; j < n; j += nth) {
-        float * dst_ptr  = (float *) ((char *)  dst->data + j*nb1);
-        float * src0_ptr = (float *) ((char *) src0->data + j*nb01);
+        const int64_t i1 = j % ne01;
+        const int64_t i2 = (j / ne01) % ne02;
+        const int64_t i3 = j / (ne01*ne02);
+
+        float * dst_ptr  = (float *) ((char *)  dst->data + i1*nb1  + i2*nb2  + i3*nb3);
+        float * src0_ptr = (float *) ((char *) src0->data + i1*nb01 + i2*nb02 + i3*nb03);
 
         for (int i = 0; i < nc; i++) {
             dst_ptr[i] = MAX(MIN(src0_ptr[i], max), min);
@@ -5723,7 +6266,8 @@ static void anet_compute_forward_clamp_f32(
     }
 }
 
-static void anet_compute_forward_clamp_f16(
+template <typename T>
+static void anet_compute_forward_clamp_half(
     const anet_compute_params * params,
     anet_tensor * dst) {
 
@@ -5740,22 +6284,22 @@ static void anet_compute_forward_clamp_f16(
     const int n  = anet_nrows(src0);
     const int nc = src0->ne[0];
 
-    const size_t nb00 = src0->nb[0];
-    const size_t nb01 = src0->nb[1];
+    ANET_TENSOR_UNARY_OP_LOCALS
 
-    const size_t nb0 = dst->nb[0];
-    const size_t nb1 = dst->nb[1];
-
-    ANET_ASSERT( nb0 == sizeof(anet_fp16_t));
-    ANET_ASSERT(nb00 == sizeof(anet_fp16_t));
+    ANET_ASSERT( nb0 == sizeof(T));
+    ANET_ASSERT(nb00 == sizeof(T));
 
     for (int j = ith; j < n; j += nth) {
-        anet_fp16_t * dst_ptr  = (anet_fp16_t *) ((char *)  dst->data + j*nb1);
-        anet_fp16_t * src0_ptr = (anet_fp16_t *) ((char *) src0->data + j*nb01);
+        const int64_t i1 = j % ne01;
+        const int64_t i2 = (j / ne01) % ne02;
+        const int64_t i3 = j / (ne01*ne02);
+
+        T * dst_ptr  = (T *) ((char *)  dst->data + i1*nb1  + i2*nb2  + i3*nb3);
+        T * src0_ptr = (T *) ((char *) src0->data + i1*nb01 + i2*nb02 + i3*nb03);
 
         for (int i = 0; i < nc; i++) {
-            float v = ANET_CPU_FP16_TO_FP32(src0_ptr[i]);
-            dst_ptr[i] = ANET_CPU_FP32_TO_FP16(MAX(MIN(v, max), min));
+            float v = type_conversion_table<T>::to_f32(src0_ptr[i]);
+            dst_ptr[i] = type_conversion_table<T>::from_f32(MAX(MIN(v, max), min));
         }
     }
 }
@@ -5773,9 +6317,12 @@ void anet_compute_forward_clamp(
             } break;
         case ANET_TYPE_F16:
             {
-                anet_compute_forward_clamp_f16(params, dst);
+                anet_compute_forward_clamp_half<anet_fp16_t>(params, dst);
             } break;
         case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_clamp_half<anet_bf16_t>(params, dst);
+            } break;
         case ANET_TYPE_Q1_0:
         case ANET_TYPE_Q2_0:
         case ANET_TYPE_Q4_0:
@@ -5786,6 +6333,7 @@ void anet_compute_forward_clamp(
         case ANET_TYPE_Q8_1:
         case ANET_TYPE_MXFP4:
         case ANET_TYPE_NVFP4:
+        case ANET_TYPE_F8_E4M3:
         case ANET_TYPE_Q2_K:
         case ANET_TYPE_Q3_K:
         case ANET_TYPE_Q4_K:
@@ -5793,6 +6341,7 @@ void anet_compute_forward_clamp(
         case ANET_TYPE_Q6_K:
         case ANET_TYPE_TQ1_0:
         case ANET_TYPE_TQ2_0:
+        case ANET_TYPE_PTQ1_0:
         case ANET_TYPE_IQ2_XXS:
         case ANET_TYPE_IQ2_XS:
         case ANET_TYPE_IQ3_XXS:
@@ -5822,7 +6371,6 @@ static float rope_yarn_ramp(const float low, const float high, const int i0) {
     return 1 - MIN(1, MAX(0, y));
 }
 
-// YaRN algorithm
 static void rope_yarn(
     float theta_extrap, float freq_scale, float corr_dims[2], int64_t i0, float ext_factor, float mscale,
     float * cos_theta, float * sin_theta) {
@@ -5944,7 +6492,7 @@ static void rotate_pairs(const int64_t n, const int64_t n_offset, const float * 
   }
 }
 
-template<typename T> //float or anet_fp16_t
+template<typename T> //float, anet_fp16_t or anet_bf16_t
 static void anet_compute_forward_rope_flt(
         const anet_compute_params * params,
         anet_tensor * dst,
@@ -5954,7 +6502,7 @@ static void anet_compute_forward_rope_flt(
     const anet_tensor * src1 = dst->src[1];
     const anet_tensor * src2 = dst->src[2];
 
-    ANET_ASSERT(src0->type == ANET_TYPE_F32 || src0->type == ANET_TYPE_F16);
+    ANET_ASSERT(src0->type == ANET_TYPE_F32 || src0->type == ANET_TYPE_F16 || src0->type == ANET_TYPE_BF16);
     ANET_ASSERT(src1->type == ANET_TYPE_I32);
 
     float freq_base, freq_scale, ext_factor, attn_factor, beta_fast, beta_slow;
@@ -5963,8 +6511,8 @@ static void anet_compute_forward_rope_flt(
     //const int n_past     = ((int32_t *) dst->op_params)[0];
     const int n_dims     = ((int32_t *) dst->op_params)[1];
     const int mode       = ((int32_t *) dst->op_params)[2];
-    //const int n_ctx      = ((int32_t *) dst->op_params)[3];
     const int n_ctx_orig = ((int32_t *) dst->op_params)[4];
+    const bool truncate = anet_rope_get_truncate(dst);
 
     memcpy(&freq_base,   (int32_t *) dst->op_params +  5, sizeof(float));
     memcpy(&freq_scale,  (int32_t *) dst->op_params +  6, sizeof(float));
@@ -5973,6 +6521,8 @@ static void anet_compute_forward_rope_flt(
     memcpy(&beta_fast,   (int32_t *) dst->op_params +  9, sizeof(float));
     memcpy(&beta_slow,   (int32_t *) dst->op_params + 10, sizeof(float));
     memcpy(&sections,    (int32_t *) dst->op_params + 11, sizeof(int)*4);
+
+    const int n_offs = ((int32_t *) dst->op_params)[15];
 
     ANET_TENSOR_UNARY_OP_LOCALS
 
@@ -5990,6 +6540,10 @@ static void anet_compute_forward_rope_flt(
     ANET_ASSERT(n_dims <= ne0);
     ANET_ASSERT(n_dims % 2 == 0);
 
+    ANET_ASSERT(n_offs >= 0);
+    ANET_ASSERT(n_offs % 2 == 0);
+    ANET_ASSERT(n_offs + n_dims <= ne0);
+
     // rows per thread
     const int dr = (nr + nth - 1)/nth;
 
@@ -6003,7 +6557,7 @@ static void anet_compute_forward_rope_flt(
     const float theta_scale = powf(freq_base, -2.0f/n_dims);
 
     float corr_dims[2];
-    anet_rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow, corr_dims);
+    anet_rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow, truncate, corr_dims);
 
     const bool is_imrope = mode == ANET_ROPE_TYPE_IMROPE; // qwen3vl apply interleaved mrope
     const bool mrope_used = mode & ANET_ROPE_TYPE_MROPE;  // anet_rope_multi, note: also true for vision (24 & 8 == true) and for imrope
@@ -6015,6 +6569,7 @@ static void anet_compute_forward_rope_flt(
 
     if (is_vision) {
         ANET_ASSERT(n_dims == ne0/2);
+        ANET_ASSERT(n_offs == 0);
     }
 
     const float * freq_factors = NULL;
@@ -6063,12 +6618,12 @@ static void anet_compute_forward_rope_flt(
 
                 switch (mode) {
                     case ANET_ROPE_TYPE_NORMAL:
-                        rotate_pairs<T>(n_dims, 1, cache, src, dst_data, 1);
+                        rotate_pairs<T>(n_dims, 1, cache, src + n_offs, dst_data + n_offs, 1);
                         break;
                     case ANET_ROPE_TYPE_NEOX:
                     case ANET_ROPE_TYPE_MROPE:
                     case ANET_ROPE_TYPE_IMROPE:
-                        rotate_pairs<T>(n_dims, n_dims/2, cache, src, dst_data);
+                        rotate_pairs<T>(n_dims, n_dims/2, cache, src + n_offs, dst_data + n_offs);
                         break;
                     case ANET_ROPE_TYPE_VISION:
                         rotate_pairs<T>(ne0, n_dims, cache, src, dst_data);
@@ -6079,7 +6634,11 @@ static void anet_compute_forward_rope_flt(
 
                 if (!is_vision) {
                     // fill the remain channels with data from src tensor
-                    for (int64_t i0 = n_dims; i0 < ne0; i0 += 2) {
+                    for (int64_t i0 = 0; i0 < ne0; i0 += 2) {
+                        if (i0 == n_offs) {
+                            i0 += n_dims - 2; // skip the rotated channels
+                            continue;
+                        }
                         const T * const src = (T *)((char *) src0->data + i3*nb03 + i2*nb02 + i1*nb01 + i0*nb00);
                         T * dst_data  = (T *)((char *)  dst->data + i3*nb3  + i2*nb2  + i1*nb1  + i0*nb0);
 
@@ -6102,6 +6661,10 @@ void anet_compute_forward_rope(
         case ANET_TYPE_F16:
             {
                 anet_compute_forward_rope_flt<anet_fp16_t>(params, dst, true);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_rope_flt<anet_bf16_t>(params, dst, true);
             } break;
         case ANET_TYPE_F32:
             {
@@ -6126,6 +6689,10 @@ void anet_compute_forward_rope_back(
         case ANET_TYPE_F16:
             {
                 anet_compute_forward_rope_flt<anet_fp16_t>(params, dst, false);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_rope_flt<anet_bf16_t>(params, dst, false);
             } break;
         case ANET_TYPE_F32:
             {
@@ -6156,17 +6723,28 @@ static void anet_compute_forward_conv_transpose_1d_f16_f32(
     const int ith = params->ith;
     const int nth = params->nth;
 
-    const int nk = ne00*ne01*ne02;
-
     ANET_ASSERT(nb00 == sizeof(anet_fp16_t));
     ANET_ASSERT(nb10 == sizeof(float));
 
     if (ith == 0) {
         memset(params->wdata, 0, params->wsize);
 
+        // permute source data (src1) from (L x Cin) to (Cin x L)
+        {
+            float * const wdata = (float *) params->wdata + 0;
+            float * dst_data = wdata;
+
+            for (int64_t i11 = 0; i11 < ne11; i11++) {
+                const float * const src = (float *)((char *) src1->data + i11*nb11);
+                for (int64_t i10 = 0; i10 < ne10; i10++) {
+                    dst_data[i10*ne11 + i11] = src[i10];
+                }
+            }
+        }
+
         // permute kernel data (src0) from (K x Cout x Cin) to (Cin x K x Cout)
         {
-            anet_fp16_t * const wdata = (anet_fp16_t *) params->wdata + 0;
+            anet_fp16_t * const wdata = (anet_fp16_t *)((char *) params->wdata + ne10*ne11*sizeof(float));
 
             for (int64_t i02 = 0; i02 < ne02; i02++) {
                 for (int64_t i01 = 0; i01 < ne01; i01++) {
@@ -6175,19 +6753,6 @@ static void anet_compute_forward_conv_transpose_1d_f16_f32(
                     for (int64_t i00 = 0; i00 < ne00; i00++) {
                         dst_data[i00*ne02 + i02] = src[i00];
                     }
-                }
-            }
-        }
-
-        // permute source data (src1) from (L x Cin) to (Cin x L)
-        {
-            anet_fp16_t * const wdata = (anet_fp16_t *) params->wdata + nk;
-            anet_fp16_t * dst_data = wdata;
-
-            for (int64_t i11 = 0; i11 < ne11; i11++) {
-                const float * const src = (float *)((char *) src1->data + i11*nb11);
-                for (int64_t i10 = 0; i10 < ne10; i10++) {
-                    dst_data[i10*ne11 + i11] = ANET_CPU_FP32_TO_FP16(src[i10]);
                 }
             }
         }
@@ -6209,19 +6774,19 @@ static void anet_compute_forward_conv_transpose_1d_f16_f32(
     const int ir0 = dr*ith;
     const int ir1 = MIN(ir0 + dr, nr);
 
-    anet_fp16_t * const wdata     = (anet_fp16_t *) params->wdata + 0;
-    anet_fp16_t * const wdata_src = wdata + nk;
+    float * const wdata_src = (float *) params->wdata + 0;
+    anet_fp16_t * const wdata_kernel = (anet_fp16_t *)((char *) params->wdata + ne10*ne11*sizeof(float));
 
     for (int i1 = ir0; i1 < ir1; i1++) {
         float * dst_data = (float *)((char *) dst->data + i1*nb1);
-        anet_fp16_t * wdata_kernel = wdata + i1*ne02*ne00;
+        anet_fp16_t * wdata_kernel_row = wdata_kernel + i1*ne02*ne00;
         for (int i10 = 0; i10 < ne10; i10++) {
             const int i1n = i10*ne11;
             for (int i00 = 0; i00 < ne00; i00++) {
                 float v = 0;
-                anet_vec_dot_f16(ne02, &v, 0,
-                        (anet_fp16_t *)    wdata_src + i1n, 0,
-                        (anet_fp16_t *) wdata_kernel + i00*ne02, 0, 1);
+                anet_vec_dot_f16_f32(ne02, &v, 0,
+                        wdata_kernel_row + i00*ne02, 0,
+                        wdata_src + i1n, 0, 1);
                 dst_data[i10*s0 + i00] += v;
             }
         }
@@ -6338,19 +6903,17 @@ void anet_compute_forward_conv_transpose_1d(
     }
 }
 
-// anet_compute_forward_im2col_f32
+// anet_compute_forward_im2col_impl
 // src0: kernel [OC, IC, KH, KW]
-// src1: image [N, IC, IH, IW]
-// dst:  result [N, OH, OW, IC*KH*KW]
-static void anet_compute_forward_im2col_f32(
+// src1: image [N, IC, IH, IW], elements read as TSRC
+// dst:  result [N, OH, OW, IC*KH*KW], elements written as TDST
+template <typename TSRC, typename TDST>
+static void anet_compute_forward_im2col_impl(
         const anet_compute_params * params,
               anet_tensor * dst) {
 
     const anet_tensor * src0 = dst->src[0];
     const anet_tensor * src1 = dst->src[1];
-
-    ANET_ASSERT(src1->type == ANET_TYPE_F32);
-    ANET_ASSERT( dst->type == ANET_TYPE_F32);
 
     ANET_TENSOR_BINARY_OP_LOCALS;
 
@@ -6379,11 +6942,11 @@ static void anet_compute_forward_im2col_f32(
     int ofs0 = is_2D ? nb13 : nb12;
     int ofs1 = is_2D ? nb12 : nb11;
 
-    ANET_ASSERT(nb10 == sizeof(float));
+    ANET_ASSERT(nb10 == sizeof(TSRC));
 
     // im2col: [N, IC, IH, IW] => [N, OH, OW, IC*KH*KW]
     {
-        float * const wdata = (float *) dst->data;
+        TDST * const wdata = (TDST *) dst->data;
 
         for (int64_t in = 0; in < N; in++) {
             for (int64_t ioh = 0; ioh < OH; ioh++) { // 1
@@ -6391,8 +6954,8 @@ static void anet_compute_forward_im2col_f32(
                     for (int64_t iic = ith; iic < IC; iic += nth) {
 
                         // micro kernel
-                        float * dst_data = wdata + (in*OH*OW + ioh*OW + iow)*(IC*KH*KW); // [IC, KH, KW]
-                        const float * const src_data = (float *)((char *) src1->data + in*ofs0 + iic*ofs1); // [IH, IW]
+                        TDST * dst_data = wdata + (in*OH*OW + ioh*OW + iow)*(IC*KH*KW); // [IC, KH, KW]
+                        const TSRC * const src_data = (const TSRC *)((char *) src1->data + in*ofs0 + iic*ofs1); // [IH, IW]
 
                         for (int64_t ikh = 0; ikh < KH; ikh++) {  // 1
                             for (int64_t ikw = 0; ikw < KW; ikw++) {
@@ -6400,93 +6963,17 @@ static void anet_compute_forward_im2col_f32(
                                 const int64_t iih = ioh*s1 + ikh*d1 - p1;
 
                                 if (iih < 0 || iih >= IH || iiw < 0 || iiw >= IW) {
-                                    dst_data[iic*(KH*KW) + ikh*KW + ikw] = 0;
+                                    dst_data[iic*(KH*KW) + ikh*KW + ikw] = TDST();
                                 } else {
-                                    dst_data[iic*(KH*KW) + ikh*KW + ikw] = (src_data[iih*IW + iiw]);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-
-// anet_compute_forward_im2col_f16
-// src0: kernel [OC, IC, KH, KW]
-// src1: image [N, IC, IH, IW]
-// dst:  result [N, OH, OW, IC*KH*KW]
-static void anet_compute_forward_im2col_f16(
-        const anet_compute_params * params,
-              anet_tensor * dst) {
-
-    const anet_tensor * src0 = dst->src[0];
-    const anet_tensor * src1 = dst->src[1];
-
-    ANET_ASSERT(src1->type == ANET_TYPE_F16 || src1->type == ANET_TYPE_F32);
-    ANET_ASSERT( dst->type == ANET_TYPE_F16);
-
-    ANET_TENSOR_BINARY_OP_LOCALS;
-
-    const int32_t s0 = ((const int32_t *)(dst->op_params))[0];
-    const int32_t s1 = ((const int32_t *)(dst->op_params))[1];
-    const int32_t p0 = ((const int32_t *)(dst->op_params))[2];
-    const int32_t p1 = ((const int32_t *)(dst->op_params))[3];
-    const int32_t d0 = ((const int32_t *)(dst->op_params))[4];
-    const int32_t d1 = ((const int32_t *)(dst->op_params))[5];
-    const bool is_2D = ((const int32_t *)(dst->op_params))[6] == 1;
-
-    const int ith = params->ith;
-    const int nth = params->nth;
-
-    const int64_t N  = is_2D ? ne13 : ne12;
-    const int64_t IC = is_2D ? ne12 : ne11;
-    const int64_t IH = is_2D ? ne11 : 1;
-    const int64_t IW = ne10;
-
-    const int64_t KH = is_2D ? ne01 : 1;
-    const int64_t KW = ne00;
-
-    const int64_t OH = is_2D ? ne2 : 1;
-    const int64_t OW = ne1;
-
-    int ofs0 = is_2D ? nb13 : nb12;
-    int ofs1 = is_2D ? nb12 : nb11;
-
-    ANET_ASSERT(nb10 == anet_type_size(src1->type));
-
-    // im2col: [N, IC, IH, IW] => [N, OH, OW, IC*KH*KW]
-    {
-        anet_fp16_t * const wdata = (anet_fp16_t *) dst->data;
-
-        for (int64_t in = 0; in < N; in++) {
-            for (int64_t ioh = 0; ioh < OH; ioh++) { // 1
-                for (int64_t iow = 0; iow < OW; iow++) {
-                    for (int64_t iic = ith; iic < IC; iic += nth) {
-
-                        // micro kernel
-                        anet_fp16_t * dst_data = wdata + (in*OH*OW + ioh*OW + iow)*(IC*KH*KW); // [IC, KH, KW]
-                        const float * const src_data_f32 = src1->type == ANET_TYPE_F32
-                            ? (const float *)((const char *) src1->data + in*ofs0 + iic*ofs1)
-                            : nullptr; // [IH, IW]
-                        const anet_fp16_t * const src_data_f16 = src1->type == ANET_TYPE_F16
-                            ? (const anet_fp16_t *)((const char *) src1->data + in*ofs0 + iic*ofs1)
-                            : nullptr; // [IH, IW]
-
-                        for (int64_t ikh = 0; ikh < KH; ikh++) {  // 1
-                            for (int64_t ikw = 0; ikw < KW; ikw++) {
-                                const int64_t iiw = iow*s0 + ikw*d0 - p0;
-                                const int64_t iih = ioh*s1 + ikh*d1 - p1;
-
-                                if (iih < 0 || iih >= IH || iiw < 0 || iiw >= IW) {
-                                    dst_data[iic*(KH*KW) + ikh*KW + ikw] = 0;
-                                } else {
-                                    if (src_data_f32 != nullptr) {
-                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = ANET_CPU_FP32_TO_FP16(src_data_f32[iih*IW + iiw]);
+                                    if constexpr (std::is_same_v<TSRC, TDST>) {
+                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = src_data[iih*IW + iiw];
+                                    } else if constexpr (std::is_same_v<TSRC, float> && std::is_same_v<TDST, anet_fp16_t>) {
+                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = ANET_CPU_FP32_TO_FP16(src_data[iih*IW + iiw]);
+                                    } else if constexpr (std::is_same_v<TSRC, float> && std::is_same_v<TDST, anet_bf16_t>) {
+                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = ANET_FP32_TO_BF16(src_data[iih*IW + iiw]);
                                     } else {
-                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = src_data_f16[iih*IW + iiw];
+                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = type_conversion_table<TDST>::from_f32(
+                                            type_conversion_table<TSRC>::to_f32(src_data[iih*IW + iiw]));
                                     }
                                 }
                             }
@@ -6501,14 +6988,27 @@ static void anet_compute_forward_im2col_f16(
 void anet_compute_forward_im2col(
         const anet_compute_params * params,
               anet_tensor * dst) {
+    const enum anet_type src1_type = dst->src[1]->type;
+
     switch (dst->type) {
-        case ANET_TYPE_F16:
-            {
-                anet_compute_forward_im2col_f16(params, dst);
-            } break;
         case ANET_TYPE_F32:
             {
-                anet_compute_forward_im2col_f32(params, dst);
+                ANET_ASSERT(src1_type == ANET_TYPE_F32);
+                anet_compute_forward_im2col_impl<float, float>(params, dst);
+            } break;
+        case ANET_TYPE_F16:
+            {
+                if (src1_type == ANET_TYPE_F16) {
+                    anet_compute_forward_im2col_impl<anet_fp16_t, anet_fp16_t>(params, dst);
+                } else {
+                    ANET_ASSERT(src1_type == ANET_TYPE_F32);
+                    anet_compute_forward_im2col_impl<float, anet_fp16_t>(params, dst);
+                }
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                ANET_ASSERT(src1_type == ANET_TYPE_F32);
+                anet_compute_forward_im2col_impl<float, anet_bf16_t>(params, dst);
             } break;
         default:
             {
@@ -6814,29 +7314,30 @@ void anet_compute_forward_im2col_3d(
     }
 }
 
-static void anet_call_mul_mat(anet_type type, const anet_compute_params * params, int64_t m, int64_t n, int64_t k,
+static void anet_call_mul_mat(anet_type src0_type, anet_type src1_type, const anet_compute_params * params, int64_t m, int64_t n, int64_t k,
                               void * a, void * b, float * c) {
-    const anet_type_traits * traits = anet_get_type_traits(type);
+    const anet_type_traits * traits0 = anet_get_type_traits(src0_type);
+    const anet_type_traits * traits1 = anet_get_type_traits(src1_type);
     struct anet_tensor src1 = {};
-    src1.type  = type;
+    src1.type  = src1_type;
     src1.ne[0] = k;
     src1.ne[1] = m;
     src1.ne[2] = 1;
     src1.ne[3] = 1;
-    src1.nb[0] = traits->type_size;
-    src1.nb[1] = k * traits->type_size;
+    src1.nb[0] = traits1->type_size;
+    src1.nb[1] = k * traits1->type_size;
     src1.nb[2] = src1.nb[1];
     src1.nb[3] = src1.nb[2];
     src1.data  = a;
 
     struct anet_tensor src0 = {};
-    src0.type  = type;
+    src0.type  = src0_type;
     src0.ne[0] = k;
     src0.ne[1] = n;
     src0.ne[2] = 1;
     src0.ne[3] = 1;
-    src0.nb[0] = traits->type_size;
-    src0.nb[1] = k * traits->type_size;
+    src0.nb[0] = traits0->type_size;
+    src0.nb[1] = k * traits0->type_size;
     src0.nb[2] = src0.nb[1];
     src0.nb[3] = src0.nb[2];
     src0.data  = b;
@@ -6858,7 +7359,7 @@ static void anet_call_mul_mat(anet_type type, const anet_compute_params * params
 }
 
 static inline int64_t anet_wrap_around(int64_t coord, int64_t size) {
-    return (coord  + size) % size; // adding size avoids negative number weirdness
+    return ((coord % size) + size) % size;
 }
 
 // anet_compute_forward_col2im_1d
@@ -6946,8 +7447,6 @@ static void anet_compute_forward_conv_2d_impl(const anet_compute_params * params
     ANET_ASSERT(kernel_type == ANET_TYPE_F16 || kernel_type == ANET_TYPE_F32);
     ANET_ASSERT(kernel->type == kernel_type);
 
-    const anet_type_traits * traits = anet_get_type_traits(kernel_type);
-
     const int32_t stride_x   = dst->op_params[0];
     const int32_t stride_y   = dst->op_params[1];
     const int32_t pad_x      = dst->op_params[2];
@@ -6973,7 +7472,7 @@ static void anet_compute_forward_conv_2d_impl(const anet_compute_params * params
     const int64_t knl_n           = knl_w * knl_h * c_in;
     const int64_t patch_total     = dst->ne[3] * dst_w * dst_h;
 
-    const int64_t space_per_patch   = knl_n * traits->type_size + c_out * sizeof(float);
+    const int64_t space_per_patch   = knl_n * sizeof(float) + c_out * sizeof(float);
     const int64_t batch_size        = params->wsize / space_per_patch;
     const int64_t patches_per_batch = batch_size > 8 ? (batch_size / 8) * 8 : batch_size;
     const int64_t batch_n           = (patch_total + patches_per_batch - 1) / patches_per_batch;
@@ -7000,7 +7499,7 @@ static void anet_compute_forward_conv_2d_impl(const anet_compute_params * params
             const int64_t  src_y       =  p % dst_w;
 
             const float * src_base = (const float *)((const char *)src_data + batch_n * src->nb[3]);
-            char *        dst_row  = (char *) tmp + (p % patches_per_batch) * knl_n * traits->type_size;
+            float *       dst_row  = (float *) tmp + (p % patches_per_batch) * knl_n;
 
             for (int64_t ic = 0; ic < c_in; ++ic) {
                 for (int64_t ky = 0; ky < knl_h; ++ky) {
@@ -7018,12 +7517,7 @@ static void anet_compute_forward_conv_2d_impl(const anet_compute_params * params
                             src_val               = *src_ptr;
                         }
 
-                        char * element_ptr = dst_row + dst_idx * traits->type_size;
-                        if (kernel_type == ANET_TYPE_F32) {
-                            *(float *) element_ptr = src_val;
-                        } else if (kernel_type == ANET_TYPE_F16) {
-                            *(anet_fp16_t *) element_ptr = ANET_CPU_FP32_TO_FP16(src_val);
-                        }
+                        dst_row[dst_idx] = src_val;
                     }
                 }
             }
@@ -7031,12 +7525,12 @@ static void anet_compute_forward_conv_2d_impl(const anet_compute_params * params
 
         anet_barrier(params->threadpool);
 
-        float * gemm_output = (float *) ((char *) tmp + patches_per_batch * knl_n * traits->type_size);
+        float * gemm_output = (float *) ((char *) tmp + patches_per_batch * knl_n * sizeof(float));
 
         ANET_ASSERT(gemm_output + patch_n * c_out <= (float*)tmp + params->wsize);
 
         // GEMM: patches[patch_n, knl_n] × kernel[knl_n, c_out] = output[patch_n, c_out]
-        anet_call_mul_mat(kernel_type, params, patch_n, c_out, knl_n, tmp, knl_data, gemm_output);
+        anet_call_mul_mat(kernel_type, ANET_TYPE_F32, params, patch_n, c_out, knl_n, tmp, knl_data, gemm_output);
 
         anet_barrier(params->threadpool);
 
@@ -7083,8 +7577,6 @@ static void anet_compute_forward_conv_3d_impl(const anet_compute_params * params
     ANET_ASSERT(kernel_type == ANET_TYPE_F16 || kernel_type == ANET_TYPE_F32);
     ANET_ASSERT(kernel->type == kernel_type);
 
-    const anet_type_traits * traits = anet_get_type_traits(kernel_type);
-
     const int32_t s0 = dst->op_params[0];
     const int32_t s1 = dst->op_params[1];
     const int32_t s2 = dst->op_params[2];
@@ -7116,7 +7608,7 @@ static void anet_compute_forward_conv_3d_impl(const anet_compute_params * params
     const int64_t knl_n_total       = knl_n_per_channel * c;
     const int64_t patch_total       = n * dst_w * dst_h * dst_d;
 
-    const int64_t space_per_patch   = knl_n_total * traits->type_size + oc * sizeof(float);
+    const int64_t space_per_patch   = knl_n_total * sizeof(float) + oc * sizeof(float);
     const int64_t batch_size        = params->wsize / space_per_patch;
     const int64_t patches_per_batch = batch_size > 8 ? (batch_size / 8) * 8 : batch_size;
     const int64_t batch_n           = (patch_total + patches_per_batch - 1) / patches_per_batch;
@@ -7142,7 +7634,7 @@ static void anet_compute_forward_conv_3d_impl(const anet_compute_params * params
             const int64_t dst_y      = p_in_depth / dst_w;
             const int64_t dst_x      = p_in_depth % dst_w;
 
-            char * dst_row = (char *) tmp + (p % patches_per_batch) * knl_n_total * traits->type_size;
+            float * dst_row = (float *) tmp + (p % patches_per_batch) * knl_n_total;
 
             for (int64_t ic = 0; ic < c; ++ic) {
                 for (int64_t kz = 0; kz < knl_d; ++kz) {
@@ -7163,12 +7655,7 @@ static void anet_compute_forward_conv_3d_impl(const anet_compute_params * params
                                 src_val = *src_ptr;
                             }
 
-                            char * element_ptr = dst_row + dst_idx * traits->type_size;
-                            if (kernel_type == ANET_TYPE_F32) {
-                                *(float *)element_ptr = src_val;
-                            } else if (kernel_type == ANET_TYPE_F16) {
-                                *(anet_fp16_t *)element_ptr = ANET_CPU_FP32_TO_FP16(src_val);
-                            }
+                            dst_row[dst_idx] = src_val;
                         }
                     }
                 }
@@ -7177,8 +7664,8 @@ static void anet_compute_forward_conv_3d_impl(const anet_compute_params * params
 
         anet_barrier(params->threadpool);
 
-        float * gemm_output = (float *) ((char *) tmp + patches_per_batch * knl_n_total * traits->type_size);
-        anet_call_mul_mat(kernel_type, params, patch_n_in_batch, oc, knl_n_total, tmp, knl_data, gemm_output);
+        float * gemm_output = (float *) ((char *) tmp + patches_per_batch * knl_n_total * sizeof(float));
+        anet_call_mul_mat(kernel_type, ANET_TYPE_F32, params, patch_n_in_batch, oc, knl_n_total, tmp, knl_data, gemm_output);
 
         anet_barrier(params->threadpool);
 
@@ -7230,7 +7717,7 @@ static void anet_compute_forward_conv_transpose_2d_impl(
     const int ith = params->ith;
     const int nth = params->nth;
 
-    const int nk = ne00*ne01*ne02*ne03;
+    const int nsrc = ne10*ne11*ne12*ne13;
 
     ANET_ASSERT(nb00 == anet_type_size(src0->type));
     ANET_ASSERT(nb10 == sizeof(float));
@@ -7238,9 +7725,26 @@ static void anet_compute_forward_conv_transpose_2d_impl(
     if (ith == 0) {
         memset(params->wdata, 0, params->wsize);
 
+        // permute source data (src1) from (Sw x Sh x Cin) to (Cin x Sw x Sh), for all batches
+        {
+            float * const wdata = (float *) params->wdata + 0;
+            for (int i13 = 0; i13 < ne13; i13++) {
+                float * const wdata_b = wdata + i13*ne10*ne11*ne12;
+                for (int i12 = 0; i12 < ne12; i12++) {
+                    for (int i11 = 0; i11 < ne11; i11++) {
+                        const float * const src = (float *)((char *) src1->data + i13*nb13 + i12*nb12 + i11*nb11);
+                        float * dst_data = wdata_b + i11*ne10*ne12;
+                        for (int i10 = 0; i10 < ne10; i10++) {
+                            dst_data[i10*ne12 + i12] = src[i10];
+                        }
+                    }
+                }
+            }
+        }
+
         // permute kernel data (src0) from (Kw x Kh x Cout x Cin) to (Cin x Kw x Kh x Cout)
         {
-            kernel_t * const wdata = (kernel_t *) params->wdata + 0;
+            kernel_t * const wdata = (kernel_t *)((char *) params->wdata + nsrc*sizeof(float));
 
             for (int64_t i03 = 0; i03 < ne03; i03++) {
                 for (int64_t i02 = 0; i02 < ne02; i02++) {
@@ -7249,24 +7753,6 @@ static void anet_compute_forward_conv_transpose_2d_impl(
                     for (int64_t i01 = 0; i01 < ne01; i01++) {
                         for (int64_t i00 = 0; i00 < ne00; i00++) {
                             dst_data[i01*ne00*ne03 + i00*ne03 + i03] = src[i01 * ne00 + i00];
-                        }
-                    }
-                }
-            }
-        }
-
-        // permute source data (src1) from (Sw x Sh x Cin) to (Cin x Sw x Sh)
-        {
-            kernel_t * const wdata = (kernel_t *) params->wdata + nk;
-            for (int i12 = 0; i12 < ne12; i12++) {
-                for (int i11 = 0; i11 < ne11; i11++) {
-                    const float * const src = (float *)((char *) src1->data + i12*nb12 + i11*nb11);
-                    kernel_t * dst_data = wdata + i11*ne10*ne12;
-                    for (int i10 = 0; i10 < ne10; i10++) {
-                        if constexpr (std::is_same_v<kernel_t, anet_fp16_t>) {
-                            dst_data[i10*ne12 + i12] = ANET_CPU_FP32_TO_FP16(src[i10]);
-                        } else {
-                            dst_data[i10*ne12 + i12] = src[i10];
                         }
                     }
                 }
@@ -7289,28 +7775,31 @@ static void anet_compute_forward_conv_transpose_2d_impl(
     const int ip0 = dp*ith;
     const int ip1 = MIN(ip0 + dp, np);
 
-    kernel_t * const wdata = (kernel_t *) params->wdata + 0;
-    kernel_t * const wdata_src = wdata + nk;
+    float * const wdata_src = (float *) params->wdata + 0;
+    kernel_t * const wdata_kernel = (kernel_t *)((char *) params->wdata + nsrc*sizeof(float));
 
     for (int i2 = ip0; i2 < ip1; i2++) { // Cout
-        float * dst_data = (float *)((char *) dst->data + i2*nb2);
-        kernel_t * wdata_kernel = wdata + i2*ne01*ne00*ne03;
-        for (int i11 = 0; i11 < ne11; i11++) {
-            for (int i10 = 0; i10 < ne10; i10++) {
-                const int i1n = i11*ne10*ne12 + i10*ne12;
-                for (int i01 = 0; i01 < ne01; i01++) {
-                    for (int i00 = 0; i00 < ne00; i00++) {
-                        float v = 0;
-                        if constexpr (std::is_same_v<kernel_t, anet_fp16_t>) {
-                            anet_vec_dot_f16(ne03, &v, 0,
-                                    wdata_src + i1n, 0,
-                                    wdata_kernel + i01*ne00*ne03 + i00*ne03, 0, 1);
-                        } else {
-                            anet_vec_dot_f32(ne03, &v, 0,
-                                    wdata_src + i1n, 0,
-                                    wdata_kernel + i01*ne00*ne03 + i00*ne03, 0, 1);
+        kernel_t * wdata_kernel_c = wdata_kernel + i2*ne01*ne00*ne03;
+        for (int i3 = 0; i3 < ne3; i3++) { // batch
+            float * dst_data = (float *)((char *) dst->data + i3*nb3 + i2*nb2);
+            float * wdata_src_b = wdata_src + i3*ne10*ne11*ne12;
+            for (int i11 = 0; i11 < ne11; i11++) {
+                for (int i10 = 0; i10 < ne10; i10++) {
+                    const int i1n = i11*ne10*ne12 + i10*ne12;
+                    for (int i01 = 0; i01 < ne01; i01++) {
+                        for (int i00 = 0; i00 < ne00; i00++) {
+                            float v = 0;
+                            if constexpr (std::is_same_v<kernel_t, anet_fp16_t>) {
+                                anet_vec_dot_f16_f32(ne03, &v, 0,
+                                        wdata_kernel_c + i01*ne00*ne03 + i00*ne03, 0,
+                                        wdata_src_b + i1n, 0, 1);
+                            } else {
+                                anet_vec_dot_f32(ne03, &v, 0,
+                                        wdata_kernel_c + i01*ne00*ne03 + i00*ne03, 0,
+                                        wdata_src_b + i1n, 0, 1);
+                            }
+                            dst_data[(i11*stride + i01)*ne0 + i10*stride + i00] += v;
                         }
-                        dst_data[(i11*stride + i01)*ne0 + i10*stride + i00] += v;
                     }
                 }
             }
@@ -7362,6 +7851,9 @@ struct anet_conv_2d_dw_params {
 static inline float anet_conv_2d_dw_knl_f32(const char * data, int64_t i, anet_type type) {
     if (type == ANET_TYPE_F16) {
         return ANET_FP16_TO_FP32(((const anet_fp16_t *)data)[i]);
+    }
+    if (type == ANET_TYPE_BF16) {
+        return ANET_BF16_TO_FP32(((const anet_bf16_t *)data)[i]);
     }
     return ((const float *)data)[i];
 }
@@ -7514,7 +8006,7 @@ void anet_compute_forward_conv_2d_dw(
     p.dilation_x = dst->op_params[4];
     p.dilation_y = dst->op_params[5];
 
-    ANET_ASSERT(kernel->type == ANET_TYPE_F32 || kernel->type == ANET_TYPE_F16);
+    ANET_ASSERT(kernel->type == ANET_TYPE_F32 || kernel->type == ANET_TYPE_F16 || kernel->type == ANET_TYPE_BF16);
     ANET_ASSERT(kernel->ne[3] == p.channels);
     ANET_ASSERT(dst->ne[3] == p.batch);
 
@@ -8064,40 +8556,47 @@ static void anet_compute_forward_pad_f32(
     const int32_t lp3 = anet_get_op_params_i32(dst, 6);
     const int32_t rp3 = anet_get_op_params_i32(dst, 7);
 
-    // TODO: optimize
+    const int64_t nrows = ne1 * ne2 * ne3;
+    const bool src_row_contig = src0->nb[0] == sizeof(float);
 
-    for (int64_t i2 = 0; i2 < ne2; ++i2) {
-        for (int64_t i1 = ith; i1 < ne1; i1 += nth) {
+    for (int64_t row = ith; row < nrows; row += nth) {
+        const int64_t i1 = row % ne1;
+        const int64_t i2 = (row / ne1) % ne2;
+        const int64_t i3 = row / (ne1 * ne2);
+
+        float * dst_row = dst_ptr + row * ne0;
+
+        if constexpr (circular_t) {
+            // circular padding wraps around on a torus
+            const int64_t src_i1 = anet_wrap_around(i1 - lp1, ne01);
+            const int64_t src_i2 = anet_wrap_around(i2 - lp2, ne02);
+            const int64_t src_i3 = anet_wrap_around(i3 - lp3, ne03);
+
             for (int64_t i0 = 0; i0 < ne0; ++i0) {
-                for (int64_t i3 = 0; i3 < ne3; ++i3) {
-                    // circular means wrap around on a torus, so x and y loop around
-                    if constexpr (circular_t) {
-                        const int64_t dst_idx = i3*(ne0*ne1*ne2) + i2*(ne0*ne1) + i1*ne0 + i0;
-                        const int64_t src_i0 = anet_wrap_around(i0 - lp0, ne00);
-                        const int64_t src_i1 = anet_wrap_around(i1 - lp1, ne01);
-                        const int64_t src_i2 = anet_wrap_around(i2 - lp2, ne02);
-                        const int64_t src_i3 = anet_wrap_around(i3 - lp3, ne03);
+                const int64_t src_i0 = anet_wrap_around(i0 - lp0, ne00);
+                dst_row[i0] = *(const float *)((const char *) src0->data + src_i3*nb03 + src_i2*nb02 + src_i1*nb01 + src_i0*nb00);
+            }
+        } else {
+            const bool interior = (i1 >= lp1 && i1 < ne1 - rp1)
+                               && (i2 >= lp2 && i2 < ne2 - rp2)
+                               && (i3 >= lp3 && i3 < ne3 - rp3);
+            if (!interior) {
+                memset(dst_row, 0, ne0 * sizeof(float));
+                continue;
+            }
 
-                        const int64_t src_idx =
-                            src_i3*nb03 +
-                            src_i2*nb02 +
-                            src_i1*nb01 +
-                            src_i0*nb00;
+            const char * src_row = (const char *) src0->data + (i3 - lp3)*nb03 + (i2 - lp2)*nb02 + (i1 - lp1)*nb01;
 
-                        const float * src_ptr = (const float *)((char *) src0->data + src_idx);
-                        dst_ptr[dst_idx] = *src_ptr;
+            if (src_row_contig && lp0 >= 0 && rp0 >= 0) {
+                memset(dst_row, 0, lp0 * sizeof(float));
+                memcpy(dst_row + lp0, src_row, ne00 * sizeof(float));
+                memset(dst_row + lp0 + ne00, 0, rp0 * sizeof(float));
+            } else {
+                for (int64_t i0 = 0; i0 < ne0; ++i0) {
+                    if (i0 >= lp0 && i0 < ne0 - rp0) {
+                        dst_row[i0] = *(const float *)(src_row + (i0 - lp0)*nb00);
                     } else {
-                        const int64_t dst_idx = i3*(ne0*ne1*ne2) + i2*(ne0*ne1) + i1*ne0 + i0;
-                        if ((i0 >= lp0 && i0 < ne0 - rp0) \
-                            && (i1 >= lp1 && i1 < ne1 - rp1) \
-                            && (i2 >= lp2 && i2 < ne2 - rp2) \
-                            && (i3 >= lp3 && i3 < ne3 - rp3)) {
-                            const int64_t src_idx = (i3 - lp3)*nb03 + (i2 - lp2)*nb02 + (i1 - lp1)*nb01 + (i0 - lp0)*nb00;
-                            const float * src_ptr = (const float *)((char *) src0->data + src_idx);
-                            dst_ptr[dst_idx] = *src_ptr;
-                        } else {
-                            dst_ptr[dst_idx] = 0;
-                        }
+                        dst_row[i0] = 0.0f;
                     }
                 }
             }
@@ -8472,6 +8971,9 @@ static void anet_compute_forward_flash_attn_ext_f16_one_chunk(
     const anet_tensor * v     = dst->src[2];
     const anet_tensor * mask  = dst->src[3];
     const anet_tensor * sinks = dst->src[4];
+    const anet_tensor * kv_rows = dst->src[5];
+    const anet_tensor * bias      = dst->src[6];
+    const anet_tensor * bias_idxs = dst->src[7];
 
     ANET_TENSOR_LOCALS(int64_t, neq, q,   ne)
     ANET_TENSOR_LOCALS(size_t,  nbq, q,   nb)
@@ -8512,6 +9014,8 @@ static void anet_compute_forward_flash_attn_ext_f16_one_chunk(
 
     const int64_t rv2 = neq2/nev2;
     const int64_t rv3 = neq3/nev3;
+
+    const int64_t n_bins = bias ? bias->ne[0] : 0;
 
     // parallelize by q rows using anet_vec_dot_f32
 
@@ -8557,14 +9061,9 @@ static void anet_compute_forward_flash_attn_ext_f16_one_chunk(
 
         float       * VKQ32 = (float       *) params->wdata + ith*(1*DK + 2*DV + CACHE_LINE_SIZE_F32); // FP32 VKQ accumulator
         float       * V32   =                 (VKQ32 + 1*DV); // (temporary) FP32 V buffer
-        anet_fp16_t * VKQ16 = (anet_fp16_t *) (VKQ32 + 1*DV); // (temporary) FP16 VKQ accumulator
         anet_fp16_t * Q_q   = (anet_fp16_t *) (VKQ32 + 2*DV); // (temporary) buffer for Q converted to quantized/FP16
 
-        if (v->type == ANET_TYPE_F16) {
-            memset(VKQ16, 0, DV*sizeof(anet_fp16_t));
-        } else {
-            memset(VKQ32, 0, DV*sizeof(float));
-        }
+        memset(VKQ32, 0, DV*sizeof(float));
 
         const anet_fp16_t * mp = mask ? (anet_fp16_t *)((char *) mask->data + iq1*mask->nb[1] + (iq2%mask->ne[2])*mask->nb[2] + (iq3%mask->ne[3])*mask->nb[3]) : NULL;
 
@@ -8579,19 +9078,35 @@ static void anet_compute_forward_flash_attn_ext_f16_one_chunk(
         const float * pq = (const float *) ((char *) q->data + (iq1*nbq1 + iq2*nbq2 + iq3*nbq3));
         q_to_vec_dot(pq, Q_q, DK);
 
+        const int32_t * rows = kv_rows ? (const int32_t *) ((const char *) kv_rows->data + iq3*kv_rows->nb[1]) : nullptr;
+
+        // bias rows of this query and head, queries of all streams are flattened
+        const float   * bias_row = bias      ? (const float   *) ((const char *) bias->data      + (iq3*neq1 + iq1)*bias->nb[2] + iq2*bias->nb[1]) : nullptr;
+        const int32_t * bins     = bias_idxs ? (const int32_t *) ((const char *) bias_idxs->data + (iq3*neq1 + iq1)*bias_idxs->nb[1]) : nullptr;
+
         // online softmax / attention
         // loop over n_kv and n_head_kv
         // ref: https://arxiv.org/pdf/2112.05682.pdf
 
         for (int64_t ic = ic_start; ic < ic_end; ++ic) {
-            const float mv = mp ? slope*ANET_CPU_FP16_TO_FP32(mp[ic]) : 0.0f;
+            float mv = mp ? ANET_CPU_FP16_TO_FP32(mp[ic]) : 0.0f;
+            if (bias_row) {
+                ANET_ASSERT(bins[ic] >= 0 && bins[ic] < n_bins);
+                mv += bias_row[bins[ic]];
+            }
+            mv *= slope;
             if (mv == -INFINITY) {
+                continue;
+            }
+
+            const int64_t ik1 = rows ? rows[ic] : ic;
+            if (ik1 < 0) {
                 continue;
             }
 
             float s; // KQ value
 
-            const char * k_data = (const char *) k->data + ( ic*nbk1 + ik2*nbk2 + ik3*nbk3);
+            const char * k_data = (const char *) k->data + (ik1*nbk1 + ik2*nbk2 + ik3*nbk3);
             kq_vec_dot(DK, &s, 0, k_data, 0, Q_q, 0, 1);
 
             s = s*scale; // scale KQ value
@@ -8607,53 +9122,32 @@ static void anet_compute_forward_flash_attn_ext_f16_one_chunk(
             float ms = 1.0f; // upon new higher max val, scale VKQ and KQ sum with this value
             float vs = 1.0f; // post-softmax KQ value, expf(s - M)
 
-            const char * v_data = ((const char *) v->data + (ic*nbv1 + iv2*nbv2 + iv3*nbv3));
+            const char * v_data = ((const char *) v->data + (ik1*nbv1 + iv2*nbv2 + iv3*nbv3));
 
-            if (v->type == ANET_TYPE_F16) {
-                if (s > M) {
-                    // s is new maximum, ms < 1.0f, vs == expf(s - s) == 1.0f
-                    M = s;
-                    ms = expf(Mold - M);
+            if (s > M) {
+                // s is new maximum, ms < 1.0f, vs == expf(s - s) == 1.0f
+                M = s;
+                ms = expf(Mold - M);
 
-                    // V = V*expf(Mold - M)
-                    anet_vec_scale_f16(DV, VKQ16, ms);
-                } else {
-                    // no new maximum, ms == 1.0f, vs != 1.0f
-                    vs = expf(s - M);
-                }
-
-                // V += v*expf(s - M)
-                anet_vec_mad_f16(DV, VKQ16, (const anet_fp16_t *) v_data, vs);
+                // V = V*expf(Mold - M)
+                anet_vec_scale_f32(DV, VKQ32, ms);
             } else {
-                if (s > M) {
-                    // s is new maximum, ms < 1.0f, vs == expf(s - s) == 1.0f
-                    M = s;
-                    ms = expf(Mold - M);
+                // no new maximum, ms == 1.0f, vs != 1.0f
+                vs = expf(s - M);
+            }
 
-                    // V = V*expf(Mold - M)
-                    anet_vec_scale_f32(DV, VKQ32, ms);
-                } else {
-                    // no new maximum, ms == 1.0f, vs != 1.0f
-                    vs = expf(s - M);
-                }
-
-                // V += v*expf(s - M)
-                if (v_to_float) {
-                    v_to_float(v_data, V32, DV);
-                    anet_vec_mad_f32(DV, VKQ32, V32, vs);
-                } else {
-                    // V is F32
-                    anet_vec_mad_f32(DV, VKQ32, (const float *) v_data, vs);
-                }
+            // V += v*expf(s - M)
+            if (v->type == ANET_TYPE_F16) {
+                anet_vec_mad_f16_f32(DV, VKQ32, (const anet_fp16_t *) v_data, vs);
+            } else if (v_to_float) {
+                v_to_float(v_data, V32, DV);
+                anet_vec_mad_f32(DV, VKQ32, V32, vs);
+            } else {
+                // V is F32
+                anet_vec_mad_f32(DV, VKQ32, (const float *) v_data, vs);
             }
 
             S = S*ms + vs; // scale and increment sum with partial sum
-        }
-
-        if (v->type == ANET_TYPE_F16) {
-            for (int64_t d = 0; d < DV; ++d) {
-                VKQ32[d] = ANET_CPU_FP16_TO_FP32(VKQ16[d]);
-            }
         }
 
         // sinks - apply only on the first kv-chunk
@@ -8740,8 +9234,10 @@ static void anet_compute_forward_flash_attn_ext_tiled(
     ANET_ASSERT(nb1 <= nb2);
     ANET_ASSERT(nb2 <= nb3);
 
-    ANET_ASSERT(k->type == v->type);
-    const anet_type kv_type = k->type;
+    const anet_type k_type = k->type;
+    const anet_type v_type = v->type;
+    anet_to_float_t const k_to_float = anet_get_type_traits(k_type)->to_float;
+    anet_to_float_t const v_to_float = anet_get_type_traits(v_type)->to_float;
 
 
     // broadcast factors
@@ -8774,12 +9270,24 @@ static void anet_compute_forward_flash_attn_ext_tiled(
     static constexpr int Q_TILE_SZ  = anet_fa_tile_config::Q;
     static constexpr int KV_TILE_SZ = anet_fa_tile_config::KV;
 
+    // with kv_rows the loop runs over the mask columns and reads K/V rows through kv_rows
+    const anet_tensor * kv_rows = dst->src[5];
+    const int64_t n_kv_cols = kv_rows ? kv_rows->ne[0] : nek1;
+
+    const anet_tensor * bias      = dst->src[6];
+    const anet_tensor * bias_idxs = dst->src[7];
+    const int64_t n_bins = bias ? bias->ne[0] : 0;
+
     int ir = ir0;
     while (ir < ir1) {
         // q indices for the start of this tile
         const int iq3 = ir/(neq2*neq1);
         const int iq2 = (ir - iq3*neq2*neq1)/neq1;
         const int iq1 = (ir - iq3*neq2*neq1 - iq2*neq1);
+
+        // padding rows are masked, read row 0 for them
+        const int32_t * rows = kv_rows ? (const int32_t *) ((const char *) kv_rows->data + iq3*kv_rows->nb[1]) : nullptr;
+        auto kv_row = [rows](int64_t i) -> int64_t { return rows ? std::max<int32_t>(rows[i], 0) : i; };
 
         // Number of valid rows in this tile:
         // - limited by tile size (Q_TILE_SZ)
@@ -8806,7 +9314,8 @@ static void anet_compute_forward_flash_attn_ext_tiled(
         // VKQ32:  Q_TILE_SZ * DV (FP32 output accumulator)
         // V32:    KV_TILE_SZ * DV (F32 buffer for V tile)
         // K_f32:  KV_TILE_SZ * DK (F32 buffer for K tile — GEMM path)
-        float * base  = (float *) params->wdata + ith*(Q_TILE_SZ*DK + 2*Q_TILE_SZ*KV_TILE_SZ + Q_TILE_SZ*DV + KV_TILE_SZ*DV + KV_TILE_SZ*DK + CACHE_LINE_SIZE_F32);
+        // k_tmp:  DK (temporary F32 row for dequantizing K)
+        float * base  = (float *) params->wdata + ith*(Q_TILE_SZ*DK + 2*Q_TILE_SZ*KV_TILE_SZ + Q_TILE_SZ*DV + KV_TILE_SZ*DV + KV_TILE_SZ*DK + DK + CACHE_LINE_SIZE_F32);
 
         void  * Q_q    = base;
         float * KQ     = (float *)((char *)base + Q_TILE_SZ * DK * sizeof(float));
@@ -8814,9 +9323,10 @@ static void anet_compute_forward_flash_attn_ext_tiled(
         float * VKQ32  = mask32 + Q_TILE_SZ * KV_TILE_SZ;
         float * V32    = VKQ32 + Q_TILE_SZ * DV;
         float * K_f32  = V32 + KV_TILE_SZ * DV;
+        float * k_tmp  = K_f32 + KV_TILE_SZ * DK;
 
-        memset(VKQ32, 0, Q_TILE_SZ * DV * sizeof(float));
-        memset(mask32, 0, Q_TILE_SZ * KV_TILE_SZ * sizeof(float));
+        memset(VKQ32, 0, tile_rows * DV * sizeof(float));
+        memset(mask32, 0, tile_rows * KV_TILE_SZ * sizeof(float));
 
         // k indices
         const int ik3 = iq3 / rk3;
@@ -8832,26 +9342,35 @@ static void anet_compute_forward_flash_attn_ext_tiled(
                 const float * pq = (const float *) ((char *) q->data + ((iq1 + tq)*nbq1 + iq2*nbq2 + iq3*nbq3));
                 memcpy(Q_f32 + tq * DK, pq, DK * sizeof(float));
             }
-            for (int tq = tile_rows; tq < Q_TILE_SZ; tq++) {
-                memset(Q_f32 + tq * DK, 0, DK * sizeof(float));
-            }
         }
 
         memset(K_f32, 0, DK * KV_TILE_SZ * sizeof(float));
         memset(V32,   0, KV_TILE_SZ * DV * sizeof(float));
 
-        for (int64_t ic = 0; ic < nek1; ic += KV_TILE_SZ) {
-            const int kv_tile = (int)std::min((int64_t)KV_TILE_SZ, nek1 - ic);
+        for (int64_t ic = 0; ic < n_kv_cols; ic += KV_TILE_SZ) {
+            const int kv_tile = (int)std::min((int64_t)KV_TILE_SZ, n_kv_cols - ic);
+
+            bool has_neg_inf = false;
 
             // skip the tile entirely if all the masks are -inf
             if (mask) {
                 bool can_skip = true;
+                has_neg_inf = (kv_tile < KV_TILE_SZ);
                 for (int tq = 0; tq < tile_rows; tq++) {
                     const anet_fp16_t * mp_row = (const anet_fp16_t *)((const char *) mask->data + (iq1 + tq)*mask->nb[1] + (iq2%mask->ne[2])*mask->nb[2] + (iq3%mask->ne[3])*mask->nb[3]);
+                    const float   * bias_row = bias      ? (const float   *) ((const char *) bias->data      + (iq3*neq1 + iq1 + tq)*bias->nb[2] + iq2*bias->nb[1]) : nullptr;
+                    const int32_t * bins     = bias_idxs ? (const int32_t *) ((const char *) bias_idxs->data + (iq3*neq1 + iq1 + tq)*bias_idxs->nb[1]) : nullptr;
                     for (int tk = 0; tk < kv_tile; tk++) {
-                        mask32[tq * KV_TILE_SZ + tk] = slope * ANET_CPU_FP16_TO_FP32(mp_row[ic + tk]);
+                        float m = ANET_CPU_FP16_TO_FP32(mp_row[ic + tk]);
+                        if (bias_row) {
+                            ANET_ASSERT(bins[ic + tk] >= 0 && bins[ic + tk] < n_bins);
+                            m += bias_row[bins[ic + tk]];
+                        }
+                        mask32[tq * KV_TILE_SZ + tk] = slope * m;
                         if (mask32[tq * KV_TILE_SZ + tk] != -INFINITY) {
                             can_skip = false;
+                        } else {
+                            has_neg_inf = true;
                         }
                     }
                     // Pad remaining mask entries with -inf
@@ -8868,44 +9387,56 @@ static void anet_compute_forward_flash_attn_ext_tiled(
             // Pack K tile transposed: K_f32[dk][kv] so KV_TILE is contiguous (SIMD dim)
             // Zero-pad the last tile so the GEMM always operates on KV_TILE_SZ columns
             for (int tk = 0; tk < kv_tile; tk++) {
-                const char * k_data = (const char *)k->data + (ic + tk)*nbk1 + ik2*nbk2 + ik3*nbk3;
-                if (kv_type == ANET_TYPE_F16) {
+                const char * k_data = (const char *)k->data + kv_row(ic + tk)*nbk1 + ik2*nbk2 + ik3*nbk3;
+                if (k_type == ANET_TYPE_F16) {
                     const anet_fp16_t * k_f16 = (const anet_fp16_t *)k_data;
                     for (int64_t dk = 0; dk < DK; dk++) {
                         K_f32[dk * KV_TILE_SZ + tk] = ANET_CPU_FP16_TO_FP32(k_f16[dk]);
                     }
-                } else {
+                } else if (k_type == ANET_TYPE_F32) {
                     const float * k_f32_src = (const float *)k_data;
                     for (int64_t dk = 0; dk < DK; dk++) {
                         K_f32[dk * KV_TILE_SZ + tk] = k_f32_src[dk];
                     }
+                } else {
+                    k_to_float(k_data, k_tmp, DK);
+                    for (int64_t dk = 0; dk < DK; dk++) {
+                        K_f32[dk * KV_TILE_SZ + tk] = k_tmp[dk];
+                    }
                 }
             }
-            memset(KQ, 0, Q_TILE_SZ * KV_TILE_SZ * sizeof(float));
-            simd_gemm(KQ, (const float *)Q_q, K_f32, Q_TILE_SZ, DK, KV_TILE_SZ);
-            anet_vec_scale_f32(Q_TILE_SZ * KV_TILE_SZ, KQ, scale);
+            memset(KQ, 0, tile_rows * KV_TILE_SZ * sizeof(float));
+            simd_gemm(KQ, (const float *)Q_q, K_f32, tile_rows, DK, KV_TILE_SZ);
+            anet_vec_scale_f32(tile_rows * KV_TILE_SZ, KQ, scale);
+
+            if (logit_softcap != 0.0f) {
+                anet_vec_tanh_f32(tile_rows * KV_TILE_SZ, KQ, KQ);
+                anet_vec_scale_f32(tile_rows * KV_TILE_SZ, KQ, logit_softcap);
+            }
 
             // Set padded KQ entries to -inf so softmax gives them zero weight
             if (kv_tile < KV_TILE_SZ) {
-                for (int tq = 0; tq < Q_TILE_SZ; tq++) {
+                for (int tq = 0; tq < tile_rows; tq++) {
                     for (int tk = kv_tile; tk < KV_TILE_SZ; tk++) {
                         KQ[tq * KV_TILE_SZ + tk] = -INFINITY;
                     }
                 }
             }
 
-            if (logit_softcap != 0.0f) {
-                anet_vec_tanh_f32(Q_TILE_SZ * KV_TILE_SZ, KQ, KQ);
-                anet_vec_scale_f32(Q_TILE_SZ * KV_TILE_SZ, KQ, logit_softcap);
-            }
-
             if (mask) {
-                anet_vec_add_f32(tile_rows * KV_TILE_SZ, KQ, KQ, mask32);
+                const int n_kq = tile_rows * KV_TILE_SZ;
+                if (has_neg_inf) {
+                    for (int i = 0; i < n_kq; i++) {
+                        KQ[i] = (mask32[i] == -INFINITY) ? -INFINITY : KQ[i] + mask32[i];
+                    }
+                } else {
+                    anet_vec_add_f32(n_kq, KQ, KQ, mask32);
+                }
             }
 
             bool skip[Q_TILE_SZ] = {};
 
-            for (int tq = 0; tq < Q_TILE_SZ; tq++) {
+            for (int tq = 0; tq < tile_rows; tq++) {
                 float * kq_row = KQ + tq * KV_TILE_SZ;
 
                 float tile_max;
@@ -8933,19 +9464,24 @@ static void anet_compute_forward_flash_attn_ext_tiled(
             // V accumulation: VKQ32 += softmax(KQ) * V
             // Pack V tile to contiguous F32, zero-padded
             for (int tk = 0; tk < kv_tile; tk++) {
-                const char * v_data = (const char *)v->data + (ic + tk)*nbv1 + iv2*nbv2 + iv3*nbv3;
-                if (kv_type == ANET_TYPE_F16) {
-                    anet_fp16_to_fp32_row((const anet_fp16_t *)v_data, V32 + tk * DV, DV);
-                } else {
+                const char * v_data = (const char *)v->data + kv_row(ic + tk)*nbv1 + iv2*nbv2 + iv3*nbv3;
+                if (v_type == ANET_TYPE_F16) {
+                    anet_cpu_fp16_to_fp32((const anet_fp16_t *)v_data, V32 + tk * DV, DV);
+                } else if (v_type == ANET_TYPE_F32) {
                     memcpy(V32 + tk * DV, v_data, DV * sizeof(float));
+                } else {
+                    v_to_float(v_data, V32 + tk * DV, DV);
                 }
             }
-            for (int tq = 0; tq < Q_TILE_SZ; tq++) {
+            if (kv_tile < KV_TILE_SZ) {
+                memset(V32 + kv_tile * DV, 0, (KV_TILE_SZ - kv_tile) * DV * sizeof(float));
+            }
+            for (int tq = 0; tq < tile_rows; tq++) {
                 if (skip[tq]) {
                     memset(KQ + tq * KV_TILE_SZ, 0, KV_TILE_SZ * sizeof(float));
                 }
             }
-            simd_gemm(VKQ32, KQ, V32, Q_TILE_SZ, KV_TILE_SZ, DV);
+            simd_gemm(VKQ32, KQ, V32, tile_rows, KV_TILE_SZ, DV);
         }
 
         // sinks (apply only to valid rows in the tile)
@@ -9082,6 +9618,8 @@ static void anet_compute_forward_flash_attn_ext_f16(
     ANET_ASSERT(ne0 == DV);
     ANET_ASSERT(ne2 == N);
 
+    ANET_ASSERT(q->type == ANET_TYPE_F32);
+
     // input tensor rows must be contiguous
     ANET_ASSERT(nbq0 == anet_type_size(q->type));
     ANET_ASSERT(nbk0 == anet_type_size(k->type));
@@ -9105,8 +9643,12 @@ static void anet_compute_forward_flash_attn_ext_f16(
     // When use_ref is set, force the vec-only reference implementation (no tiling, no KV-chunking)
     const bool use_ref = params->use_ref;
 
+    // with kv_rows the loops run over the mask columns, the split KV path does not support it
+    const anet_tensor * kv_rows = dst->src[5];
+    const int64_t n_kv_cols = kv_rows ? kv_rows->ne[0] : nek1;
+
     const bool kv_is_f32_or_f16 = (k->type == ANET_TYPE_F32 || k->type == ANET_TYPE_F16);
-    const bool use_split_kv_path = !use_ref && (neq1 == 1 && neq3 == 1) && kv_is_f32_or_f16 && (k->type == v->type) && q->type == ANET_TYPE_F32 && nek1 >= 512;
+    const bool use_split_kv_path = !use_ref && !kv_rows && (neq1 == 1 && neq3 == 1) && kv_is_f32_or_f16 && (k->type == v->type) && q->type == ANET_TYPE_F32 && nek1 >= 512;
 
     if (use_split_kv_path) {
         const int64_t chunk_size = (nek1 + nth - 1) / nth;
@@ -9163,12 +9705,16 @@ static void anet_compute_forward_flash_attn_ext_f16(
         const int64_t dr = (nr + nchunk - 1) / nchunk;
 
         static constexpr int64_t Q_TILE_SZ  = anet_fa_tile_config::Q;
+        const bool k_can_to_float = (k->type == ANET_TYPE_F32 || k->type == ANET_TYPE_F16 ||
+                                     anet_get_type_traits(k->type)->to_float != nullptr);
+        const bool v_can_to_float = (v->type == ANET_TYPE_F32 || v->type == ANET_TYPE_F16 ||
+                                     anet_get_type_traits(v->type)->to_float != nullptr);
         bool use_tiled = !use_ref &&
                                (q->type == ANET_TYPE_F32 &&
-                                kv_is_f32_or_f16 &&
-                                k->type == v->type &&
+                                k_can_to_float &&
+                                v_can_to_float &&
                                 neq1 >= Q_TILE_SZ);
-#ifdef ANET_SIMD
+#if defined(ANET_SIMD) && !defined(__x86_64__) && !defined(_M_X64)
 #if defined(__ARM_FEATURE_SVE)
         const int64_t f32_epr = svcntw();
 #else
@@ -9185,7 +9731,7 @@ static void anet_compute_forward_flash_attn_ext_f16(
             if (use_tiled) {
                 anet_compute_forward_flash_attn_ext_tiled(params, dst, ir0, ir1);
             } else {
-                anet_compute_forward_flash_attn_ext_f16_one_chunk(params, dst, ir0, ir1, 0, nek1, nullptr, 0);
+                anet_compute_forward_flash_attn_ext_f16_one_chunk(params, dst, ir0, ir1, 0, n_kv_cols, nullptr, 0);
             }
 
             current_chunk = anet_threadpool_chunk_add(params->threadpool, 1);
@@ -9196,9 +9742,11 @@ static void anet_compute_forward_flash_attn_ext_f16(
 void anet_compute_forward_flash_attn_ext(
         const anet_compute_params * params,
         anet_tensor * dst) {
-    switch (dst->op_params[3]) {
-        case ANET_PREC_DEFAULT:
+    ANET_ASSERT(!anet_flash_attn_ext_has_bias(dst) || anet_flash_attn_ext_bias_is_indexed(dst));
+    switch (anet_prec_get_acc(dst)) {
+        case ANET_PREC_UNDEFINED:
         case ANET_PREC_F32:
+        case ANET_PREC_BF16:
             {
                 // uses F32 accumulators
                 anet_compute_forward_flash_attn_ext_f16(params, dst);
@@ -9548,7 +10096,8 @@ void anet_compute_forward_flash_attn_back(
 
 // anet_compute_forward_ssm_conv
 
-static void anet_compute_forward_ssm_conv_f32(
+template <typename T>
+static void anet_compute_forward_ssm_conv_t(
         const anet_compute_params * params,
         anet_tensor * dst) {
     const anet_tensor * src0 = dst->src[0]; // conv_x
@@ -9564,9 +10113,11 @@ static void anet_compute_forward_ssm_conv_f32(
     const int n_s =  dst->ne[2]; // number of sequences in the batch
 
     ANET_ASSERT( dst->ne[0] == nr);
-    ANET_ASSERT(src0->nb[0] == sizeof(float));
+    ANET_ASSERT( dst->type == src0->type);
+    ANET_ASSERT(src1->type == ANET_TYPE_F32);
+    ANET_ASSERT(src0->nb[0] == sizeof(T));
     ANET_ASSERT(src1->nb[0] == sizeof(float));
-    ANET_ASSERT(src0->nb[1] == src0->ne[0]*sizeof(float));
+    ANET_ASSERT(src0->nb[1] == src0->ne[0]*sizeof(T));
 
     // rows per thread
     const int dr = (nr + nth - 1)/nth;
@@ -9580,9 +10131,9 @@ static void anet_compute_forward_ssm_conv_f32(
         for (int i2 = 0; i2 < n_t; ++i2) {
             // {d_conv - 1 + n_t, d_inner, n_seqs}
             // sliding window
-            const float * s = (const float *) ((const char *) src0->data + ir0*(src0->nb[1]) + i2*(src0->nb[0]) + i3*(src0->nb[2])); // {d_conv, d_inner, n_s}
+            const T * s = (const T *) ((const char *) src0->data + ir0*(src0->nb[1]) + i2*(src0->nb[0]) + i3*(src0->nb[2])); // {d_conv, d_inner, n_s}
             const float * c = (const float *) ((const char *) src1->data + ir0*(src1->nb[1])); // {d_conv, d_inner}
-            float * x = (float *) ((char *) dst->data + ir0*(dst->nb[0]) + i2*(dst->nb[1]) + i3*(dst->nb[2])); // {d_inner, n_t, n_s}
+            T * x = (T *) ((char *) dst->data + ir0*(dst->nb[0]) + i2*(dst->nb[1]) + i3*(dst->nb[2])); // {d_inner, n_t, n_s}
 
             // TODO: transpose the output for smaller strides for big batches?
             // d_inner
@@ -9593,9 +10144,9 @@ static void anet_compute_forward_ssm_conv_f32(
 
                 // d_conv
                 for (int i0 = 0; i0 < nc; ++i0) {
-                    sumf += s[i0 + i1*ncs] * c[i0 + i1*nc];
+                    sumf += type_conversion_table<T>::to_f32(s[i0 + i1*ncs]) * c[i0 + i1*nc];
                 }
-                x[i1] = sumf;
+                x[i1] = type_conversion_table<T>::from_f32(sumf);
             }
         }
     }
@@ -9607,7 +10158,11 @@ void anet_compute_forward_ssm_conv(
     switch (dst->src[0]->type) {
         case ANET_TYPE_F32:
             {
-                anet_compute_forward_ssm_conv_f32(params, dst);
+                anet_compute_forward_ssm_conv_t<float>(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_ssm_conv_t<anet_bf16_t>(params, dst);
             } break;
         default:
             {
@@ -9638,11 +10193,13 @@ static void anet_compute_forward_ssm_scan_f32(
     const int64_t ng = src4->ne[1];
     const int64_t nt = src1->ne[2]; // number of tokens per sequence
     const int64_t ns = src1->ne[3]; // number of sequences in the batch
+    const int64_t K  = anet_get_op_params_i32(dst, 0);
 
     // can't use anet_nbytes because src1 is not necessarily contiguous
     const int64_t s_off = anet_nelements(src1) * anet_element_size(src1);
 
-    ANET_ASSERT(anet_nelements(src1) + nc*nr*nh*ns == anet_nelements(dst));
+    ANET_ASSERT(K >= 1);
+    ANET_ASSERT(anet_nelements(src1) + K*nc*nr*nh*ns == anet_nelements(dst));
     ANET_ASSERT(src0->nb[0] == sizeof(float));
     ANET_ASSERT(src1->nb[0] == sizeof(float));
     ANET_ASSERT(src2->nb[0] == sizeof(float));
@@ -9651,6 +10208,7 @@ static void anet_compute_forward_ssm_scan_f32(
     ANET_ASSERT(src5->nb[0] == sizeof(float));
     ANET_ASSERT(src6->nb[0] == sizeof(int32_t));
     ANET_ASSERT(nh % ng == 0);
+    ANET_ASSERT(src3->ne[0] == 1 || K == 1);
 
     // heads per thread
     const int dh = (nh + nth - 1)/nth;
@@ -9718,9 +10276,31 @@ static void anet_compute_forward_ssm_scan_f32(
                         }
 
                         sumf = ANET_F32xt_REDUCE_ONE(sum);
-    #elif defined(__riscv_v_intrinsic)
-                        // todo: RVV implementation
-                        const int np = 0;
+    #elif defined(__riscv_v)
+                        int64_t np = 0;
+                        if (!params->use_ref) {
+                            const size_t vlmax = __riscv_vsetvlmax_e32m4();
+                            vfloat32m4_t sum = __riscv_vfmv_v_f_f32m4(0.0f, vlmax);
+
+                            for (int64_t i0 = 0; i0 < nc; ) {
+                                const size_t vl = __riscv_vsetvl_e32m4(nc - i0);
+                                vfloat32m4_t t0 = __riscv_vle32_v_f32m4(s0 + i0 + ii*nc, vl);
+                                vfloat32m4_t t1 = __riscv_vle32_v_f32m4(B + i0 + g*nc, vl);
+                                vfloat32m4_t t2 = __riscv_vle32_v_f32m4(C + i0 + g*nc, vl);
+
+                                t0 = __riscv_vfmul_vf_f32m4(t0, dA, vl);
+                                t1 = __riscv_vfmul_vf_f32m4(t1, x_dt, vl);
+                                t0 = __riscv_vfadd_vv_f32m4(t0, t1, vl);
+
+                                sum = __riscv_vfmacc_vv_f32m4_tu(sum, t0, t2, vl);
+                                __riscv_vse32_v_f32m4(s + i0 + ii*nc, t0, vl);
+                                i0 += vl;
+                            }
+
+                            vfloat32m1_t zero = __riscv_vfmv_v_f_f32m1(0.0f, 1);
+                            sumf = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m4_f32m1(sum, zero, vlmax));
+                            np = nc;
+                        }
     #else
                         const int np = (nc & ~(ANET_F32_STEP - 1));
 
@@ -9821,6 +10401,13 @@ static void anet_compute_forward_ssm_scan_f32(
                         y[ii] = sumf;
 #endif
                     }
+                }
+            }
+            const int64_t slot = nt - 1 - i2;
+            if (K > 1 && slot > 0 && slot < K) {
+                float * s_snapshot = (float *) ((char *) dst->data + s_off + (slot*ns + i3)*(src0->nb[3]));
+                for (int h = ih0; h < ih1; ++h) {
+                    memcpy((char *) s_snapshot + h*src0->nb[2], (char *) s + h*src0->nb[2], src0->nb[2]);
                 }
             }
             // use the output as the source when it's not the first token-wise iteration
@@ -10105,6 +10692,10 @@ void anet_compute_forward_glu(
             {
                 anet_compute_forward_geglu_quick(params, dst);
             } break;
+        case ANET_GLU_OP_SWIGLU_CLAMP:
+            {
+                anet_compute_forward_swiglu_clamp(params, dst);
+            } break;
         default:
             {
                 ANET_ABORT("fatal error");
@@ -10147,7 +10738,6 @@ void anet_compute_forward_get_rel_pos(
 
     switch (src0->type) {
         case ANET_TYPE_F16:
-        case ANET_TYPE_BF16:
             {
                 anet_compute_forward_get_rel_pos_f16(params, dst);
             } break;
@@ -10722,6 +11312,8 @@ void anet_compute_forward_solve_tri(const struct anet_compute_params * params, s
 }
 
 // anet_compute_forward_gated_delta_net
+// T: type of q, k and v
+template <typename T>
 static void anet_compute_forward_gated_delta_net_one_chunk(
     const anet_compute_params * params,
     anet_tensor * dst,
@@ -10768,11 +11360,24 @@ static void anet_compute_forward_gated_delta_net_one_chunk(
     // per-seq stride in floats (seq s starts at state + s * seq_stride)
     const int64_t state_seq_stride = src_state->nb[3] / sizeof(float);
 
-    const int64_t per_thread = S_v + (K > 1 ? S_v * S_v : 0);
+    // replay: pending tokens to run before the new ones (see anet_gated_delta_net_ext)
+    const anet_tensor * src_pk    = dst->src[6];
+    const anet_tensor * src_pv    = dst->src[7];
+    const anet_tensor * src_pgb   = dst->src[8];
+    const anet_tensor * src_n_rep = dst->src[9];
+    const int64_t n_pend = src_pk ? anet_get_op_params_i32(dst, 1) : 0;
+    const bool    keep   = src_pk && anet_get_op_params_i32(dst, 2) != 0;
+
+    // q, k and v rows that are not F32 are converted to F32 rows in the work buffer
+    constexpr bool convert_qkv = !std::is_same_v<T, float>;
+
+    const int64_t per_thread = S_v + (K > 1 || keep ? S_v * S_v : 0) + (convert_qkv ? 3 * S_v : 0);
     const int ith = params->ith;
+    ANET_ASSERT(params->wsize >= (params->nth * per_thread + CACHE_LINE_SIZE_F32) * sizeof(float));
 
     float * delta       = (float *)params->wdata + ith * per_thread + CACHE_LINE_SIZE_F32;
-    float * state_work  = K > 1 ? (delta + S_v) : nullptr;
+    float * state_work  = K > 1 || keep ? (delta + S_v) : nullptr;
+    float * qkv_rows    = convert_qkv ? (delta + S_v + (state_work ? S_v * S_v : 0)) : nullptr;
 
     // output layout: [attn_scores | new_states]
     // attn_scores: S_v * H * n_tokens * n_seqs    floats
@@ -10806,7 +11411,7 @@ static void anet_compute_forward_gated_delta_net_one_chunk(
 
         // For K=1, write directly to the single output slot to avoid an extra memcpy at the end.
         // For K>1, work in scratch and copy out per-token when the slot is in range.
-        float * s_out = (K > 1)
+        float * s_out = (K > 1 || keep)
             ? state_work
             : state_out_base + (iv3 * H + iv1) * S_v * S_v;
 
@@ -10815,13 +11420,73 @@ static void anet_compute_forward_gated_delta_net_one_chunk(
         const float * s_in = state_in_base + iv3 * state_seq_stride + iv1 * S_v * S_v;
         memcpy(s_out, s_in, S_v * S_v * sizeof(float));
 
+        if (src_pk) {
+            const int64_t n_r = ((const int32_t *) src_n_rep->data)[iv3];
+            ANET_ASSERT(n_r >= 0 && n_r <= n_pend);
+
+            const char * pk  = (const char *) src_pk->data  + iv3*src_pk->nb[3]  + ik1*src_pk->nb[1];
+            const char * pv  = (const char *) src_pv->data  + iv3*src_pv->nb[3]  + iv1*src_pv->nb[1];
+            const char * pgb = (const char *) src_pgb->data + iv3*src_pgb->nb[3] + iv1*src_pgb->nb[1];
+
+            for (int64_t t = 0; t < n_r; t++) {
+                const float * k_d    = (const float *) (pk  + t*src_pk->nb[2]);
+                const float * v_d    = (const float *) (pv  + t*src_pv->nb[2]);
+                const float * g_d    = (const float *) (pgb + t*src_pgb->nb[2]);
+                const float beta_val = *(const float *) (pgb + (n_pend + t)*src_pgb->nb[2]);
+
+                if (kda) {
+                    for (int64_t i = 0; i < S_v; ++i) {
+                        delta[i] = expf(g_d[i]);
+                    }
+                    for (int64_t j = 0; j < S_v; ++j) {
+                        anet_vec_mul_f32(S_v, &s_out[j * S_v], &s_out[j * S_v], delta);
+                    }
+                } else {
+                    anet_vec_scale_f32(S_v * S_v, s_out, expf(g_d[0]));
+                }
+
+                for (int64_t j = 0; j < S_v; ++j) {
+                    float sum = 0.0f;
+                    anet_vec_dot_f32(S_v, &sum, 0, &s_out[j * S_v], 0, k_d, 0, 1);
+                    delta[j] = (v_d[j] - sum) * beta_val;
+                }
+
+                for (int64_t j = 0; j < S_v; ++j) {
+                    anet_vec_mad_f32(S_v, &s_out[j * S_v], k_d, delta[j]);
+                }
+            }
+
+            // the committed state, the new tokens go on in the scratch
+            if (keep) {
+                memcpy(state_out_base + (iv3 * H + iv1) * S_v * S_v, s_out, S_v * S_v * sizeof(float));
+            }
+        }
+
         // attn output pointer for first token of this (head, seq)
         float * attn_data = attn_out_base + (iv3 * n_tokens * H + iv1) * S_v;
 
         for (int64_t t = 0; t < n_tokens; t++) {
-            const float * q_d = (const float *)((const char *)src_q->data + iq3 * nbq3 + t * nbq2 + iq1 * nbq1);
-            const float * k_d = (const float *)((const char *)src_k->data + ik3 * nbk3 + t * nbk2 + ik1 * nbk1);
-            const float * v_d = (const float *)((const char *)src_v->data + iv3 * nbv3 + t * nbv2 + iv1 * nbv1);
+            const T * q_t = (const T *)((const char *)src_q->data + iq3 * nbq3 + t * nbq2 + iq1 * nbq1);
+            const T * k_t = (const T *)((const char *)src_k->data + ik3 * nbk3 + t * nbk2 + ik1 * nbk1);
+            const T * v_t = (const T *)((const char *)src_v->data + iv3 * nbv3 + t * nbv2 + iv1 * nbv1);
+
+            const float * q_d;
+            const float * k_d;
+            const float * v_d;
+            if constexpr (convert_qkv) {
+                for (int64_t i = 0; i < S_v; ++i) {
+                    qkv_rows[i]           = type_conversion_table<T>::to_f32(q_t[i]);
+                    qkv_rows[S_v + i]     = type_conversion_table<T>::to_f32(k_t[i]);
+                    qkv_rows[2 * S_v + i] = type_conversion_table<T>::to_f32(v_t[i]);
+                }
+                q_d = qkv_rows;
+                k_d = qkv_rows + S_v;
+                v_d = qkv_rows + 2 * S_v;
+            } else {
+                q_d = q_t;
+                k_d = k_t;
+                v_d = v_t;
+            }
 
             const float beta_val = *(const float *)((const char *)src_beta->data + iv3 * nbb3 + t * nbb2 + iv1 * nbb1);
             const float * g_d    =  (const float *)((const char *)src_g->data    + iv3 * nbg3 + t * nbg2 + iv1 * nbg1);
@@ -10876,7 +11541,8 @@ static void anet_compute_forward_gated_delta_net_one_chunk(
 }
 
 
-static void anet_compute_forward_gated_delta_net_f32(
+template <typename T>
+static void anet_compute_forward_gated_delta_net_t(
         const anet_compute_params * params,
         anet_tensor * dst) {
 
@@ -10912,7 +11578,7 @@ static void anet_compute_forward_gated_delta_net_f32(
         const int64_t ir0 = dr * current_chunk;
         const int64_t ir1 = MIN(ir0 + dr, nr);
 
-        anet_compute_forward_gated_delta_net_one_chunk(params, dst, ir0, ir1);
+        anet_compute_forward_gated_delta_net_one_chunk<T>(params, dst, ir0, ir1);
         current_chunk = anet_threadpool_chunk_add(params->threadpool, 1);
     }
 }
@@ -10925,7 +11591,11 @@ void anet_compute_forward_gated_delta_net(
     switch (src0->type) {
         case ANET_TYPE_F32:
             {
-                anet_compute_forward_gated_delta_net_f32(params, dst);
+                anet_compute_forward_gated_delta_net_t<float>(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_gated_delta_net_t<anet_bf16_t>(params, dst);
             } break;
         default:
             {
@@ -11075,24 +11745,33 @@ void anet_compute_forward_dsv4_hc_comb(
 
 // anet_compute_forward_dsv4_hc_pre
 
-static void anet_compute_forward_dsv4_hc_pre_f32(
+template <typename T>
+static void anet_compute_forward_dsv4_hc_pre_t(
         const anet_compute_params * params,
         anet_tensor * dst) {
     const anet_tensor * x       = dst->src[0];
     const anet_tensor * weights = dst->src[1];
 
-    ANET_ASSERT(x->type == ANET_TYPE_F32);
-    ANET_ASSERT(weights->type == ANET_TYPE_F32);
-    ANET_ASSERT(dst->type == ANET_TYPE_F32);
+    ANET_ASSERT(x->type == dst->type);
+    ANET_ASSERT(weights->type == dst->type);
 
     const int64_t n_embd   = x->ne[0];
     const int64_t hc       = x->ne[1];
     const int64_t n_tokens = x->ne[2];
 
+    const float scale = anet_get_op_params_f32(dst, 0);
+    const bool  gated = anet_get_op_params_i32(dst, 1) != 0;
+
     ANET_ASSERT(dst->ne[0] == n_embd);
     ANET_ASSERT(dst->ne[1] == n_tokens);
-    ANET_ASSERT(weights->ne[0] == hc);
-    ANET_ASSERT(weights->ne[1] == n_tokens);
+    if (gated) {
+        ANET_ASSERT(weights->ne[0] == n_embd);
+        ANET_ASSERT(weights->ne[1] == hc);
+        ANET_ASSERT(weights->ne[2] == n_tokens);
+    } else {
+        ANET_ASSERT(weights->ne[0] == hc);
+        ANET_ASSERT(weights->ne[1] == n_tokens);
+    }
 
     ANET_TENSOR_LOCALS(size_t, nbx, x,       nb);
     ANET_TENSOR_LOCALS(size_t, nbw, weights, nb);
@@ -11112,12 +11791,18 @@ static void anet_compute_forward_dsv4_hc_pre_f32(
 
         float sum = 0.0f;
         for (int64_t ih = 0; ih < hc; ++ih) {
-            const float xv = *(const float *) ((const char *) x->data       + i0*nbx0 + ih*nbx1 + it*nbx2);
-            const float wv = *(const float *) ((const char *) weights->data + ih*nbw0 + it*nbw1);
+            const float xv = type_conversion_table<T>::to_f32(*(const T *) ((const char *) x->data + i0*nbx0 + ih*nbx1 + it*nbx2));
+            float wv;
+            if (gated) {
+                const float gv = type_conversion_table<T>::to_f32(*(const T *) ((const char *) weights->data + i0*nbw0 + ih*nbw1 + it*nbw2));
+                wv = 1.0f / (1.0f + expf(-gv));
+            } else {
+                wv = type_conversion_table<T>::to_f32(*(const T *) ((const char *) weights->data + ih*nbw0 + it*nbw1));
+            }
             sum += xv * wv;
         }
 
-        *(float *) ((char *) dst->data + i0*nbd0 + it*nbd1) = sum;
+        *(T *) ((char *) dst->data + i0*nbd0 + it*nbd1) = type_conversion_table<T>::from_f32(scale * sum);
     }
 }
 
@@ -11129,7 +11814,11 @@ void anet_compute_forward_dsv4_hc_pre(
     switch (src0->type) {
         case ANET_TYPE_F32:
             {
-                anet_compute_forward_dsv4_hc_pre_f32(params, dst);
+                anet_compute_forward_dsv4_hc_pre_t<float>(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_dsv4_hc_pre_t<anet_bf16_t>(params, dst);
             } break;
         default:
             {
@@ -11140,7 +11829,8 @@ void anet_compute_forward_dsv4_hc_pre(
 
 // anet_compute_forward_dsv4_hc_post
 
-static void anet_compute_forward_dsv4_hc_post_f32(
+template <typename T>
+static void anet_compute_forward_dsv4_hc_post_t(
         const anet_compute_params * params,
         anet_tensor * dst) {
     const anet_tensor * x        = dst->src[0];
@@ -11148,11 +11838,9 @@ static void anet_compute_forward_dsv4_hc_post_f32(
     const anet_tensor * post     = dst->src[2];
     const anet_tensor * comb     = dst->src[3];
 
-    ANET_ASSERT(x->type == ANET_TYPE_F32);
-    ANET_ASSERT(residual->type == ANET_TYPE_F32);
-    ANET_ASSERT(post->type == ANET_TYPE_F32);
-    ANET_ASSERT(comb->type == ANET_TYPE_F32);
-    ANET_ASSERT(dst->type == ANET_TYPE_F32);
+    ANET_ASSERT(x->type == dst->type);
+    ANET_ASSERT(residual->type == dst->type);
+    ANET_ASSERT(post->type == dst->type);
 
     const int64_t n_embd   = x->ne[0];
     const int64_t n_tokens = x->ne[1];
@@ -11165,14 +11853,24 @@ static void anet_compute_forward_dsv4_hc_post_f32(
     ANET_ASSERT(residual->ne[2] == n_tokens);
     ANET_ASSERT(post->ne[0] == hc);
     ANET_ASSERT(post->ne[1] == n_tokens);
-    ANET_ASSERT(comb->ne[0] == hc);
-    ANET_ASSERT(comb->ne[1] == hc);
-    ANET_ASSERT(comb->ne[2] == n_tokens);
+
+    // comb == NULL: identity mixing, each stream keeps its own residual
+    size_t nbc0 = 0;
+    size_t nbc1 = 0;
+    size_t nbc2 = 0;
+    if (comb) {
+        ANET_ASSERT(comb->type == dst->type);
+        ANET_ASSERT(comb->ne[0] == hc);
+        ANET_ASSERT(comb->ne[1] == hc);
+        ANET_ASSERT(comb->ne[2] == n_tokens);
+        nbc0 = comb->nb[0];
+        nbc1 = comb->nb[1];
+        nbc2 = comb->nb[2];
+    }
 
     ANET_TENSOR_LOCALS(size_t, nbx, x,        nb);
     ANET_TENSOR_LOCALS(size_t, nbr, residual, nb);
     ANET_TENSOR_LOCALS(size_t, nbp, post,     nb);
-    ANET_TENSOR_LOCALS(size_t, nbc, comb,     nb);
     ANET_TENSOR_LOCALS(size_t, nbd, dst,      nb);
 
     const int ith = params->ith;
@@ -11188,17 +11886,21 @@ static void anet_compute_forward_dsv4_hc_post_f32(
         const int64_t idst   = (ir / n_embd) % hc;
         const int64_t it     = ir / (n_embd * hc);
 
-        const float xv = *(const float *) ((const char *) x->data    + i0*nbx0 + it*nbx1);
-        const float pv = *(const float *) ((const char *) post->data + idst*nbp0 + it*nbp1);
+        const float xv = type_conversion_table<T>::to_f32(*(const T *) ((const char *) x->data    + i0*nbx0 + it*nbx1));
+        const float pv = type_conversion_table<T>::to_f32(*(const T *) ((const char *) post->data + idst*nbp0 + it*nbp1));
 
         float sum = xv * pv;
-        for (int64_t isrc = 0; isrc < hc; ++isrc) {
-            const float rv = *(const float *) ((const char *) residual->data + i0*nbr0 + isrc*nbr1 + it*nbr2);
-            const float cv = *(const float *) ((const char *) comb->data     + idst*nbc0 + isrc*nbc1 + it*nbc2);
-            sum += rv * cv;
+        if (comb) {
+            for (int64_t isrc = 0; isrc < hc; ++isrc) {
+                const float rv = type_conversion_table<T>::to_f32(*(const T *) ((const char *) residual->data + i0*nbr0 + isrc*nbr1 + it*nbr2));
+                const float cv = type_conversion_table<T>::to_f32(*(const T *) ((const char *) comb->data     + idst*nbc0 + isrc*nbc1 + it*nbc2));
+                sum += rv * cv;
+            }
+        } else {
+            sum += type_conversion_table<T>::to_f32(*(const T *) ((const char *) residual->data + i0*nbr0 + idst*nbr1 + it*nbr2));
         }
 
-        *(float *) ((char *) dst->data + i0*nbd0 + idst*nbd1 + it*nbd2) = sum;
+        *(T *) ((char *) dst->data + i0*nbd0 + idst*nbd1 + it*nbd2) = type_conversion_table<T>::from_f32(sum);
     }
 }
 
@@ -11210,12 +11912,278 @@ void anet_compute_forward_dsv4_hc_post(
     switch (src0->type) {
         case ANET_TYPE_F32:
             {
-                anet_compute_forward_dsv4_hc_post_f32(params, dst);
+                anet_compute_forward_dsv4_hc_post_t<float>(params, dst);
+            } break;
+        case ANET_TYPE_BF16:
+            {
+                anet_compute_forward_dsv4_hc_post_t<anet_bf16_t>(params, dst);
             } break;
         default:
             {
                 ANET_ABORT("fatal error");
             }
+    }
+}
+
+// anet_compute_forward_top_k_mask
+
+void anet_compute_forward_top_k_mask(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+    const anet_tensor * mask   = dst->src[0];
+    const anet_tensor * top_k  = dst->src[1];
+    const anet_tensor * score  = dst->src[2];
+    const anet_tensor * blocks = dst->src[3];
+    const anet_tensor * extra  = dst->src[4];
+
+    ANET_ASSERT(dst->type == mask->type);
+    ANET_ASSERT(dst->nb[0] == anet_type_size(dst->type));
+
+    const int64_t n_kv    = mask->ne[0];
+    const int64_t ne1     = dst->ne[1];
+    const int64_t ne2     = dst->ne[2];
+    const int64_t n_rows  = anet_nrows(dst);
+    const int64_t n_top   = top_k->ne[0];
+    const int64_t n_blk   = blocks ? blocks->ne[0] : 1;
+    const int64_t n_pick  = blocks ? blocks->ne[1] : score ? score->ne[0] : n_kv;
+    const int64_t n_extra = extra ? extra->ne[0] : 0;
+
+    const size_t ts = anet_type_size(dst->type);
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    for (int64_t ir = ith; ir < n_rows; ir += nth) {
+        const int64_t i1 = ir % ne1;
+        const int64_t i2 = (ir / ne1) % ne2;
+        const int64_t i3 = ir / (ne1*ne2);
+
+        const char * mask_row = (const char *) mask->data
+            + (i1 % mask->ne[1])*mask->nb[1] + (i2 % mask->ne[2])*mask->nb[2] + (i3 % mask->ne[3])*mask->nb[3];
+        char * dst_row = (char *) dst->data + i1*dst->nb[1] + i2*dst->nb[2] + i3*dst->nb[3];
+
+        if (dst->type == ANET_TYPE_F16) {
+            const anet_fp16_t ninf = ANET_CPU_FP32_TO_FP16(-INFINITY);
+            for (int64_t c = 0; c < n_kv; ++c) {
+                ((anet_fp16_t *) dst_row)[c] = ninf;
+            }
+        } else {
+            for (int64_t c = 0; c < n_kv; ++c) {
+                ((float *) dst_row)[c] = -INFINITY;
+            }
+        }
+
+        auto keep = [&](int32_t c) {
+            if (c >= 0 && c < n_kv) {
+                memcpy(dst_row + c*ts, mask_row + c*ts, ts);
+            }
+        };
+
+        const char * top_k_row = (const char *) top_k->data + i1*top_k->nb[1] + i2*top_k->nb[2] + i3*top_k->nb[3];
+
+        for (int64_t j = 0; j < n_top; ++j) {
+            const int32_t p = *(const int32_t *) (top_k_row + j*top_k->nb[0]);
+            if (p < 0 || p >= n_pick) {
+                continue;
+            }
+            if (score) {
+                const float s = *(const float *) ((const char *) score->data
+                    + p*score->nb[0] + i1*score->nb[1] + i2*score->nb[2] + i3*score->nb[3]);
+                if (!(s > -INFINITY)) {
+                    continue;
+                }
+            }
+            if (!blocks) {
+                keep(p);
+                continue;
+            }
+            for (int64_t k = 0; k < n_blk; ++k) {
+                keep(*(const int32_t *) ((const char *) blocks->data + k*blocks->nb[0] + p*blocks->nb[1]));
+            }
+        }
+
+        if (extra) {
+            const char * extra_row = (const char *) extra->data + i1*extra->nb[1] + i2*extra->nb[2] + i3*extra->nb[3];
+            for (int64_t j = 0; j < n_extra; ++j) {
+                keep(*(const int32_t *) (extra_row + j*extra->nb[0]));
+            }
+        }
+    }
+}
+
+// anet_compute_forward_top_k_rows
+
+// one list per group of n_group rows: the picks live in any row of the group, then the extra cells of each row
+// the rows past ne1 that complete the last group have no picks and no extra cells
+static void anet_compute_forward_top_k_rows_grouped(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+    const anet_tensor * top_k  = dst->src[0];
+    const anet_tensor * score  = dst->src[1];
+    const anet_tensor * blocks = dst->src[2];
+    const anet_tensor * extra  = dst->src[3];
+
+    const int64_t n_kv    = anet_get_op_params_i32(dst, ANET_INTERNAL_OP_PARAMS + 0);
+    const int64_t n_group = anet_get_op_params_i32(dst, ANET_INTERNAL_OP_PARAMS + 1);
+    const int64_t n_res   = dst->ne[0];
+    const int64_t n_top   = top_k->ne[0];
+    const int64_t ne1     = top_k->ne[1];
+    const int64_t ne2     = top_k->ne[2];
+    const int64_t ne3     = top_k->ne[3];
+    const int64_t n_grp1  = (ne1 + n_group - 1)/n_group;
+    const int64_t n_blk   = blocks ? blocks->ne[0] : 1;
+    const int64_t n_pick  = blocks ? blocks->ne[1] : score ? score->ne[0] : n_kv;
+    const int64_t n_extra = extra ? extra->ne[0] : 0;
+    const bool    is_list = dst->type == ANET_TYPE_I32;
+
+    // bit j: the pick is live in row j of the group
+    std::vector<uint32_t> rows_of(n_pick);
+
+    auto store = [&](int64_t i1, int64_t i2, int64_t i3, int64_t e, int32_t c, bool keep) {
+        char * dst_row = (char *) dst->data + i1*dst->nb[1] + i2*dst->nb[2] + i3*dst->nb[3];
+        switch (dst->type) {
+            case ANET_TYPE_I32: ((int32_t     *) dst_row)[e] = c; break;
+            case ANET_TYPE_F16: ((anet_fp16_t *) dst_row)[e] = ANET_CPU_FP32_TO_FP16(keep ? 0.0f : -INFINITY); break;
+            case ANET_TYPE_F32: ((float       *) dst_row)[e] = keep ? 0.0f : -INFINITY; break;
+            default: ANET_ABORT("unsupported type");
+        }
+    };
+
+    const int64_t n_groups = n_grp1*ne2*ne3;
+    for (int64_t ig = params->ith; ig < n_groups; ig += params->nth) {
+        const int64_t g  = ig % n_grp1;
+        const int64_t i2 = (ig / n_grp1) % ne2;
+        const int64_t i3 = ig / (n_grp1*ne2);
+
+        std::fill(rows_of.begin(), rows_of.end(), 0);
+        for (int64_t j = 0; j < n_group && g*n_group + j < ne1; ++j) {
+            const int64_t i1 = g*n_group + j;
+            const char * top_k_row = (const char *) top_k->data + i1*top_k->nb[1] + i2*top_k->nb[2] + i3*top_k->nb[3];
+            for (int64_t k = 0; k < n_top; ++k) {
+                const int32_t p = *(const int32_t *) (top_k_row + k*top_k->nb[0]);
+                if (p < 0 || p >= n_pick) {
+                    continue;
+                }
+                if (score) {
+                    const float s = *(const float *) ((const char *) score->data
+                        + p*score->nb[0] + i1*score->nb[1] + i2*score->nb[2] + i3*score->nb[3]);
+                    if (!(s > -INFINITY)) {
+                        continue;
+                    }
+                }
+                rows_of[p] |= 1u << j;
+            }
+        }
+
+        // the list stores the cell once, the mask stores each row's visibility of it
+        auto emit = [&](int64_t e, int32_t c, uint32_t rows) {
+            c = c >= 0 && c < n_kv ? c : -1;
+            if (is_list) {
+                store(g, i2, i3, e, c, false);
+                return;
+            }
+            for (int64_t j = 0; j < n_group; ++j) {
+                store(g*n_group + j, i2, i3, e, c, c >= 0 && ((rows >> j) & 1));
+            }
+        };
+
+        int64_t e = 0;
+        for (int64_t p = 0; p < n_pick; ++p) {
+            if (rows_of[p] == 0) {
+                continue;
+            }
+            for (int64_t i = 0; i < n_blk; ++i) {
+                const int32_t c = blocks ? *(const int32_t *) ((const char *) blocks->data + i*blocks->nb[0] + p*blocks->nb[1]) : (int32_t) p;
+                emit(e++, c, rows_of[p]);
+            }
+        }
+        for (int64_t j = 0; j < n_group; ++j) {
+            const int64_t i1 = g*n_group + j;
+            for (int64_t i = 0; i < n_extra; ++i) {
+                const int32_t c = i1 < ne1 ? *(const int32_t *) ((const char *) extra->data
+                    + i*extra->nb[0] + i1*extra->nb[1] + i2*extra->nb[2] + i3*extra->nb[3]) : -1;
+                emit(e++, c, 1u << j);
+            }
+        }
+        ANET_ASSERT(e <= n_res);
+        for (; e < n_res; ++e) {
+            emit(e, -1, 0);
+        }
+    }
+}
+
+static void anet_compute_forward_top_k_rows(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+    const anet_tensor * top_k  = dst->src[0];
+    const anet_tensor * score  = dst->src[1];
+    const anet_tensor * blocks = dst->src[2];
+    const anet_tensor * extra  = dst->src[3];
+
+    ANET_ASSERT(dst->nb[0] == anet_type_size(dst->type));
+
+    if (anet_get_op_params_i32(dst, ANET_INTERNAL_OP_PARAMS + 1) > 1) {
+        anet_compute_forward_top_k_rows_grouped(params, dst);
+        return;
+    }
+
+    const int64_t n_kv    = anet_get_op_params_i32(dst, ANET_INTERNAL_OP_PARAMS + 0);
+    const int64_t n_res   = dst->ne[0];
+    const int64_t ne1     = dst->ne[1];
+    const int64_t ne2     = dst->ne[2];
+    const int64_t n_rows  = anet_nrows(dst);
+    const int64_t n_top   = top_k->ne[0];
+    const int64_t n_blk   = blocks ? blocks->ne[0] : 1;
+    const int64_t n_pick  = blocks ? blocks->ne[1] : score ? score->ne[0] : n_kv;
+    const int64_t n_extra = extra ? extra->ne[0] : 0;
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    // the picks are listed in pick order, as in the grouped path: the order of top_k is unspecified
+    std::vector<int32_t> picks(n_top);
+
+    for (int64_t ir = ith; ir < n_rows; ir += nth) {
+        const int64_t i1 = ir % ne1;
+        const int64_t i2 = (ir / ne1) % ne2;
+        const int64_t i3 = ir / (ne1*ne2);
+
+        char * dst_row = (char *) dst->data + i1*dst->nb[1] + i2*dst->nb[2] + i3*dst->nb[3];
+
+        const char * top_k_row = (const char *) top_k->data + i1*top_k->nb[1] + i2*top_k->nb[2] + i3*top_k->nb[3];
+        for (int64_t k = 0; k < n_top; ++k) {
+            picks[k] = *(const int32_t *) (top_k_row + k*top_k->nb[0]);
+        }
+        std::sort(picks.begin(), picks.end());
+        const char * extra_row = extra ? (const char *) extra->data + i1*extra->nb[1] + i2*extra->nb[2] + i3*extra->nb[3] : nullptr;
+
+        for (int64_t e = 0; e < n_res; ++e) {
+            int32_t c = -1;
+            if (e < n_top*n_blk) {
+                const int32_t p = picks[e / n_blk];
+                bool live = p >= 0 && p < n_pick;
+                if (live && score) {
+                    const float s = *(const float *) ((const char *) score->data
+                        + p*score->nb[0] + i1*score->nb[1] + i2*score->nb[2] + i3*score->nb[3]);
+                    live = s > -INFINITY;
+                }
+                if (live) {
+                    c = blocks ? *(const int32_t *) ((const char *) blocks->data + (e % n_blk)*blocks->nb[0] + p*blocks->nb[1]) : p;
+                }
+            } else if (e < n_top*n_blk + n_extra) {
+                c = *(const int32_t *) (extra_row + (e - n_top*n_blk)*extra->nb[0]);
+            }
+            if (c < 0 || c >= n_kv) {
+                c = -1;
+            }
+
+            switch (dst->type) {
+                case ANET_TYPE_I32: ((int32_t     *) dst_row)[e] = c; break;
+                case ANET_TYPE_F16: ((anet_fp16_t *) dst_row)[e] = ANET_CPU_FP32_TO_FP16(c >= 0 ? 0.0f : -INFINITY); break;
+                case ANET_TYPE_F32: ((float       *) dst_row)[e] = c >= 0 ? 0.0f : -INFINITY; break;
+                default: ANET_ABORT("unsupported type");
+            }
+        }
     }
 }
 
@@ -11254,7 +12222,7 @@ static void anet_compute_forward_rwkv_wkv7_f32(
     int64_t h_stride_2d = head_size * head_size;
 
     #if defined(ANET_SIMD)
-        #if defined(__ARM_FEATURE_SVE) || defined(__riscv_v_intrinsic)
+        #if defined(__ARM_FEATURE_SVE) || defined(__riscv_v)
             // scalar Route to scalar implementation       //TODO: Write SVE code and RVV code
             for (int64_t t = 0; t < T; t++) {
                 int64_t t_offset = t * t_stride;
@@ -11481,6 +12449,57 @@ void anet_compute_forward_map_custom3(
     p.fun(dst, a, b, c, params->ith, params->nth, p.userdata);
 }
 
+// internal ops (custom ops without a function, see anet_custom_4d)
+
+// dst = a*x + y
+static void anet_compute_forward_internal_saxpy(
+        const anet_compute_params * params,
+        anet_tensor * dst) {
+    const anet_tensor * x = dst->src[0];
+    const anet_tensor * y = dst->src[1];
+
+    ANET_ASSERT(x->type == ANET_TYPE_F32 && y->type == ANET_TYPE_F32 && dst->type == ANET_TYPE_F32);
+    ANET_ASSERT(anet_are_same_shape(x, dst) && anet_are_same_shape(y, dst));
+    ANET_ASSERT(anet_is_contiguous(x) && anet_is_contiguous(y) && anet_is_contiguous(dst));
+
+    const float a = anet_get_op_params_f32(dst, ANET_INTERNAL_OP_PARAMS);
+
+    const float * x_d   = (const float *) x->data;
+    const float * y_d   = (const float *) y->data;
+    float       * dst_d = (float *) dst->data;
+
+    const int64_t n  = anet_nelements(dst);
+    const int64_t i0 = n*params->ith/params->nth;
+    const int64_t i1 = n*(params->ith + 1)/params->nth;
+
+    for (int64_t i = i0; i < i1; i++) {
+        dst_d[i] = a*x_d[i] + y_d[i];
+    }
+}
+
+typedef void (*anet_internal_op_fun)(const anet_compute_params * params, anet_tensor * dst);
+
+static const struct {
+    const char         * id;
+    anet_internal_op_fun fun;
+} anet_internal_ops[] = {
+    { "anet_internal_saxpy",      anet_compute_forward_internal_saxpy },
+    { "anet_internal_top_k_rows", anet_compute_forward_top_k_rows     },
+};
+
+static anet_internal_op_fun anet_internal_op_find(const char * id) {
+    for (const auto & op : anet_internal_ops) {
+        if (strcmp(op.id, id) == 0) {
+            return op.fun;
+        }
+    }
+    return nullptr;
+}
+
+bool anet_cpu_internal_op_supported(const char * id) {
+    return anet_internal_op_find(id) != nullptr;
+}
+
 // anet_compute_forward_custom
 
 void anet_compute_forward_custom(
@@ -11489,6 +12508,16 @@ void anet_compute_forward_custom(
 
     struct anet_custom_op_params p;
     memcpy(&p, dst->op_params, sizeof(p));
+
+    if (p.fun == NULL) {
+        const char * id = (const char *) p.userdata;
+        const anet_internal_op_fun fun = anet_internal_op_find(id);
+        if (fun == nullptr) {
+            ANET_ABORT("%s: unknown internal op '%s'", __func__, id);
+        }
+        fun(params, dst);
+        return;
+    }
 
     p.fun(dst, params->ith, params->nth, p.userdata);
 }
@@ -11510,9 +12539,10 @@ static void anet_compute_forward_cross_entropy_loss_f32(
     ANET_ASSERT(anet_is_scalar(dst));
     ANET_ASSERT(dst->type == ANET_TYPE_F32);
 
-    // TODO: handle transposed/permuted matrices
     const int64_t nc = src0->ne[0];
     const int64_t nr = anet_nrows(src0);
+    const int64_t ne1 = src0->ne[1];
+    const int64_t ne2 = src0->ne[2];
 
     const int ith = params->ith;
     const int nth = params->nth;
@@ -11530,9 +12560,13 @@ static void anet_compute_forward_cross_entropy_loss_f32(
     const int64_t ir0 = dr*ith;
     const int64_t ir1 = MIN(ir0 + dr, nr);
 
-    for (int64_t i1 = ir0; i1 < ir1; ++i1) {
-        const float * s0 = (const float *)((const char *) src0->data + i1*src0->nb[1]);
-        const float * s1 = (const float *)((const char *) src1->data + i1*src1->nb[1]);
+    for (int64_t row = ir0; row < ir1; ++row) {
+        const int64_t i1 =  row % ne1;
+        const int64_t i2 = (row / ne1) % ne2;
+        const int64_t i3 =  row / (ne1 * ne2);
+
+        const float * s0 = (const float *)((const char *) src0->data + i1*src0->nb[1] + i2*src0->nb[2] + i3*src0->nb[3]);
+        const float * s1 = (const float *)((const char *) src1->data + i1*src1->nb[1] + i2*src1->nb[2] + i3*src1->nb[3]);
 
 #ifndef NDEBUG
         for (int64_t i = 0; i < nc; ++i) {
@@ -11599,18 +12633,19 @@ static void anet_compute_forward_cross_entropy_loss_back_f32(
     const anet_tensor * src0f = dst->src[1]; // src0 of forward pass
     const anet_tensor * src1f = dst->src[2]; // src1 of forward pass
 
-    ANET_ASSERT(anet_is_contiguous(dst));
-    ANET_ASSERT(anet_is_contiguous(src0f));
-    ANET_ASSERT(anet_is_contiguous(src1f));
-    ANET_ASSERT(anet_is_contiguous(grad));
+    ANET_ASSERT(dst->nb[0]   == anet_type_size(dst->type));
+    ANET_ASSERT(src0f->nb[0] == anet_type_size(src0f->type));
+    ANET_ASSERT(src1f->nb[0] == anet_type_size(src1f->type));
+    ANET_ASSERT(anet_is_scalar(grad));
     ANET_ASSERT(anet_are_same_shape(src0f, src1f) && anet_are_same_shape(src0f, dst));
 
     const int64_t ith = params->ith;
     const int64_t nth = params->nth;
 
-    // TODO: handle transposed/permuted matrices
     const int64_t nc = src0f->ne[0];
     const int64_t nr = anet_nrows(src0f);
+    const int64_t ne1 = src0f->ne[1];
+    const int64_t ne2 = src0f->ne[2];
 
     // rows per thread
     const int64_t dr = (nr + nth - 1)/nth;
@@ -11621,10 +12656,14 @@ static void anet_compute_forward_cross_entropy_loss_back_f32(
 
     const float d_by_nr = ((const float *) grad->data)[0] / (float) nr;
 
-    for (int64_t i1 = ir0; i1 < ir1; i1++) {
-        float       * ds0 = (float       *)((char       *) dst->data   + i1*dst->nb[1]);
-        const float * s0  = (const float *)((const char *) src0f->data + i1*src0f->nb[1]);
-        const float * s1  = (const float *)((const char *) src1f->data + i1*src1f->nb[1]);
+    for (int64_t row = ir0; row < ir1; ++row) {
+        const int64_t i1 =  row % ne1;
+        const int64_t i2 = (row / ne1) % ne2;
+        const int64_t i3 =  row / (ne1 * ne2);
+
+        float       * ds0 = (float       *)((char       *) dst->data   + i1*dst->nb[1]   + i2*dst->nb[2]   + i3*dst->nb[3]);
+        const float * s0  = (const float *)((const char *) src0f->data + i1*src0f->nb[1] + i2*src0f->nb[2] + i3*src0f->nb[3]);
+        const float * s1  = (const float *)((const char *) src1f->data + i1*src1f->nb[1] + i2*src1f->nb[2] + i3*src1f->nb[3]);
 
 #ifndef NDEBUG
         for (int64_t i = 0; i < nc; ++i) {
@@ -11817,11 +12856,20 @@ void anet_compute_forward_opt_step_sgd(const anet_compute_params * params, anet_
     }
 }
 
-static void anet_compute_forward_fwht_f32(const anet_compute_params * params, anet_tensor * dst) {
+static inline float anet_fwht_load(const float value) {
+    return value;
+}
+
+static inline float anet_fwht_load(const anet_fp16_t value) {
+    return anet_fp16_to_fp32(value);
+}
+
+template<typename src_t>
+static void anet_compute_forward_fwht_impl(const anet_compute_params * params, anet_tensor * dst) {
     const anet_tensor * src0 = dst->src[0];
     const anet_tensor * src1 = dst->src[1];
 
-    ANET_ASSERT(src1->type == ANET_TYPE_F32);
+    ANET_ASSERT(src1->type == (std::is_same_v<src_t, float> ? ANET_TYPE_F32 : ANET_TYPE_F16));
     ANET_ASSERT(dst->type == ANET_TYPE_F32);
 
     ANET_TENSOR_BINARY_OP_LOCALS
@@ -11848,11 +12896,11 @@ static void anet_compute_forward_fwht_f32(const anet_compute_params * params, an
         const int64_t i12 = (r - i13 * ne11 * ne12) / ne11;
         const int64_t i11 = r - i13 * ne11 * ne12 - i12 * ne11;
 
-        const float * src_row = (const float *) ((const char *) src1->data + i11 * nb11 + i12 * nb12 + i13 * nb13);
+        const src_t * src_row = (const src_t *) ((const char *) src1->data + i11 * nb11 + i12 * nb12 + i13 * nb13);
         float * dst_row = (float *) ((char *) dst->data + i11 * nb1 + i12 * nb2 + i13 * nb3);
 
         for (int64_t j = 0; j < n; j++) {
-            dst_row[j] = src_row[j] * scale;
+            dst_row[j] = anet_fwht_load(src_row[j]) * scale;
         }
 
         // Scalar passes
@@ -11899,12 +12947,17 @@ void anet_compute_forward_fwht(const anet_compute_params * params, anet_tensor *
     switch (src1->type) {
         case ANET_TYPE_F32:
             {
-                anet_compute_forward_fwht_f32(params, dst);
+                anet_compute_forward_fwht_impl<float>(params, dst);
+            }
+            break;
+        case ANET_TYPE_F16:
+            {
+                anet_compute_forward_fwht_impl<anet_fp16_t>(params, dst);
             }
             break;
         default:
             {
-                ANET_ABORT("fatal error - fwht is F32 only");
+                ANET_ABORT("fatal error - fwht supports F32 and F16 input");
             }
     }
 }

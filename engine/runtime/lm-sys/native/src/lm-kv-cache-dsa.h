@@ -16,6 +16,7 @@ class lm_kv_cache_dsa : public lm_memory_i {
 public:
     lm_kv_cache_dsa(
             const lm_model & model,
+                         bool   no_alloc,
                     anet_type   type_k,
                     anet_type   type_v,
                          bool   v_trans,
@@ -23,11 +24,13 @@ public:
                          bool   unified,
                      uint32_t   kv_size,
                      uint32_t   n_seq_max,
-                     uint32_t   n_pad,
                      uint32_t   n_swa,
                lm_swa_type   swa_type,
-        const layer_filter_cb & filter,
-        const  layer_reuse_cb & reuse);
+        const layer_filter_cb & filter_mla,
+        const layer_filter_cb & filter_lid,
+        const  layer_reuse_cb & reuse,
+                 const char *   mmap_dir = nullptr,
+        const layer_filter_cb & filter_mmap = nullptr);
 
     ~lm_kv_cache_dsa() = default;
 
@@ -58,6 +61,8 @@ public:
     lm_pos seq_pos_max(lm_seq_id seq_id) const override;
 
     std::map<anet_backend_buffer_type_t, size_t> memory_breakdown() const override;
+
+    uint32_t n_layers_in_file() const override;
 
     // state write/load
 

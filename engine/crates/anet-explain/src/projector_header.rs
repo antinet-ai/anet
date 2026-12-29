@@ -9,9 +9,9 @@ use anet_gguf::GgufHeader;
 const VISION: &str = "vision";
 const AUDIO: &str = "audio";
 
-/// The types this release's runtime opens; a test compares them with its
-/// own table.
-const KNOWN_TYPES: [&str; 53] = [
+/// The types this release's runtime opens and that read images or sound; a
+/// test compares them with its own table.
+const KNOWN_TYPES: [&str; 81] = [
     "mlp",
     "ldp",
     "ldpv2",
@@ -20,6 +20,7 @@ const KNOWN_TYPES: [&str; 53] = [
     "qwen2vl_merger",
     "qwen2.5vl_merger",
     "qwen3vl_merger",
+    "ling3vl",
     "step3vl",
     "gemma3",
     "gemma3nv",
@@ -36,35 +37,62 @@ const KNOWN_TYPES: [&str; 53] = [
     "llama4",
     "qwen2a",
     "qwen3a",
+    "fish_rt_a",
     "glma",
+    "higgs_audio",
+    "vibevoice_asr",
     "qwen2.5o",
     "voxtral",
+    "voxtral_rt",
     "meralion",
     "musicflamingo",
     "lfm2",
+    "lfm3vl",
+    "d1omni_v",
     "kimivl",
     "paddleocr",
     "lightonocr",
     "cogvlm",
     "janus_pro",
     "dots_ocr",
+    "dots3note_v",
+    "dots3note_a",
     "deepseekocr",
     "deepseekocr2",
+    "deepseek4v",
+    "deepseek41v",
     "lfm2a",
+    "d1omni_a",
+    "lfm3a",
     "glm4v",
+    "glm5v",
     "youtuvl",
     "yasa2",
     "kimik25",
+    "kimik31",
     "nemotron_v2_vl",
+    "nemotron_omni",
     "exaone4_5",
     "hunyuanvl",
+    "hy_v4_flash",
     "minicpmv4_6",
+    "minicpmv4_7",
+    "minicpm_ocr_1_0",
     "granite_speech",
+    "nemotron_transcribe",
+    "cohere_asr_v2",
     "mimovl",
+    "magevl",
     "minimax_m3",
     "granite4_vision",
     "mimo_audio",
     "parakeet",
+    "muse-glimmer",
+    "muse-glimmer-1.5",
+    "sensenova_u1",
+    "cohere2v",
+    "muse-spark-audio",
+    "inkling2v",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,14 +204,23 @@ mod tests {
         MetadataValue::String(value.to_string())
     }
 
+    /// The types with which the runtime makes speech or music. The engine has
+    /// no such answers.
+    fn makes_sound(projector_type: &str) -> bool {
+        projector_type.ends_with("_gen")
+            || projector_type.ends_with("_spkenc")
+            || ["moshi", "soprano", "kokoro", "tiny_voca", "chatterbox"].contains(&projector_type)
+    }
+
     #[test]
     fn the_known_types_are_the_runtimes_own() {
-        let table = include_str!("../../../runtime/lm-sys/native/tools/mtmd/clip-impl.h");
+        let table = include_str!("../../../runtime/lm-sys/native/tools/mtmd/mtmd-impl.h");
         let (_, table) = table.split_once("PROJECTOR_TYPE_NAMES = {").unwrap();
         let (table, _) = table.split_once("};").unwrap();
         let named: Vec<&str> = table
             .lines()
             .filter_map(|line| line.split('"').nth(1))
+            .filter(|name| !makes_sound(name))
             .collect();
         assert_eq!(named, KNOWN_TYPES);
     }
@@ -201,7 +238,7 @@ mod tests {
             ProjectorHeader::of(&header(&entries))
         };
         assert_eq!(with_audio("gemma4a").unwrap().projector_type, "gemma4v");
-        let error = with_audio("lfm3a").unwrap_err();
+        let error = with_audio("lfm3a_gen").unwrap_err();
         assert!(
             matches!(error, ProjectorError::UnknownType { .. }),
             "{error}"

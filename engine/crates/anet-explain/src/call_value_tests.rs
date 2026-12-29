@@ -16,8 +16,9 @@ fn is_accepted(tool: &Value, template: &str, answer: &str) -> bool {
     let model = crate::small_models::model_with_tokens(&[]);
     let model = &model.language_model;
     let bytes = byte_tokens(model);
-    let rendered = rendered_with(&json!([tool]), template, "auto", false).expect("a rendering");
-    let grammar = rendered["grammar"].as_str().expect("a text");
+    let rendering =
+        rendered_with(&json!([tool]), template, "auto", false, None).expect("a rendering");
+    let grammar = rendering.values["grammar"].as_str().expect("a text");
     let mut constraint = CallConstraint::from_grammar_text(model, grammar).expect("a constraint");
     let tokens: Vec<LmToken> = answer
         .bytes()
@@ -25,7 +26,10 @@ fn is_accepted(tool: &Value, template: &str, answer: &str) -> bool {
         .collect();
     let accepted = constraint.accepted_run(&tokens).expect("an answer") == tokens.len();
     if accepted {
-        assert!(is_read(&rendered, answer), "{answer}");
+        assert!(
+            is_read(&rendering, &[(None, answer.to_string())]),
+            "{answer}"
+        );
     }
     accepted
 }
@@ -155,7 +159,7 @@ fn may_be_answered(tool: Value, answer: &str) -> bool {
         choice: ToolChoice::Auto,
         several_calls: false,
     };
-    let mut constraint = OwnToolFormat::of(MARKED_TEMPLATE, "<s>", "</s>")
+    let mut constraint = OwnToolFormat::of(MARKED_TEMPLATE, "<s>", "</s>", None)
         .expect("a tool format")
         .call_reading(model, &conversation, &TemplateSettings::none())
         .expect("a grammar")

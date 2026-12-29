@@ -397,6 +397,8 @@ static void anet_backend_cpu_device_get_props(anet_backend_dev_t dev, struct ane
         /* .host_buffer           = */ false,
         /* .buffer_from_host_ptr  = */ true,
         /* .events                = */ false,
+        /* .mmap_support          = */ true,
+        /* .fast_async_host_input = */ false,
     };
 }
 
@@ -439,6 +441,13 @@ static bool anet_backend_cpu_device_supports_op(anet_backend_dev_t dev, const st
     }
 
     switch (op->op) {
+        case ANET_OP_FLASH_ATTN_EXT:
+            // Q is read as F32 (a BF16 Q is not supported yet)
+            return op->src[0]->type == ANET_TYPE_F32 && (!anet_flash_attn_ext_has_bias(op) || anet_flash_attn_ext_bias_is_indexed(op));
+        case ANET_OP_CUSTOM: {
+            const char * id = anet_internal_op_id(op);
+            return id == NULL || anet_cpu_internal_op_supported(id);
+        }
         case ANET_OP_CPY:
         case ANET_OP_SET_ROWS:
             return
@@ -450,7 +459,26 @@ static bool anet_backend_cpu_device_supports_op(anet_backend_dev_t dev, const st
                 op->type != ANET_TYPE_IQ1_S   &&
                 op->type != ANET_TYPE_IQ1_M; // missing type_traits.from_float
         case ANET_OP_MUL_MAT:
-            return src1->type == ANET_TYPE_F32 || src1->type == anet_get_type_traits_cpu(src0->type)->vec_dot_type;
+            if (op->type != ANET_TYPE_F32 && op->type != ANET_TYPE_BF16) {
+                return false;
+            }
+            if (anet_get_op_params_i32(op, 1) == ANET_HINT_SRC0_IS_HADAMARD &&
+                src1->type != ANET_TYPE_F32 && src1->type != ANET_TYPE_F16) {
+                // the hinted matmul is an FWHT of src1 for every src0 type, which reads F32 or F16 only;
+                // with use_ref it takes the general path instead, so src1 has to pass the check below too
+                return false;
+            }
+            // F16 in src1 is widened into the F32 work buffer, BF16 is widened or converted to vec_dot_type
+            return src1->type == ANET_TYPE_F32 || src1->type == ANET_TYPE_BF16 ||
+                   src1->type == anet_get_type_traits_cpu(src0->type)->vec_dot_type ||
+                   (src1->type == ANET_TYPE_F16 && anet_get_type_traits_cpu(src0->type)->vec_dot_type == ANET_TYPE_F32);
+        case ANET_OP_MUL_MAT_ID:
+            if (op->type != ANET_TYPE_F32 && op->type != ANET_TYPE_BF16) {
+                return false;
+            }
+            // src1 is converted to vec_dot_type from F32 or BF16 only
+            return src1->type == ANET_TYPE_F32 || src1->type == ANET_TYPE_BF16 ||
+                   src1->type == anet_get_type_traits_cpu(src0->type)->vec_dot_type;
         case ANET_OP_SOFT_MAX_BACK: {
             if (op->src[0]->type != ANET_TYPE_F32 || op->src[1]->type != ANET_TYPE_F32) {
                 return false;
@@ -470,7 +498,91 @@ static bool anet_backend_cpu_device_supports_op(anet_backend_dev_t dev, const st
                     ((src0->type == ANET_TYPE_F16 || anet_is_quantized(src0->type)) && src0->ne[2] == src1->ne[2] && src0->ne[3] == src1->ne[3])) &&
                 src1->type == ANET_TYPE_F32 && op->type == ANET_TYPE_F32;
         case ANET_OP_CONV_2D:
-            return anet_is_contiguous(op->src[0]);
+            return anet_is_contiguous(op->src[0]) &&
+                   (src0->type == ANET_TYPE_F32 || src0->type == ANET_TYPE_F16) && src1->type == ANET_TYPE_F32;
+        case ANET_OP_CONV_2D_DW:
+            // the kernel is F32, F16 or BF16, the input is read as F32
+            return (src0->type == ANET_TYPE_F32 || src0->type == ANET_TYPE_F16 || src0->type == ANET_TYPE_BF16) && src1->type == ANET_TYPE_F32;
+        case ANET_OP_CONV_TRANSPOSE_1D:
+        case ANET_OP_CONV_TRANSPOSE_2D:
+        case ANET_OP_CONV_3D:
+            // the kernel is F32 or F16, the input is read as F32
+            return (src0->type == ANET_TYPE_F32 || src0->type == ANET_TYPE_F16) && src1->type == ANET_TYPE_F32;
+        case ANET_OP_IM2COL:
+            // the result type picks the kernel, and only the F16 one reads an F16 input
+            return (op->type == ANET_TYPE_F32 && src1->type == ANET_TYPE_F32) ||
+                   (op->type == ANET_TYPE_F16 && (src1->type == ANET_TYPE_F32 || src1->type == ANET_TYPE_F16)) ||
+                   (op->type == ANET_TYPE_BF16 && src1->type == ANET_TYPE_F32);
+        case ANET_OP_IM2COL_3D:
+            return (op->type == ANET_TYPE_F32 || op->type == ANET_TYPE_F16) && src1->type == ANET_TYPE_F32;
+        case ANET_OP_SSM_SCAN:
+            // every input except ids is read as F32
+            for (int i = 0; i < 6; ++i) {
+                if (op->src[i]->type != ANET_TYPE_F32) {
+                    return false;
+                }
+            }
+            return anet_get_op_params_i32(op, 0) == 1 || op->src[3]->ne[0] == 1;
+        case ANET_OP_ADD:
+        case ANET_OP_SUB:
+        case ANET_OP_MUL:
+        case ANET_OP_DIV:
+            // a BF16 src1 only with a BF16 src0 and result (no F32 + BF16 kernel yet, e.g. for a residual add)
+            return src1->type != ANET_TYPE_BF16 || (src0->type == ANET_TYPE_BF16 && op->type == ANET_TYPE_BF16);
+        case ANET_OP_RMS_NORM:
+            return (src0->type == ANET_TYPE_F32 || src0->type == ANET_TYPE_BF16) && op->type == src0->type;
+        case ANET_OP_SSM_CONV:
+            return (src0->type == ANET_TYPE_F32 || src0->type == ANET_TYPE_BF16) && op->type == src0->type &&
+                   src1->type == ANET_TYPE_F32;
+        case ANET_OP_SOFT_MAX:
+        case ANET_OP_ARGSORT:
+        case ANET_OP_TOP_K:
+        case ANET_OP_SUM_ROWS:
+        case ANET_OP_MEAN:
+        case ANET_OP_ARGMAX:
+        case ANET_OP_REPEAT_BACK:
+        case ANET_OP_NORM:
+        case ANET_OP_GROUP_NORM:
+        case ANET_OP_L2_NORM:
+        case ANET_OP_PAD:
+        case ANET_OP_ROLL:
+        case ANET_OP_TIMESTEP_EMBEDDING:
+        case ANET_OP_ADD_REL_POS:
+            // the kernels take an F32 src0 only
+            return src0->type == ANET_TYPE_F32;
+        case ANET_OP_ADD_ID:
+            return src0->type == ANET_TYPE_F32 && src1->type == ANET_TYPE_F32;
+        case ANET_OP_SET:
+            return (src0->type == ANET_TYPE_F32 || src0->type == ANET_TYPE_I32) && src1->type == src0->type;
+        case ANET_OP_COUNT_EQUAL:
+            return src0->type == ANET_TYPE_I32 && src1->type == ANET_TYPE_I32;
+        case ANET_OP_SILU_BACK:
+        case ANET_OP_SIGMOID_BACK:
+            return (src0->type == ANET_TYPE_F32 || src0->type == ANET_TYPE_F16) && src1->type == src0->type;
+        case ANET_OP_POOL_1D:
+        case ANET_OP_POOL_2D:
+            return src0->type == ANET_TYPE_F32 || src0->type == ANET_TYPE_F16;
+        case ANET_OP_POOL_2D_BACK:
+            // the gradient is read as F32, the forward input only by MAX (as F32)
+            return src0->type == ANET_TYPE_F32 && (src1->type == ANET_TYPE_F32 || anet_get_op_params_i32(op, 0) == ANET_OP_POOL_AVG);
+        case ANET_OP_GET_REL_POS:
+            // the result is F16, the values are copied without conversion
+            return src0->type == ANET_TYPE_F16;
+        case ANET_OP_RWKV_WKV6:
+        case ANET_OP_GATED_LINEAR_ATTN:
+        case ANET_OP_RWKV_WKV7:
+        case ANET_OP_RMS_NORM_BACK:
+        case ANET_OP_CROSS_ENTROPY_LOSS:
+        case ANET_OP_CROSS_ENTROPY_LOSS_BACK:
+        case ANET_OP_OPT_STEP_ADAMW:
+        case ANET_OP_OPT_STEP_SGD:
+            // the kernels read every input as F32
+            for (int i = 0; i < ANET_MAX_SRC && op->src[i]; ++i) {
+                if (op->src[i]->type != ANET_TYPE_F32) {
+                    return false;
+                }
+            }
+            return true;
         default:
             return true;
     }
@@ -676,6 +788,9 @@ static void * anet_backend_cpu_get_proc_address(anet_backend_reg_t reg, const ch
     }
     if (strcmp(name, "anet_threadpool_free") == 0) {
         return (void *)anet_threadpool_free;
+    }
+    if (strcmp(name, "anet_threadpool_pause") == 0) {
+        return (void *)anet_threadpool_pause;
     }
     if (strcmp(name, "anet_backend_cpu_set_threadpool") == 0) {
         return (void *)anet_backend_cpu_set_threadpool;

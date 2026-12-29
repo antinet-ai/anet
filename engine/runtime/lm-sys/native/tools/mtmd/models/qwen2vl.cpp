@@ -1,35 +1,6 @@
 #include "models.h"
 
-anet_tensor * clip_graph_qwen2vl::build_inp_with_temporal_merge() {
-    anet_tensor * inp_raw = build_inp_raw();
-
-    ANET_ASSERT(img.nx() % (patch_size * 2) == 0);
-    ANET_ASSERT(img.ny() % (patch_size * 2) == 0);
-
-    const size_t nb1 = anet_row_size(inp_raw->type, img.nx());
-    const size_t nb2 = anet_row_size(inp_raw->type, img.nx() * img.ny());
-
-    if (n_batch == 1) {
-        // still image input
-        return anet_add(ctx0,
-            anet_conv_2d(ctx0, model.patch_embeddings_0, inp_raw, patch_size, patch_size, 0, 0, 1, 1),
-            anet_conv_2d(ctx0, model.patch_embeddings_1, inp_raw, patch_size, patch_size, 0, 0, 1, 1));
-    } else if (n_batch == 2) {
-        // 2 frames input (video input)
-        anet_tensor * inp_0 = anet_view_3d(ctx0, inp_raw,
-                                    img.nx(), img.ny(), 3, nb1, nb2, 0);
-        anet_tensor * inp_1 = anet_view_3d(ctx0, inp_raw,
-                                    img.nx(), img.ny(), 3, nb1, nb2,
-                                    nb2 * 3); // move to the second frame
-        return anet_add(ctx0,
-            anet_conv_2d(ctx0, model.patch_embeddings_0, inp_0, patch_size, patch_size, 0, 0, 1, 1),
-            anet_conv_2d(ctx0, model.patch_embeddings_1, inp_1, patch_size, patch_size, 0, 0, 1, 1));
-    } else {
-        ANET_ASSERT(false && "n_batch > 2 is not supported");
-    }
-}
-
-anet_cgraph * clip_graph_qwen2vl::build() {
+anet_cgraph * mtmd_graph_qwen2vl::build() {
     ANET_ASSERT(model.patch_bias == nullptr);
     ANET_ASSERT(model.class_embedding == nullptr);
 
@@ -45,7 +16,7 @@ anet_cgraph * clip_graph_qwen2vl::build() {
 
     int mrope_sections[4] = {d_head/4, d_head/4, d_head/4, d_head/4};
 
-    anet_tensor * inp = build_inp_with_temporal_merge();
+    anet_tensor * inp = build_inp_temporal_merge();
 
     // second conv dimension
     {
@@ -82,14 +53,7 @@ anet_cgraph * clip_graph_qwen2vl::build() {
         anet_set_name(inv_window_idx, "inv_window_idx");
         anet_set_input(inv_window_idx);
         // mask for window attention
-        window_mask = anet_new_tensor_2d(ctx0, ANET_TYPE_F32, n_pos, n_pos);
-        anet_set_name(window_mask, "window_mask");
-        anet_set_input(window_mask);
-
-        // if flash attn is used, we need to pad the mask and cast to f16
-        if (flash_attn_type == CLIP_FLASH_ATTN_TYPE_ENABLED) {
-            window_mask = anet_cast(ctx0, window_mask, ANET_TYPE_F16);
-        }
+        window_mask = build_inp_attn_mask(n_pos, n_pos);
 
         // inpL shape: [n_embd, n_patches_x * n_patches_y, batch_size]
         ANET_ASSERT(batch_size == 1);

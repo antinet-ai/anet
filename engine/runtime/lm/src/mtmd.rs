@@ -451,7 +451,7 @@ impl MtmdBitmap {
     /// Create a bitmap from a file.
     ///
     /// Supported formats:
-    /// - Images: formats supported by `stb_image` (jpg, png, bmp, gif, etc.)
+    /// - Images: jpg, png, gif, bmp, tga and pnm
     /// - Audio: formats supported by miniaudio (wav, mp3, flac)
     ///
     /// Audio files are auto-detected based on magic bytes.
@@ -489,6 +489,7 @@ impl MtmdBitmap {
                 ctx.context.as_ptr(),
                 path_cstr.as_ptr(),
                 placeholder,
+                anet_lm_sys::mtmd_helper_init_opt_default(),
             )
         };
 
@@ -499,7 +500,7 @@ impl MtmdBitmap {
     /// Create a bitmap from a buffer containing file data.
     ///
     /// Supported formats:
-    /// - Images: formats supported by `stb_image` (jpg, png, bmp, gif, etc.)
+    /// - Images: jpg, png, gif, bmp, tga and pnm
     /// - Audio: formats supported by miniaudio (wav, mp3, flac)
     ///
     /// Audio files are auto-detected based on magic bytes.
@@ -534,6 +535,7 @@ impl MtmdBitmap {
                 data.as_ptr(),
                 data.len(),
                 placeholder,
+                anet_lm_sys::mtmd_helper_init_opt_default(),
             )
         };
 

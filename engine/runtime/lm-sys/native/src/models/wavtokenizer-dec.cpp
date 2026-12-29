@@ -75,7 +75,7 @@ void lm_model_wavtokenizer_dec::load_arch_tensors(lm_model_loader &) {
         }
     }
 
-    ANET_ASSERT(hparams.posnet.n_embd == hparams.convnext.n_embd);
+    LM_FILE_CHECK(hparams.posnet.n_embd == hparams.convnext.n_embd);
 
     tok_norm   = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD_NORM, "weight", 0), {hparams.posnet.n_embd}, 0);
     tok_norm_b = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD_NORM, "bias",   0), {hparams.posnet.n_embd}, 0);
@@ -112,10 +112,10 @@ void lm_model_wavtokenizer_dec::load_arch_tensors(lm_model_loader &) {
 }
 
 std::unique_ptr<llm_graph_context> lm_model_wavtokenizer_dec::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+    return std::make_unique<graph>(params);
 }
 
-lm_model_wavtokenizer_dec::graph::graph(const lm_model & model, const llm_graph_params & params) : llm_graph_context(params) {
+lm_model_wavtokenizer_dec::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
     anet_tensor * cur;
     anet_tensor * inpL;
 
@@ -231,9 +231,9 @@ lm_model_wavtokenizer_dec::graph::graph(const lm_model & model, const llm_graph_
                 LLM_NORM, -1);
 
         cur = build_ffn(cur,
-                layer.pw1, layer.pw1_b, NULL,
-                NULL,      NULL,        NULL,
-                layer.pw2, layer.pw2_b, NULL,
+                layer.pw1, layer.pw1_b,
+                NULL,      NULL,
+                layer.pw2, layer.pw2_b,
                 NULL,
                 LLM_FFN_GELU, LLM_FFN_SEQ, il);
 
@@ -253,12 +253,10 @@ lm_model_wavtokenizer_dec::graph::graph(const lm_model & model, const llm_graph_
             LLM_NORM, -1);
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
 
     cur = anet_add(ctx0, cur, model.output_b);
 
     cb(cur, "result_embd", -1);
     res->t_embd = cur;
-
-    anet_build_forward_expand(gf, cur);
 }

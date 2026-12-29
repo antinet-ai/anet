@@ -2,6 +2,7 @@
 //! TCL-8).
 
 use super::*;
+use crate::call_reader::{CallReader, CallStart};
 use crate::template_clock::{RenderingTime, TemplateClock};
 use crate::tool_conversation::ToolChoice;
 
@@ -26,7 +27,7 @@ const WITHOUT_TOOLS: &str = "{% for message in messages %}<|im_start|>{{ message
 const TOOLS_NEVER_WRITTEN: &str = "{% if tools %}You may use tools.\n{% endif %}{% for message in messages %}<|im_start|>{{ message.role }}\n{{ message.content }}<|im_end|>\n{% endfor %}<|im_start|>assistant\n";
 
 fn has_own_format(template: &str) -> bool {
-    OwnToolFormat::of(template, "", "<|im_end|>").is_some()
+    OwnToolFormat::of(template, "", "<|im_end|>", None).is_some()
 }
 
 #[test]
@@ -69,7 +70,7 @@ fn invoice_conversation(failed: bool) -> ToolConversation {
 
 #[test]
 fn the_prompt_is_the_templates_own_with_reasoning_calls_and_failed_results() {
-    let format = OwnToolFormat::of(WITH_TOOLS, "", "<|im_end|>").expect("a tool format");
+    let format = OwnToolFormat::of(WITH_TOOLS, "", "<|im_end|>", None).expect("a tool format");
     for offers_tools in [true, false] {
         let mut conversation = invoice_conversation(true);
         if !offers_tools {
@@ -112,6 +113,46 @@ fn the_prompt_is_the_templates_own_with_reasoning_calls_and_failed_results() {
     );
 }
 
+/// The messages of such a format name the tool before the mark that starts
+/// the call, so the name would go out as text of the answer.
+const NAME_BEFORE_THE_CALL: &str = r#"{%- for tool in tools or [] %}{{- '<|message_system|>' + (tool | tojson) + '<|end_message|>' }}{%- endfor %}
+{%- for message in messages %}
+{%- if message.role == 'user' %}{{- '<|message_user|><|content_text|>' + message.content + '<|end_message|>' }}
+{%- elif message.role == 'image' %}{{- '<|content_image|>' }}
+{%- else %}{{- '<|message_model|>' }}
+{%- for call in message.tool_calls or [] %}{{- call.function.name + '<|content_invoke_tool_json|>{"name": "' + call.function.name + '", "args": ' + (call.function.arguments | tojson) + '}<|end_message|>' }}{%- endfor %}
+{%- endif %}
+{%- endfor %}"#;
+
+#[test]
+fn a_tools_name_before_its_call_is_no_text_of_the_answer() {
+    let model = crate::small_models::model_with_tokens(&[]);
+    let reading = OwnToolFormat::of(NAME_BEFORE_THE_CALL, "", "", None)
+        .expect("a tool format")
+        .call_reading(
+            &model.language_model,
+            &invoice_conversation(true),
+            &TemplateSettings::none(),
+        )
+        .expect("a grammar");
+    assert!(reading.constraint.is_some());
+    let start = CallStart::of(&reading.text_ends_at, false);
+    assert_eq!(start, CallStart::Unmarked);
+    let mut reader = CallReader::new(reading.reader, start);
+    let answer = "<|message_model|><|content_text|>Let me look.<|end_message|><|message_model|>find_invoice<|content_invoke_tool_json|>{\"name\": \"find_invoice\", \"args\": {}}<|end_message|>";
+    let mut text = String::new();
+    for character in answer.chars() {
+        let written = character.to_string();
+        reader.push_written(&written, None);
+        text.push_str(&reader.push_answer_text(&written, &written));
+        text.push_str(&reader.newly_read().expect("the answer so far is read").text);
+    }
+    let end = reader.finish(false).expect("the answer is read");
+    text.push_str(&end.text);
+    assert_eq!(text, "Let me look.");
+    assert_eq!(end.calls.len(), 1);
+}
+
 /// Reads every `.jinja` file of the folder `ANET_TEST_TOOL_TEMPLATES` names and prints which have
 /// a tool format; a template that ends the process ends the test.
 #[test]
@@ -127,7 +168,7 @@ fn a_folder_of_templates_is_read_without_ending_the_process() {
     names.sort();
     for path in &names {
         let template = std::fs::read_to_string(path).expect("a template");
-        let format = OwnToolFormat::of(&template, "<s>", "</s>");
+        let format = OwnToolFormat::of(&template, "<s>", "</s>", None);
         let marker = format.map(|format| {
             format
                 .rendered(
@@ -179,7 +220,8 @@ fn required_calls_at(format: &OwnToolFormat, time: RenderingTime) -> RenderedCon
 /// them, and a model then lost its tool format or did not start.
 #[test]
 fn the_librarys_own_renderings_take_the_time_of_the_request() {
-    let format = OwnToolFormat::of(&with_the_time(), "", "<|im_end|>").expect("a tool format");
+    let format =
+        OwnToolFormat::of(&with_the_time(), "", "<|im_end|>", None).expect("a tool format");
     for seconds in [1_000_000_000, 1_000_003_723] {
         let time = RenderingTime::from_seconds(seconds);
         let written = time.written_as("%H%M%S").expect("a time");

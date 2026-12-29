@@ -4,11 +4,12 @@
 
 use std::collections::HashSet;
 
-use anet_lm::tool_format::{ToolAnswerReader, ToolFormat};
+use anet_lm::tool_format::ToolFormat;
 use serde_json::{json, Value};
 
 use super::*;
 use crate::call_reader::{CallReader, CallStart};
+use crate::small_models::CONTROL_TOKEN;
 use crate::tool_templates::{
     MARKED_TEMPLATE, PYTHON_STYLE_TEMPLATE, TAGGED_TEMPLATE, UNMARKED_TEMPLATE,
 };
@@ -45,6 +46,42 @@ pub(super) fn byte_tokens(model: &LmModel) -> Vec<LmToken> {
         .into_iter()
         .map(|token| token.expect("a token for every byte"))
         .collect()
+}
+
+/// The marks of a template that its model has as tokens of their own.
+fn marks_of(template: &str) -> Vec<&str> {
+    const TAGS: [&str; 7] = [
+        "<tool_call>",
+        "</tool_call>",
+        "<think>",
+        "</think>",
+        "[TOOL_CALLS]",
+        "[THINK]",
+        "[/THINK]",
+    ];
+    let mut marks: Vec<&str> = TAGS
+        .into_iter()
+        .filter(|tag| template.contains(tag))
+        .collect();
+    for (start, _) in template.match_indices('<') {
+        let inside_a_mark = |character: char| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '|' | '/' | '-')
+        };
+        let rest = &template[start + 1..];
+        let length = rest.find(|character| !inside_a_mark(character));
+        let Some(length) = length.filter(|length| rest[*length..].starts_with('>')) else {
+            continue;
+        };
+        let is_bar = |character: Option<char>| character == Some('|');
+        let name = &rest[..length];
+        let name = name.strip_prefix('/').unwrap_or(name);
+        if is_bar(name.chars().next()) || is_bar(name.chars().last()) {
+            marks.push(&template[start..start + length + 2]);
+        }
+    }
+    marks.sort_unstable_by_key(|mark| (std::cmp::Reverse(mark.len()), *mark));
+    marks.dedup();
+    marks
 }
 
 /// The fixed words of a grammar, which a walk would seldom hit letter by letter.
@@ -87,21 +124,48 @@ enum WalkEnd {
     NoWayOn(String),
 }
 
+/// A piece of an answer and the token it is, if one.
+pub(super) type Piece = (Option<LmToken>, String);
+
 struct Walk<'model> {
-    model: &'model LmModel,
     bytes: &'model [LmToken],
+    /// The marks that are one token, the longest first.
+    marks: &'model [(String, LmToken)],
     words: &'model [String],
+    /// A token that ends an answer.
+    end: LmToken,
     constraint: CallConstraint,
     random: Random,
     written: String,
+    pieces: Vec<Piece>,
 }
 
 impl Walk<'_> {
+    /// The tokens of `text`, a mark being one.
+    fn pieces_of(&self, text: &str) -> Vec<Piece> {
+        let mut pieces = Vec::new();
+        let mut rest = text;
+        while let Some(character) = rest.chars().next() {
+            if let Some((mark, token)) = self.marks.iter().find(|(mark, _)| rest.starts_with(mark))
+            {
+                pieces.push((Some(*token), mark.clone()));
+                rest = &rest[mark.len()..];
+                continue;
+            }
+            let (written, after) = rest.split_at(character.len_utf8());
+            let (last, first) = written.as_bytes().split_last().expect("a character");
+            for byte in first {
+                pieces.push((Some(self.bytes[usize::from(*byte)]), String::new()));
+            }
+            pieces.push((Some(self.bytes[usize::from(*last)]), written.to_string()));
+            rest = after;
+        }
+        pieces
+    }
+
     fn write_if_accepted(&mut self, text: &str) -> bool {
-        let tokens: Vec<LmToken> = text
-            .bytes()
-            .map(|byte| self.bytes[usize::from(byte)])
-            .collect();
+        let pieces = self.pieces_of(text);
+        let tokens: Vec<LmToken> = pieces.iter().filter_map(|(token, _)| *token).collect();
         let accepted = self.constraint.accepted_run(&tokens).expect("an answer");
         if accepted < tokens.len() {
             return false;
@@ -110,6 +174,7 @@ impl Walk<'_> {
             self.constraint.advance(token).expect("an accepted token");
         }
         self.written.push_str(text);
+        self.pieces.extend(pieces);
         true
     }
 
@@ -129,10 +194,10 @@ impl Walk<'_> {
     }
 
     /// A text the grammar accepts from its start to its end.
-    fn whole(mut self) -> Result<String, WalkEnd> {
+    fn whole(mut self) -> Result<Vec<Piece>, WalkEnd> {
         for _ in 0..MOST_STEPS {
             let mut candidates: Vec<LmToken> = self.bytes[1..128].to_vec();
-            candidates.push(self.model.token_eos());
+            candidates.push(self.end);
             let mut candidates = LmTokenDataArray::new(
                 candidates
                     .into_iter()
@@ -154,7 +219,7 @@ impl Walk<'_> {
             }
             let hurries = self.written.len() > HURRY_AFTER_BYTES;
             if may_end && (hurries || allowed.is_empty() || self.random.one_in(3)) {
-                return Ok(self.written);
+                return Ok(self.pieces);
             }
             if allowed.is_empty() {
                 if self.write_a_word() {
@@ -231,9 +296,22 @@ fn tools() -> Value {
     ])
 }
 
+/// What the library made of a conversation, and what makes it again: a reader
+/// reads one answer.
+pub(super) struct Rendering {
+    pub(super) values: Value,
+    format: ToolFormat,
+    request: String,
+}
+
 /// The library's rendering of a conversation, or `None` where the template does not take it.
-fn rendered(template: &str, choice: &str, several_calls: bool) -> Option<Value> {
-    rendered_with(&tools(), template, choice, several_calls)
+fn rendered(
+    template: &str,
+    choice: &str,
+    several_calls: bool,
+    model: Option<&LmModel>,
+) -> Option<Rendering> {
+    rendered_with(&tools(), template, choice, several_calls, model)
 }
 
 pub(super) fn rendered_with(
@@ -241,8 +319,9 @@ pub(super) fn rendered_with(
     template: &str,
     choice: &str,
     several_calls: bool,
-) -> Option<Value> {
-    let format = ToolFormat::new(template, "<s>", "</s>").expect("the template is read");
+    model: Option<&LmModel>,
+) -> Option<Rendering> {
+    let format = ToolFormat::new(template, "<s>", "</s>", model).expect("the template is read");
     let request = json!({
         "messages": [{ "role": "user", "content": "Tidy my notes." }],
         "tools": tools,
@@ -252,32 +331,58 @@ pub(super) fn rendered_with(
         "template_variables": {},
         "time": 1_766_577_600
     });
-    let rendered = format.render(&request.to_string()).ok()?;
-    Some(serde_json::from_str(&rendered).expect("the library returns JSON"))
+    let request = request.to_string();
+    let rendered = format.render(&request).ok()?;
+    Some(Rendering {
+        values: serde_json::from_str(&rendered.json).expect("the library returns JSON"),
+        format,
+        request,
+    })
 }
 
-pub(super) fn is_read(rendered: &Value, answer: &str) -> bool {
-    let reader = ToolAnswerReader::new(
-        rendered["format_id"].as_i64().expect("a number") as i32,
-        rendered["generation_prompt"].as_str().expect("a text"),
-        rendered["parser"].as_str().expect("a text"),
-    )
-    .expect("the reader is built");
+pub(super) fn is_read(rendering: &Rendering, answer: &[Piece]) -> bool {
+    let reader = rendering
+        .format
+        .render(&rendering.request)
+        .expect("the conversation is rendered again")
+        .reader;
     let mut reader = CallReader::new(reader, CallStart::Message);
-    reader.push_written(answer);
+    for (token, text) in answer {
+        reader.push_written(text, *token);
+    }
     reader.note_call_message();
     reader.finish(false).is_ok()
 }
 
-/// What the reader refused among `walks` texts of each kind of answer.
-fn refused_texts(model: &LmModel, template: &str, walks: u64) -> Vec<String> {
+/// What the reader refused among `walks` texts of each kind of answer, by a
+/// model that has the marks of the template as tokens.
+fn refused_texts(template: &str, walks: u64) -> Vec<String> {
+    let marks = marks_of(template);
+    let further: Vec<(&str, i32)> = marks.iter().map(|mark| (*mark, CONTROL_TOKEN)).collect();
+    let model = crate::small_models::model_with_tokens(&further);
+    let model = &model.language_model;
+    let marks: Vec<(String, LmToken)> = marks
+        .into_iter()
+        .map(|mark| {
+            let token = single_token(model, mark).expect("a vocabulary");
+            (mark.to_string(), token.expect("one token"))
+        })
+        // The engine ends an answer at such a mark and gives it to no reader.
+        .filter(|(_, token)| !model.is_eog_token(*token))
+        .collect();
     let bytes = byte_tokens(model);
+    // For some vocabularies `</s>` is text like any other.
+    let end = (0..model.n_vocab())
+        .map(LmToken)
+        .find(|token| model.is_eog_token(*token))
+        .expect("a token that ends an answer");
     let mut refused = Vec::new();
     let mut kinds_walked = 0;
     for (choice, several) in [("auto", true), ("auto", false), ("required", true)] {
-        let Some(rendered) = rendered(template, choice, several) else {
+        let Some(rendering) = rendered(template, choice, several, Some(model)) else {
             continue;
         };
+        let rendered = &rendering.values;
         let text = |key: &str| rendered[key].as_str().expect("a text").to_string();
         let calls = RenderedCalls {
             grammar: text("grammar"),
@@ -288,13 +393,29 @@ fn refused_texts(model: &LmModel, template: &str, walks: u64) -> Vec<String> {
             continue;
         }
         kinds_walked += 1;
-        let words = words_of(&calls.grammar);
+        let mut words = words_of(&calls.grammar);
+        words.extend(marks.iter().map(|(mark, _)| mark.clone()));
+        // A grammar that finds the start of a call itself is walked from there on: before it any
+        // text goes, whether the format's reader takes it or not.
+        let starts: Vec<&str> = match rendered["grammar_scans"].as_bool() {
+            Some(true) => rendered["triggers"]
+                .as_array()
+                .expect("the triggers")
+                .iter()
+                .map(|trigger| trigger["word"].as_str().expect("a word"))
+                .map(|word| {
+                    word.strip_prefix(calls.generation_prompt.as_str())
+                        .unwrap_or(word)
+                })
+                .collect(),
+            _ => vec![""],
+        };
         let mut finished = 0;
         for seed in 1..=walks {
             let constraint = if rendered["grammar_lazy"] == true {
                 CallConstraint::from_grammar_text(model, &calls.grammar)
             } else {
-                CallConstraint::from_the_first_token(model, &calls, &[])
+                CallConstraint::from_the_first_token(model, &calls)
             };
             let constraint = match constraint {
                 Ok(constraint) => constraint,
@@ -303,14 +424,21 @@ fn refused_texts(model: &LmModel, template: &str, walks: u64) -> Vec<String> {
                     break;
                 }
             };
-            let walk = Walk {
-                model,
+            let mut walk = Walk {
                 bytes: &bytes,
+                marks: &marks,
                 words: &words,
+                end,
                 constraint,
                 random: Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
                 written: String::new(),
+                pieces: Vec::new(),
             };
+            let start = starts[seed as usize % starts.len()];
+            if !walk.write_if_accepted(start) {
+                refused.push(format!("{choice}: no call may start with {start:?}"));
+                break;
+            }
             let written = match walk.whole() {
                 Ok(written) => written,
                 Err(WalkEnd::TooLong) => continue,
@@ -320,7 +448,8 @@ fn refused_texts(model: &LmModel, template: &str, walks: u64) -> Vec<String> {
                 }
             };
             finished += 1;
-            if !is_read(&rendered, &written) {
+            if !is_read(&rendering, &written) {
+                let written: String = written.into_iter().map(|(_, text)| text).collect();
                 refused.push(format!(
                     "{choice}, several {several}, seed {seed}: {written:?}"
                 ));
@@ -342,14 +471,13 @@ fn refused_texts(model: &LmModel, template: &str, walks: u64) -> Vec<String> {
 
 #[test]
 fn whatever_the_grammar_of_a_format_accepts_its_reader_reads() {
-    let model = crate::small_models::model_with_tokens(&[]);
     for template in [
         MARKED_TEMPLATE,
         UNMARKED_TEMPLATE,
         PYTHON_STYLE_TEMPLATE,
         TAGGED_TEMPLATE,
     ] {
-        let refused = refused_texts(&model.language_model, template, 200);
+        let refused = refused_texts(template, 200);
         assert!(refused.is_empty(), "{}", refused.join("\n"));
     }
 }
@@ -360,7 +488,6 @@ fn whatever_the_grammar_of_a_format_accepts_its_reader_reads() {
 fn whatever_the_grammars_of_a_folder_accept_their_readers_read() {
     let folder = std::env::var_os("ANET_TEST_TOOL_TEMPLATES")
         .expect("Set ANET_TEST_TOOL_TEMPLATES to a folder of .jinja files");
-    let model = crate::small_models::model_with_tokens(&[]);
     let mut paths: Vec<_> = std::fs::read_dir(folder)
         .expect("the folder is read")
         .map(|entry| entry.expect("an entry").path())
@@ -370,10 +497,10 @@ fn whatever_the_grammars_of_a_folder_accept_their_readers_read() {
     let mut formats_with_refused_texts = 0;
     for path in &paths {
         let template = std::fs::read_to_string(path).expect("a template");
-        if crate::own_tool_format::OwnToolFormat::of(&template, "<s>", "</s>").is_none() {
+        if crate::own_tool_format::OwnToolFormat::of(&template, "<s>", "</s>", None).is_none() {
             continue;
         }
-        let refused = refused_texts(&model.language_model, &template, 60);
+        let refused = refused_texts(&template, 60);
         println!("{}: {} refused", path.display(), refused.len());
         for text in refused.iter().take(3) {
             println!("  {text}");
@@ -409,7 +536,9 @@ fn how_long_binding_a_call_takes() {
             ),
         ),
     ] {
-        let rendered = rendered(template, "auto", false).expect("a rendering");
+        let rendered = rendered(template, "auto", false, Some(&model))
+            .expect("a rendering")
+            .values;
         let grammar = rendered["grammar"].as_str().expect("a text");
         for _ in 0..5 {
             let started = std::time::Instant::now();

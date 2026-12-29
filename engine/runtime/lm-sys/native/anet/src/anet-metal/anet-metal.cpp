@@ -4,8 +4,10 @@
 #include "anet-backend-impl.h"
 
 #include "anet-metal-device.h"
+#include "anet-metal-fusion.h"
 #include "anet-metal-context.h"
 #include "anet-metal-ops.h"
+#include "anet-metal-tuning.h"
 
 #include <memory>
 #include <mutex>
@@ -67,6 +69,22 @@ static void anet_backend_metal_buffer_shared_get_tensor(anet_backend_buffer_t bu
     anet_metal_buffer_get_tensor(ctx, tensor, data, offset, size);
 }
 
+static void anet_backend_metal_buffer_shared_set_tensor_n(anet_backend_buffer_t buffer, struct anet_tensor * const * tensors, const void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors) {
+    anet_metal_buffer_t ctx = (anet_metal_buffer_t)buffer->context;
+
+    ANET_ASSERT(anet_metal_buffer_is_shared(ctx));
+
+    anet_metal_buffer_set_tensor_n(ctx, tensors, data, offsets, sizes, n_tensors);
+}
+
+static void anet_backend_metal_buffer_shared_get_tensor_n(anet_backend_buffer_t buffer, const struct anet_tensor * const * tensors, void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors) {
+    anet_metal_buffer_t ctx = (anet_metal_buffer_t)buffer->context;
+
+    ANET_ASSERT(anet_metal_buffer_is_shared(ctx));
+
+    anet_metal_buffer_get_tensor_n(ctx, tensors, data, offsets, sizes, n_tensors);
+}
+
 static bool anet_backend_metal_buffer_shared_cpy_tensor(anet_backend_buffer_t buffer, const anet_tensor * src, anet_tensor * dst) {
     anet_metal_buffer_t ctx = (anet_metal_buffer_t)buffer->context;
 
@@ -77,6 +95,20 @@ static bool anet_backend_metal_buffer_shared_cpy_tensor(anet_backend_buffer_t bu
     }
 
     return anet_metal_buffer_cpy_tensor(ctx, src, dst);
+}
+
+static bool anet_backend_metal_buffer_shared_cpy_tensor_n(anet_backend_buffer_t buffer, const struct anet_tensor * const * srcs, struct anet_tensor * const * dsts, size_t n_tensors) {
+    anet_metal_buffer_t ctx = (anet_metal_buffer_t)buffer->context;
+
+    ANET_ASSERT(anet_metal_buffer_is_shared(ctx));
+
+    for (size_t i = 0; i < n_tensors; ++i) {
+        if (!anet_backend_buffer_is_metal(srcs[i]->buffer)) {
+            return false;
+        }
+    }
+
+    return anet_metal_buffer_cpy_tensor_n(ctx, srcs, dsts, n_tensors);
 }
 
 static void anet_backend_metal_buffer_shared_clear(anet_backend_buffer_t buffer, uint8_t value) {
@@ -99,6 +131,9 @@ static anet_backend_buffer_i anet_backend_metal_buffer_shared_i = {
     /* .cpy_tensor    = */ anet_backend_metal_buffer_shared_cpy_tensor,
     /* .clear         = */ anet_backend_metal_buffer_shared_clear,
     /* .reset         = */ NULL,
+    /* .set_tensor_n  = */ anet_backend_metal_buffer_shared_set_tensor_n,
+    /* .get_tensor_n  = */ anet_backend_metal_buffer_shared_get_tensor_n,
+    /* .cpy_tensor_n  = */ anet_backend_metal_buffer_shared_cpy_tensor_n,
 };
 
 // private buffer
@@ -143,6 +178,22 @@ static void anet_backend_metal_buffer_private_get_tensor(anet_backend_buffer_t b
     anet_metal_buffer_get_tensor(ctx, tensor, data, offset, size);
 }
 
+static void anet_backend_metal_buffer_private_set_tensor_n(anet_backend_buffer_t buffer, struct anet_tensor * const * tensors, const void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors) {
+    anet_metal_buffer_t ctx = (anet_metal_buffer_t)buffer->context;
+
+    ANET_ASSERT(!anet_metal_buffer_is_shared(ctx));
+
+    anet_metal_buffer_set_tensor_n(ctx, tensors, data, offsets, sizes, n_tensors);
+}
+
+static void anet_backend_metal_buffer_private_get_tensor_n(anet_backend_buffer_t buffer, const struct anet_tensor * const * tensors, void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors) {
+    anet_metal_buffer_t ctx = (anet_metal_buffer_t)buffer->context;
+
+    ANET_ASSERT(!anet_metal_buffer_is_shared(ctx));
+
+    anet_metal_buffer_get_tensor_n(ctx, tensors, data, offsets, sizes, n_tensors);
+}
+
 static bool anet_backend_metal_buffer_private_cpy_tensor(anet_backend_buffer_t buffer, const anet_tensor * src, anet_tensor * dst) {
     anet_metal_buffer_t ctx = (anet_metal_buffer_t)buffer->context;
 
@@ -153,6 +204,20 @@ static bool anet_backend_metal_buffer_private_cpy_tensor(anet_backend_buffer_t b
     }
 
     return anet_metal_buffer_cpy_tensor(ctx, src, dst);
+}
+
+static bool anet_backend_metal_buffer_private_cpy_tensor_n(anet_backend_buffer_t buffer, const struct anet_tensor * const * srcs, struct anet_tensor * const * dsts, size_t n_tensors) {
+    anet_metal_buffer_t ctx = (anet_metal_buffer_t)buffer->context;
+
+    ANET_ASSERT(!anet_metal_buffer_is_shared(ctx));
+
+    for (size_t i = 0; i < n_tensors; ++i) {
+        if (!anet_backend_buffer_is_metal(srcs[i]->buffer)) {
+            return false;
+        }
+    }
+
+    return anet_metal_buffer_cpy_tensor_n(ctx, srcs, dsts, n_tensors);
 }
 
 static void anet_backend_metal_buffer_private_clear(anet_backend_buffer_t buffer, uint8_t value) {
@@ -175,6 +240,9 @@ static anet_backend_buffer_i anet_backend_metal_buffer_private_i = {
     /* .cpy_tensor    = */ anet_backend_metal_buffer_private_cpy_tensor,
     /* .clear         = */ anet_backend_metal_buffer_private_clear,
     /* .reset         = */ NULL,
+    /* .set_tensor_n  = */ anet_backend_metal_buffer_private_set_tensor_n,
+    /* .get_tensor_n  = */ anet_backend_metal_buffer_private_get_tensor_n,
+    /* .cpy_tensor_n  = */ anet_backend_metal_buffer_private_cpy_tensor_n,
 };
 
 static bool anet_backend_buffer_is_metal(anet_backend_buffer_t buffer) {
@@ -204,6 +272,11 @@ static anet_backend_buffer_t anet_backend_metal_buffer_type_alloc_buffer(anet_ba
     anet_metal_device_t ctx_dev = (anet_metal_device_t)buft->device->context;
     anet_metal_buffer_t res = anet_metal_buffer_init(ctx_dev, size, shared);
 
+    if (res == NULL) {
+        ANET_LOG_ERROR("%s: failed to allocate Metal buffer of %zu bytes (out of memory)\n", __func__, size);
+        return NULL;
+    }
+
     anet_backend_buffer_i buf_i = anet_metal_buffer_is_shared(res)
         ? anet_backend_metal_buffer_shared_i
         : anet_backend_metal_buffer_private_i;
@@ -226,6 +299,9 @@ static size_t anet_backend_metal_buffer_type_get_alloc_size(anet_backend_buffer_
                 res += anet_metal_op_flash_attn_ext_extra_pad(tensor);
                 res += anet_metal_op_flash_attn_ext_extra_blk(tensor);
                 res += anet_metal_op_flash_attn_ext_extra_tmp(tensor);
+                res += anet_metal_op_flash_attn_ext_extra_kv_f16(tensor);
+                res += anet_metal_op_flash_attn_ext_extra_idx(tensor);
+                res += anet_metal_op_flash_attn_ext_extra_rows(tensor);
             } break;
         case ANET_OP_CUMSUM:
         case ANET_OP_ARGSORT:
@@ -234,7 +310,15 @@ static size_t anet_backend_metal_buffer_type_get_alloc_size(anet_backend_buffer_
             } break;
         case ANET_OP_TOP_K:
             {
-                res = 2*sizeof(int32_t)*anet_nelements(tensor->src[0]);
+                res += anet_metal_op_top_k_extra(tensor);
+            } break;
+        case ANET_OP_CONV_2D:
+            {
+                res += anet_metal_op_conv_2d_extra_tmp(tensor);
+            } break;
+        case ANET_OP_ARGMAX:
+            {
+                res += anet_metal_op_argmax_extra(tensor);
             } break;
         default:
             break;
@@ -301,12 +385,14 @@ static anet_backend_buffer_type_t anet_backend_metal_buffer_type_shared(int devi
 
             anet_backend_buffer_type buft = {
                 /* .iface = */ {
-                    /* .get_name         = */ anet_backend_metal_buffer_type_shared_get_name,
-                    /* .alloc_buffer     = */ anet_backend_metal_buffer_type_shared_alloc_buffer,
-                    /* .get_alignment    = */ anet_backend_metal_buffer_type_shared_get_alignment,
-                    /* .get_max_size     = */ anet_backend_metal_buffer_type_shared_get_max_size,
-                    /* .get_alloc_size   = */ anet_backend_metal_buffer_type_shared_get_alloc_size,
-                    /* .is_host          = */ anet_backend_metal_buffer_type_shared_is_host,
+                    /* .get_name            = */ anet_backend_metal_buffer_type_shared_get_name,
+                    /* .alloc_buffer        = */ anet_backend_metal_buffer_type_shared_alloc_buffer,
+                    /* .alloc_buffer_n      = */ NULL,
+                    /* .get_alignment       = */ anet_backend_metal_buffer_type_shared_get_alignment,
+                    /* .get_max_size        = */ anet_backend_metal_buffer_type_shared_get_max_size,
+                    /* .get_alloc_size      = */ anet_backend_metal_buffer_type_shared_get_alloc_size,
+                    /* .get_alloc_size_n    = */ NULL,
+                    /* .is_host             = */ anet_backend_metal_buffer_type_shared_is_host,
                 },
                 /* .device  = */ anet_backend_reg_dev_get(anet_backend_metal_reg(), i),
                 /* .context = */ raw_ctx,
@@ -376,12 +462,14 @@ static anet_backend_buffer_type_t anet_backend_metal_buffer_type_private(int dev
 
             anet_backend_buffer_type buft = {
                 /* .iface = */ {
-                    /* .get_name         = */ anet_backend_metal_buffer_type_private_get_name,
-                    /* .alloc_buffer     = */ anet_backend_metal_buffer_type_private_alloc_buffer,
-                    /* .get_alignment    = */ anet_backend_metal_buffer_type_private_get_alignment,
-                    /* .get_max_size     = */ anet_backend_metal_buffer_type_private_get_max_size,
-                    /* .get_alloc_size   = */ anet_backend_metal_buffer_type_private_get_alloc_size,
-                    /* .is_host          = */ anet_backend_metal_buffer_type_private_is_host,
+                    /* .get_name            = */ anet_backend_metal_buffer_type_private_get_name,
+                    /* .alloc_buffer        = */ anet_backend_metal_buffer_type_private_alloc_buffer,
+                    /* .alloc_buffer_n      = */ NULL,
+                    /* .get_alignment       = */ anet_backend_metal_buffer_type_private_get_alignment,
+                    /* .get_max_size        = */ anet_backend_metal_buffer_type_private_get_max_size,
+                    /* .get_alloc_size      = */ anet_backend_metal_buffer_type_private_get_alloc_size,
+                    /* .get_alloc_size_n    = */ NULL,
+                    /* .is_host             = */ anet_backend_metal_buffer_type_private_is_host,
                 },
                 /* .device  = */ anet_backend_reg_dev_get(anet_backend_metal_reg(), i),
                 /* .context = */ raw_ctx,
@@ -453,12 +541,14 @@ static anet_backend_buffer_type_t anet_backend_metal_buffer_type_mapped(int devi
             // note: not obvious, but this buffer type still needs to implement .alloc_buffer:
             anet_backend_buffer_type buft = {
                 /* .iface = */ {
-                    /* .get_name         = */ anet_backend_metal_buffer_type_mapped_get_name,
-                    /* .alloc_buffer     = */ anet_backend_metal_buffer_type_mapped_alloc_buffer,
-                    /* .get_alignment    = */ anet_backend_metal_buffer_type_mapped_get_alignment,
-                    /* .get_max_size     = */ anet_backend_metal_buffer_type_mapped_get_max_size,
-                    /* .get_alloc_size   = */ anet_backend_metal_buffer_type_mapped_get_alloc_size,
-                    /* .is_host          = */ anet_backend_metal_buffer_type_mapped_is_host,
+                    /* .get_name            = */ anet_backend_metal_buffer_type_mapped_get_name,
+                    /* .alloc_buffer        = */ anet_backend_metal_buffer_type_mapped_alloc_buffer,
+                    /* .alloc_buffer_n      = */ NULL,
+                    /* .get_alignment       = */ anet_backend_metal_buffer_type_mapped_get_alignment,
+                    /* .get_max_size        = */ anet_backend_metal_buffer_type_mapped_get_max_size,
+                    /* .get_alloc_size      = */ anet_backend_metal_buffer_type_mapped_get_alloc_size,
+                    /* .get_alloc_size_n    = */ NULL,
+                    /* .is_host             = */ anet_backend_metal_buffer_type_mapped_is_host,
                 },
                 /* .device  = */ anet_backend_reg_dev_get(anet_backend_metal_reg(), i),
                 /* .context = */ raw_ctx,
@@ -551,7 +641,13 @@ static void anet_backend_metal_event_wait(anet_backend_t backend, anet_backend_e
     anet_metal_event_wait(ctx, ev);
 }
 
-static void anet_backend_metal_graph_optimize(anet_backend_t backend, anet_cgraph * cgraph) {
+static void anet_backend_metal_graph_optimize(anet_backend_t backend, anet_cgraph * cgraph, anet_backend_graph_optimize_params * params) {
+    ANET_ASSERT(params && params->add_alloc_dep);
+
+    // keep the MoE weighted-reduction inputs alive until the fused output so the
+    // allocator cannot reuse them while the fused kernel is still reading them
+    anet_metal_fusion_add_alloc_deps(params->user_data, params->add_alloc_dep, cgraph);
+
     anet_metal_t ctx = (anet_metal_t)backend->context;
 
     anet_metal_graph_optimize(ctx, cgraph);
@@ -677,10 +773,12 @@ static void anet_backend_metal_device_get_props(anet_backend_dev_t dev, anet_bac
     anet_backend_metal_device_get_memory(dev, &props->memory_free, &props->memory_total);
 
     props->caps = {
-        /* .async                = */ true,
-        /* .host_buffer          = */ false,
-        /* .buffer_from_host_ptr = */ true,
-        /* .events               = */ true,
+        /* .async                 = */ true,
+        /* .host_buffer           = */ false,
+        /* .buffer_from_host_ptr  = */ true,
+        /* .events                = */ true,
+        /* .mmap_support          = */ true,
+        /* .fast_async_host_input = */ false,
     };
 }
 
@@ -868,9 +966,95 @@ static anet_backend_feature * anet_backend_metal_get_features(anet_backend_reg_t
     ANET_UNUSED(reg);
 }
 
+// test/tune-only override for the FA vec (Q, NE) selection, reached via proc_address.
+static void anet_backend_metal_tuning_set_fa_vec_override(int Q, int NE) {
+    anet_metal_tuning::fa_vec_set_override({ (int8_t) Q, (int8_t) NE });
+}
+
+static void anet_backend_metal_tuning_clear_fa_vec_override(void) {
+    anet_metal_tuning::fa_vec_clear_override();
+}
+
+static int anet_backend_metal_tuning_fa_vec_ne11_bucket(int64_t ne11) {
+    return anet_metal_tuning::fa_vec_ne11_bucket(ne11);
+}
+
+static int anet_backend_metal_tuning_fa_vec_ne01_bucket(int64_t ne01) {
+    return anet_metal_tuning::fa_vec_ne01_bucket(ne01);
+}
+
+static int anet_backend_metal_tuning_fa_vec_baseline_ne(int dk, int dv) {
+    return anet_metal_tuning::fa_vec_baseline_ne(dk, dv);
+}
+
+static const char * anet_backend_metal_tuning_device_token(anet_backend_dev_t dev) {
+    anet_metal_device_t ctx_dev = (anet_metal_device_t)dev->context;
+
+    return anet_metal_device_id_token(anet_metal_device_get_props(ctx_dev)->device_id);
+}
+
+// generic fusion debugging API (ad-hoc proc-address mechanism): the test resolves the device
+// fusion context once and passes that opaque handle to the rest of the functions
+typedef void * anet_backend_fusion_t;
+
+static anet_backend_fusion_t anet_backend_metal_fusion_get(anet_backend_dev_t dev) {
+    return anet_metal_device_get_fusion_info((anet_metal_device_t)dev->context);
+}
+
+static void anet_backend_metal_fusion_stats_init(anet_backend_fusion_t finfo) {
+    anet_metal_fusion_info_stats_init((struct anet_metal_fusion_info *) finfo);
+}
+
+static void anet_backend_metal_fusion_stats_reset(anet_backend_fusion_t finfo) {
+    anet_metal_fusion_info_stats_reset((struct anet_metal_fusion_info *) finfo);
+}
+
+static int anet_backend_metal_fusion_stats_get(anet_backend_fusion_t finfo, const char ** labels, uint64_t * counts, int n) {
+    return anet_metal_fusion_info_stats_get((struct anet_metal_fusion_info *) finfo, labels, counts, n);
+}
+
+static void anet_backend_metal_fusion_set_enabled(anet_backend_fusion_t finfo, bool enabled) {
+    anet_metal_fusion_info_set_enabled((struct anet_metal_fusion_info *) finfo, enabled);
+}
+
 static void * anet_backend_metal_get_proc_address(anet_backend_reg_t reg, const char * name) {
     if (strcmp(name, "anet_backend_get_features") == 0) {
         return (void *)anet_backend_metal_get_features;
+    }
+    if (strcmp(name, "anet_backend_metal_tuning_set_fa_vec_override") == 0) {
+        return (void *)anet_backend_metal_tuning_set_fa_vec_override;
+    }
+    if (strcmp(name, "anet_backend_metal_tuning_clear_fa_vec_override") == 0) {
+        return (void *)anet_backend_metal_tuning_clear_fa_vec_override;
+    }
+    if (strcmp(name, "anet_backend_metal_tuning_fa_vec_ne11_bucket") == 0) {
+        return (void *)anet_backend_metal_tuning_fa_vec_ne11_bucket;
+    }
+    if (strcmp(name, "anet_backend_metal_tuning_fa_vec_ne01_bucket") == 0) {
+        return (void *)anet_backend_metal_tuning_fa_vec_ne01_bucket;
+    }
+    if (strcmp(name, "anet_backend_metal_tuning_fa_vec_baseline_ne") == 0) {
+        return (void *)anet_backend_metal_tuning_fa_vec_baseline_ne;
+    }
+    if (strcmp(name, "anet_backend_metal_tuning_device_token") == 0) {
+        return (void *)anet_backend_metal_tuning_device_token;
+    }
+    // generic fusion debugging API (ad-hoc proc-address mechanism, not part of the official
+    // anet backend interface yet; a backend that adopts it exports these exact names)
+    if (strcmp(name, "anet_backend_fusion_get") == 0) {
+        return (void *)anet_backend_metal_fusion_get;
+    }
+    if (strcmp(name, "anet_backend_fusion_stats_init") == 0) {
+        return (void *)anet_backend_metal_fusion_stats_init;
+    }
+    if (strcmp(name, "anet_backend_fusion_stats_reset") == 0) {
+        return (void *)anet_backend_metal_fusion_stats_reset;
+    }
+    if (strcmp(name, "anet_backend_fusion_stats_get") == 0) {
+        return (void *)anet_backend_metal_fusion_stats_get;
+    }
+    if (strcmp(name, "anet_backend_fusion_set_enabled") == 0) {
+        return (void *)anet_backend_metal_fusion_set_enabled;
     }
 
     return NULL;
@@ -889,7 +1073,7 @@ static anet_backend_dev_t anet_backend_metal_device_init(anet_backend_reg_t reg,
     return new anet_backend_device {
         /* .iface   = */ anet_backend_metal_device_i,
         /* .reg     = */ reg,
-        /* .context = */ anet_metal_device_get(device),
+        /* .context = */ anet_metal_device_get(device, g_devices),
     };
 }
 

@@ -116,6 +116,8 @@ static lm_sampler_i lm_sampler_llg_i = {
     /* .backend_accept    = */ NULL,
     /* .backend_apply     = */ NULL,
     /* .backend_set_input = */ NULL,
+    /* .backend_reset     = */ NULL,
+    /* .copy_state        = */ NULL,
 };
 
 static size_t lm_sampler_llg_tokenize_fn(const void * user_data, const uint8_t * bytes, size_t bytes_len,

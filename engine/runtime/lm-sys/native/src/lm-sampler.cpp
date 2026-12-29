@@ -18,6 +18,7 @@
 #include <numeric>
 #include <random>
 #include <unordered_map>
+#include <unordered_set>
 #include <stdexcept>
 
 // the ring buffer works similarly to std::deque, but with a fixed capacity
@@ -467,9 +468,11 @@ static void lm_sampler_empty_free(struct lm_sampler * smpl) {
 
 static bool lm_sampler_empty_backend_init(
         struct lm_sampler       * smpl,
-        anet_backend_buffer_type_t   buft) {
+        anet_backend_buffer_type_t   buft,
+        uint32_t                     n_outputs_max_per_seq) {
     ANET_UNUSED(smpl);
     ANET_UNUSED(buft);
+    ANET_UNUSED(n_outputs_max_per_seq);
 
     return true;
 }
@@ -511,8 +514,11 @@ static struct lm_sampler_i lm_sampler_empty_i = {
     /* .backend_accept    = */ lm_sampler_empty_backend_accept,
     /* .backend_apply     = */ lm_sampler_empty_backend_apply,
     /* .backend_set_input = */ lm_sampler_empty_backend_set_input,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ nullptr,
 };
 
+// the name must start with '?': common_sampler_init uses this to find the samplers that do nothing
 struct lm_sampler * lm_sampler_init_empty(const char * name) {
     return lm_sampler_init(
         /* .iface = */ &lm_sampler_empty_i,
@@ -551,6 +557,12 @@ struct lm_sampler_backend {
         this->support = support;
     }
 
+    // copy the state that is not tied to the current sampling graph
+    // samplers that hold only immutable configuration can use this as is
+    void copy_state(const lm_sampler_backend & src) {
+        ANET_UNUSED(src);
+    }
+
 private:
     std::string name;
     std::string name_ext;
@@ -558,6 +570,71 @@ private:
     bool is_init;
     bool support;
 };
+
+// .copy_state for samplers deriving from lm_sampler_backend
+template<typename T>
+static void lm_sampler_backend_copy_state(const struct lm_sampler * src, struct lm_sampler * dst) {
+    ((T *) dst->ctx)->copy_state(*(const T *) src->ctx);
+}
+
+struct lm_sampler_backend_probe {
+    anet_context_ptr ctx;
+    anet_cgraph * gf;
+};
+
+static lm_sampler_backend_probe lm_sampler_backend_probe_graph(
+        lm_sampler * sampler,
+        int64_t         n_candidates,
+        uint32_t        max_nodes,
+        bool            with_candidates) {
+    anet_init_params params = {
+        /*.mem_size   =*/ max_nodes * anet_tensor_overhead() + anet_graph_overhead_custom(max_nodes, false),
+        /*.mem_buffer =*/ nullptr,
+        /*.no_alloc   =*/ true,
+    };
+
+    anet_context_ptr ctx_ptr { anet_init(params) };
+    if (!ctx_ptr) {
+        throw std::runtime_error(format("failed to create anet context"));
+    }
+
+    auto * ctx = ctx_ptr.get();
+    auto * gf = anet_new_graph_custom(ctx, max_nodes, false);
+
+    lm_sampler_data data = {
+        /*.logits       =*/ anet_new_tensor_1d(ctx, ANET_TYPE_F32, n_candidates),
+        /*.probs        =*/ nullptr,
+        /*.sampled      =*/ nullptr,
+        /*.candidates   =*/ with_candidates ? anet_new_tensor_1d(ctx, ANET_TYPE_I32, n_candidates) : nullptr,
+    };
+
+    if (sampler->iface->backend_reset) {
+        sampler->iface->backend_reset(sampler);
+    }
+    sampler->iface->backend_apply(sampler, ctx, gf, &data);
+
+    for (auto * output : { data.logits, data.probs, data.sampled, data.candidates }) {
+        if (output) {
+            anet_build_forward_expand(gf, output);
+        }
+    }
+
+    if (sampler->iface->backend_reset) {
+        sampler->iface->backend_reset(sampler);
+    }
+
+    return { std::move(ctx_ptr), gf };
+}
+
+static uint32_t lm_sampler_backend_probe_n_nodes(const lm_sampler_backend_probe & probe) {
+    uint32_t n_tensors = 0;
+    for (auto * tensor = anet_get_first_tensor(probe.ctx.get()); tensor;
+            tensor = anet_get_next_tensor(probe.ctx.get(), tensor)) {
+        ++n_tensors;
+    }
+
+    return std::max<uint32_t>(anet_graph_n_nodes(probe.gf), n_tensors);
+}
 
 // check if all anet ops used by the sampler are supported by the backend
 static bool lm_sampler_backend_support(
@@ -569,50 +646,10 @@ static bool lm_sampler_backend_support(
         return true;
     }
 
-    anet_init_params params = {
-        /*.mem_size   =*/ 128*anet_tensor_overhead() + anet_graph_overhead(),
-        /*.mem_buffer =*/ NULL,
-        /*.no_alloc   =*/ true,
-    };
+    auto probe = lm_sampler_backend_probe_graph(smpl, 128*1024, ANET_DEFAULT_GRAPH_SIZE, true);
 
-    anet_context_ptr ctx_ptr { anet_init(params) };
-    if (!ctx_ptr) {
-        throw std::runtime_error(format("failed to create anet context"));
-    }
-
-    anet_context * ctx = ctx_ptr.get();
-
-    const int64_t n = 1024*1024;
-
-    lm_sampler_data data = {
-        /*.logits     = */ anet_new_tensor_1d(ctx, ANET_TYPE_F32, n),
-        /*.probs      = */ nullptr,
-        /*.sampled    = */ nullptr,
-        /*.candidates = */ anet_new_tensor_1d(ctx, ANET_TYPE_I32, n),
-    };
-
-    anet_cgraph * gf = anet_new_graph(ctx);
-
-    smpl->iface->backend_apply(smpl, ctx, gf, &data);
-
-    if (data.logits) {
-        anet_build_forward_expand(gf, data.logits);
-    }
-
-    if (data.probs) {
-        anet_build_forward_expand(gf, data.probs);
-    }
-
-    if (data.sampled) {
-        anet_build_forward_expand(gf, data.sampled);
-    }
-
-    if (data.candidates) {
-        anet_build_forward_expand(gf, data.candidates);
-    }
-
-    for (int i = 0; i < anet_graph_n_nodes(gf); i++) {
-        struct anet_tensor * op = anet_graph_node(gf, i);
+    for (int i = 0; i < anet_graph_n_nodes(probe.gf); i++) {
+        struct anet_tensor * op = anet_graph_node(probe.gf, i);
 
         if (!anet_backend_dev_supports_op(device, op)) {
             LM_LOG_WARN("%s: device '%s' does not have support for op %s needed for sampler '%s'\n",
@@ -697,7 +734,8 @@ static void lm_sampler_chain_free(struct lm_sampler * smpl) {
 
 static bool lm_sampler_chain_backend_init(
         struct lm_sampler       * smpl,
-        anet_backend_buffer_type_t   buft) {
+        anet_backend_buffer_type_t   buft,
+        uint32_t                     n_outputs_max_per_seq) {
     auto * chain = (lm_sampler_chain *) smpl->ctx;
 
     ANET_ASSERT(chain->is_init == false && "lm_sampler_chain_backend_init() called twice");
@@ -705,25 +743,31 @@ static bool lm_sampler_chain_backend_init(
     chain->is_init = true;
 
     bool res = true;
+    bool backend_prefix = true;
 
     for (auto & smpl : chain->samplers) {
-        bool res_cur = true;
+        bool cur_prefix = backend_prefix;
 
         // to be able to run a sampler on the backend, it has to:
         // - have the .backend_init() API implemented
         // - return true during .backend_init()
-        if (smpl.ptr->iface->backend_init) {
-            if (!smpl.ptr->iface->backend_init(smpl.ptr, buft)) {
-                res_cur = false;
+        // - support the requested per-sequence output limit
+        if (cur_prefix && smpl.ptr->iface->backend_init) {
+            if (!smpl.ptr->iface->backend_init(smpl.ptr, buft, n_outputs_max_per_seq)) {
+                cur_prefix = false;
             }
         } else {
-            res_cur = false;
+            cur_prefix = false;
         }
 
-        smpl.is_backend = res_cur;
+        smpl.is_backend = cur_prefix;
+        backend_prefix = cur_prefix;
 
-        res = res && res_cur;
+        res = res && cur_prefix;
     }
+
+    auto probe = lm_sampler_backend_probe_graph(smpl, 128*1024, ANET_DEFAULT_GRAPH_SIZE, false);
+    chain->n_nodes = lm_sampler_backend_probe_n_nodes(probe);
 
     return res;
 }
@@ -780,6 +824,36 @@ static void lm_sampler_chain_backend_set_input(struct lm_sampler * smpl) {
     }
 }
 
+static void lm_sampler_chain_backend_reset(struct lm_sampler * smpl) {
+    auto * chain = (lm_sampler_chain *) smpl->ctx;
+
+    for (auto & entry : chain->samplers) {
+        if (!entry.is_backend) {
+            break;
+        }
+        if (entry.ptr->iface->backend_reset) {
+            entry.ptr->iface->backend_reset(entry.ptr);
+        }
+    }
+}
+
+static void lm_sampler_chain_copy_state(const struct lm_sampler * src, struct lm_sampler * dst) {
+    const auto * src_chain = (const lm_sampler_chain *) src->ctx;
+    auto * dst_chain = (lm_sampler_chain *) dst->ctx;
+
+    ANET_ASSERT(src_chain->samplers.size() == dst_chain->samplers.size());
+
+    for (size_t i = 0; i < src_chain->samplers.size(); ++i) {
+        lm_sampler_copy(src_chain->samplers[i].ptr, dst_chain->samplers[i].ptr);
+    }
+
+    // note: is_init, n_nodes and is_backend belong to the current sampling graph
+    dst_chain->params      = src_chain->params;
+    dst_chain->cur         = src_chain->cur;
+    dst_chain->t_sample_us = src_chain->t_sample_us;
+    dst_chain->n_sample    = src_chain->n_sample;
+}
+
 static struct lm_sampler_i lm_sampler_chain_i = {
     /* .name              = */ lm_sampler_chain_name,
     /* .accept            = */ lm_sampler_chain_accept,
@@ -791,20 +865,33 @@ static struct lm_sampler_i lm_sampler_chain_i = {
     /* .backend_accept    = */ lm_sampler_chain_backend_accept,
     /* .backend_apply     = */ lm_sampler_chain_backend_apply,
     /* .backend_set_input = */ lm_sampler_chain_backend_set_input,
+    /* .backend_reset     = */ lm_sampler_chain_backend_reset,
+    /* .copy_state        = */ lm_sampler_chain_copy_state,
 };
 
 struct lm_sampler * lm_sampler_chain_init(struct lm_sampler_chain_params params) {
     return lm_sampler_init(
         /* .iface = */ &lm_sampler_chain_i,
         /* .ctx   = */ new lm_sampler_chain {
-            /* .params      = */ params,
-            /* .is_init     = */ false,
-            /* .samplers    = */ {},
-            /* .cur         = */ {},
-            /* .t_sample_us = */ 0,
-            /* .n_sample    = */ 0,
+            /* .params               = */ params,
+            /* .is_init              = */ false,
+            /* .n_nodes              = */ 0,
+            /* .samplers             = */ {},
+            /* .cur                  = */ {},
+            /* .t_sample_us          = */ 0,
+            /* .n_sample             = */ 0,
         }
     );
+}
+
+uint32_t lm_sampler_backend_n_nodes(const lm_sampler * sampler) {
+    ANET_ASSERT(sampler != nullptr);
+    ANET_ASSERT(sampler->iface == &lm_sampler_chain_i);
+
+    const auto * chain = (const lm_sampler_chain *) sampler->ctx;
+    ANET_ASSERT(chain->is_init);
+
+    return chain->n_nodes;
 }
 
 lm_token lm_sampler_sample(struct lm_sampler * smpl, struct lm_context * ctx, int32_t idx) {
@@ -816,6 +903,7 @@ lm_token lm_sampler_sample(struct lm_sampler * smpl, struct lm_context * ctx, in
     // If a backend sampler has already sampled a token, return it.
     if (sampled_token != LM_TOKEN_NULL) {
         LM_LOG_DEBUG("%s: Backend sampler selected token for idx %d. Skipping CPU samplers\n", __func__, idx);
+        lm_sampler_accept(smpl, sampled_token);
         return sampled_token;
     }
 
@@ -920,7 +1008,7 @@ struct lm_sampler * lm_sampler_chain_remove(struct lm_sampler * chain, int32_t i
     return result;
 }
 
-int lm_sampler_chain_n(const struct lm_sampler * chain) {
+int32_t lm_sampler_chain_n(const struct lm_sampler * chain) {
     const auto * p = (const lm_sampler_chain *) chain->ctx;
 
     return p->samplers.size();
@@ -975,8 +1063,10 @@ static void lm_sampler_greedy_apply(struct lm_sampler * /*smpl*/, lm_token_data_
 
 static bool lm_sampler_greedy_backend_init(
         struct lm_sampler       * smpl,
-        anet_backend_buffer_type_t   buft) {
+        anet_backend_buffer_type_t   buft,
+        uint32_t                     n_outputs_max_per_seq) {
     auto * sctx = (lm_sampler_greedy *) smpl->ctx;
+    ANET_UNUSED(n_outputs_max_per_seq);
 
     const bool res = lm_sampler_backend_support(smpl, buft);
 
@@ -998,6 +1088,12 @@ static void lm_sampler_greedy_backend_apply(
     struct anet_tensor * curl = anet_argmax(ctx, logits);
     anet_set_name(curl, "greedy_argmax");
 
+    if (data->candidates != nullptr) {
+        struct anet_tensor * candidates = anet_reshape_2d(ctx, data->candidates, 1, anet_nelements(data->candidates));
+        curl = anet_get_rows(ctx, candidates, curl);
+        anet_set_name(curl, "greedy_sampled_token");
+    }
+
     data->sampled = curl;
 }
 
@@ -1012,6 +1108,8 @@ static struct lm_sampler_i lm_sampler_greedy_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ lm_sampler_greedy_backend_apply,
     /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ lm_sampler_backend_copy_state<lm_sampler_greedy>,
 };
 
 struct lm_sampler * lm_sampler_init_greedy() {
@@ -1031,7 +1129,24 @@ struct lm_sampler_dist : public lm_sampler_backend {
 
     std::mt19937 rng;
 
-    anet_tensor * inp_uniform;
+    // TODO: refactor + fix naming
+    // use a temporary RNG for multi-output sampling so rejected tokens do not advance rng
+    bool backend_transactional;
+    std::mt19937 rng_backend;
+    size_t n_backend_draws_generated;
+    size_t n_backend_draws_committed;
+
+    // inputs for the current sampling graph
+    std::vector<anet_tensor *> inp_uniforms;
+
+    void copy_state(const lm_sampler_dist & src) {
+        // note: inp_uniforms and backend_transactional belong to the current sampling graph
+        seed_cur                  = src.seed_cur;
+        rng                       = src.rng;
+        rng_backend               = src.rng_backend;
+        n_backend_draws_generated = src.n_backend_draws_generated;
+        n_backend_draws_committed = src.n_backend_draws_committed;
+    }
 };
 
 static const char * lm_sampler_dist_name(const struct lm_sampler * smpl) {
@@ -1050,7 +1165,11 @@ static void lm_sampler_dist_apply(struct lm_sampler * smpl, lm_token_data_array 
 
     cur_p->selected = 0;
 
+    std::uniform_real_distribution<double> dist(0.0f, 1.0f);
+
     if (cur_p->size == 1) {
+        // keep the RNG state aligned with backend sampling, which draws once per output
+        (void) dist(ctx->rng);
         cur_p->data[0].p = 1.0f;
         return;
     }
@@ -1075,7 +1194,6 @@ static void lm_sampler_dist_apply(struct lm_sampler * smpl, lm_token_data_array 
     // sample from the obtained probabilities and normalize the probs in a single pass
     // this is ~3x faster on Mac with full gpt-oss vocab than the version below
     //
-    std::uniform_real_distribution<double> dist(0.0f, 1.0f);
     const double rnd = dist(ctx->rng);
 
           double sum_run = 0.0f;
@@ -1115,6 +1233,9 @@ static void lm_sampler_dist_reset(struct lm_sampler * smpl) {
     auto * ctx = (lm_sampler_dist *) smpl->ctx;
     ctx->seed_cur = get_rng_seed(ctx->seed);
     ctx->rng.seed(ctx->seed_cur);
+    ctx->rng_backend = ctx->rng;
+    ctx->n_backend_draws_generated = 0;
+    ctx->n_backend_draws_committed = 0;
 }
 
 static struct lm_sampler * lm_sampler_dist_clone(const struct lm_sampler * smpl) {
@@ -1125,7 +1246,12 @@ static struct lm_sampler * lm_sampler_dist_clone(const struct lm_sampler * smpl)
     {
         auto * result_ctx = (lm_sampler_dist *) result->ctx;
 
-        result_ctx->rng = ctx->rng;
+        result_ctx->seed_cur                  = ctx->seed_cur;
+        result_ctx->rng                       = ctx->rng;
+        result_ctx->backend_transactional     = ctx->backend_transactional;
+        result_ctx->rng_backend               = ctx->rng_backend;
+        result_ctx->n_backend_draws_generated = ctx->n_backend_draws_generated;
+        result_ctx->n_backend_draws_committed = ctx->n_backend_draws_committed;
     }
 
     return result;
@@ -1137,12 +1263,17 @@ static void lm_sampler_dist_free(struct lm_sampler * smpl) {
 
 static bool lm_sampler_dist_backend_init(
         struct lm_sampler       * smpl,
-        anet_backend_buffer_type_t   buft) {
+        anet_backend_buffer_type_t   buft,
+        uint32_t                     n_outputs_max_per_seq) {
     auto * sctx = (lm_sampler_dist *) smpl->ctx;
 
     const bool res = lm_sampler_backend_support(smpl, buft);
 
     sctx->init(res);
+    sctx->backend_transactional = n_outputs_max_per_seq > 1;
+    sctx->rng_backend = sctx->rng;
+    sctx->n_backend_draws_generated = 0;
+    sctx->n_backend_draws_committed = 0;
 
     return res;
 }
@@ -1156,9 +1287,10 @@ static void lm_sampler_dist_backend_apply(
 
     auto * sctx = (lm_sampler_dist *) smpl->ctx;
 
-    sctx->inp_uniform = anet_new_tensor_1d(ctx, ANET_TYPE_F32, 1);
-    anet_set_name (sctx->inp_uniform, "uniform");
-    anet_set_input(sctx->inp_uniform);
+    anet_tensor * inp_uniform = anet_new_tensor_1d(ctx, ANET_TYPE_F32, 1);
+    anet_format_name(inp_uniform, "uniform_%zu", sctx->inp_uniforms.size());
+    anet_set_input(inp_uniform);
+    sctx->inp_uniforms.push_back(inp_uniform);
 
     // flatten
     struct anet_tensor * logits = anet_reshape_1d(ctx, data->logits, anet_nelements(data->logits));
@@ -1174,7 +1306,7 @@ static void lm_sampler_dist_backend_apply(
     // Recall that each entry in cumsum is the cumulative probability up to that
     // index so values stay negative while the cumulative total is below the
     // random value, and become zero/positive once the threshold is crossed.
-    struct anet_tensor * diff = anet_sub(ctx, cumsum, sctx->inp_uniform);
+    struct anet_tensor * diff = anet_sub(ctx, cumsum, inp_uniform);
     anet_set_name(diff, "dist_cumsum");
 
     // The anet_step function produces a tensor where entries are 1 if the
@@ -1188,6 +1320,9 @@ static void lm_sampler_dist_backend_apply(
     // we are interested in.
     struct anet_tensor * idxf = anet_sum(ctx, mask);
     anet_set_name(idxf, "dist_index_f32");
+
+    // Clamp to prevent out-of-bounds access when computing the index.
+    idxf = anet_clamp(ctx, idxf, 1.0f, mask->ne[0]);
 
     // Use anet_scale_bias to scale the index value by -1 and then add the size
     // of the mask to that value so we get the correct index ((-1 * idxf) + n).
@@ -1210,22 +1345,52 @@ static void lm_sampler_dist_backend_apply(
 static void lm_sampler_dist_backend_set_input(struct lm_sampler * smpl) {
     auto * sctx = (lm_sampler_dist *) smpl->ctx;
 
-    ANET_ASSERT(sctx->inp_uniform != nullptr);
+    ANET_ASSERT(!sctx->inp_uniforms.empty());
 
     // We sample in double precision and cast to float to match rnd numbers of
-    // lm_dampler_dist which uses double precision (sampling from
+    // lm_sampler_dist which uses double precision (sampling from
     // std::uniform_real_distribution<double> and
     // std::uniform_real_distribution<float> with same rng will produce
     // different sequences).
     std::uniform_real_distribution<double> dist(0.0f, 1.0f);
-    const float rnd = dist(sctx->rng);
 
-    anet_backend_tensor_set(sctx->inp_uniform, &rnd, 0, sizeof(float));
+    auto & rng = sctx->backend_transactional ? sctx->rng_backend : sctx->rng;
+
+    for (auto * inp_uniform : sctx->inp_uniforms) {
+        ANET_ASSERT(inp_uniform != nullptr);
+
+        const float rnd = dist(rng);
+        anet_backend_tensor_set(inp_uniform, &rnd, 0, sizeof(float));
+
+        if (sctx->backend_transactional) {
+            ++sctx->n_backend_draws_generated;
+        }
+    }
+}
+
+static void lm_sampler_dist_backend_reset(struct lm_sampler * smpl) {
+    auto * sctx = (lm_sampler_dist *) smpl->ctx;
+    sctx->inp_uniforms.clear();
+}
+
+static void lm_sampler_dist_accept(struct lm_sampler * smpl, lm_token token) {
+    ANET_UNUSED(token);
+
+    auto * sctx = (lm_sampler_dist *) smpl->ctx;
+
+    if (!sctx->backend_transactional ||
+            sctx->n_backend_draws_committed >= sctx->n_backend_draws_generated) {
+        return;
+    }
+
+    std::uniform_real_distribution<double> dist(0.0f, 1.0f);
+    (void) dist(sctx->rng);
+    ++sctx->n_backend_draws_committed;
 }
 
 static struct lm_sampler_i lm_sampler_dist_i = {
     /* .name              = */ lm_sampler_dist_name,
-    /* .accept            = */ nullptr,
+    /* .accept            = */ lm_sampler_dist_accept,
     /* .apply             = */ lm_sampler_dist_apply,
     /* .reset             = */ lm_sampler_dist_reset,
     /* .clone             = */ lm_sampler_dist_clone,
@@ -1234,6 +1399,8 @@ static struct lm_sampler_i lm_sampler_dist_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ lm_sampler_dist_backend_apply,
     /* .backend_set_input = */ lm_sampler_dist_backend_set_input,
+    /* .backend_reset     = */ lm_sampler_dist_backend_reset,
+    /* .copy_state        = */ lm_sampler_backend_copy_state<lm_sampler_dist>,
 };
 
 struct lm_sampler * lm_sampler_init_dist(uint32_t seed) {
@@ -1242,12 +1409,37 @@ struct lm_sampler * lm_sampler_init_dist(uint32_t seed) {
         /* .iface = */ &lm_sampler_dist_i,
         /* .ctx   = */ new lm_sampler_dist {
             ("dist"),
-            /* .seed        = */ seed,
-            /* .seed_cur    = */ seed_cur,
-            /* .rng         = */ std::mt19937(seed_cur),
-            /* .inp_uniform = */ nullptr,
+            /* .seed                      = */ seed,
+            /* .seed_cur                  = */ seed_cur,
+            /* .rng                       = */ std::mt19937(seed_cur),
+            /* .backend_transactional     = */ false,
+            /* .rng_backend               = */ std::mt19937(seed_cur),
+            /* .n_backend_draws_generated = */ 0,
+            /* .n_backend_draws_committed = */ 0,
+            /* .inp_uniforms              = */ {},
         }
     );
+}
+
+void lm_sampler_backend_begin(lm_sampler * sampler) {
+    ANET_ASSERT(sampler != nullptr);
+
+    if (sampler->iface == &lm_sampler_chain_i) {
+        auto * chain = (lm_sampler_chain *) sampler->ctx;
+        for (auto & entry : chain->samplers) {
+            if (!entry.is_backend) {
+                break;
+            }
+            lm_sampler_backend_begin(entry.ptr);
+        }
+    } else if (sampler->iface == &lm_sampler_dist_i) {
+        auto * ctx = (lm_sampler_dist *) sampler->ctx;
+        if (ctx->backend_transactional) {
+            ctx->rng_backend = ctx->rng;
+            ctx->n_backend_draws_generated = 0;
+            ctx->n_backend_draws_committed = 0;
+        }
+    }
 }
 
 // top-k
@@ -1277,8 +1469,10 @@ static void lm_sampler_top_k_free(struct lm_sampler * smpl) {
 
 static bool lm_sampler_top_k_backend_init(
         struct lm_sampler       * smpl,
-        anet_backend_buffer_type_t   buft) {
+        anet_backend_buffer_type_t   buft,
+        uint32_t                     n_outputs_max_per_seq) {
     auto * sctx = (lm_sampler_top_k *) smpl->ctx;
+    ANET_UNUSED(n_outputs_max_per_seq);
 
     const bool res = lm_sampler_backend_support(smpl, buft);
 
@@ -1325,6 +1519,8 @@ static struct lm_sampler_i lm_sampler_top_k_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ lm_sampler_top_k_backend_apply,
     /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ lm_sampler_backend_copy_state<lm_sampler_top_k>,
 };
 
 struct lm_sampler * lm_sampler_init_top_k(int32_t k) {
@@ -1423,8 +1619,10 @@ static void lm_sampler_top_p_free(struct lm_sampler * smpl) {
 
 static bool lm_sampler_top_p_backend_init(
         struct lm_sampler       * smpl,
-        anet_backend_buffer_type_t   buft) {
+        anet_backend_buffer_type_t   buft,
+        uint32_t                     n_outputs_max_per_seq) {
     auto * sctx = (lm_sampler_top_p *) smpl->ctx;
+    ANET_UNUSED(n_outputs_max_per_seq);
 
     const bool res = lm_sampler_backend_support(smpl, buft);
 
@@ -1521,6 +1719,8 @@ static struct lm_sampler_i lm_sampler_top_p_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ lm_sampler_top_p_backend_apply,
     /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ lm_sampler_backend_copy_state<lm_sampler_top_p>,
 };
 
 struct lm_sampler * lm_sampler_init_top_p(float p, size_t min_keep) {
@@ -1618,8 +1818,10 @@ static void lm_sampler_min_p_free(struct lm_sampler * smpl) {
 
 static bool lm_sampler_min_p_backend_init(
         struct lm_sampler       * smpl,
-        anet_backend_buffer_type_t   buft) {
+        anet_backend_buffer_type_t   buft,
+        uint32_t                     n_outputs_max_per_seq) {
     auto * sctx = (lm_sampler_min_p *) smpl->ctx;
+    ANET_UNUSED(n_outputs_max_per_seq);
 
     const bool res = lm_sampler_backend_support(smpl, buft);
 
@@ -1680,6 +1882,8 @@ static struct lm_sampler_i lm_sampler_min_p_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ lm_sampler_min_p_backend_apply,
     /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ lm_sampler_backend_copy_state<lm_sampler_min_p>,
 };
 
 struct lm_sampler * lm_sampler_init_min_p(float p, size_t min_keep) {
@@ -1789,6 +1993,8 @@ static struct lm_sampler_i lm_sampler_typical_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ nullptr,
     /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ nullptr,
 };
 
 struct lm_sampler * lm_sampler_init_typical(float p, size_t min_keep) {
@@ -1865,8 +2071,10 @@ static void lm_sampler_backend_temp_sampling(
 
 static bool lm_sampler_temp_backend_init(
         struct lm_sampler       * smpl,
-        anet_backend_buffer_type_t   buft) {
+        anet_backend_buffer_type_t   buft,
+        uint32_t                     n_outputs_max_per_seq) {
     auto * sctx = (lm_sampler_temp *) smpl->ctx;
+    ANET_UNUSED(n_outputs_max_per_seq);
 
     const bool res = lm_sampler_backend_support(smpl, buft);
 
@@ -1895,6 +2103,8 @@ static struct lm_sampler_i lm_sampler_temp_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ lm_sampler_temp_backend_apply,
     /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ lm_sampler_backend_copy_state<lm_sampler_temp>,
 };
 
 struct lm_sampler * lm_sampler_init_temp(float temp) {
@@ -2008,8 +2218,10 @@ static void lm_sampler_temp_ext_free(struct lm_sampler * smpl) {
 
 static bool lm_sampler_temp_ext_backend_init(
         struct lm_sampler       * smpl,
-        anet_backend_buffer_type_t   buft) {
+        anet_backend_buffer_type_t   buft,
+        uint32_t                     n_outputs_max_per_seq) {
     auto * sctx = (lm_sampler_temp_ext *) smpl->ctx;
+    ANET_UNUSED(n_outputs_max_per_seq);
 
     const bool res = lm_sampler_backend_support(smpl, buft);
 
@@ -2094,6 +2306,8 @@ static struct lm_sampler_i lm_sampler_temp_ext_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ lm_sampler_temp_ext_backend_apply,
     /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ lm_sampler_backend_copy_state<lm_sampler_temp_ext>,
 };
 
 struct lm_sampler * lm_sampler_init_temp_ext(float temp, float delta, float exponent) {
@@ -2201,6 +2415,8 @@ static struct lm_sampler_i lm_sampler_xtc_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ nullptr,
     /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ nullptr,
 };
 
 struct lm_sampler * lm_sampler_init_xtc(float p, float t, size_t min_keep, uint32_t seed) {
@@ -2289,7 +2505,7 @@ static struct lm_sampler * lm_sampler_mirostat_clone(const struct lm_sampler * s
 
     // copy the state
     {
-        auto * result_ctx = (lm_sampler_mirostat *) smpl->ctx;
+        auto * result_ctx = (lm_sampler_mirostat *) result->ctx;
 
         result_ctx->mu  = ctx->mu;
         result_ctx->rng = ctx->rng;
@@ -2320,6 +2536,8 @@ static struct lm_sampler_i lm_sampler_mirostat_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ nullptr,
     /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ nullptr,
 };
 
 struct lm_sampler * lm_sampler_init_mirostat(int32_t n_vocab, uint32_t seed, float tau, float eta, int32_t m) {
@@ -2424,6 +2642,8 @@ static struct lm_sampler_i lm_sampler_mirostat_v2_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ nullptr,
     /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ nullptr,
 };
 
 struct lm_sampler * lm_sampler_init_mirostat_v2(uint32_t seed, float tau, float eta) {
@@ -2476,8 +2696,6 @@ static struct lm_sampler * lm_sampler_init_grammar_impl(
                       const char * grammar_str,
                       const char * grammar_root,
                               bool lazy,
-                     const char ** trigger_words,
-                            size_t num_trigger_words,
                const lm_token * trigger_tokens,
                             size_t num_trigger_tokens,
                      const char ** trigger_patterns,
@@ -2506,7 +2724,7 @@ static void lm_sampler_grammar_reset(struct lm_sampler * smpl) {
 static struct lm_sampler * lm_sampler_grammar_clone(const struct lm_sampler * smpl) {
     const auto * ctx = (const lm_sampler_grammar *) smpl->ctx;
 
-    auto * result = lm_sampler_init_grammar_impl(ctx->vocab, nullptr, nullptr, false, nullptr, 0, nullptr, 0, nullptr, 0);
+    auto * result = lm_sampler_init_grammar_impl(ctx->vocab, nullptr, nullptr, false, nullptr, 0, nullptr, 0);
     ANET_ASSERT(result);
 
     // copy the state
@@ -2545,6 +2763,8 @@ static struct lm_sampler_i lm_sampler_grammar_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ nullptr,
     /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ nullptr,
 };
 
 static struct lm_sampler * lm_sampler_init_grammar_impl(
@@ -2552,8 +2772,6 @@ static struct lm_sampler * lm_sampler_init_grammar_impl(
                       const char * grammar_str,
                       const char * grammar_root,
                               bool lazy,
-                     const char ** trigger_words,
-                            size_t num_trigger_words,
                const lm_token * trigger_tokens,
                             size_t num_trigger_tokens,
                      const char ** trigger_patterns,
@@ -2561,26 +2779,7 @@ static struct lm_sampler * lm_sampler_init_grammar_impl(
     auto * ctx = new lm_sampler_grammar;
 
     if (grammar_str != nullptr && grammar_str[0] != '\0') {
-        std::string trigger_pattern;
-        lm_grammar * grammar = nullptr;
-        // TODO: remove trigger_words support.
-        if (trigger_words != nullptr && num_trigger_words > 0) {
-            ANET_ASSERT(trigger_patterns == nullptr && num_trigger_patterns == 0);
-            trigger_pattern = "[\\s\\S]*?(";
-            for (size_t i = 0; i < num_trigger_words; ++i) {
-                static const std::regex special_chars("[.^$|()*+?\\[\\]{}\\\\]");
-                if (i > 0) {
-                    trigger_pattern += "|";
-                }
-                trigger_pattern += std::regex_replace(trigger_words[i], special_chars, "\\$0");
-            }
-            trigger_pattern += ")[\\s\\S]*";
-
-            std::array<const char *, 1> tmp_trigger_patterns = { trigger_pattern.c_str() };
-            grammar = lm_grammar_init_impl(vocab, grammar_str, grammar_root, lazy, tmp_trigger_patterns.data(), tmp_trigger_patterns.size(), trigger_tokens, num_trigger_tokens);
-        } else {
-            grammar = lm_grammar_init_impl(vocab, grammar_str, grammar_root, lazy, trigger_patterns, num_trigger_patterns, trigger_tokens, num_trigger_tokens);
-        }
+        lm_grammar * grammar = lm_grammar_init_impl(vocab, grammar_str, grammar_root, lazy, trigger_patterns, num_trigger_patterns, trigger_tokens, num_trigger_tokens);
         *ctx = {
             /* .vocab        = */ vocab,
             /* .grammar_str  = */ grammar_str,
@@ -2610,18 +2809,7 @@ struct lm_sampler * lm_sampler_init_grammar(
         const struct lm_vocab * vocab,
                       const char * grammar_str,
                       const char * grammar_root) {
-    return lm_sampler_init_grammar_impl(vocab, grammar_str, grammar_root, /* lazy= */ false, nullptr, 0, nullptr, 0, nullptr, 0);
-}
-
-struct lm_sampler * lm_sampler_init_grammar_lazy(
-        const struct lm_vocab * vocab,
-                      const char * grammar_str,
-                      const char * grammar_root,
-                     const char ** trigger_words,
-                            size_t num_trigger_words,
-               const lm_token * trigger_tokens,
-                            size_t num_trigger_tokens) {
-    return lm_sampler_init_grammar_impl(vocab, grammar_str, grammar_root, /* lazy= */ true, trigger_words, num_trigger_words, trigger_tokens, num_trigger_tokens, nullptr, 0);
+    return lm_sampler_init_grammar_impl(vocab, grammar_str, grammar_root, /* lazy= */ false, nullptr, 0, nullptr, 0);
 }
 
 struct lm_sampler * lm_sampler_init_grammar_lazy_patterns(
@@ -2632,12 +2820,13 @@ struct lm_sampler * lm_sampler_init_grammar_lazy_patterns(
                             size_t num_trigger_patterns,
                const lm_token * trigger_tokens,
                             size_t num_trigger_tokens) {
-    return lm_sampler_init_grammar_impl(vocab, grammar_str, grammar_root, /* lazy= */ true, nullptr, 0, trigger_tokens, num_trigger_tokens, trigger_patterns, num_trigger_patterns);
+    return lm_sampler_init_grammar_impl(vocab, grammar_str, grammar_root, /* lazy= */ true, trigger_tokens, num_trigger_tokens, trigger_patterns, num_trigger_patterns);
 }
 
 // penalties
 
-struct lm_sampler_penalties {
+struct lm_sampler_penalties : public lm_sampler_backend {
+    const int32_t n_vocab;
     const int32_t penalty_last_n;
     const float   penalty_repeat;
     const float   penalty_freq;
@@ -2647,10 +2836,56 @@ struct lm_sampler_penalties {
 
     // a frequency map to count token occurrences
     std::unordered_map<lm_token, int> token_count;
+
+    // backend graph inputs
+    anet_tensor * inp_token_ids = nullptr;
+    anet_tensor * inp_counts    = nullptr;
+
+    // backend helpers
+    int32_t n_max   = 0;
+    bool has_candidates = false;
+
+    std::vector<int32_t> host_token_ids;
+    std::vector<int32_t> host_counts;
+
+    void copy_state(const lm_sampler_penalties & src) {
+        // note: inp_token_ids/inp_counts belong to the current sampling graph
+        prev        = src.prev;
+        token_count = src.token_count;
+    }
+
+    static bool is_disabled(
+            int32_t penalty_last_n,
+            float   penalty_repeat,
+            float   penalty_freq,
+            float   penalty_present) {
+        return penalty_last_n == 0 ||
+            (penalty_repeat == 1.0f && penalty_freq == 0.0f && penalty_present == 0.0f);
+    }
+
+    bool is_disabled() const {
+        return is_disabled(penalty_last_n, penalty_repeat, penalty_freq, penalty_present);
+    }
+
+    lm_sampler_penalties(
+            int32_t n_vocab,
+            int32_t penalty_last_n,
+            float   penalty_repeat,
+            float   penalty_freq,
+            float   penalty_present)
+        : lm_sampler_backend("penalties")
+        , n_vocab         (n_vocab)
+        , penalty_last_n  (penalty_last_n)
+        , penalty_repeat  (penalty_repeat)
+        , penalty_freq    (penalty_freq)
+        , penalty_present (penalty_present)
+        , prev            (penalty_last_n) {
+    }
 };
 
-static const char * lm_sampler_penalties_name(const struct lm_sampler * /*smpl*/) {
-    return "penalties";
+static const char * lm_sampler_penalties_name(const struct lm_sampler * smpl) {
+    auto * ctx = (lm_sampler_penalties *) smpl->ctx;
+    return ctx->get_name();
 }
 
 static void lm_sampler_penalties_accept(struct lm_sampler * smpl, lm_token token) {
@@ -2687,8 +2922,7 @@ static void lm_sampler_penalties_accept(struct lm_sampler * smpl, lm_token token
 static void lm_sampler_penalties_apply(struct lm_sampler * smpl, lm_token_data_array * cur_p) {
     auto * ctx = (lm_sampler_penalties *) smpl->ctx;
 
-    if ((ctx->penalty_last_n == 0) ||
-        (ctx->penalty_repeat == 1.0f && ctx->penalty_freq == 0.0f && ctx->penalty_present == 0.0f)) {
+    if (ctx->is_disabled()) {
         return;
     }
 
@@ -2726,6 +2960,7 @@ static void lm_sampler_penalties_reset(struct lm_sampler * smpl) {
 static struct lm_sampler * lm_sampler_penalties_clone(const struct lm_sampler * smpl) {
     const auto * ctx = (const lm_sampler_penalties *) smpl->ctx;
     auto * result = lm_sampler_init_penalties(
+            ctx->n_vocab,
             ctx->penalty_last_n,
             ctx->penalty_repeat,
             ctx->penalty_freq,
@@ -2735,7 +2970,8 @@ static struct lm_sampler * lm_sampler_penalties_clone(const struct lm_sampler * 
     {
         auto * result_ctx = (lm_sampler_penalties *) result->ctx;
 
-        result_ctx->prev = ctx->prev;
+        result_ctx->prev        = ctx->prev;
+        result_ctx->token_count = ctx->token_count;
     }
 
     return result;
@@ -2745,6 +2981,182 @@ static void lm_sampler_penalties_free(struct lm_sampler * smpl) {
     delete (lm_sampler_penalties *) smpl->ctx;
 }
 
+static bool lm_sampler_penalties_backend_init(
+        struct lm_sampler       * smpl,
+        anet_backend_buffer_type_t   buft,
+        uint32_t                     n_outputs_max_per_seq) {
+    auto * sctx = (lm_sampler_penalties *) smpl->ctx;
+
+    if (n_outputs_max_per_seq > 1) {
+        sctx->init(false);
+        return false;
+    }
+
+    const bool res = lm_sampler_backend_support(smpl, buft);
+
+    sctx->init(res);
+
+    return res;
+}
+
+static void lm_sampler_penalties_backend_apply(
+        struct lm_sampler      * smpl,
+        struct anet_context       * ctx,
+        struct anet_cgraph        * gf,
+        struct lm_sampler_data * data) {
+    ANET_UNUSED(gf);
+
+    auto * sctx = (lm_sampler_penalties *) smpl->ctx;
+
+    if (sctx->is_disabled()) {
+        return;
+    }
+
+    ANET_ASSERT(sctx->n_vocab > 0);
+
+    sctx->has_candidates = data->candidates != nullptr;
+    sctx->n_max   = std::min(sctx->penalty_last_n, sctx->n_vocab);
+
+    sctx->inp_token_ids = anet_new_tensor_1d(ctx, ANET_TYPE_I32, sctx->n_max);
+    anet_set_name(sctx->inp_token_ids, "penalties_token_ids");
+    anet_set_input(sctx->inp_token_ids);
+
+    sctx->inp_counts = anet_new_tensor_1d(ctx, ANET_TYPE_I32, sctx->n_max);
+    anet_set_name(sctx->inp_counts, "penalties_counts");
+    anet_set_input(sctx->inp_counts);
+
+    if ((int32_t) sctx->host_token_ids.size() != sctx->n_max) {
+        sctx->host_token_ids.assign(sctx->n_max, 0);
+        sctx->host_counts.assign(sctx->n_max, 0);
+    }
+
+    // flatten
+    anet_tensor * logits = anet_reshape_1d(ctx, data->logits, anet_nelements(data->logits));
+    anet_tensor * gathered = logits;
+    anet_tensor * counts_f32 = anet_cast(ctx, sctx->inp_counts, ANET_TYPE_F32);
+
+    if (sctx->has_candidates) {
+        anet_tensor * candidates = anet_reshape_1d(
+                ctx, data->candidates, anet_nelements(data->candidates));
+        const int64_t n_candidates = candidates->ne[0];
+        ANET_ASSERT(n_candidates == anet_nelements(logits));
+
+        anet_tensor * counts_rows = anet_fill(
+                ctx, anet_new_tensor_2d(ctx, ANET_TYPE_F32, 1, sctx->n_vocab), 0.0f);
+        anet_tensor * scatter_rows = anet_reshape_2d(ctx, counts_f32, 1, sctx->n_max);
+        counts_rows = anet_set_rows(ctx, counts_rows, scatter_rows, sctx->inp_token_ids);
+        counts_f32 = anet_get_rows(ctx, counts_rows, candidates);
+        counts_f32 = anet_reshape_1d(ctx, counts_f32, n_candidates);
+    } else {
+        anet_tensor * logits_rows = anet_reshape_2d(ctx, logits, 1, anet_nelements(logits));
+        gathered = anet_get_rows(ctx, logits_rows, sctx->inp_token_ids);
+        gathered = anet_reshape_1d(ctx, gathered, sctx->n_max);
+    }
+
+    anet_tensor * active_mask = anet_step(ctx, counts_f32);
+    anet_tensor * inactive_mask = anet_sub(ctx, anet_fill(ctx, active_mask, 1.0f), active_mask);
+
+    anet_tensor * penalized = gathered;
+
+    if (sctx->penalty_repeat != 1.0f) {
+        anet_tensor * pos_mask = anet_step(ctx, penalized);
+        anet_tensor * neg_mask = anet_sub(ctx, anet_fill(ctx, pos_mask, 1.0f), pos_mask);
+
+        anet_tensor * pos_scale = anet_scale(ctx, pos_mask, 1.0f/sctx->penalty_repeat);
+        anet_tensor * neg_scale = anet_scale(ctx, neg_mask, sctx->penalty_repeat);
+        anet_tensor * repeat_scale = anet_add(ctx, pos_scale, neg_scale);
+
+        // scale inactive entries with 1 to avoid -INF * 0 = NaN for values masked by top-p
+        repeat_scale = anet_mul(ctx, repeat_scale, active_mask);
+        repeat_scale = anet_add(ctx, repeat_scale, inactive_mask);
+        penalized = anet_mul(ctx, gathered, repeat_scale);
+    }
+
+    if (sctx->penalty_freq != 0.0f) {
+        anet_tensor * penalty_freq = anet_scale(ctx, counts_f32, sctx->penalty_freq);
+        penalized = anet_sub(ctx, penalized, penalty_freq);
+    }
+
+    if (sctx->penalty_present != 0.0f) {
+        anet_tensor * penalty_present = anet_scale(ctx, active_mask, sctx->penalty_present);
+        penalized = anet_sub(ctx, penalized, penalty_present);
+    }
+
+    if (sctx->has_candidates) {
+        data->logits = penalized;
+    } else {
+        anet_tensor * logits_rows = anet_reshape_2d(ctx, logits, 1, anet_nelements(logits));
+        anet_tensor * scatter_rows = anet_reshape_2d(ctx, penalized, 1, sctx->n_max);
+        logits_rows = anet_set_rows(ctx, logits_rows, scatter_rows, sctx->inp_token_ids);
+        data->logits = anet_reshape_1d(ctx, logits_rows, anet_nelements(logits));
+    }
+}
+
+static void lm_sampler_penalties_backend_set_input(struct lm_sampler * smpl) {
+    auto * sctx = (lm_sampler_penalties *) smpl->ctx;
+
+    if (!sctx->inp_token_ids || !sctx->inp_counts || sctx->n_max <= 0 || sctx->n_vocab <= 0) {
+        return;
+    }
+
+    if (sctx->is_disabled()) {
+        return;
+    }
+
+    // fill active entries from the map
+    int32_t n_active = 0;
+
+    for (const auto & it : sctx->token_count) {
+        ANET_ASSERT(n_active < sctx->n_max);
+        sctx->host_token_ids[n_active] = it.first;
+        sctx->host_counts   [n_active] = it.second;
+        ++n_active;
+    }
+
+    // Sorting is required because backend_apply uses anet_set_rows (a scatter-back operation)
+    std::vector<std::pair<int32_t, int32_t>> entries;
+    entries.reserve(n_active);
+    for (int32_t i = 0; i < n_active; ++i) {
+        entries.emplace_back(sctx->host_token_ids[i], sctx->host_counts[i]);
+    }
+    std::sort(entries.begin(), entries.end(), [](const auto & a, const auto & b) {
+        return a.first < b.first;
+    });
+    for (int32_t i = 0; i < n_active; ++i) {
+        sctx->host_token_ids[i] = entries[i].first;
+        sctx->host_counts   [i] = entries[i].second;
+    }
+
+    // Padding: Finds a filler token id that is not present in token_count.
+    // Use it to do padding for the arrays, it avoids resizing every time.
+    // The arrays must always have exactly n_max entries (the GPU tensor is a fixed size).
+    int32_t filler = 0;
+    if (n_active < sctx->n_max) {
+        while (sctx->token_count.find(filler) != sctx->token_count.end()) {
+            ++filler;
+        }
+        ANET_ASSERT(filler < sctx->n_vocab);
+    }
+
+    // Fill the rest of the arrays with the filler token id and count 0.
+    // Inactive slots are padded with a unique dummy token ID (count = 0).
+    // The uniqueness matters because anet_set_rows with duplicate indices can produce non-deterministic or incorrect results.
+    // Using a filler token with count 0 that isn't in the active set is safe, because the active_mask step in backend_apply filters them out via anet_step(counts_f32)
+    for (int32_t i = n_active; i < sctx->n_max; ++i) {
+        sctx->host_token_ids[i] = filler;
+        sctx->host_counts   [i] = 0;
+    }
+
+    anet_backend_tensor_set(sctx->inp_token_ids, sctx->host_token_ids.data(), 0, sctx->n_max * sizeof(int32_t));
+    anet_backend_tensor_set(sctx->inp_counts,    sctx->host_counts.data(),    0, sctx->n_max * sizeof(int32_t));
+}
+
+static void lm_sampler_penalties_backend_reset(struct lm_sampler * smpl) {
+    auto * sctx = (lm_sampler_penalties *) smpl->ctx;
+    sctx->inp_token_ids = nullptr;
+    sctx->inp_counts    = nullptr;
+}
+
 static struct lm_sampler_i lm_sampler_penalties_i = {
     /* .name              = */ lm_sampler_penalties_name,
     /* .accept            = */ lm_sampler_penalties_accept,
@@ -2752,35 +3164,35 @@ static struct lm_sampler_i lm_sampler_penalties_i = {
     /* .reset             = */ lm_sampler_penalties_reset,
     /* .clone             = */ lm_sampler_penalties_clone,
     /* .free              = */ lm_sampler_penalties_free,
-    /* .backend_init      = */ nullptr,
+    /* .backend_init      = */ lm_sampler_penalties_backend_init,
     /* .backend_accept    = */ nullptr,
-    /* .backend_apply     = */ nullptr,
-    /* .backend_set_input = */ nullptr,
+    /* .backend_apply     = */ lm_sampler_penalties_backend_apply,
+    /* .backend_set_input = */ lm_sampler_penalties_backend_set_input,
+    /* .backend_reset     = */ lm_sampler_penalties_backend_reset,
+    /* .copy_state        = */ lm_sampler_backend_copy_state<lm_sampler_penalties>,
 };
 
 struct lm_sampler * lm_sampler_init_penalties(
+        int32_t n_vocab,
         int32_t penalty_last_n,
         float penalty_repeat,
         float penalty_freq,
         float penalty_present) {
     penalty_last_n = std::max(penalty_last_n, 0);
 
-    const bool is_empty = (penalty_last_n == 0 || (penalty_repeat == 1.0f && penalty_freq == 0.0f && penalty_present == 0.0f));
-
-    if (is_empty) {
+    if (lm_sampler_penalties::is_disabled(
+                penalty_last_n, penalty_repeat, penalty_freq, penalty_present)) {
         return lm_sampler_init_empty("?penalties");
     }
 
     return lm_sampler_init(
         /* .iface = */ &lm_sampler_penalties_i,
-        /* .ctx   = */ new lm_sampler_penalties {
-            /* .penalty_last_n  = */ penalty_last_n,
-            /* .penalty_repeat  = */ penalty_repeat,
-            /* .penalty_freq    = */ penalty_freq,
-            /* .penalty_present = */ penalty_present,
-            /* .prev            = */ ring_buffer<lm_token>(penalty_last_n),
-            /* .token_count     = */ {},
-        }
+        /* .ctx   = */ new lm_sampler_penalties(
+            n_vocab,
+            penalty_last_n,
+            penalty_repeat,
+            penalty_freq,
+            penalty_present)
     );
 }
 
@@ -2853,6 +3265,8 @@ static struct lm_sampler_i lm_sampler_top_n_sigma_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ nullptr,
     /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ nullptr,
 };
 
 struct lm_sampler * lm_sampler_init_top_n_sigma(float n) {
@@ -2873,8 +3287,6 @@ struct lm_sampler * lm_sampler_init_top_n_sigma(float n) {
 // DRY
 
 struct lm_sampler_dry {
-    int32_t total_context_size;
-
     const float   dry_multiplier;
     const float   dry_base;
     const int32_t dry_allowed_length;
@@ -2886,9 +3298,13 @@ struct lm_sampler_dry {
     ring_buffer<lm_token> last_tokens;
 };
 
-static void get_overlapping_token_sequences(const lm_vocab & vocab, const std::string& str, std::unordered_multimap<lm_token, std::vector<lm_token>>& token_sequences, int max_tail_len = -1) {
-    for (lm_token token_id = 0; token_id < (lm_token) vocab.n_tokens(); token_id++) {
-        std::string word = vocab.detokenize({token_id}, true);
+static void get_overlapping_token_sequences(const lm_vocab & vocab, const std::vector<std::string> & vocab_words, const std::string& str, std::unordered_multimap<lm_token, std::vector<lm_token>>& token_sequences, int max_tail_len = -1) {
+    // the tail tokenization only depends on how many characters of str were matched, so compute each one at most once
+    std::vector<std::vector<lm_token>> tail_cache(str.size() + 1);
+    std::vector<bool> tail_cached(str.size() + 1, false);
+
+    for (lm_token token_id = 0; token_id < (lm_token) vocab_words.size(); token_id++) {
+        const std::string & word = vocab_words[token_id];
         if (word.find(str) != std::string::npos) {
             token_sequences.emplace(token_id, std::vector<lm_token>());
         } else {
@@ -2905,10 +3321,14 @@ static void get_overlapping_token_sequences(const lm_vocab & vocab, const std::s
                     }
                 }
                 if (match) {
-                    std::vector<lm_token> tokenization = vocab.tokenize(str.substr(i), false, false);
-                    if (max_tail_len >= 0 && tokenization.size() > (size_t)max_tail_len) {
-                        tokenization.resize(max_tail_len);
+                    if (!tail_cached[i]) {
+                        tail_cache[i] = vocab.tokenize(str.substr(i), false, false);
+                        if (max_tail_len >= 0 && tail_cache[i].size() > (size_t)max_tail_len) {
+                            tail_cache[i].resize(max_tail_len);
+                        }
+                        tail_cached[i] = true;
                     }
+                    const std::vector<lm_token> & tokenization = tail_cache[i];
 
                     // Ensure we don't already have a duplicate matching tokenization
                     auto its = token_sequences.equal_range(token_id);
@@ -2948,8 +3368,7 @@ static void lm_sampler_dry_apply(struct lm_sampler * smpl, lm_token_data_array *
         return;
     }
 
-    int32_t effective_dry_penalty_last_n = (ctx->dry_penalty_last_n == -1) ? ctx->total_context_size : std::max(ctx->dry_penalty_last_n, 0);
-    int last_n_repeat = std::min(std::min((int)ctx->last_tokens.size(), effective_dry_penalty_last_n), ctx->total_context_size);
+    int last_n_repeat = std::min((int) ctx->last_tokens.size(), ctx->dry_penalty_last_n);
 
     if (last_n_repeat <= ctx->dry_allowed_length) {
         return;
@@ -3160,7 +3579,7 @@ static struct lm_sampler * lm_sampler_dry_clone(const struct lm_sampler * smpl) 
     lm_vocab dummy_vocab;
 
     // dummy vocab is passed because it is only needed for raw sequence breaker processing, which we have already done and will simply be copying
-    auto * result = lm_sampler_init_dry(&dummy_vocab, ctx->total_context_size, ctx->dry_multiplier, ctx->dry_base, ctx->dry_allowed_length, ctx->dry_penalty_last_n, NULL, 0);
+    auto * result = lm_sampler_init_dry(&dummy_vocab, ctx->dry_multiplier, ctx->dry_base, ctx->dry_allowed_length, ctx->dry_penalty_last_n, NULL, 0);
 
     // Copy the state, including the processed breakers
     {
@@ -3189,10 +3608,12 @@ static struct lm_sampler_i lm_sampler_dry_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ nullptr,
     /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ nullptr,
 };
 
-struct lm_sampler * lm_sampler_init_dry(const struct lm_vocab * vocab, int32_t n_ctx_train, float dry_multiplier, float dry_base, int32_t dry_allowed_length, int32_t dry_penalty_last_n, const char** seq_breakers, size_t num_breakers) {
-    int32_t effective_dry_penalty_last_n = (dry_penalty_last_n == -1) ? n_ctx_train : std::max(dry_penalty_last_n, 0);
+struct lm_sampler * lm_sampler_init_dry(const struct lm_vocab * vocab, float dry_multiplier, float dry_base, int32_t dry_allowed_length, int32_t dry_penalty_last_n, const char** seq_breakers, size_t num_breakers) {
+    dry_penalty_last_n = std::max(dry_penalty_last_n, 0);
     std::unordered_multimap<lm_token, std::vector<lm_token>> processed_breakers;
     const int MAX_CHAR_LEN = 40;
     const int MAX_SEQ_LEN = 20;
@@ -3205,6 +3626,16 @@ struct lm_sampler * lm_sampler_init_dry(const struct lm_vocab * vocab, int32_t n
 
     if (dry_enabled && seq_breakers != nullptr && num_breakers > 0) {
         // Process sequence breakers
+        // each distinct breaker costs a full vocabulary scan: drop duplicates and stop at the cap
+        std::unordered_set<std::string> seen_breakers;
+
+        // detokenize the vocabulary once instead of rescanning it for every breaker
+        std::vector<std::string> vocab_words;
+        vocab_words.reserve(vocab->n_tokens());
+        for (lm_token token_id = 0; token_id < (lm_token) vocab->n_tokens(); ++token_id) {
+            vocab_words.push_back(vocab->detokenize({token_id}, true));
+        }
+
         for (size_t i = 0; i < num_breakers; ++i) {
             if (seq_breakers[i] == nullptr || std::strlen(seq_breakers[i]) == 0) {
                 LM_LOG_WARN("skipping null or empty DRY sequence breaker at index %zu\n", i);
@@ -3212,40 +3643,44 @@ struct lm_sampler * lm_sampler_init_dry(const struct lm_vocab * vocab, int32_t n
             }
 
             std::string sequence_break(seq_breakers[i]);
-            if (sequence_break.empty()) {
-                LM_LOG_WARN("skipping empty DRY sequence breaker\n");
-                continue;
-            }
-
             if (sequence_break.size() > MAX_CHAR_LEN) {
                 LM_LOG_WARN("truncating DRY sequence breaker to %d characters\n", MAX_CHAR_LEN);
                 sequence_break.resize(MAX_CHAR_LEN);
             }
 
-            get_overlapping_token_sequences(*vocab, sequence_break, processed_breakers, MAX_SEQ_LEN);
+            if (!seen_breakers.insert(sequence_break).second) {
+                continue;
+            }
+
+            if (seen_breakers.size() > LM_DRY_MAX_SEQ_BREAKERS) {
+                LM_LOG_WARN("ignoring DRY sequence breaker at index %zu: more than %d distinct breakers\n",
+                        i, LM_DRY_MAX_SEQ_BREAKERS);
+                break;
+            }
+
+            get_overlapping_token_sequences(*vocab, vocab_words, sequence_break, processed_breakers, MAX_SEQ_LEN);
         }
     }
 
     return lm_sampler_init(
         /* .iface = */ &lm_sampler_dry_i,
         /* .ctx   = */ new lm_sampler_dry {
-            /* .total_context_size     = */ n_ctx_train,
             /* .dry_multiplier         = */ dry_multiplier,
             /* .dry_base               = */ dry_base,
             /* .dry_allowed_length     = */ dry_allowed_length,
             /* .dry_penalty_last_n     = */ dry_penalty_last_n,
             /* .dry_processed_breakers = */ std::move(processed_breakers),
-            /* .dry_repeat_count       = */ dry_enabled ? std::vector<int>(effective_dry_penalty_last_n, 0) : std::vector<int>{},
+            /* .dry_repeat_count       = */ dry_enabled ? std::vector<int>(dry_penalty_last_n, 0) : std::vector<int>{},
             /* .dry_max_token_repeat   = */ {},
-            /* .last_tokens            = */ dry_enabled ? ring_buffer<lm_token>(effective_dry_penalty_last_n) : ring_buffer<lm_token>(0),
+            /* .last_tokens            = */ dry_enabled ? ring_buffer<lm_token>(dry_penalty_last_n) : ring_buffer<lm_token>(0),
         }
     );
 }
 
 // wrapper for test-sampling.cpp
-struct lm_sampler * lm_sampler_init_dry_testing(int32_t context_size, float dry_multiplier, float dry_base, int32_t dry_allowed_length, int32_t dry_penalty_last_n, const std::vector<std::vector<lm_token>>& seq_breakers) {
+struct lm_sampler * lm_sampler_init_dry_testing(float dry_multiplier, float dry_base, int32_t dry_allowed_length, int32_t dry_penalty_last_n, const std::vector<std::vector<lm_token>>& seq_breakers) {
     lm_vocab dummy_vocab;
-    auto * result = lm_sampler_init_dry(&dummy_vocab, context_size, dry_multiplier, dry_base, dry_allowed_length, dry_penalty_last_n, NULL, 0);
+    auto * result = lm_sampler_init_dry(&dummy_vocab, dry_multiplier, dry_base, dry_allowed_length, dry_penalty_last_n, NULL, 0);
     auto * ctx = (lm_sampler_dry *) result->ctx;
 
     // Process the token-based sequence breakers
@@ -3408,6 +3843,8 @@ static struct lm_sampler_i lm_sampler_adaptive_p_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ nullptr,
     /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ nullptr,
 };
 
 struct lm_sampler * lm_sampler_init_adaptive_p(
@@ -3509,13 +3946,17 @@ static void lm_sampler_logit_bias_backend_apply(
 
     const size_t n = sctx->logit_bias.size();
 
-    sctx->inp_logit_bias = anet_new_tensor_2d(ctx, ANET_TYPE_F32, 1, n);
-    anet_set_name(sctx->inp_logit_bias, "logit_bias");
-    anet_set_input(sctx->inp_logit_bias);
+    if (sctx->inp_logit_bias == nullptr) {
+        ANET_ASSERT(sctx->inp_logit_idxs == nullptr);
 
-    sctx->inp_logit_idxs = anet_new_tensor_1d(ctx, ANET_TYPE_I32, n);
-    anet_set_name(sctx->inp_logit_idxs, "logit_idxs");
-    anet_set_input(sctx->inp_logit_idxs);
+        sctx->inp_logit_bias = anet_new_tensor_2d(ctx, ANET_TYPE_F32, 1, n);
+        anet_set_name(sctx->inp_logit_bias, "logit_bias");
+        anet_set_input(sctx->inp_logit_bias);
+
+        sctx->inp_logit_idxs = anet_new_tensor_1d(ctx, ANET_TYPE_I32, n);
+        anet_set_name(sctx->inp_logit_idxs, "logit_idxs");
+        anet_set_input(sctx->inp_logit_idxs);
+    }
 
     anet_tensor * cur = anet_fill(ctx, data->logits, 0.0f);
 
@@ -3550,10 +3991,18 @@ static void lm_sampler_logit_bias_backend_set_input(struct lm_sampler * smpl) {
     anet_backend_tensor_set(sctx->inp_logit_idxs, data_logit_idxs.data(), 0, anet_nbytes(sctx->inp_logit_idxs));
 }
 
+static void lm_sampler_logit_bias_backend_reset(struct lm_sampler * smpl) {
+    auto * sctx = (lm_sampler_logit_bias *) smpl->ctx;
+    sctx->inp_logit_bias = nullptr;
+    sctx->inp_logit_idxs = nullptr;
+}
+
 static bool lm_sampler_logit_bias_backend_init(
         struct lm_sampler       * smpl,
-        anet_backend_buffer_type_t   buft) {
+        anet_backend_buffer_type_t   buft,
+        uint32_t                     n_outputs_max_per_seq) {
     ANET_UNUSED(buft);
+    ANET_UNUSED(n_outputs_max_per_seq);
 
     auto * sctx = (lm_sampler_logit_bias *) smpl->ctx;
 
@@ -3577,6 +4026,8 @@ static struct lm_sampler_i lm_sampler_logit_bias_i = {
     /* .backend_accept    = */ nullptr,
     /* .backend_apply     = */ lm_sampler_logit_bias_backend_apply,
     /* .backend_set_input = */ lm_sampler_logit_bias_backend_set_input,
+    /* .backend_reset     = */ lm_sampler_logit_bias_backend_reset,
+    /* .copy_state        = */ lm_sampler_backend_copy_state<lm_sampler_logit_bias>,
 };
 
 struct lm_sampler * lm_sampler_init_logit_bias(
@@ -3816,10 +4267,12 @@ static struct lm_sampler_i lm_sampler_infill_i = {
     /* .reset             = */ nullptr,
     /* .clone             = */ lm_sampler_infill_clone,
     /* .free              = */ lm_sampler_infill_free,
-    /* .backend_apply     = */ nullptr,
-    /* .backend_accept    = */ nullptr,
-    /* .backend_set_input = */ nullptr,
     /* .backend_init      = */ nullptr,
+    /* .backend_accept    = */ nullptr,
+    /* .backend_apply     = */ nullptr,
+    /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ nullptr,
 };
 
 struct lm_sampler * lm_sampler_init_infill(const struct lm_vocab * vocab) {
@@ -3831,6 +4284,32 @@ struct lm_sampler * lm_sampler_init_infill(const struct lm_vocab * vocab) {
             /* .buf1  = */ std::vector<char>(512),
         }
     );
+}
+
+void lm_sampler_copy(const struct lm_sampler * src, struct lm_sampler * dst) {
+    if (!src || !dst || src == dst) {
+        return;
+    }
+
+    ANET_ASSERT(src->iface == dst->iface && "lm_sampler_copy: cannot copy between different sampler types");
+
+    if (dst->iface->copy_state) {
+        dst->iface->copy_state(src, dst);
+        return;
+    }
+
+    // build a temporary sampler carrying src's current state
+    lm_sampler * tmp = lm_sampler_clone(src);
+
+    // free dst's old state (frees dst->ctx, including children for a chain)
+    if (dst->iface->free) {
+        dst->iface->free(dst);
+    }
+
+    // transplant tmp's state into dst, then destroy the (now empty) temp shell
+    dst->ctx = tmp->ctx;
+    tmp->ctx = nullptr;
+    delete tmp;
 }
 
 // utils

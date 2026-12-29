@@ -1,6 +1,6 @@
 #include "models.h"
 
-anet_cgraph * clip_graph_internvl::build() {
+anet_cgraph * mtmd_graph_internvl::build() {
     ANET_ASSERT(model.class_embedding != nullptr);
     ANET_ASSERT(model.position_embeddings != nullptr);
 
@@ -10,7 +10,7 @@ anet_cgraph * clip_graph_internvl::build() {
     // add CLS token
     anet_tensor * cls_repeated = anet_repeat_4d(ctx0, model.class_embedding,
             model.class_embedding->ne[0], 1, n_batch, 1);
-    inp = anet_concat(ctx0, inp, cls_repeated, 1);
+    inp = anet_concat(ctx0, cls_repeated, inp, 1);
 
     // The larger models use a different ViT, which uses RMS norm instead of layer norm
     norm_type norm_t = (hparams.n_embd == 3200 && hparams.n_layer == 45)
@@ -27,7 +27,7 @@ anet_cgraph * clip_graph_internvl::build() {
     // remove CLS token
     cur = anet_view_3d(ctx0, cur,
         n_embd, n_patches, n_batch,
-        cur->nb[1], cur->nb[2], 0);
+        cur->nb[1], cur->nb[2], cur->nb[1]);
     cur = anet_cont(ctx0, cur);
 
     // pixel shuffle

@@ -1,7 +1,7 @@
 #include "models.h"
 #include <cmath>
 
-anet_cgraph * clip_graph_gemma4uv::build() {
+anet_cgraph * mtmd_graph_gemma4uv::build() {
     anet_tensor * inp_raw = build_inp_raw();
 
     // Gemma4UnifiedVisionEmbedder uses default pytorch LayerNorm, not RMSNorm

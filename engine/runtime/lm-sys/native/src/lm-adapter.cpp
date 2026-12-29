@@ -6,6 +6,8 @@
 
 #include <map>
 #include <cassert>
+#include <cerrno>
+#include <cstring>
 #include <sstream>
 #include <stdexcept>
 
@@ -146,21 +148,22 @@ lm_adapter_lora_weight * lm_adapter_lora::get_weight(anet_tensor * w) {
     return nullptr;
 }
 
-static void lm_adapter_lora_init_impl(lm_model & model, const char * path_lora, lm_adapter_lora & adapter) {
-    LM_LOG_INFO("%s: loading lora adapter from '%s' ...\n", __func__, path_lora);
-
+static void lm_adapter_lora_init_impl(lm_model & model, FILE * file, lm_adapter_lora & adapter) {
     anet_context * ctx_init;
     gguf_init_params meta_gguf_params = {
         /* .no_alloc = */ true,
         /* .ctx      = */ &ctx_init,
     };
 
-    gguf_context_ptr ctx_gguf { gguf_init_from_file(path_lora, meta_gguf_params) };
+    gguf_context_ptr ctx_gguf { gguf_init_from_file_ptr(file, meta_gguf_params) };
     if (!ctx_gguf) {
-        throw std::runtime_error("failed to load lora adapter file from " + std::string(path_lora));
+        throw std::runtime_error("failed to load lora adapter from file");
     }
 
     anet_context_ptr ctx { ctx_init };
+
+    // must come after gguf_init_from_file_ptr, the lm_file constructor moves the file position
+    lm_file gguf_file(file);
 
     // check metadata
     {
@@ -176,13 +179,13 @@ static void lm_adapter_lora_init_impl(lm_model & model, const char * path_lora, 
                 ? format("%s[%s,%zu]", gguf_type_name(type), gguf_type_name(gguf_get_arr_type(gguf_ctx, i)), gguf_get_arr_n(gguf_ctx, i))
                 : gguf_type_name(type);
             const char * name = gguf_get_key(gguf_ctx, i);
-            const std::string value = gguf_kv_to_str(gguf_ctx, i);
+            const size_t MAX_VALUE_LEN = 40;
+            const std::string value = gguf_kv_to_str(gguf_ctx, i, MAX_VALUE_LEN);
 
             if (type != GGUF_TYPE_ARRAY) {
                 adapter.gguf_kv.emplace(name, value);
             }
 
-            const size_t MAX_VALUE_LEN = 40;
             std::string print_value = value.size() > MAX_VALUE_LEN ? format("%s...", value.substr(0, MAX_VALUE_LEN - 3).c_str()) : value;
             replace_all(print_value, "\n", "\\n");
 
@@ -330,6 +333,11 @@ static void lm_adapter_lora_init_impl(lm_model & model, const char * path_lora, 
         if (!model_tensor) {
             throw std::runtime_error("LoRA tensor '" + name + "' does not exist in base model (hint: maybe wrong base model?)");
         }
+        // build_lora_mm feeds a folded weight's LoRA delta the primal input, so folded matmul weights are fine;
+        // a latent lookup table (token_embd, also the head when the output is tied) stores rotated rows, refuse it
+        if (model.hdmd.inverse_blocks.count(name)) {
+            throw std::runtime_error("LoRA tensor '" + name + "' targets a prism.hadamard latent lookup table, which is not supported");
+        }
 
         auto * buft = anet_backend_buffer_get_type(model_tensor->buffer);
 
@@ -364,6 +372,10 @@ static void lm_adapter_lora_init_impl(lm_model & model, const char * path_lora, 
             if (w.a->ne[1] != w.b->ne[0]) {
                 throw std::runtime_error("lora_a tensor is not transposed (hint: adapter from \"finetune\" example is no longer supported)");
             }
+            // the expert ids of the base tensor are reused for the lora tensors, see build_lora_mm_id()
+            if (model_tensor->ne[2] != w.a->ne[2] || model_tensor->ne[2] != w.b->ne[2]) {
+                throw std::runtime_error("tensor '" + name + "' has incorrect expert count (hint: maybe wrong base model?)");
+            }
         }
 
         // save tensor to adapter
@@ -392,11 +404,13 @@ static void lm_adapter_lora_init_impl(lm_model & model, const char * path_lora, 
 
     // set tensor data
     {
-        lm_file gguf_file(path_lora, "rb");
         std::vector<uint8_t> read_buf;
         auto set_tensor = [&](anet_tensor * orig, anet_tensor * dev) {
-            size_t offs = gguf_get_data_offset(ctx_gguf.get()) + gguf_get_tensor_offset(ctx_gguf.get(), gguf_find_tensor(ctx_gguf.get(), orig->name));
-            size_t size = anet_nbytes(orig);
+            const size_t offs = gguf_get_data_offset(ctx_gguf.get()) + gguf_get_tensor_offset(ctx_gguf.get(), gguf_find_tensor(ctx_gguf.get(), orig->name));
+            const size_t size = anet_nbytes(orig);
+            if (offs + size < offs || offs + size > gguf_file.size()) {
+                throw std::runtime_error(format("LoRA tensor '%s' data is not within the file bounds, file is corrupted or incomplete", orig->name));
+            }
             read_buf.resize(size);
             gguf_file.seek(offs, SEEK_SET);
             gguf_file.read_raw(read_buf.data(), size);
@@ -417,10 +431,30 @@ static void lm_adapter_lora_init_impl(lm_model & model, const char * path_lora, 
 }
 
 lm_adapter_lora * lm_adapter_lora_init(lm_model * model, const char * path_lora) {
+    LM_LOG_INFO("%s: loading lora adapter from '%s' ...\n", __func__, path_lora);
+
+    FILE * file = anet_fopen(path_lora, "rb");
+    if (!file) {
+        LM_LOG_ERROR("%s: failed to open '%s': %s\n", __func__, path_lora, strerror(errno));
+        return nullptr;
+    }
+
+    lm_adapter_lora * adapter = lm_adapter_lora_init_from_file_ptr(model, file);
+    fclose(file);
+
+    return adapter;
+}
+
+lm_adapter_lora * lm_adapter_lora_init_from_file_ptr(lm_model * model, FILE * file) {
+    if (!file) {
+        LM_LOG_ERROR("%s: file is NULL\n", __func__);
+        return nullptr;
+    }
+
     lm_adapter_lora * adapter = new lm_adapter_lora(model);
 
     try {
-        lm_adapter_lora_init_impl(*model, path_lora, *adapter);
+        lm_adapter_lora_init_impl(*model, file, *adapter);
         return adapter;
     } catch (const std::exception & err) {
         LM_LOG_ERROR("%s: failed to apply lora adapter: %s\n", __func__, err.what());

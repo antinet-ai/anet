@@ -62,7 +62,7 @@ void lm_model_rwkv6::load_arch_tensors(lm_model_loader &) {
         layer.time_mix_lerp_r = create_tensor(tn(LLM_TENSOR_TIME_MIX_LERP_R, "weight", i), {n_embd, 1, 1}, TENSOR_NOT_REQUIRED);
         layer.time_mix_lerp_g = create_tensor(tn(LLM_TENSOR_TIME_MIX_LERP_G, "weight", i), {n_embd, 1, 1}, TENSOR_NOT_REQUIRED);
         layer.time_mix_lerp_fused = create_tensor(tn(LLM_TENSOR_TIME_MIX_LERP_FUSED, "weight", i), {n_embd, 1, 1, 5}, TENSOR_NOT_REQUIRED);
-        ANET_ASSERT(!(layer.time_mix_lerp_fused == NULL && layer.time_mix_lerp_w == NULL));
+        LM_FILE_CHECK(!(layer.time_mix_lerp_fused == NULL && layer.time_mix_lerp_w == NULL));
 
         layer.time_mix_first = create_tensor(tn(LLM_TENSOR_TIME_MIX_FIRST, "weight", i), {head_size, n_embd / head_size}, 0);
         layer.time_mix_decay = create_tensor(tn(LLM_TENSOR_TIME_MIX_DECAY, "weight", i), {n_embd}, 0);
@@ -88,11 +88,11 @@ void lm_model_rwkv6::load_arch_tensors(lm_model_loader &) {
 }
 
 std::unique_ptr<llm_graph_context> lm_model_rwkv6::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+    return std::make_unique<graph>(params);
 }
 
-lm_model_rwkv6::graph::graph(const lm_model & model, const llm_graph_params & params) :
-    llm_build_rwkv6_base(model, params) {
+lm_model_rwkv6::graph::graph(const llm_graph_params & params) :
+    llm_build_rwkv6_base(params) {
     ANET_ASSERT(hparams.token_shift_count == 2);
 
     anet_tensor * cur;
@@ -145,6 +145,8 @@ lm_model_rwkv6::graph::graph(const lm_model & model, const llm_graph_params & pa
                                   anet_view_3d(ctx0, ffn_norm, n_embd, 1, n_seqs, ffn_norm->nb[1], ffn_norm->nb[2],
                                                (n_seq_tokens - 1) * n_embd * anet_element_size(ffn_norm)),
                                   1);
+        // the shift state can be a view of the cache, read it before the store overwrites it
+        anet_build_forward_expand(gf, x_prev);
         anet_build_forward_expand(gf, build_rwkv_token_shift_store(token_shift, ubatch, il));
 
         ffn_inp  = anet_reshape_2d(ctx0, ffn_inp, n_embd, n_tokens);
@@ -176,10 +178,8 @@ lm_model_rwkv6::graph::graph(const lm_model & model, const llm_graph_params & pa
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-
-    anet_build_forward_expand(gf, cur);
 }

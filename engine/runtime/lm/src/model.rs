@@ -143,7 +143,7 @@ impl LmModel {
     /// platforms due to the runtime returning a `c_int` (i32 on most platforms) which is almost certainly positive.
     #[must_use]
     pub fn n_ctx_train(&self) -> u32 {
-        let n_ctx_train = unsafe { anet_lm_sys::lm_n_ctx_train(self.model.as_ptr()) };
+        let n_ctx_train = unsafe { anet_lm_sys::lm_model_n_ctx_train(self.model.as_ptr()) };
         u32::try_from(n_ctx_train).expect("n_ctx_train fits into an u32")
     }
 
@@ -164,28 +164,28 @@ impl LmModel {
     /// Get the beginning of stream token.
     #[must_use]
     pub fn token_bos(&self) -> LmToken {
-        let token = unsafe { anet_lm_sys::lm_token_bos(self.vocab_ptr()) };
+        let token = unsafe { anet_lm_sys::lm_vocab_bos(self.vocab_ptr()) };
         LmToken(token)
     }
 
     /// Get the end of stream token.
     #[must_use]
     pub fn token_eos(&self) -> LmToken {
-        let token = unsafe { anet_lm_sys::lm_token_eos(self.vocab_ptr()) };
+        let token = unsafe { anet_lm_sys::lm_vocab_eos(self.vocab_ptr()) };
         LmToken(token)
     }
 
     /// Get the newline token.
     #[must_use]
     pub fn token_nl(&self) -> LmToken {
-        let token = unsafe { anet_lm_sys::lm_token_nl(self.vocab_ptr()) };
+        let token = unsafe { anet_lm_sys::lm_vocab_nl(self.vocab_ptr()) };
         LmToken(token)
     }
 
     /// Check if a token represents the end of generation (end of turn, end of sequence, etc.)
     #[must_use]
     pub fn is_eog_token(&self, token: LmToken) -> bool {
-        unsafe { anet_lm_sys::lm_token_is_eog(self.vocab_ptr(), token.0) }
+        unsafe { anet_lm_sys::lm_vocab_is_eog(self.vocab_ptr(), token.0) }
     }
 
     /// Get the decoder start token.
@@ -407,7 +407,7 @@ impl LmModel {
     /// If the token type is not known to this library.
     #[must_use]
     pub fn token_attr(&self, LmToken(id): LmToken) -> LmTokenAttrs {
-        let token_type = unsafe { anet_lm_sys::lm_token_get_attr(self.vocab_ptr(), id) };
+        let token_type = unsafe { anet_lm_sys::lm_vocab_get_attr(self.vocab_ptr(), id) };
         LmTokenAttrs::try_from(token_type).expect("token type is valid")
     }
 
@@ -613,7 +613,7 @@ impl LmModel {
     /// without issue.
     #[must_use]
     pub fn n_vocab(&self) -> i32 {
-        unsafe { anet_lm_sys::lm_n_vocab(self.vocab_ptr()) }
+        unsafe { anet_lm_sys::lm_vocab_n_tokens(self.vocab_ptr()) }
     }
 
     /// The type of vocab the model was trained on.
@@ -632,7 +632,7 @@ impl LmModel {
     /// without issue.
     #[must_use]
     pub fn n_embd(&self) -> c_int {
-        unsafe { anet_lm_sys::lm_n_embd(self.model.as_ptr()) }
+        unsafe { anet_lm_sys::lm_model_n_embd(self.model.as_ptr()) }
     }
 
     /// The model's *output* embedding width (`n_embd_out`). This is the width
@@ -819,7 +819,7 @@ impl LmModel {
 
         let cstr = CString::new(path)?;
         let lm_model =
-            unsafe { anet_lm_sys::lm_load_model_from_file(cstr.as_ptr(), params.params) };
+            unsafe { anet_lm_sys::lm_model_load_from_file(cstr.as_ptr(), params.params) };
 
         let model = NonNull::new(lm_model).ok_or(LmModelLoadError::NullResult)?;
 
@@ -974,7 +974,7 @@ impl LmModel {
     ) -> Result<LmContext<'a>, LmContextLoadError> {
         let context_params = params.context_params;
         let context =
-            unsafe { anet_lm_sys::lm_new_context_with_model(self.model.as_ptr(), context_params) };
+            unsafe { anet_lm_sys::lm_init_from_model(self.model.as_ptr(), context_params) };
         let context = NonNull::new(context).ok_or(LmContextLoadError::NullReturn)?;
 
         Ok(LmContext::new(self, context, params.embeddings()))
@@ -999,7 +999,7 @@ impl LmModel {
         let mut context_params = params.context_params;
         context_params.ctx_other = ctx_other.context.as_ptr();
         let context =
-            unsafe { anet_lm_sys::lm_new_context_with_model(self.model.as_ptr(), context_params) };
+            unsafe { anet_lm_sys::lm_init_from_model(self.model.as_ptr(), context_params) };
         let context = NonNull::new(context).ok_or(LmContextLoadError::NullReturn)?;
 
         Ok(LmContext::new(self, context, params.embeddings()))
@@ -1055,7 +1055,7 @@ impl LmModel {
         }
 
         let context =
-            unsafe { anet_lm_sys::lm_new_context_with_model(self.model.as_ptr(), context_params) };
+            unsafe { anet_lm_sys::lm_init_from_model(self.model.as_ptr(), context_params) };
         let context = NonNull::new(context).ok_or(LmContextLoadError::NullReturn)?;
 
         Ok(LmContext::with_samplers(
@@ -1182,7 +1182,7 @@ where
 
 impl Drop for LmModel {
     fn drop(&mut self) {
-        unsafe { anet_lm_sys::lm_free_model(self.model.as_ptr()) }
+        unsafe { anet_lm_sys::lm_model_free(self.model.as_ptr()) }
     }
 }
 

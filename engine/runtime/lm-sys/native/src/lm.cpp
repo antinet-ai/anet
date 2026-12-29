@@ -1,6 +1,7 @@
 #include "lm.h"
 
 #include "lm-impl.h"
+#include "lm-version.h"
 
 #include "lm-chat.h"
 #include "lm-context.h"
@@ -48,6 +49,8 @@ const char * lm_flash_attn_type_name(enum lm_flash_attn_type flash_attn_type) {
 
 const char * lm_load_mode_name(enum lm_load_mode load_mode) {
     switch (load_mode) {
+        case LM_LOAD_MODE_AUTO:
+            return "auto";
         case LM_LOAD_MODE_NONE:
             return "none";
         case LM_LOAD_MODE_MMAP:
@@ -63,12 +66,13 @@ const char * lm_load_mode_name(enum lm_load_mode load_mode) {
 }
 
 enum lm_load_mode lm_load_mode_from_str(const char * str) {
-    if (std::strcmp(str, "none") == 0)       { return LM_LOAD_MODE_NONE;       }
-    if (std::strcmp(str, "mmap") == 0)       { return LM_LOAD_MODE_MMAP;       }
-    if (std::strcmp(str, "mlock") == 0)      { return LM_LOAD_MODE_MLOCK;      }
+    if (std::strcmp(str, "auto")       == 0) { return LM_LOAD_MODE_AUTO;       }
+    if (std::strcmp(str, "none")       == 0) { return LM_LOAD_MODE_NONE;       }
+    if (std::strcmp(str, "mmap")       == 0) { return LM_LOAD_MODE_MMAP;       }
+    if (std::strcmp(str, "mlock")      == 0) { return LM_LOAD_MODE_MLOCK;      }
     if (std::strcmp(str, "mmap+mlock") == 0) { return LM_LOAD_MODE_MMAP_MLOCK; }
-    if (std::strcmp(str, "dio") == 0)        { return LM_LOAD_MODE_DIRECT_IO;  }
-    throw std::invalid_argument(std::string("unknown load mode: ") + str);
+    if (std::strcmp(str, "dio")        == 0) { return LM_LOAD_MODE_DIRECT_IO;  }
+    ANET_ABORT("unknown load mode: %s", str);
 }
 
 struct lm_sampler_chain_params lm_sampler_chain_default_params() {
@@ -109,6 +113,10 @@ bool lm_supports_rpc(void) {
         anet_backend_load_all();
     }
     return anet_backend_reg_by_name("RPC") != nullptr;
+}
+
+const char * lm_version(void) {
+    return LM_VERSION;
 }
 
 void lm_backend_init(void) {
@@ -250,7 +258,9 @@ static bool lm_prepare_model_devices(const lm_model_params & params, lm_model * 
                     }
 
                     case ANET_BACKEND_DEVICE_TYPE_IGPU:
-                        if (igpus.empty()) {
+                        // igpus.empty() - workaround for integrated devices seen by multiple backends
+                        // anet_backend_dev_backend_reg - allow devices of the same backend regardless if integrated
+                        if (igpus.empty() || anet_backend_dev_backend_reg(dev) == anet_backend_dev_backend_reg(igpus.back().dev)) {
                             igpus.push_back({false, dev});
                         }
                         break;
@@ -305,7 +315,9 @@ static std::pair<int, lm_model *> lm_model_load(struct gguf_context * metadata, 
         const std::string & fname, std::vector<std::string> & splits, const std::vector<FILE *> & file_parts, lm_model_params & params) {
     try {
         lm_model_loader ml(metadata, set_tensor_data, set_tensor_data_ud, fname, splits, file_parts, params.load_mode,
-            params.check_tensors, params.no_alloc, params.kv_overrides, params.tensor_buft_overrides);
+            params.check_tensors, params.no_alloc, params.load_mtp, params.kv_overrides, params.tensor_buft_overrides);
+
+        ml.lazy.mode = params.lazy_mode;
 
         ml.print_info();
         std::unique_ptr<lm_model> model_ptr(lm_model_create(ml, params));
@@ -328,7 +340,6 @@ static std::pair<int, lm_model *> lm_model_load(struct gguf_context * metadata, 
         model->t_start_us = tm.t_start_us;
 
         model->hparams.vocab_only = params.vocab_only;
-        model->hparams.no_alloc   = params.no_alloc;
 
         try {
             model->load_hparams(ml);
@@ -387,6 +398,7 @@ static struct lm_model * lm_model_load_from_file_impl(
             return nullptr;
         }
     }
+    // TODO: remove
     anet_time_init();
 
     if (!params.vocab_only && anet_backend_reg_count() == 0) {
@@ -440,12 +452,6 @@ struct lm_model * lm_model_init_from_user(
     params.load_mode = LM_LOAD_MODE_NONE;
     params.use_extra_bufts = false;
     return lm_model_load_from_file_impl(metadata, set_tensor_data, set_tensor_data_ud, path_model, splits, /*file_parts*/ {}, params);
-}
-// deprecated
-struct lm_model * lm_load_model_from_file(
-        const char * path_model,
-        struct lm_model_params params) {
-    return lm_model_load_from_file(path_model, params);
 }
 
 struct lm_model * lm_model_load_from_file(

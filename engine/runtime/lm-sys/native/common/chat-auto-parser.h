@@ -4,7 +4,7 @@
 #include "common.h"
 #include "jinja/caps.h"
 #include "peg-parser.h"
-#include "nlohmann/json.hpp"
+#include "json.h"
 
 #include <chrono>
 #include <memory>
@@ -14,15 +14,13 @@
 #include <utility>
 #include <vector>
 
-using json = nlohmann::ordered_json;
+using json = common_json;
 
 class common_chat_peg_builder;
 
 // ============================================================================
 // Parameters for template application (low-level, used by diff analysis)
 // ============================================================================
-// What a trial rendering is made from. Trial renderings are compared with one another and their
-// markers with the conversation's own text, so all of them take the time the conversation has.
 struct template_params {
     explicit template_params(std::chrono::system_clock::time_point now) : now(now) {}
 
@@ -79,6 +77,10 @@ struct generation_params {
     bool                                  is_inference  = true;
     bool                                  add_inference = false;
     bool                                  mark_input    = true;  // whether to mark input strings in the jinja context
+    common_peg_tokens                     specials;
+
+    // texts of the media_marker parts, the renderer marks them with COMMON_CHAT_MARK_MEDIA
+    std::vector<std::string> media_markers;
 
     bool has_continuation() const {
         return continue_final_message != COMMON_CHAT_CONTINUATION_NONE && !continue_msg.empty();

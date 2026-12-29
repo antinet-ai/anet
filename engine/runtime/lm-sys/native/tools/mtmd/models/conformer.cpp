@@ -1,10 +1,10 @@
 #include "models.h"
 
-anet_cgraph * clip_graph_conformer::build() {
+anet_cgraph * mtmd_graph_conformer::build() {
     const int n_frames   = img.nx();
     const int n_pos      = n_frames / 2;
     const int n_pos_embd = (((((n_frames + 1) / 2) + 1) / 2 + 1) / 2) * 2 - 1;
-    ANET_ASSERT(model.position_embeddings->ne[1] >= n_pos);
+    ANET_ASSERT(!model.position_embeddings || model.position_embeddings->ne[1] >= n_pos);
 
     anet_tensor * pos_emb = anet_new_tensor_2d(ctx0, ANET_TYPE_F32, 512, n_pos_embd);
     anet_set_name(pos_emb, "pos_emb");
@@ -23,7 +23,7 @@ anet_cgraph * clip_graph_conformer::build() {
         cb(cur, "conformer.pre_encode.conv.{}", 0);
 
         // layer.1 - relu
-        cur = anet_relu_inplace(ctx0, cur);
+        cur = anet_relu(ctx0, cur);
 
         // layer.2 conv2d dw
         cur = anet_conv_2d_dw_direct(ctx0, model.pre_encode_conv_X_w[2], cur, 2, 2, 1, 1, 1, 1);
@@ -36,7 +36,7 @@ anet_cgraph * clip_graph_conformer::build() {
         cb(cur, "conformer.pre_encode.conv.{}", 3);
 
         // layer.4 - relu
-        cur = anet_relu_inplace(ctx0, cur);
+        cur = anet_relu(ctx0, cur);
 
         // layer.5 conv2d dw
         cur = anet_conv_2d_dw_direct(ctx0, model.pre_encode_conv_X_w[5], cur, 2, 2, 1, 1, 1, 1);
@@ -49,7 +49,7 @@ anet_cgraph * clip_graph_conformer::build() {
         cb(cur, "conformer.pre_encode.conv.{}", 6);
 
         // layer.7 - relu
-        cur = anet_relu_inplace(ctx0, cur);
+        cur = anet_relu(ctx0, cur);
 
         // flatten channel and frequency axis
         cur = anet_cont(ctx0, anet_permute(ctx0, cur, 0, 2, 1, 3));
@@ -124,8 +124,7 @@ anet_cgraph * clip_graph_conformer::build() {
                 const auto pos_len = matrix_bd->ne[0];
                 const auto q_len   = matrix_bd->ne[1];
                 const auto h       = matrix_bd->ne[2];
-                matrix_bd          = anet_pad(ctx0, matrix_bd, 1, 0, 0, 0);
-                matrix_bd          = anet_roll(ctx0, matrix_bd, 1, 0, 0, 0);
+                matrix_bd          = anet_pad_ext(ctx0, matrix_bd, 1, 0, 0, 0, 0, 0, 0, 0);
                 matrix_bd          = anet_reshape_3d(ctx0, matrix_bd, q_len, pos_len + 1, h);
                 matrix_bd          = anet_view_3d(ctx0, matrix_bd, q_len, pos_len, h, matrix_bd->nb[1],
                                                         matrix_bd->nb[2], matrix_bd->nb[0] * q_len);
@@ -165,7 +164,7 @@ anet_cgraph * clip_graph_conformer::build() {
             // TODO @ngxson : support this ops in anet
             {
                 int64_t       d    = x->ne[0] / 2;
-                anet_tensor * gate = anet_sigmoid(ctx0, anet_view_2d(ctx0, x, d, x->ne[1], x->nb[1], d * x->nb[0]));
+                anet_tensor * gate = anet_sigmoid(ctx0, anet_cont(ctx0, anet_view_2d(ctx0, x, d, x->ne[1], x->nb[1], d * x->nb[0])));
                 x                  = anet_mul(ctx0, anet_view_2d(ctx0, x, d, x->ne[1], x->nb[1], 0), gate);
                 x                  = anet_cont(ctx0, anet_transpose(ctx0, x));
             }
@@ -207,6 +206,13 @@ anet_cgraph * clip_graph_conformer::build() {
     cur = build_norm(cur, model.mm_0_w, model.mm_0_b, NORM_TYPE_NORMAL, 1e-5, -1);
     cb(cur, "audio_adapter.model.{}", 0);
     cur = build_ffn(cur, model.mm_1_w, model.mm_1_b, nullptr, nullptr, model.mm_3_w, model.mm_3_b, FFN_GELU_ERF, -1);
+
+    // d1omni_a: residual block after the projector
+    if (model.mm_4_w) {
+        anet_tensor * x = build_norm(cur, model.mm_4_w, model.mm_4_b, NORM_TYPE_NORMAL, 1e-5, -1);
+        x   = build_ffn(x, model.mm_5_w, model.mm_5_b, nullptr, nullptr, model.mm_6_w, model.mm_6_b, FFN_GELU_ERF, -1);
+        cur = anet_add(ctx0, cur, x);
+    }
 
     cb(cur, "projected", -1);
 

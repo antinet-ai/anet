@@ -10,12 +10,12 @@
 
 lm_memory_hybrid::lm_memory_hybrid(
         const lm_model & model,
+                     bool   no_alloc,
                             /* attn */
                 anet_type   type_k,
                 anet_type   type_v,
                      bool   v_trans,
                  uint32_t   kv_size,
-                 uint32_t   n_pad,
                  uint32_t   n_swa,
            lm_swa_type   swa_type,
                             /* recurrent */
@@ -25,14 +25,18 @@ lm_memory_hybrid::lm_memory_hybrid(
                             /* common */
                  uint32_t   n_seq_max,
                  uint32_t   n_rs_seq,
+                     bool   rs_replay,
                      bool   offload,
                      bool   unified,
                             /* layer filters */
     const layer_filter_cb & filter_attn,
-    const layer_filter_cb & filter_recr) :
+    const layer_filter_cb & filter_recr,
+               const char * attn_mmap_dir,
+    const layer_filter_cb & filter_attn_mmap) :
     hparams(model.hparams),
     mem_attn(new lm_kv_cache(
         model,
+        no_alloc,
         model.hparams,
         type_k,
         type_v,
@@ -41,7 +45,6 @@ lm_memory_hybrid::lm_memory_hybrid(
         unified,
         kv_size,
         n_seq_max,
-        n_pad,
         n_swa,
         swa_type,
         nullptr,
@@ -49,16 +52,22 @@ lm_memory_hybrid::lm_memory_hybrid(
             [&](int32_t il) { return !hparams.is_recr(il); }
             : filter_attn,
         nullptr,
-        nullptr
+        nullptr,
+        "",
+        false,
+        attn_mmap_dir,
+        filter_attn_mmap
     )),
     mem_recr(new lm_memory_recurrent(
         model,
+        no_alloc,
         type_r,
         type_s,
         offload,
         rs_size,
         n_seq_max,
         n_rs_seq,
+        rs_replay,
         filter_recr == nullptr ?
             [&](int32_t il) { return hparams.is_recr(il); }
             : filter_recr
@@ -179,6 +188,10 @@ lm_pos lm_memory_hybrid::seq_pos_max(lm_seq_id seq_id) const {
     return std::min(mem_attn->seq_pos_max(seq_id), mem_recr->seq_pos_max(seq_id));
 }
 
+uint32_t lm_memory_hybrid::n_layers_in_file() const {
+    return mem_attn->n_layers_in_file();
+}
+
 std::map<anet_backend_buffer_type_t, size_t> lm_memory_hybrid::memory_breakdown() const {
     std::map<anet_backend_buffer_type_t, size_t> mb = mem_attn->memory_breakdown();
     for (const auto & buft_size : mem_recr->memory_breakdown()) {
@@ -188,17 +201,21 @@ std::map<anet_backend_buffer_type_t, size_t> lm_memory_hybrid::memory_breakdown(
 }
 
 void lm_memory_hybrid::state_write(lm_io_write_i & io, lm_seq_id seq_id, lm_state_seq_flags flags) const {
-    if ((flags & LM_STATE_SEQ_FLAGS_PARTIAL_ONLY) == 0) {
-        mem_attn->state_write(io, seq_id, flags);
-    }
+    mem_attn->state_write(io, seq_id, flags);
     mem_recr->state_write(io, seq_id, flags);
 }
 
 void lm_memory_hybrid::state_read(lm_io_read_i & io, lm_seq_id seq_id, lm_state_seq_flags flags) {
-    if ((flags & LM_STATE_SEQ_FLAGS_PARTIAL_ONLY) == 0) {
-        mem_attn->state_read(io, seq_id, flags);
+    mem_attn->state_read(io, seq_id, flags);
+
+    try {
+        mem_recr->state_read(io, seq_id, flags);
+    } catch (...) {
+        // a failed restore leaves the sequence empty in both caches
+        mem_attn->state_clear(seq_id);
+
+        throw;
     }
-    mem_recr->state_read(io, seq_id, flags);
 }
 
 lm_kv_cache * lm_memory_hybrid::get_mem_attn() const {

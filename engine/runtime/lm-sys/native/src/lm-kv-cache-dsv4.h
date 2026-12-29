@@ -16,30 +16,37 @@ public:
 
     lm_dsv4_comp_state(
             const lm_model & model,
-            bool            offload,
-            bool            unified,
-            uint32_t        n_seq_max,
-            uint32_t        ratio,
-            uint32_t        state_size,
-            uint32_t        n_embd_state,
-            const char    * name,
+                         bool   no_alloc,
+                         bool   offload,
+                         bool   unified,
+                     uint32_t   n_seq_max,
+                     uint32_t   ratio,
+                     uint32_t   state_size,
+                     uint32_t   n_embd_state,
+                     uint32_t   n_rs_seq,
+                   const char * name,
         const lm_memory_i::layer_filter_cb & filter);
 
     void clear(lm_seq_id seq_id, bool data);
     void seq_cp(lm_seq_id seq_id_src, lm_seq_id seq_id_dst);
     void apply_copies(const stream_copy_info & sc_info) const;
 
-    uint32_t get_ratio()    const;
+    uint32_t get_ratio()      const;
+    bool     is_overlap()     const; // V4 CSA: state holds 2*ratio rows of 2x width
     uint32_t get_state_size() const;
-    uint32_t get_n_stream() const;
+    uint32_t get_n_stream()   const;
+    uint32_t get_n_rs_seq()   const;
+    uint32_t get_n_rows()     const;
 
     std::map<anet_backend_buffer_type_t, size_t> memory_breakdown() const;
 
-    void state_write(lm_io_write_i & io, lm_seq_id seq_id, lm_state_seq_flags flags) const;
+    void state_write(lm_io_write_i & io, lm_seq_id seq_id, lm_state_seq_flags flags, const std::vector<uint32_t> & rs_idx) const;
     void state_read (lm_io_read_i  & io, lm_seq_id seq_id, lm_state_seq_flags flags);
 
-    anet_tensor * get_kv   (anet_context * ctx, int32_t il) const;
-    anet_tensor * get_score(anet_context * ctx, int32_t il) const;
+    anet_tensor * get_kv       (anet_context * ctx, int32_t il) const;
+    anet_tensor * get_score    (anet_context * ctx, int32_t il) const;
+    anet_tensor * get_kv_all   (anet_context * ctx, int32_t il) const;
+    anet_tensor * get_score_all(anet_context * ctx, int32_t il) const;
 
     anet_tensor * cpy_kv   (anet_context * ctx, anet_tensor * cur, anet_tensor * idxs, int32_t il) const;
     anet_tensor * cpy_score(anet_context * ctx, anet_tensor * cur, anet_tensor * idxs, int32_t il) const;
@@ -59,8 +66,9 @@ private:
     const uint32_t state_size;
     const uint32_t n_embd_state;
     const uint32_t n_stream;
+    const uint32_t n_rs_seq;
 
-    std::vector<std::pair<anet_context_ptr, anet_backend_buffer_ptr>> ctxs_bufs;
+    lm_memory_bufs ctxs_bufs;
 
     std::vector<layer> layers;
 
@@ -77,12 +85,13 @@ private:
 // The compressed caches are storage only; DSV4-specific visibility and block
 // planning are handled by lm_kv_cache_dsv4_context / llm_graph_input_dsv4.
 // FIXME: currently the cache only supports non-unified mode even if unified flag is passed
-// FIXME: we currently conflate token_pos and buffer contents.
+// FIXME: we currently conflate token_pos and buffer contents. See
 
 class lm_kv_cache_dsv4 : public lm_memory_i {
 public:
     lm_kv_cache_dsv4(
             const lm_model & model,
+                         bool   no_alloc,
                     anet_type   type_k,
                     anet_type   type_v,
                          bool   v_trans,
@@ -92,7 +101,7 @@ public:
                      uint32_t   kv_size,
                      uint32_t   n_seq_max,
                      uint32_t   n_ubatch,
-                     uint32_t   n_pad,
+                     uint32_t   n_rs_seq,
         const layer_filter_cb & filter,
         const  layer_reuse_cb & reuse);
 
@@ -141,6 +150,18 @@ public:
     lm_dsv4_comp_state * get_hca_state() const;
     lm_dsv4_comp_state * get_lid_state() const;
 
+    // layer whose compressed-KV storage `il` reads, -1 = no compressed KV
+    int32_t get_comp_read_layer(int32_t il) const;
+
+    uint32_t get_n_rs_seq() const;
+    const std::vector<uint32_t> & get_rs_idx() const;
+    void update_rs_for_ubatches(const std::vector<lm_ubatch> & ubatches);
+
+    uint32_t get_n_seq_max() const;
+
+    // copy the sources into their mirrors after a state read
+    void refill_comp_mirrors();
+
 private:
     lm_hparams hparams_raw;
     lm_hparams hparams_csa;
@@ -148,6 +169,21 @@ private:
     lm_hparams hparams_lid;
 
     const uint32_t n_seq_max;
+    const uint32_t n_rs_seq;
+
+    std::vector<uint32_t> rs_idx;
+
+    // [n_seq_max] largest rollback whose snapshot the last ubatch of the seq wrote: snapshot d is
+    // exact for d <= n tokens of the seq in that ubatch (d == n is the state before the ubatch)
+    std::vector<uint32_t> rs_max;
+
+    // [n_layer] storage layer -> layer whose rows it holds (itself, or the source of a mirror)
+    std::vector<int32_t> comp_il_src;
+
+    // [n_layer] layer -> layer whose compressed-KV storage it reads (itself, its V4.1 kv source or a mirror), -1 = none
+    std::vector<int32_t> comp_read;
+
+    bool comp_mirrors_stale = false;
 
     std::unique_ptr<lm_kv_cache_iswa> kv_raw;
     std::unique_ptr<lm_kv_cache>      kv_csa;
@@ -194,11 +230,15 @@ public:
     anet_tensor * cpy_k(anet_context * ctx, anet_tensor * k_cur, anet_tensor * k_idxs, int32_t il) const;
 
     anet_tensor * build_input_k_idxs(anet_context * ctx, const lm_ubatch & ubatch) const;
-    anet_tensor * build_input_k_rot(anet_context * ctx) const;
+    std::vector<anet_tensor *> get_k_rot() const;
 
     void set_input_k_idxs(anet_tensor * dst) const;
-    void set_input_kq_mask(anet_tensor * dst, const lm_ubatch * ubatch, bool causal_attn) const;
-    void set_input_k_rot(anet_tensor * dst) const;
+    void set_input_attn_mask(const llm_attn_mask & attn_mask, const lm_ubatch * ubatch, bool causal_attn) const;
+
+    // token history of the raw (window) cells, for host-side n-gram hashing (deepseek41 Engram)
+    void get_prev_tokens(const lm_ubatch & ubatch, uint32_t n, std::vector<lm_token> & res) const;
+
+    void get_cells_in_pos_range(lm_seq_id seq_id, lm_pos p0, lm_pos p1, uint32_t n_kv, std::vector<uint32_t> & res) const;
 
 private:
     size_t i_next = 0;
@@ -238,8 +278,7 @@ public:
     anet_tensor * get_k(anet_context * ctx, int32_t il) const;
     anet_tensor * cpy_k(anet_context * ctx, anet_tensor * k_cur, anet_tensor * k_idxs, int32_t il) const;
 
-    anet_tensor * build_input_k_rot(anet_context * ctx) const;
-    void set_input_k_rot(anet_tensor * dst) const;
+    std::vector<anet_tensor *> get_k_rot() const;
 
 private:
     lm_kv_cache * kv;
@@ -267,6 +306,17 @@ public:
         // destination row ids for deterministic ring-state updates.
         std::vector<int32_t> state_persist_src_idxs;
         std::vector<int32_t> state_persist_dst_idxs;
+
+        // Device-side rollback restore copies snapshot planes back to the
+        // current compressor-state plane before the graph reads it.
+        std::vector<int32_t> state_restore_src_idxs;
+        std::vector<int32_t> state_restore_dst_idxs;
+
+        // Device-side rollback snapshots copy rows from the graph-local
+        // [persistent_state | current_ubatch_scratch] tensor into rollback
+        // planes after the graph has computed current-token compressor state.
+        std::vector<int32_t> state_snapshot_src_idxs;
+        std::vector<int32_t> state_snapshot_dst_idxs;
 
         // Flattened source row ids used for state-backed commits. Source rows
         // index the graph-local [persistent_state | current_ubatch_scratch]
@@ -346,6 +396,13 @@ public:
     const comp_plan & get_hca_plan(const lm_ubatch & ubatch) const;
     const comp_plan & get_lid_plan(const lm_ubatch & ubatch) const;
 
+    const std::vector<lm_pos> & get_output_pos() const;
+    const std::vector<lm_pos> & get_p_min() const;
+
+    uint32_t get_n_rs_seq() const;
+
+    int32_t get_comp_read_layer(int32_t il) const;
+
 private:
     size_t i_next = 0;
 
@@ -378,4 +435,9 @@ private:
     mutable comp_plan reserve_plan_lid;
 
     const lm_memory_status status;
+
+    lm_kv_cache_dsv4 * kv = nullptr;
+
+    std::vector<lm_pos> output_pos;
+    std::vector<lm_pos> p_min;
 };

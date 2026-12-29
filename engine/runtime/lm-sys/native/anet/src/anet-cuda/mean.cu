@@ -1,3 +1,5 @@
+#include "common-context.cuh"
+#include "common-launch.cuh"
 #include "mean.cuh"
 #include "reduce_rows.cuh"
 
@@ -18,7 +20,7 @@ void anet_cuda_op_mean(anet_backend_cuda_context & ctx, anet_tensor * dst) {
 
     ANET_ASSERT(src0->type == ANET_TYPE_F32);
     ANET_ASSERT(dst->type == ANET_TYPE_F32);
-    ANET_ASSERT(anet_is_contiguous(src0));
+    ANET_ASSERT(anet_is_contiguous_rows(src0));
 
     const int64_t ncols = src0->ne[0];
     const int64_t nrows = anet_nrows(src0);
@@ -64,13 +66,21 @@ void anet_cuda_op_mean(anet_backend_cuda_context & ctx, anet_tensor * dst) {
     const int nsm = anet_cuda_info().devices[id].nsm;
 
     // Heuristic for block size selection to optimize occupancy.
+    // See discussion in:
+    dim3 block_dims;
     if ((nrows / nsm) < 2) {
-        const dim3 block_dims(512, 1, 1);
-        const anet_cuda_kernel_launch_params launch_params = anet_cuda_kernel_launch_params(block_nums, block_dims, 0, stream);
-        anet_cuda_kernel_launch(reduce_rows_f32</*norm=*/true>, launch_params, src0_d, dst_d, ncols);
+        block_dims = dim3(512, 1, 1);
     } else {
-        const dim3 block_dims(ncols < 1024 ? 32 : 128, 1, 1);
-        const anet_cuda_kernel_launch_params launch_params = anet_cuda_kernel_launch_params(block_nums, block_dims, 0, stream);
-        anet_cuda_kernel_launch(reduce_rows_f32</*norm=*/true>, launch_params, src0_d, dst_d, ncols);
+        block_dims = dim3(ncols < 1024 ? 32 : 128, 1, 1);
     }
+    const anet_cuda_kernel_launch_params launch_params = anet_cuda_kernel_launch_params(block_nums, block_dims, 0, stream);
+
+    if (anet_is_contiguous(src0)) {
+        anet_cuda_kernel_launch(reduce_rows_f32</*norm=*/true>, launch_params, src0_d, dst_d, ncols);
+        return;
+    }
+
+    const char * src0_d_bytes = (const char *) src0->data;
+    anet_cuda_kernel_launch(reduce_rows_f32_strided</*norm=*/true>, launch_params, src0_d_bytes, dst_d, ncols,
+            src0->ne[1], src0->ne[2], src0->nb[1], src0->nb[2], src0->nb[3]);
 }

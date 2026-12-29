@@ -3,12 +3,16 @@
 #include "anet-backend-impl.h"
 
 #include "anet-cuda/allreduce.cuh"
-#include "anet-cuda/common.cuh"
+#include "anet-cuda/common-arch.cuh"
+#include "anet-cuda/common-context.cuh"
+#include "anet-cuda/common-launch.cuh"
+#include "anet-cuda/graph.cuh"
 #include "anet-cuda/acc.cuh"
 #include "anet-cuda/add-id.cuh"
 #include "anet-cuda/arange.cuh"
 #include "anet-cuda/argmax.cuh"
 #include "anet-cuda/argsort.cuh"
+#include "anet-cuda/batch-copy.cuh"
 #include "anet-cuda/binbcast.cuh"
 #include "anet-cuda/clamp.cuh"
 #include "anet-cuda/col2im-1d.cuh"
@@ -17,33 +21,32 @@
 #include "anet-cuda/conv2d.cuh"
 #include "anet-cuda/conv2d-dw.cuh"
 #include "anet-cuda/conv2d-transpose.cuh"
+#include "anet-cuda/conv3d.cuh"
 #include "anet-cuda/convert.cuh"
 #include "anet-cuda/count-equal.cuh"
 #include "anet-cuda/cpy.cuh"
 #include "anet-cuda/cross-entropy-loss.cuh"
 #include "anet-cuda/cumsum.cuh"
-#include "anet-cuda/diagmask.cuh"
 #include "anet-cuda/diag.cuh"
 #include "anet-cuda/fattn.cuh"
+#include "anet-cuda/fusion.cuh"
 #include "anet-cuda/fwht.cuh"
 #include "anet-cuda/getrows.cuh"
 #include "anet-cuda/im2col.cuh"
-#include "anet-cuda/mmf.cuh"
-#include "anet-cuda/mmq.cuh"
+#include "anet-cuda/internal-ops.cuh"
+#include "anet-cuda/mm.cuh"
 #include "anet-cuda/mmvf.cuh"
-#include "anet-cuda/mmvq.cuh"
 #include "anet-cuda/norm.cuh"
 #include "anet-cuda/opt-step-adamw.cuh"
 #include "anet-cuda/opt-step-sgd.cuh"
 #include "anet-cuda/out-prod.cuh"
 #include "anet-cuda/pad.cuh"
 #include "anet-cuda/pool2d.cuh"
-#include "anet-cuda/quantize.cuh"
+#include "anet-cuda/pool1d.cuh"
 #include "anet-cuda/rope.cuh"
 #include "anet-cuda/roll.cuh"
 #include "anet-cuda/scale.cuh"
-#include "anet-cuda/snake.cuh"
-#include "anet-cuda/softcap.cuh"
+#include "anet-cuda/sleep.cuh"
 #include "anet-cuda/softmax.cuh"
 #include "anet-cuda/ssm-conv.cuh"
 #include "anet-cuda/ssm-scan.cuh"
@@ -52,7 +55,6 @@
 #include "anet-cuda/top-k.cuh"
 #include "anet-cuda/mean.cuh"
 #include "anet-cuda/tsembd.cuh"
-#include "anet-cuda/topk-moe.cuh"
 #include "anet-cuda/unary.cuh"
 #include "anet-cuda/upscale.cuh"
 #include "anet-cuda/wkv.cuh"
@@ -67,6 +69,7 @@
 #include "anet-cuda/cumsum.cuh"
 #include "anet-cuda/fill.cuh"
 #include "anet-cuda/lightning-indexer.cuh"
+#include "anet-cuda/top-k-mask.cuh"
 #include "anet.h"
 
 #include <algorithm>
@@ -74,6 +77,7 @@
 #include <atomic>
 #include <charconv>
 #include <cinttypes>
+#include <climits>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -88,6 +92,28 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
+
+#if !defined(ANET_USE_HIP) && !defined(ANET_USE_MUSA) && !defined(ANET_USE_HGGC)
+#include "anet-backend-dl.h"
+
+// The driver's management library is looked up at run time, and its header is a package of its own:
+// these are the names of its stable interface that are used here.
+extern "C" {
+typedef struct nvmlDevice_st * nvmlDevice_t;
+typedef enum { NVML_SUCCESS = 0 } nvmlReturn_t;
+typedef enum {
+    NVML_BRAND_UNKNOWN    = 0,
+    NVML_BRAND_QUADRO     = 1,
+    NVML_BRAND_QUADRO_RTX = 12,
+    NVML_BRAND_NVIDIA_RTX = 13,
+    NVML_BRAND_COUNT      = 20,
+} nvmlBrandType_t;
+nvmlReturn_t nvmlInit_v2(void);
+nvmlReturn_t nvmlShutdown(void);
+nvmlReturn_t nvmlDeviceGetHandleByPciBusId_v2(const char * pci_bus_id, nvmlDevice_t * device);
+nvmlReturn_t nvmlDeviceGetBrand(nvmlDevice_t device, nvmlBrandType_t * brand);
+}
+#endif // !defined(ANET_USE_HIP) && !defined(ANET_USE_MUSA) && !defined(ANET_USE_HGGC)
 
 static_assert(sizeof(half) == sizeof(anet_fp16_t), "wrong fp16 size");
 
@@ -135,10 +161,83 @@ int anet_cuda_get_device() {
     return id;
 }
 
+static bool anet_cuda_env_flag(const char * name) {
+    const char * env = getenv(name);
+    return env != nullptr && std::atoi(env) != 0;
+}
+
+static int anet_cuda_env_int(const char * name, int default_value) {
+    const char * env = getenv(name);
+    return env != nullptr ? std::atoi(env) : default_value;
+}
+
+static bool anet_cuda_env_set(const char * name) {
+    return getenv(name) != nullptr;
+}
+
+static bool anet_cuda_unified_memory_enabled() {
+    static const bool enabled = anet_cuda_env_flag("ANET_CUDA_ENABLE_UNIFIED_MEMORY");
+    return enabled;
+}
+
+static bool anet_cuda_pinned_memory_disabled() {
+    static const bool disabled = anet_cuda_env_flag("ANET_CUDA_NO_PINNED");
+    return disabled;
+}
+
+static void * anet_cuda_host_malloc(size_t size) {
+    if (anet_cuda_pinned_memory_disabled()) {
+        return nullptr;
+    }
+
+    void * ptr = nullptr;
+    cudaError_t err = cudaMallocHost((void **) &ptr, size);
+    if (err != cudaSuccess) {
+        // clear the error
+        (void)cudaGetLastError();
+        ANET_LOG_DEBUG("%s: failed to allocate %.2f MiB of pinned memory: %s\n", __func__,
+                           size / 1024.0 / 1024.0, cudaGetErrorString(err));
+        return nullptr;
+    }
+
+    return ptr;
+}
+
+static bool anet_cuda_register_host_enabled() {
+#if defined(_WIN32) && !defined(ANET_USE_HIP) && !defined(ANET_USE_MUSA)
+    const int def = 1;
+#else
+    // pinning the mmap'd model hung or slowed some Linux systems (#6149), and the open kernel modules cannot pin read-only memory
+    const int def = 0;
+#endif
+    static const bool enabled = anet_cuda_env_int("ANET_CUDA_REGISTER_HOST", def) != 0 && !anet_cuda_pinned_memory_disabled();
+    return enabled;
+}
+
+static bool anet_cuda_fusion_disabled() {
+    static const bool disabled = anet_cuda_env_flag("ANET_CUDA_DISABLE_FUSION");
+    return disabled;
+}
+
+static bool anet_cuda_p2p_enabled() {
+    static const bool enabled = anet_cuda_env_set("ANET_CUDA_P2P");
+    return enabled;
+}
+
+bool anet_cuda_pool_debug_enabled() {
+    static const bool enabled = anet_cuda_env_flag("ANET_CUDA_POOL_DEBUG");
+    return enabled;
+}
+
+static int anet_cuda_op_offload_min_batch() {
+    static const int min_batch = anet_cuda_env_int("ANET_OP_OFFLOAD_MIN_BATCH", 32);
+    return min_batch;
+}
+
 static cudaError_t anet_cuda_device_malloc(void ** ptr, size_t size, int device) {
     anet_cuda_set_device(device);
     cudaError_t err;
-    if (getenv("ANET_CUDA_ENABLE_UNIFIED_MEMORY") != nullptr) {
+    if (anet_cuda_unified_memory_enabled()) {
         err = cudaMallocManaged(ptr, size);
 #if defined(ANET_USE_HIP)
         if (err == hipSuccess) {
@@ -166,50 +265,35 @@ static cudaError_t anet_cuda_device_malloc(void ** ptr, size_t size, int device)
 }
 
 #if defined(ANET_USE_HIP)
-static int anet_cuda_parse_id(char devName[]) {
+static int anet_cuda_parse_id(const char * devName) {
     // A list of possible Target IDs can be found under the rocclr/clr repo in device.cpp
     // these values are not stable so this is susceptible to breakage
-    int archMajor = 0x0;
-    int archMinor = 0x0;
-    int archNum = ANET_CUDA_CC_OFFSET_AMD;
-    int archLen = strlen(devName);
-    char archName[archLen + 1];
+    // Extract the base architecture model ("gfx908:sramecc+:xnack-" -> "908")
+    std::string archName = devName;
+    archName.erase(0, 3);
+    archName = archName.substr(0, archName.find(':'));
 
-    // strip leading 'gfx' while copying into our buffer
-    if (archLen > 3) {
-        strcpy(archName, &devName[3]);
-        archLen -= 3;
-    }
+    const auto hex = [](const std::string & s) { return (int) strtoul(s.c_str(), nullptr, 16); };
 
-    // trim trailing :xnack- or :sramecc- statuses
-    archLen = strcspn(archName, ":");
-    archName[archLen] = '\0';
+    int cc = 0;
 
     // tease out the version information
-    if (archLen > 8) {
+    if (archName.size() > 8) {
         // versions labeled generic use '-' as delimiter
-        // strip the trailing "-generic" then iterate through what remains
-        if ((strstr(archName, "-generic"))) {
-            archName[archLen - 8] = '\0';
-            char * pch;
-            if ((pch = strtok(archName, "-"))) {
-                archMajor = (int)strtoul(pch, 0, 16);
-                if ((pch = strtok(NULL, "-"))) {
-                    archMinor = 0x10 * (int)strtoul(pch, 0, 16);
-                }
+        if (archName.compare(archName.size() - 8, 8, "-generic") == 0) {
+            archName.resize(archName.size() - 8);
+            const size_t sep = archName.find('-');
+            cc = 0x100 * hex(archName.substr(0, sep));
+            if (sep != std::string::npos) {
+                cc += 0x10 * hex(archName.substr(sep + 1));
             }
         }
-    } else if (archLen >= 3) {
-        // last two digits should be the minor * 0x10 + stepping
-        archMinor = (int)strtoul(&archName[archLen - 2], 0, 16);
-        archName[archLen - 2] = '\0';
-
-        // only the major version remains
-        archMajor = (int)strtoul(archName, 0, 16);
+    } else if (archName.size() >= 3) {
+        // ordinary IDs are the version in hex
+        cc = hex(archName);
     }
-    archNum += archMajor * 0x100;
-    archNum += archMinor;
-    return archNum;
+
+    return ANET_CUDA_CC_OFFSET_AMD + cc;
 }
 #endif // defined(ANET_USE_HIP)
 
@@ -265,7 +349,72 @@ static anet_cuda_device_info anet_cuda_init() {
         ANET_LOG_INFO("%s: emulating %d virtual device(s) on %d physical device(s) (ANET_CUDA_DEVICES)\n",
                       __func__, info.device_count, info.physical_device_count);
     }
+#if !defined(ANET_USE_HIP) && !defined(ANET_USE_MUSA) && !defined(ANET_USE_HGGC)
+    CUDA_CHECK(cudaDriverGetVersion(&info.driver_version));
+    CUDA_CHECK(cudaRuntimeGetVersion(&info.runtime_version));
+    ANET_LOG_INFO("%s: driver %d.%d, runtime %d.%d\n", __func__,
+                  info.driver_version / 1000, info.driver_version % 1000 / 10,
+                  info.runtime_version / 1000, info.runtime_version % 1000 / 10);
+#endif // !defined(ANET_USE_HIP) && !defined(ANET_USE_MUSA) && !defined(ANET_USE_HGGC)
     total_vram = 0;
+
+#if !defined(ANET_USE_HIP) && !defined(ANET_USE_MUSA) && !defined(ANET_USE_HGGC)
+#if defined(_WIN32)
+    // NVML is installed by the driver; its NVSMI directory is not added to PATH on Windows.
+    dl_handle_ptr library(LoadLibraryExW(L"nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32));
+    if (!library) {
+        const DWORD size = GetEnvironmentVariableW(L"ProgramW6432", nullptr, 0);
+        if (size > 0) {
+            std::wstring path(size, L'\0');
+            const DWORD length = GetEnvironmentVariableW(L"ProgramW6432", &path[0], size);
+            if (length > 0 && length < size) {
+                path.resize(length);
+                path += L"\\NVIDIA Corporation\\NVSMI\\nvml.dll";
+                if (fs::path(path).is_absolute()) {
+                    library.reset(LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS));
+                }
+            }
+        }
+    }
+#else
+    dl_handle_ptr library(dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL));
+#endif // defined(_WIN32)
+    const auto get_symbol = [&](const char * name) {
+#if defined(_WIN32)
+        return library ? GetProcAddress(library.get(), name) : nullptr;
+#else
+        return library ? dlsym(library.get(), name) : nullptr;
+#endif // defined(_WIN32)
+    };
+    const auto init = reinterpret_cast<decltype(&nvmlInit_v2)>(get_symbol("nvmlInit_v2"));
+    const auto shutdown = reinterpret_cast<decltype(&nvmlShutdown)>(get_symbol("nvmlShutdown"));
+    const auto get_device = reinterpret_cast<decltype(&nvmlDeviceGetHandleByPciBusId_v2)>(get_symbol("nvmlDeviceGetHandleByPciBusId_v2"));
+    const auto get_brand = reinterpret_cast<decltype(&nvmlDeviceGetBrand)>(get_symbol("nvmlDeviceGetBrand"));
+    const bool nvml_initialized = init && shutdown && get_device && get_brand && init() == NVML_SUCCESS;
+
+    const auto should_use_fp32_acc = [&](const cudaDeviceProp & prop, const int cc) {
+        if (cc == ANET_CUDA_CC_GB10) {
+            return true;
+        }
+        if (!fast_bf16_hardware_available(cc) || !nvml_initialized) {
+            return false;
+        }
+
+        // CUDA and NVML device indices can differ, e.g. with CUDA_VISIBLE_DEVICES.
+        char pci_bus_id[32];
+        snprintf(pci_bus_id, sizeof(pci_bus_id), "%04x:%02x:%02x.0",
+                 (unsigned int) prop.pciDomainID, (unsigned int) prop.pciBusID, (unsigned int) prop.pciDeviceID);
+        nvmlDevice_t device = nullptr;
+        nvmlBrandType_t brand = NVML_BRAND_UNKNOWN;
+        bool prefer_fp32_acc = false;
+        if (get_device(pci_bus_id, &device) == NVML_SUCCESS && get_brand(device, &brand) == NVML_SUCCESS) {
+            prefer_fp32_acc = brand == NVML_BRAND_QUADRO ||
+                              brand == NVML_BRAND_QUADRO_RTX ||
+                              brand == NVML_BRAND_NVIDIA_RTX;
+        }
+        return prefer_fp32_acc;
+    };
+#endif // !defined(ANET_USE_HIP) && !defined(ANET_USE_MUSA) && !defined(ANET_USE_HGGC)
 
     std::vector<std::pair<int, std::string>> turing_devices_without_mma;
     for (int id = 0; id < info.device_count; ++id) {
@@ -300,22 +449,15 @@ static anet_cuda_device_info anet_cuda_init() {
 
         info.default_tensor_split[id] = total_vram;
         total_vram += device_vram;
-#if defined(ANET_USE_HIP)
-        info.devices[id].integrated = prop.integrated;
-#else
         info.devices[id].integrated = false; // Temporarily disabled due to issues with corrupted output (e.g. #15034)
-#endif
+        info.devices[id].type       = prop.integrated ? ANET_BACKEND_DEVICE_TYPE_IGPU : ANET_BACKEND_DEVICE_TYPE_GPU;
         info.devices[id].nsm        = prop.multiProcessorCount;
         info.devices[id].smpb       = prop.sharedMemPerBlock;
         info.devices[id].warp_size  = prop.warpSize;
 
-#ifndef ANET_USE_MUSA
         int supports_coop_launch = 0;
         CUDA_CHECK(cudaDeviceGetAttribute(&supports_coop_launch, cudaDevAttrCooperativeLaunch, physical_id));
         info.devices[id].supports_cooperative_launch = !!supports_coop_launch;
-#else
-        info.devices[id].supports_cooperative_launch = false;
-#endif // !(ANET_USE_MUSA)
 
 #if defined(ANET_USE_HIP)
         info.devices[id].smpbo = prop.sharedMemPerBlock;
@@ -336,10 +478,15 @@ static anet_cuda_device_info anet_cuda_init() {
                       device_vmm ? "yes" : "no", prop.warpSize,
                       device_vram_mib);
 #elif defined(ANET_USE_MUSA)
-        // FIXME: Ensure compatibility with varying warp sizes across different MUSA archs.
-        info.devices[id].warp_size = 32;
         info.devices[id].smpbo = prop.sharedMemPerBlockOptin;
         info.devices[id].cc = ANET_CUDA_CC_OFFSET_MTHREADS + prop.major * 0x100;
+        info.devices[id].cc += prop.minor * 0x10;
+        ANET_LOG_INFO("  Device %d: %s, compute capability %d.%d, VMM: %s, VRAM: %zu MiB\n",
+                      id, prop.name, prop.major, prop.minor, device_vmm ? "yes" : "no",
+                      device_vram_mib);
+#elif defined(ANET_USE_HGGC)
+        info.devices[id].smpbo = prop.sharedMemPerBlockOptin;
+        info.devices[id].cc = ANET_CUDA_CC_OFFSET_HGGC + prop.major * 0x100;
         info.devices[id].cc += prop.minor * 0x10;
         ANET_LOG_INFO("  Device %d: %s, compute capability %d.%d, VMM: %s, VRAM: %zu MiB\n",
                       id, prop.name, prop.major, prop.minor, device_vmm ? "yes" : "no",
@@ -347,6 +494,11 @@ static anet_cuda_device_info anet_cuda_init() {
 #else
         info.devices[id].smpbo = prop.sharedMemPerBlockOptin;
         info.devices[id].cc = 100*prop.major + 10*prop.minor;
+        if (info.devices[id].virtual_index == 0) {
+            info.devices[id].prefer_fp32_acc = should_use_fp32_acc(prop, info.devices[id].cc);
+        } else {
+            info.devices[id].prefer_fp32_acc = info.devices[physical_id].prefer_fp32_acc;
+        }
         ANET_LOG_INFO("  Device %d: %s, compute capability %d.%d, VMM: %s, VRAM: %zu MiB\n",
                       id, prop.name, prop.major, prop.minor, device_vmm ? "yes" : "no",
                       device_vram_mib);
@@ -371,14 +523,27 @@ static anet_cuda_device_info anet_cuda_init() {
 #endif  // defined(ANET_USE_HIP)
     }
 
+#if !defined(ANET_USE_HIP) && !defined(ANET_USE_MUSA) && !defined(ANET_USE_HGGC)
+    if (nvml_initialized) {
+        (void) shutdown();
+    }
+    library.reset();
+#endif // !defined(ANET_USE_HIP) && !defined(ANET_USE_MUSA) && !defined(ANET_USE_HGGC)
+
     if (anet_cuda_highest_compiled_arch(ANET_CUDA_CC_TURING) >= ANET_CUDA_CC_TURING && !turing_devices_without_mma.empty()) {
         ANET_LOG_INFO("The following devices will have suboptimal performance due to a lack of tensor cores:\n");
         for (size_t device_pos = 0; device_pos < turing_devices_without_mma.size(); device_pos++) {
             ANET_LOG_INFO(
                 "  Device %d: %s\n", turing_devices_without_mma[device_pos].first, turing_devices_without_mma[device_pos].second.c_str());
         }
+#if !defined(ANET_USE_HIP) && !defined(ANET_USE_MUSA) && CUDART_VERSION >= 13000
+        // CUDA 13 dropped compute_61, so the Pascal code can only be compiled with an older toolkit
         ANET_LOG_INFO(
-            "Consider compiling with CMAKE_CUDA_ARCHITECTURES=61-virtual;80-virtual and DANET_CUDA_FORCE_MMQ to force the use of the Pascal code for Turing.\n");
+            "Consider compiling with CUDA 12, -DCMAKE_CUDA_ARCHITECTURES=\"61-virtual;80-virtual\" and -DANET_CUDA_FORCE_MMQ=ON to force the use of the Pascal code for Turing (CUDA 13 cannot compile for compute_61).\n");
+#else
+        ANET_LOG_INFO(
+            "Consider compiling with -DCMAKE_CUDA_ARCHITECTURES=\"61-virtual;80-virtual\" and -DANET_CUDA_FORCE_MMQ=ON to force the use of the Pascal code for Turing.\n");
+#endif // !defined(ANET_USE_HIP) && !defined(ANET_USE_MUSA) && CUDART_VERSION >= 13000
     }
 
     for (int id = 0; id < info.device_count; ++id) {
@@ -388,7 +553,7 @@ static anet_cuda_device_info anet_cuda_init() {
     // configure logging to stdout
     // CUBLAS_CHECK(cublasLoggerConfigure(1, 1, 0, nullptr));
 
-    if (getenv("ANET_CUDA_P2P") != nullptr) {
+    if (anet_cuda_p2p_enabled()) {
         for (int id = 0; id < info.physical_device_count; ++id) {
             CUDA_CHECK(cudaSetDevice(id));
             for (int id_other = 0; id_other < info.physical_device_count; ++id_other) {
@@ -418,6 +583,7 @@ const anet_cuda_device_info & anet_cuda_info() {
 struct anet_cuda_pool_leg : public anet_cuda_pool {
     static const int MAX_BUFFERS = 256;
 
+    anet_backend_cuda_context & ctx;
     int device;
     struct anet_cuda_buffer {
         void * ptr = nullptr;
@@ -427,7 +593,8 @@ struct anet_cuda_pool_leg : public anet_cuda_pool {
     anet_cuda_buffer buffer_pool[MAX_BUFFERS] = {};
     size_t pool_size = 0;
 
-    explicit anet_cuda_pool_leg(int device) :
+    anet_cuda_pool_leg(anet_backend_cuda_context & ctx, int device) :
+        ctx(ctx),
         device(device) {
     }
 
@@ -447,6 +614,20 @@ struct anet_cuda_pool_leg : public anet_cuda_pool {
                 b.size = 0;
             }
         }
+    }
+
+    // captured CUDA graphs can still use freed buffers, so they must be captured again
+    void invalidate_cuda_graphs() {
+#ifdef USE_CUDA_GRAPH
+        int n_captured = 0;
+        for (const auto & [key, graph] : ctx.cuda_graphs) {
+            n_captured += graph->instances.size();
+        }
+        if (n_captured > 0) {
+            ANET_LOG_DEBUG(ANET_CUDA_NAME " pool[%d]: memory freed, %d captured CUDA graphs must be captured again\n", device, n_captured);
+        }
+        ctx.cuda_graphs.clear();
+#endif // USE_CUDA_GRAPH
     }
 
     void * alloc(size_t size, size_t * actual_size) override {
@@ -499,6 +680,7 @@ struct anet_cuda_pool_leg : public anet_cuda_pool {
                            device, look_ahead_size/1024.0/1024.0, cached_bytes/1024.0/1024.0);
             CUDA_CHECK(cudaDeviceSynchronize());
             clear_pool();
+            invalidate_cuda_graphs();
             err = anet_cuda_device_malloc(&ptr, look_ahead_size, device);
             if (err == cudaSuccess) {
                 ANET_LOG_DEBUG(ANET_CUDA_NAME " pool[%d]: retry succeeded\n", device);
@@ -527,6 +709,7 @@ struct anet_cuda_pool_leg : public anet_cuda_pool {
         anet_cuda_set_device(device);
         CUDA_CHECK(cudaFree(ptr));
         pool_size -= size;
+        invalidate_cuda_graphs();
     }
 };
 
@@ -540,6 +723,7 @@ struct anet_cuda_pool_vmm : public anet_cuda_pool {
     CUdeviceptr pool_addr = 0;
     size_t pool_used = 0;
     size_t pool_size = 0;
+    size_t max_size = CUDA_POOL_VMM_MAX_SIZE;
     size_t granularity;
 #if defined(ANET_USE_HIP)
     std::vector<std::pair<CUdeviceptr, size_t>> mappings;
@@ -554,14 +738,14 @@ struct anet_cuda_pool_vmm : public anet_cuda_pool {
     ~anet_cuda_pool_vmm() {
         if (pool_addr != 0) {
 #if defined(ANET_USE_HIP)
-            // Workaround for a ROCm runtime issue
+            // Workaround for
             for (std::pair<CUdeviceptr, size_t> & mapping : mappings) {
                 CU_CHECK(cuMemUnmap(mapping.first, mapping.second));
             }
 #else
             CU_CHECK(cuMemUnmap(pool_addr, pool_size));
 #endif
-            CU_CHECK(cuMemAddressFree(pool_addr, CUDA_POOL_VMM_MAX_SIZE));
+            CU_CHECK(cuMemAddressFree(pool_addr, max_size));
         }
     }
 
@@ -577,7 +761,21 @@ struct anet_cuda_pool_vmm : public anet_cuda_pool {
             size_t reserve_size = size - avail;
             reserve_size = granularity * ((reserve_size + granularity - 1) / granularity);
 
-            ANET_ASSERT(pool_size + reserve_size <= CUDA_POOL_VMM_MAX_SIZE);
+            // reserve virtual address space (if not already reserved)
+            if (pool_addr == 0) {
+                CUresult err = cuMemAddressReserve(&pool_addr, max_size, 0, 0, 0);
+                while (err == CUDA_ERROR_OUT_OF_MEMORY && (max_size >> 1) >= reserve_size && (max_size >> 1) >= granularity) {
+                    max_size >>= 1;
+                    err = cuMemAddressReserve(&pool_addr, max_size, 0, 0, 0);
+                }
+                CU_CHECK(err);
+                if (max_size < CUDA_POOL_VMM_MAX_SIZE) {
+                    ANET_LOG_WARN(ANET_CUDA_NAME " pool[%d]: reserved %.2f GiB of virtual memory instead of %.2f GiB\n",
+                                  device, max_size / (1024.0 * 1024.0 * 1024.0), CUDA_POOL_VMM_MAX_SIZE / (1024.0 * 1024.0 * 1024.0));
+                }
+            }
+
+            ANET_ASSERT(pool_size + reserve_size <= max_size);
 
             // allocate more physical memory
             CUmemAllocationProp prop = {};
@@ -586,11 +784,6 @@ struct anet_cuda_pool_vmm : public anet_cuda_pool {
             prop.location.id = physical_device;
             CUmemGenericAllocationHandle handle;
             CU_CHECK(cuMemCreate(&handle, reserve_size, &prop, 0));
-
-            // reserve virtual address space (if not already reserved)
-            if (pool_addr == 0) {
-                CU_CHECK(cuMemAddressReserve(&pool_addr, CUDA_POOL_VMM_MAX_SIZE, 0, 0, 0));
-            }
 
             // map at the end of the pool
             CUdeviceptr start_ptr = (CUdeviceptr)((char *)(pool_addr) + pool_size);
@@ -603,7 +796,7 @@ struct anet_cuda_pool_vmm : public anet_cuda_pool {
             CU_CHECK(cuMemRelease(handle));
 
             // VMM Bug fix for P2P access if ANET_CUDA_P2P is set, or if NCCL build
-            bool use_peer_access = getenv("ANET_CUDA_P2P") != nullptr;
+            bool use_peer_access = anet_cuda_p2p_enabled();
 #if defined(ANET_USE_NCCL)
             use_peer_access = true;
 #endif // defined(ANET_USE_NCCL)
@@ -681,15 +874,169 @@ struct anet_cuda_pool_vmm : public anet_cuda_pool {
 };
 #endif // defined(ANET_USE_VMM)
 
-std::unique_ptr<anet_cuda_pool> anet_backend_cuda_context::new_pool_for_device(int                  device,
-                                                                               [[maybe_unused]] int stream_no) {
+// Debug pool for NVIDIA compute-sanitizer, e.g.
+// `ANET_CUDA_POOL_DEBUG=1 compute-sanitizer --tool memcheck ./build/bin/test-backend-ops -b CUDA0`
+// Allocations are exact-size and freed on release,
+// allowing memcheck to catch out-of-bounds and use-after-free.
+struct anet_cuda_pool_debug : public anet_cuda_pool {
+    int device;
+    size_t pool_size = 0;       // leak check (error if not zero at destruction)
+
+    explicit anet_cuda_pool_debug(int device) :
+        device(device) {
+    }
+
+    ~anet_cuda_pool_debug() {
+        ANET_ASSERT(pool_size == 0);
+    }
+
+    void * alloc(size_t size, size_t * actual_size) override {
+        void * ptr;
+        CUDA_CHECK(anet_cuda_device_malloc(&ptr, size, device));
+        *actual_size = size;
+        pool_size += size;
+        return ptr;
+    }
+
+    void free(void * ptr, size_t size) override {
+        anet_cuda_set_device(device);
+        CUDA_CHECK(cudaFree(ptr));
+        pool_size -= size;
+    }
+};
+
+std::unique_ptr<anet_cuda_pool> anet_backend_cuda_context::new_pool_for_device(anet_backend_cuda_context & ctx,
+                                                                               int                         device,
+                                                                               [[maybe_unused]] int        stream_no) {
+    if (anet_cuda_pool_debug_enabled()) {
+        return std::unique_ptr<anet_cuda_pool>(new anet_cuda_pool_debug(device));
+    }
 #if defined(ANET_USE_VMM)
     if (anet_cuda_info().devices[device].vmm) {
         return std::unique_ptr<anet_cuda_pool>(new anet_cuda_pool_vmm(device));
     }
 #endif // defined(ANET_USE_VMM)
-    return std::unique_ptr<anet_cuda_pool>(new anet_cuda_pool_leg(device));
+    return std::unique_ptr<anet_cuda_pool>(new anet_cuda_pool_leg(ctx, device));
 }
+
+anet_backend_cuda_context::anet_backend_cuda_context(int device) :
+    device(device),
+    name(ANET_CUDA_NAME + std::to_string(device)),
+    concurrent_stream_context(std::make_unique<anet_cuda_stream_context>()),
+    internal_async(std::make_unique<anet_cuda_internal_async>()) {
+}
+
+#ifdef USE_CUDA_GRAPH
+anet_cuda_graph * anet_backend_cuda_context::cuda_graph(const void * first_node_ptr, int64_t time_now) {
+    // Give all cached graphs 10s to be reused after an idle period, without updating each graph.
+    if (!cuda_graphs.empty() && time_now - last_graph_use_time >= 10'000'000) {
+        next_graph_eviction_time = time_now + 10'000'000;
+    }
+    last_graph_use_time = time_now;
+
+    // Sweep every 5s during active use, evicting graphs unused for at least 10s.
+    if (time_now >= next_graph_eviction_time) {
+        next_graph_eviction_time = time_now + 5'000'000;
+        for (auto it = cuda_graphs.begin(); it != cuda_graphs.end(); ) {
+            if (it->first != first_node_ptr && time_now - it->second->last_used_time >= 10'000'000) {
+                it = cuda_graphs.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    auto it = cuda_graphs.find(first_node_ptr);
+    if (it == cuda_graphs.end()) {
+        it = cuda_graphs.emplace(first_node_ptr, std::make_unique<anet_cuda_graph>()).first;
+    }
+    it->second->last_used_time = time_now;
+    return it->second.get();
+}
+
+bool anet_backend_cuda_context::any_cuda_graph_enabled() const {
+    for (const auto & [key, graph] : cuda_graphs) {
+        if (graph && graph->is_enabled()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool anet_backend_cuda_context::any_cuda_graph_has_instance() const {
+    for (const auto & [key, graph] : cuda_graphs) {
+        if (graph && !graph->instances.empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+#endif // USE_CUDA_GRAPH
+
+#if defined(ANET_CUDA_USE_PDL)
+bool anet_cuda_kernel_can_use_pdl(const void * kernel) {
+    static const bool env_pdl_enabled = []() {
+        const char * env = getenv("ANET_CUDA_PDL");
+        return env == nullptr || std::atoi(env) != 0;
+    }();
+    if (!env_pdl_enabled) {
+        return false;
+    }
+
+    const int device = anet_cuda_get_device();
+
+    struct cache_key {
+        int          device;
+        const void * kernel;
+
+        bool operator==(const cache_key & other) const { return device == other.device && kernel == other.kernel; }
+    };
+
+    struct cache_key_hash {
+        // MurmurHash3 mixing function for better hash distribution (vs. just std::hash which in some implementations simply returns the identity)
+        static size_t hash_mix(size_t x) {
+            std::uint64_t       y = x;
+            const std::uint64_t m = 0xe9846af9b1a615d;
+
+            y ^= y >> 32;
+            y *= m;
+            y ^= y >> 32;
+            y *= m;
+            y ^= y >> 28;
+
+            return static_cast<size_t>(y);
+        }
+
+        size_t operator()(const cache_key & key) const {
+            // Use a nonzero seed to avoid mapping all-zero keys to zero
+            size_t h = 42;
+            h        = hash_mix(h + key.device);
+            h        = hash_mix(h + reinterpret_cast<size_t>(key.kernel));
+            return h;
+        }
+    };
+
+    static std::mutex                                          cache_mutex;
+    static std::unordered_map<cache_key, bool, cache_key_hash> cache;
+
+    const cache_key             key = { device, kernel };
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    const auto                  it = cache.find(key);
+    if (it != cache.end()) {
+        return it->second;
+    }
+
+    cudaFuncAttributes attr = {};
+    CUDA_CHECK(cudaFuncGetAttributes(&attr, kernel));
+
+    // PDL device-side primitives are emitted only for PTX versions >= 90.
+    // We have to guard on a loaded kernel's PTX version so a kernel forward-JIT'ed
+    // from pre-Hopper PTX to a Hopper-or-newer GPU does not opt into PDL.
+    const bool can_use_pdl = attr.ptxVersion >= 90;
+    cache.emplace(key, can_use_pdl);
+    return can_use_pdl;
+}
+#endif // defined(ANET_CUDA_USE_PDL)
 
 // destroying a cuBLAS handle while a graph is being captured in a different thread can result in a CUDA error
 // this lock is used to ensure that no cuBLAS handle is destroyed while a graph is being captured
@@ -710,10 +1057,18 @@ anet_backend_cuda_context::~anet_backend_cuda_context() {
             if (streams[i][j] != nullptr) {
                 CUDA_CHECK(cudaStreamDestroy(streams[i][j]));
             }
+            if (cublas_handles[i][j] != nullptr) {
+                CUBLAS_CHECK(cublasDestroy(cublas_handles[i][j]));
+            }
+            if (cublas_workspaces[i][j] != nullptr) {
+                CUDA_CHECK(cudaFree(cublas_workspaces[i][j]));
+            }
         }
-        if (cublas_handles[i] != nullptr) {
-            CUBLAS_CHECK(cublasDestroy(cublas_handles[i]));
+#if !defined(ANET_USE_HIP) && !defined(ANET_USE_MUSA) && CUDART_VERSION >= 11080
+        if (cublaslt_handles[i] != nullptr) {
+            CUBLAS_CHECK(cublasLtDestroy(cublaslt_handles[i]));
         }
+#endif
     }
 }
 
@@ -725,12 +1080,124 @@ struct anet_backend_cuda_buffer_context {
     void * dev_ptr = nullptr;
     std::string name;
 
+#ifdef ANET_USE_HIP
+    // hipMemcpyAsync() from pageable memory keeps the source range mapped for DMA.
+    // For mmap() models this can exceed the resident memory limit and hang (anet-org/the runtime#19482).
+    // Stage large uploads through a 2x1 MiB pinned buffer on two streams.
+    // Stream ordering synchronizes each host memcpy with its H2D DMA.
+
+    static constexpr size_t staged_memcpy_min_bytes  = 128 * 1024 * 1024;
+    static constexpr size_t staged_memcpy_chunk_size =   1 * 1024 * 1024;
+
+    struct upload_chunk {
+        char       * dst;
+        const char * src;
+        size_t       row_size;
+        size_t       stride_src;
+        size_t       n_rows;
+    };
+
+    static void upload_memcpy(void * user_data) {
+        auto * c = (upload_chunk *) user_data;
+        if (c->stride_src == c->row_size || c->n_rows == 1) {
+            memcpy(c->dst, c->src, c->row_size * c->n_rows);
+        } else {
+            for (size_t r = 0; r < c->n_rows; r++) {
+                memcpy(c->dst + r*c->row_size, c->src + r*c->stride_src, c->row_size);
+            }
+        }
+    }
+
+    std::mutex   staged_mutex;
+    cudaStream_t staged_stream   = nullptr;
+    char *       staged_host_buf = nullptr;
+
+    bool memcpy_host_to_device_staged(
+            char * dst, size_t stride_dst,
+            const char * src, size_t stride_src,
+            size_t row_size, size_t n_rows, cudaStream_t stream) {
+        if (row_size == 0 || n_rows == 0) {
+            return true;
+        }
+
+        std::lock_guard<std::mutex> lock(staged_mutex);
+
+        if (staged_host_buf == nullptr) {
+            staged_host_buf = (char *) anet_cuda_host_malloc(2 * staged_memcpy_chunk_size);
+            if (staged_host_buf == nullptr) {
+                return false;
+            }
+        }
+
+        if (staged_stream == nullptr) {
+            if (cudaStreamCreateWithFlags(&staged_stream, cudaStreamNonBlocking) != cudaSuccess) {
+                (void) cudaGetLastError();
+                return false;
+            }
+        }
+
+        cudaStream_t strm[2] = { stream, staged_stream };
+        std::vector<upload_chunk> chunks;
+
+        if (row_size < staged_memcpy_chunk_size && n_rows > 1) {
+            const size_t rows_per_chunk = staged_memcpy_chunk_size / row_size;
+            const size_t n_chunks       = (n_rows + rows_per_chunk - 1) / rows_per_chunk;
+            chunks.reserve(n_chunks);
+
+            for (size_t r = 0, i = 0; r < n_rows; r += rows_per_chunk, i++) {
+                const size_t chunk_rows = std::min(rows_per_chunk, n_rows - r);
+                const int    s          = i % 2;
+                char *       h          = staged_host_buf + s*staged_memcpy_chunk_size;
+
+                chunks.push_back({ h, src + r*stride_src, row_size, stride_src, chunk_rows });
+                CUDA_CHECK(cudaLaunchHostFunc(strm[s], upload_memcpy, &chunks.back()));
+                if (stride_dst == row_size) {
+                    CUDA_CHECK(cudaMemcpyAsync(
+                        dst + r*stride_dst, h, row_size*chunk_rows, cudaMemcpyHostToDevice, strm[s]));
+                } else {
+                    CUDA_CHECK(cudaMemcpy2DAsync(
+                        dst + r*stride_dst, stride_dst, h, row_size, row_size, chunk_rows, cudaMemcpyHostToDevice, strm[s]));
+                }
+            }
+        } else {
+            const size_t chunk_size     = std::min(row_size, staged_memcpy_chunk_size);
+            const size_t chunks_per_row = (row_size + chunk_size - 1) / chunk_size;
+            chunks.reserve(n_rows * chunks_per_row);
+
+            for (size_t r = 0; r < n_rows; r++) {
+                for (size_t c = 0; c < chunks_per_row; c++) {
+                    const size_t nbytes = std::min(chunk_size, row_size - c*chunk_size);
+                    const int    s      = (r*chunks_per_row + c) % 2;
+                    char *       h      = staged_host_buf + s*staged_memcpy_chunk_size;
+
+                    chunks.push_back({ h, src + r*stride_src + c*chunk_size, nbytes, nbytes, 1 });
+                    CUDA_CHECK(cudaLaunchHostFunc(strm[s], upload_memcpy, &chunks.back()));
+                    CUDA_CHECK(cudaMemcpyAsync(dst + r*stride_dst + c*chunk_size, h, nbytes, cudaMemcpyHostToDevice, strm[s]));
+                }
+            }
+        }
+
+        CUDA_CHECK(cudaStreamSynchronize(strm[0]));
+        CUDA_CHECK(cudaStreamSynchronize(strm[1]));
+
+        return true;
+    }
+#endif // ANET_USE_HIP
+
     anet_backend_cuda_buffer_context(int device, void * dev_ptr) :
         device(device), dev_ptr(dev_ptr),
         name(ANET_CUDA_NAME + std::to_string(device)) {
     }
 
     ~anet_backend_cuda_buffer_context() {
+#ifdef ANET_USE_HIP
+        if (staged_host_buf != nullptr) {
+            CUDA_CHECK(cudaFreeHost(staged_host_buf));
+        }
+        if (staged_stream != nullptr) {
+            CUDA_CHECK(cudaStreamDestroy(staged_stream));
+        }
+#endif // ANET_USE_HIP
         CUDA_CHECK(cudaFree(dev_ptr));
     }
 };
@@ -764,7 +1231,8 @@ static enum anet_status anet_backend_cuda_buffer_init_tensor(anet_backend_buffer
 
         if (padded_size > original_size) {
             anet_cuda_set_device(ctx->device);
-            CUDA_CHECK(cudaMemset((char *)tensor->data + original_size, 0, padded_size - original_size));
+            CUDA_CHECK(cudaMemsetAsync((char *)tensor->data + original_size, 0, padded_size - original_size, cudaStreamPerThread));
+            CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
         }
     }
     return ANET_STATUS_SUCCESS;
@@ -782,6 +1250,14 @@ static void anet_backend_cuda_buffer_set_tensor(anet_backend_buffer_t buffer, an
     anet_backend_cuda_buffer_context * ctx = (anet_backend_cuda_buffer_context *) buffer->context;
 
     anet_cuda_set_device(ctx->device);
+#ifdef ANET_USE_HIP
+    if (size >= anet_backend_cuda_buffer_context::staged_memcpy_min_bytes &&
+            ctx->memcpy_host_to_device_staged(
+                (char *) tensor->data + offset, size,
+                (const char *) data, size, size, 1, cudaStreamPerThread)) {
+        return;
+    }
+#endif // ANET_USE_HIP
     CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cudaStreamPerThread));
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
 }
@@ -799,6 +1275,14 @@ static void anet_backend_cuda_buffer_set_tensor_2d(anet_backend_buffer_t buffer,
     anet_backend_cuda_buffer_context * ctx = (anet_backend_cuda_buffer_context *) buffer->context;
 
     anet_cuda_set_device(ctx->device);
+#ifdef ANET_USE_HIP
+    if (size*n_copies >= anet_backend_cuda_buffer_context::staged_memcpy_min_bytes &&
+            ctx->memcpy_host_to_device_staged(
+                (char *) tensor->data + offset, stride_tensor,
+                (const char *) data, stride_data, size, n_copies, cudaStreamPerThread)) {
+        return;
+    }
+#endif // ANET_USE_HIP
     CUDA_CHECK(cudaMemcpy2DAsync(
         (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cudaStreamPerThread));
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
@@ -811,6 +1295,56 @@ static void anet_backend_cuda_buffer_get_tensor_2d(anet_backend_buffer_t buffer,
     anet_cuda_set_device(ctx->device);
     CUDA_CHECK(cudaMemcpy2DAsync(
         data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, cudaStreamPerThread));
+    CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+}
+
+static void anet_backend_cuda_buffer_set_tensor_n(anet_backend_buffer_t buffer, struct anet_tensor * const * tensors, const void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors) {
+    anet_backend_cuda_buffer_context * ctx = (anet_backend_cuda_buffer_context *)buffer->context;
+
+    anet_cuda_set_device(ctx->device);
+
+    if (!anet_cuda_pinned_memory_disabled() &&
+            anet_cuda_set_tensor_n(ctx->device, tensors, data, offsets, sizes, n_tensors)) {
+        return;
+    }
+
+    for (size_t i = 0; i < n_tensors; i++) {
+        if (sizes[i] == 0) {
+            continue;
+        }
+        CUDA_CHECK(cudaMemcpyAsync(
+            (char *) tensors[i]->data + offsets[i],
+            data[i],
+            sizes[i],
+            cudaMemcpyHostToDevice,
+            cudaStreamPerThread));
+    }
+
+    CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+}
+
+static void anet_backend_cuda_buffer_get_tensor_n(anet_backend_buffer_t buffer, const struct anet_tensor * const * tensors, void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors) {
+    anet_backend_cuda_buffer_context * ctx = (anet_backend_cuda_buffer_context *)buffer->context;
+
+    anet_cuda_set_device(ctx->device);
+
+    if (!anet_cuda_pinned_memory_disabled() &&
+            anet_cuda_get_tensor_n(ctx->device, tensors, data, offsets, sizes, n_tensors)) {
+        return;
+    }
+
+    for (size_t i = 0; i < n_tensors; i++) {
+        if (sizes[i] == 0) {
+            continue;
+        }
+        CUDA_CHECK(cudaMemcpyAsync(
+            data[i],
+            (const char *) tensors[i]->data + offsets[i],
+            sizes[i],
+            cudaMemcpyDeviceToHost,
+            cudaStreamPerThread));
+    }
+
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
 }
 
@@ -839,6 +1373,54 @@ static bool anet_backend_cuda_buffer_cpy_tensor(anet_backend_buffer_t buffer, co
     ANET_UNUSED(buffer);
 }
 
+static bool anet_backend_cuda_buffer_cpy_tensor_n(anet_backend_buffer_t buffer, const struct anet_tensor * const * srcs, struct anet_tensor * const * dsts, size_t n_tensors) {
+    anet_backend_cuda_buffer_context * dst_ctx = (anet_backend_cuda_buffer_context *)buffer->context;
+
+    for (size_t i = 0; i < n_tensors; i++) {
+        anet_backend_buffer_t src_buf = srcs[i]->view_src ? srcs[i]->view_src->buffer : srcs[i]->buffer;
+        if (!anet_backend_buffer_is_cuda(src_buf)) {
+            return false;
+        }
+    }
+
+#ifdef ANET_CUDA_NO_PEER_COPY
+    for (size_t i = 0; i < n_tensors; i++) {
+        anet_backend_buffer_t src_buf = srcs[i]->view_src ? srcs[i]->view_src->buffer : srcs[i]->buffer;
+        anet_backend_buffer_t dst_buf = dsts[i]->view_src ? dsts[i]->view_src->buffer : dsts[i]->buffer;
+        anet_backend_cuda_buffer_context * src_ctx = (anet_backend_cuda_buffer_context *)src_buf->context;
+        anet_backend_cuda_buffer_context * dst_ctx_i = (anet_backend_cuda_buffer_context *)dst_buf->context;
+        const int src_physical = anet_cuda_get_physical_device(src_ctx->device);
+        const int dst_physical = anet_cuda_get_physical_device(dst_ctx_i->device);
+        if (src_physical != dst_physical) {
+            return false;
+        }
+    }
+#endif
+
+    anet_cuda_set_device(dst_ctx->device);
+
+    for (size_t i = 0; i < n_tensors; i++) {
+        anet_backend_buffer_t src_buf = srcs[i]->view_src ? srcs[i]->view_src->buffer : srcs[i]->buffer;
+        anet_backend_buffer_t dst_buf = dsts[i]->view_src ? dsts[i]->view_src->buffer : dsts[i]->buffer;
+        anet_backend_cuda_buffer_context * src_ctx = (anet_backend_cuda_buffer_context *)src_buf->context;
+        anet_backend_cuda_buffer_context * dst_ctx_i = (anet_backend_cuda_buffer_context *)dst_buf->context;
+        const int src_physical = anet_cuda_get_physical_device(src_ctx->device);
+        const int dst_physical = anet_cuda_get_physical_device(dst_ctx_i->device);
+        if (src_physical == dst_physical) {
+            CUDA_CHECK(cudaMemcpyAsync(dsts[i]->data, srcs[i]->data, anet_nbytes(srcs[i]), cudaMemcpyDeviceToDevice, cudaStreamPerThread));
+        } else {
+#ifdef ANET_CUDA_NO_PEER_COPY
+            ANET_ABORT("peer copy not supported");
+#else
+            CUDA_CHECK(cudaMemcpyPeerAsync(dsts[i]->data, dst_physical, srcs[i]->data, src_physical, anet_nbytes(srcs[i]), cudaStreamPerThread));
+#endif
+        }
+    }
+
+    CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+    return true;
+}
+
 static void anet_backend_cuda_buffer_clear(anet_backend_buffer_t buffer, uint8_t value) {
     anet_backend_cuda_buffer_context * ctx = (anet_backend_cuda_buffer_context *)buffer->context;
 
@@ -859,6 +1441,9 @@ static const anet_backend_buffer_i anet_backend_cuda_buffer_interface = {
     /* .cpy_tensor      = */ anet_backend_cuda_buffer_cpy_tensor,
     /* .clear           = */ anet_backend_cuda_buffer_clear,
     /* .reset           = */ NULL,
+    /* .set_tensor_n    = */ anet_backend_cuda_buffer_set_tensor_n,
+    /* .get_tensor_n    = */ anet_backend_cuda_buffer_get_tensor_n,
+    /* .cpy_tensor_n    = */ anet_backend_cuda_buffer_cpy_tensor_n,
 };
 
 // cuda buffer type
@@ -910,6 +1495,7 @@ static size_t anet_backend_cuda_buffer_type_get_alloc_size(anet_backend_buffer_t
         : anet_nbytes(tensor);
     int64_t ne0 = tensor->ne[0];
 
+    // [TAG_ALLOC_SIZE_EXPAND]
     if (anet_is_quantized(tensor->type)) {
         if (ne0 % MATRIX_ROW_PADDING != 0) {
             ANET_ASSERT(tensor->nb[0] == anet_element_size(tensor));
@@ -921,12 +1507,14 @@ static size_t anet_backend_cuda_buffer_type_get_alloc_size(anet_backend_buffer_t
 }
 
 static const anet_backend_buffer_type_i anet_backend_cuda_buffer_type_interface = {
-    /* .get_name         = */ anet_backend_cuda_buffer_type_get_name,
-    /* .alloc_buffer     = */ anet_backend_cuda_buffer_type_alloc_buffer,
-    /* .get_alignment    = */ anet_backend_cuda_buffer_type_get_alignment,
-    /* .get_max_size     = */ NULL, // defaults to SIZE_MAX
-    /* .get_alloc_size   = */ anet_backend_cuda_buffer_type_get_alloc_size,
-    /* .is_host          = */ NULL,
+    /* .get_name            = */ anet_backend_cuda_buffer_type_get_name,
+    /* .alloc_buffer        = */ anet_backend_cuda_buffer_type_alloc_buffer,
+    /* .alloc_buffer_n      = */ NULL,
+    /* .get_alignment       = */ anet_backend_cuda_buffer_type_get_alignment,
+    /* .get_max_size        = */ NULL, // defaults to SIZE_MAX
+    /* .get_alloc_size      = */ anet_backend_cuda_buffer_type_get_alloc_size,
+    /* .get_alloc_size_n    = */ NULL,
+    /* .is_host             = */ NULL,
 };
 
 anet_backend_buffer_type_t anet_backend_cuda_buffer_type(int device) {
@@ -976,6 +1564,18 @@ struct anet_backend_cuda_comm_context {
 
     anet_cuda_ar_pipeline *     ar_pipeline = nullptr;
 
+    // Number of ranks in the communicator when each rank is a separate process. Zero unless
+    // comm_init_rank created this context.
+    int                         world_size = 0;
+
+    // Number of ranks taking part in the reduction. For a communicator from comm_init_rank this is
+    // world_size. Otherwise it is the number of backends this process holds. The NCCL reduction
+    // uses it to choose the tensor size below which it reduces in F32 rather than converting to
+    // BF16 first.
+    size_t n_ranks() const {
+        return world_size > 0 ? (size_t) world_size : backends.size();
+    }
+
 #ifdef ANET_USE_NCCL
     std::vector<ncclComm_t>     comms;
 #endif // ANET_USE_NCCL
@@ -991,10 +1591,21 @@ struct anet_backend_cuda_comm_context {
 };
 
 #ifdef ANET_USE_NCCL
-// AllReduce via NCCL. Reduces as FP32 for small tensors and BF16 for large
-// tensors (bandwidth-bound), then converts back to FP32.
+// AllReduce via NCCL. F32 tensors are reduced as FP32 if they are small and as BF16 if they are large
+// (bandwidth-bound), then converted back to FP32. F16 and BF16 tensors are reduced in their own type.
 static bool anet_backend_cuda_comm_allreduce_nccl(
         anet_backend_cuda_comm_context * comm_ctx, struct anet_tensor ** tensors) {
+    const anet_type type = tensors[0]->type;
+
+    ncclDataType_t nccl_type;
+    switch (type) {
+        case ANET_TYPE_F32:  nccl_type = ncclFloat;    break;
+        case ANET_TYPE_F16:  nccl_type = ncclHalf;     break;
+        case ANET_TYPE_BF16: nccl_type = ncclBfloat16; break;
+        default:
+            return false;
+    }
+
     const int64_t ne = anet_nelements(tensors[0]);
     // FIXME the input of llm_graph_context::build_in_out_ids can produce a tensor with 0 elements if n_outputs == 0
     // This then causes a crash in this function
@@ -1002,17 +1613,25 @@ static bool anet_backend_cuda_comm_allreduce_nccl(
         return true;
     }
 
+    // the reductions below read and write F32, other types take the generic implementation of the meta backend
+    if (tensors[0]->type != ANET_TYPE_F32) {
+        return false;
+    }
+
     const size_t n_backends = comm_ctx->backends.size();
+    const size_t n_ranks    = comm_ctx->n_ranks();
 
     for (size_t i = 0; i < n_backends; ++i) {
         ANET_ASSERT(tensors[i] != nullptr);
+        ANET_ASSERT(tensors[i]->type == type);
         ANET_ASSERT(anet_nelements(tensors[i]) == ne);
         ANET_ASSERT(anet_is_contiguously_allocated(tensors[i]));
     }
 
-    // For small tensors, simply reduce them as FP32.
+    // For F16/BF16 tensors and for small F32 tensors, simply reduce them in their own type.
     // The following heuristic for how "small" a tensor should be is based on RTX 4090s connected via 16x PCIe 4.0.
-    if ((n_backends <= 2 && ne < 32768) || (n_backends == 3 && ne < 131072) || (n_backends >= 4 && ne < 262144)) {
+    const bool small = (n_ranks <= 2 && ne < 32768) || (n_ranks == 3 && ne < 131072) || (n_ranks >= 4 && ne < 262144);
+    if (type != ANET_TYPE_F32 || small) {
         for (size_t i = 0; i < n_backends; ++i) {
             if ((tensors[i]->flags & ANET_TENSOR_FLAG_COMPUTE) == 0) {
                 anet_backend_cuda_context * cuda_ctx = (anet_backend_cuda_context *) comm_ctx->backends[i]->context;
@@ -1023,13 +1642,13 @@ static bool anet_backend_cuda_comm_allreduce_nccl(
         NCCL_CHECK(ncclGroupStart());
         for (size_t i = 0; i < n_backends; ++i) {
             anet_backend_cuda_context * cuda_ctx = (anet_backend_cuda_context *) comm_ctx->backends[i]->context;
-            NCCL_CHECK(ncclAllReduce(tensors[i]->data, tensors[i]->data, ne, ncclFloat, ncclSum, comm_ctx->comms[i], cuda_ctx->stream()));
+            NCCL_CHECK(ncclAllReduce(tensors[i]->data, tensors[i]->data, ne, nccl_type, ncclSum, comm_ctx->comms[i], cuda_ctx->stream()));
         }
         NCCL_CHECK(ncclGroupEnd());
         return true;
     }
 
-    // For large tensors it's faster to compress them to BF16 for the reduction:
+    // For large F32 tensors it's faster to compress them to BF16 for the reduction:
     to_bf16_cuda_t to_bf16 = anet_get_to_bf16_cuda(ANET_TYPE_F32);
     to_fp32_cuda_t to_fp32 = anet_get_to_fp32_cuda(ANET_TYPE_BF16);
 
@@ -1243,6 +1862,90 @@ static void * anet_backend_cuda_comm_init(anet_backend_t * backends, size_t n_ba
     return ret;
 }
 
+#ifdef ANET_USE_NCCL
+// Builds the communicator with ncclCommInitRank, for the case where each rank is its own
+// process. Blocks until all world_size ranks have joined.
+static void * anet_backend_cuda_comm_init_rank(anet_backend_t backend, int rank, int world_size,
+                                               anet_backend_comm_bootstrap_callback bootstrap_callback, void * bootstrap_callback_data) {
+    if (world_size < 1 || rank < 0 || rank >= world_size) {
+        ANET_LOG_ERROR("%s: invalid rank %d for world size %d\n", __func__, rank, world_size);
+        return nullptr;
+    }
+
+    // Every rank sends whether its local checks passed, and rank 0 also sends the NCCL unique id.
+    // So all ranks either join together or fail together, and no rank waits in ncclCommInitRank alone.
+    struct bootstrap_msg {
+        uint8_t      ok;
+        ncclUniqueId id;
+    };
+    bootstrap_msg local;
+    memset(&local, 0, sizeof(local));
+    local.ok = 1;
+
+    if (!anet_backend_is_cuda(backend)) {
+        ANET_LOG_ERROR("%s: backend is not a CUDA backend\n", __func__);
+        local.ok = 0;
+    } else {
+        // NCCL requires one distinct physical GPU per rank, see anet_backend_cuda_comm_init_nccl.
+        const anet_cuda_device_info & info = anet_cuda_info();
+        if (info.device_count > info.physical_device_count) {
+            ANET_LOG_ERROR("%s: CUDA virtual devices are in use, which NCCL does not support\n", __func__);
+            local.ok = 0;
+        }
+    }
+    if (local.ok && rank == 0) {
+        const ncclResult_t rc = ncclGetUniqueId(&local.id);
+        if (rc != ncclSuccess) {
+            ANET_LOG_ERROR("%s: ncclGetUniqueId failed (%s)\n", __func__, ncclGetErrorString(rc));
+            local.ok = 0;
+        }
+    }
+
+    std::vector<bootstrap_msg> all(world_size);
+    if (!bootstrap_callback(bootstrap_callback_data, &local, all.data(), sizeof(local))) {
+        ANET_LOG_ERROR("%s: bootstrap exchange failed on rank %d\n", __func__, rank);
+        return nullptr;
+    }
+    for (int i = 0; i < world_size; i++) {
+        if (!all[i].ok) {
+            ANET_LOG_ERROR("%s: rank %d failed its setup checks\n", __func__, i);
+            return nullptr;
+        }
+    }
+
+    anet_backend_cuda_context * cuda_ctx = (anet_backend_cuda_context *) backend->context;
+
+    auto * ret = new anet_backend_cuda_comm_context;
+    ret->backends.push_back(backend);
+    ret->dev_ids.push_back(cuda_ctx->device);
+    ret->world_size = world_size;
+    ret->comms.resize(1);
+    ret->try_allreduce = anet_backend_cuda_comm_try_allreduce_nccl;
+
+    // On DGX Spark, NCCL picks 64 channels by default, which is slower and uses more memory than 8.
+    // NCCL_MAX_CTAS still overrides this.
+    ncclConfig_t config = NCCL_CONFIG_INITIALIZER;
+    const int cc = anet_cuda_info().devices[cuda_ctx->device].cc;
+    if (ANET_CUDA_CC_IS_NVIDIA(cc) && cc == ANET_CUDA_CC_GB10) {
+        config.maxCTAs = 8;
+    }
+
+    anet_cuda_set_device(cuda_ctx->device);
+    const ncclResult_t rc = ncclCommInitRankConfig(&ret->comms[0], world_size, all[0].id, rank, &config);
+    if (rc != ncclSuccess) {
+        ANET_LOG_ERROR("%s: ncclCommInitRankConfig failed for rank %d/%d (%s)\n",
+                       __func__, rank, world_size, ncclGetErrorString(rc));
+        ret->comms.clear();
+        delete ret;
+        return nullptr;
+    }
+
+    ANET_LOG_INFO("%s: joined NCCL communicator as rank %d/%d on device %d\n",
+                  __func__, rank, world_size, cuda_ctx->device);
+    return ret;
+}
+#endif // ANET_USE_NCCL
+
 // Top-level dispatch -- calls the function pointer chosen by comm_init.
 // Returns false to let the meta-backend's butterfly run.
 static bool anet_backend_cuda_comm_allreduce_tensor(void * comm_ctx_v, struct anet_tensor ** tensors) {
@@ -1269,24 +1972,6 @@ static void anet_backend_cuda_host_buffer_free_buffer(anet_backend_buffer_t buff
     CUDA_CHECK(cudaFreeHost(buffer->context));
 }
 
-static void * anet_cuda_host_malloc(size_t size) {
-    if (getenv("ANET_CUDA_NO_PINNED") != nullptr) {
-        return nullptr;
-    }
-
-    void * ptr = nullptr;
-    cudaError_t err = cudaMallocHost((void **) &ptr, size);
-    if (err != cudaSuccess) {
-        // clear the error
-        (void)cudaGetLastError();
-        ANET_LOG_DEBUG("%s: failed to allocate %.2f MiB of pinned memory: %s\n", __func__,
-                           size / 1024.0 / 1024.0, cudaGetErrorString(err));
-        return nullptr;
-    }
-
-    return ptr;
-}
-
 static anet_backend_buffer_t anet_backend_cuda_host_buffer_type_alloc_buffer(anet_backend_buffer_type_t buft, size_t size) {
     void * ptr = anet_cuda_host_malloc(size);
 
@@ -1302,15 +1987,23 @@ static anet_backend_buffer_t anet_backend_cuda_host_buffer_type_alloc_buffer(ane
     return buffer;
 }
 
+static size_t anet_backend_cuda_host_buffer_type_get_max_size(anet_backend_buffer_type_t buft) {
+    ANET_UNUSED(buft);
+    // very large pinned allocations can fail (e.g. on Windows) and fall back to pageable memory, smaller ones succeed
+    return 4ull*1024*1024*1024;
+}
+
 anet_backend_buffer_type_t anet_backend_cuda_host_buffer_type() {
     static struct anet_backend_buffer_type anet_backend_cuda_buffer_type_host = {
         /* .iface    = */ {
-            /* .get_name         = */ anet_backend_cuda_host_buffer_type_name,
-            /* .alloc_buffer     = */ anet_backend_cuda_host_buffer_type_alloc_buffer,
-            /* .get_alignment    = */ anet_backend_cpu_buffer_type()->iface.get_alignment,
-            /* .get_max_size     = */ NULL, // defaults to SIZE_MAX
-            /* .get_alloc_size   = */ anet_backend_cpu_buffer_type()->iface.get_alloc_size,
-            /* .is_host          = */ anet_backend_cpu_buffer_type()->iface.is_host,
+            /* .get_name            = */ anet_backend_cuda_host_buffer_type_name,
+            /* .alloc_buffer        = */ anet_backend_cuda_host_buffer_type_alloc_buffer,
+            /* .alloc_buffer_n      = */ NULL,
+            /* .get_alignment       = */ anet_backend_cpu_buffer_type()->iface.get_alignment,
+            /* .get_max_size        = */ anet_backend_cuda_host_buffer_type_get_max_size,
+            /* .get_alloc_size      = */ anet_backend_cpu_buffer_type()->iface.get_alloc_size,
+            /* .get_alloc_size_n    = */ NULL,
+            /* .is_host             = */ anet_backend_cpu_buffer_type()->iface.is_host,
         },
         /* .device   = */ anet_backend_reg_dev_get(anet_backend_cuda_reg(), 0),
         /* .context  = */ nullptr,
@@ -1322,704 +2015,6 @@ anet_backend_buffer_type_t anet_backend_cuda_host_buffer_type() {
 //static bool anet_backend_buffer_is_cuda_host(anet_backend_buffer_t buffer) {
 //    return buffer->buft->iface.get_name == anet_backend_cuda_host_buffer_type_name;
 //}
-
-/// kernels
-
-typedef void (*anet_cuda_op_mul_mat_t)(
-    anet_backend_cuda_context & ctx,
-    const anet_tensor * src0, const anet_tensor * src1, anet_tensor * dst, const char * src0_dd_i, const float * src1_ddf_i,
-    const char * src1_ddq_i, float * dst_dd_i, const int64_t row_low, const int64_t row_high, const int64_t src1_ncols,
-    const int64_t src1_padded_row_size, cudaStream_t stream);
-
-static __global__ void k_compute_batched_ptrs(
-        const void * src0_as_f16, const void * src1_as_f16, char * dst,
-        const void ** ptrs_src, void ** ptrs_dst,
-        int64_t ne12, int64_t ne13,
-        int64_t ne23,
-        size_t  nb02, size_t  nb03,
-        size_t  nb12, size_t  nb13,
-        size_t  nbd2, size_t  nbd3,
-        int64_t r2,   int64_t r3) {
-    const int64_t i13 = blockIdx.x * blockDim.x + threadIdx.x;
-    const int64_t i12 = blockIdx.y * blockDim.y + threadIdx.y;
-
-    if (i13 >= ne13 || i12 >= ne12) {
-        return;
-    }
-
-    const int64_t i03 = i13 / r3;
-    const int64_t i02 = i12 / r2;
-
-    ptrs_src[0*ne23 + i12 + i13*ne12] = (const char *) src0_as_f16 + i02*nb02 + i03*nb03;
-    ptrs_src[1*ne23 + i12 + i13*ne12] = (const char *) src1_as_f16 + i12*nb12 + i13*nb13;
-    ptrs_dst[0*ne23 + i12 + i13*ne12] = (      char *)         dst + i12*nbd2 + i13*nbd3;
-}
-
-// Type traits for mapping anet types to CUDA/cuBLAS types
-template<anet_type T>
-struct batched_mul_mat_traits;
-
-template<>
-struct batched_mul_mat_traits<ANET_TYPE_F32> {
-    using cuda_type = float;
-    static inline const cublasComputeType_t compute_type = CUBLAS_COMPUTE_32F;
-    static inline const cudaDataType_t data_type = CUDA_R_32F;
-    static inline const anet_type anet_type_val = ANET_TYPE_F32;
-    static inline const float alpha = 1.0f;
-    static inline const float beta = 0.0f;
-    static inline const void* get_alpha() { static const float val = alpha; return &val; }
-    static inline const void* get_beta() { static const float val = beta; return &val; }
-    static inline auto convert(anet_type src_type) { return anet_get_to_fp32_cuda(src_type); }
-    static inline auto convert_nc(anet_type src_type) { return anet_get_to_fp32_nc_cuda(src_type); }
-};
-
-template<>
-struct batched_mul_mat_traits<ANET_TYPE_BF16> {
-    using cuda_type = nv_bfloat16;
-    static inline const cublasComputeType_t compute_type = CUBLAS_COMPUTE_32F;
-    static inline const cudaDataType_t data_type = CUDA_R_16BF;
-    static inline const anet_type anet_type_val = ANET_TYPE_BF16;
-    static inline const float alpha = 1.0f;
-    static inline const float beta = 0.0f;
-    static inline const void* get_alpha() { static const float val = alpha; return &val; }
-    static inline const void* get_beta() { static const float val = beta; return &val; }
-    static inline auto convert(anet_type src_type) { return anet_get_to_bf16_cuda(src_type); }
-    static inline auto convert_nc(anet_type src_type) { return anet_get_to_bf16_nc_cuda(src_type); }
-};
-
-template<>
-struct batched_mul_mat_traits<ANET_TYPE_F16> {
-    using cuda_type = half;
-    static inline const cublasComputeType_t compute_type = CUBLAS_COMPUTE_16F;
-    static inline const cudaDataType_t data_type = CUDA_R_16F;
-    static inline const anet_type anet_type_val = ANET_TYPE_F16;
-    static inline const half alpha = 1.0;
-    static inline const half beta = 0.0;
-    static inline const void* get_alpha() { static const half val = alpha; return &val; }
-    static inline const void* get_beta() { static const half val = beta; return &val; }
-    static inline auto convert(anet_type src_type) { return anet_get_to_fp16_cuda(src_type); }
-    static inline auto convert_nc(anet_type src_type) { return anet_get_to_fp16_nc_cuda(src_type); }
-};
-
-template<anet_type compute_type>
-static void anet_cuda_mul_mat_cublas_impl(anet_backend_cuda_context & ctx, const anet_tensor * src0, const anet_tensor * src1, anet_tensor * dst) {
-    using traits = batched_mul_mat_traits<compute_type>;
-    using cuda_t = typename traits::cuda_type;
-
-    ANET_ASSERT(anet_is_contiguous(dst));
-
-    // Byte offsets and tensor dimensions are currently used in an inconsistent way for dst.
-    // As long as dst is contiguous this does not matter though.
-
-    ANET_TENSOR_BINARY_OP_LOCALS
-
-    const int64_t ne_dst = anet_nelements(dst);
-    cudaStream_t main_stream = ctx.stream();
-    CUBLAS_CHECK(cublasSetStream(ctx.cublas_handle(), main_stream));
-
-    const size_t src0_ts = anet_type_size(src0->type);
-    ANET_ASSERT(nb00 == src0_ts);
-    int64_t s01 = nb01 / src0_ts;
-    int64_t s02 = nb02 / src0_ts;
-    int64_t s03 = nb03 / src0_ts;
-
-    const size_t src1_ts = anet_type_size(src1->type);
-    ANET_ASSERT(nb10 == src1_ts);
-    int64_t s11 = nb11 / src1_ts;
-    int64_t s12 = nb12 / src1_ts;
-    int64_t s13 = nb13 / src1_ts;
-
-    float * dst_ddf = (float *) dst->data;
-
-    const cuda_t * src0_ptr = nullptr;
-    const cuda_t * src1_ptr = nullptr;
-
-    anet_cuda_pool_alloc<cuda_t> src0_alloc(ctx.pool());
-    anet_cuda_pool_alloc<cuda_t> src1_alloc(ctx.pool());
-
-    bool is_src0_cont_2 = anet_is_contiguous_2(src0);
-    bool is_src1_cont_2 = anet_is_contiguous_2(src1);
-
-    if (src0->type == compute_type) {
-        src0_ptr = (const cuda_t *) src0->data;
-    } else {
-        src0_alloc.alloc(anet_nelements(src0));
-
-        if (anet_is_contiguously_allocated(src0)) {
-            const auto convert_func = traits::convert(src0->type);
-            ANET_ASSERT(convert_func != nullptr);
-            convert_func(src0->data, src0_alloc.get(), anet_nelements(src0), main_stream);
-            const size_t src0_bs = anet_blck_size(src0->type);
-            s01 *= src0_bs;
-            s02 *= src0_bs;
-            s03 *= src0_bs;
-        } else {
-            const auto convert_func = traits::convert_nc(src0->type);
-            ANET_ASSERT(convert_func != nullptr);
-            convert_func(src0->data, src0_alloc.get(), ne00, ne01, ne02, ne03, s01, s02, s03, main_stream);
-            s01 = ne00;
-            s02 = ne01*s01;
-            s03 = ne02*s02;
-            is_src0_cont_2 = true;
-        }
-        src0_ptr = src0_alloc.get();
-    }
-
-    if (src1->type == compute_type) {
-        src1_ptr = (const cuda_t *) src1->data;
-    } else {
-        src1_alloc.alloc(anet_nelements(src1));
-
-        if (anet_is_contiguously_allocated(src1)) {
-            const auto convert_func = traits::convert(src1->type);
-            ANET_ASSERT(convert_func != nullptr);
-            convert_func(src1->data, src1_alloc.get(), anet_nelements(src1), main_stream);
-            const size_t src1_bs = anet_blck_size(src1->type);
-            s11 *= src1_bs;
-            s12 *= src1_bs;
-            s13 *= src1_bs;
-        } else {
-            const auto convert_func = traits::convert_nc(src1->type);
-            ANET_ASSERT(convert_func != nullptr);
-            convert_func(src1->data, src1_alloc.get(), ne10, ne11, ne12, ne13, s11, s12, s13, main_stream);
-            s11 = ne10;
-            s12 = ne11*s11;
-            s13 = ne12*s12;
-            is_src1_cont_2 = true;
-        }
-        src1_ptr = src1_alloc.get();
-    }
-
-    anet_cuda_pool_alloc<cuda_t> dst_temp(ctx.pool());
-    char * dst_ptr;
-    size_t nbd2 = dst->nb[2];
-    size_t nbd3 = dst->nb[3];
-
-    cublasComputeType_t cu_compute_type = traits::compute_type;
-    cudaDataType_t cu_data_type = traits::data_type;
-    cudaDataType_t cu_data_type_a = traits::data_type;
-    cudaDataType_t cu_data_type_b = traits::data_type;
-    const void * alpha = traits::get_alpha();
-    const void * beta = traits::get_beta();
-
-    const int cc = anet_cuda_info().devices[ctx.device].cc;
-    bool prefer_f32_output = false;
-    if (compute_type == ANET_TYPE_F16) {
-        prefer_f32_output = cc == ANET_CUDA_CC_VOLTA || ANET_CUDA_CC_IS_RDNA4(cc) || ANET_CUDA_CC_IS_CDNA(cc);
-    } else if (compute_type == ANET_TYPE_BF16) {
-        prefer_f32_output = !ANET_CUDA_CC_IS_RDNA3(cc) && !ANET_CUDA_CC_IS_CDNA(cc);
-    }
-
-    if (prefer_f32_output) {
-        dst_ptr = (char *) dst_ddf;
-        cu_compute_type = batched_mul_mat_traits<ANET_TYPE_F32>::compute_type;
-        cu_data_type = batched_mul_mat_traits<ANET_TYPE_F32>::data_type;
-        alpha = batched_mul_mat_traits<ANET_TYPE_F32>::get_alpha();
-        beta = batched_mul_mat_traits<ANET_TYPE_F32>::get_beta();
-    } else {
-        if constexpr (compute_type == ANET_TYPE_F32) {
-            dst_ptr = (char *) dst_ddf;  // Direct F32 output
-        } else {
-            dst_ptr = (char *) dst_temp.alloc(ne_dst);
-            nbd2 /= sizeof(float) / sizeof(cuda_t);
-            nbd3 /= sizeof(float) / sizeof(cuda_t);
-        }
-    }
-
-    ANET_ASSERT(ne12 % ne02 == 0);
-    ANET_ASSERT(ne13 % ne03 == 0);
-
-    // broadcast factors
-    const int64_t r2 = ne12/ne02;
-    const int64_t r3 = ne13/ne03;
-
-    // Theoretically cublasGemmStridedBatchedEx would always work, even for a single matrix.
-    // However, for some old NVIDIA and AMD GPUs the strided/Ex GEMM is much slower,
-    //     probably because the internal kernel selection logic is suboptimal.
-    if (compute_type == ANET_TYPE_F32 && ne12 == 1 && ne13 == 1) {
-        CUBLAS_CHECK(
-            cublasSgemm(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N,
-                    ne01, ne11, ne10,
-                    (const float *) alpha, (const float *) src0_ptr, s01,
-                                           (const float *) src1_ptr, s11,
-                    (const float *) beta,  (float       *)  dst_ptr, ne0));
-    } else if (ne12 == 1 && ne13 == 1) {
-        CUBLAS_CHECK(
-            cublasGemmEx(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N,
-                    ne01, ne11, ne10,
-                    alpha, src0_ptr, cu_data_type_a, s01,
-                           src1_ptr, cu_data_type_b, s11,
-                    beta,   dst_ptr, cu_data_type,   ne0,
-                    cu_compute_type,
-                    CUBLAS_GEMM_DEFAULT_TENSOR_OP));
-    } else if (r2 == 1 && r3 == 1 && is_src0_cont_2 && is_src1_cont_2) {
-        // with a [0, 2, 1, 3] perm. and ne02==1 the matrix strides need to be determined from dim 3:
-        const int64_t sma = ne02 == 1 ? s03 : s02;
-        const int64_t smb = ne12 == 1 ? s13 : s12;
-
-        // there is no broadcast and src0, src1 are contiguous across dims 2, 3
-        // use cublasGemmStridedBatchedEx
-        CUBLAS_CHECK(
-        cublasGemmStridedBatchedEx(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N,
-                ne01, ne11, ne10,
-                alpha, src0_ptr, cu_data_type_a, s01, sma,     // strideA
-                       src1_ptr, cu_data_type_b, s11, smb,     // strideB
-                beta,   dst_ptr, cu_data_type,   ne0, ne1*ne0, // strideC
-                ne12*ne13,
-                cu_compute_type,
-                CUBLAS_GEMM_DEFAULT_TENSOR_OP));
-    } else {
-        // use cublasGemmBatchedEx
-        const int64_t ne23 = ne12*ne13;
-
-        anet_cuda_pool_alloc<const void *> ptrs_src(ctx.pool(), 2*ne23);
-        anet_cuda_pool_alloc<      void *> ptrs_dst(ctx.pool(), 1*ne23);
-
-        const size_t src_type_size = sizeof(cuda_t);
-
-        const int threads_x = 16;
-        const int threads_y = 16;
-        const dim3 block_dims(threads_x, threads_y);
-
-        const dim3 grid_dims(
-            (ne13 + threads_x - 1) / threads_x,
-            (ne12 + threads_y - 1) / threads_y
-        );
-        k_compute_batched_ptrs<<<grid_dims, block_dims, 0, main_stream>>>(
-                src0_ptr, src1_ptr, dst_ptr,
-                ptrs_src.get(), ptrs_dst.get(),
-                ne12, ne13,
-                ne23,
-                s02*src_type_size, s03*src_type_size,
-                s12*src_type_size, s13*src_type_size,
-                nbd2, nbd3,
-                r2, r3);
-
-        CUDA_CHECK(cudaGetLastError());
-
-        CUBLAS_CHECK(
-        cublasGemmBatchedEx(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N,
-                ne01, ne11, ne10,
-                alpha, (const void **) (ptrs_src.get() + 0*ne23), cu_data_type_a, s01,
-                       (const void **) (ptrs_src.get() + 1*ne23), cu_data_type_b, s11,
-                beta,  (      void **) (ptrs_dst.get() + 0*ne23), cu_data_type,   ne0,
-                ne23,
-                cu_compute_type,
-                CUBLAS_GEMM_DEFAULT_TENSOR_OP));
-    }
-
-    // Convert output back to F32 if needed
-    if (cu_data_type != CUDA_R_32F) {
-        const to_fp32_cuda_t to_fp32_cuda = anet_get_to_fp32_cuda(traits::anet_type_val);
-        to_fp32_cuda(dst_temp.get(), dst_ddf, ne_dst, main_stream);
-    }
-}
-
-static void anet_cuda_mul_mat_cublas(anet_backend_cuda_context & ctx, const anet_tensor * src0, const anet_tensor * src1, anet_tensor * dst) {
-    anet_type compute_type = src0->type;
-    if (anet_is_quantized(compute_type)) {
-        compute_type = fast_fp16_hardware_available(anet_cuda_info().devices[ctx.device].cc) ? ANET_TYPE_F16 : ANET_TYPE_F32;
-    } else if (compute_type == ANET_TYPE_F16 && !fast_fp16_hardware_available(anet_cuda_info().devices[ctx.device].cc)) {
-        compute_type = ANET_TYPE_F32;
-    }
-    if (dst->op_params[0] == ANET_PREC_F32) {
-        compute_type = ANET_TYPE_F32;
-    }
-
-    const char * env_c = getenv("ANET_CUDA_CUBLAS_COMPUTE_TYPE");
-    if (env_c != nullptr) {
-        std::string env_cpp = env_c;
-        for (char & c : env_cpp) {
-            c = std::tolower(c);
-        }
-        if (env_cpp == "f32" || env_cpp == "fp32") {
-            compute_type = ANET_TYPE_F32;
-        } else if (env_cpp == "f16" || env_cpp == "fp16") {
-            compute_type = ANET_TYPE_F16;
-        } else if (env_cpp == "bf16") {
-            compute_type = ANET_TYPE_BF16;
-        } else if (env_cpp != "auto") {
-            ANET_LOG_WARN("%s: unknown value for ANET_CUDA_CUBLAS_COMPUTE_TYPE: %s", __func__, env_cpp.c_str());
-        }
-    }
-
-    switch (compute_type) {
-        case ANET_TYPE_F32:
-            anet_cuda_mul_mat_cublas_impl<ANET_TYPE_F32>(ctx, src0, src1, dst);
-            break;
-        case ANET_TYPE_BF16:
-            anet_cuda_mul_mat_cublas_impl<ANET_TYPE_BF16>(ctx, src0, src1, dst);
-            break;
-        case ANET_TYPE_F16:
-            anet_cuda_mul_mat_cublas_impl<ANET_TYPE_F16>(ctx, src0, src1, dst);
-            break;
-        default:
-            ANET_ABORT("fatal error");
-    }
-}
-
-static bool anet_cuda_should_fuse_mul_mat(const anet_tensor * ffn_up,
-                                          const anet_tensor * ffn_gate,
-                                          const anet_tensor * glu,
-                                          const anet_tensor * ffn_up_bias = nullptr,
-                                          const anet_tensor * ffn_gate_bias = nullptr,
-                                          const anet_tensor * ffn_up_scale = nullptr,
-                                          const anet_tensor * ffn_gate_scale = nullptr) {
-    const bool has_bias = ffn_up_bias != nullptr || ffn_gate_bias != nullptr;
-    const bool has_scale = ffn_up_scale != nullptr || ffn_gate_scale != nullptr;
-
-    if (has_bias && (!ffn_up_bias || !ffn_gate_bias)) {
-        return false;
-    }
-    if (has_scale && (!ffn_up_scale || !ffn_gate_scale)) {
-        return false;
-    }
-
-    const bool is_mul_mat     = ffn_up->op == ANET_OP_MUL_MAT     && ffn_gate->op == ANET_OP_MUL_MAT     && glu->op == ANET_OP_GLU;
-    const bool is_mul_mat_id  = ffn_up->op == ANET_OP_MUL_MAT_ID  && ffn_gate->op == ANET_OP_MUL_MAT_ID  && glu->op == ANET_OP_GLU;
-
-    ANET_ASSERT(ffn_up && ffn_gate && glu);
-
-    if (!is_mul_mat && !is_mul_mat_id) {
-        return false;
-    }
-
-    const anet_op expected_bias_op = is_mul_mat ? ANET_OP_ADD : ANET_OP_ADD_ID;
-    const anet_tensor * ffn_up_bias_src   = has_scale ? ffn_up_scale   : ffn_up;
-    const anet_tensor * ffn_gate_bias_src = has_scale ? ffn_gate_scale : ffn_gate;
-    const anet_tensor * ffn_up_out        = has_bias ? ffn_up_bias     : ffn_up_bias_src;
-    const anet_tensor * ffn_gate_out      = has_bias ? ffn_gate_bias   : ffn_gate_bias_src;
-
-    if (glu->src[0] != ffn_gate_out || glu->src[1] != ffn_up_out) {
-        return false;
-    }
-
-    if (has_scale) {
-        if (ffn_up_scale->op != ANET_OP_MUL || ffn_gate_scale->op != ANET_OP_MUL) {
-            return false;
-        }
-        const bool up_has_mm   = ffn_up_scale->src[0] == ffn_up || ffn_up_scale->src[1] == ffn_up;
-        const bool gate_has_mm = ffn_gate_scale->src[0] == ffn_gate || ffn_gate_scale->src[1] == ffn_gate;
-        if (!up_has_mm || !gate_has_mm) {
-            return false;
-        }
-    }
-
-    if (has_bias) {
-        if (ffn_up_bias->op != expected_bias_op || ffn_gate_bias->op != expected_bias_op) {
-            return false;
-        }
-
-        if (expected_bias_op == ANET_OP_ADD) {
-            const bool up_has_mul   = ffn_up_bias->src[0] == ffn_up_bias_src || ffn_up_bias->src[1] == ffn_up_bias_src;
-            const bool gate_has_mul = ffn_gate_bias->src[0] == ffn_gate_bias_src || ffn_gate_bias->src[1] == ffn_gate_bias_src;
-            if (!up_has_mul || !gate_has_mul) {
-                return false;
-            }
-        } else { // ANET_OP_ADD_ID
-            if (ffn_up_bias->src[0] != ffn_up_bias_src || ffn_gate_bias->src[0] != ffn_gate_bias_src) {
-                return false;
-            }
-            if (ffn_up_bias->src[2] != ffn_up->src[2] || ffn_gate_bias->src[2] != ffn_gate->src[2]) {
-                return false;
-            }
-        }
-    }
-
-    if (ffn_up->src[0]->type != ffn_gate->src[0]->type || !anet_are_same_shape(ffn_up->src[0], ffn_gate->src[0]) ||
-        !anet_are_same_stride(ffn_up->src[0], ffn_gate->src[0])) {
-        return false;
-    }
-
-    if (ffn_up->src[1] != ffn_gate->src[1]) {
-        return false;
-    }
-
-    if (is_mul_mat_id && ffn_up->src[2] != ffn_gate->src[2]) {
-        return false;
-    }
-
-    static constexpr std::array<anet_glu_op, 3> valid_glu_ops = { ANET_GLU_OP_SWIGLU, ANET_GLU_OP_GEGLU, ANET_GLU_OP_SWIGLU_OAI };
-
-    if (std::find(valid_glu_ops.begin(), valid_glu_ops.end(), anet_get_glu_op(glu)) == valid_glu_ops.end()) {
-        return false;
-    }
-
-    if (const bool swapped = anet_get_op_params_i32(glu, 1); swapped) {
-        return false;
-    }
-
-    return true;
-}
-
-static bool anet_cuda_should_fuse_mul_mat_vec_f(const anet_tensor * tensor) {
-    anet_tensor *       src0 = tensor->src[0];
-    anet_tensor *       src1 = tensor->src[1];
-    const anet_tensor * dst  = tensor;
-
-    const bool is_mul_mat_id = tensor->op == ANET_OP_MUL_MAT_ID;
-
-    bool use_mul_mat_vec_f =
-        (src0->type == ANET_TYPE_F32 || src0->type == ANET_TYPE_F16 || src0->type == ANET_TYPE_BF16) &&
-        src1->type == ANET_TYPE_F32 && dst->type == ANET_TYPE_F32;
-
-    const int cc      = anet_cuda_info().devices[anet_cuda_get_device()].cc;
-    use_mul_mat_vec_f = use_mul_mat_vec_f && anet_cuda_should_use_mmvf(src0->type, cc, src0->ne, src0->nb, is_mul_mat_id ? src1->ne[2] : src1->ne[1]);
-
-    //we only support fusion for ncols_dst = 1
-    if (tensor->op == ANET_OP_MUL_MAT && dst->ne[1] != 1) {
-        return false;
-    }
-
-    if (tensor->op == ANET_OP_MUL_MAT_ID && dst->ne[2] != 1) {
-        return false;
-    }
-
-
-    return use_mul_mat_vec_f;
-}
-
-static bool anet_cuda_should_fuse_mul_mat_vec_q(const anet_tensor * tensor) {
-    anet_tensor *       src0 = tensor->src[0];
-    anet_tensor *       src1 = tensor->src[1];
-    const anet_tensor * dst  = tensor;
-
-    const bool bad_padding_clear = anet_backend_buffer_get_usage(src0->buffer) == ANET_BACKEND_BUFFER_USAGE_COMPUTE &&
-                                   anet_nbytes(src0) != anet_backend_buffer_get_alloc_size(src0->buffer, src0) &&
-                                   src0->view_src;
-
-    bool use_mul_mat_vec_q = anet_is_quantized(src0->type) && !bad_padding_clear && src1->type == ANET_TYPE_F32 &&
-                             dst->type == ANET_TYPE_F32 && src1->ne[1] <= MMVQ_MAX_BATCH_SIZE;
-
-    // fusion is not universally faster on Pascal
-    const int cc = anet_cuda_info().devices[anet_cuda_get_device()].cc;
-    if (cc <= ANET_CUDA_CC_PASCAL) {
-        return false;
-    }
-    //we only support fusion for ncols_dst = 1
-    if (tensor->op == ANET_OP_MUL_MAT && dst->ne[1] != 1) {
-        return false;
-    }
-
-    if (tensor->op == ANET_OP_MUL_MAT_ID && dst->ne[2] != 1) {
-        return false;
-    }
-
-    return use_mul_mat_vec_q;
-}
-
-static void anet_cuda_mul_mat(anet_backend_cuda_context & ctx, const anet_tensor * src0, const anet_tensor * src1, anet_tensor * dst) {
-    ANET_TENSOR_BINARY_OP_LOCALS
-
-    const int32_t hint = anet_get_op_params_i32(dst, 1);
-    if (hint == ANET_HINT_SRC0_IS_HADAMARD && anet_cuda_op_fwht(ctx, src1, dst)) {
-        return;
-    }
-
-    // If src0 is a temporary compute buffer it may have some padding that needs to be cleared for mul_mat_vec_q or mul_mat_q.
-    // But if src0 is also a view of another tensor then this cannot be done safely because it may overwrite valid tensor data.
-    // Therefore, in such cases use cuBLAS.
-    const bool bad_padding_clear = anet_backend_buffer_get_usage(src0->buffer) == ANET_BACKEND_BUFFER_USAGE_COMPUTE
-        && anet_nbytes(src0) != anet_backend_buffer_get_alloc_size(src0->buffer, src0) && src0->view_src;
-    if (bad_padding_clear || src1->type != ANET_TYPE_F32 || dst->type != ANET_TYPE_F32) {
-        anet_cuda_mul_mat_cublas(ctx, src0, src1, dst);
-        return;
-    }
-
-    const int cc        = anet_cuda_info().devices[ctx.device].cc;
-    const int warp_size = anet_cuda_info().devices[ctx.device].warp_size;
-
-    if (anet_cuda_should_use_mmvf(src0->type, cc, src0->ne, src0->nb, ne11)) {
-        // The custom F16 vector kernel can be used over batched cuBLAS GEMM.
-        // But this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
-        anet_cuda_mul_mat_vec_f(ctx, src0, src1, nullptr, dst);
-        return;
-    }
-    // A transposed vector can still use MMVQ (i.e. ne01 == 1)
-    if (ne01 == 1 && ne11 > MMVF_MAX_BATCH_SIZE && ne2 == 1 && ne3 == 1
-            && src0->type == ANET_TYPE_F32
-            && anet_is_contiguous(src0) && anet_is_contiguous(src1) && anet_is_contiguous(dst)
-            && anet_cuda_should_use_mmvf(src1->type, cc, src1->ne, src1->nb, /*ne11 =*/ 1)) {
-        anet_tensor dst_vec = *dst;
-        dst_vec.ne[0] = ne11;
-        dst_vec.ne[1] = 1;
-        dst_vec.nb[1] = dst_vec.nb[0]*ne11;
-        dst_vec.nb[2] = dst_vec.nb[1];
-        dst_vec.nb[3] = dst_vec.nb[1];
-        anet_cuda_mul_mat_vec_f(ctx, src1, src0, nullptr, &dst_vec);
-        return;
-    }
-    if (anet_cuda_should_use_mmf(src0->type, cc, warp_size, src0->ne, src0->nb, ne11, /*mul_mat_id =*/ false)) {
-        anet_cuda_mul_mat_f(ctx, src0, src1, nullptr, dst);
-        return;
-    }
-    if (anet_cuda_should_use_mmvq(src0->type, cc, ne11)) {
-        anet_cuda_mul_mat_vec_q(ctx, src0, src1, nullptr, dst);
-        return;
-    }
-    if (anet_cuda_should_use_mmq(src0->type, cc, ne11, /*n_experts =*/ 0)) {
-        anet_cuda_mul_mat_q(ctx, src0, src1, nullptr, dst);
-        return;
-    }
-    anet_cuda_mul_mat_cublas(ctx, src0, src1, dst);
-}
-
-static void anet_cuda_mul_mat_id(anet_backend_cuda_context & ctx, anet_tensor * dst) {
-    const anet_tensor * src0 = dst->src[0];
-    const anet_tensor * src1 = dst->src[1];
-    const anet_tensor * ids  = dst->src[2];
-
-    ANET_ASSERT(src1->type == ANET_TYPE_F32);
-    ANET_ASSERT(dst->type  == ANET_TYPE_F32);
-
-    ANET_TENSOR_BINARY_OP_LOCALS
-
-    const int cc = anet_cuda_info().devices[anet_cuda_get_device()].cc;
-
-    // [TAG_MUL_MAT_ID_CUDA_GRAPHS]
-    if (src1->type == ANET_TYPE_F32 && dst->type == ANET_TYPE_F32) {
-        static_assert(MMVQ_MAX_BATCH_SIZE == MMVF_MAX_BATCH_SIZE);
-        if (ne2 <= MMVQ_MAX_BATCH_SIZE) {
-            if (anet_is_quantized(src0->type)) {
-                const int mmvq_mmid_max = get_mmvq_mmid_max_batch(src0->type, cc);
-                if (ne2 <= mmvq_mmid_max) {
-                    anet_cuda_mul_mat_vec_q(ctx, src0, src1, ids, dst);
-                    return;
-                }
-            } else {
-                if (ANET_CUDA_CC_IS_AMD(cc)) {
-                    anet_cuda_mul_mat_vec_f(ctx, src0, src1, ids, dst);
-                    return;
-                }
-            }
-        }
-
-        if (anet_cuda_should_use_mmq(src0->type, cc, ne12, /*n_experts=*/ne02)) {
-            anet_cuda_mul_mat_q(ctx, src0, src1, ids, dst);
-            return;
-        }
-
-        if (anet_cuda_should_use_mmf(src0->type, cc, WARP_SIZE, src0->ne, src0->nb, src1->ne[2], /*mul_mat_id=*/true)) {
-            anet_cuda_mul_mat_f(ctx, src0, src1, ids, dst);
-            return;
-        }
-    }
-
-    // note: this path should not be reached when recording CUDA graphs, because it requires stream synchronization
-    // TODO: add asserts to verify this. should work with CUDA, HIP, etc.
-    cudaStream_t stream = ctx.stream();
-
-    ANET_ASSERT(nb12 % nb11 == 0);
-    ANET_ASSERT(nb2  % nb1  == 0);
-
-    const anet_type type_src1_sorted = (src0->type == ANET_TYPE_F16 && !fast_fp16_hardware_available(cc))
-        || anet_is_quantized(src0->type) ? ANET_TYPE_F32 : src0->type;
-    const anet_type type_dst_sorted  = ANET_TYPE_F32;
-    const size_t ts_src1_sorted = anet_type_size(type_src1_sorted);
-    const size_t ts_dst_sorted  = anet_type_size(type_dst_sorted);
-
-    const int64_t n_expert_used = ids->ne[0];
-    const int64_t ne_get_rows = ne12 * n_expert_used;
-
-    std::vector<int32_t> ids_to_sorted_host;
-    ids_to_sorted_host.reserve(2*ne_get_rows);
-    std::vector<int32_t> ids_from_sorted_host(ne_get_rows);
-
-    anet_cuda_pool_alloc<int32_t> ids_buf_dev(ctx.pool(), 2*ne_get_rows);
-
-    std::vector<int32_t> tokens_per_expert(ne02);
-
-    anet_cuda_pool_alloc<char> src1_sorted(ctx.pool(), ne12*n_expert_used*ne10*ts_src1_sorted);
-    anet_cuda_pool_alloc<char>  dst_sorted(ctx.pool(), ne2 *n_expert_used* ne0*ts_dst_sorted);
-
-    std::vector<char> ids_host(anet_nbytes(ids));
-    CUDA_CHECK(cudaMemcpyAsync(ids_host.data(), ids->data, anet_nbytes(ids), cudaMemcpyDeviceToHost, stream));
-    CUDA_CHECK(cudaStreamSynchronize(stream));
-
-    for (int64_t i02 = 0; i02 < ne02; ++i02) { // expert matrices
-        for (int64_t i12 = 0; i12 < ne12; ++i12) { // tokens
-            for (int64_t iex = 0; iex < n_expert_used; ++iex) {
-                const int32_t expert_to_use = *(const int32_t *)(ids_host.data() + i12*ids->nb[1] + iex*ids->nb[0]);
-                assert(expert_to_use >= 0 && expert_to_use < ne02);
-                if (expert_to_use == i02) {
-                    ids_from_sorted_host[i12*n_expert_used + iex] = ids_to_sorted_host.size();
-                    ids_to_sorted_host.push_back(i12*ne11 + iex % ne11);
-                    tokens_per_expert[i02]++;
-                    break;
-                }
-            }
-        }
-    }
-    ANET_ASSERT(ids_to_sorted_host.size() == size_t(ne_get_rows));
-
-    ids_to_sorted_host.insert(ids_to_sorted_host.end(), ids_from_sorted_host.begin(), ids_from_sorted_host.end());
-
-    CUDA_CHECK(cudaMemcpyAsync(ids_buf_dev.ptr, ids_to_sorted_host.data(), 2*ne_get_rows*sizeof(int32_t), cudaMemcpyHostToDevice, stream));
-    CUDA_CHECK(cudaStreamSynchronize(stream));
-
-    const int32_t * ids_to_sorted   = ids_buf_dev.ptr + 0*ne_get_rows;
-    const int32_t * ids_from_sorted = ids_buf_dev.ptr + 1*ne_get_rows;
-
-    get_rows_cuda(src1->data, src1->type, ids_to_sorted, src1_sorted.ptr, type_src1_sorted,
-        ne10, nb11, nb12, nb13,
-        ne_get_rows, 1, 1, sizeof(int32_t), ne_get_rows*sizeof(int32_t), ne_get_rows*sizeof(int32_t),
-        ne10*ts_src1_sorted, ne_get_rows*ne10*ts_src1_sorted, ne_get_rows*ne10*ts_src1_sorted, stream);
-    CUDA_CHECK(cudaGetLastError());
-
-    char * src1_data_cur = (char *) src1_sorted.ptr;
-    char *  dst_data_cur = (char *)  dst_sorted.ptr;
-    for (int64_t i02 = 0; i02 < ne02; ++i02) {
-        if (tokens_per_expert[i02] == 0) {
-            continue;
-        }
-
-        anet_tensor src0_slice = *src0;
-        src0_slice.ne[2]    = 1;
-        src0_slice.nb[3]    = src0_slice.nb[2];
-        src0_slice.op       = ANET_OP_VIEW;
-        src0_slice.view_src = dst->src[0]; // non-const pointer to src0
-        src0_slice.data     = (char *) src0->data + i02*nb02;
-
-        anet_tensor src1_slice;
-        memset(&src1_slice, 0, sizeof(src1_slice));
-        src1_slice.buffer = src1->buffer;
-        src1_slice.type   = type_src1_sorted;
-        src1_slice.ne[0]  = ne10;
-        src1_slice.ne[1]  = tokens_per_expert[i02];
-        src1_slice.ne[2]  = 1;
-        src1_slice.ne[3]  = 1;
-        src1_slice.nb[0]  = ts_src1_sorted;
-        src1_slice.nb[1]  = src1_slice.ne[0] * src1_slice.nb[0];
-        src1_slice.nb[2]  = src1_slice.ne[1] * src1_slice.nb[1];
-        src1_slice.nb[3]  = src1_slice.ne[2] * src1_slice.nb[2];
-        src1_slice.data   = src1_data_cur;
-
-        anet_tensor dst_slice;
-        memset(&dst_slice, 0, sizeof(dst_slice));
-        dst_slice.buffer = dst->buffer;
-        dst_slice.type   = type_dst_sorted;
-        dst_slice.ne[0]  = ne0;
-        dst_slice.ne[1]  = tokens_per_expert[i02];
-        dst_slice.ne[2]  = 1;
-        dst_slice.ne[3]  = 1;
-        dst_slice.nb[0]  = ts_dst_sorted;
-        dst_slice.nb[1]  = dst_slice.ne[0] * dst_slice.nb[0];
-        dst_slice.nb[2]  = dst_slice.ne[1] * dst_slice.nb[1];
-        dst_slice.nb[3]  = dst_slice.ne[2] * dst_slice.nb[2];
-        dst_slice.data   = dst_data_cur;
-
-        anet_cuda_mul_mat(ctx, &src0_slice, &src1_slice, &dst_slice);
-        CUDA_CHECK(cudaGetLastError());
-
-        src1_data_cur += src1_slice.nb[2];
-        dst_data_cur  +=  dst_slice.nb[2];
-    }
-
-    get_rows_cuda(dst_sorted.ptr, type_dst_sorted, ids_from_sorted, dst->data, dst->type,
-        ne0, ne0*ts_dst_sorted, ne_get_rows*ne0*ts_dst_sorted, ne_get_rows*ne0*ts_dst_sorted,
-        ne_get_rows, 1, 1, sizeof(int32_t), ne_get_rows*sizeof(int32_t), ne_get_rows*sizeof(int32_t),
-        nb1, nb2, nb3, stream);
-}
 
 static bool anet_cuda_compute_forward(anet_backend_cuda_context & ctx, struct anet_tensor * dst) {
     switch (dst->op) {
@@ -2057,7 +2052,6 @@ static bool anet_cuda_compute_forward(anet_backend_cuda_context & ctx, struct an
             anet_cuda_dup(ctx, dst);
             break;
         case ANET_OP_ADD:
-        case ANET_OP_ADD1: // TODO: more efficient implementation
             anet_cuda_op_add(ctx, dst);
             break;
         case ANET_OP_ADD_ID:
@@ -2167,6 +2161,9 @@ static bool anet_cuda_compute_forward(anet_backend_cuda_context & ctx, struct an
                 case ANET_GLU_OP_GEGLU_QUICK:
                     anet_cuda_op_geglu_quick(ctx, dst);
                     break;
+                case ANET_GLU_OP_SWIGLU_CLAMP:
+                    anet_cuda_op_swiglu_clamp(ctx, dst);
+                    break;
                 default:
                     return false;
             }
@@ -2211,10 +2208,8 @@ static bool anet_cuda_compute_forward(anet_backend_cuda_context & ctx, struct an
             anet_cuda_op_rms_norm_back(ctx, dst);
             break;
         case ANET_OP_MUL_MAT:
-            anet_cuda_mul_mat(ctx, dst->src[0], dst->src[1], dst);
-            break;
         case ANET_OP_MUL_MAT_ID:
-            anet_cuda_mul_mat_id(ctx, dst);
+            anet_cuda_op_mul_mat(ctx, dst);
             break;
         case ANET_OP_OUT_PROD:
             anet_cuda_out_prod(ctx, dst);
@@ -2249,9 +2244,6 @@ static bool anet_cuda_compute_forward(anet_backend_cuda_context & ctx, struct an
         case ANET_OP_DIAG:
             anet_cuda_op_diag(ctx, dst);
             break;
-        case ANET_OP_DIAG_MASK_INF:
-            anet_cuda_op_diag_mask_inf(ctx, dst);
-            break;
         case ANET_OP_SOFT_MAX:
             anet_cuda_op_soft_max(ctx, dst);
             break;
@@ -2276,6 +2268,9 @@ static bool anet_cuda_compute_forward(anet_backend_cuda_context & ctx, struct an
         case ANET_OP_CONV_2D:
             anet_cuda_op_conv2d(ctx, dst);
             break;
+        case ANET_OP_CONV_3D:
+            anet_cuda_op_conv3d(ctx, dst);
+            break;
         case ANET_OP_CONV_2D_DW:
             anet_cuda_op_conv2d_dw(ctx, dst);
             break;
@@ -2290,6 +2285,9 @@ static bool anet_cuda_compute_forward(anet_backend_cuda_context & ctx, struct an
             break;
         case ANET_OP_POOL_2D:
             anet_cuda_op_pool2d(ctx, dst);
+            break;
+        case ANET_OP_POOL_1D:
+            anet_cuda_op_pool1d(ctx, dst);
             break;
         case ANET_OP_SUM:
             anet_cuda_op_sum(ctx, dst);
@@ -2360,8 +2358,19 @@ static bool anet_cuda_compute_forward(anet_backend_cuda_context & ctx, struct an
         case ANET_OP_FILL:
             anet_cuda_op_fill(ctx, dst);
             break;
+        case ANET_OP_SLEEP:
+            anet_cuda_op_sleep(ctx, dst);
+            break;
         case ANET_OP_LIGHTNING_INDEXER:
             anet_cuda_lightning_indexer(ctx, dst);
+            break;
+        case ANET_OP_TOP_K_MASK:
+            anet_cuda_op_top_k_mask(ctx, dst);
+            break;
+        case ANET_OP_CUSTOM:
+            if (!anet_cuda_op_internal(ctx, dst)) {
+                return false;
+            }
             break;
         default:
             return false;
@@ -2460,6 +2469,14 @@ static bool anet_backend_cuda_cpy_tensor_async(anet_backend_t backend_src, anet_
     }
 
     if (backend_src != backend_dst) {
+        // the copy runs on the src stream, so it must wait for the work queued on the dst stream that still reads dst
+        if (!cuda_ctx_dst->copy_event) {
+            anet_cuda_set_device(cuda_ctx_dst->device);
+            CUDA_CHECK(cudaEventCreateWithFlags(&cuda_ctx_dst->copy_event, cudaEventDisableTiming));
+        }
+        CUDA_CHECK(cudaEventRecord(cuda_ctx_dst->copy_event, cuda_ctx_dst->stream()));
+        CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx_src->stream(), cuda_ctx_dst->copy_event, 0));
+
         // copy on src stream
         // compare the backing physical devices: distinct virtual devices may share one physical GPU,
         // in which case a same-device copy (not a peer copy) is required
@@ -2495,17 +2512,19 @@ static bool anet_backend_cuda_cpy_tensor_async(anet_backend_t backend_src, anet_
 static void anet_backend_cuda_synchronize(anet_backend_t backend) {
     anet_backend_cuda_context * cuda_ctx = (anet_backend_cuda_context *)backend->context;
 
+    anet_cuda_internal_async_serve(*cuda_ctx);
+
     CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
 
     ANET_UNUSED(backend);
 }
 
-static bool anet_cuda_is_view_or_noop(const anet_tensor * t) {
-    return anet_is_empty(t) || t->op == ANET_OP_RESHAPE || t->op == ANET_OP_TRANSPOSE ||
-           t->op == ANET_OP_VIEW || t->op == ANET_OP_PERMUTE || t->op == ANET_OP_NONE;
+#ifdef USE_CUDA_GRAPH
+static bool anet_cuda_graph_debug_enabled() {
+    static const bool enabled = anet_cuda_env_flag("ANET_CUDA_GRAPH_DEBUG");
+    return enabled;
 }
 
-#ifdef USE_CUDA_GRAPH
 static bool anet_cuda_graph_check_compability(anet_cgraph * cgraph) {
 
     bool use_cuda_graph = true;
@@ -2521,14 +2540,12 @@ static bool anet_cuda_graph_check_compability(anet_cgraph * cgraph) {
         // [TAG_MUL_MAT_ID_CUDA_GRAPHS]
         if (node->op == ANET_OP_MUL_MAT_ID) {
             const int cc = anet_cuda_info().devices[anet_cuda_get_device()].cc;
-            const int mmvq_mmid_max = get_mmvq_mmid_max_batch(node->src[0]->type, cc);
-            if (!anet_is_quantized(node->src[0]->type) || node->ne[2] > mmvq_mmid_max) {
-                // under these conditions, the mul_mat_id operation will need to synchronize the stream, so we cannot use CUDA graphs
-                // TODO: figure out a way to enable for larger batch sizes, without hurting performance
+            if (anet_cuda_mul_mat_id_needs_sync(node, cc)) {
+                // the mul_mat_id fallback path synchronizes the stream, so we cannot use CUDA graphs
                 use_cuda_graph = false;
-#ifndef NDEBUG
-                ANET_LOG_DEBUG("%s: disabling CUDA graphs due to unsupported node type\n", __func__);
-#endif
+                if (anet_cuda_graph_debug_enabled()) {
+                    ANET_LOG_DEBUG("%s: disabling CUDA graphs due to unsupported node type\n", __func__);
+                }
             }
         }
 
@@ -2552,7 +2569,9 @@ static bool anet_cuda_graph_update_required(anet_backend_cuda_context * cuda_ctx
 
     if (cgraph->uid != 0 &&
         cgraph->uid == graph->uid) {
-        ANET_LOG_DEBUG("CUDA Graph id %zu reused\n", cgraph->uid);
+        if (anet_cuda_graph_debug_enabled()) {
+            ANET_LOG_DEBUG("CUDA Graph id %zu reused\n", cgraph->uid);
+        }
         ANET_ASSERT((int)graph->node_props.size() == cgraph->n_nodes);
         return false;
     }
@@ -2568,6 +2587,11 @@ static bool anet_cuda_graph_update_required(anet_backend_cuda_context * cuda_ctx
     for (int i = 0; i < cgraph->n_nodes; i++) {
         anet_cuda_graph::node_properties prop = {};
         memcpy(&prop.node, cgraph->nodes[i], sizeof(anet_tensor));
+
+        // [TAG_CONVERT_SCRATCH] the scratch is not a src of any node, but the captured kernels use its data
+        if (const anet_tensor * scratch = anet_cuda_convert_scratch(cgraph->nodes[i])) {
+            prop.extra_data = scratch->data;
+        }
 
         for (int j = 0; j < ANET_MAX_SRC; ++j) {
             if (cgraph->nodes[i]->src[j]) {
@@ -2586,1297 +2610,106 @@ static bool anet_cuda_graph_update_required(anet_backend_cuda_context * cuda_ctx
     return res;
 }
 
-static void anet_cuda_graph_update_executable(anet_backend_cuda_context * cuda_ctx, const void * graph_key) {
-    anet_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
+#ifdef USE_CUDA_GRAPH_CLUSTER_CHECK
+static std::vector<anet_cuda_graph_cluster> anet_cuda_graph_get_clusters(cudaGraph_t cuda_graph, int device) {
+    std::vector<anet_cuda_graph_cluster> clusters;
+    // TODO: upper bound once fixed in the CUDA runtime
+    if (anet_cuda_info().runtime_version < 11080 || anet_cuda_info().devices[device].cc < ANET_CUDA_CC_HOPPER) {
+        return clusters;
+    }
+    size_t n_nodes = 0;
+    CUDA_CHECK(cudaGraphGetNodes(cuda_graph, nullptr, &n_nodes));
+    std::vector<cudaGraphNode_t> nodes(n_nodes);
+    CUDA_CHECK(cudaGraphGetNodes(cuda_graph, nodes.data(), &n_nodes));
+    for (size_t i = 0; i < n_nodes; ++i) {
+        cudaGraphNodeType type;
+        CUDA_CHECK(cudaGraphNodeGetType(nodes[i], &type));
+        if (type != cudaGraphNodeTypeKernel) {
+            continue;
+        }
+        cudaLaunchAttributeValue val = {};
+        CUDA_CHECK(cudaGraphKernelNodeGetAttribute(nodes[i], cudaLaunchAttributeClusterDimension, &val));
+        if (val.clusterDim.x * val.clusterDim.y * val.clusterDim.z > 1) {
+            clusters.push_back({ i, val.clusterDim.x, val.clusterDim.y, val.clusterDim.z });
+        }
+    }
+    return clusters;
+}
+#endif // USE_CUDA_GRAPH_CLUSTER_CHECK
+
+static void anet_cuda_graph_update_executable(anet_cuda_graph_instance & instance, cudaGraph_t cuda_graph, int device) {
+#ifdef USE_CUDA_GRAPH_CLUSTER_CHECK
+    std::vector<anet_cuda_graph_cluster> clusters = anet_cuda_graph_get_clusters(cuda_graph, device);
+    if (instance.clusters != clusters) {
+        if (anet_cuda_graph_debug_enabled()) {
+            ANET_LOG_DEBUG("%s: cluster dims changed, re-instantiating CUDA graph\n", __func__);
+        }
+        CUDA_CHECK(cudaGraphExecDestroy(instance));
+        CUDA_CHECK(cudaGraphInstantiate(&instance.handle, cuda_graph, nullptr, nullptr, 0));
+        instance.clusters = std::move(clusters);
+        return;
+    }
+#else
+    ANET_UNUSED(device);
+#endif // USE_CUDA_GRAPH_CLUSTER_CHECK
 
 #if CUDART_VERSION >= 12000
     cudaGraphExecUpdateResultInfo result_info;
-    cudaError_t stat = cudaGraphExecUpdate(graph->instance, graph->graph, &result_info);
+    cudaError_t stat = cudaGraphExecUpdate(instance, cuda_graph, &result_info);
 #else
     cudaGraphNode_t errorNode;
     cudaGraphExecUpdateResult result_info;
-    cudaError_t stat = cudaGraphExecUpdate(graph->instance, graph->graph, &errorNode, &result_info);
+    cudaError_t stat = cudaGraphExecUpdate(instance, cuda_graph, &errorNode, &result_info);
 #endif // CUDART_VERSION >= 12000
 
     if (stat == cudaErrorGraphExecUpdateFailure) {
-#ifndef NDEBUG
-        ANET_LOG_DEBUG("%s: CUDA graph update failed\n", __func__);
-#endif
+        if (anet_cuda_graph_debug_enabled()) {
+            ANET_LOG_DEBUG("%s: CUDA graph update failed\n", __func__);
+        }
 
         // The pre-existing graph exec cannot be updated due to violated constraints
         // so instead clear error and re-instantiate
         (void)cudaGetLastError();
-        CUDA_CHECK(cudaGraphExecDestroy(graph->instance));
-        graph->instance = nullptr;
-        CUDA_CHECK(cudaGraphInstantiate(&graph->instance, graph->graph, NULL, NULL, 0));
+        CUDA_CHECK(cudaGraphExecDestroy(instance));
+        instance.handle = nullptr;
+        CUDA_CHECK(cudaGraphInstantiate(&instance.handle, cuda_graph, nullptr, nullptr, 0));
     } else {
         ANET_ASSERT(stat == cudaSuccess);
     }
 }
+
+// number of anet nodes per CUDA graph chunk, 0 captures the whole anet graph as one CUDA graph
+static int anet_cuda_graph_chunk_size() {
+    static const int chunk_size = [] {
+        const char * env = getenv("ANET_CUDA_GRAPH_CHUNK_SIZE");
+        return env != nullptr ? atoi(env) : 512;
+    }();
+    return chunk_size;
+}
+
+// end the capture of chunk `idx`, update or create its executable and launch it
+static void anet_cuda_graph_launch_chunk(anet_backend_cuda_context * cuda_ctx, anet_cuda_graph * graph, size_t idx) {
+    cudaGraph_t cuda_graph = nullptr;
+    CUDA_CHECK(cudaStreamEndCapture(cuda_ctx->stream(), &cuda_graph));
+
+    if (idx < graph->instances.size()) {
+        anet_cuda_graph_update_executable(graph->instances[idx], cuda_graph, cuda_ctx->device);
+    } else {
+        ANET_ASSERT(idx == graph->instances.size());
+        graph->instances.emplace_back();
+        CUDA_CHECK(cudaGraphInstantiate(&graph->instances[idx].handle, cuda_graph, nullptr, nullptr, 0));
+#ifdef USE_CUDA_GRAPH_CLUSTER_CHECK
+        graph->instances[idx].clusters = anet_cuda_graph_get_clusters(cuda_graph, cuda_ctx->device);
+#endif // USE_CUDA_GRAPH_CLUSTER_CHECK
+    }
+    CUDA_CHECK(cudaGraphDestroy(cuda_graph));
+
+    CUDA_CHECK(cudaGraphLaunch(graph->instances[idx], cuda_ctx->stream()));
+
+    // the next chunk is instantiated after the host calls of this one: the runtime does not instantiate a graph while a host function waits
+    anet_cuda_internal_async_serve(*cuda_ctx);
+}
 #endif // USE_CUDA_GRAPH
-
-static bool anet_cuda_should_fuse_rope_set_rows(const anet_tensor * rope,
-                                                const anet_tensor * view,
-                                                const anet_tensor * set_rows) {
-
-    if (rope->op != ANET_OP_ROPE || view->op != ANET_OP_VIEW || set_rows->op != ANET_OP_SET_ROWS) {
-        return false;
-    }
-    // ne3 not tested
-    if (rope->src[0]->ne[3] != 1) {
-        return false;
-    }
-
-    if (set_rows->type != ANET_TYPE_F32 && set_rows->type != ANET_TYPE_F16) {
-        return false;
-    }
-
-    if (set_rows->src[1]->type != ANET_TYPE_I64) {
-        return false;
-    }
-
-    // The view should flatten two dims of rope into one dim
-    if (!anet_is_contiguous(view) || view->ne[0] != rope->ne[0] * rope->ne[1]) {
-        return false;
-    }
-
-    // Only norm/neox shaders have the fusion code
-    const int mode = ((const int32_t *) rope->op_params)[2];
-    if (mode != ANET_ROPE_TYPE_NORMAL && mode != ANET_ROPE_TYPE_NEOX) {
-        return false;
-    }
-
-    return true;
-}
-
-// match gated_delta_net + the strided cpy that scatters its state snapshots into the cache
-// (slot i -> rollback group i, slot 0 newest), so the kernel can write them and skip the cpy.
-static int anet_cuda_try_gdn_cache_fusion(
-        const anet_cgraph * cgraph, int node_idx, anet_cuda_gated_delta_net_fused_cache & fused_state_cpy) {
-    const anet_tensor * gdn = cgraph->nodes[node_idx];
-    // the kernel skips the snapshot tail, so the gdn output must not be a graph output
-    if (gdn->op != ANET_OP_GATED_DELTA_NET || gdn->type != ANET_TYPE_F32 ||
-        (gdn->flags & ANET_TENSOR_FLAG_OUTPUT)) {
-        return 0;
-    }
-
-    const anet_tensor * src_v     = gdn->src[2];
-    const int64_t       S_v       = src_v->ne[0];
-    const int64_t       H         = src_v->ne[1];
-    const int64_t       n_tokens  = src_v->ne[2];
-    const int64_t       n_seqs    = src_v->ne[3];
-    const int64_t       D         = S_v * S_v * H;
-    const int64_t       K         = anet_get_op_params_i32(gdn, 0); // snapshot slot count
-    const int64_t       n_written = std::min<int64_t>(n_tokens, K); // newest n_written slots are written
-
-    // snapshot tail starts right after the attention scores
-    const size_t tail_off = anet_row_size(ANET_TYPE_F32, S_v * H * n_tokens * n_seqs);
-
-    // snapshot cpy is the first real node after the gdn (skip views/no-ops)
-    const anet_tensor * cpy  = nullptr;
-    int                 skip = 0;
-    for (int j = node_idx + 1; j < cgraph->n_nodes && cpy == nullptr; ++j) {
-        const anet_tensor * n = cgraph->nodes[j];
-        if (anet_cuda_is_view_or_noop(n)) {
-            continue;
-        }
-        if (n->op != ANET_OP_CPY || (n->flags & ANET_TENSOR_FLAG_OUTPUT)) {
-            return 0;
-        }
-        cpy  = n;
-        skip = j - node_idx;
-    }
-    if (cpy == nullptr) {
-        return 0;
-    }
-
-    const anet_tensor * src = cpy->src[0]; // view of the gdn snapshot tail
-    const anet_tensor * dst = cpy->src[1]; // cache view the kernel writes to
-
-    // src must be this gdn's snapshot tail (contiguous, at the tail offset)
-    if (src->op != ANET_OP_VIEW || src->view_src != gdn || src->view_offs != tail_off ||
-        !anet_is_contiguous(src)) {
-        return 0;
-    }
-
-    // dst is the [D, n_seqs, n_written] cache view; require nb[1] == D (the per-seq stride the kernel
-    // assumes). anet_cpy pins src to the same element count.
-    const std::array<int64_t, ANET_MAX_DIMS> expected_ne = { D, n_seqs, n_written, 1 };
-    if (dst->op != ANET_OP_VIEW || dst->type != ANET_TYPE_F32 || dst->data == nullptr ||
-        !std::equal(expected_ne.begin(), expected_ne.end(), dst->ne) ||
-        dst->nb[0] != anet_type_size(ANET_TYPE_F32) || dst->nb[1] != (size_t) anet_row_size(ANET_TYPE_F32, D)) {
-        return 0;
-    }
-
-    fused_state_cpy.data        = (float *) dst->data; // rollback group 0 (newest)
-    fused_state_cpy.slot_stride = K > 1 ? (int64_t) (dst->nb[2] / sizeof(float)) : 0;
-    return skip;
-}
-
-static bool anet_cuda_topk_moe_fusion(const struct anet_cgraph * cgraph, int node_idx, anet_cuda_topk_moe_args & args) {
-    args.sigmoid         = false;
-    args.sqrt_softplus   = false;
-    args.softmax         = false;
-    args.delayed_softmax = false;
-    args.prob_bias       = false;
-    args.norm            = false;
-
-    const int      n_nodes = cgraph->n_nodes;
-    anet_tensor ** nodes   = cgraph->nodes;
-
-    if (nodes[node_idx]->op == ANET_OP_SOFT_MAX) {
-        args.softmax = true;
-    }
-
-    if (nodes[node_idx]->op == ANET_OP_UNARY) {
-        const anet_unary_op unary_op = anet_get_unary_op(nodes[node_idx]);
-        if (unary_op == ANET_UNARY_OP_SIGMOID) {
-            args.sigmoid = true;
-        } else if (unary_op == ANET_UNARY_OP_SOFTPLUS && node_idx + 1 < n_nodes &&
-                   nodes[node_idx + 1]->op == ANET_OP_SQRT && nodes[node_idx + 1]->src[0] == nodes[node_idx]) {
-            // sqrt(softplus(x)) scoring (DeepSeek-V4)
-            args.sqrt_softplus = true;
-            node_idx++;
-        } else {
-            return false;
-        }
-    }
-
-    if (nodes[node_idx]->op == ANET_OP_ARGSORT) {
-        args.delayed_softmax = true;
-    }
-
-    node_idx++;
-
-    if (args.sigmoid || args.sqrt_softplus || args.softmax) {
-        // SOFTMAX -> RESHAPE
-        if (node_idx >= n_nodes || nodes[node_idx]->op != ANET_OP_RESHAPE ||
-                nodes[node_idx]->src[0] != nodes[node_idx - 1]) {
-            return false;
-        }
-        anet_tensor * probs_reshaped = nodes[node_idx];
-        node_idx++;
-
-        if (node_idx >= n_nodes) {
-            return false;
-        }
-
-        // src of bias add is the unreshaped probs (-2 instead of -1)
-        if (nodes[node_idx]->op == ANET_OP_ADD && nodes[node_idx]->src[0] == nodes[node_idx - 2]) {
-            args.prob_bias = true;
-            node_idx++;
-        }
-        // RESHAPE/ADD -> ARGSORT
-        if (node_idx >= n_nodes || nodes[node_idx]->op != ANET_OP_ARGSORT) {
-            return false;
-        }
-
-        if (args.prob_bias && nodes[node_idx]->src[0] != nodes[node_idx - 1]) {
-            return false;
-        } else if (!args.prob_bias && nodes[node_idx]->src[0] != nodes[node_idx - 2]) {
-            return false;
-        }
-
-        node_idx++;
-
-        // ARGSORT-> VIEW
-        if (node_idx >= n_nodes || nodes[node_idx]->op != ANET_OP_VIEW ||
-                nodes[node_idx]->src[0] != nodes[node_idx - 1]) {
-            return false;
-        }
-        node_idx++;
-
-        if (node_idx >= n_nodes || nodes[node_idx]->op != ANET_OP_GET_ROWS) {
-            return false;
-        }
-
-        // GET_ROWS
-        if (nodes[node_idx]->src[0] != probs_reshaped || nodes[node_idx]->src[1] != nodes[node_idx - 1]) {
-            return false;
-        }
-        node_idx++;
-    } else if (args.delayed_softmax) {
-        if (node_idx - 2 < 0) {
-            return false;
-        }
-        anet_tensor * probs_reshaped = nodes[node_idx - 2];
-
-        // VIEW->ARGSORT
-        if (node_idx >= n_nodes || nodes[node_idx]->op != ANET_OP_VIEW ||
-            nodes[node_idx]->src[0] != nodes[node_idx - 1]) {
-            return false;
-        }
-        node_idx++;
-
-        // GET_ROWS
-        if (node_idx >= n_nodes || nodes[node_idx]->src[1] != nodes[node_idx - 1] ||
-                nodes[node_idx]->src[0] != probs_reshaped) {
-            return false;
-        }
-        node_idx++;
-
-        static const std::vector<anet_op> remaining_ops = { ANET_OP_RESHAPE, ANET_OP_SOFT_MAX, ANET_OP_RESHAPE };
-
-        for (const anet_op op : remaining_ops) {
-            if (node_idx >= n_nodes || nodes[node_idx]->op != op || nodes[node_idx]->src[0] != nodes[node_idx - 1]) {
-                return false;
-            }
-            node_idx++;
-        }
-    }
-
-    // At this point we can check for norm + scale. Everything is now at least valid till the norm
-    if (node_idx >= n_nodes) {
-        return true;
-    }
-
-    if (nodes[node_idx]->op == ANET_OP_RESHAPE) {
-        //check RESHAPE->SUM_ROWS->CLAMP->DIV->RESHAPE
-        static const std::vector<anet_op> norm_ops = { ANET_OP_RESHAPE, ANET_OP_SUM_ROWS, ANET_OP_CLAMP };
-
-        args.norm = true;
-        for (const anet_op op : norm_ops) {
-            if (nodes[node_idx]->op == op && nodes[node_idx]->src[0] == nodes[node_idx - 1]) {
-                node_idx++;
-            } else {
-                args.norm = false;
-                return true;
-            }
-        }
-
-        // DIV <- CLAMP, RESHAPE
-        if (nodes[node_idx]->op != ANET_OP_DIV || nodes[node_idx]->src[1] != nodes[node_idx - 1] ||
-            nodes[node_idx]->src[0] != nodes[node_idx - 3]) {
-            args.norm = false;
-            return true;
-        }
-        node_idx++;
-
-        if (nodes[node_idx]->op != ANET_OP_RESHAPE || nodes[node_idx]->src[0] != nodes[node_idx - 1]) {
-            args.norm = false;
-            return true;
-        }
-
-        node_idx++;
-    }
-
-    if (nodes[node_idx]->op == ANET_OP_SCALE && nodes[node_idx]->src[0] == nodes[node_idx - 1]) {
-        args.scale = true;
-    }
-
-    return true;
-}
-
-// returns whether the write (out) nodes overwrite the read nodes in operation
-static bool anet_cuda_check_fusion_memory_ranges(const anet_cgraph * cgraph,
-                                                 const int           node_idx,
-                                                 const int           node_count,
-                                                 const int *         out_nodes,
-                                                 const int           out_count,
-                                                 const bool          is_topk_moe = false) {
-    auto nodes_overlap = [&](const anet_tensor * a, const anet_tensor * b) {
-        const int64_t a_start = (int64_t) a->data;
-        const int64_t a_end   = a_start + anet_backend_buft_get_alloc_size(a->buffer->buft, a);
-
-        const int64_t b_start = (int64_t) b->data;
-        const int64_t b_end   = b_start + anet_backend_buft_get_alloc_size(b->buffer->buft, b);
-
-        if ((b_start <= a_start && a_start < b_end) || (a_start <= b_start && b_start < a_end)) {
-            return true;
-        }
-
-        return false;
-    };
-
-    bool is_ok = true;
-    // exception for topk-moe, as each row is read entirely before writing
-    if (anet_nrows(cgraph->nodes[node_idx]) == 1 && is_topk_moe) {
-        return true;
-    }
-
-    for (int i = 0; i < out_count; ++i) {
-        const anet_tensor * dst = cgraph->nodes[out_nodes[i]];
-
-        for (int j = node_idx; j < node_idx + node_count; ++j) {
-            // Loop over all srcs of all nodes in the fusion. If the src overlaps
-            // the destination and the src is not an intermediate node that's being
-            // elided, then disable fusion.
-
-            for (int src_idx = 0; src_idx < ANET_MAX_SRC; ++src_idx) {
-                const anet_tensor * src = cgraph->nodes[j]->src[src_idx];
-
-                if (!src || src->op == ANET_OP_NONE) {
-                    continue;
-                }
-
-                if (nodes_overlap(dst, src)) {
-                    bool found = false;
-
-                    for (int k = node_idx; k < j; ++k) {
-                        if (cgraph->nodes[k] == src) {
-                            found = true;
-                            break;
-                        }
-                    }
-
-                    if (!found) {
-                        is_ok = false;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    return is_ok;
-}
-
-
-static bool anet_cuda_can_fuse(const struct anet_cgraph *                cgraph,
-                               int                                       node_idx,
-                               std::initializer_list<enum anet_op>       ops,
-                               std::initializer_list<enum anet_unary_op> unary_ops) {
-#ifndef NDEBUG
-    const size_t num_unary = std::count(ops.begin(), ops.end(), ANET_OP_UNARY);
-    ANET_ASSERT(unary_ops.size() == num_unary);
-#endif
-
-    const auto is_equal = [](const std::initializer_list<enum anet_op> & list1,
-                             const std::initializer_list<enum anet_op> & list2) {
-        return std::equal(list1.begin(), list1.end(), list2.begin(), list2.end());
-    };
-
-    std::initializer_list<enum anet_op> mul_mat_bias_glu_ops    = { ANET_OP_MUL_MAT,    ANET_OP_ADD,    ANET_OP_MUL_MAT,    ANET_OP_ADD,    ANET_OP_GLU };
-    std::initializer_list<enum anet_op> mul_mat_id_bias_glu_ops = { ANET_OP_MUL_MAT_ID, ANET_OP_ADD_ID, ANET_OP_MUL_MAT_ID, ANET_OP_ADD_ID, ANET_OP_GLU };
-
-    std::initializer_list<enum anet_op> mul_mat_id_glu_ops = { ANET_OP_MUL_MAT_ID, ANET_OP_MUL_MAT_ID, ANET_OP_GLU };
-    std::initializer_list<enum anet_op> mul_mat_glu_ops    = { ANET_OP_MUL_MAT,    ANET_OP_MUL_MAT,    ANET_OP_GLU };
-
-    if ((is_equal(mul_mat_bias_glu_ops, ops) || is_equal(mul_mat_id_bias_glu_ops, ops)) &&
-        anet_can_fuse_subgraph(cgraph, node_idx, ops, { node_idx + 4 })) {
-        const anet_tensor * ffn_gate      = cgraph->nodes[node_idx];
-        const anet_tensor * ffn_gate_bias = cgraph->nodes[node_idx + 1];
-        const anet_tensor * ffn_up        = cgraph->nodes[node_idx + 2];
-        const anet_tensor * ffn_up_bias   = cgraph->nodes[node_idx + 3];
-        const anet_tensor * glu           = cgraph->nodes[node_idx + 4];
-
-        if (anet_cuda_should_fuse_mul_mat(ffn_up, ffn_gate, glu, ffn_up_bias, ffn_gate_bias)) {
-            int out_nodes[] = { node_idx + 4 };
-            return anet_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1);
-        }
-    }
-
-    if ((is_equal(mul_mat_id_glu_ops, ops) || is_equal(mul_mat_glu_ops, ops)) &&
-        anet_can_fuse_subgraph(cgraph, node_idx, ops, { node_idx + 2 })) {
-        const anet_tensor * ffn_gate = cgraph->nodes[node_idx];
-        const anet_tensor * ffn_up   = cgraph->nodes[node_idx + 1];
-        const anet_tensor * glu      = cgraph->nodes[node_idx + 2];
-
-        if (anet_cuda_should_fuse_mul_mat(ffn_up, ffn_gate, glu)) {
-            int out_nodes[] = { node_idx + 2 };
-            return anet_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1);
-        }
-    }
-
-    std::initializer_list<enum anet_op> rope_set_rows_ops = { ANET_OP_ROPE, ANET_OP_VIEW, ANET_OP_SET_ROWS };
-
-    if (is_equal(rope_set_rows_ops, ops) && anet_can_fuse_subgraph(cgraph, node_idx, ops, { node_idx + 2 })) {
-        const anet_tensor * rope     = cgraph->nodes[node_idx];
-        const anet_tensor * view     = cgraph->nodes[node_idx + 1];
-        const anet_tensor * set_rows = cgraph->nodes[node_idx + 2];
-
-        if (anet_cuda_should_fuse_rope_set_rows(rope, view, set_rows)) {
-            return true;
-        }
-    }
-
-    if (!anet_can_fuse(cgraph, node_idx, ops)) {
-        return false;
-    }
-
-    if ((ops.size() == 2 || ops.size() == 3) && ops.begin()[0] == ANET_OP_RMS_NORM && ops.begin()[1] == ANET_OP_MUL) {
-        const anet_tensor *rms_norm = cgraph->nodes[node_idx];
-        const anet_tensor *mul      = cgraph->nodes[node_idx+1];
-        const anet_tensor *add      = nullptr;
-
-        if (ops.size() == 3 && ops.begin()[2] == ANET_OP_ADD) {
-            add = cgraph->nodes[node_idx+2];
-        }
-
-        ANET_ASSERT(rms_norm->src[0]->type == ANET_TYPE_F32);
-        ANET_ASSERT(rms_norm->type == ANET_TYPE_F32);
-
-        //rms norm only supports F32
-        if (mul->src[0]->type != ANET_TYPE_F32 ||
-            mul->src[1]->type != ANET_TYPE_F32 ||
-            mul->type != ANET_TYPE_F32) {
-            return false;
-        }
-
-        if (add && (add->src[0]->type != ANET_TYPE_F32 ||
-            add->src[1]->type != ANET_TYPE_F32 ||
-            add->type != ANET_TYPE_F32) ) {
-            return false;
-        }
-
-        //if rms norm is the B operand, then we don't handle broadcast
-        if (rms_norm == mul->src[1] && !anet_are_same_shape(mul->src[0], rms_norm)) {
-            return false;
-        }
-
-        //rms_norm kernel assumes contiguous rows
-        if (!anet_is_contiguous_rows(mul->src[0]) || !anet_is_contiguous_rows(mul->src[1])) {
-            return false;
-        }
-
-        if (add && (!anet_is_contiguous(add->src[0]) || !anet_is_contiguous_rows(add->src[1]))) {
-            return false;
-        }
-
-        return true;
-    }
-
-    if (ops.size() == 2 && ops.begin()[0] == ANET_OP_SSM_CONV && ops.begin()[1] == ANET_OP_UNARY
-     && unary_ops.size() == 1 && unary_ops.begin()[0] == ANET_UNARY_OP_SILU) {
-        const anet_tensor * ssm_conv = cgraph->nodes[node_idx];
-        const anet_tensor * silu     = cgraph->nodes[node_idx+1];
-        if (anet_get_unary_op(silu) != unary_ops.begin()[0]) {
-            return false;
-        }
-
-        if (ssm_conv->type != ANET_TYPE_F32 || silu->type != ANET_TYPE_F32) {
-            return false;
-        }
-
-        return true;
-    }
-
-    if (ops.size() == 3 && ops.begin()[0] == ANET_OP_SSM_CONV && ops.begin()[1] == ANET_OP_ADD
-     && ops.begin()[2] == ANET_OP_UNARY && unary_ops.size() == 1 && unary_ops.begin()[0] == ANET_UNARY_OP_SILU) {
-        const anet_tensor * ssm_conv = cgraph->nodes[node_idx];
-        const anet_tensor * add      = cgraph->nodes[node_idx+1];
-        const anet_tensor * silu     = cgraph->nodes[node_idx+2];
-        if (anet_get_unary_op(silu) != unary_ops.begin()[0]) {
-            return false;
-        }
-
-        if (ssm_conv->type != ANET_TYPE_F32 || add->type != ANET_TYPE_F32 || silu->type != ANET_TYPE_F32) {
-            return false;
-        }
-
-        // ADD must consume ssm_conv's output and broadcast a 1-D channel-wise bias.
-        const anet_tensor * bias = (add->src[0] == ssm_conv) ? add->src[1] : add->src[0];
-        if (bias->type != ANET_TYPE_F32 || !anet_is_contiguous(bias)) {
-            return false;
-        }
-        if (anet_nelements(bias) != ssm_conv->ne[0] || bias->ne[0] != ssm_conv->ne[0]) {
-            return false;
-        }
-
-        return true;
-    }
-
-    if (ops.size() == 2 && ops.begin()[0] == ANET_OP_UNARY && ops.begin()[1] == ANET_OP_MUL
-     && unary_ops.size() == 1 && (unary_ops.begin()[0] == ANET_UNARY_OP_SILU || unary_ops.begin()[0] == ANET_UNARY_OP_SIGMOID || unary_ops.begin()[0] == ANET_UNARY_OP_SOFTPLUS)) {
-        const anet_tensor * unary = cgraph->nodes[node_idx];
-        const anet_tensor * mul   = cgraph->nodes[node_idx+1];
-
-        if (anet_get_unary_op(unary) != unary_ops.begin()[0]) {
-            return false;
-        }
-
-        if (unary->type != ANET_TYPE_F32 && unary->type != ANET_TYPE_F16) {
-            return false;
-        }
-
-        if (unary->type != mul->type) {
-            return false;
-        }
-
-        const anet_tensor * other = (mul->src[0] == unary) ? mul->src[1] : mul->src[0];
-        if (other->type != unary->type) {
-            return false;
-        }
-        if (!anet_is_contiguous_1(other) || !anet_is_contiguous_1(unary->src[0]) || !anet_are_same_shape(other, unary)) {
-            return false;
-        }
-
-        return true;
-    }
-
-    if (ops.size() == 2 && ops.begin()[0] == ANET_OP_UNARY && ops.begin()[1] == ANET_OP_SQR
-     && unary_ops.size() == 1 && unary_ops.begin()[0] == ANET_UNARY_OP_RELU) {
-        const anet_tensor * unary = cgraph->nodes[node_idx];
-        const anet_tensor * sqr   = cgraph->nodes[node_idx+1];
-
-        if (anet_get_unary_op(unary) != ANET_UNARY_OP_RELU) {
-            return false;
-        }
-
-        if (unary->type != ANET_TYPE_F32 && unary->type != ANET_TYPE_F16) {
-            return false;
-        }
-
-        if (unary->type != sqr->type) {
-            return false;
-        }
-
-        if (!anet_is_contiguous(unary->src[0])) {
-            return false;
-        }
-
-        return true;
-    }
-
-    if (ops.size() == 3 && ops.begin()[0] == ANET_OP_SCALE && ops.begin()[1] == ANET_OP_UNARY && ops.begin()[2] == ANET_OP_SCALE
-     && unary_ops.size() == 1 && unary_ops.begin()[0] == ANET_UNARY_OP_TANH) {
-        const anet_tensor *scale  = cgraph->nodes[node_idx];
-        const anet_tensor *tanh   = cgraph->nodes[node_idx+1];
-        const anet_tensor *scale2 = cgraph->nodes[node_idx+2];
-
-        ANET_ASSERT(scale->src[0]->type == ANET_TYPE_F32);
-        ANET_ASSERT(scale->type == ANET_TYPE_F32);
-
-        if (anet_get_unary_op(tanh) != ANET_UNARY_OP_TANH) {
-            return false;
-        }
-
-        // Check for bias
-        if (anet_get_op_params_f32(scale, 1) != 0.0f || anet_get_op_params_f32(scale2, 1) != 0.0f) {
-            return false;
-        }
-
-        return true;
-    }
-
-    return false;
-}
-
-// try and fuse nodes and return the number of nodes to skip
-static int anet_cuda_try_fuse(anet_backend_cuda_context * cuda_ctx, anet_cgraph * cgraph, int i) {
-
-    static bool disable_fusion = getenv("ANET_CUDA_DISABLE_FUSION") != nullptr && std::atoi(getenv("ANET_CUDA_DISABLE_FUSION"));
-    if (disable_fusion) {
-        return 0;
-    }
-
-    anet_tensor * node = cgraph->nodes[i];
-
-    // gated_delta_net -> cpy: scatter recurrent-state snapshots into the cache
-    if (node->op == ANET_OP_GATED_DELTA_NET) {
-        anet_cuda_gated_delta_net_fused_cache fused_state_cpy;
-        const int nodes_to_skip = anet_cuda_try_gdn_cache_fusion(cgraph, i, fused_state_cpy);
-        if (nodes_to_skip > 0) {
-#ifdef ANET_CUDA_DEBUG
-            ANET_LOG_INFO("%s: fused gated_delta_net snapshot copies for %s (skipped %d nodes)\n",
-                          __func__, node->name, nodes_to_skip);
-#endif
-            anet_cuda_op_gated_delta_net_fused_cache(*cuda_ctx, node, fused_state_cpy);
-            return nodes_to_skip;
-        }
-    }
-
-    //topk-moe
-    if (cgraph->nodes[i]->op == ANET_OP_UNARY || cgraph->nodes[i]->op == ANET_OP_SOFT_MAX ||
-            cgraph->nodes[i]->op == ANET_OP_ARGSORT) {
-        anet_cuda_topk_moe_args args;
-        const bool              can_fuse = anet_cuda_topk_moe_fusion(cgraph, i, args);
-        std::vector<anet_op>    ops;
-
-        if (can_fuse) {
-            const anet_tensor * logits  = node->src[0];
-            anet_tensor *       weights = nullptr;
-            anet_tensor *       ids     = nullptr;
-            const anet_tensor * bias    = nullptr;
-            const anet_tensor * clamp   = nullptr;
-            const anet_tensor * scale   = nullptr;
-
-            if (!args.delayed_softmax) {
-                int out_nodes[2];  // nodes which can't be elided
-
-                if (args.sigmoid) {
-                    ops.insert(ops.end(), { ANET_OP_UNARY });
-                } else if (args.sqrt_softplus) {
-                    ops.insert(ops.end(), { ANET_OP_UNARY, ANET_OP_SQRT });
-                } else {
-                    ops.insert(ops.end(), { ANET_OP_SOFT_MAX });
-                }
-                const int i_probs = i + (int) ops.size() - 1;  // last node of the gating activation
-
-                if (args.prob_bias) {
-                    bias = cgraph->nodes[i_probs + 2]->src[1];
-                    ops.insert(ops.end(), { ANET_OP_RESHAPE, ANET_OP_ADD, ANET_OP_ARGSORT, ANET_OP_VIEW,
-                                            ANET_OP_GET_ROWS });
-                    out_nodes[0] = i_probs + 4;
-                } else {
-                    ops.insert(ops.end(), { ANET_OP_RESHAPE, ANET_OP_ARGSORT, ANET_OP_VIEW, ANET_OP_GET_ROWS });
-                    out_nodes[0] = i_probs + 3;
-                }
-                ids = cgraph->nodes[out_nodes[0]];
-
-                if (args.norm) {
-                    ops.insert(ops.end(),
-                               { ANET_OP_RESHAPE, ANET_OP_SUM_ROWS, ANET_OP_CLAMP, ANET_OP_DIV, ANET_OP_RESHAPE });
-                    clamp = cgraph->nodes[i + ops.size() - 3];
-                }
-                if (args.scale) {
-                    ops.insert(ops.end(), { ANET_OP_SCALE });
-                    scale = cgraph->nodes[i + ops.size() - 1];
-                }
-
-                weights      = cgraph->nodes[i + ops.size() - 1];
-                out_nodes[1] = i + ops.size() - 1;
-
-                if (anet_can_fuse_subgraph(cgraph, i, ops.size(), ops.data(), out_nodes, 2) &&
-                        anet_cuda_should_use_topk_moe(node, logits, weights, ids) &&
-                        anet_cuda_check_fusion_memory_ranges(cgraph, i, ops.size(), out_nodes, 2, /*is_topk_moe=*/true)) {
-                    anet_cuda_op_topk_moe(*cuda_ctx, logits, weights, ids, clamp, scale, bias, args);
-                    return ops.size() - 1;
-                }
-            } else if (!args.norm && !args.prob_bias) {
-                //special case gpt-oss, no norm, no bias.
-                ops.insert(ops.end(), { ANET_OP_ARGSORT, ANET_OP_VIEW, ANET_OP_GET_ROWS, ANET_OP_RESHAPE,
-                                        ANET_OP_SOFT_MAX, ANET_OP_RESHAPE });
-                weights                     = cgraph->nodes[i + 5];
-                ids                         = cgraph->nodes[i + 1];
-                const anet_tensor * softmax = cgraph->nodes[i + 4];
-
-                int out_nodes[2] = { i + 1, i + 5 };
-                if (anet_can_fuse_subgraph(cgraph, i, ops.size(), ops.data(), out_nodes, 2) &&
-                        anet_cuda_should_use_topk_moe(softmax, logits, weights, ids) &&
-                        anet_cuda_check_fusion_memory_ranges(cgraph, i, ops.size(), out_nodes, 2, /*is_topk_moe=*/true)) {
-                    anet_cuda_op_topk_moe(*cuda_ctx, logits, weights, ids, clamp, scale, bias, args);
-                    return ops.size() - 1;
-                }
-            }
-        }
-    }
-
-    //RoPE + view + set-rows
-    if (anet_cuda_can_fuse(cgraph, i, { ANET_OP_ROPE, ANET_OP_VIEW, ANET_OP_SET_ROWS }, {})) {
-        anet_tensor * rope     = cgraph->nodes[i];
-        anet_tensor * set_rows = cgraph->nodes[i + 2];
-
-        anet_cuda_op_rope_fused(*cuda_ctx, rope, set_rows);
-        return 2;
-    }
-
-    // Snake activation: y = x + sin(a*x)^2 * inv_b
-    // Naive 5-op decomposition emitted by frontends: mul -> sin -> sqr -> mul -> add
-    if (anet_can_fuse_subgraph(cgraph, i,
-            { ANET_OP_MUL, ANET_OP_SIN, ANET_OP_SQR, ANET_OP_MUL, ANET_OP_ADD },
-            { i + 4 })) {
-        const anet_tensor * mul0 = cgraph->nodes[i];
-        const anet_tensor * sqr  = cgraph->nodes[i + 2];
-        const anet_tensor * mul1 = cgraph->nodes[i + 3];
-        anet_tensor *       add  = cgraph->nodes[i + 4];
-
-        // x carries the full activation shape, a is the broadcast operand
-        const anet_tensor * x = anet_are_same_shape(mul0, mul0->src[0]) ? mul0->src[0] : mul0->src[1];
-        const anet_tensor * a = (x == mul0->src[0]) ? mul0->src[1] : mul0->src[0];
-
-        // mul1 reads sqr and inv_b in either operand order
-        const anet_tensor * inv_b = (mul1->src[0] == sqr) ? mul1->src[1] : mul1->src[0];
-
-        // closure check: the trailing add must read the same x as the leading mul
-        const anet_tensor * x_in_add = (add->src[0] == mul1) ? add->src[1] : add->src[0];
-
-        // Kernel iterates over total = T * C, so x and add must be 2D and
-        // a / inv_b must collapse to [1, C, 1, 1]. Higher dims are not handled.
-        const bool dim_ok   = (x->ne[2]   == 1 && x->ne[3]   == 1) &&
-                              (add->ne[2] == 1 && add->ne[3] == 1) &&
-                              (a->ne[2]   == 1 && a->ne[3]   == 1);
-        const bool shape_ok = anet_are_same_shape(a, inv_b) && a->ne[0] == 1 && a->ne[1] == x->ne[1];
-
-        // x is in the supported whitelist and every chain intermediate shares
-        // x's type. launch_snake reads a and inv_b as const float *, so they
-        // stay F32.
-        const anet_tensor * sin1 = cgraph->nodes[i + 1];
-        const bool types_ok = (x->type == ANET_TYPE_F32 || x->type == ANET_TYPE_F16 || x->type == ANET_TYPE_BF16) &&
-                              (a->type    == ANET_TYPE_F32) && (inv_b->type == ANET_TYPE_F32) &&
-                              (mul0->type == x->type) && (sin1->type  == x->type) &&
-                              (sqr->type  == x->type) && (mul1->type  == x->type) &&
-                              (add->type  == x->type);
-
-        // kernel reads x[idx] and a[c] / inv_b[c] linearly, so every operand is contiguous
-        const bool contig_ok = anet_is_contiguous(x) && anet_is_contiguous(add) &&
-                               anet_is_contiguous(a) && anet_is_contiguous(inv_b);
-
-        if (types_ok && shape_ok && dim_ok && contig_ok && x_in_add == x) {
-            anet_cuda_op_snake_fused(*cuda_ctx, x, a, inv_b, add);
-            return 4;
-        }
-    }
-
-    // multi-(add or mul)
-    if (node->op == ANET_OP_ADD || node->op == ANET_OP_MUL) {
-        int     n_fuse = 0;
-        anet_op ops[8];
-        std::fill(ops, ops + 8, node->op);
-
-        for (; n_fuse <= 6; ++n_fuse) {
-            if (!anet_can_fuse(cgraph, i + n_fuse, ops + n_fuse, 2)) {
-                break;
-            }
-            if (cgraph->nodes[i + n_fuse] != cgraph->nodes[i + n_fuse + 1]->src[0]) {
-                break;
-            }
-            if (!anet_are_same_layout(cgraph->nodes[i + n_fuse]->src[1], cgraph->nodes[i + n_fuse + 1]->src[1])) {
-                break;
-            }
-        }
-
-        n_fuse++;
-
-        if (n_fuse > 1) {
-            anet_tensor fused_node;
-            memcpy(&fused_node, node, sizeof(anet_tensor));
-            for (int j = 0; j < n_fuse - 1; ++j) {
-                fused_node.src[j + 2] = cgraph->nodes[i + j + 1]->src[1];
-            }
-            fused_node.data = cgraph->nodes[i + n_fuse - 1]->data;
-            if (node->op == ANET_OP_ADD) {
-                anet_cuda_op_fused_add(*cuda_ctx, &fused_node, n_fuse);
-            } else {
-                anet_cuda_op_fused_mul(*cuda_ctx, &fused_node, n_fuse);
-            }
-            return n_fuse - 1;
-        }
-    }
-
-    bool fused_mul_mat_vec = false;
-    int  fused_node_count  = 0;
-
-    auto get_mul_mat_scale = [](const anet_tensor * scale_node, const anet_tensor * mm_node) -> const anet_tensor * {
-        const bool scale_lhs_mm = scale_node->src[0] == mm_node;
-        const bool scale_rhs_mm = scale_node->src[1] == mm_node;
-        if (!scale_lhs_mm && !scale_rhs_mm) {
-            return nullptr;
-        }
-
-        const anet_tensor * scale = scale_lhs_mm ? scale_node->src[1] : scale_node->src[0];
-        if (mm_node->src[0]->type != ANET_TYPE_NVFP4 || scale_node->type != ANET_TYPE_F32 ||
-                scale->type != ANET_TYPE_F32 || !anet_is_contiguous(scale) || anet_nelements(scale) != 1 ||
-                !anet_are_same_shape(scale_node, mm_node)) {
-            return nullptr;
-        }
-
-        return scale;
-    };
-
-    auto get_mul_mat_id_scale = [](const anet_tensor * reshape, const anet_tensor * repeat, const anet_tensor * getrows,
-            const anet_tensor * scale_node, const anet_tensor * mm_node) -> const anet_tensor * {
-        if (repeat->src[0] != reshape || getrows->src[0] != repeat || getrows->src[1] != mm_node->src[2]) {
-            return nullptr;
-        }
-        if (!((scale_node->src[0] == mm_node && scale_node->src[1] == getrows) ||
-                (scale_node->src[0] == getrows && scale_node->src[1] == mm_node))) {
-            return nullptr;
-        }
-
-        const anet_tensor * scale = reshape->src[0];
-        if (mm_node->src[0]->type != ANET_TYPE_NVFP4 || scale_node->type != ANET_TYPE_F32 ||
-                scale->type != ANET_TYPE_F32 || !anet_is_contiguous(scale) || anet_nelements(scale) != mm_node->src[0]->ne[2] ||
-                !anet_are_same_shape(scale_node, mm_node)) {
-            return nullptr;
-        }
-
-        return scale;
-    };
-
-    auto get_bias_tensor = [](const anet_tensor * bias_node, const anet_tensor * mul_node, anet_op op_bias) -> const anet_tensor * {
-        if (op_bias == ANET_OP_ADD) {
-            if (bias_node->src[0] == mul_node) {
-                return bias_node->src[1];
-            }
-            if (bias_node->src[1] == mul_node) {
-                return bias_node->src[0];
-            }
-            return nullptr;
-        }
-        ANET_ASSERT(op_bias == ANET_OP_ADD_ID);
-        ANET_ASSERT(bias_node->src[0] == mul_node);
-        return bias_node->src[1];
-    };
-
-    // gate + glu + up, with optional scale/bias on both lanes.
-    for (anet_op op : { ANET_OP_MUL_MAT, ANET_OP_MUL_MAT_ID }) {
-        const anet_op bias_op = op == ANET_OP_MUL_MAT ? ANET_OP_ADD : ANET_OP_ADD_ID;
-
-        if (op == ANET_OP_MUL_MAT) {
-            for (const bool with_bias : { false, true }) {
-                const int gate_idx       = i;
-                const int gate_scale_idx = i + 1;
-                const int gate_bias_idx  = with_bias ? i + 2 : -1;
-                const int up_idx         = with_bias ? i + 3 : i + 2;
-                const int up_scale_idx   = up_idx + 1;
-                const int up_bias_idx    = with_bias ? up_idx + 2 : -1;
-                const int glu_idx        = with_bias ? up_idx + 3 : up_idx + 2;
-
-                const int out_nodes[] = { glu_idx };
-                anet_op ops[7];
-                if (with_bias) {
-                    ops[0] = op;
-                    ops[1] = ANET_OP_MUL;
-                    ops[2] = bias_op;
-                    ops[3] = op;
-                    ops[4] = ANET_OP_MUL;
-                    ops[5] = bias_op;
-                    ops[6] = ANET_OP_GLU;
-                } else {
-                    ops[0] = op;
-                    ops[1] = ANET_OP_MUL;
-                    ops[2] = op;
-                    ops[3] = ANET_OP_MUL;
-                    ops[4] = ANET_OP_GLU;
-                }
-                const int n_ops = with_bias ? 7 : 5;
-
-                if (!anet_can_fuse_subgraph(cgraph, i, n_ops, ops, out_nodes, 1) ||
-                        !anet_cuda_check_fusion_memory_ranges(cgraph, i, n_ops, out_nodes, 1)) {
-                    continue;
-                }
-
-                anet_tensor * gate_n       = cgraph->nodes[gate_idx];
-                anet_tensor * gate_scale_n = cgraph->nodes[gate_scale_idx];
-                anet_tensor * gate_out_n   = with_bias ? cgraph->nodes[gate_bias_idx] : gate_scale_n;
-                anet_tensor * up_n         = cgraph->nodes[up_idx];
-                anet_tensor * up_scale_n   = cgraph->nodes[up_scale_idx];
-                anet_tensor * up_out_n     = with_bias ? cgraph->nodes[up_bias_idx] : up_scale_n;
-                const anet_tensor * glu = cgraph->nodes[glu_idx];
-
-                if (!anet_cuda_should_fuse_mul_mat(up_n, gate_n, glu,
-                        with_bias ? up_out_n : nullptr, with_bias ? gate_out_n : nullptr, up_scale_n, gate_scale_n)) {
-                    continue;
-                }
-
-                const anet_tensor * gate_scale = get_mul_mat_scale(gate_scale_n, gate_n);
-                const anet_tensor * up_scale   = get_mul_mat_scale(up_scale_n, up_n);
-                if (!gate_scale || !up_scale) {
-                    continue;
-                }
-
-                const anet_tensor * up_bias   = with_bias ? get_bias_tensor(up_out_n, up_scale_n, bias_op) : nullptr;
-                const anet_tensor * gate_bias = with_bias ? get_bias_tensor(gate_out_n, gate_scale_n, bias_op) : nullptr;
-                if (with_bias && (!anet_are_same_shape(gate_out_n->src[0], gate_out_n->src[1]) ||
-                        !anet_are_same_shape(up_out_n->src[0], up_out_n->src[1]))) {
-                    continue;
-                }
-
-                const anet_tensor * src0 = up_n->src[0];
-                const anet_tensor * src1 = up_n->src[1];
-                const anet_tensor * ids  = up_n->src[2];
-
-                anet_cuda_mm_fusion_args_host fusion_data{};
-                fusion_data.gate       = gate_n->src[0];
-                fusion_data.x_bias     = up_bias;
-                fusion_data.gate_bias  = gate_bias;
-                fusion_data.x_scale    = up_scale;
-                fusion_data.gate_scale = gate_scale;
-                fusion_data.glu_op     = anet_get_glu_op(glu);
-
-                if (anet_cuda_should_fuse_mul_mat_vec_q(up_n)) {
-                    anet_cuda_mul_mat_vec_q(*cuda_ctx, src0, src1, ids, cgraph->nodes[glu_idx], &fusion_data);
-                    fused_mul_mat_vec = true;
-                    fused_node_count  = n_ops;
-                    break;
-                }
-            }
-
-            if (fused_mul_mat_vec) {
-                break;
-            }
-        } else {
-            for (const bool with_bias : { false, true }) {
-                const int gate_idx       = i;
-                const int gate_scale_idx = i + 4;
-                const int gate_bias_idx  = with_bias ? i + 5 : -1;
-                const int up_idx         = with_bias ? i + 6 : i + 5;
-                const int up_scale_idx   = up_idx + 4;
-                const int up_bias_idx    = with_bias ? up_idx + 5 : -1;
-                const int glu_idx        = with_bias ? up_idx + 6 : up_idx + 5;
-
-                const int out_nodes[] = { glu_idx };
-                anet_op ops[13];
-                if (with_bias) {
-                    ops[0]  = op;
-                    ops[1]  = ANET_OP_RESHAPE;
-                    ops[2]  = ANET_OP_REPEAT;
-                    ops[3]  = ANET_OP_GET_ROWS;
-                    ops[4]  = ANET_OP_MUL;
-                    ops[5]  = bias_op;
-                    ops[6]  = op;
-                    ops[7]  = ANET_OP_RESHAPE;
-                    ops[8]  = ANET_OP_REPEAT;
-                    ops[9]  = ANET_OP_GET_ROWS;
-                    ops[10] = ANET_OP_MUL;
-                    ops[11] = bias_op;
-                    ops[12] = ANET_OP_GLU;
-                } else {
-                    ops[0]  = op;
-                    ops[1]  = ANET_OP_RESHAPE;
-                    ops[2]  = ANET_OP_REPEAT;
-                    ops[3]  = ANET_OP_GET_ROWS;
-                    ops[4]  = ANET_OP_MUL;
-                    ops[5]  = op;
-                    ops[6]  = ANET_OP_RESHAPE;
-                    ops[7]  = ANET_OP_REPEAT;
-                    ops[8]  = ANET_OP_GET_ROWS;
-                    ops[9]  = ANET_OP_MUL;
-                    ops[10] = ANET_OP_GLU;
-                }
-                const int n_ops = with_bias ? 13 : 11;
-
-                if (!anet_can_fuse_subgraph(cgraph, i, n_ops, ops, out_nodes, 1) ||
-                        !anet_cuda_check_fusion_memory_ranges(cgraph, i, n_ops, out_nodes, 1)) {
-                    continue;
-                }
-
-                anet_tensor * gate_n       = cgraph->nodes[gate_idx];
-                anet_tensor * gate_scale_n = cgraph->nodes[gate_scale_idx];
-                anet_tensor * gate_out_n   = with_bias ? cgraph->nodes[gate_bias_idx] : gate_scale_n;
-                anet_tensor * up_n         = cgraph->nodes[up_idx];
-                anet_tensor * up_scale_n   = cgraph->nodes[up_scale_idx];
-                anet_tensor * up_out_n     = with_bias ? cgraph->nodes[up_bias_idx] : up_scale_n;
-                const anet_tensor * glu = cgraph->nodes[glu_idx];
-
-                if (!anet_cuda_should_fuse_mul_mat(up_n, gate_n, glu,
-                        with_bias ? up_out_n : nullptr, with_bias ? gate_out_n : nullptr, up_scale_n, gate_scale_n)) {
-                    continue;
-                }
-
-                const anet_tensor * gate_scale = get_mul_mat_id_scale(cgraph->nodes[gate_idx + 1], cgraph->nodes[gate_idx + 2],
-                        cgraph->nodes[gate_idx + 3], gate_scale_n, gate_n);
-                const anet_tensor * up_scale = get_mul_mat_id_scale(cgraph->nodes[up_idx + 1], cgraph->nodes[up_idx + 2],
-                        cgraph->nodes[up_idx + 3], up_scale_n, up_n);
-                if (!gate_scale || !up_scale) {
-                    continue;
-                }
-
-                const anet_tensor * up_bias   = with_bias ? get_bias_tensor(up_out_n, up_scale_n, bias_op) : nullptr;
-                const anet_tensor * gate_bias = with_bias ? get_bias_tensor(gate_out_n, gate_scale_n, bias_op) : nullptr;
-
-                const anet_tensor * src0 = up_n->src[0];
-                const anet_tensor * src1 = up_n->src[1];
-                const anet_tensor * ids  = up_n->src[2];
-
-                anet_cuda_mm_fusion_args_host fusion_data{};
-                fusion_data.gate       = gate_n->src[0];
-                fusion_data.x_bias     = up_bias;
-                fusion_data.gate_bias  = gate_bias;
-                fusion_data.x_scale    = up_scale;
-                fusion_data.gate_scale = gate_scale;
-                fusion_data.glu_op     = anet_get_glu_op(glu);
-
-                if (anet_cuda_should_fuse_mul_mat_vec_q(up_n)) {
-                    anet_cuda_mul_mat_vec_q(*cuda_ctx, src0, src1, ids, cgraph->nodes[glu_idx], &fusion_data);
-                    fused_mul_mat_vec = true;
-                    fused_node_count  = n_ops;
-                    break;
-                }
-            }
-
-            if (fused_mul_mat_vec) {
-                break;
-            }
-        }
-
-        if (anet_cuda_can_fuse(cgraph, i, { op, bias_op, op, bias_op, ANET_OP_GLU }, {})) {
-            anet_tensor * glu         = cgraph->nodes[i + 4];
-            anet_tensor * gate_bias_n = glu->src[0];
-            anet_tensor * up_bias_n   = glu->src[1];
-
-            //we don't assume the order for {gate, up}. Instead infer it from the bias tensor
-            anet_tensor * gate_n = nullptr;
-            anet_tensor * up_n   = nullptr;
-
-            if (gate_bias_n->src[0] == cgraph->nodes[i] || gate_bias_n->src[1] == cgraph->nodes[i]) {
-                gate_n = cgraph->nodes[i];
-                up_n   = cgraph->nodes[i + 2];
-            } else if (gate_bias_n->src[0] == cgraph->nodes[i + 2] || gate_bias_n->src[1] == cgraph->nodes[i + 2]) {
-                gate_n = cgraph->nodes[i + 2];
-                up_n   = cgraph->nodes[i];
-            } else {
-                continue;
-            }
-
-            const anet_tensor * up_bias_tensor   = get_bias_tensor(up_bias_n, up_n, bias_op);
-            const anet_tensor * gate_bias_tensor = get_bias_tensor(gate_bias_n, gate_n, bias_op);
-
-            if (!up_bias_tensor || !gate_bias_tensor) {
-                continue;
-            }
-
-            // we don't support repeating adds
-            if (bias_op == ANET_OP_ADD && (!anet_are_same_shape(gate_bias_n->src[0], gate_bias_n->src[1]) ||
-                                           !anet_are_same_shape(up_bias_n->src[0], up_bias_n->src[1]))) {
-                continue;
-            }
-
-            const anet_tensor * src0 = up_n->src[0];
-            const anet_tensor * src1 = up_n->src[1];
-            const anet_tensor * ids  = up_n->src[2];
-
-            if (anet_cuda_should_fuse_mul_mat_vec_f(up_n)) {
-                anet_cuda_mm_fusion_args_host fusion_data{};
-                fusion_data.gate      = gate_n->src[0];
-                fusion_data.x_bias    = up_bias_tensor;
-                fusion_data.gate_bias = gate_bias_tensor;
-                fusion_data.glu_op    = anet_get_glu_op(glu);
-
-                anet_cuda_mul_mat_vec_f(*cuda_ctx, src0, src1, ids, glu, &fusion_data);
-                fused_mul_mat_vec = true;
-                fused_node_count  = 5;
-                break;
-            }
-
-            if (anet_cuda_should_fuse_mul_mat_vec_q(up_n)) {
-                anet_cuda_mm_fusion_args_host fusion_data{};
-                fusion_data.gate      = gate_n->src[0];
-                fusion_data.x_bias    = up_bias_tensor;
-                fusion_data.gate_bias = gate_bias_tensor;
-                fusion_data.glu_op    = anet_get_glu_op(glu);
-
-                anet_cuda_mul_mat_vec_q(*cuda_ctx, src0, src1, ids, glu, &fusion_data);
-                fused_mul_mat_vec = true;
-                fused_node_count  = 5;
-                break;
-            }
-        } else if (anet_cuda_can_fuse(cgraph, i, { op, op, ANET_OP_GLU }, {})) {
-            anet_tensor * glu  = cgraph->nodes[i + 2];
-            anet_tensor * gate = glu->src[0];
-            anet_tensor * up   = glu->src[1];
-
-            bool ok = (gate == cgraph->nodes[i] && up == cgraph->nodes[i + 1]) ||
-                      (gate == cgraph->nodes[i + 1] && up == cgraph->nodes[i]);
-
-            if (!ok) {
-                continue;
-            }
-
-            const anet_tensor * src0 = up->src[0];
-            const anet_tensor * src1 = up->src[1];
-            const anet_tensor * ids  = up->src[2];
-
-            if (anet_cuda_should_fuse_mul_mat_vec_f(up)) {
-                anet_cuda_mm_fusion_args_host fusion_data{};
-                fusion_data.gate   = gate->src[0];
-                fusion_data.glu_op = anet_get_glu_op(glu);
-
-                anet_cuda_mul_mat_vec_f(*cuda_ctx, src0, src1, ids, glu, &fusion_data);
-                fused_mul_mat_vec = true;
-                fused_node_count  = 3;
-                break;
-            }
-
-            if (anet_cuda_should_fuse_mul_mat_vec_q(up)) {
-                anet_cuda_mm_fusion_args_host fusion_data{};
-                fusion_data.gate   = gate->src[0];
-                fusion_data.glu_op = anet_get_glu_op(glu);
-
-                anet_cuda_mul_mat_vec_q(*cuda_ctx, src0, src1, ids, glu, &fusion_data);
-                fused_mul_mat_vec = true;
-                fused_node_count  = 3;
-                break;
-            }
-        }
-    }
-
-    if (fused_mul_mat_vec) {
-        return fused_node_count - 1;
-    }
-
-    fused_mul_mat_vec = false;
-    fused_node_count  = 0;
-
-    // mul_mat + scale + optional bias
-    for (anet_op op : { ANET_OP_MUL_MAT, ANET_OP_MUL_MAT_ID }) {
-        const anet_op bias_op = op == ANET_OP_MUL_MAT ? ANET_OP_ADD : ANET_OP_ADD_ID;
-
-        for (const bool with_bias : { false, true }) {
-            const int n_ops = op == ANET_OP_MUL_MAT ? (with_bias ? 3 : 2) : (with_bias ? 6 : 5);
-            const int out_nodes[] = { i + n_ops - 1 };
-            anet_op ops[6];
-            if (op == ANET_OP_MUL_MAT) {
-                if (with_bias) {
-                    ops[0] = op;
-                    ops[1] = ANET_OP_MUL;
-                    ops[2] = bias_op;
-                } else {
-                    ops[0] = op;
-                    ops[1] = ANET_OP_MUL;
-                }
-            } else {
-                if (with_bias) {
-                    ops[0] = op;
-                    ops[1] = ANET_OP_RESHAPE;
-                    ops[2] = ANET_OP_REPEAT;
-                    ops[3] = ANET_OP_GET_ROWS;
-                    ops[4] = ANET_OP_MUL;
-                    ops[5] = bias_op;
-                } else {
-                    ops[0] = op;
-                    ops[1] = ANET_OP_RESHAPE;
-                    ops[2] = ANET_OP_REPEAT;
-                    ops[3] = ANET_OP_GET_ROWS;
-                    ops[4] = ANET_OP_MUL;
-                }
-            }
-
-            if (!anet_can_fuse_subgraph(cgraph, i, n_ops, ops, out_nodes, 1) ||
-                    !anet_cuda_check_fusion_memory_ranges(cgraph, i, n_ops, out_nodes, 1)) {
-                continue;
-            }
-
-            anet_tensor * mm_node    = cgraph->nodes[i];
-            anet_tensor * scale_node = op == ANET_OP_MUL_MAT ? cgraph->nodes[i + 1] : cgraph->nodes[i + 4];
-            anet_tensor * out_node   = with_bias ? cgraph->nodes[i + n_ops - 1] : scale_node;
-
-            const anet_tensor * scale = nullptr;
-            if (op == ANET_OP_MUL_MAT) {
-                scale = get_mul_mat_scale(scale_node, mm_node);
-            } else {
-                scale = get_mul_mat_id_scale(cgraph->nodes[i + 1], cgraph->nodes[i + 2], cgraph->nodes[i + 3], scale_node, mm_node);
-            }
-            if (!scale) {
-                continue;
-            }
-
-            const anet_tensor * bias = with_bias ? get_bias_tensor(out_node, scale_node, bias_op) : nullptr;
-            if (with_bias && !bias) {
-                continue;
-            }
-            if (with_bias && bias_op == ANET_OP_ADD && !anet_are_same_shape(out_node->src[0], out_node->src[1])) {
-                continue;
-            }
-            if (with_bias && bias_op == ANET_OP_ADD_ID && out_node->src[2] != mm_node->src[2]) {
-                continue;
-            }
-
-            const anet_tensor * src0 = mm_node->src[0];
-            const anet_tensor * src1 = mm_node->src[1];
-            const anet_tensor * ids  = mm_node->src[2];
-
-            anet_cuda_mm_fusion_args_host fusion_data{};
-            fusion_data.x_bias  = bias;
-            fusion_data.x_scale = scale;
-
-            if (anet_cuda_should_fuse_mul_mat_vec_q(mm_node)) {
-                anet_cuda_mul_mat_vec_q(*cuda_ctx, src0, src1, ids, out_node, &fusion_data);
-                fused_mul_mat_vec = true;
-                fused_node_count  = n_ops;
-                break;
-            }
-        }
-        if (fused_mul_mat_vec) {
-            break;
-        }
-    }
-
-    if (fused_mul_mat_vec) {
-        return fused_node_count - 1;
-    }
-
-    // mul_mat + add
-    for (anet_op op : { ANET_OP_MUL_MAT, ANET_OP_MUL_MAT_ID }) {
-        const anet_op bias_op = op == ANET_OP_MUL_MAT ? ANET_OP_ADD : ANET_OP_ADD_ID;
-
-        if (!anet_can_fuse(cgraph, i, { op, bias_op })) {
-            continue;
-        }
-
-        anet_tensor * mm_node   = cgraph->nodes[i];
-        anet_tensor * bias_node = cgraph->nodes[i + 1];
-
-        anet_tensor * bias_tensor = nullptr;
-        if (bias_op == ANET_OP_ADD) {
-            if (bias_node->src[0] == mm_node) {
-                bias_tensor = bias_node->src[1];
-            } else if (bias_node->src[1] == mm_node) {
-                bias_tensor = bias_node->src[0];
-            } else {
-                continue;
-            }
-        } else {
-            if (bias_node->src[0] != mm_node) {
-                continue;
-            }
-            bias_tensor = bias_node->src[1];
-        }
-
-        const anet_tensor * src0 = mm_node->src[0];
-        const anet_tensor * src1 = mm_node->src[1];
-        const anet_tensor * ids  = mm_node->src[2];
-
-        if (bias_op == ANET_OP_ADD_ID && bias_node->src[2] != ids) {
-            continue;
-        }
-
-        if (bias_op == ANET_OP_ADD && !anet_are_same_shape(bias_node->src[0], bias_node->src[1])) {
-            continue;
-        }
-
-        anet_cuda_mm_fusion_args_host fusion_data{};
-        fusion_data.x_bias = bias_tensor;
-
-        if (anet_cuda_should_fuse_mul_mat_vec_f(mm_node)) {
-            anet_cuda_mul_mat_vec_f(*cuda_ctx, src0, src1, ids, bias_node, &fusion_data);
-            fused_mul_mat_vec = true;
-            fused_node_count  = 2;
-            break;
-        }
-
-        if (anet_cuda_should_fuse_mul_mat_vec_q(mm_node)) {
-            anet_cuda_mul_mat_vec_q(*cuda_ctx, src0, src1, ids, bias_node, &fusion_data);
-            fused_mul_mat_vec = true;
-            fused_node_count  = 2;
-            break;
-        }
-    }
-
-    if (fused_mul_mat_vec) {
-        return fused_node_count - 1;
-    }
-
-    if (anet_cuda_can_fuse(cgraph, i, { ANET_OP_RMS_NORM, ANET_OP_MUL, ANET_OP_ADD }, {})) {
-        anet_cuda_op_rms_norm_fused_add(*cuda_ctx, node, cgraph->nodes[i + 1], cgraph->nodes[i + 2]);
-        return 2;
-    }
-
-    if (anet_cuda_can_fuse(cgraph, i, { ANET_OP_RMS_NORM, ANET_OP_MUL }, {})) {
-        anet_cuda_op_rms_norm_fused(*cuda_ctx, node, cgraph->nodes[i + 1]);
-        return 1;
-    }
-
-    if (anet_cuda_can_fuse(cgraph, i, { ANET_OP_SSM_CONV, ANET_OP_ADD, ANET_OP_UNARY }, { ANET_UNARY_OP_SILU })) {
-        anet_cuda_op_ssm_conv(*cuda_ctx, node, cgraph->nodes[i + 1], cgraph->nodes[i + 2]);
-        return 2;
-    }
-
-    if (anet_cuda_can_fuse(cgraph, i, { ANET_OP_SSM_CONV, ANET_OP_UNARY }, { ANET_UNARY_OP_SILU })) {
-        anet_cuda_op_ssm_conv(*cuda_ctx, node, /*bias_add_node=*/ nullptr, cgraph->nodes[i + 1]);
-        return 1;
-    }
-
-    if (anet_cuda_can_fuse(cgraph, i, { ANET_OP_UNARY, ANET_OP_MUL }, { ANET_UNARY_OP_SILU }) ||
-        anet_cuda_can_fuse(cgraph, i, { ANET_OP_UNARY, ANET_OP_MUL }, { ANET_UNARY_OP_SIGMOID }) ||
-        anet_cuda_can_fuse(cgraph, i, { ANET_OP_UNARY, ANET_OP_MUL }, { ANET_UNARY_OP_SOFTPLUS })) {
-        anet_cuda_op_unary_mul(*cuda_ctx, node, cgraph->nodes[i + 1]);
-        return 1;
-    }
-
-    if (anet_cuda_can_fuse(cgraph, i, { ANET_OP_UNARY, ANET_OP_SQR }, { ANET_UNARY_OP_RELU })) {
-        anet_cuda_op_relu_sqr(*cuda_ctx, node, cgraph->nodes[i + 1]);
-        return 1;
-    }
-
-    if (anet_cuda_can_fuse(cgraph, i, { ANET_OP_SCALE, ANET_OP_UNARY, ANET_OP_SCALE }, { ANET_UNARY_OP_TANH })) {
-        anet_cuda_op_softcap(*cuda_ctx, cgraph->nodes[i + 2], node);
-        return 2;
-    }
-
-    return 0;
-}
 
 static void anet_cuda_graph_evaluate_and_capture(anet_backend_cuda_context * cuda_ctx, anet_cgraph * cgraph, const bool use_cuda_graph, const bool cuda_graph_update_required, const void * graph_key) {
     bool graph_evaluated_or_captured = false;
@@ -3888,6 +2721,13 @@ static void anet_cuda_graph_evaluate_and_capture(anet_backend_cuda_context * cud
     bool                         is_concurrent_event_active = false;
     anet_cuda_concurrent_event * concurrent_event           = nullptr;
     bool                         should_launch_concurrent_events = false;
+
+#ifdef USE_CUDA_GRAPH
+    anet_cuda_graph * graph      = use_cuda_graph ? cuda_ctx->cuda_graph(graph_key) : nullptr;
+    const int         chunk_size = anet_cuda_graph_chunk_size();
+    int               chunk_end  = chunk_size;
+    size_t            n_chunks   = 0;
+#endif // USE_CUDA_GRAPH
 
     const auto try_launch_concurrent_event = [&](const anet_tensor * node) {
         if (stream_ctx.concurrent_events.find(node) != stream_ctx.concurrent_events.end()) {
@@ -3978,13 +2818,22 @@ static void anet_cuda_graph_evaluate_and_capture(anet_backend_cuda_context * cud
 
             for (int i = 0; i < cgraph->n_nodes; i++) {
                 anet_tensor * node = cgraph->nodes[i];
+#ifdef USE_CUDA_GRAPH
+                // fused nodes are skipped together, so a cut never splits a fusion
+                // a concurrent region must join before its capture can end
+                if (use_cuda_graph && chunk_size > 0 && i >= chunk_end && !is_concurrent_event_active && !anet_cuda_internal_async_open(*cuda_ctx)) {
+                    anet_cuda_graph_launch_chunk(cuda_ctx, graph, n_chunks++);
+                    CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeRelaxed));
+                    chunk_end = i + chunk_size;
+                }
+#endif // USE_CUDA_GRAPH
                 if (is_concurrent_event_active) {
                     ANET_ASSERT(concurrent_event);
 
                     if (node == concurrent_event->join_node) {
                         cuda_ctx->curr_stream_no = 0;
                         for (int i = 1; i <= concurrent_event->n_streams; ++i) {
-                            // Wait on the join events of the branch streams in the main stream
+                            // Wait on join events of the parallel streams in the main stream
                             CUDA_CHECK(cudaEventRecord(concurrent_event->join_events[i - 1],
                                                        cuda_ctx->stream(cuda_ctx->device, i)));
                             CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), concurrent_event->join_events[i - 1]));
@@ -4018,7 +2867,14 @@ static void anet_cuda_graph_evaluate_and_capture(anet_backend_cuda_context * cud
                     continue;
                 }
 
-                int nodes_to_skip = anet_cuda_try_fuse(cuda_ctx, cgraph, i);
+                anet_cuda_internal_async_join(*cuda_ctx, node);
+
+                int nodes_to_skip = anet_cuda_fusion_disabled() ? 0 : anet_cuda_try_fuse(cuda_ctx, cgraph, i);
+
+                // only the first node of a fused group can join
+                for (int j = i + 1; j <= i + nodes_to_skip; ++j) {
+                    ANET_ASSERT(!anet_cuda_internal_async_reads(*cuda_ctx, cgraph->nodes[j]));
+                }
 
                 if (nodes_to_skip != 0) {
 #ifdef ANET_CUDA_DEBUG
@@ -4031,7 +2887,11 @@ static void anet_cuda_graph_evaluate_and_capture(anet_backend_cuda_context * cud
                     continue;
                 }
 #ifndef NDEBUG
-                assert(node->buffer->buft == anet_backend_cuda_buffer_type(cuda_ctx->device));
+                // On integrated GPUs (APUs, e.g. RDNA3.5) the scheduler may place a
+                // node's output on the host-visible buffer, which the compute path
+                // handles. Allow that here, mirroring the src-tensor check below.
+                assert(node->buffer->buft == anet_backend_cuda_buffer_type(cuda_ctx->device) ||
+                       (integrated && anet_backend_buft_is_cuda_host(node->buffer->buft)));
                 for (int j = 0; j < ANET_MAX_SRC; j++) {
                     if (node->src[j] != nullptr) {
                         assert(node->src[j]->buffer);
@@ -4053,17 +2913,19 @@ static void anet_cuda_graph_evaluate_and_capture(anet_backend_cuda_context * cud
                     try_launch_concurrent_event(node);
                }
             }
+
+            anet_cuda_internal_async_join(*cuda_ctx, nullptr);
         }
 
 #ifdef USE_CUDA_GRAPH
-        anet_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
         if (use_cuda_graph && cuda_graph_update_required) { // End CUDA graph capture
-            if (graph->graph != nullptr) {
-                CUDA_CHECK(cudaGraphDestroy(graph->graph));
-                graph->graph = nullptr;
-            }
+            anet_cuda_graph_launch_chunk(cuda_ctx, graph, n_chunks++);
 
-            CUDA_CHECK(cudaStreamEndCapture(cuda_ctx->stream(), &graph->graph));
+            // drop the chunks left over from a longer graph
+            for (size_t i = n_chunks; i < graph->instances.size(); ++i) {
+                CUDA_CHECK(cudaGraphExecDestroy(graph->instances[i]));
+            }
+            graph->instances.resize(n_chunks);
             graph_evaluated_or_captured = true; // CUDA graph has been captured
 
             std::lock_guard<std::mutex> lock(anet_cuda_lock);
@@ -4075,16 +2937,11 @@ static void anet_cuda_graph_evaluate_and_capture(anet_backend_cuda_context * cud
         }
     }
 
-    if (use_cuda_graph) {
-        anet_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
-        if (graph->instance == nullptr) { // Create executable graph from captured graph.
-            CUDA_CHECK(cudaGraphInstantiate(&graph->instance, graph->graph, NULL, NULL, 0));
+    if (use_cuda_graph && !cuda_graph_update_required) {
+        // the chunks were launched during capture, otherwise launch them here
+        for (cudaGraphExec_t instance : graph->instances) {
+            CUDA_CHECK(cudaGraphLaunch(instance, cuda_ctx->stream()));
         }
-        if (cuda_graph_update_required) { // Update graph executable
-            anet_cuda_graph_update_executable(cuda_ctx, graph_key);
-        }
-        // Launch graph
-        CUDA_CHECK(cudaGraphLaunch(graph->instance, cuda_ctx->stream()));
 #else
         ANET_UNUSED(graph_key);
         graph_evaluated_or_captured = true;
@@ -4096,9 +2953,9 @@ static void anet_cuda_graph_evaluate_and_capture(anet_backend_cuda_context * cud
 static bool anet_cuda_graph_set_enabled(anet_backend_cuda_context * cuda_ctx, const void * graph_key) {
     anet_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
 
-    if (graph->graph == nullptr) {
+    if (graph->instances.empty()) {
         if (anet_cuda_info().devices[cuda_ctx->device].cc < ANET_CUDA_CC_VOLTA) {
-            if (!graph->disable_due_to_gpu_arch) {
+            if (!graph->disable_due_to_gpu_arch && anet_cuda_graph_debug_enabled()) {
                 ANET_LOG_DEBUG("%s: disabling CUDA graphs due to GPU architecture\n", __func__);
             }
             graph->disable_due_to_gpu_arch = true;
@@ -4125,7 +2982,9 @@ static enum anet_status anet_backend_cuda_graph_compute(anet_backend_t backend, 
 
     anet_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
     if (graph->is_enabled()) {
-        const bool graph_compatible = anet_cuda_graph_check_compability(cgraph);
+        // graph->uid is set only for a compatible graph (see anet_cuda_graph_update_required), so a reused graph needs no new check
+        const bool graph_reused     = cgraph->uid != 0 && cgraph->uid == graph->uid;
+        const bool graph_compatible = graph_reused || anet_cuda_graph_check_compability(cgraph);
         if (graph_compatible) {
             const bool properties_changed = anet_cuda_graph_update_required(cuda_ctx, cgraph);
 
@@ -4133,7 +2992,9 @@ static enum anet_status anet_backend_cuda_graph_compute(anet_backend_t backend, 
                 // Warmup: need at least 2 calls with no property change on the 2nd call
                 if (!properties_changed) {
                     graph->warmup_complete = true;
-                    ANET_LOG_DEBUG("%s: CUDA graph warmup complete\n", __func__);
+                    if (anet_cuda_graph_debug_enabled()) {
+                        ANET_LOG_DEBUG("%s: CUDA graph warmup complete\n", __func__);
+                    }
                     use_cuda_graph = true;
                     cuda_graph_update_required = true;
                 }
@@ -4143,10 +3004,12 @@ static enum anet_status anet_backend_cuda_graph_compute(anet_backend_t backend, 
                 if (properties_changed) {
                     // Properties changed - reset warmup, execute directly until stable again
                     graph->warmup_complete = false;
-                    ANET_LOG_DEBUG("%s: CUDA graph warmup reset\n", __func__);
+                    if (anet_cuda_graph_debug_enabled()) {
+                        ANET_LOG_DEBUG("%s: CUDA graph warmup reset\n", __func__);
+                    }
                 } else {
                     use_cuda_graph = true;
-                    cuda_graph_update_required = graph->instance == nullptr;
+                    cuda_graph_update_required = graph->instances.empty();
                 }
             }
         }
@@ -4164,6 +3027,9 @@ static enum anet_status anet_backend_cuda_graph_compute(anet_backend_t backend, 
     }
 
     anet_cuda_graph_evaluate_and_capture(cuda_ctx, cgraph, use_cuda_graph, cuda_graph_update_required, graph_key);
+
+    // [TAG_CONVERT_SCRATCH]
+    cuda_ctx->convert_scratch_clear();
 
     return ANET_STATUS_SUCCESS;
 }
@@ -4193,8 +3059,27 @@ static void anet_backend_cuda_event_wait(anet_backend_t backend, anet_backend_ev
     }
 }
 
-static void anet_backend_cuda_graph_optimize(anet_backend_t backend, anet_cgraph * cgraph) {
+// ANET_CUDA_GRAPH_OPT=1 turns on the concurrent stream interleave of graph_optimize
+static bool anet_cuda_graph_opt_enabled() {
+    static const bool enabled = anet_cuda_env_int("ANET_CUDA_GRAPH_OPT", 0) == 1;
+    return enabled;
+}
+
+static void anet_backend_cuda_graph_optimize(anet_backend_t backend, anet_cgraph * cgraph, anet_backend_graph_optimize_params * params) {
     anet_backend_cuda_context * cuda_ctx = (anet_backend_cuda_context *) backend->context;
+
+    anet_cuda_internal_async_reorder(cgraph);
+
+    if (!anet_cuda_fusion_disabled()) {
+        // add alloc deps for performance positive fusions. This may increase the overall compute buffer size.
+        // TODO: consolidate fusion paths in graph_optimize and graph_compute
+        anet_cuda_fusion_add_alloc_deps(cuda_ctx, cgraph, params);
+
+        // the concurrent-stream reordering can move the matmuls past the end of the scratch lifetime
+        if (!anet_cuda_graph_opt_enabled()) {
+            anet_cuda_convert_add_scratch(cgraph, params);
+        }
+    }
 
 #ifdef USE_CUDA_GRAPH
     const void * graph_key = anet_cuda_graph_get_key(cgraph);
@@ -4205,21 +3090,18 @@ static void anet_backend_cuda_graph_optimize(anet_backend_t backend, anet_cgraph
     ANET_UNUSED(cgraph);
 #endif
 
-    static bool enable_graph_optimization = [] {
-        const char * env     = getenv("ANET_CUDA_GRAPH_OPT");
-        return env != nullptr && atoi(env) == 1;
-    }();
-
-    if (!enable_graph_optimization) {
+    if (!anet_cuda_graph_opt_enabled()) {
         return;
     }
 
     anet_cuda_stream_context & stream_context = cuda_ctx->stream_context();
     stream_context.reset();
 
-    if (!use_cuda_graph || anet_backend_cuda_get_device_count() != 1) {
+    if (!use_cuda_graph) {
         return;
     }
+
+    anet_cuda_set_device(cuda_ctx->device);
 
     // number of out-degrees for a particular node
     std::unordered_map<const anet_tensor *, int> fan_out;
@@ -4436,6 +3318,22 @@ static void anet_backend_cuda_graph_optimize(anet_backend_t backend, anet_cgraph
     }
 }
 
+// graph_optimize with the MMVQ group reorder, which ANET_CUDA_DISABLE_FUSION=1 turns off
+static void anet_backend_cuda_graph_optimize_mmvq_groups(anet_backend_t backend, anet_cgraph * cgraph, anet_backend_graph_optimize_params * params) {
+    anet_backend_cuda_context * cuda_ctx = (anet_backend_cuda_context *) backend->context;
+    // without the interleave the reorder runs first, so the deps pass and the convert scratch lifetimes see the final order
+    if (!anet_cuda_fusion_disabled() && !anet_cuda_graph_opt_enabled()) {
+        anet_cuda_fusion_reorder_mul_mat_vec_q(cuda_ctx, cgraph);
+    }
+    anet_backend_cuda_graph_optimize(backend, cgraph, params);
+    // with ANET_CUDA_GRAPH_OPT=1 (no convert scratch) the reorder runs after the interleave, and only if it added no concurrent events
+    if (!anet_cuda_fusion_disabled() && anet_cuda_graph_opt_enabled() && cuda_ctx->stream_context().concurrent_events.empty() &&
+            anet_cuda_fusion_reorder_mul_mat_vec_q(cuda_ctx, cgraph)) {
+        // the reorder can make other fusions adjacent, add their alloc deps for the new order (deps may repeat a tensor)
+        anet_cuda_fusion_add_alloc_deps(cuda_ctx, cgraph, params);
+    }
+}
+
 static const anet_backend_i anet_backend_cuda_interface = {
     /* .get_name                = */ anet_backend_cuda_get_name,
     /* .free                    = */ anet_backend_cuda_free,
@@ -4452,7 +3350,7 @@ static const anet_backend_i anet_backend_cuda_interface = {
     /* .graph_compute           = */ anet_backend_cuda_graph_compute,
     /* .event_record            = */ anet_backend_cuda_event_record,
     /* .event_wait              = */ anet_backend_cuda_event_wait,
-    /* .graph_optimize          = */ anet_backend_cuda_graph_optimize,
+    /* .graph_optimize          = */ anet_backend_cuda_graph_optimize_mmvq_groups,
 };
 
 static anet_guid_t anet_backend_cuda_guid() {
@@ -4475,8 +3373,8 @@ static std::string anet_cuda_device_description(int device) {
     const anet_cuda_device_info & info = anet_cuda_info();
     std::string description = prop.name;
     if (info.device_count > info.physical_device_count) {
-        description += " (physical device " + std::to_string(info.devices[device].physical_device) +
-                       ", virtual device " + std::to_string(info.devices[device].virtual_index) + ")";
+        description += " (dev p" + std::to_string(info.devices[device].physical_device) +
+                       "/v" + std::to_string(info.devices[device].virtual_index) + ")";
     }
     return description;
 }
@@ -4503,11 +3401,11 @@ void anet_backend_cuda_get_device_memory(int device, size_t * free, size_t * tot
 }
 
 bool anet_backend_cuda_register_host_buffer(void * buffer, size_t size) {
-    if (getenv("ANET_CUDA_REGISTER_HOST") == nullptr) {
+    if (!anet_cuda_register_host_enabled()) {
         return false;
     }
 
-#if CUDART_VERSION >= 11010 || defined(ANET_USE_MUSA) || defined(ANET_USE_HIP)
+#if CUDART_VERSION >= 11010 || defined(ANET_USE_MUSA) || defined(ANET_USE_HIP) || defined(ANET_USE_HGGC)
     cudaError_t err = cudaHostRegister(buffer, size, cudaHostRegisterPortable | cudaHostRegisterReadOnly);
     if (err != cudaSuccess) {
         // clear the error
@@ -4522,11 +3420,11 @@ bool anet_backend_cuda_register_host_buffer(void * buffer, size_t size) {
     ANET_UNUSED(buffer);
     ANET_UNUSED(size);
     return false;
-#endif // CUDART_VERSION >= 11010 || defined(ANET_USE_MUSA)
+#endif // CUDART_VERSION >= 11010 || defined(ANET_USE_MUSA) || defined(ANET_USE_HIP) || defined(ANET_USE_HGGC)
 }
 
 void anet_backend_cuda_unregister_host_buffer(void * buffer) {
-    if (getenv("ANET_CUDA_REGISTER_HOST") == nullptr) {
+    if (!anet_cuda_register_host_enabled()) {
         return;
     }
 
@@ -4646,14 +3544,13 @@ static void anet_backend_cuda_device_get_memory(anet_backend_dev_t dev, size_t *
         return;
     }
 
-#if defined(__linux__)
+#if defined(__linux__) && !defined(ANET_USE_HIP)
     // Check if this is a UMA (Unified Memory Architecture) system
     cudaDeviceProp prop;
     CUDA_CHECK(cudaGetDeviceProperties(&prop, anet_cuda_get_physical_device(ctx->device)));
 
     // Check if UMA is explicitly enabled via environment variable
-    bool uma_env = getenv("ANET_CUDA_ENABLE_UNIFIED_MEMORY") != nullptr;
-    bool is_uma = prop.integrated > 0 || uma_env;
+    bool is_uma = prop.integrated > 0 || anet_cuda_unified_memory_enabled();
 
     if (is_uma) {
         // For UMA systems (like DGX Spark), use system memory info
@@ -4666,7 +3563,7 @@ static void anet_backend_cuda_device_get_memory(anet_backend_dev_t dev, size_t *
             ANET_LOG_ERROR("%s: /proc/meminfo reading failed, using cudaMemGetInfo\n", __func__);
         }
     }
-#endif // defined(__linux__)
+#endif // defined(__linux__) && !defined(ANET_USE_HIP)
 
     // virtual devices sharing one physical GPU share its memory pool; split it between them
     const int share_count = anet_cuda_physical_device_share_count(ctx->device);
@@ -4677,12 +3574,7 @@ static void anet_backend_cuda_device_get_memory(anet_backend_dev_t dev, size_t *
 static enum anet_backend_dev_type anet_backend_cuda_device_get_type(anet_backend_dev_t dev) {
     anet_backend_cuda_device_context * ctx = (anet_backend_cuda_device_context *) dev->context;
 
-    cudaDeviceProp prop;
-    CUDA_CHECK(cudaGetDeviceProperties(&prop, anet_cuda_get_physical_device(ctx->device)));
-
-    return prop.integrated
-        ? ANET_BACKEND_DEVICE_TYPE_IGPU
-        : ANET_BACKEND_DEVICE_TYPE_GPU;
+    return anet_cuda_info().devices[ctx->device].type;
 }
 
 static void anet_backend_cuda_device_get_props(anet_backend_dev_t dev, anet_backend_dev_props * props) {
@@ -4694,7 +3586,7 @@ static void anet_backend_cuda_device_get_props(anet_backend_dev_t dev, anet_back
     props->device_id   = ctx->pci_bus_id.empty() ? nullptr : ctx->pci_bus_id.c_str();
     anet_backend_cuda_device_get_memory(dev, &props->memory_free, &props->memory_total);
 
-    bool host_buffer = getenv("ANET_CUDA_NO_PINNED") == nullptr;
+    const bool host_buffer = !anet_cuda_pinned_memory_disabled();
 #ifdef ANET_CUDA_NO_PEER_COPY
     bool events = false;
 #else
@@ -4706,6 +3598,8 @@ static void anet_backend_cuda_device_get_props(anet_backend_dev_t dev, anet_back
         /* .host_buffer           = */ host_buffer,
         /* .buffer_from_host_ptr  = */ false,
         /* .events                = */ events,
+        /* .mmap_support          = */ props->type != ANET_BACKEND_DEVICE_TYPE_IGPU,
+        /* .fast_async_host_input = */ true,
     };
 }
 
@@ -4764,13 +3658,14 @@ static bool anet_backend_cuda_device_supports_op(anet_backend_dev_t dev, const a
                 case ANET_UNARY_OP_CEIL:
                 case ANET_UNARY_OP_ROUND:
                 case ANET_UNARY_OP_TRUNC:
-                    // TODO: should become:
-                    //return anet_is_contiguous_rows(op->src[0]);
-                    return anet_is_contiguous(op->src[0]);
+                    if (anet_get_unary_op(op) == ANET_UNARY_OP_XIELU &&
+                            (op->src[0]->type == ANET_TYPE_BF16 || !anet_is_contiguous(op->src[0]))) {
+                        return false;
+                    }
+                    return op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_BF16;
                 default:
                     return false;
             }
-            break;
         case ANET_OP_GLU:
             switch (anet_get_glu_op(op)) {
                 case ANET_GLU_OP_REGLU:
@@ -4779,11 +3674,18 @@ static bool anet_backend_cuda_device_supports_op(anet_backend_dev_t dev, const a
                 case ANET_GLU_OP_SWIGLU_OAI:
                 case ANET_GLU_OP_GEGLU_ERF:
                 case ANET_GLU_OP_GEGLU_QUICK:
+                case ANET_GLU_OP_SWIGLU_CLAMP:
+                    if (op->src[0]->type == ANET_TYPE_BF16 &&
+                            (anet_get_glu_op(op) == ANET_GLU_OP_SWIGLU_OAI || anet_get_glu_op(op) == ANET_GLU_OP_SWIGLU_CLAMP)) {
+                        return false;
+                    }
+                    if (op->src[0]->type == ANET_TYPE_F16 && anet_get_glu_op(op) == ANET_GLU_OP_SWIGLU_OAI) {
+                        return false;
+                    }
                     return anet_is_contiguous_1(op->src[0]);
                 default:
                     return false;
             }
-            break;
         case ANET_OP_MUL_MAT:
         case ANET_OP_MUL_MAT_ID:
             {
@@ -4792,7 +3694,37 @@ static bool anet_backend_cuda_device_supports_op(anet_backend_dev_t dev, const a
                 if (a->nb[0] != anet_element_size(a) || b->nb[0] != anet_element_size(b)) {
                     return false; // TODO this could in principle be implemented though currently there is no use case.
                 }
-                if (b->type == ANET_TYPE_F16 && a->type != ANET_TYPE_F16) {
+                if (b->type == ANET_TYPE_F16 && a->type != ANET_TYPE_F16 && !anet_cuda_op_mul_mat_use_fwht(op)) {
+                    return false;
+                }
+                if (op->op == ANET_OP_MUL_MAT_ID && b->type != ANET_TYPE_F32 && b->type != ANET_TYPE_BF16) {
+                    return false;
+                }
+#if defined(ANET_USE_HIP) || defined(ANET_USE_MUSA)
+                // the BF16 result paths are not tested on AMD and Moore Threads GPUs
+                if (op->type != ANET_TYPE_F32) {
+                    return false;
+                }
+#endif // defined(ANET_USE_HIP) || defined(ANET_USE_MUSA)
+                if (op->type != ANET_TYPE_F32 && op->type != ANET_TYPE_BF16) {
+                    return false;
+                }
+                const int cc_dev = anet_cuda_info().devices[dev_ctx->device].cc;
+                // the BF16 result paths are not tested on NVIDIA GPUs below compute capability 8.0
+                if (op->type == ANET_TYPE_BF16 && ANET_CUDA_CC_IS_NVIDIA(cc_dev) && cc_dev < ANET_CUDA_CC_AMPERE) {
+                    return false;
+                }
+                const bool f32_src1_ok = ANET_CUDA_CC_IS_NVIDIA(cc_dev) && cc_dev < ANET_CUDA_CC_AMPERE;
+                const enum anet_prec prec_src1 = anet_prec_get_src(op, 1);
+                const bool fp8_id_mmvf = op->op == ANET_OP_MUL_MAT_ID &&
+                    a->type == ANET_TYPE_F8_E4M3 && (b->type == ANET_TYPE_F32 || b->type == ANET_TYPE_BF16) &&
+                    (op->type == ANET_TYPE_F32 || op->type == ANET_TYPE_BF16) &&
+                    anet_cuda_should_use_mmvf(a, b->type, op->type, cc_dev, anet_cuda_info().devices[dev_ctx->device].warp_size, b->ne[2],
+                        /*mul_mat_id =*/ true);
+                if (prec_src1 == ANET_PREC_F32 && !fp8_id_mmvf && (op->op == ANET_OP_MUL_MAT_ID || !f32_src1_ok || a->type != ANET_TYPE_F32)) {
+                    return false;
+                }
+                if (prec_src1 == ANET_PREC_BF16 && (op->op == ANET_OP_MUL_MAT_ID || a->type != ANET_TYPE_F32)) {
                     return false;
                 }
 #ifdef ANET_USE_MUSA
@@ -4803,7 +3735,7 @@ static bool anet_backend_cuda_device_supports_op(anet_backend_dev_t dev, const a
                         return false;
                     }
                     if (ANET_CUDA_CC_IS_QY2(cc) && op->op == ANET_OP_MUL_MAT_ID &&
-                            a->type == ANET_TYPE_Q2_K && b->type == ANET_TYPE_F32) {
+                            a->type == ANET_TYPE_Q2_K && (b->type == ANET_TYPE_F32 || b->type == ANET_TYPE_BF16)) {
                         return false;
                     }
                 }
@@ -4813,6 +3745,8 @@ static bool anet_backend_cuda_device_supports_op(anet_backend_dev_t dev, const a
                     case ANET_TYPE_F16:
                     case ANET_TYPE_Q1_0:
                     case ANET_TYPE_Q2_0:
+                    case ANET_TYPE_TQ1_0:
+                    case ANET_TYPE_TQ2_0:
                     case ANET_TYPE_Q4_0:
                     case ANET_TYPE_Q4_1:
                     case ANET_TYPE_Q5_0:
@@ -4820,6 +3754,7 @@ static bool anet_backend_cuda_device_supports_op(anet_backend_dev_t dev, const a
                     case ANET_TYPE_Q8_0:
                     case ANET_TYPE_MXFP4:
                     case ANET_TYPE_NVFP4:
+                    case ANET_TYPE_F8_E4M3:
                     case ANET_TYPE_Q2_K:
                     case ANET_TYPE_Q3_K:
                     case ANET_TYPE_Q4_K:
@@ -4840,7 +3775,7 @@ static bool anet_backend_cuda_device_supports_op(anet_backend_dev_t dev, const a
                     default:
                         return false;
                 }
-            } break;
+            }
         case ANET_OP_OUT_PROD:
             return op->type == ANET_TYPE_F32 && op->src[0]->type == ANET_TYPE_F32 && op->src[1]->type == ANET_TYPE_F32;
         case ANET_OP_GET_ROWS:
@@ -4857,6 +3792,7 @@ static bool anet_backend_cuda_device_supports_op(anet_backend_dev_t dev, const a
                     case ANET_TYPE_Q5_0:
                     case ANET_TYPE_Q5_1:
                     case ANET_TYPE_Q8_0:
+                    case ANET_TYPE_F8_E4M3:
                     case ANET_TYPE_Q2_K:
                     case ANET_TYPE_Q3_K:
                     case ANET_TYPE_Q4_K:
@@ -4873,42 +3809,52 @@ static bool anet_backend_cuda_device_supports_op(anet_backend_dev_t dev, const a
                         return true;
                     case ANET_TYPE_IQ4_NL:
                     case ANET_TYPE_MXFP4:
+                    case ANET_TYPE_TQ1_0:
+                    case ANET_TYPE_TQ2_0:
                         // 32-value sub-blocks, the row size does not guarantee
                         // the QK_K super-blocks the get_rows kernel iterates on
                         return op->src[0]->ne[0] % QK_K == 0;
                     default:
                         return false;
                 }
-            } break;
+            }
         case ANET_OP_GET_ROWS_BACK:
-            {
-                return op->type == ANET_TYPE_F32 && op->src[0]->type == ANET_TYPE_F32 && op->ne[2] == 1 && op->ne[3] == 1;
-            } break;
+            return op->type == ANET_TYPE_F32 && op->src[0]->type == ANET_TYPE_F32 && op->ne[2] == 1 && op->ne[3] == 1;
         case ANET_OP_SET_ROWS:
             {
                 return (
                            (
-                               (op->type == ANET_TYPE_F32 || op->type == ANET_TYPE_F16 || op->type == ANET_TYPE_BF16 ||
+                               (op->type == ANET_TYPE_F32 || op->type == ANET_TYPE_F16 || op->type == ANET_TYPE_BF16 || op->type == ANET_TYPE_F8_E4M3 ||
                                op->type == ANET_TYPE_Q4_0 || op->type == ANET_TYPE_Q4_1 || op->type == ANET_TYPE_Q5_0 ||
                                op->type == ANET_TYPE_Q5_1 || op->type == ANET_TYPE_Q8_0 || op->type == ANET_TYPE_IQ4_NL) &&
-                               op->src[0]->type == ANET_TYPE_F32
+                               (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_BF16)
                            ) || (
                                op->type == ANET_TYPE_F16 && op->src[0]->type == ANET_TYPE_F16
                            )
                        ) &&
                        (op->src[1]->type == ANET_TYPE_I64 || op->src[1]->type == ANET_TYPE_I32);
-            } break;
+            }
         case ANET_OP_SET:
             {
                 const anet_type t = op->type;
                 return (t == ANET_TYPE_F32 || t == ANET_TYPE_I32) &&
                     t == op->src[0]->type &&
                     t == op->src[1]->type;
-            } break;
+            }
         case ANET_OP_CPY:
             {
                 anet_type src0_type = op->src[0]->type;
                 anet_type src1_type = op->src[1]->type;
+                if (src0_type == ANET_TYPE_F8_E4M3 && src1_type == ANET_TYPE_F8_E4M3) {
+                    return true;
+                }
+                if ((src0_type == ANET_TYPE_F32 || src0_type == ANET_TYPE_F16 || src0_type == ANET_TYPE_BF16) &&
+                    src1_type == ANET_TYPE_F8_E4M3) {
+                    return true;
+                }
+                if (src0_type == ANET_TYPE_F8_E4M3 && src1_type == ANET_TYPE_F32) {
+                    return true;
+                }
                 if ((src0_type == ANET_TYPE_F32 || src0_type == ANET_TYPE_BF16 || src0_type == ANET_TYPE_F16) &&
                     (src1_type == ANET_TYPE_F32 || src1_type == ANET_TYPE_BF16 || src1_type == ANET_TYPE_F16)
                 ) {
@@ -4960,23 +3906,19 @@ static bool anet_backend_cuda_device_supports_op(anet_backend_dev_t dev, const a
                     return true;
                 }
                 return false;
-            } break;
+            }
         case ANET_OP_DUP:
-            {
-                anet_type src0_type = op->src[0]->type;
-                return src0_type != ANET_TYPE_I32 && src0_type != ANET_TYPE_I16;
-            } break;
-        case ANET_OP_ARGMAX:
-        case ANET_OP_COUNT_EQUAL:
-            {
                 return true;
-            } break;
+        case ANET_OP_ARGMAX:
+            return op->src[0]->type == ANET_TYPE_F32 && op->src[0]->ne[0] <= INT32_MAX - 1024;
+        case ANET_OP_COUNT_EQUAL:
+            return op->src[0]->type == ANET_TYPE_I32 && op->src[1]->type == ANET_TYPE_I32;
         case ANET_OP_REPEAT:
             {
-                // the CUDA REPEAT path only implements F32/F16; other types assert at runtime
+                // the CUDA REPEAT path only implements F32/F16/BF16; other types assert at runtime
                 anet_type src0_type = op->src[0]->type;
-                return src0_type == ANET_TYPE_F32 || src0_type == ANET_TYPE_F16;
-            } break;
+                return src0_type == ANET_TYPE_F32 || src0_type == ANET_TYPE_F16 || src0_type == ANET_TYPE_BF16;
+            }
         case ANET_OP_REPEAT_BACK:
                 return op->type == ANET_TYPE_F32 && (op->src[0]->ne[2]*op->src[0]->ne[3]) <= (1 << 15);
         case ANET_OP_CONCAT:
@@ -5013,7 +3955,7 @@ static bool anet_backend_cuda_device_supports_op(anet_backend_dev_t dev, const a
                                )
                            )
                        );
-            } break;
+            }
         case ANET_OP_CONV_TRANSPOSE_1D:
             {
                 anet_type src0_type = op->src[0]->type;
@@ -5022,7 +3964,7 @@ static bool anet_backend_cuda_device_supports_op(anet_backend_dev_t dev, const a
                     return true;
                 }
                 return false;
-            } break;
+            }
         case ANET_OP_COL2IM_1D:
             {
                 anet_type src0_type = op->src[0]->type;
@@ -5030,45 +3972,65 @@ static bool anet_backend_cuda_device_supports_op(anet_backend_dev_t dev, const a
                     op->type == src0_type &&
                     anet_is_contiguous(op->src[0]) &&
                     anet_is_contiguous(op);
-            } break;
+            }
         case ANET_OP_SILU_BACK:
-            return anet_is_contiguous(op->src[0]) && op->src[0]->type == ANET_TYPE_F32;
-            break;
+            return anet_is_contiguous(op->src[0]) && op->src[0]->type == ANET_TYPE_F32 && op->src[1]->type == ANET_TYPE_F32;
         case ANET_OP_NORM:
-        case ANET_OP_RMS_NORM:
         case ANET_OP_L2_NORM:
-            return anet_is_contiguous_rows(op->src[0]);
+            return op->src[0]->type == ANET_TYPE_F32 && anet_is_contiguous_rows(op->src[0]);
+        case ANET_OP_RMS_NORM:
+            return (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_BF16) && op->type == op->src[0]->type &&
+                   anet_is_contiguous_rows(op->src[0]);
         case ANET_OP_RMS_NORM_BACK:
-            return anet_is_contiguous(op->src[0]);
-            break;
+            return op->src[0]->type == ANET_TYPE_F32 && op->src[1]->type == ANET_TYPE_F32 && anet_is_contiguous(op->src[0]);
+        case ANET_OP_ADD_ID:
+            return op->src[0]->type == ANET_TYPE_F32 && op->src[1]->type == ANET_TYPE_F32;
         case ANET_OP_NONE:
         case ANET_OP_RESHAPE:
         case ANET_OP_VIEW:
         case ANET_OP_PERMUTE:
         case ANET_OP_TRANSPOSE:
-        case ANET_OP_ADD_ID:
-        case ANET_OP_ADD1:
-        case ANET_OP_SCALE:
         case ANET_OP_SQR:
         case ANET_OP_SQRT:
         case ANET_OP_SIN:
         case ANET_OP_COS:
-        case ANET_OP_CLAMP:
         case ANET_OP_LOG:
             return true;
+        case ANET_OP_SCALE:
+            return (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_BF16) && op->type == op->src[0]->type &&
+                   anet_is_contiguous_rows(op->src[0]);
+        case ANET_OP_CLAMP:
+            return anet_is_contiguous_rows(op->src[0]) && (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16);
         case ANET_OP_ADD:
         case ANET_OP_SUB:
         case ANET_OP_MUL:
         case ANET_OP_DIV:
+            if (op->src[0]->type == ANET_TYPE_BF16 || op->src[1]->type == ANET_TYPE_BF16 || op->type == ANET_TYPE_BF16) {
+                return op->src[0]->type == ANET_TYPE_BF16 && op->type == ANET_TYPE_BF16 &&
+                    (op->src[1]->type == ANET_TYPE_BF16 || op->src[1]->type == ANET_TYPE_F32);
+            }
             return (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16) &&
                    (op->src[1]->type == ANET_TYPE_F32 || op->src[1]->type == ANET_TYPE_F16) &&
                    (op->type         == ANET_TYPE_F32 || op->type         == ANET_TYPE_F16);
         case ANET_OP_SSM_SCAN: {
+            // every input except ids is read as F32
+            for (int i = 0; i < 6; ++i) {
+                if (op->src[i]->type != ANET_TYPE_F32) {
+                    return false;
+                }
+            }
+            const int32_t K = anet_get_op_params_i32(op, 0);
+
             if (op->src[3]->ne[0] == 1) {
                 // Mamba2
-                // (kernel only supports (d_state == 128 || d_state == 256) && d_head % 16 == 0)
-                return (op->src[0]->ne[0] == 128 || op->src[0]->ne[0] == 256) && op->src[0]->ne[1] % 16 == 0;
+                // (kernel only supports (d_state == 64 || d_state == 96 || d_state == 128 || d_state == 256) && d_head % 16 == 0)
+                const int64_t d_state = op->src[0]->ne[0];
+                return (d_state == 64 || d_state == 96 || d_state == 128 || d_state == 256) && op->src[0]->ne[1] % 16 == 0;
             } else {
+                if (K > 1) {
+                    return false;
+                }
+
                 // Mamba
                 // (kernel only supports d_state == 16, d_head == 1, n_head % 128 == 0, n_group == 1)
                 return op->src[0]->ne[0] == 16 && op->src[0]->ne[1] == 1 && op->src[0]->ne[2] % 128 == 0 && op->src[4]->ne[1] == 1;
@@ -5076,18 +4038,17 @@ static bool anet_backend_cuda_device_supports_op(anet_backend_dev_t dev, const a
         }
         case ANET_OP_SSM_CONV: {
             // assumes d_inner % threads == 0
-            return op->src[0]->ne[1] % 128 == 0;
+            return (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_BF16) && op->type == op->src[0]->type &&
+                op->src[1]->type == ANET_TYPE_F32 && op->src[0]->ne[1] % 128 == 0;
         }
         case ANET_OP_CONT:
             return true;
-        case ANET_OP_DIAG_MASK_INF:
-            return true;
         case ANET_OP_SOFT_MAX:
-            return true;
+            return op->src[0]->type == ANET_TYPE_F32;
         case ANET_OP_SOFT_MAX_BACK: {
             float max_bias = 0.0f;
             memcpy(&max_bias, (const float *) op->op_params + 1, sizeof(float));
-            return max_bias == 0.0f;
+            return max_bias == 0.0f && op->src[0]->type == ANET_TYPE_F32 && op->src[1]->type == ANET_TYPE_F32;
         }
         case ANET_OP_ROLL:
             if(op->src[0]->type == ANET_TYPE_F32) {
@@ -5096,76 +4057,116 @@ static bool anet_backend_cuda_device_supports_op(anet_backend_dev_t dev, const a
             return false;
         case ANET_OP_ROPE:
         case ANET_OP_ROPE_BACK: {
-            return op->src[0]->nb[0] == anet_type_size(op->src[0]->type) && anet_is_contiguous_2(op->src[0]);
+            return (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_BF16) &&
+                   op->type == op->src[0]->type &&
+                   op->src[0]->nb[0] == anet_type_size(op->src[0]->type) && anet_is_contiguous_2(op->src[0]);
         }
         case ANET_OP_IM2COL:
         case ANET_OP_IM2COL_3D:
+            return (op->type == ANET_TYPE_F32 || op->type == ANET_TYPE_F16) && op->src[1]->type == ANET_TYPE_F32 &&
+                   anet_is_contiguous(op->src[1]);
         case ANET_OP_CONV_2D:
-            return (anet_is_contiguous(op->src[0]) && anet_is_contiguous(op->src[1]));
+            return (op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_F32) && op->src[1]->type == ANET_TYPE_F32 &&
+                   anet_is_contiguous(op->src[0]) && anet_is_contiguous(op->src[1]);
+        case ANET_OP_CONV_3D:
+            return (op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_F32) &&
+                   op->src[1]->type == ANET_TYPE_F32 && op->type == ANET_TYPE_F32 &&
+                   anet_is_contiguous(op->src[0]) && anet_is_contiguous(op->src[1]) && anet_is_contiguous(op);
         case ANET_OP_CONV_2D_DW:
-            return op->src[0]->type == ANET_TYPE_F32;
+            return (op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_F32) &&
+                   op->src[1]->type == ANET_TYPE_F32 && op->type == ANET_TYPE_F32;
         case ANET_OP_CONV_TRANSPOSE_2D:
+            return (op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_F32) && op->src[1]->type == ANET_TYPE_F32;
+        case ANET_OP_POOL_1D:
         case ANET_OP_POOL_2D:
-            return true;
+            return op->src[0]->type == ANET_TYPE_F32;
         case ANET_OP_ACC:
             // TODO: extend support like so:
             //return anet_is_contiguous_rows(op->src[0]) && anet_is_contiguous_rows(op->src[1]);
             return anet_is_contiguous(op->src[0]) && anet_is_contiguous(op->src[1]);
         case ANET_OP_SUM:
-            return anet_is_contiguous_rows(op->src[0]);
+            return op->src[0]->type == ANET_TYPE_F32 && anet_is_contiguously_allocated(op->src[0]);
         case ANET_OP_TOP_K:
+            return op->src[0]->type == ANET_TYPE_F32 && op->src[0]->ne[0] <= INT_MAX;
         case ANET_OP_ARGSORT:
+            if (op->src[0]->type != ANET_TYPE_F32) {
+                return false;
+            }
 #ifndef ANET_CUDA_USE_CUB
-            return op->src[0]->ne[0] <= 1024;
+            // bitonic path: the row padded to a power of 2 must fit in an int
+            return op->src[0]->ne[0] <= (1 << 30);
 #else
-            return true;
+            return op->src[0]->ne[0] <= INT_MAX;
 #endif
         case ANET_OP_SUM_ROWS:
+            return op->src[0]->type == ANET_TYPE_F32 && op->type == ANET_TYPE_F32 && anet_is_contiguous_rows(op->src[0]);
         case ANET_OP_MEAN:
+            return op->src[0]->type == ANET_TYPE_F32 && op->type == ANET_TYPE_F32 && anet_is_contiguous_rows(op->src[0]);
         case ANET_OP_GROUP_NORM:
-            return anet_is_contiguous(op->src[0]);
+            return op->src[0]->type == ANET_TYPE_F32 && anet_is_contiguous(op->src[0]);
         case ANET_OP_PAD:
-            return true;
+        case ANET_OP_TIMESTEP_EMBEDDING:
+            return op->src[0]->type == ANET_TYPE_F32;
         case ANET_OP_UPSCALE:
         case ANET_OP_PAD_REFLECT_1D:
         case ANET_OP_ARANGE:
-        case ANET_OP_TIMESTEP_EMBEDDING:
+            return true;
         case ANET_OP_LEAKY_RELU:
+            return (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16) && anet_is_contiguous(op->src[0]);
         case ANET_OP_RWKV_WKV6:
         case ANET_OP_GATED_LINEAR_ATTN:
         case ANET_OP_RWKV_WKV7:
-            return true;
-        case ANET_OP_GATED_DELTA_NET:
-            //TODO: enable once MUSA compiler is solved
-#ifdef ANET_USE_MUSA
-            return false;
-#else
-            return true;
-#endif // ANET_USE_MUSA
-        case ANET_OP_DSV4_HC_COMB:
-            return op->src[0]->type == ANET_TYPE_F32 && op->src[1]->type == ANET_TYPE_F32 &&
-                op->src[2]->type == ANET_TYPE_F32 && op->type == ANET_TYPE_F32;
-        case ANET_OP_DSV4_HC_PRE:
-            return op->src[0]->type == ANET_TYPE_F32 && op->src[1]->type == ANET_TYPE_F32 &&
-                op->type == ANET_TYPE_F32;
-        case ANET_OP_DSV4_HC_POST:
-            return op->src[0]->type == ANET_TYPE_F32 && op->src[1]->type == ANET_TYPE_F32 &&
-                op->src[2]->type == ANET_TYPE_F32 && op->src[3]->type == ANET_TYPE_F32 &&
-                op->type == ANET_TYPE_F32;
-        case ANET_OP_FLASH_ATTN_EXT:
-            return anet_cuda_flash_attn_ext_supported(dev_ctx->device, op);
         case ANET_OP_CROSS_ENTROPY_LOSS:
         case ANET_OP_CROSS_ENTROPY_LOSS_BACK:
         case ANET_OP_OPT_STEP_ADAMW:
         case ANET_OP_OPT_STEP_SGD:
+            // the kernels read every input as F32
+            for (int i = 0; i < ANET_MAX_SRC && op->src[i]; ++i) {
+                if (op->src[i]->type != ANET_TYPE_F32) {
+                    return false;
+                }
+            }
+            return true;
+        case ANET_OP_GATED_DELTA_NET:
+            return anet_are_same_stride(op->src[0], op->src[1]);
+        case ANET_OP_DSV4_HC_COMB:
+            return op->src[0]->type == ANET_TYPE_F32 && op->src[1]->type == ANET_TYPE_F32 &&
+                op->src[2]->type == ANET_TYPE_F32 && op->type == ANET_TYPE_F32;
+        case ANET_OP_DSV4_HC_PRE:
+            return (op->type == ANET_TYPE_F32 || op->type == ANET_TYPE_BF16) &&
+                op->src[0]->type == op->type && op->src[1]->type == op->type;
+        case ANET_OP_DSV4_HC_POST:
+            return (op->type == ANET_TYPE_F32 || op->type == ANET_TYPE_BF16) &&
+                op->src[0]->type == op->type && op->src[1]->type == op->type && op->src[2]->type == op->type &&
+                (op->src[3] == nullptr || op->src[3]->type == op->type);
+        case ANET_OP_FLASH_ATTN_EXT:
+            // Q is read as F32 (a BF16 Q is not supported yet)
+            return op->src[0]->type == ANET_TYPE_F32 && anet_cuda_flash_attn_ext_supported(dev_ctx->device, op);
         case ANET_OP_FILL:
+            // BF16 is needed by the generic reduction of BF16 partial sums in the meta backend (the NCCL path takes F32 only)
+            return op->type == ANET_TYPE_F32 || op->type == ANET_TYPE_F16 || op->type == ANET_TYPE_BF16;
         case ANET_OP_CUMSUM:
+            // only F32 is implemented, and rows must be contiguous (same as the CPU implementation)
+            return op->src[0]->type == ANET_TYPE_F32 && op->type == ANET_TYPE_F32 &&
+                op->src[0]->nb[0] == anet_type_size(op->src[0]->type) && op->nb[0] == anet_type_size(op->type);
         case ANET_OP_TRI:
+            return true;
         case ANET_OP_DIAG:
+            return op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16;
         case ANET_OP_SOLVE_TRI:
             return true;
         case ANET_OP_LIGHTNING_INDEXER:
             return anet_cuda_lightning_indexer_supported(dev_ctx->device, op);
+        case ANET_OP_TOP_K_MASK:
+            return op->type == ANET_TYPE_F16 || op->type == ANET_TYPE_F32;
+        case ANET_OP_CUSTOM:
+            return anet_cuda_internal_op_supported(op);
+        case ANET_OP_SLEEP:
+#if defined(ANET_USE_HIP) || defined(ANET_USE_MUSA) || defined(ANET_USE_HGGC)
+            return false;
+#else
+            return true;
+#endif // defined(ANET_USE_HIP) || defined(ANET_USE_MUSA) || defined(ANET_USE_HGGC)
 
         default:
             return false;
@@ -5201,6 +4202,7 @@ static bool anet_backend_cuda_device_offload_op(anet_backend_dev_t dev, const an
 
 static anet_backend_event_t anet_backend_cuda_device_event_new(anet_backend_dev_t dev) {
 #ifdef ANET_CUDA_NO_PEER_COPY
+    ANET_UNUSED(dev);
     return nullptr;
 #else
     anet_backend_cuda_device_context * dev_ctx = (anet_backend_cuda_device_context *)dev->context;
@@ -5299,17 +4301,26 @@ static anet_backend_feature * anet_backend_cuda_get_features(anet_backend_reg_t 
         features.push_back({ "USE_GRAPHS", "1" });
     #endif
 
-    #ifdef ANET_CUDA_FA_ALL_QUANTS
-        features.push_back({ "FA_ALL_QUANTS", "1" });
+    #ifdef ANET_CUDA_FA_QUANTS
+        features.push_back({ "FA_QUANTS", ANET_CUDA_FA_QUANTS });
     #endif
 
     {
         const auto & info = anet_cuda_info();
+        bool has_fp8 = false;
+        bool has_fp4 = false;
         for (int id = 0; id < info.device_count; ++id) {
-            if (blackwell_mma_available(info.devices[id].cc)) {
-                features.push_back({ "BLACKWELL_NATIVE_FP4", "1"});
+            has_fp8 |= fp8_mma_hardware_available(info.devices[id].cc);
+            has_fp4 |= blackwell_mma_available(info.devices[id].cc);
+            if (has_fp8 && has_fp4) {
                 break;
             }
+        }
+        if (has_fp8) {
+            features.push_back({ "NATIVE_FP8", "1"});
+        }
+        if (has_fp4) {
+            features.push_back({ "BLACKWELL_NATIVE_FP4", "1"});
         }
     }
 
@@ -5337,6 +4348,11 @@ static void * anet_backend_cuda_reg_get_proc_address(anet_backend_reg_t reg, con
     if (strcmp(name, "anet_backend_comm_allreduce_tensor") == 0) {
         return (void *)anet_backend_cuda_comm_allreduce_tensor;
     }
+#ifdef ANET_USE_NCCL
+    if (strcmp(name, "anet_backend_comm_init_rank") == 0) {
+        return (void *)anet_backend_cuda_comm_init_rank;
+    }
+#endif // ANET_USE_NCCL
     if (strcmp(name, "anet_backend_register_host_buffer") == 0) {
         return (void *)anet_backend_cuda_register_host_buffer;
     }
@@ -5366,7 +4382,7 @@ anet_backend_reg_t anet_backend_cuda_reg() {
         std::lock_guard<std::mutex> lock(mutex);
         if (!initialized) {
             anet_backend_cuda_reg_context * ctx = new anet_backend_cuda_reg_context;
-            const int min_batch_size = getenv("ANET_OP_OFFLOAD_MIN_BATCH") ? atoi(getenv("ANET_OP_OFFLOAD_MIN_BATCH")) : 32;
+            const int min_batch_size = anet_cuda_op_offload_min_batch();
 
             const anet_cuda_device_info & info = anet_cuda_info();
             const bool virtual_devices = info.device_count > info.physical_device_count;

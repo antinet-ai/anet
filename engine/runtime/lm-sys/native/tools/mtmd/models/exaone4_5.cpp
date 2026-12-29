@@ -1,7 +1,7 @@
 // similar to qwen2vl, except for GQA attention
 #include "models.h"
 
-anet_cgraph * clip_graph_exaone4_5::build() {
+anet_cgraph * mtmd_graph_exaone4_5::build() {
     ANET_ASSERT(model.patch_bias == nullptr);
     ANET_ASSERT(model.class_embedding == nullptr);
 
@@ -58,13 +58,7 @@ anet_cgraph * clip_graph_exaone4_5::build() {
         anet_set_name(inv_window_idx, "inv_window_idx");
         anet_set_input(inv_window_idx);
 
-        window_mask = anet_new_tensor_2d(ctx0, ANET_TYPE_F32, n_pos, n_pos);
-        anet_set_name(window_mask, "window_mask");
-        anet_set_input(window_mask);
-
-        if (flash_attn_type == CLIP_FLASH_ATTN_TYPE_ENABLED) {
-            window_mask = anet_cast(ctx0, window_mask, ANET_TYPE_F16);
-        }
+        window_mask = build_inp_attn_mask(n_pos, n_pos);
     }
 
     anet_tensor * inpL = inp;

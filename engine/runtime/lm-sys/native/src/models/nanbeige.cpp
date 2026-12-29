@@ -5,7 +5,7 @@ void lm_model_nanbeige::load_arch_hparams(lm_model_loader & ml) {
 
     uint32_t n_loops_u = 1;
     ml.get_key(LLM_KV_NUM_LOOPS, n_loops_u, false);
-    ANET_ASSERT(n_loops_u >= 1);
+    LM_FILE_CHECK(n_loops_u >= 1);
 
     skip_loop_final_norm = false;
     ml.get_key(LLM_KV_SKIP_LOOP_FINAL_NORM, skip_loop_final_norm, false);
@@ -13,7 +13,7 @@ void lm_model_nanbeige::load_arch_hparams(lm_model_loader & ml) {
     n_layer_phys = (int) hparams.n_layer();
 
     // Bound-check before casting: signed int mul can overflow and bypass the guard.
-    ANET_ASSERT((size_t) n_layer_phys * (size_t) n_loops_u <= (size_t) LM_MAX_LAYERS);
+    LM_FILE_CHECK((size_t) n_layer_phys * (size_t) n_loops_u <= (size_t) LM_MAX_LAYERS);
     n_loops = (int) n_loops_u;
 
     // Expand logical layer count before load_tensors() allocates layers / KV.
@@ -74,10 +74,10 @@ void lm_model_nanbeige::load_arch_tensors(lm_model_loader &) {
 }
 
 std::unique_ptr<llm_graph_context> lm_model_nanbeige::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+    return std::make_unique<graph>(params);
 }
 
-lm_model_nanbeige::graph::graph(const lm_model & model, const llm_graph_params & params) :
+lm_model_nanbeige::graph::graph(const llm_graph_params & params) :
         llm_graph_context(params) {
     const auto & nb = static_cast<const lm_model_nanbeige &>(model);
 
@@ -103,33 +103,26 @@ lm_model_nanbeige::graph::graph(const lm_model & model, const llm_graph_params &
     anet_tensor * inp_out_ids = build_inp_out_ids();
 
     for (int il = 0; il < n_layer; ++il) {
+        res->t_layer_inp[il] = inpL;
         anet_tensor * inpSA = inpL;
 
         cur = build_norm(inpL, model.layers[il].attn_norm, NULL, LLM_NORM_RMS, il);
         cb(cur, "attn_norm", il);
 
         {
-            anet_tensor * rope_factors = model.get_rope_factors(cparams, il);
 
             auto [Qcur, Kcur, Vcur] = build_qkv(model.layers[il], cur,
                     n_embd_head, n_head, n_head_kv, il);
 
-            Qcur = anet_rope_ext(
-                    ctx0, Qcur, inp_pos, rope_factors,
-                    n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                    ext_factor, attn_factor, beta_fast, beta_slow);
-
-            Kcur = anet_rope_ext(
-                    ctx0, Kcur, inp_pos, rope_factors,
-                    n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                    ext_factor, attn_factor, beta_fast, beta_slow);
+            Qcur = build_rope(Qcur, inp_pos, il);
+            Kcur = build_rope(Kcur, inp_pos, il);
 
             cb(Qcur, "Qcur", il);
             cb(Kcur, "Kcur", il);
             cb(Vcur, "Vcur", il);
 
             cur = build_attn(inp_attn,
-                    model.layers[il].wo, model.layers[il].wo_b, model.layers[il].wo_s,
+                    model.layers[il].wo, model.layers[il].wo_b,
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
             cb(cur, "attn_out", il);
         }
@@ -146,9 +139,9 @@ lm_model_nanbeige::graph::graph(const lm_model & model, const llm_graph_params &
         cb(cur, "ffn_norm", il);
 
         cur = build_ffn(cur,
-                model.layers[il].ffn_up,   model.layers[il].ffn_up_b,   model.layers[il].ffn_up_s,
-                model.layers[il].ffn_gate, model.layers[il].ffn_gate_b, model.layers[il].ffn_gate_s,
-                model.layers[il].ffn_down, model.layers[il].ffn_down_b, model.layers[il].ffn_down_s,
+                model.layers[il].ffn_up,   model.layers[il].ffn_up_b,
+                model.layers[il].ffn_gate, model.layers[il].ffn_gate_b,
+                model.layers[il].ffn_down, model.layers[il].ffn_down_b,
                 NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
         cb(cur, "ffn_out", il);
 
@@ -176,9 +169,7 @@ lm_model_nanbeige::graph::graph(const lm_model & model, const llm_graph_params &
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-
-    anet_build_forward_expand(gf, cur);
 }

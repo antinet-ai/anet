@@ -11,6 +11,9 @@
 anet_backend_buffer_type_t anet_backend_cpu_repack_buffer_type(void);
 
 template <int K> constexpr int QK_0() {
+    if constexpr (K == 1) {
+        return QK1_0;
+    }
     if constexpr (K == 4) {
         return QK4_0;
     }
@@ -26,6 +29,7 @@ template <int K, int N> struct block {
 };
 
 // control size
+static_assert(sizeof(block<1, 4>) == 4 * sizeof(anet_half) + QK1_0 / 2, "wrong block<1,4> size/padding");
 static_assert(sizeof(block<4, 4>) == 4 * sizeof(anet_half) + QK8_0 * 2, "wrong block<4,4> size/padding");
 static_assert(sizeof(block<4, 8>) == 8 * sizeof(anet_half) + QK8_0 * 4, "wrong block<4,8> size/padding");
 static_assert(sizeof(block<4, 16>) == 16 * sizeof(anet_half) + QK8_0 * 8, "wrong block<4,16> size/padding");
@@ -33,6 +37,7 @@ static_assert(sizeof(block<8, 4>) == 4 * sizeof(anet_half) + QK8_0 * 4, "wrong b
 static_assert(sizeof(block<8, 8>) == 8 * sizeof(anet_half) + QK8_0 * 8, "wrong block<8,8> size/padding");
 static_assert(sizeof(block<8, 16>) == 16 * sizeof(anet_half) + QK8_0 * 16, "wrong block<8,16> size/padding");
 
+using block_q1_0x4 = block<1, 4>;
 using block_q4_0x4 = block<4, 4>;
 using block_q4_0x8 = block<4, 8>;
 using block_q4_0x16 = block<4, 16>;
@@ -141,6 +146,8 @@ void anet_quantize_mat_q8_0_4x4(const float * ANET_RESTRICT x, void * ANET_RESTR
 void anet_quantize_mat_q8_0_4x8(const float * ANET_RESTRICT x, void * ANET_RESTRICT vy, int64_t k);
 void anet_quantize_mat_q8_K_4x4(const float * ANET_RESTRICT x, void * ANET_RESTRICT vy, int64_t k);
 void anet_quantize_mat_q8_K_4x8(const float * ANET_RESTRICT x, void * ANET_RESTRICT vy, int64_t k);
+void anet_gemv_q1_0_4x4_q8_0(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
+void anet_gemv_q1_0_4x8_q8_0(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemv_q4_0_4x4_q8_0(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemv_q4_0_4x8_q8_0(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemv_q4_0_8x8_q8_0(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
@@ -157,6 +164,8 @@ void anet_gemv_mxfp4_4x4_q8_0(int n, float * ANET_RESTRICT s, size_t bs, const v
 void anet_gemv_mxfp4_8x8_q8_0(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemv_q8_0_4x4_q8_0(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemv_q8_0_4x8_q8_0(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
+void anet_gemm_q1_0_4x4_q8_0(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
+void anet_gemm_q1_0_4x8_q8_0(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemm_q4_0_4x4_q8_0(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemm_q4_0_4x8_q8_0(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemm_q4_0_8x8_q8_0(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
@@ -193,6 +202,8 @@ void anet_quantize_mat_q8_0_4x4_generic(const float * ANET_RESTRICT x, void * AN
 void anet_quantize_mat_q8_0_4x8_generic(const float * ANET_RESTRICT x, void * ANET_RESTRICT vy, int64_t k);
 void anet_quantize_mat_q8_K_4x4_generic(const float * ANET_RESTRICT x, void * ANET_RESTRICT vy, int64_t k);
 void anet_quantize_mat_q8_K_4x8_generic(const float * ANET_RESTRICT x, void * ANET_RESTRICT vy, int64_t k);
+void anet_gemv_q1_0_4x4_q8_0_generic(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
+void anet_gemv_q1_0_4x8_q8_0_generic(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemv_q4_0_4x4_q8_0_generic(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemv_q4_0_4x8_q8_0_generic(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemv_q4_0_8x8_q8_0_generic(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
@@ -209,6 +220,8 @@ void anet_gemv_mxfp4_4x4_q8_0_generic(int n, float * ANET_RESTRICT s, size_t bs,
 void anet_gemv_mxfp4_8x8_q8_0_generic(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemv_q8_0_4x4_q8_0_generic(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemv_q8_0_4x8_q8_0_generic(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
+void anet_gemm_q1_0_4x4_q8_0_generic(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
+void anet_gemm_q1_0_4x8_q8_0_generic(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemm_q4_0_4x4_q8_0_generic(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemm_q4_0_4x8_q8_0_generic(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);
 void anet_gemm_q4_0_8x8_q8_0_generic(int n, float * ANET_RESTRICT s, size_t bs, const void * ANET_RESTRICT vx, const void * ANET_RESTRICT vy, int nr, int nc);

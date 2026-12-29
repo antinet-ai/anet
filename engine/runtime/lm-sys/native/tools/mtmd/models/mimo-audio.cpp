@@ -1,6 +1,6 @@
 #include "models.h"
 
-anet_cgraph * clip_graph_mimo_audio::build() {
+anet_cgraph * mtmd_graph_mimo_audio::build() {
     anet_tensor * inp = build_inp_raw(1); // [n_frames, n_mel, 1]
 
     anet_tensor * cur = anet_conv_1d_ph(ctx0, model.conv1d_1_w, inp, 1, 1);
@@ -21,13 +21,8 @@ anet_cgraph * clip_graph_mimo_audio::build() {
     anet_set_name(inp_pos, "mimo_audio_positions");
     anet_set_input(inp_pos);
 
-    anet_tensor * full_mask = anet_new_tensor_2d(ctx0, ANET_TYPE_F32, n_pos, n_pos);
-    anet_set_name(full_mask, "mimo_audio_full_mask");
-    anet_set_input(full_mask);
-
-    anet_tensor * window_mask = anet_new_tensor_2d(ctx0, ANET_TYPE_F32, n_pos, n_pos);
-    anet_set_name(window_mask, "mimo_audio_window_mask");
-    anet_set_input(window_mask);
+    anet_tensor * full_mask   = build_inp_attn_mask(n_pos, n_pos, 0);
+    anet_tensor * window_mask = build_inp_attn_mask(n_pos, n_pos, 1);
 
     build_vit_opts opts;
     opts.attn_mask_layers.resize(n_layer);
@@ -48,7 +43,7 @@ anet_cgraph * clip_graph_mimo_audio::build() {
         }
     };
 
-    auto add_pos = [&](anet_tensor * x, const clip_layer &) {
+    auto add_pos = [&](anet_tensor * x, const mtmd_layer &) {
         return anet_rope_ext(ctx0, x, inp_pos, nullptr, d_head,
                              ANET_ROPE_TYPE_NEOX, 0, hparams.rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
     };
@@ -150,9 +145,7 @@ anet_cgraph * clip_graph_mimo_audio::build() {
         anet_set_name(local_pos, "mimo_audio_local_positions");
         anet_set_input(local_pos);
 
-        anet_tensor * local_mask = anet_new_tensor_2d(ctx0, ANET_TYPE_F32, n_padded, n_padded);
-        anet_set_name(local_mask, "mimo_audio_local_mask");
-        anet_set_input(local_mask);
+        anet_tensor * local_mask = build_inp_attn_mask(n_padded, n_padded, 2);
 
         const float local_rope_theta = 640000.0f; // audio_config.rope_theta (differs from the encoder's)
         auto apply_local_rope = [&](anet_tensor * x) {

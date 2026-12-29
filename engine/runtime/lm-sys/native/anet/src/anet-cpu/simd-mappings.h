@@ -14,7 +14,9 @@
 #include <arm_neon.h>
 #endif
 
-#if defined(__riscv_v_intrinsic)
+// __riscv_v_intrinsic reports compiler API support and can be defined without
+// enabling V; use the ISA feature macro to select RVV code.
+#if defined(__riscv_v)
 #include <riscv_vector.h>
 #endif
 
@@ -29,17 +31,20 @@ extern "C" {
 // FP16 to FP32 conversion
 
 // 16-bit float
-// on Arm, we use __fp16
+// on Arm, we use __fp16, which requires the IEEE fp16 format: implied on
+// AArch64, selected by -mfp16-format=ieee on 32 bit Arm, where the compiler
+// may otherwise reject the type
 // on x86, we use uint16_t
 //
-// for old CUDA compilers (<= 11), we use uint16_t
-// for MUSA compilers, we use uint16_t
+// for old CUDA compilers (<= 11), we use uint16_t: ref
+// for MUSA compilers , we use uint16_t: ref
 //
-#if defined(__ARM_NEON) && !(defined(__CUDACC__) && __CUDACC_VER_MAJOR__ <= 11) && !defined(__MUSACC__)
+#if defined(__ARM_NEON) && defined(__ARM_FP16_FORMAT_IEEE) && !(defined(__CUDACC__) && __CUDACC_VER_MAJOR__ <= 11) && !defined(__MUSACC__)
     #define ANET_CPU_COMPUTE_FP16_TO_FP32(x) neon_compute_fp16_to_fp32(x)
     #define ANET_CPU_COMPUTE_FP32_TO_FP16(x) neon_compute_fp32_to_fp16(x)
 
     #define ANET_CPU_FP16_TO_FP32(x) ANET_CPU_COMPUTE_FP16_TO_FP32(x)
+    #define ANET_CPU_FP32_TO_FP16(x) ANET_CPU_COMPUTE_FP32_TO_FP16(x)
 
     static inline float neon_compute_fp16_to_fp32(anet_fp16_t h) {
         __fp16 tmp;
@@ -92,16 +97,27 @@ extern "C" {
             /* in */   "f"(f));
         return r;
     }
-#elif defined(__riscv) && defined(__riscv_zfhmin)
-    static inline float riscv_compute_fp16_to_fp32(anet_fp16_t h) {
-        _Float16 hf;
-        memcpy(&hf, &h, sizeof(anet_fp16_t));
+#endif
+
+#if defined(__riscv) && (defined(__riscv_zfhmin) || defined(__riscv_zvfhmin))
+    // _Float16 is not ISO C before C23
+    __extension__ typedef _Float16 anet_riscv_f16_t;
+
+    static inline anet_riscv_f16_t riscv_load_f16(const void * p) {
+        anet_riscv_f16_t hf;
+        memcpy(&hf, p, sizeof(hf));
         return hf;
+    }
+#endif
+
+#if defined(__riscv) && defined(__riscv_zfhmin)
+    static inline float riscv_compute_fp16_to_fp32(anet_fp16_t h) {
+        return riscv_load_f16(&h);
     }
 
     static inline anet_fp16_t riscv_compute_fp32_to_fp16(float f) {
         anet_fp16_t res;
-        _Float16 hf = (_Float16)f;
+        anet_riscv_f16_t hf = (anet_riscv_f16_t)f;
         memcpy(&res, &hf, sizeof(anet_fp16_t));
         return res;
     }
@@ -124,6 +140,8 @@ extern float anet_table_f32_e8m0_half[1 << 8];
 // defined in anet-cpu.c, initialized in anet_cpu_init()
 extern float anet_table_f32_ue4m3[1 << 8];
 
+extern float anet_table_f32_f8_e4m3[1 << 8];
+
 // Use lookup table for E8M0 on x86 (faster than bit manipulation)
 #if defined(__AVX__) || defined(__AVX2__) || defined(__AVX512F__)
 #define ANET_CPU_E8M0_TO_FP32_HALF(x) anet_table_f32_e8m0_half[(uint8_t)(x)]
@@ -138,9 +156,24 @@ extern float anet_table_f32_ue4m3[1 << 8];
 #define ANET_CPU_UE4M3_TO_FP32(x) anet_ue4m3_to_fp32(x)
 #endif
 
-// On ARM NEON, it's quicker to directly convert x -> x instead of calling into anet_lookup_fp16_to_fp32,
-// so we define ANET_CPU_FP16_TO_FP32 and ANET_CPU_FP32_TO_FP16 elsewhere for NEON.
-// This is also true for POWER9.
+// Pre AVX512 CPUs (AVX2 with F16C, such as i5-8th gen or i7-4790)
+// do not produce codegen as checks below don't test for __F16C__
+// but this check does.
+#if defined(__F16C__)
+// force FP16 -> FP32 conversion to use LUT instead
+//#define ANET_CPU_FP16_TO_FP32(x) ANET_CPU_COMPUTE_FP16_TO_FP32(x)
+#define ANET_CPU_FP32_TO_FP16(x) ANET_CPU_COMPUTE_FP32_TO_FP16(x)
+#endif
+
+// a branch that defines a ANET_CPU_COMPUTE_* macro must also select it, or the fallback takes over silently
+#if defined(ANET_CPU_COMPUTE_FP16_TO_FP32) && !defined(ANET_CPU_FP16_TO_FP32) && !defined(__F16C__)
+#error "a branch defined ANET_CPU_COMPUTE_FP16_TO_FP32 without selecting it as ANET_CPU_FP16_TO_FP32"
+#endif
+#if defined(ANET_CPU_COMPUTE_FP32_TO_FP16) && !defined(ANET_CPU_FP32_TO_FP16)
+#error "a branch defined ANET_CPU_COMPUTE_FP32_TO_FP16 without selecting it as ANET_CPU_FP32_TO_FP16"
+#endif
+
+// fall back to the lookup table / the portable software conversion for whichever direction no branch selected
 #if !defined(ANET_CPU_FP16_TO_FP32)
 inline static float anet_lookup_fp16_to_fp32(anet_fp16_t f) {
     uint16_t s;
@@ -326,7 +359,7 @@ inline static float anet_lookup_fp16_to_fp32(anet_fp16_t f) {
     #define ANET_F16_VEC_REDUCE         ANET_F32Cx4_REDUCE
 #endif
 
-#elif defined(__ARM_NEON) && defined(__ARM_FEATURE_FMA)
+#elif defined(__ARM_NEON) && defined(__ARM_FEATURE_FMA) && defined(__ARM_FP16_FORMAT_IEEE)
 
 #define ANET_SIMD
 
@@ -1221,6 +1254,24 @@ static inline void __lsx_f16x4_store(anet_fp16_t * x, __m128 y) {
 #define ANET_F16_STEP ANET_F32_STEP
 #define ANET_F16_EPR  ANET_F32_EPR
 
+static inline uint32x4_t __lzs_f32cx4_to_f16(float32x4_t v_f) {
+    float32x4_t v_base = vec_mul(vec_mul(vec_abs(v_f), vec_splats(0x1.0p+112f)), vec_splats(0x1.0p-110f));
+
+    const uint32x4_t v_w      = (uint32x4_t)v_f;
+    const uint32x4_t v_shl1_w = vec_add(v_w, v_w);
+    const uint32x4_t v_sign   = vec_and(v_w, vec_splats(UINT32_C(0x80000000)));
+    const uint32x4_t v_bias   = vec_max(vec_and(v_shl1_w, vec_splats(UINT32_C(0xFF000000))), vec_splats(UINT32_C(0x71000000)));
+
+    v_base = vec_add((float32x4_t)vec_add(vec_sr(v_bias, 1), vec_splats(UINT32_C(0x07800000))), v_base);
+
+    const uint32x4_t v_bits    = (uint32x4_t)v_base;
+    const uint32x4_t v_nonsign = vec_add(vec_and(vec_sr(v_bits, 13), vec_splats(UINT32_C(0x00007C00))),
+                                         vec_and(v_bits, vec_splats(UINT32_C(0x00000FFF))));
+    const uint32x4_t v_is_nan  = (uint32x4_t)vec_cmpgt(v_shl1_w, vec_splats(UINT32_C(0xFF000000)));
+
+    return vec_or(vec_sr(v_sign, 16), vec_sel(v_nonsign, vec_splats(UINT32_C(0x7E00)), v_is_nan));
+}
+
 static inline float32x4_t __lzs_f16cx4_load(const anet_fp16_t * x) {
     float tmp[4];
 
@@ -1233,14 +1284,9 @@ static inline float32x4_t __lzs_f16cx4_load(const anet_fp16_t * x) {
 }
 
 static inline void __lzs_f16cx4_store(anet_fp16_t * x, float32x4_t v_y) {
-    float arr[4];
-
-    // note: keep type-cast here to prevent compiler bugs
-    vec_xst(v_y, 0, (float *)(arr));
-
-    for (int i = 0; i < 4; i++) {
-        x[i] = ANET_CPU_FP32_TO_FP16(arr[i]);
-    }
+    const uint32x4_t v_h = __lzs_f32cx4_to_f16(v_y);
+    const uint64_t   tmp = ((uint64x2_t)vec_pack(v_h, v_h))[0];
+    memcpy(x, &tmp, sizeof(tmp));
 }
 
 #define ANET_F16_VEC                ANET_F32x4
@@ -1271,7 +1317,7 @@ static inline void __lzs_f16cx4_store(anet_fp16_t * x, float32x4_t v_y) {
 #define ANET_BF16_FMA_HI(acc, x, y) \
     (acc) = ANET_F32x4_FMA((acc), ANET_BF16_TO_F32_HI(x), ANET_BF16_TO_F32_HI(y))
 
-#elif defined(__riscv_v_intrinsic)
+#elif defined(__riscv_v)
 
 // compatible with vlen >= 128
 
@@ -1309,6 +1355,33 @@ static inline void __lzs_f16cx4_store(anet_fp16_t * x, float32x4_t v_y) {
 #define ANET_F32_ARR (ANET_F32_STEP/ANET_F32_EPR)
 #define ANET_F16_ARR (ANET_F16_STEP/ANET_F16_EPR)
 #endif
+
+// ANET_F16_DOT_*
+// like ANET_F16_* but for dot products which need F32 accumulation on AVX512-FP16
+
+#if defined(__AVX512FP16__)
+
+#define ANET_F16_DOT_STEP           ANET_F32_STEP
+#define ANET_F16_DOT_EPR            ANET_F32_EPR
+#define ANET_F16_DOT_ARR            ANET_F32_ARR
+#define ANET_F16_DOT_VEC            ANET_F32x16
+#define ANET_F16_DOT_VEC_ZERO       ANET_F32x16_ZERO
+#define ANET_F16_DOT_VEC_LOAD(p, i) _mm512_cvtph_ps(_mm256_loadu_si256((const __m256i *)(p)))
+#define ANET_F16_DOT_VEC_FMA        ANET_F32x16_FMA
+#define ANET_F16_DOT_VEC_REDUCE     ANET_F32x16_REDUCE
+
+#else
+
+#define ANET_F16_DOT_STEP           ANET_F16_STEP
+#define ANET_F16_DOT_EPR            ANET_F16_EPR
+#define ANET_F16_DOT_ARR            ANET_F16_ARR
+#define ANET_F16_DOT_VEC            ANET_F16_VEC
+#define ANET_F16_DOT_VEC_ZERO       ANET_F16_VEC_ZERO
+#define ANET_F16_DOT_VEC_LOAD       ANET_F16_VEC_LOAD
+#define ANET_F16_DOT_VEC_FMA        ANET_F16_VEC_FMA
+#define ANET_F16_DOT_VEC_REDUCE     ANET_F16_VEC_REDUCE
+
+#endif // defined(__AVX512FP16__)
 
 #ifdef __cplusplus
 }

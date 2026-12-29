@@ -1,9 +1,12 @@
-#include "common.cuh"
+#include "common-context.cuh"
+
+#define CUDA_ARGSORT_BLOCK_SIZE 1024
 
 void anet_cuda_op_argsort(anet_backend_cuda_context & ctx, anet_tensor * dst);
 
+int anet_cuda_chunk_nrows(const size_t row_bytes, const int64_t nrows);
+
 #ifdef ANET_CUDA_USE_CUB
-int argsort_f32_i32_cuda_cub_chunk_nrows(const size_t nb01, const int64_t nrows);
 void argsort_f32_i32_cuda_cub(anet_cuda_pool & pool,
                               const float *    x,
                               int *            dst,

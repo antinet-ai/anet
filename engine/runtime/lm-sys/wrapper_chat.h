@@ -13,7 +13,13 @@ extern "C" {
 // One chat template, read for the format in which its model calls tools.
 struct lm_ext_chat_format;
 
+// Reads the answers to one rendered conversation.
+struct lm_ext_chat_reader;
+
+// vocab may be NULL. With it, a control token of the model starts and ends a call, and text that
+// only spells one does not.
 lm_ext_status lm_ext_chat_format_init(
+    const struct lm_vocab * vocab,
     const char * template_source,
     const char * bos_token,
     const char * eos_token,
@@ -24,29 +30,27 @@ void lm_ext_chat_format_free(struct lm_ext_chat_format * format);
 // Renders a conversation with its tools. request_json holds messages, tools, tool_choice,
 // parallel_tool_calls, enable_thinking, template_variables and time, the seconds since 1970 that
 // the template takes for the present; the result holds the prompt, the formats it reads the time
-// in, the grammar of the calls with its triggers, and what lm_ext_chat_reader_init needs.
+// in, and the grammar of the calls with its triggers. A grammar that is not lazy holds from the
+// answer's first token; where it scans, it takes any text until a trigger. out_reader reads the
+// answers to the conversation.
 lm_ext_status lm_ext_chat_format_render(
     const struct lm_ext_chat_format * format,
     const char * request_json,
-    char ** out_rendered_json);
-
-// Reads the answers to one rendered conversation.
-struct lm_ext_chat_reader;
-
-lm_ext_status lm_ext_chat_reader_init(
-    int format_id,
-    const char * generation_prompt,
-    const char * parser,
+    char ** out_rendered_json,
     struct lm_ext_chat_reader ** out_reader);
 
 void lm_ext_chat_reader_free(struct lm_ext_chat_reader * reader);
 
-// Reads the answer text so far, or the whole answer when is_partial is false. The result holds
-// content, reasoning_content and tool_calls.
+// Reads the answer text so far, or the whole answer when is_partial is false. Token i of the
+// answer ends at byte token_ends[i] of its text. The result holds content, reasoning_content and
+// tool_calls.
 lm_ext_status lm_ext_chat_reader_read(
     const struct lm_ext_chat_reader * reader,
     const char * text,
     size_t text_bytes,
+    const lm_token * tokens,
+    const size_t * token_ends,
+    size_t token_count,
     bool is_partial,
     char ** out_message_json);
 

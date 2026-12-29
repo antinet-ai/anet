@@ -73,11 +73,20 @@ ANET_API bool anet_gallocr_alloc_graph(anet_gallocr_t galloc, struct anet_cgraph
 
 ANET_API size_t anet_gallocr_get_buffer_size(anet_gallocr_t galloc, int buffer_id);
 
+// create an allocator that allocates its graphs in the buffers of parent, the buffers grow to fit the graphs of the parent and of all its children
+// and are freed with the last of these allocators
+// graphs of allocators that share buffers must not be computed at the same time, the caller orders them
+ANET_API anet_gallocr_t anet_gallocr_new_child(anet_gallocr_t parent);
+
+// false if not allocated yet, or if an allocator that uses the same buffers reallocated them (or reset them, when the reset frees tensor state) since
+ANET_API bool anet_gallocr_can_reuse(anet_gallocr_t galloc);
+
 // Utils
 // Create a buffer and allocate all the tensors in a anet_context
-// anet_backend_alloc_ctx_tensors_from_buft_size returns the size of the buffer that would be allocated by anet_backend_alloc_ctx_tensors_from_buft
-// anet_backend_alloc_ctx_tensors_from_buft returns NULL on failure or if all tensors in ctx are already allocated or zero-sized
+
+// returns the size of the buffer that would be allocated by anet_backend_alloc_ctx_tensors_from_buft. returns 0 on failure
 ANET_API size_t                       anet_backend_alloc_ctx_tensors_from_buft_size(struct anet_context * ctx, anet_backend_buffer_type_t buft);
+// returns NULL on failure or if all tensors in ctx are already allocated or zero-sized
 ANET_API struct anet_backend_buffer * anet_backend_alloc_ctx_tensors_from_buft(struct anet_context * ctx, anet_backend_buffer_type_t buft);
 ANET_API struct anet_backend_buffer * anet_backend_alloc_ctx_tensors(struct anet_context * ctx, anet_backend_t backend);
 

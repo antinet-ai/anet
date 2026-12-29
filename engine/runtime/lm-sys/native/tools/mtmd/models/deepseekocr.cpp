@@ -86,8 +86,24 @@ static anet_tensor * get_rel_pos(anet_context * ctx0,
     return cur;  // [C, k_size, q_size]
 }
 
+// anet_conv_2d with the im2col kept in F32: the F16 im2col it emits since #23660 degrades OCR
+static anet_tensor * conv_2d_f32(anet_context * ctx0, anet_tensor * a, anet_tensor * b,
+                                 int s0, int s1, int p0, int p1, int d0, int d1) {
+    const anet_type im2col_type = a->type == ANET_TYPE_F16 ? ANET_TYPE_F16 : ANET_TYPE_F32;
+    anet_tensor * im2col = anet_im2col(ctx0, a, b, s0, s1, p0, p1, d0, d1, true, im2col_type); // [N, OH, OW, IC * KH * KW]
 
-anet_tensor * clip_graph_deepseekocr::build_sam(anet_tensor * inp_raw) {
+    anet_tensor * result = anet_mul_mat(ctx0,
+        anet_reshape_2d(ctx0, im2col, im2col->ne[0], im2col->ne[3] * im2col->ne[2] * im2col->ne[1]),
+        anet_reshape_2d(ctx0, a, (a->ne[0] * a->ne[1] * a->ne[2]), a->ne[3]));
+
+    result = anet_reshape_4d(ctx0, result, im2col->ne[1], im2col->ne[2], im2col->ne[3], a->ne[3]); // [OC, N, OH, OW]
+    result = anet_cont(ctx0, anet_permute(ctx0, result, 0, 1, 3, 2)); // [N, OC, OH, OW]
+
+    return result;
+}
+
+
+anet_tensor * mtmd_graph_deepseekocr::build_sam(anet_tensor * inp_raw) {
     // Building SAM
     const int n_embd  = hparams.sam_n_embd;
     const int n_layer = hparams.sam_n_layer;
@@ -99,19 +115,20 @@ anet_tensor * clip_graph_deepseekocr::build_sam(anet_tensor * inp_raw) {
 
     anet_tensor * inpL;
 
-    inpL = anet_conv_2d_sk_p0(ctx0, model.patch_embed_proj_w, inp_raw);
+    inpL = conv_2d_f32(ctx0, model.patch_embed_proj_w, inp_raw,
+                       (int) model.patch_embed_proj_w->ne[0], (int) model.patch_embed_proj_w->ne[1], 0, 0, 1, 1);
     inpL = anet_add(ctx0, inpL, anet_reshape_3d(ctx0, model.patch_embed_proj_b, 1, 1, n_embd));
     inpL = anet_cont(ctx0, anet_permute(ctx0, inpL, 1, 2, 0, 3));
 
-    anet_tensor * rel_pos_indices_local;
-    anet_tensor * rel_pos_indices_global;
-
-    rel_pos_indices_local  = anet_new_tensor_2d(ctx0, ANET_TYPE_I32, window, window);
-    rel_pos_indices_global = anet_new_tensor_2d(ctx0, ANET_TYPE_I32, inpL->ne[1], inpL->ne[2]);
-    anet_set_name(rel_pos_indices_local, "rel_pos_indices_local");
-    anet_set_name(rel_pos_indices_global, "rel_pos_indices_global");
-    anet_set_input(rel_pos_indices_local);
-    anet_set_input(rel_pos_indices_global);
+    // shared by all calls in the same graph
+    if (!rel_pos_indices_local) {
+        rel_pos_indices_local  = anet_new_tensor_2d(ctx0, ANET_TYPE_I32, window, window);
+        rel_pos_indices_global = anet_new_tensor_2d(ctx0, ANET_TYPE_I32, inpL->ne[1], inpL->ne[2]);
+        anet_set_name(rel_pos_indices_local, "rel_pos_indices_local");
+        anet_set_name(rel_pos_indices_global, "rel_pos_indices_global");
+        anet_set_input(rel_pos_indices_local);
+        anet_set_input(rel_pos_indices_global);
+    }
 
     anet_tensor * cur;
     const auto    tgt_size = inpL->ne[1];
@@ -192,7 +209,7 @@ anet_tensor * clip_graph_deepseekocr::build_sam(anet_tensor * inp_raw) {
             mask = anet_add(ctx0, rw, rh); // [B*n_heads, H*W, H, W]
             mask = anet_reshape_4d(ctx0, mask, W * H, W * H, n_heads, B);
             // casting mask to F16 only required when flash-attn is enabled
-            if (flash_attn_type == CLIP_FLASH_ATTN_TYPE_ENABLED) {
+            if (flash_attn_type == MTMD_FLASH_ATTN_TYPE_ENABLED) {
                 mask = anet_cast(ctx0, mask, ANET_TYPE_F16);
             }
 
@@ -227,30 +244,33 @@ anet_tensor * clip_graph_deepseekocr::build_sam(anet_tensor * inp_raw) {
 
     cur = anet_cont(ctx0, anet_permute(ctx0, cur, 2, 0, 1, 3));
 
-    cur = anet_conv_2d(ctx0, model.neck_0_w, cur, 1, 1, 0, 0, 1, 1);
+    cur = conv_2d_f32(ctx0, model.neck_0_w, cur, 1, 1, 0, 0, 1, 1);
     cur = anet_cont(ctx0, anet_permute(ctx0, cur, 1, 2, 0, 3));
     cur = build_norm(cur, model.neck_1_w, model.neck_1_b, NORM_TYPE_NORMAL, sam_eps, -1);
     cur = anet_cont(ctx0, anet_permute(ctx0, cur, 2, 0, 1, 3));
 
-    cur = anet_conv_2d(ctx0, model.neck_2_w, cur, 1, 1, 1, 1, 1, 1);
+    cur = conv_2d_f32(ctx0, model.neck_2_w, cur, 1, 1, 1, 1, 1, 1);
     cur = anet_cont(ctx0, anet_permute(ctx0, cur, 1, 2, 0, 3));
     cur = build_norm(cur, model.neck_3_w, model.neck_3_b, NORM_TYPE_NORMAL, sam_eps, -1);
     cur = anet_cont(ctx0, anet_permute(ctx0, cur, 2, 0, 1, 3));
 
-    cur = anet_conv_2d(ctx0, model.net_2, cur, 2, 2, 1, 1, 1, 1);
-    cur = anet_conv_2d(ctx0, model.net_3, cur, 2, 2, 1, 1, 1, 1);
+    cur = conv_2d_f32(ctx0, model.net_2, cur, 2, 2, 1, 1, 1, 1);
+    cur = conv_2d_f32(ctx0, model.net_3, cur, 2, 2, 1, 1, 1, 1);
     cb(cur, "sam_output", -1);
 
     anet_build_forward_expand(gf, cur);
     return cur;
 }
 
-anet_cgraph * clip_graph_deepseekocr::build() {
+anet_cgraph * mtmd_graph_deepseekocr::build() {
     // patch embedding
     anet_tensor * inp_raw = build_inp_raw();
 
     bool is_overview = img.add_viewsep;
     int n_tiles_per_row = 0;
+    // number of separate "row" images batched together in this graph call
+    // (captured now, before n_batch below gets repurposed as the SAM/ViT batch size)
+    const int n_rows_batch = n_batch;
 
     // note: we expect either a batch of rows or a batch of overviews, but not a mix of both
 
@@ -270,16 +290,31 @@ anet_cgraph * clip_graph_deepseekocr::build() {
         ANET_ASSERT(img.ny() % img.nx() == 0);
         n_tiles_per_row = img.ny() / img.nx();
 
-        // input shape: [tile_size, tile_size * n_tiles_per_row, 3]
-        // we want to reshape it to [tile_size, tile_size, 3, n_tiles_per_row]
-        inp_raw = anet_reshape_4d(ctx0, inp_raw, img.nx(), img.nx(), n_tiles_per_row, 3);
-        inp_raw = anet_cont(ctx0, anet_permute(ctx0, inp_raw, 0, 1, 3, 2));
+        // each entry is one "row" image of shape [tile_size, tile_size * n_tiles_per_row, 3];
+        // merge the tile axis into the batch axis, giving a combined SAM input of shape
+        // [tile_size, tile_size, 3, n_tiles_per_row * n_rows_batch] (tile fast, row slow)
+        inp_raw = anet_reshape_4d(ctx0, inp_raw, img.nx() * img.nx(), n_tiles_per_row, 3, n_rows_batch);
+        inp_raw = anet_cont(ctx0, anet_permute(ctx0, inp_raw, 0, 2, 1, 3));
+        inp_raw = anet_reshape_4d(ctx0, inp_raw, img.nx(), img.nx(), 3, n_tiles_per_row * n_rows_batch);
     }
 
-    anet_tensor * sam_out = build_sam(inp_raw);
+    anet_tensor * sam_out = nullptr;
 
-    if (!is_overview) {
-        n_batch = n_tiles_per_row;
+    if (is_overview) {
+        sam_out = build_sam(inp_raw);
+    } else {
+        n_batch = n_tiles_per_row * n_rows_batch;
+
+        // the SAM global attention mask has (side/patch_size)^4 elements per tile
+        // run a few tiles at a time, so that a long row does not need more memory than the global view
+        const double ratio       = (double) hparams.image_size / img.nx();
+        const int    n_tiles_max = std::max(1, (int) std::pow(ratio, 4));
+        for (int i = 0; i < n_batch; i += n_tiles_max) {
+            anet_tensor * tiles = anet_view_4d(ctx0, inp_raw, inp_raw->ne[0], inp_raw->ne[1], inp_raw->ne[2], std::min(n_tiles_max, n_batch - i),
+                                               inp_raw->nb[1], inp_raw->nb[2], inp_raw->nb[3], i * inp_raw->nb[3]);
+            anet_tensor * cur = build_sam(tiles);
+            sam_out = sam_out ? anet_concat(ctx0, sam_out, cur, 3) : cur;
+        }
     }
 
     const int clip_n_patches = sam_out->ne[0] * sam_out->ne[1];
@@ -352,34 +387,36 @@ anet_cgraph * clip_graph_deepseekocr::build() {
         const auto w     = h;
         const auto n_dim = cur->ne[0];
 
-        anet_tensor * imgnl = anet_repeat_4d(ctx0, model.image_newline, n_dim, 1, h, 1);
-        cur = anet_reshape_3d(ctx0, cur, n_dim, w, h);
-        cur = anet_reshape_2d(ctx0, anet_concat(ctx0, cur, imgnl, 1), n_dim, (w + 1) * h);
-        cur = anet_concat(ctx0, cur, model.view_seperator, 1);  // (n_dim, h*(w+1) + 1)
+        anet_tensor * imgnl = anet_repeat_4d(ctx0, model.image_newline, n_dim, 1, h, n_batch);
+        cur = anet_reshape_4d(ctx0, cur, n_dim, w, h, n_batch);
+        cur = anet_reshape_3d(ctx0, anet_concat(ctx0, cur, imgnl, 1), n_dim, (w + 1) * h, n_batch);
+        anet_tensor * vs = anet_repeat_4d(ctx0, model.view_seperator, n_dim, 1, n_batch, 1);
+        cur = anet_concat(ctx0, cur, vs, 1);  // (n_dim, h*(w+1) + 1, n_batch)
     } else {
         // tile row: interleave tiles within each row, add newline per row
-        const int grid_x      = static_cast<int>(std::sqrt(static_cast<float>(clip_n_patches)));
-        const int grid_y      = grid_x;
-        const auto n_dim      = cur->ne[0];
+        const int  grid_x = static_cast<int>(std::sqrt(static_cast<float>(clip_n_patches)));
+        const int  grid_y = grid_x;
+        const auto n_dim  = cur->ne[0];
 
-        // (n_dim, clip_n_patches, n_batch) -> (n_dim, grid_x, grid_y, n_batch)
-        cur = anet_reshape_4d(ctx0, cur, n_dim, grid_x, grid_y, n_batch);
+        // merge n_dim into the grid_x axis, freeing the 4th axis for n_rows_batch
+        // (n_dim, clip_n_patches, n_tiles_per_row * n_rows_batch) -> (n_dim*grid_x, grid_y, n_tiles_per_row, n_rows_batch)
+        cur = anet_reshape_4d(ctx0, cur, n_dim * grid_x, grid_y, n_tiles_per_row, n_rows_batch);
 
         // tiles: re-order from A.row0 A.row1 B.row0 B.row1 ...
         //        to A.row0 B.row0 A.row1 B.row1 ...
         //        then add nl: A.row0 B.row0 [nl] A.row1 B.row1 [nl] ...
-        // interleave tiles: (n_dim, grid_x, grid_y, n_batch) -> (n_dim, grid_x, n_batch, grid_y)
-        cur = anet_cont(ctx0, anet_permute(ctx0, cur, 0, 1, 3, 2));
+        // interleave tiles: -> (n_dim*grid_x, n_tiles_per_row, grid_y, n_rows_batch)
+        cur = anet_cont(ctx0, anet_permute(ctx0, cur, 0, 2, 1, 3));
 
-        // merge: (n_dim, grid_x, n_batch, grid_y) -> (n_dim, grid_x*n_batch, grid_y, 1)
-        cur = anet_reshape_4d(ctx0, cur, n_dim, grid_x * n_batch, grid_y, 1);
+        // merge: -> (n_dim, grid_x*n_tiles_per_row, grid_y, n_rows_batch)
+        cur = anet_reshape_4d(ctx0, cur, n_dim, grid_x * n_tiles_per_row, grid_y, n_rows_batch);
 
-        // append newline per row: (n_dim, grid_x*n_batch+1, grid_y, 1)
-        anet_tensor * imgnl = anet_repeat_4d(ctx0, model.image_newline, n_dim, 1, grid_y, 1);
+        // append newline per row: (n_dim, grid_x*n_tiles_per_row+1, grid_y, n_rows_batch)
+        anet_tensor * imgnl = anet_repeat_4d(ctx0, model.image_newline, n_dim, 1, grid_y, n_rows_batch);
         cur = anet_concat(ctx0, cur, imgnl, 1);
 
-        // flatten: (n_dim, (grid_x*n_batch+1)*grid_y)
-        cur = anet_reshape_2d(ctx0, cur, n_dim, (grid_x * n_batch + 1) * grid_y);
+        // flatten: (n_dim, (grid_x*n_tiles_per_row+1)*grid_y, n_rows_batch)
+        cur = anet_reshape_3d(ctx0, cur, n_dim, (grid_x * n_tiles_per_row + 1) * grid_y, n_rows_batch);
     }
 
     cb(cur, "dsocr_output", -1);

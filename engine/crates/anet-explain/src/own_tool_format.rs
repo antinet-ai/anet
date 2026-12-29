@@ -7,7 +7,7 @@ use anet_gguf::{GgufError, GgufHeader, MetadataArray, MetadataValue};
 use anet_lm::model::{AddBos, LmModel};
 use anet_lm::token::LmToken;
 use anet_lm::token_type::LmTokenAttr;
-use anet_lm::tool_format::{ToolAnswerReader, ToolFormat, ToolFormatError};
+use anet_lm::tool_format::{RenderedTools, ToolAnswerReader, ToolFormat, ToolFormatError};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -33,10 +33,12 @@ struct RenderedConversation {
     time_formats: Vec<String>,
     grammar: String,
     grammar_lazy: bool,
+    /// Whether a grammar that is not lazy takes any text until a call starts.
+    grammar_scans: bool,
     triggers: Vec<CallTrigger>,
+    /// Whether a tool's name stands before what starts its call.
+    call_name_first: bool,
     generation_prompt: String,
-    format_id: i32,
-    parser: String,
 }
 
 /// What starts a call: a word, or a pattern where the format has no fixed word.
@@ -65,10 +67,12 @@ pub(crate) struct CallReading {
     /// `None` where the format has nothing that starts a call, so that nothing can bind it
     /// (TCL-3).
     pub(crate) constraint: Option<CallConstraint>,
-    /// Whether the constraint holds from the answer's first token.
-    pub(crate) must_call: bool,
+    /// Whether the constraint speaks of the whole turn, its thinking included.
+    pub(crate) covers_the_turn: bool,
     pub(crate) reader: ToolAnswerReader,
-    pub(crate) triggers: Vec<CallTrigger>,
+    /// By what the text of an answer is told from a call; empty where only the
+    /// format's own reader can tell.
+    pub(crate) text_ends_at: Vec<CallTrigger>,
 }
 
 /// Whether the model of a file brings its own tool format, from the file's header alone (TCL-1).
@@ -78,7 +82,7 @@ pub fn has_own_tool_format(header: &GgufHeader) -> Result<bool, GgufError> {
     };
     let bos_token = special_token(header, "tokenizer.ggml.bos_token_id")?;
     let eos_token = special_token(header, "tokenizer.ggml.eos_token_id")?;
-    Ok(OwnToolFormat::of(template, bos_token, eos_token).is_some())
+    Ok(OwnToolFormat::of(template, bos_token, eos_token, None).is_some())
 }
 
 /// The text of the token a header key names; empty where the file names none, as the runtime reads
@@ -106,8 +110,13 @@ pub(crate) struct OwnToolFormat {
 impl OwnToolFormat {
     /// The tool format of `template`, or `None` when it has none: a trial tool must reach the
     /// prompt, and the library must build a grammar for a call to it (TCL-1).
-    pub(crate) fn of(template: &str, bos_token: &str, eos_token: &str) -> Option<Self> {
-        let format = ToolFormat::new(template, bos_token, eos_token).ok()?;
+    pub(crate) fn of(
+        template: &str,
+        bos_token: &str,
+        eos_token: &str,
+        model: Option<&LmModel>,
+    ) -> Option<Self> {
+        let format = ToolFormat::new(template, bos_token, eos_token, model).ok()?;
         let own = Self { format };
         let rendered = own
             .rendered(
@@ -130,6 +139,18 @@ impl OwnToolFormat {
         several_calls: bool,
         settings: &TemplateSettings<'_>,
     ) -> Result<RenderedConversation, ToolCallError> {
+        self.rendered_with_reader(messages, tools, choice, several_calls, settings)
+            .map(|(rendered, _)| rendered)
+    }
+
+    fn rendered_with_reader(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+        choice: Choice,
+        several_calls: bool,
+        settings: &TemplateSettings<'_>,
+    ) -> Result<(RenderedConversation, ToolAnswerReader), ToolCallError> {
         let mut variables = serde_json::Map::new();
         for (name, value) in settings.variables.into_iter().flatten() {
             variables.insert(name.clone(), Value::Bool(*value));
@@ -150,16 +171,16 @@ impl OwnToolFormat {
             "template_variables": variables,
             "time": settings.clock.time().seconds(),
         });
-        let rendered = self
+        let RenderedTools { json, reader } = self
             .format
             .render(&request.to_string())
             .map_err(ToolCallError::from)?;
         let rendered: RenderedConversation =
-            serde_json::from_str(&rendered).map_err(|_| ToolCallError::Render)?;
+            serde_json::from_str(&json).map_err(|_| ToolCallError::Render)?;
         for format in &rendered.time_formats {
             settings.clock.note_read(format.clone());
         }
-        Ok(rendered)
+        Ok((rendered, reader))
     }
 
     /// The prompt of `messages` with the conversation's tools.
@@ -208,22 +229,23 @@ impl OwnToolFormat {
         settings: &TemplateSettings<'_>,
     ) -> Result<CallReading, ToolCallError> {
         let several_calls = conversation.several_calls;
-        let free = self.rendered(messages, tools, Choice::Free, several_calls, settings)?;
+        let free =
+            self.rendered_with_reader(messages, tools, Choice::Free, several_calls, settings)?;
         let must_call = match &conversation.choice {
             ToolChoice::Auto | ToolChoice::NoCall => false,
             ToolChoice::Required | ToolChoice::Named(_) => true,
         };
-        let triggers = free.triggers.clone();
-        let rendered = if must_call {
-            self.rendered(messages, tools, Choice::Required, several_calls, settings)?
+        let triggers = free.0.triggers.clone();
+        let text_ends_at = if free.0.call_name_first {
+            Vec::new()
+        } else {
+            triggers.clone()
+        };
+        let (rendered, reader) = if must_call {
+            self.rendered_with_reader(messages, tools, Choice::Required, several_calls, settings)?
         } else {
             free
         };
-        let reader = ToolAnswerReader::new(
-            rendered.format_id,
-            &rendered.generation_prompt,
-            &rendered.parser,
-        )?;
         let calls = RenderedCalls {
             grammar: rendered.grammar,
             triggers: rendered.triggers,
@@ -235,19 +257,23 @@ impl OwnToolFormat {
             if calls.grammar.is_empty() || rendered.grammar_lazy {
                 return Err(ToolCallError::Grammar);
             }
-            Some(CallConstraint::from_the_first_token(
-                model, &calls, &triggers,
-            )?)
-        } else if calls.grammar.is_empty() || calls.triggers.is_empty() {
+            Some(CallConstraint::of_a_must(model, &calls, &triggers)?)
+        } else if calls.grammar.is_empty() {
+            None
+        } else if !rendered.grammar_lazy {
+            Some(CallConstraint::from_the_first_token(model, &calls)?)
+        } else if calls.triggers.is_empty() {
             None
         } else {
             Some(CallConstraint::from_the_first_call(model, &calls)?)
         };
+        let finds_the_calls_itself = rendered.grammar_lazy || rendered.grammar_scans;
+        let binds_calls = constraint.is_some() && conversation.choice != ToolChoice::NoCall;
         Ok(CallReading {
             constraint,
-            must_call,
+            covers_the_turn: must_call || (binds_calls && !finds_the_calls_itself),
             reader,
-            triggers,
+            text_ends_at,
         })
     }
 
@@ -463,7 +489,6 @@ impl From<ToolFormatError> for ToolCallError {
     fn from(error: ToolFormatError) -> Self {
         match error {
             ToolFormatError::Template | ToolFormatError::Render => Self::Render,
-            ToolFormatError::Reader => Self::Reader,
             ToolFormatError::Answer => Self::Answer,
             ToolFormatError::Grammar => Self::Grammar,
             ToolFormatError::NulByte | ToolFormatError::NotUtf8 => Self::Text,

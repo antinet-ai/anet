@@ -25,7 +25,7 @@ static anet_tensor * mul_channel_weight(
     return anet_mul(ctx0, x_whcb, w4);
 }
 
-anet_tensor * clip_graph_yasa2::layer_norm_channels(anet_tensor * inp, anet_tensor * w, anet_tensor * b, float eps) {
+anet_tensor * mtmd_graph_yasa2::layer_norm_channels(anet_tensor * inp, anet_tensor * w, anet_tensor * b, float eps) {
     // Match HF ConvNextLayerNorm(channels_first):
     // u = mean_c(x), s = mean_c((x-u)^2), x = (x-u)/sqrt(s+eps)
     // cast back to input dtype before affine.
@@ -48,7 +48,7 @@ anet_tensor * clip_graph_yasa2::layer_norm_channels(anet_tensor * inp, anet_tens
     return xhat;
 }
 
-anet_tensor * clip_graph_yasa2::convnext_grn(anet_tensor * inp, anet_tensor * w, anet_tensor * b) {
+anet_tensor * mtmd_graph_yasa2::convnext_grn(anet_tensor * inp, anet_tensor * w, anet_tensor * b) {
     // Exact ConvNeXtV2 GRN:
     // Gx = ||x||_2 over spatial dims (W,H), Nx = Gx / (mean_c(Gx) + eps)
     // y  = w * (x * Nx) + b + x
@@ -78,7 +78,7 @@ anet_tensor * clip_graph_yasa2::convnext_grn(anet_tensor * inp, anet_tensor * w,
     return anet_add(ctx0, inp, xnx);
 }
 
-anet_cgraph * clip_graph_yasa2::build() {
+anet_cgraph * mtmd_graph_yasa2::build() {
     anet_tensor * cur = build_inp_raw();
 
     // Patch embedding Conv2d(kernel=4, stride=4)

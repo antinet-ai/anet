@@ -118,11 +118,11 @@ void lm_model_rwkv7::load_arch_tensors(lm_model_loader &) {
 }
 
 std::unique_ptr<llm_graph_context> lm_model_rwkv7::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+    return std::make_unique<graph>(params);
 }
 
-lm_model_rwkv7::graph::graph(const lm_model & model, const llm_graph_params & params) :
-    llm_build_rwkv7_base(model, params) {
+lm_model_rwkv7::graph::graph(const llm_graph_params & params) :
+    llm_build_rwkv7_base(params) {
     ANET_ASSERT(hparams.token_shift_count == 2);
 
     anet_tensor * cur;
@@ -176,6 +176,8 @@ lm_model_rwkv7::graph::graph(const lm_model & model, const llm_graph_params & pa
                                   anet_view_3d(ctx0, ffn_norm, n_embd, 1, n_seqs, ffn_norm->nb[1], ffn_norm->nb[2],
                                                (n_seq_tokens - 1) * n_embd * anet_element_size(ffn_norm)),
                                   1);
+        // the shift state can be a view of the cache, read it before the store overwrites it
+        anet_build_forward_expand(gf, x_prev);
         anet_build_forward_expand(gf, build_rwkv_token_shift_store(token_shift, ubatch, il));
 
         ffn_inp  = anet_reshape_2d(ctx0, ffn_inp, n_embd, n_tokens);
@@ -202,10 +204,8 @@ lm_model_rwkv7::graph::graph(const lm_model & model, const llm_graph_params & pa
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-
-    anet_build_forward_expand(gf, cur);
 }

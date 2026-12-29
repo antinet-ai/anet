@@ -16,7 +16,8 @@ void lm_model_granite_hybrid::load_arch_hparams(lm_model_loader & ml) {
     // Granite uses rope_finetuned as a switch for rope, so default to true
     bool rope_finetuned = true;
     ml.get_key(LLM_KV_ROPE_SCALING_FINETUNED, rope_finetuned, false);
-    hparams.rope_finetuned = rope_finetuned;
+    hparams.rope_finetuned = rope_finetuned; // needed for round trip save
+    std::fill(hparams.rope_pattern.begin(), hparams.rope_pattern.end(), rope_finetuned);
 
     // A layer is recurrent IFF the n_head_kv value is set to 0
     for (uint32_t i = 0; i < hparams.n_layer(); ++i) {
@@ -29,7 +30,7 @@ void lm_model_granite_hybrid::load_arch_hparams(lm_model_loader & ml) {
         case 768: type = LLM_TYPE_350M; break;
         case 1536: type = (hparams.n_ff() == 512 ? LLM_TYPE_7B_A1B : LLM_TYPE_1B); break;
         case 2048: case 2560: type = LLM_TYPE_3B; break;
-        case 4096: type = LLM_TYPE_32B; break;
+        case 4096: type = LLM_TYPE_32B_A9B; break;
         default: type = LLM_TYPE_UNKNOWN;
     }
 
@@ -50,7 +51,7 @@ void lm_model_granite_hybrid::load_arch_tensors(lm_model_loader &) {
     const int64_t d_in_proj  = 2*d_inner + 2*n_group*d_state + n_ssm_head;
 
     // only an expansion factor of 2 is supported for now
-    ANET_ASSERT(2 * n_embd == d_inner);
+    LM_FILE_CHECK(2 * n_embd == d_inner);
 
     // embeddings
     tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
@@ -128,10 +129,10 @@ void lm_model_granite_hybrid::load_arch_tensors(lm_model_loader &) {
 }
 
 std::unique_ptr<llm_graph_context> lm_model_granite_hybrid::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+    return std::make_unique<graph>(params);
 }
 
-lm_model_granite_hybrid::graph::graph(const lm_model & model, const llm_graph_params & params) :
+lm_model_granite_hybrid::graph::graph(const llm_graph_params & params) :
     llm_build_mamba_base(params) {
     const int64_t n_embd_head = hparams.n_embd_head_v();
     ANET_ASSERT(n_embd_head == hparams.n_embd_head_k());
@@ -147,11 +148,13 @@ lm_model_granite_hybrid::graph::graph(const lm_model & model, const llm_graph_pa
 
     // Positional embeddings populated if rope enabled
     anet_tensor * inp_pos = nullptr;
-    if (hparams.rope_finetuned) {
+    if (hparams.has_rope(0)) {
         inp_pos = build_inp_pos();
     }
 
     for (int il = 0; il < n_layer; ++il) {
+        res->t_layer_inp[il] = inpL;
+
         struct anet_tensor * inpSA = inpL;
 
         // norm
@@ -160,10 +163,10 @@ lm_model_granite_hybrid::graph::graph(const lm_model & model, const llm_graph_pa
 
         if (hparams.is_recr(il)) {
             // ssm layer //
-            cur = build_mamba2_layer(inp->get_recr(), cur, model, ubatch, il);
+            cur = build_mamba2_layer(inp->get_recr(), cur, ubatch, il);
         } else {
             // attention layer //
-            cur = build_attention_layer(cur, inp_pos, inp->get_attn(), model, n_embd_head, il);
+            cur = build_attention_layer(cur, inp_pos, inp->get_attn(), n_embd_head, il);
         }
 
         if (il == n_layer - 1 && inp_out_ids) {
@@ -172,7 +175,7 @@ lm_model_granite_hybrid::graph::graph(const lm_model & model, const llm_graph_pa
         }
 
         // ffn
-        cur = build_layer_ffn(cur, inpSA, model, il);
+        cur = build_layer_ffn(cur, inpSA, il);
 
         // input for next layer
         inpL = cur;
@@ -186,7 +189,7 @@ lm_model_granite_hybrid::graph::graph(const lm_model & model, const llm_graph_pa
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
 
     // For Granite architectures - scale logits
     if (hparams.f_logit_scale) {
@@ -194,27 +197,17 @@ lm_model_granite_hybrid::graph::graph(const lm_model & model, const llm_graph_pa
     }
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-
-    anet_build_forward_expand(gf, cur);
 }
 
 anet_tensor * lm_model_granite_hybrid::graph::build_attention_layer(anet_tensor *             cur,
                                                               anet_tensor *             inp_pos,
                                                               llm_graph_input_attn_kv * inp_attn,
-                                                              const lm_model &       model,
                                                               const int64_t             n_embd_head,
                                                               const int                 il) {
     auto [Qcur, Kcur, Vcur] = build_qkv(model.layers[il], cur, n_embd_head, hparams.n_head(il), hparams.n_head_kv(il), il);
 
-    const bool use_rope = hparams.rope_finetuned;
-    if (use_rope) {
-        anet_tensor * rope_factors = model.get_rope_factors(cparams, il);
-        Qcur = anet_rope_ext(ctx0, Qcur, inp_pos, rope_factors, n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                             ext_factor, attn_factor, beta_fast, beta_slow);
-
-        Kcur = anet_rope_ext(ctx0, Kcur, inp_pos, rope_factors, n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                             ext_factor, attn_factor, beta_fast, beta_slow);
-    }
+    Qcur = build_rope(Qcur, inp_pos, il);
+    Kcur = build_rope(Kcur, inp_pos, il);
 
     cb(Qcur, "Qcur", il);
     cb(Kcur, "Kcur", il);
@@ -223,7 +216,7 @@ anet_tensor * lm_model_granite_hybrid::graph::build_attention_layer(anet_tensor 
     const float kq_scale =
         hparams.f_attention_scale == 0.0f ? 1.0f / sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
     cur = build_attn(inp_attn,
-            model.layers[il].wo, model.layers[il].wo_b, model.layers[il].wo_s,
+            model.layers[il].wo, model.layers[il].wo_b,
             Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
     cb(cur, "attn_out", il);
     return cur;
@@ -231,7 +224,6 @@ anet_tensor * lm_model_granite_hybrid::graph::build_attention_layer(anet_tensor 
 
 anet_tensor * lm_model_granite_hybrid::graph::build_layer_ffn(anet_tensor *       cur,
                                                         anet_tensor *       inpSA,
-                                                        const lm_model & model,
                                                         const int           il) {
     // For Granite architectures - scale residual
     if (hparams.f_residual_scale) {
@@ -246,9 +238,9 @@ anet_tensor * lm_model_granite_hybrid::graph::build_layer_ffn(anet_tensor *     
         cb(cur, "ffn_norm", il);
 
         cur = build_ffn(cur,
-                model.layers[il].ffn_up, model.layers[il].ffn_up_b, NULL,
-                model.layers[il].ffn_gate, model.layers[il].ffn_gate_b, NULL,
-                model.layers[il].ffn_down, model.layers[il].ffn_down_b, NULL,
+                model.layers[il].ffn_up, model.layers[il].ffn_up_b,
+                model.layers[il].ffn_gate, model.layers[il].ffn_gate_b,
+                model.layers[il].ffn_down, model.layers[il].ffn_down_b,
                 NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
         cb(cur, "ffn_out", il);
 
@@ -275,9 +267,9 @@ anet_tensor * lm_model_granite_hybrid::graph::build_layer_ffn(anet_tensor *     
         if (hparams.n_ff_shexp > 0) {
             anet_tensor * ffn_shexp =
                 build_ffn(cur,
-                    model.layers[il].ffn_up_shexp, NULL, NULL,
-                    model.layers[il].ffn_gate_shexp, NULL, NULL,
-                    model.layers[il].ffn_down_shexp, NULL, NULL,
+                    model.layers[il].ffn_up_shexp, NULL,
+                    model.layers[il].ffn_gate_shexp, NULL,
+                    model.layers[il].ffn_down_shexp, NULL,
                     NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
             cb(ffn_shexp, "ffn_shexp", il);
 

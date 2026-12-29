@@ -9,7 +9,7 @@ use super::serving::{plan_serving_context, ServingContext};
 use super::shape::ModelShape;
 use crate::errors::MemoryError;
 use crate::llm::FlashAttention;
-use anet_gguf::{TensorType, GgufHeader, TensorInfo};
+use anet_gguf::{GgufHeader, TensorInfo, TensorType};
 
 /// The margin on top of each reservation (MEM-6): the graph metadata and
 /// the allocator's rounding, in hundredths.
@@ -224,7 +224,9 @@ impl RepackCpu {
             TensorType::Q4K => (self.avx2 || neon_int8 || neon_dot) && by_eight,
             TensorType::Q2K => self.avx512 && by_eight,
             TensorType::Q5K | TensorType::Q6K => (neon_int8 || neon_dot) && by_eight,
-            TensorType::Iq4Nl | TensorType::Mxfp4 => (self.avx2 && by_eight) || (neon_dot && by_four),
+            TensorType::Iq4Nl | TensorType::Mxfp4 => {
+                (self.avx2 && by_eight) || (neon_dot && by_four)
+            }
             TensorType::Q8_0 => (neon_int8 || neon_dot) && by_four,
             _ => false,
         }
@@ -438,6 +440,7 @@ pub fn context_memory(
         )?,
     };
     let cell_type = super::precision::tensor_type(layout.precision);
+    let is_rotated = layout.precision == super::precision::CachePrecision::EightBit;
     let mut kv = 0u64;
     let mut recurrent = 0u64;
     for layer in 0..shape.n_layer {
@@ -462,6 +465,9 @@ pub fn context_memory(
                         .ok_or(MemoryError::SizeOverflow)?,
                 )
                 .ok_or(MemoryError::SizeOverflow)?;
+            if is_rotated {
+                kv += rotation_bytes(shape, layer);
+            }
         }
         if shape.has_memory && shape.is_recurrent(layer) {
             recurrent = recurrent
@@ -476,6 +482,22 @@ pub fn context_memory(
         compute: compute_bound(shape, layout)?,
         output,
     })
+}
+
+/// The two square tables of 32-bit values by which the runtime turns the
+/// keys and the values of a layer before it writes them in eight bits: for
+/// the keys as wide as the largest power of two that divides a head, for the
+/// values the smallest it uses.
+fn rotation_bytes(shape: &ModelShape, layer: u32) -> u64 {
+    const SMALLEST_TABLE: u32 = 64;
+    let square = |side: u32| 4 * u64::from(side) * u64::from(side);
+    let head = shape.head_k(layer);
+    let keys = square(1 << head.trailing_zeros().min(u32::BITS - 1));
+    if shape.mla {
+        keys
+    } else {
+        keys + square(SMALLEST_TABLE)
+    }
 }
 
 /// MEM-6: the bytes plus the margin, rounded up.

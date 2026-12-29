@@ -1,15 +1,24 @@
-#include "common.cuh"
+#include "common-context.cuh"
+#include "mm.cuh"
 
 #define MMVQ_MAX_BATCH_SIZE 8 // Max. batch size for which to use MMVQ kernels.
+#define MMVQ_MAX_GROUP_SIZE 8 // Max. MUL_MATs per MMVQ group, it sizes the kernel argument arrays that each block searches for its matrix.
+#define MMVQ_MAX_GROUP_BATCH_SIZE 4 // Max. src1 columns of an MMVQ group (decode and spec-decode verify), wider batches run each MUL_MAT alone.
 
 bool anet_cuda_should_use_mmvq(enum anet_type type, int cc, int64_t ne11);
 
 // Returns the maximum batch size for which MMVQ should be used for MUL_MAT_ID,
 // based on the quantization type and GPU architecture (compute capability).
-int get_mmvq_mmid_max_batch(anet_type type, int cc);
+int anet_cuda_mmvq_get_mmid_max_batch(anet_type type, int cc);
 
 void anet_cuda_mul_mat_vec_q(anet_backend_cuda_context & ctx,
     const anet_tensor * src0, const anet_tensor * src1, const anet_tensor * ids, anet_tensor * dst, const anet_cuda_mm_fusion_args_host * fusion = nullptr);
+
+// n MUL_MATs on the same 2D F32 src1, each in the MMVQ path: src1 is quantized at most once and the MUL_MATs of each weight type run in one launch.
+void anet_cuda_mul_mat_vec_q_group(anet_backend_cuda_context & ctx, anet_tensor * const * dsts, int n);
+
+// whether anet_cuda_mul_mat_vec_q_group has a kernel for this weight type
+bool anet_cuda_mul_mat_vec_q_group_supports_type(anet_type type);
 
 void anet_cuda_op_mul_mat_vec_q(
     anet_backend_cuda_context & ctx,

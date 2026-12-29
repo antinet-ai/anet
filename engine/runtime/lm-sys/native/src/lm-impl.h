@@ -2,6 +2,7 @@
 
 #include "anet.h" // for anet_log_level
 
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -62,17 +63,26 @@ static inline anet_tensor * lm_mul_mat_hadamard(
 
     anet_tensor * res;
 
-    if (!anet_is_contiguous(cur)) {
+    // the FWHT reads F32 or F16 and writes F32, also with BF16 activations
+    if (cur->type == ANET_TYPE_BF16) {
+        res = anet_reshape_2d(ctx, anet_cast(ctx, cur, ANET_TYPE_F32), n, anet_nelements(cur)/n);
+    } else if (!anet_is_contiguous(cur)) {
         res = anet_cont_2d(ctx, cur, n, anet_nelements(cur)/n);
     } else {
         res = anet_reshape_2d(ctx, cur, n, anet_nelements(cur)/n);
     }
     res = anet_mul_mat(ctx, rot, res);
     anet_mul_mat_set_hint(res, ANET_HINT_SRC0_IS_HADAMARD);
+    if (res->type != ANET_TYPE_F32) {
+        anet_set_type(res, ANET_TYPE_F32);
+    }
     res = anet_reshape_4d(ctx, res, cur->ne[0], cur->ne[1], cur->ne[2], cur->ne[3]);
 
     return res;
 }
+
+// Prefetch the host pages needed to gather these rows.
+void lm_prefetch_rows(const anet_tensor * tensor, const int32_t * rows, size_t n_rows);
 
 struct time_meas {
     time_meas(int64_t & t_acc, bool disable = false);
@@ -102,4 +112,13 @@ std::string format(const char * fmt, ...);
 std::string lm_format_tensor_shape(const std::vector<int64_t> & ne);
 std::string lm_format_tensor_shape(const struct anet_tensor * t);
 
-std::string gguf_kv_to_str(const struct gguf_context * ctx_gguf, int i);
+// arrays are rendered only until the result is longer than max_len
+std::string gguf_kv_to_str(const struct gguf_context * ctx_gguf, int i, size_t max_len = SIZE_MAX);
+
+// For what a model file says: a file that breaks it is refused, and the process goes on.
+#define LM_FILE_CHECK(condition) \
+    do { \
+        if (!(condition)) { \
+            throw std::runtime_error("the model file breaks a condition of the runtime: " #condition); \
+        } \
+    } while (0)

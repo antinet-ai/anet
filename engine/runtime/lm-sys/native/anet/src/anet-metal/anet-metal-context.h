@@ -33,6 +33,7 @@ anet_metal_event_t anet_metal_get_ev_cpy(anet_metal_t ctx);
 
 void anet_metal_set_n_cb            (anet_metal_t ctx, int n_cb);
 void anet_metal_set_abort_callback  (anet_metal_t ctx, anet_abort_callback abort_callback, void * user_data);
+
 bool anet_metal_supports_family     (anet_metal_t ctx, int family);
 void anet_metal_capture_next_compute(anet_metal_t ctx);
 

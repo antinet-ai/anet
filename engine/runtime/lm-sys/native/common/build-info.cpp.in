@@ -29,7 +29,7 @@ const char * lm_build_info(void) {
     return s.c_str();
 }
 
-void lm_print_build_info(void) {
-    fprintf(stderr, "%s: build = %d (%s)\n",      __func__, lm_build_number(), lm_commit());
-    fprintf(stderr, "%s: built with %s for %s\n", __func__, lm_compiler(), lm_build_target());
+void lm_print_build_info(const char * lm_version, FILE * stream) {
+    fprintf(stream, "version: %s (build %d, commit %s)\n", lm_version, lm_build_number(), lm_commit());
+    fprintf(stream, "built with %s for %s\n", lm_compiler(), lm_build_target());
 }

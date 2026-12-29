@@ -23,11 +23,8 @@ bool anet_op_can_inplace(enum anet_op op) {
     switch (op) {
         case ANET_OP_FILL:
         case ANET_OP_SCALE:
-        case ANET_OP_DIAG_MASK_ZERO:
-        case ANET_OP_DIAG_MASK_INF:
         case ANET_OP_ADD:
         case ANET_OP_ADD_ID:
-        case ANET_OP_ADD1:
         case ANET_OP_SUB:
         case ANET_OP_MUL:
         case ANET_OP_DIV:
@@ -35,11 +32,14 @@ bool anet_op_can_inplace(enum anet_op op) {
         case ANET_OP_SQRT:
         case ANET_OP_LOG:
         case ANET_OP_UNARY:
+        case ANET_OP_GLU:
         case ANET_OP_ROPE:
         case ANET_OP_ROPE_BACK:
         case ANET_OP_SILU_BACK:
+        case ANET_OP_SIGMOID_BACK:
         case ANET_OP_RMS_NORM:
         case ANET_OP_RMS_NORM_BACK:
+        case ANET_OP_CLAMP:
         case ANET_OP_SOFT_MAX:
         case ANET_OP_SOFT_MAX_BACK:
             return true;
@@ -311,6 +311,11 @@ static struct buffer_address anet_dyn_tallocr_alloc(struct anet_dyn_tallocr * al
 static void anet_dyn_tallocr_free_bytes(struct anet_dyn_tallocr * alloc, struct buffer_address addr, size_t size) {
     size = aligned_offset(NULL, size, alloc->alignment);
 
+    // a zero-size alloc takes no space; an empty block inserted inside a free block would stop it from merging with its neighbours
+    if (size == 0) {
+        return;
+    }
+
     struct tallocr_chunk * chunk = alloc->chunks[addr.chunk];
 
     // see if we can merge with an existing block
@@ -420,14 +425,21 @@ static size_t anet_vbuffer_size(struct vbuffer * buf) {
     return size;
 }
 
-static struct vbuffer * anet_vbuffer_alloc(anet_backend_buffer_type_t buft, const struct anet_dyn_tallocr * talloc, enum anet_backend_buffer_usage usage) {
+// with min_sizes, every chunk n is at least min_sizes[n] bytes
+static struct vbuffer * anet_vbuffer_alloc(anet_backend_buffer_type_t buft, const struct anet_dyn_tallocr * talloc, const size_t * min_sizes, enum anet_backend_buffer_usage usage) {
     struct vbuffer * buf = (struct vbuffer *)calloc(1, sizeof(struct vbuffer));
     if (buf == NULL) {
         return NULL;
     }
 
-    for (int n = 0; n < talloc->n_chunks; n++) {
-        size_t chunk_size = talloc->chunks[n]->max_size;
+    for (int n = 0; n < ANET_VBUFFER_MAX_CHUNKS; n++) {
+        size_t chunk_size = n < talloc->n_chunks ? talloc->chunks[n]->max_size : 0;
+        if (min_sizes != NULL && min_sizes[n] > chunk_size) {
+            chunk_size = min_sizes[n];
+        }
+        if (n >= talloc->n_chunks && chunk_size == 0) {
+            break;
+        }
         buf->chunks[n] = anet_backend_buft_alloc_buffer(buft, chunk_size);
         if (buf->chunks[n] == NULL) {
             anet_vbuffer_free(buf);
@@ -448,6 +460,11 @@ static void anet_vbuffer_reset(struct vbuffer * buf) {
     for (int i = 0; i < ANET_VBUFFER_MAX_CHUNKS && buf->chunks[i]; ++i) {
         anet_backend_buffer_reset(buf->chunks[i]);
     }
+}
+
+// true if a reset frees state of the tensors in the buffer (e.g. tensor extras)
+static bool anet_vbuffer_has_reset(struct vbuffer * buf) {
+    return buf->chunks[0] != NULL && buf->chunks[0]->iface.reset != NULL;
 }
 
 
@@ -478,9 +495,19 @@ struct node_alloc {
     struct tensor_alloc src[ANET_MAX_SRC];
 };
 
+// the compute buffers of an allocator and of its children, see anet_gallocr_new_child
+struct anet_gallocr_buf_pool {
+    int n_users; // the allocators that use the buffers
+    struct vbuffer ** buffers; // [n_buffers]
+    int n_buffers;
+    uint64_t gen; // incremented when an allocator reallocates a buffer, or resets a buffer whose reset frees tensor state
+};
+
 struct anet_gallocr {
     anet_backend_buffer_type_t * bufts; // [n_buffers]
-    struct vbuffer ** buffers; // [n_buffers]
+    struct anet_gallocr_buf_pool * pool;
+    struct vbuffer ** buffers; // [n_buffers], pool->buffers
+    uint64_t alloc_gen; // pool->gen at the last anet_gallocr_alloc_graph, UINT64_MAX if none
     struct anet_dyn_tallocr ** buf_tallocs; // [n_buffers]
     int n_buffers;
 
@@ -494,6 +521,40 @@ struct anet_gallocr {
     int n_leafs;
 };
 
+static struct anet_gallocr_buf_pool * anet_gallocr_buf_pool_new(int n_bufs) {
+    struct anet_gallocr_buf_pool * pool = (struct anet_gallocr_buf_pool *)calloc(1, sizeof(struct anet_gallocr_buf_pool));
+    ANET_ASSERT(pool != NULL);
+
+    pool->buffers = calloc(n_bufs, sizeof(struct vbuffer *));
+    ANET_ASSERT(pool->buffers != NULL);
+
+    pool->n_buffers = n_bufs;
+    pool->n_users   = 1;
+
+    return pool;
+}
+
+static void anet_gallocr_buf_pool_release(struct anet_gallocr_buf_pool * pool) {
+    if (--pool->n_users > 0) {
+        return;
+    }
+    for (int i = 0; i < pool->n_buffers; i++) {
+        // skip if already freed
+        bool freed = false;
+        for (int j = 0; j < i; j++) {
+            if (pool->buffers[j] == pool->buffers[i]) {
+                freed = true;
+                break;
+            }
+        }
+        if (!freed) {
+            anet_vbuffer_free(pool->buffers[i]);
+        }
+    }
+    free(pool->buffers);
+    free(pool);
+}
+
 anet_gallocr_t anet_gallocr_new_n(anet_backend_buffer_type_t * bufts, int n_bufs) {
     anet_gallocr_t galloc = (anet_gallocr_t)calloc(1, sizeof(struct anet_gallocr));
     ANET_ASSERT(galloc != NULL);
@@ -501,15 +562,15 @@ anet_gallocr_t anet_gallocr_new_n(anet_backend_buffer_type_t * bufts, int n_bufs
     galloc->bufts = calloc(n_bufs, sizeof(anet_backend_buffer_type_t));
     ANET_ASSERT(galloc->bufts != NULL);
 
-    galloc->buffers = calloc(n_bufs, sizeof(struct vbuffer *));
-    ANET_ASSERT(galloc->buffers != NULL);
+    galloc->pool = anet_gallocr_buf_pool_new(n_bufs);
+    galloc->buffers = galloc->pool->buffers;
+    galloc->alloc_gen = UINT64_MAX;
 
     galloc->buf_tallocs = calloc(n_bufs, sizeof(struct anet_dyn_tallocr *));
     ANET_ASSERT(galloc->buf_tallocs != NULL);
 
     for (int i = 0; i < n_bufs; i++) {
         galloc->bufts[i] = bufts[i];
-        galloc->buffers[i] = NULL;
 
         // check if the same buffer type is used multiple times and reuse the same allocator
         for (int j = 0; j < i; j++) {
@@ -534,25 +595,36 @@ anet_gallocr_t anet_gallocr_new(anet_backend_buffer_type_t buft) {
     return anet_gallocr_new_n(&buft, 1);
 }
 
+anet_gallocr_t anet_gallocr_new_child(anet_gallocr_t parent) {
+    anet_gallocr_t galloc = anet_gallocr_new_n(parent->bufts, parent->n_buffers);
+
+    anet_gallocr_buf_pool_release(galloc->pool);
+
+    galloc->pool = parent->pool;
+    galloc->pool->n_users++;
+    galloc->buffers = galloc->pool->buffers;
+
+    return galloc;
+}
+
+bool anet_gallocr_buf_pool_shared(anet_gallocr_t galloc) {
+    return galloc->pool->n_users > 1;
+}
+
+bool anet_gallocr_can_reuse(anet_gallocr_t galloc) {
+    return galloc->alloc_gen == galloc->pool->gen;
+}
+
 void anet_gallocr_free(anet_gallocr_t galloc) {
     if (galloc == NULL) {
         return;
     }
 
+    if (galloc->pool != NULL) {
+        anet_gallocr_buf_pool_release(galloc->pool);
+    }
+
     for (int i = 0; i < galloc->n_buffers; i++) {
-        if (galloc->buffers != NULL) {
-            // skip if already freed
-            bool freed = false;
-            for (int j = 0; j < i; j++) {
-                if (galloc->buffers[j] == galloc->buffers[i]) {
-                    freed = true;
-                    break;
-                }
-            }
-            if (!freed) {
-                anet_vbuffer_free(galloc->buffers[i]);
-            }
-        }
         if (galloc->buf_tallocs != NULL) {
             // skip if already freed
             bool freed = false;
@@ -571,7 +643,6 @@ void anet_gallocr_free(anet_gallocr_t galloc) {
     anet_hash_set_free(&galloc->hash_set);
     free(galloc->hash_values);
     free(galloc->bufts);
-    free(galloc->buffers);
     free(galloc->buf_tallocs);
     free(galloc->node_allocs);
     free(galloc->leaf_allocs);
@@ -636,7 +707,7 @@ static void anet_gallocr_allocate_node(anet_gallocr_t galloc, struct anet_tensor
                 }
 
                 // if the node's data is external, then we cannot re-use it
-                if (!anet_gallocr_is_own(galloc, parent)) {
+                if (!anet_gallocr_is_own(galloc, parent->view_src ? parent->view_src : parent)) {
                     AT_PRINTF("not reusing parent %s for %s as %p is external\n", parent->name, node->name, parent->data);
                     continue;
                 }
@@ -657,13 +728,11 @@ static void anet_gallocr_allocate_node(anet_gallocr_t galloc, struct anet_tensor
                     if (anet_impl_is_view(parent)) {
                         struct anet_tensor * view_src = parent->view_src;
                         struct hash_node * view_src_hn = anet_gallocr_hash_get(galloc, view_src);
-                        if (view_src_hn->n_views == 1 && view_src_hn->n_children == 0 && view_src->data == parent->data) {
+                        if (view_src_hn->n_views == 1 && view_src_hn->n_children == 0 && parent->view_offs == 0) {
                             AT_PRINTF("reusing view parent %s (%s) for %s\n", parent->name, view_src->name, node->name);
-                            assert(view_src_hn->addr.chunk == p_hn->addr.chunk && view_src_hn->addr.offset == p_hn->addr.offset);
-                            hn->buffer_id = p_hn->buffer_id;
-                            hn->addr = p_hn->addr;
-                            p_hn->allocated = false; // avoid freeing the parent
-                            view_src_hn->allocated = false;
+                            hn->buffer_id = view_src_hn->buffer_id;
+                            hn->addr = view_src_hn->addr;
+                            view_src_hn->allocated = false; // avoid freeing the parent
                             anet_gallocr_free_extra_space(galloc, node, view_src);
                             return;
                         }
@@ -921,6 +990,11 @@ static bool anet_gallocr_reserve_n_impl(
                 realloc = true;
             }
         }
+        const bool shared = anet_gallocr_buf_pool_shared(galloc);
+        if (realloc && shared && no_alloc) {
+            // only measuring, keep the buffer of the other allocators
+            realloc = false;
+        }
         if (realloc) {
 #ifndef NDEBUG
             {
@@ -931,11 +1005,20 @@ static bool anet_gallocr_reserve_n_impl(
                 }
             }
 #endif
+            // a shared buffer keeps the size of every chunk, the other allocators may need it
+            // free the old buffer first, so that growing it does not need room for both
+            size_t prev_sizes[ANET_VBUFFER_MAX_CHUNKS] = { 0 };
+            if (shared && galloc->buffers[i] != NULL) {
+                for (int c = 0; c < ANET_VBUFFER_MAX_CHUNKS; c++) {
+                    prev_sizes[c] = anet_vbuffer_chunk_size(galloc->buffers[i], c);
+                }
+            }
             anet_vbuffer_free(galloc->buffers[i]);
-            if (no_alloc) {
-                galloc->buffers[i] = NULL;
-            } else {
-                galloc->buffers[i] = anet_vbuffer_alloc(galloc->bufts[i], galloc->buf_tallocs[i], ANET_BACKEND_BUFFER_USAGE_COMPUTE);
+            galloc->buffers[i] = NULL;
+            // the tensors allocated in the old buffer are no longer valid
+            galloc->pool->gen++;
+            if (!no_alloc) {
+                galloc->buffers[i] = anet_vbuffer_alloc(galloc->bufts[i], galloc->buf_tallocs[i], shared ? prev_sizes : NULL, ANET_BACKEND_BUFFER_USAGE_COMPUTE);
                 if (galloc->buffers[i] == NULL) {
                     ANET_LOG_ERROR("%s: failed to allocate %s buffer of size %zu\n", __func__, anet_backend_buft_name(galloc->bufts[i]), new_size);
                     return false;
@@ -1006,6 +1089,13 @@ static bool anet_gallocr_node_needs_realloc(anet_gallocr_t galloc, struct anet_t
 }
 
 static bool anet_gallocr_needs_realloc(anet_gallocr_t galloc, struct anet_cgraph * graph) {
+    // an allocator that shares the buffers frees a buffer before it grows it, and leaves it freed if the growth fails
+    for (int i = 0; i < galloc->n_buffers; i++) {
+        if (galloc->buffers[i] == NULL) {
+            return true;
+        }
+    }
+
     if (galloc->n_nodes != graph->n_nodes) {
 #ifndef NDEBUG
         ANET_LOG_DEBUG("%s: graph has different number of nodes\n", __func__);
@@ -1069,8 +1159,13 @@ bool anet_gallocr_alloc_graph(anet_gallocr_t galloc, struct anet_cgraph * graph)
     for (int i = 0; i < galloc->n_buffers; i++) {
         if (galloc->buffers[i] != NULL) {
             anet_vbuffer_reset(galloc->buffers[i]);
+            if (anet_gallocr_buf_pool_shared(galloc) && anet_vbuffer_has_reset(galloc->buffers[i])) {
+                // the reset also freed the state of the tensors of the other allocators
+                galloc->pool->gen++;
+            }
         }
     }
+    galloc->alloc_gen = galloc->pool->gen;
 
     // allocate the graph tensors from the previous assignments
     // leafs
@@ -1116,131 +1211,55 @@ size_t anet_gallocr_get_buffer_size(anet_gallocr_t galloc, int buffer_id) {
 
 // utils
 
-static void free_buffers(anet_backend_buffer_t ** buffers, const size_t * n_buffers) {
-    for (size_t i = 0; i < *n_buffers; i++) {
-        anet_backend_buffer_free((*buffers)[i]);
+static struct anet_tensor ** anet_backend_alloc_ctx_tensors_from_buft_collect(
+        struct anet_context * ctx, int * n_tensors) {
+    int n = 0;
+    for (struct anet_tensor * t = anet_get_first_tensor(ctx); t != NULL; t = anet_get_next_tensor(ctx, t)) {
+        n++;
     }
-    free(*buffers);
+    *n_tensors = n;
+    if (n == 0) {
+        return NULL;
+    }
+
+    struct anet_tensor ** tensors = (struct anet_tensor **) malloc(n * sizeof(struct anet_tensor *));
+    if (tensors == NULL) {
+        ANET_LOG_ERROR("%s: failed to allocate %zu bytes\n", __func__, n * sizeof(struct anet_tensor *));
+        return NULL;
+    }
+    int i = 0;
+    for (struct anet_tensor * t = anet_get_first_tensor(ctx); t != NULL; t = anet_get_next_tensor(ctx, t)) {
+        tensors[i++] = t;
+    }
+    return tensors;
 }
 
-static bool alloc_tensor_range(struct anet_context * ctx,
-        struct anet_tensor * first, struct anet_tensor * last,
-        anet_backend_buffer_type_t buft, size_t size,
-        anet_backend_buffer_t ** buffers, size_t * n_buffers) {
-
-    anet_backend_buffer_t buffer = anet_backend_buft_alloc_buffer(buft, size);
-    if (buffer == NULL) {
-        ANET_LOG_ERROR("%s: failed to allocate %s buffer of size %zu\n", __func__, anet_backend_buft_name(buft), size);
-        free_buffers(buffers, n_buffers);
-        return false;
-    }
-
-    *buffers = realloc(*buffers, sizeof(anet_backend_buffer_t) * (*n_buffers + 1));
-    (*buffers)[(*n_buffers)++] = buffer;
-
-    struct anet_tallocr tallocr = anet_tallocr_new(buffer);
-
-    for (struct anet_tensor * t = first; t != last; t = anet_get_next_tensor(ctx, t)) {
-        enum anet_status status = ANET_STATUS_SUCCESS;
-        if (t->data == NULL) {
-            if (t->view_src == NULL) {
-                status = anet_tallocr_alloc(&tallocr, t);
-            } else if (t->buffer == NULL) {
-                status = anet_backend_view_init(t);
-            }
-        } else {
-            if (t->view_src != NULL && t->buffer == NULL) {
-                // view of a pre-allocated tensor
-                status = anet_backend_view_init(t);
-            }
-        }
-        if (status != ANET_STATUS_SUCCESS) {
-            ANET_LOG_ERROR("%s: failed to initialize tensor %s\n", __func__, t->name);
-            free_buffers(buffers, n_buffers);
-            return false;
-        }
-    }
-
-    return true;
-}
-
-static anet_backend_buffer_t anet_backend_alloc_ctx_tensors_from_buft_impl(
-        struct anet_context * ctx, anet_backend_buffer_type_t buft, size_t * nbytes_total, bool no_alloc) {
+anet_backend_buffer_t anet_backend_alloc_ctx_tensors_from_buft(struct anet_context * ctx, anet_backend_buffer_type_t buft) {
     ANET_ASSERT(anet_get_no_alloc(ctx) == true);
 
-    size_t alignment = anet_backend_buft_get_alignment(buft);
-    size_t max_size = anet_backend_buft_get_max_size(buft);
-
-    anet_backend_buffer_t * buffers = NULL;
-    size_t n_buffers = 0;
-    *nbytes_total = 0;
-
-    size_t cur_buf_size = 0;
-    struct anet_tensor * first = anet_get_first_tensor(ctx);
-    for (struct anet_tensor * t = first; t != NULL; t = anet_get_next_tensor(ctx, t)) {
-        size_t this_size = 0;
-        if (t->data == NULL && t->view_src == NULL) {
-            this_size = ANET_PAD(anet_backend_buft_get_alloc_size(buft, t), alignment);
-        }
-
-        if (cur_buf_size > 0 && (cur_buf_size + this_size) > max_size) {
-            // allocate tensors in the current buffer
-            if (!no_alloc && !alloc_tensor_range(ctx, first, t, buft, cur_buf_size, &buffers, &n_buffers)) {
-                return NULL;
-            }
-            first = t;
-            *nbytes_total += cur_buf_size;
-            cur_buf_size = this_size;
-        } else {
-            cur_buf_size += this_size;
-        }
-    }
-
-    // allocate remaining tensors
-    if (cur_buf_size > 0) {
-        *nbytes_total += cur_buf_size;
-        if (!no_alloc && !alloc_tensor_range(ctx, first, NULL, buft, cur_buf_size, &buffers, &n_buffers)) {
-            return NULL;
-        }
-    }
-
-    if (no_alloc) {
+    int n_tensors = 0;
+    struct anet_tensor ** tensors = anet_backend_alloc_ctx_tensors_from_buft_collect(ctx, &n_tensors);
+    if (tensors == NULL) {
         return NULL;
     }
 
-    if (n_buffers == 0) {
-#ifndef NDEBUG
-        ANET_LOG_DEBUG("%s: all tensors in the context are already allocated\n", __func__);
-#endif
-        ANET_ASSERT(!buffers);
-        return NULL;
-    }
-
-    anet_backend_buffer_t buffer;
-    if (n_buffers == 1) {
-        buffer = buffers[0];
-    } else {
-        buffer = anet_backend_multi_buffer_alloc_buffer(buffers, n_buffers);
-    }
-    if (buffers) {
-        free(buffers); // can be NULL if context is empty or no_alloc
-    }
+    anet_backend_buffer_t buffer = anet_backend_buft_alloc_buffer_n(buft, tensors, n_tensors);
+    free(tensors);
     return buffer;
 }
 
 size_t anet_backend_alloc_ctx_tensors_from_buft_size(struct anet_context * ctx, anet_backend_buffer_type_t buft) {
-    size_t nbytes_total = 0;
-    anet_backend_buffer_t buf = anet_backend_alloc_ctx_tensors_from_buft_impl(ctx, buft, &nbytes_total, /*no_alloc=*/ true);
-    ANET_ASSERT(!buf);
-    return nbytes_total;
-}
+    ANET_ASSERT(anet_get_no_alloc(ctx) == true);
 
-anet_backend_buffer_t anet_backend_alloc_ctx_tensors_from_buft(struct anet_context * ctx, anet_backend_buffer_type_t buft) {
-    size_t nbytes_total = 0;
-    if (anet_backend_buft_is_meta(buft)) {
-        return anet_backend_meta_alloc_ctx_tensors_from_buft(ctx, buft);
+    int n_tensors = 0;
+    struct anet_tensor ** tensors = anet_backend_alloc_ctx_tensors_from_buft_collect(ctx, &n_tensors);
+    if (tensors == NULL) {
+        return 0;
     }
-    return anet_backend_alloc_ctx_tensors_from_buft_impl(ctx, buft, &nbytes_total, /*no_alloc =*/ false);
+
+    size_t nbytes_total = anet_backend_buft_get_alloc_size_n(buft, tensors, n_tensors);
+    free(tensors);
+    return nbytes_total;
 }
 
 anet_backend_buffer_t anet_backend_alloc_ctx_tensors(struct anet_context * ctx, anet_backend_t backend) {

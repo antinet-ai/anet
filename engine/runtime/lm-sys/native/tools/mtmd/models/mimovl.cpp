@@ -1,8 +1,8 @@
 #include "models.h"
 
-anet_tensor * clip_graph_mimovl::build_mm(anet_tensor * w, anet_tensor * x) const {
+anet_tensor * mtmd_graph_mimovl::build_mm(anet_tensor * w, anet_tensor * x) const {
     anet_tensor * cur = anet_mul_mat(ctx0, w, x);
-    anet_mul_mat_set_prec(cur, ANET_PREC_F32);
+    anet_prec_set_acc(cur, ANET_PREC_BF16);
     return cur;
 }
 
@@ -19,7 +19,7 @@ anet_tensor * clip_graph_mimovl::build_mm(anet_tensor * w, anet_tensor * x) cons
 //   4. 1D banded sliding window (|q-k| > window_size -> -inf) as a
 //      single 2D mask broadcast across heads.
 //   5. Per-block MLP biases.
-anet_cgraph * clip_graph_mimovl::build() {
+anet_cgraph * mtmd_graph_mimovl::build() {
     ANET_ASSERT(model.patch_embeddings_0 != nullptr);
     ANET_ASSERT(model.patch_embeddings_1 != nullptr);
     ANET_ASSERT(model.class_embedding == nullptr);
@@ -84,13 +84,7 @@ anet_cgraph * clip_graph_mimovl::build() {
     anet_tensor * idx_col     = anet_cast(ctx0, idx_col_f, ANET_TYPE_I32);
     anet_tensor * idx_col_inv = anet_argsort(ctx0, idx_col_f, ANET_SORT_ORDER_ASC);
 
-    anet_tensor * window_mask = anet_new_tensor_2d(ctx0, ANET_TYPE_F32, n_pos, n_pos);
-    anet_set_name(window_mask, "mimovl_window_mask");
-    anet_set_input(window_mask);
-
-    anet_tensor * window_mask_attn = (flash_attn_type == CLIP_FLASH_ATTN_TYPE_ENABLED)
-        ? anet_cast(ctx0, window_mask, ANET_TYPE_F16)
-        : window_mask;
+    anet_tensor * window_mask = build_inp_attn_mask(n_pos, n_pos);
 
     // Reorder helper: permute patches at merge-unit granularity. The patch
     // sequence is laid out as n_units groups of merge_unit (=4) consecutive
@@ -151,7 +145,7 @@ anet_cgraph * clip_graph_mimovl::build() {
         cb(Kcur, "Kcur_rope", il);
 
         // Full layers: plain attention. Windowed layers: banded mask and per-head sinks.
-        anet_tensor * mask  = is_full ? nullptr : window_mask_attn;
+        anet_tensor * mask  = is_full ? nullptr : window_mask;
         anet_tensor * sinks = is_full ? nullptr : layer.attn_sinks;
         if (!is_full) {
             ANET_ASSERT(layer.attn_sinks != nullptr);

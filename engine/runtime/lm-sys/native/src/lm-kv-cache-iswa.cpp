@@ -13,6 +13,7 @@
 
 lm_kv_cache_iswa::lm_kv_cache_iswa(
         const lm_model & model,
+                     bool   no_alloc,
                 anet_type   type_k,
                 anet_type   type_v,
                      bool   v_trans,
@@ -22,18 +23,18 @@ lm_kv_cache_iswa::lm_kv_cache_iswa(
                  uint32_t   kv_size,
                  uint32_t   n_seq_max,
                  uint32_t   n_ubatch,
-                 uint32_t   n_pad,
            lm_memory_t   mem_other,
     const layer_filter_cb & filter,
     const  layer_reuse_cb & reuse,
     const  layer_share_cb & share) :
-    lm_kv_cache_iswa(model, model.hparams, type_k, type_v, v_trans, offload, swa_full, unified,
-            kv_size, n_seq_max, n_ubatch, n_pad, mem_other, filter, reuse, share) {
+    lm_kv_cache_iswa(model, no_alloc, model.hparams, type_k, type_v, v_trans, offload, swa_full, unified,
+            kv_size, n_seq_max, n_ubatch, mem_other, filter, reuse, share) {
 }
 
 lm_kv_cache_iswa::lm_kv_cache_iswa(
         const lm_model & model,
-        const lm_hparams & hparams,
+                     bool   no_alloc,
+      const lm_hparams & hparams,
                 anet_type   type_k,
                 anet_type   type_v,
                      bool   v_trans,
@@ -43,7 +44,6 @@ lm_kv_cache_iswa::lm_kv_cache_iswa(
                  uint32_t   kv_size,
                  uint32_t   n_seq_max,
                  uint32_t   n_ubatch,
-                 uint32_t   n_pad,
            lm_memory_t   mem_other,
     const layer_filter_cb & filter,
     const  layer_reuse_cb & reuse,
@@ -92,15 +92,15 @@ lm_kv_cache_iswa::lm_kv_cache_iswa(
     }
 
     kv_base = std::make_unique<lm_kv_cache>(
-            model, hparams, type_k, type_v,
-            v_trans, offload, unified, size_base, n_seq_max, n_pad,
+            model, no_alloc, hparams, type_k, type_v,
+            v_trans, offload, unified, size_base, n_seq_max,
             0, LM_SWA_TYPE_NONE, mem_other_base, filter_base, reuse, share);
 
     LM_LOG_INFO("%s: creating     SWA KV cache, size = %u cells\n", __func__, size_swa);
 
     kv_swa = std::make_unique<lm_kv_cache>(
-            model, hparams, type_k, type_v,
-            v_trans, offload, unified, size_swa, n_seq_max, n_pad,
+            model, no_alloc, hparams, type_k, type_v,
+            v_trans, offload, unified, size_swa, n_seq_max,
             hparams.n_swa, hparams.swa_type, mem_other_swa, filter_swa, reuse, share);
 }
 
@@ -156,8 +156,6 @@ std::map<anet_backend_buffer_type_t, size_t> lm_kv_cache_iswa::memory_breakdown(
 }
 
 lm_memory_context_ptr lm_kv_cache_iswa::init_batch(lm_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) {
-    ANET_UNUSED(embd_all);
-
     // first try simple split
     do {
         if (!unified) {
@@ -205,7 +203,7 @@ lm_memory_context_ptr lm_kv_cache_iswa::init_batch(lm_batch_allocr & balloc, uin
 
         std::vector<lm_ubatch> ubatches;
         while (true) {
-            auto ubatch = balloc.split_equal(n_ubatch, !unified, 0);
+            auto ubatch = embd_all ? balloc.split_seq(n_ubatch) : balloc.split_equal(n_ubatch, !unified, 0);
 
             if (ubatch.n_tokens == 0) {
                 break;
@@ -256,19 +254,13 @@ bool lm_kv_cache_iswa::get_can_shift() const {
 }
 
 void lm_kv_cache_iswa::state_write(lm_io_write_i & io, lm_seq_id seq_id, lm_state_seq_flags flags) const {
-    if ((flags & LM_STATE_SEQ_FLAGS_PARTIAL_ONLY) == 0) {
-        kv_base->state_write(io, seq_id, flags);
-    }
-
-    kv_swa->state_write(io, seq_id, flags);
+    kv_base->state_write(io, seq_id, flags);
+    kv_swa ->state_write(io, seq_id, flags);
 }
 
 void lm_kv_cache_iswa::state_read(lm_io_read_i & io, lm_seq_id seq_id, lm_state_seq_flags flags) {
-    if ((flags & LM_STATE_SEQ_FLAGS_PARTIAL_ONLY) == 0) {
-        kv_base->state_read(io, seq_id, flags);
-    }
-
-    kv_swa->state_read(io, seq_id, flags);
+    kv_base->state_read(io, seq_id, flags);
+    kv_swa ->state_read(io, seq_id, flags);
 }
 
 lm_kv_cache * lm_kv_cache_iswa::get_base() const {

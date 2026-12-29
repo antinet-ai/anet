@@ -1,3 +1,4 @@
+#include "common-context.cuh"
 #include "fill.cuh"
 #include "convert.cuh"
 
@@ -30,6 +31,9 @@ void anet_cuda_op_fill(anet_backend_cuda_context & ctx, anet_tensor * dst) {
             break;
         case ANET_TYPE_F16:
             fill_kernel<<<num_blocks, CUDA_FILL_BLOCK_SIZE, 0, stream>>>((half *)dst_d, k, anet_cuda_cast<half>(value));
+            break;
+        case ANET_TYPE_BF16:
+            fill_kernel<<<num_blocks, CUDA_FILL_BLOCK_SIZE, 0, stream>>>((nv_bfloat16 *)dst_d, k, anet_cuda_cast<nv_bfloat16>(value));
             break;
         default:
             ANET_ABORT("unsupported type");

@@ -46,11 +46,27 @@ void lm_model_cogvlm::load_arch_tensors(lm_model_loader &) {
     }
 }
 
-std::unique_ptr<llm_graph_context> lm_model_cogvlm::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+lm_rope_params lm_model_cogvlm::get_rope_params(const lm_cparams & cparams, int il) const {
+    auto res = lm_model::get_rope_params(cparams, il);
+
+    // plain anet_rope
+    res.n_ctx_orig  = 0;
+    res.freq_base   = 10000.0f;
+    res.freq_scale  = 1.0f;
+    res.ext_factor  = 0.0f;
+    res.attn_factor = 1.0f;
+    res.beta_fast   = 0.0f;
+    res.beta_slow   = 0.0f;
+    res.factors     = nullptr;
+
+    return res;
 }
 
-lm_model_cogvlm::graph::graph(const lm_model & model, const llm_graph_params & params) :
+std::unique_ptr<llm_graph_context> lm_model_cogvlm::build_arch_graph(const llm_graph_params & params) const {
+    return std::make_unique<graph>(params);
+}
+
+lm_model_cogvlm::graph::graph(const llm_graph_params & params) :
     llm_graph_context(params) {
     const int64_t n_embd_head = hparams.n_embd_head_v();
     const float   kq_scale    = 1.0f / sqrtf(float(n_embd_head));
@@ -70,6 +86,7 @@ lm_model_cogvlm::graph::graph(const lm_model & model, const llm_graph_params & p
     // check ubatch to see if we have input tokens (text)
     // or an input embedding vector (image)
     bool is_text;
+    ASSERT_EMBD_OR_TOKEN(ubatch);
     if (ubatch.token) {
         is_text = true;
     } else {
@@ -78,20 +95,18 @@ lm_model_cogvlm::graph::graph(const lm_model & model, const llm_graph_params & p
 
     for (int il = 0; il < n_layer; ++il) {
         // get either the text or image weight tensors
-        anet_tensor *wqkv, *wo, *wo_s;
+        anet_tensor *wqkv, *wo;
         anet_tensor *ffn_gate, *ffn_down, *ffn_up;
 
         if (is_text) {
             wqkv     = model.layers[il].wqkv;
             wo       = model.layers[il].wo;
-            wo_s     = model.layers[il].wo_s;
             ffn_gate = model.layers[il].ffn_gate;
             ffn_down = model.layers[il].ffn_down;
             ffn_up   = model.layers[il].ffn_up;
         } else {
             wqkv     = model.layers[il].visexp_attn_wqkv;
             wo       = model.layers[il].visexp_attn_wo;
-            wo_s     = nullptr;
             ffn_gate = model.layers[il].visexp_ffn_gate;
             ffn_down = model.layers[il].visexp_ffn_down;
             ffn_up   = model.layers[il].visexp_ffn_up;
@@ -112,11 +127,11 @@ lm_model_cogvlm::graph::graph(const lm_model & model, const llm_graph_params & p
             anet_tensor * Vcur = anet_view_3d(ctx0, qkv, n_embd_head, n_head_kv, n_tokens, n_embd_head * sizeof(float),
                                               qkv->nb[1], 2 * n_embd * anet_element_size(qkv));
 
-            Qcur = anet_rope(ctx0, Qcur, inp_pos, n_embd_head, rope_type);
-            Kcur = anet_rope(ctx0, Kcur, inp_pos, n_embd_head, rope_type);
+            Qcur = build_rope(Qcur, inp_pos, il);
+            Kcur = build_rope(Kcur, inp_pos, il);
 
             cur = build_attn(inp_attn,
-                wo, nullptr, wo_s,
+                wo, nullptr,
                 Qcur, Kcur, Vcur,
                 nullptr, nullptr, nullptr,
                 kq_scale, il);
@@ -130,9 +145,9 @@ lm_model_cogvlm::graph::graph(const lm_model & model, const llm_graph_params & p
         cb(cur, "ffn_norm", il);
 
         cur = build_ffn(cur,
-                ffn_up, NULL, NULL,
-                ffn_gate, NULL, NULL,
-                ffn_down, NULL, NULL,
+                ffn_up, NULL,
+                ffn_gate, NULL,
+                ffn_down, NULL,
                 NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
 
         cur = anet_add(ctx0, cur, ffn_inp);
@@ -151,8 +166,7 @@ lm_model_cogvlm::graph::graph(const lm_model & model, const llm_graph_params & p
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-    anet_build_forward_expand(gf, cur);
 }

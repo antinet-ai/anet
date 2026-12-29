@@ -1,179 +1,7 @@
 #pragma once
 
-//
-// ANET Tensor Library
-//
-// This documentation is still a work in progress.
-// If you wish some specific topics to be covered, feel free to drop a comment:
-//
-//
-// ## Overview
-//
-// This library implements:
-//
-//  - a set of tensor operations
-//  - automatic differentiation
-//  - basic optimization algorithms
-//
-// The aim of this library is to provide a minimalistic approach for various machine learning tasks. This includes,
-// but is not limited to, the following:
-//
-//  - linear regression
-//  - support vector machines
-//  - neural networks
-//
-// The library allows the user to define a certain function using the available tensor operations. This function
-// definition is represented internally via a computation graph. Each tensor operation in the function definition
-// corresponds to a node in the graph. Having the computation graph defined, the user can choose to compute the
-// function's value and/or its gradient with respect to the input variables. Optionally, the function can be optimized
-// using one of the available optimization algorithms.
-//
-// For example, here we define the function: f(x) = a*x^2 + b
-//
-//   {
-//       struct anet_init_params params = {
-//           .mem_size   = 16*1024*1024,
-//           .mem_buffer = NULL,
-//       };
-//
-//       // memory allocation happens here
-//       struct anet_context * ctx = anet_init(params);
-//
-//       struct anet_tensor * x = anet_new_tensor_1d(ctx, ANET_TYPE_F32, 1);
-//
-//       anet_set_param(ctx, x); // x is an input variable
-//
-//       struct anet_tensor * a  = anet_new_tensor_1d(ctx, ANET_TYPE_F32, 1);
-//       struct anet_tensor * b  = anet_new_tensor_1d(ctx, ANET_TYPE_F32, 1);
-//       struct anet_tensor * x2 = anet_mul(ctx, x, x);
-//       struct anet_tensor * f  = anet_add(ctx, anet_mul(ctx, a, x2), b);
-//
-//       ...
-//   }
-//
-// Notice that the function definition above does not involve any actual computation. The computation is performed only
-// when the user explicitly requests it. For example, to compute the function's value at x = 2.0:
-//
-//   {
-//       ...
-//
-//       struct anet_cgraph * gf = anet_new_graph(ctx);
-//       anet_build_forward_expand(gf, f);
-//
-//       // set the input variable and parameter values
-//       anet_set_f32(x, 2.0f);
-//       anet_set_f32(a, 3.0f);
-//       anet_set_f32(b, 4.0f);
-//
-//       anet_graph_compute_with_ctx(ctx, &gf, n_threads);
-//
-//       printf("f = %f\n", anet_get_f32_1d(f, 0));
-//
-//       ...
-//   }
-//
-// The actual computation is performed in the anet_graph_compute() function.
-//
-// The anet_new_tensor_...() functions create new tensors. They are allocated in the memory buffer provided to the
-// anet_init() function. You have to be careful not to exceed the memory buffer size. Therefore, you have to know
-// in advance how much memory you need for your computation. Alternatively, you can allocate a large enough memory
-// and after defining the computation graph, call the anet_used_mem() function to find out how much memory was
-// actually needed.
-//
-// The anet_set_param() function marks a tensor as an input variable. This is used by the automatic
-// differentiation and optimization algorithms.
-//
-// The described approach allows to define the function graph once and then compute its forward or backward graphs
-// multiple times. All computations will use the same memory buffer allocated in the anet_init() function. This way
-// the user can avoid the memory allocation overhead at runtime.
-//
-// The library supports multi-dimensional tensors - up to 4 dimensions. The FP16 and FP32 data types are first class
-// citizens, but in theory the library can be extended to support FP8 and integer data types.
-//
-// Each tensor operation produces a new tensor. Initially the library was envisioned to support only the use of unary
-// and binary operations. Most of the available operations fall into one of these two categories. With time, it became
-// clear that the library needs to support more complex operations. The way to support these operations is not clear
-// yet, but a few examples are demonstrated in the following operations:
-//
-//   - anet_permute()
-//   - anet_conv_1d_1s()
-//   - anet_conv_1d_2s()
-//
-// For each tensor operator, the library implements a forward and backward computation function. The forward function
-// computes the output tensor value given the input tensor values. The backward function computes the adjoint of the
-// input tensors given the adjoint of the output tensor. For a detailed explanation of what this means, take a
-// calculus class, or watch the following video:
-//
-//   What is Automatic Differentiation?
-//   https://www.youtube.com/watch?v=wG_nF1awSSY
-//
-//
-// ## Tensor data (struct anet_tensor)
-//
-// The tensors are stored in memory via the anet_tensor struct. The structure provides information about the size of
-// the tensor, the data type, and the memory buffer where the tensor data is stored. Additionally, it contains
-// pointers to the "source" tensors - i.e. the tensors that were used to compute the current tensor. For example:
-//
-//   {
-//       struct anet_tensor * c = anet_add(ctx, a, b);
-//
-//       assert(c->src[0] == a);
-//       assert(c->src[1] == b);
-//   }
-//
-// The multi-dimensional tensors are stored in row-major order. The anet_tensor struct contains fields for the
-// number of elements in each dimension ("ne") as well as the number of bytes ("nb", a.k.a. stride). This allows
-// to store tensors that are not contiguous in memory, which is useful for operations such as transposition and
-// permutation. All tensor operations have to take the stride into account and not assume that the tensor is
-// contiguous in memory.
-//
-// The data of the tensor is accessed via the "data" pointer. For example:
-//
-//   {
-//       const int nx = 2;
-//       const int ny = 3;
-//
-//       struct anet_tensor * a = anet_new_tensor_2d(ctx, ANET_TYPE_F32, nx, ny);
-//
-//       for (int y = 0; y < ny; y++) {
-//           for (int x = 0; x < nx; x++) {
-//               *(float *) ((char *) a->data + y*a->nb[1] + x*a->nb[0]) = x + y;
-//           }
-//       }
-//
-//       ...
-//   }
-//
-// Alternatively, there are helper functions, such as anet_get_f32_1d() and anet_set_f32_1d() that can be used.
-//
-// ## The matrix multiplication operator (anet_mul_mat)
-//
-// TODO
-//
-//
-// ## Multi-threading
-//
-// TODO
-//
-//
-// ## Overview of anet.c
-//
-// TODO
-//
-//
-// ## SIMD optimizations
-//
-// TODO
-//
-//
-// ## Debugging anet
-//
-// TODO
-//
-//
-
 #ifdef ANET_SHARED
-#    if defined(_WIN32) && !defined(__MINGW32__)
+#    if defined(_WIN32) && !defined(__MINGW32__) && !defined(ANET_IS_DEVICE_COMPILE)
 #        ifdef ANET_BUILD
 #            define ANET_API __declspec(dllexport) extern
 #        else
@@ -212,8 +40,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define ANET_FILE_MAGIC   0x67676d6c // "anet"
-#define ANET_FILE_VERSION 2
+#define ANET_FILE_MAGIC         0x67676d6c // "anet"
+#define ANET_FILE_VERSION       2
 
 #define ANET_QNT_VERSION        2    // bump this on quantization format changes
 #define ANET_QNT_VERSION_FACTOR 1000 // do not change this
@@ -379,11 +207,13 @@ extern "C" {
     ANET_API void        anet_fp32_to_bf16_row_ref(const float *, anet_bf16_t *, int64_t);
     ANET_API void        anet_fp32_to_bf16_row(const float *, anet_bf16_t *, int64_t);
 
+    typedef struct { uint8_t bits; } anet_fp8_e4m3_t;
+
     struct anet_object;
     struct anet_context;
     struct anet_cgraph;
 
-    // NOTE: always add types at the end of the enum to keep backward compatibility
+    // note: always add types at the end of the enum to keep backward compatibility
     enum anet_type {
         ANET_TYPE_F32     = 0,
         ANET_TYPE_F16     = 1,
@@ -428,13 +258,25 @@ extern "C" {
         ANET_TYPE_NVFP4   = 40, // NVFP4 (4 blocks, E4M3 scale)
         ANET_TYPE_Q1_0    = 41,
         ANET_TYPE_Q2_0    = 42,
-        ANET_TYPE_COUNT   = 43,
+        ANET_TYPE_F8_E4M3 = 43,
+        ANET_TYPE_PTQ1_0  = 143, // ternary, group 128
+        ANET_TYPE_COUNT   = 144,
     };
 
-    // precision
+    // [TAG_ANET_PREC]
+    // this enum is used to declare the allowed numerical precision/data-types types that can be used during the compute of an op
+    // the declared types can be:
+    //  - result accumulation type
+    //  - source tensor data representation type
+    //  - etc.
+    // the precision parameters are stored as anet_tensor.op_params to the respective ops
     enum anet_prec {
-        ANET_PREC_DEFAULT =  0, // stored as anet_tensor.op_params, 0 by default
-        ANET_PREC_F32     = 10,
+        ANET_PREC_UNDEFINED = 0,
+        ANET_PREC_F32       = 10,
+        ANET_PREC_BF16      = 15,
+        ANET_PREC_F16       = 20,
+        ANET_PREC_Q8        = 30,
+        ANET_PREC_Q4        = 40,
     };
 
     // op hint
@@ -444,6 +286,7 @@ extern "C" {
     };
 
     // model file types
+    // [DEPRECATED] will be removed in v2 [TAG_ANET_VERSION_MAJOR_UPDATE]
     enum anet_ftype {
         ANET_FTYPE_UNKNOWN        = -1,
         ANET_FTYPE_ALL_F32        = 0,
@@ -473,16 +316,18 @@ extern "C" {
         ANET_FTYPE_MOSTLY_NVFP4   = 26, // except 1d tensors
         ANET_FTYPE_MOSTLY_Q1_0    = 27, // except 1d tensors
         ANET_FTYPE_MOSTLY_Q2_0    = 28, // except 1d tensors
+        ANET_FTYPE_MOSTLY_F8_E4M3 = 29, // except 1d tensors
+        ANET_FTYPE_MOSTLY_PTQ1_0  = 129, // except 1d tensors
     };
 
     // available tensor operations:
+    // note: add new entries at the end of the enum. reorder (if needed) upon major version bumps [TAG_ANET_VERSION_MAJOR_UPDATE]
     enum anet_op {
         ANET_OP_NONE = 0,
 
         ANET_OP_DUP,
         ANET_OP_ADD,
         ANET_OP_ADD_ID,
-        ANET_OP_ADD1,
         ANET_OP_ACC,
         ANET_OP_SUB,
         ANET_OP_MUL,
@@ -524,8 +369,6 @@ extern "C" {
         ANET_OP_GET_ROWS_BACK,
         ANET_OP_SET_ROWS,
         ANET_OP_DIAG,
-        ANET_OP_DIAG_MASK_INF,
-        ANET_OP_DIAG_MASK_ZERO,
         ANET_OP_SOFT_MAX,
         ANET_OP_SOFT_MAX_BACK,
         ANET_OP_ROPE,
@@ -572,6 +415,7 @@ extern "C" {
         ANET_OP_DSV4_HC_COMB,
         ANET_OP_DSV4_HC_PRE,
         ANET_OP_DSV4_HC_POST,
+        ANET_OP_TOP_K_MASK,
 
         ANET_OP_UNARY,
 
@@ -587,6 +431,10 @@ extern "C" {
         ANET_OP_OPT_STEP_SGD,
 
         ANET_OP_GLU,
+
+        ANET_OP_SLEEP,
+
+        ANET_OP_SIGMOID_BACK,
 
         ANET_OP_COUNT,
     };
@@ -625,6 +473,7 @@ extern "C" {
         ANET_GLU_OP_SWIGLU_OAI,
         ANET_GLU_OP_GEGLU_ERF,
         ANET_GLU_OP_GEGLU_QUICK,
+        ANET_GLU_OP_SWIGLU_CLAMP,
 
         ANET_GLU_OP_COUNT,
     };
@@ -657,7 +506,7 @@ extern "C" {
         ANET_TRI_TYPE_UPPER_DIAG = 0,
         ANET_TRI_TYPE_UPPER      = 1,
         ANET_TRI_TYPE_LOWER_DIAG = 2,
-        ANET_TRI_TYPE_LOWER      = 3
+        ANET_TRI_TYPE_LOWER      = 3,
     };
 
     struct anet_init_params {
@@ -704,6 +553,8 @@ extern "C" {
 
     static const size_t ANET_TENSOR_SIZE = sizeof(struct anet_tensor);
 
+    typedef struct anet_tensor * anet_tensor_t;
+
     // Abort callback
     // If not NULL, called before anet computation
     // If it returns true, the computation is aborted
@@ -746,10 +597,6 @@ extern "C" {
     ANET_API size_t  anet_type_size(enum anet_type type);             // size in bytes for all elements in a block
     ANET_API size_t  anet_row_size (enum anet_type type, int64_t ne); // size in bytes for all elements in a row
 
-    ANET_DEPRECATED(
-    ANET_API double anet_type_sizef(enum anet_type type), // anet_type_size()/anet_blck_size() as float
-    "use anet_row_size() instead");
-
     ANET_API const char * anet_type_name(enum anet_type type);
     ANET_API const char * anet_op_name  (enum anet_op   op);
     ANET_API const char * anet_op_symbol(enum anet_op   op);
@@ -761,6 +608,7 @@ extern "C" {
     ANET_API size_t  anet_element_size(const struct anet_tensor * tensor);
 
     ANET_API bool    anet_is_quantized(enum anet_type type);
+    ANET_API bool    anet_needs_scale(enum anet_type type);
 
     // TODO: temporary until model loading of anet examples is refactored
     ANET_API enum anet_type anet_ftype_to_anet_type(enum anet_ftype ftype);
@@ -818,6 +666,22 @@ extern "C" {
     ANET_API void *  anet_get_mem_buffer     (const struct anet_context * ctx);
     ANET_API size_t  anet_get_mem_size       (const struct anet_context * ctx);
     ANET_API size_t  anet_get_max_tensor_size(const struct anet_context * ctx);
+
+    // type of the results of the ops that compute new activations, for now only MUL_MAT and MUL_MAT_ID
+    // anet_conv_1d, anet_conv_2d, anet_conv_3d and their _dw variants are built on MUL_MAT, so their results follow it too
+    // ANET_TYPE_F32 (default) or ANET_TYPE_BF16; to keep one op in F32, set F32 before it and set the type back after it
+    // not every backend supports a BF16 result or every op that reads one: check with anet_backend_dev_supports_op before using BF16
+    ANET_API void           anet_set_compute_type(struct anet_context * ctx, enum anet_type type);
+    ANET_API enum anet_type anet_get_compute_type(const struct anet_context * ctx);
+
+    // change the result type of one MUL_MAT or MUL_MAT_ID op to ANET_TYPE_F32 or ANET_TYPE_BF16, for example to keep the logits in F32 in a context whose compute type is BF16:
+    //
+    //   struct anet_tensor * logits = anet_mul_mat(ctx, output, cur); // BF16 result
+    //   anet_set_type(logits, ANET_TYPE_F32);                         // F32 result
+    //
+    // call it right after creating the op, before the result is used as an input: later ops take their types when they are created
+    // the result must not have memory yet (no_alloc context) and must not be a view
+    ANET_API void anet_set_type(struct anet_tensor * tensor, enum anet_type type);
 
     ANET_API struct anet_tensor * anet_new_tensor(
             struct anet_context * ctx,
@@ -911,23 +775,12 @@ extern "C" {
             enum   anet_type      type);
 
     // dst[i0, i1, i2] = a[i0, i1, i2] + b[i0, ids[i1, i2]]
+    // an id of -1 adds nothing: dst[i0, i1, i2] = a[i0, i1, i2]
     ANET_API struct anet_tensor * anet_add_id(
             struct anet_context * ctx,
             struct anet_tensor  * a,
             struct anet_tensor  * b,
             struct anet_tensor  * ids);
-
-    ANET_DEPRECATED(ANET_API struct anet_tensor * anet_add1(
-            struct anet_context * ctx,
-            struct anet_tensor  * a,
-            struct anet_tensor  * b),
-        "use anet_add instead");
-
-    ANET_DEPRECATED(ANET_API struct anet_tensor * anet_add1_inplace(
-            struct anet_context * ctx,
-            struct anet_tensor  * a,
-            struct anet_tensor  * b),
-        "use anet_add_inplace instead");
 
     // dst = a
     // view(dst, nb1, nb2, nb3, offset) += b
@@ -1056,6 +909,7 @@ extern "C" {
             struct anet_tensor  * a);
 
     // argmax along rows
+    // note: on ties the returned index is implementation-dependent
     ANET_API struct anet_tensor * anet_argmax(
             struct anet_context * ctx,
             struct anet_tensor  * a);
@@ -1201,6 +1055,13 @@ extern "C" {
     // a - dy
     // b - x
     ANET_API struct anet_tensor * anet_silu_back(
+            struct anet_context * ctx,
+            struct anet_tensor  * a,
+            struct anet_tensor  * b);
+
+    // a - dy
+    // b - x
+    ANET_API struct anet_tensor * anet_sigmoid_back(
             struct anet_context * ctx,
             struct anet_tensor  * a,
             struct anet_tensor  * b);
@@ -1365,6 +1226,12 @@ extern "C" {
             float                 alpha,
             float                 limit);
 
+    ANET_API struct anet_tensor * anet_swiglu_clamp(
+            struct anet_context * ctx,
+            struct anet_tensor  * a,
+            struct anet_tensor  * b,
+            float                 limit);
+
     // normalize along rows
     ANET_API struct anet_tensor * anet_norm(
             struct anet_context * ctx,
@@ -1420,6 +1287,52 @@ extern "C" {
             struct anet_tensor  * b,
             float                 eps);
 
+    // [TAG_ANET_PREC]
+    // set the minimum required accumulator type for the implementation to use during the compute
+    // for example:
+    //  - ANET_PREC_F32  - requires accumulation of the results in F32
+    //  - ANET_PREC_BF16 - can accumulate the results in BF16, F32
+    //  - ANET_PREC_F16  - can accumulate the results in F16, F32
+    //  - ANET_PREC_Q8   - not allowed
+    //  - ANET_PREC_Q4   - not allowed
+    //
+    // return false on faliure
+    ANET_API bool anet_prec_set_acc(
+            struct anet_tensor * a,
+            enum anet_prec       prec);
+
+    // [TAG_ANET_PREC]
+    // set the smallest rank that the implementation can use to internally convert the src[idx] data to
+    // ranks in decreasing order:
+    //  - ANET_PREC_F32  - ANET_TYPE_F32
+    //  - ANET_PREC_BF16 - ANET_TYPE_BF16
+    //  - ANET_PREC_F16  - ANET_TYPE_F16,
+    //  - ANET_PREC_Q8   - ANET_TYPE_Q8_0, ANET_TYPE_Q8_1, ANET_TYPE_Q8_K, etc.
+    //  - ANET_PREC_Q4   - ANET_TYPE_Q4_0, ANET_TYPE_Q4_1, ANET_TYPE_Q4_K, ANET_TYPE_NVFP4, ANET_TYPE_MXFP4, etc.
+    //
+    // for example:
+    //   - anet_prec_set_src(a, ANET_PREC_Q8, 1):
+    //     - allows the implementation to quantize F32, BF16, F16 data of src[1] down to ANET_TYPE_Q8_0
+    //     - cannot quantize it down to ANET_TYPE_Q4_0 or ANET_TYPE_NVFP4
+    //   - anet_prec_set_src(a, ANET_PREC_Q4, 1):
+    //     - allows the implementation to quantize F32, BF16, F16 data of src[1] down to 4-bit datatypes such as ANET_TYPE_Q4_K, ANET_TYPE_NVFP4 etc.
+    //
+    // return false on faliure
+    ANET_API bool anet_prec_set_src(
+            struct anet_tensor * a,
+            enum anet_prec       prec,
+            int                  idx);
+
+    // [TAG_ANET_PREC]
+    // get the accumulator / src[idx] precision set by the functions above
+    // return ANET_PREC_UNDEFINED when the op does not carry the requested precision
+    ANET_API enum anet_prec anet_prec_get_acc(
+            const struct anet_tensor * a);
+
+    ANET_API enum anet_prec anet_prec_get_src(
+            const struct anet_tensor * a,
+            int                        idx);
+
     // A: k columns, n rows => [ne03, ne02, n, k]
     // B: k columns, m rows  (i.e. we transpose it internally) => [ne03 * x, ne02 * y, m, k]
     // result is n columns, m rows => [ne03 * x, ne02 * y, m, n]
@@ -1428,11 +1341,16 @@ extern "C" {
             struct anet_tensor  * a,
             struct anet_tensor  * b);
 
-    // change the precision of a matrix multiplication
-    // set to ANET_PREC_F32 for higher precision (useful for phi-2)
-    ANET_API void anet_mul_mat_set_prec(
-            struct anet_tensor * a,
-            enum anet_prec       prec);
+    // matrix multiplication with optional quantization scales
+    // scale_a is F32, either a scalar or one value per output channel.
+    // scale_b is an optional F32 scalar, the quantization scale of b.
+    // Divide b by the scale before quantization, then multiply the matmul result by the scale.
+    ANET_API struct anet_tensor * anet_mul_mat_ext(
+            struct anet_context * ctx,
+            struct anet_tensor  * a,
+            struct anet_tensor  * b,
+            struct anet_tensor  * scale_a,
+            struct anet_tensor  * scale_b);
 
     // change the hint of a matrix multiplication
     ANET_API void anet_mul_mat_set_hint(
@@ -1440,11 +1358,23 @@ extern "C" {
             enum anet_op_hint    hint);
 
     // indirect matrix multiplication
+    // an id of -1 skips the slot and zeroes the matching row of the result
     ANET_API struct anet_tensor * anet_mul_mat_id(
             struct anet_context * ctx,
             struct anet_tensor  * as,
             struct anet_tensor  * b,
             struct anet_tensor  * ids);
+
+    // indirect matrix multiplication with optional quantization scales
+    // scale_as: F32, [1], [n_as] or [n_out, n_as], selected by ids
+    // scale_b:  F32, [1] or [n_as], selected by ids
+    ANET_API struct anet_tensor * anet_mul_mat_id_ext(
+            struct anet_context * ctx,
+            struct anet_tensor  * as,
+            struct anet_tensor  * b,
+            struct anet_tensor  * ids,
+            struct anet_tensor  * scale_as,
+            struct anet_tensor  * scale_b);
 
     // A: m columns, n rows,
     // B: p columns, n rows,
@@ -1698,29 +1628,18 @@ extern "C" {
         struct anet_context     * ctx,
         struct anet_tensor      * a);
 
-    // set elements above the diagonal to -INF
-    ANET_API struct anet_tensor * anet_diag_mask_inf(
+    ANET_API struct anet_tensor * anet_clamp(
             struct anet_context * ctx,
             struct anet_tensor  * a,
-            int                   n_past);
+            float                 min,
+            float                 max);
 
     // in-place, returns view(a)
-    ANET_API struct anet_tensor * anet_diag_mask_inf_inplace(
+    ANET_API struct anet_tensor * anet_clamp_inplace(
             struct anet_context * ctx,
             struct anet_tensor  * a,
-            int                   n_past);
-
-    // set elements above the diagonal to 0
-    ANET_API struct anet_tensor * anet_diag_mask_zero(
-            struct anet_context * ctx,
-            struct anet_tensor  * a,
-            int                   n_past);
-
-    // in-place, returns view(a)
-    ANET_API struct anet_tensor * anet_diag_mask_zero_inplace(
-            struct anet_context * ctx,
-            struct anet_tensor  * a,
-            int                   n_past);
+            float                 min,
+            float                 max);
 
     ANET_API struct anet_tensor * anet_soft_max(
             struct anet_context * ctx,
@@ -1912,40 +1831,6 @@ extern "C" {
             float                 beta_fast,
             float                 beta_slow);
 
-    ANET_DEPRECATED(ANET_API struct anet_tensor * anet_rope_custom(
-            struct anet_context * ctx,
-            struct anet_tensor  * a,
-            struct anet_tensor  * b,
-            int                   n_dims,
-            int                   mode,
-            int                   n_ctx_orig,
-            float                 freq_base,
-            float                 freq_scale,
-            float                 ext_factor,
-            float                 attn_factor,
-            float                 beta_fast,
-            float                 beta_slow),
-        "use anet_rope_ext instead");
-
-    ANET_DEPRECATED(ANET_API struct anet_tensor * anet_rope_custom_inplace(
-            struct anet_context * ctx,
-            struct anet_tensor  * a,
-            struct anet_tensor  * b,
-            int                   n_dims,
-            int                   mode,
-            int                   n_ctx_orig,
-            float                 freq_base,
-            float                 freq_scale,
-            float                 ext_factor,
-            float                 attn_factor,
-            float                 beta_fast,
-            float                 beta_slow),
-        "use anet_rope_ext_inplace instead");
-
-    // compute correction dims for YaRN RoPE scaling
-    ANET_API void anet_rope_yarn_corr_dims(
-        int n_dims, int n_ctx_orig, float freq_base, float beta_fast, float beta_slow, float dims[2]);
-
     // rotary position embedding backward, i.e compute dx from dy
     // a - dy
     ANET_API struct anet_tensor * anet_rope_ext_back(
@@ -1979,14 +1864,19 @@ extern "C" {
             float                 beta_fast,
             float                 beta_slow);
 
-
-    // clamp
-    // in-place, returns view(a)
-    ANET_API struct anet_tensor * anet_clamp(
-            struct anet_context * ctx,
+    // set the offset dims for RoPE
+    // a must be ANET_OP_ROPE or ANET_OP_ROPE_BACK
+    // vision RoPE is not supported
+    // example: (marking: x = rotated, 0 = unrotated)
+    //     n_embd = 10, n_dims = 4, offset = 2 --> [00xxxx0000]
+    ANET_API struct anet_tensor * anet_rope_set_offset(
             struct anet_tensor  * a,
-            float                 min,
-            float                 max);
+            int                   n_offs);
+
+    // control rounding of YaRN correction bounds (default: true)
+    ANET_API struct anet_tensor * anet_rope_set_truncate(
+            struct anet_tensor * a,
+            bool                 truncate);
 
     // im2col
     // converts data into a format that effectively results in a convolution when combined with matrix multiplication
@@ -2246,7 +2136,7 @@ extern "C" {
         ANET_SCALE_MODE_BILINEAR = 1,
         ANET_SCALE_MODE_BICUBIC  = 2,
 
-        ANET_SCALE_MODE_COUNT
+        ANET_SCALE_MODE_COUNT = 3
     };
 
     enum anet_scale_flag {
@@ -2261,18 +2151,6 @@ extern "C" {
             struct anet_tensor  * a,
             int                   scale_factor,
             enum anet_scale_mode  mode);
-
-    // interpolate
-    // interpolate scale to specified dimensions
-    ANET_DEPRECATED(ANET_API struct anet_tensor * anet_upscale_ext(
-            struct anet_context * ctx,
-            struct anet_tensor  * a,
-            int                   ne0,
-            int                   ne1,
-            int                   ne2,
-            int                   ne3,
-            enum anet_scale_mode  mode),
-        "use anet_interpolate instead");
 
     // Up- or downsamples the input to the specified size.
     // 2D scale modes (eg. bilinear) are applied to the first two dimensions.
@@ -2423,26 +2301,70 @@ extern "C" {
             float                 max_bias,
             float                 logit_softcap);
 
-    ANET_API void anet_flash_attn_ext_set_prec(
-            struct anet_tensor * a,
-            enum anet_prec       prec);
+    // same as anet_flash_attn_ext, but each q slice attends to its own list of K/V rows
+    // q:       [n_embd_k, n_batch, n_head,    ne3]
+    // k:       [n_embd_k, n_rows,  n_head_kv, 1  ] shared by all q slices
+    // v:       [n_embd_v, n_rows,  n_head_kv, 1  ]
+    // mask:    [n_kv,     n_batch, ne32,      ne3]
+    // kv_rows: [n_kv,     ne3] I32, mask column i of slice i3 uses row kv_rows[i, i3] of k and v
+    // negative rows are padding, their mask entries must be -inf
+    ANET_API struct anet_tensor * anet_flash_attn_ext_rows(
+            struct anet_context * ctx,
+            struct anet_tensor  * q,
+            struct anet_tensor  * k,
+            struct anet_tensor  * v,
+            struct anet_tensor  * mask,
+            struct anet_tensor  * kv_rows,
+            float                 scale,
+            float                 max_bias,
+            float                 logit_softcap);
 
     ANET_API enum anet_prec anet_flash_attn_ext_get_prec(
             const struct anet_tensor * a);
 
-    ANET_API void anet_flash_attn_ext_add_sinks(
+    // Use finite mask entries as a sparse K/V set. Set 0 to disable.
+    // n_kv_max must bound the number of finite entries in every mask row.
+    ANET_API void anet_flash_attn_ext_set_n_kv_max(
+            struct anet_tensor * a,
+            int32_t              n_kv_max);
+
+    ANET_API void anet_flash_attn_ext_set_sinks(
             struct anet_tensor * a,
             struct anet_tensor * sinks);
 
+    ANET_DEPRECATED(ANET_API void anet_flash_attn_ext_add_sinks(
+            struct anet_tensor * a,
+            struct anet_tensor * sinks),
+            "use anet_flash_attn_ext_set_sinks instead");
+
+    // Add bias[bias_idxs[key, query], head, query] to the mask, in F32.
+    // The bias is added after the KQ scaling.
+    // Queries from all streams are flattened in stream order. Indices must be in [0, bias->ne[0]).
+    // If bias_idxs is NULL, bias is a dense K*Q bias with shape [n_kv, n_batch, n_head_kv, n_stream].
+    ANET_API void anet_flash_attn_ext_set_bias(
+            struct anet_tensor * a,
+            struct anet_tensor * bias,
+            struct anet_tensor * bias_idxs);
+
+    ANET_DEPRECATED(ANET_API bool anet_flash_attn_ext_has_indexed_bias(const struct anet_tensor * a),
+            "use anet_flash_attn_ext_bias_is_indexed instead");
+
+    ANET_DEPRECATED(ANET_API void anet_flash_attn_ext_add_indexed_bias(
+            struct anet_tensor * a,
+            struct anet_tensor * bias,
+            struct anet_tensor * bias_idxs),
+            "use anet_flash_attn_ext_set_bias instead");
+
     // TODO: needs to be adapted to anet_flash_attn_ext
     ANET_API struct anet_tensor * anet_flash_attn_back(
-           struct anet_context * ctx,
-           struct anet_tensor  * q,
-           struct anet_tensor  * k,
-           struct anet_tensor  * v,
-           struct anet_tensor  * d,
-           bool                  masked);
+            struct anet_context * ctx,
+            struct anet_tensor  * q,
+            struct anet_tensor  * k,
+            struct anet_tensor  * v,
+            struct anet_tensor  * d,
+            bool                  masked);
 
+    // sx is F32, F16 or BF16, the result has the type of sx
     ANET_API struct anet_tensor * anet_ssm_conv(
             struct anet_context * ctx,
             struct anet_tensor  * sx,
@@ -2456,7 +2378,8 @@ extern "C" {
             struct anet_tensor  * A,
             struct anet_tensor  * B,
             struct anet_tensor  * C,
-            struct anet_tensor  * ids);
+            struct anet_tensor  * ids,
+            int64_t               K);
 
     // partition into non-overlapping windows with padding if needed
     // example:
@@ -2480,13 +2403,13 @@ extern "C" {
 
     ANET_API struct anet_tensor * anet_unary(
             struct anet_context * ctx,
-             struct anet_tensor * a,
-             enum anet_unary_op op);
+            struct anet_tensor  * a,
+            enum anet_unary_op    op);
 
     ANET_API struct anet_tensor * anet_unary_inplace(
-        struct anet_context * ctx,
-        struct anet_tensor  * a,
-        enum anet_unary_op op);
+            struct anet_context * ctx,
+            struct anet_tensor  * a,
+            enum anet_unary_op    op);
 
     // used in sam
     ANET_API struct anet_tensor * anet_get_rel_pos(
@@ -2550,12 +2473,12 @@ extern "C" {
     *  TODO: currently only lower, right, non-unitriangular variant is implemented
     */
     ANET_API struct anet_tensor * anet_solve_tri(
-        struct anet_context * ctx,
-        struct anet_tensor  * a,
-        struct anet_tensor  * b,
-        bool                  left,
-        bool                  lower,
-        bool                  uni);
+            struct anet_context * ctx,
+            struct anet_tensor  * a,
+            struct anet_tensor  * b,
+            bool                  left,
+            bool                  lower,
+            bool                  uni);
 
     // TODO: add anet_gated_delta_net_set_bcast() to be able to configure Q, K broadcast type: tiled vs interleaved [TAG_ANET_GDN_BCAST]
     //
@@ -2566,10 +2489,19 @@ extern "C" {
     //   beta  : [1, H_v, n_tokens, n_seqs]
     //   state : [S_v, S_v, H_v, n_seqs] -- initial recurrent state s0
     //
-    // the output packs the attention scores [S_v, H_v, n_tokens, n_seqs] followed by K state
-    // snapshots, most-recent first (slot 0 = final state, slot s = state s tokens back). K == 1
-    // keeps only the final state; when n_tokens < K only slots 0..n_tokens-1 are written.
-    ANET_API struct anet_tensor * anet_gated_delta_net(
+    // q, k and v are F32 or BF16 (one type for the three), the other inputs and the output are F32
+    //
+    // the output packs the attention scores [S_v, H_v, n_tokens, n_seqs] followed by the final state [S_v, S_v, H_v, n_seqs]
+    //
+    // replay (optional, set all of pend_k, pend_v, pend_gb and n_rep, or none): first runs the pending tokens of the
+    // previous ubatch, so that a rollback only drops pending tokens instead of restoring a snapshot
+    //   pend_k  : [S_k, H_k, n_pend, n_seqs]
+    //   pend_v  : [S_v, H_v, n_pend, n_seqs]
+    //   pend_gb : [g0, H_v, 2*n_pend, n_seqs], the gates of the n_pend tokens, then their betas (in element 0)
+    //   n_rep   : I32 [n_seqs], number of pending tokens to replay (<= n_pend)
+    // the state output is the state after the replay if keep is true, else the final state.
+    // op param 1 is n_pend (0 without replay): backends that do not implement the replay reject the op when it is set
+    ANET_API struct anet_tensor * anet_gated_delta_net_ext(
             struct anet_context * ctx,
             struct anet_tensor  * q,
             struct anet_tensor  * k,
@@ -2577,7 +2509,25 @@ extern "C" {
             struct anet_tensor  * g,
             struct anet_tensor  * beta,
             struct anet_tensor  * state,
-            int64_t               K);
+            struct anet_tensor  * pend_k,
+            struct anet_tensor  * pend_v,
+            struct anet_tensor  * pend_gb,
+            struct anet_tensor  * n_rep,
+            bool                  keep);
+
+    // the output packs the attention scores followed by K state snapshots, most-recent first (slot 0 = final state,
+    // slot s = state s tokens back). when n_tokens < K only slots 0..n_tokens-1 are written. when n_tokens > K only
+    // slot 0 is guaranteed; backends may leave slots 1..K-1 unwritten.
+    ANET_DEPRECATED(ANET_API struct anet_tensor * anet_gated_delta_net(
+            struct anet_context * ctx,
+            struct anet_tensor  * q,
+            struct anet_tensor  * k,
+            struct anet_tensor  * v,
+            struct anet_tensor  * g,
+            struct anet_tensor  * beta,
+            struct anet_tensor  * state,
+            int64_t               K),
+        "use anet_gated_delta_net_ext instead");
 
     // DSA lightning indexer
     //
@@ -2591,11 +2541,11 @@ extern "C" {
     //   ne3 % ne33 == 0
     //
     ANET_API struct anet_tensor * anet_lightning_indexer(
-        struct anet_context * ctx,
-        struct anet_tensor  * q,
-        struct anet_tensor  * k,
-        struct anet_tensor  * weights,
-        struct anet_tensor  * mask);
+            struct anet_context * ctx,
+            struct anet_tensor  * q,
+            struct anet_tensor  * k,
+            struct anet_tensor  * weights,
+            struct anet_tensor  * mask);
 
     // DeepSeek V4 hyper-connections (ref. https://arxiv.org/pdf/2512.24880)
     // In short these operations are replacements for the original residual connection (x = transformer(x) + x)
@@ -2623,11 +2573,21 @@ extern "C" {
             struct anet_tensor  * x,
             struct anet_tensor  * weights);
 
+    // hc_pre with a per-element gate (Qwen3.8-Flash-Next): gate [n_embd, hc, n_tokens]
+    //   result[i, t] = scale*sum_h x[i, h, t]*sigmoid(gate[i, h, t])
+    //
+    ANET_API struct anet_tensor * anet_dsv4_hc_pre_gated(
+            struct anet_context * ctx,
+            struct anet_tensor  * x,
+            struct anet_tensor  * gate,
+            float                 scale);
+
     // hc_post: x [n_embd, n_tokens], residual [n_embd, hc, n_tokens],
     //          post [hc, n_tokens], comb [dst_hc, src_hc, n_tokens]
     //          -> [n_embd, hc, n_tokens]
     //   result[i, dst, t] = x[i, t]*post[dst, t]
     //                       + sum_src residual[i, src, t]*comb[dst, src, t]
+    //   comb == NULL uses the identity: result[i, dst, t] = x[i, t]*post[dst, t] + residual[i, dst, t]
     //
     ANET_API struct anet_tensor * anet_dsv4_hc_post(
             struct anet_context * ctx,
@@ -2635,6 +2595,26 @@ extern "C" {
             struct anet_tensor  * residual,
             struct anet_tensor  * post,
             struct anet_tensor  * comb);
+
+    // top-k sparse attention mask: keep the mask cells of the live picks and the extra cells, set the rest to -inf
+    //
+    // mask:   [n_kv,    m1,  m2,  m3]  f16 or f32, broadcast to the rows of top_k
+    // top_k:  [n_top,   ne1, ne2, ne3] i32, picks of each row
+    // score:  [n_pick,  ne1, ne2, ne3] f32, can be NULL: a pick is live when its score is above -inf, else every pick is live
+    // blocks: [n_blk,   n_pick]        i32, can be NULL: the member cells of each pick, else a pick is a cell
+    // extra:  [n_extra, ne1, ne2, ne3] i32, can be NULL: cells of each row kept without a pick
+    // res:    [n_kv,    ne1, ne2, ne3] same type as mask
+    //
+    // res[c, i] = mask[c, i % m] when c is a cell of a live pick of row i or an extra cell of row i, else -inf
+    // picks and cells out of range are skipped
+    //
+    ANET_API struct anet_tensor * anet_top_k_mask(
+            struct anet_context * ctx,
+            struct anet_tensor  * mask,
+            struct anet_tensor  * top_k,
+            struct anet_tensor  * score,
+            struct anet_tensor  * blocks,
+            struct anet_tensor  * extra);
 
     // custom operators
 
@@ -2646,54 +2626,65 @@ extern "C" {
     // n_tasks == ANET_N_TASKS_MAX means to use max number of tasks
 
     ANET_API struct anet_tensor * anet_map_custom1(
-            struct anet_context   * ctx,
-            struct anet_tensor    * a,
-            anet_custom1_op_t       fun,
-            int                     n_tasks,
-            void                  * userdata);
+            struct anet_context * ctx,
+            struct anet_tensor  * a,
+            anet_custom1_op_t     fun,
+            int                   n_tasks,
+            void                * userdata);
 
     ANET_API struct anet_tensor * anet_map_custom1_inplace(
-            struct anet_context   * ctx,
-            struct anet_tensor    * a,
-            anet_custom1_op_t       fun,
-            int                     n_tasks,
-            void                  * userdata);
+            struct anet_context * ctx,
+            struct anet_tensor  * a,
+            anet_custom1_op_t     fun,
+            int                   n_tasks,
+            void                * userdata);
 
     ANET_API struct anet_tensor * anet_map_custom2(
-            struct anet_context   * ctx,
-            struct anet_tensor    * a,
-            struct anet_tensor    * b,
-            anet_custom2_op_t       fun,
-            int                     n_tasks,
-            void                  * userdata);
+            struct anet_context * ctx,
+            struct anet_tensor  * a,
+            struct anet_tensor  * b,
+            anet_custom2_op_t     fun,
+            int                   n_tasks,
+            void                * userdata);
 
     ANET_API struct anet_tensor * anet_map_custom2_inplace(
-            struct anet_context   * ctx,
-            struct anet_tensor    * a,
-            struct anet_tensor    * b,
-            anet_custom2_op_t       fun,
-            int                     n_tasks,
-            void                  * userdata);
+            struct anet_context * ctx,
+            struct anet_tensor  * a,
+            struct anet_tensor  * b,
+            anet_custom2_op_t     fun,
+            int                   n_tasks,
+            void                * userdata);
 
     ANET_API struct anet_tensor * anet_map_custom3(
-            struct anet_context   * ctx,
-            struct anet_tensor    * a,
-            struct anet_tensor    * b,
-            struct anet_tensor    * c,
-            anet_custom3_op_t       fun,
-            int                     n_tasks,
-            void                  * userdata);
+            struct anet_context * ctx,
+            struct anet_tensor  * a,
+            struct anet_tensor  * b,
+            struct anet_tensor  * c,
+            anet_custom3_op_t     fun,
+            int                   n_tasks,
+            void                * userdata);
 
     ANET_API struct anet_tensor * anet_map_custom3_inplace(
-            struct anet_context   * ctx,
-            struct anet_tensor    * a,
-            struct anet_tensor    * b,
-            struct anet_tensor    * c,
-            anet_custom3_op_t       fun,
-            int                     n_tasks,
-            void                  * userdata);
+            struct anet_context * ctx,
+            struct anet_tensor  * a,
+            struct anet_tensor  * b,
+            struct anet_tensor  * c,
+            anet_custom3_op_t     fun,
+            int                   n_tasks,
+            void                * userdata);
 
-    typedef void (*anet_custom_op_t)(struct anet_tensor * dst , int ith, int nth, void * userdata);
+    typedef void (*anet_custom_op_t)(struct anet_tensor * dst, int ith, int nth, void * userdata);
+
+    // Internal ops
+    //
+    // With fun == NULL the node is an internal op: userdata must point to a null-terminated string that identifies
+    // an op implemented in the backends (e.g. "anet_internal_saxpy"). The string must outlive the graph.
+    //
+    // Internal ops work like the regular ops: the CPU backend implements all of them, the other backends report
+    // the ones they implement in supports_op. They are not part of the API and can change or be removed at any time.
+
+#define ANET_INTERNAL_OP_PARAMS 8
+    // the params of an internal op are stored in the op_params of the node, starting at this index
 
     ANET_API struct anet_tensor * anet_custom_4d(
             struct anet_context * ctx,
@@ -2716,6 +2707,12 @@ extern "C" {
             anet_custom_op_t      fun,
             int                   n_tasks,
             void                * userdata);
+
+    // Busy-wait operator for scheduling and backend testing.
+    ANET_API struct anet_tensor * anet_sleep(
+            struct anet_context * ctx,
+            struct anet_tensor  * a,   // wait after this tensor has executed, return value is simply a full view of this tensor
+            int32_t               us); // amount of time to wait in microseconds
 
     // loss function
 
@@ -2743,10 +2740,10 @@ extern "C" {
 
     // stochastic gradient descent step (with weight decay)
     ANET_API struct anet_tensor * anet_opt_step_sgd(
-        struct anet_context * ctx,
-        struct anet_tensor *  a,
-        struct anet_tensor *  grad,
-        struct anet_tensor *  sgd_params); // alpha, weight decay
+            struct anet_context * ctx,
+            struct anet_tensor  * a,
+            struct anet_tensor  * grad,
+            struct anet_tensor  * sgd_params); // alpha, weight decay
 
     // build forward multiple tensors and select one of them for computing
     // this is useful for creating graphs that have constant topology but compute different things based on the input
@@ -2780,13 +2777,19 @@ extern "C" {
             int                   idx);
 
     ANET_API void anet_build_forward_expand(
-            struct anet_cgraph * cgraph,
-            struct anet_tensor * tensor);
+            struct anet_cgraph  * cgraph,
+            struct anet_tensor  * tensor);
+
+    // add the tensor and its parents to the graph without marking them for compute
+    // the flag is set later, when the tensor is reached from a node that computes
+    ANET_API void anet_build_forward_order(
+            struct anet_cgraph  * cgraph,
+            struct anet_tensor  * tensor);
 
     ANET_API void anet_build_backward_expand(
-        struct anet_context *  ctx,        // context for gradient computation
-        struct anet_cgraph  *  cgraph,
-        struct anet_tensor  ** grad_accs);
+            struct anet_context *  ctx,        // context for gradient computation
+            struct anet_cgraph  *  cgraph,
+            struct anet_tensor  ** grad_accs);
 
     // graph allocation in a context
     ANET_API struct anet_cgraph * anet_new_graph       (struct anet_context * ctx); // size = ANET_DEFAULT_GRAPH_SIZE, grads = false
@@ -2876,12 +2879,14 @@ extern "C" {
     typedef void (*anet_to_float_t)  (const void  * ANET_RESTRICT x, float * ANET_RESTRICT y, int64_t k);
     typedef void (*anet_from_float_t)(const float * ANET_RESTRICT x, void  * ANET_RESTRICT y, int64_t k);
 
+    // TODO: deprecate struct definition from the public API, replace with functions [TAG_ANET_AVOID_PUBLIC_STRUCTS]
     struct anet_type_traits {
         const char             * type_name;
         int64_t                  blck_size;
         int64_t                  blck_size_interleave; // interleave elements in blocks
         size_t                   type_size;
-        bool                     is_quantized;
+        bool                     is_quantized; // whether it's a block-quantized data-type
+        //bool                     needs_scale; // add this flag in the next update [TAG_ANET_VERSION_MAJOR_UPDATE]
         anet_to_float_t          to_float;
         anet_from_float_t        from_float_ref;
     };
@@ -2903,6 +2908,7 @@ extern "C" {
 
     // threadpool params
     // Use anet_threadpool_params_default() or anet_threadpool_params_init() to populate the defaults
+    // TODO: deprecate struct definition from the public API, replace with functions [TAG_ANET_AVOID_PUBLIC_STRUCTS]
     struct anet_threadpool_params {
         bool                cpumask[ANET_MAX_N_THREADS]; // mask of cpu cores (all-zeros means use default affinity settings)
         int                 n_threads;                   // number of threads

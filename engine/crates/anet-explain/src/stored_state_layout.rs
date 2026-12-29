@@ -42,7 +42,8 @@ fn cell_table(bytes: &[u8], offset: &mut usize) -> CellTable {
     }
     assert_eq!(u32_at(bytes, *offset), 0, "the values are not transposed");
     let layers = u32_at(bytes, *offset + 4) as usize;
-    *offset += 8;
+    // Then how the keys and the values are turned.
+    *offset += 16;
     for _keys_or_values in 0..2 * layers {
         let row_bytes = bytes[*offset + 4..*offset + 12]
             .try_into()

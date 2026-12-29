@@ -1,7 +1,7 @@
 //! Reading calls out of answers in the formats models use, one character at a time
 //! (specs/0170, TCL-4 and TCL-5).
 
-use anet_lm::tool_format::ToolFormat;
+use anet_lm::tool_format::{RenderedTools, ToolFormat};
 use serde_json::json;
 
 use super::*;
@@ -10,53 +10,45 @@ use crate::reasoning_split::TokenPlace;
 use crate::tool_templates::{MARKED_TEMPLATE, PYTHON_STYLE_TEMPLATE, UNMARKED_TEMPLATE};
 
 fn reader_of(template: &str) -> CallReader {
-    let format = ToolFormat::new(template, "", "<|end|>").expect("the template is read");
-    let rendered: Value = serde_json::from_str(
-        &format
-            .render(
-                &json!({
-                    "messages": [{ "role": "user", "content": "What did I pay for the bike?" }],
-                    "tools": [{
-                        "type": "function",
-                        "function": {
-                            "name": "find_invoice",
-                            "description": "Finds an invoice",
-                            "parameters": {
-                                "type": "object",
-                                "properties": {
-                                    "item": { "type": "string" },
-                                    "line": { "type": "integer" }
-                                },
-                                "required": ["item"]
-                            }
+    let format = ToolFormat::new(template, "", "<|end|>", None).expect("the template is read");
+    let RenderedTools { json, reader } = format
+        .render(
+            &json!({
+                "messages": [{ "role": "user", "content": "What did I pay for the bike?" }],
+                "tools": [{
+                    "type": "function",
+                    "function": {
+                        "name": "find_invoice",
+                        "description": "Finds an invoice",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "item": { "type": "string" },
+                                "line": { "type": "integer" }
+                            },
+                            "required": ["item"]
                         }
-                    }],
-                    "tool_choice": "auto",
-                    "parallel_tool_calls": true,
-                    "enable_thinking": true,
-                    "template_variables": {},
-                    "time": 1_766_577_600
-                })
-                .to_string(),
-            )
-            .expect("the conversation is rendered"),
-    )
-    .expect("the library returns JSON");
+                    }
+                }],
+                "tool_choice": "auto",
+                "parallel_tool_calls": true,
+                "enable_thinking": true,
+                "template_variables": {},
+                "time": 1_766_577_600
+            })
+            .to_string(),
+        )
+        .expect("the conversation is rendered");
+    let rendered: Value = serde_json::from_str(&json).expect("the library returns JSON");
     let triggers: Vec<CallTrigger> =
         serde_json::from_value(rendered["triggers"].clone()).expect("the triggers");
-    let reader = ToolAnswerReader::new(
-        rendered["format_id"].as_i64().expect("a number") as i32,
-        rendered["generation_prompt"].as_str().expect("a text"),
-        rendered["parser"].as_str().expect("a text"),
-    )
-    .expect("the reader is built");
     CallReader::new(reader, CallStart::of(&triggers, false))
 }
 
 /// A reader of the marked format after the model wrote `answer`.
 pub(crate) fn marked_reader_after(answer: &str) -> CallReader {
     let mut reader = reader_of(MARKED_TEMPLATE);
-    reader.push_written(answer);
+    reader.push_written(answer, None);
     reader.push_answer_text(answer, answer);
     reader
 }
@@ -74,7 +66,7 @@ fn read(template: &str, answer: &str, was_cut: bool) -> Read {
     let mut calls = Vec::new();
     for character in answer.chars() {
         let written = character.to_string();
-        reader.push_written(&written);
+        reader.push_written(&written, None);
         text.push_str(&reader.push_answer_text(&written, &written));
         let newly = reader.newly_read().expect("the answer so far is read");
         text.push_str(&newly.text);
@@ -171,6 +163,7 @@ fn read_with_control_markers(answer: &str, was_cut: bool) -> (String, Vec<ToolCa
         let newly = read_with_calls(
             &mut reader,
             TokenPlace::Answer,
+            anet_lm::token::LmToken(0),
             written,
             as_text.to_string(),
         )
@@ -202,7 +195,7 @@ fn a_call_marked_with_control_tokens_is_a_call_and_its_markers_are_no_text() {
 fn a_call_the_format_does_not_allow_fails_the_answer() {
     let mut reader = reader_of(MARKED_TEMPLATE);
     let broken = "<tool_call>\n{\"name\": \"find_invoice\", \"arguments\": {\"item\": \"bi";
-    reader.push_written(broken);
+    reader.push_written(broken, None);
     assert_eq!(reader.push_answer_text(broken, broken), "");
     assert_eq!(
         reader.finish(false).map(|_| ()),
@@ -215,7 +208,7 @@ fn a_call_the_format_does_not_allow_fails_the_answer() {
 fn text_is_not_read_again_while_no_call_has_begun() {
     let mut reader = reader_of(MARKED_TEMPLATE);
     for _ in 0..10_000 {
-        reader.push_written("word ");
+        reader.push_written("word ", None);
         reader.push_answer_text("word ", "word ");
         reader.newly_read().expect("the answer so far is read");
         assert!(reader.held.written.len() <= 1);
@@ -344,7 +337,7 @@ fn an_integer_is_read_whole_or_not_at_all() {
             ),
         ] {
             let mut reader = reader_of(template);
-            reader.push_written(&answer);
+            reader.push_written(&answer, None);
             reader.note_call_message();
             let read = reader.finish(false).map(|rest| rest.calls);
             if is_whole {

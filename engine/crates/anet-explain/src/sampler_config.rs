@@ -324,11 +324,11 @@ impl SamplerConfig {
         &self,
         model: &LmModel,
         constraint: Option<CallConstraint>,
-        must_call: bool,
+        covers_the_turn: bool,
         thinking_gate: ThinkingGate,
         answer_room: u32,
     ) -> TokenSelector {
-        let scope = if must_call {
+        let scope = if covers_the_turn {
             GrammarScope::TurnWithCalls
         } else {
             GrammarScope::CallsAfterThinking
@@ -373,6 +373,7 @@ impl SamplerConfig {
     fn steps(&self, model: &LmModel) -> Vec<(&'static str, LmSampler)> {
         let penalties = self.penalties.map(|penalties| {
             LmSampler::penalties(
+                model,
                 penalties.last_tokens,
                 penalties.repeat,
                 penalties.frequency,

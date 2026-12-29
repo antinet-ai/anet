@@ -435,8 +435,6 @@ pub enum ToolCallError {
     Render,
     #[error("The grammar of the tool calls cannot be built or cannot go on")]
     Grammar,
-    #[error("What reads the model's tool calls cannot be built")]
-    Reader,
     #[error("The answer does not follow the model's tool format")]
     Answer,
     #[error("The conversation holds text the chat library cannot take")]

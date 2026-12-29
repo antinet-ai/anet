@@ -1,4 +1,4 @@
-#include "common.cuh"
+#include "common-context.cuh"
 
 void anet_cuda_op_repeat(anet_backend_cuda_context & ctx, anet_tensor * dst);
 void anet_cuda_op_add(anet_backend_cuda_context & ctx, anet_tensor * dst);

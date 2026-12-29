@@ -194,6 +194,7 @@ impl<'model> BlockDrafter<'model> {
                 .with_kv_unified(true)
                 .with_n_threads(target.n_threads)
                 .with_n_threads_batch(target.n_threads)
+                .with_n_outputs_max_per_seq(block.unsigned_abs() + 1)
                 .with_ctx_other(target_context.as_ptr())
         };
         let context = drafter.model.new_context(&LM_BACKEND, parameters)?;

@@ -1,5 +1,7 @@
+#include "lm-hparams.h"
 #include "models.h"
 
+#include "lm-kv-cache-iswa.h"
 #include "lm-kv-cache-dsv4.h"
 
 #include <algorithm>
@@ -7,25 +9,25 @@
 #include <stdexcept>
 #include <string>
 
-static float dsv4_rope_attn_factor(float freq_scale, float ext_factor) {
-    if (ext_factor == 0.0f) {
-        return 1.0f;
+void lm_model_deepseek4::load_arch_hparams(lm_model_loader & ml) {
+    if (hparams.n_layer_nextn > 0) {
+        const uint32_t n_layer_main = hparams.n_layer_all - hparams.n_layer_nextn;
+        const std::string mtp_probe = "blk." + std::to_string(n_layer_main) + ".nextn.eh_proj.weight";
+        if (ml.get_weight(mtp_probe.c_str()) == nullptr) {
+            hparams.n_layer_nextn = 0;
+        }
     }
 
-    return 1.0f / (1.0f + 0.1f*logf(1.0f/freq_scale));
-}
-
-void lm_model_deepseek4::load_arch_hparams(lm_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
     ml.get_key(LLM_KV_ATTENTION_Q_LORA_RANK,       hparams.n_lora_q);
     ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW,    hparams.n_swa);
 
-    ml.get_key(LLM_KV_EXPERT_FEED_FORWARD_LENGTH,  hparams.n_ff_exp);
+    ml.get_key_or_arr(LLM_KV_EXPERT_FEED_FORWARD_LENGTH, hparams.n_ff_exp_arr, hparams.n_layer_all);
     ml.get_key(LLM_KV_EXPERT_SHARED_COUNT,         hparams.n_expert_shared);
     ml.get_key(LLM_KV_EXPERT_WEIGHTS_SCALE,        hparams.expert_weights_scale);
     ml.get_key(LLM_KV_EXPERT_WEIGHTS_NORM,         hparams.expert_weights_norm);
-    ml.get_key_or_arr(LLM_KV_SWIGLU_CLAMP_EXP,     hparams.swiglu_clamp_exp,   hparams.n_layer());
-    if (!ml.get_key_or_arr(LLM_KV_SWIGLU_CLAMP_SHEXP,   hparams.swiglu_clamp_shexp, hparams.n_layer(), 0)) {
+    ml.get_key_or_arr(LLM_KV_SWIGLU_CLAMP_EXP,     hparams.swiglu_clamp_exp,   hparams.n_layer_all);
+    if (!ml.get_key_or_arr(LLM_KV_SWIGLU_CLAMP_SHEXP,   hparams.swiglu_clamp_shexp, hparams.n_layer_all, 0)) {
         hparams.swiglu_clamp_shexp = hparams.swiglu_clamp_exp;
     }
 
@@ -41,11 +43,14 @@ void lm_model_deepseek4::load_arch_hparams(lm_model_loader & ml) {
     ml.get_key(LLM_KV_HYPER_CONNECTION_EPSILON,             hparams.dsv4_hc_eps);
     ml.get_key(LLM_KV_HASH_LAYER_COUNT,                     hparams.dsv4_hash_layer_count);
 
+    hparams.n_embd_nextn_impl = hparams.dsv4_hc_mult * hparams.n_embd;
+
     uint32_t n_compress_ratios = 0;
     ml.get_arr_n(LLM_KV_ATTENTION_COMPRESS_RATIOS, n_compress_ratios);
-    if (n_compress_ratios < hparams.n_layer()) {
+    if (n_compress_ratios < hparams.n_layer_all) {
         throw std::runtime_error("DeepSeek-V4 compress_ratios is shorter than block_count");
     }
+    LM_FILE_CHECK(n_compress_ratios <= LM_MAX_LAYERS);
     ml.get_arr(LLM_KV_ATTENTION_COMPRESS_RATIOS, hparams.dsv4_compress_ratios);
 
     ml.get_key(LLM_KV_EXPERT_GATING_FUNC, hparams.expert_gating_func);
@@ -54,6 +59,12 @@ void lm_model_deepseek4::load_arch_hparams(lm_model_loader & ml) {
     }
     hparams.swa_type = LM_SWA_TYPE_STANDARD;
     hparams.set_swa_pattern(0);
+    // tokens of an image span attend bidirectionally to the whole span, the window only applies to older tokens
+    // ref: get_window_topk_idxs_visible in the reference impl
+    hparams.non_causal_type = LM_NON_CAUSAL_TYPE_SWA_FULL;
+    for (uint32_t il = hparams.n_layer(); il < hparams.n_layer_all; ++il) {
+        hparams.is_swa_impl[il] = true;
+    }
 
     switch (hparams.n_layer()) {
         case 43: type = LLM_TYPE_UNKNOWN; break;
@@ -61,11 +72,11 @@ void lm_model_deepseek4::load_arch_hparams(lm_model_loader & ml) {
     }
 }
 
-void lm_model_deepseek4::load_arch_tensors(lm_model_loader &) {
+void lm_model_deepseek4::load_arch_tensors(lm_model_loader & ml) {
     LM_LOAD_LOCALS;
 
     const int64_t q_lora_rank     = hparams.n_lora_q;
-    const int64_t n_ff_exp        = hparams.n_ff_exp;
+    const int64_t n_ff_exp        = hparams.n_ff_exp();
     const int64_t n_expert_shared = hparams.n_expert_shared;
 
     const int64_t n_embd_head = hparams.n_embd_head_k();
@@ -74,6 +85,10 @@ void lm_model_deepseek4::load_arch_tensors(lm_model_loader &) {
     const int64_t hc_mult     = hparams.dsv4_hc_mult;
     const int64_t hc_dim      = hc_mult * n_embd;
     const int64_t hc_mix_dim  = (2 + hc_mult) * hc_mult;
+
+    const auto nf = nextn_flags(ml);
+    const int trunk_flags = nf.trunk;
+    const int mtp_flags   = nf.mtp;
 
     tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
 
@@ -84,70 +99,130 @@ void lm_model_deepseek4::load_arch_tensors(lm_model_loader &) {
     hc_head_base  = create_tensor(tn(LLM_TENSOR_HC_HEAD_BASE, "weight"),  {hc_mult}, 0);
     hc_head_scale = create_tensor(tn(LLM_TENSOR_HC_HEAD_SCALE, "weight"), {1}, 0);
 
-    for (int i = 0; i < n_layer; ++i) {
+    for (int i = 0; i < n_layer_all; ++i) {
         auto & layer = layers[i];
+        const int flags = i < n_layer ? trunk_flags : mtp_flags;
 
-        layer.attn_norm     = create_tensor(tn(LLM_TENSOR_ATTN_NORM,     "weight", i), {n_embd}, 0);
-        layer.attn_sinks    = create_tensor(tn(LLM_TENSOR_ATTN_SINKS,    "weight", i), {n_head}, 0);
-        layer.wq_a          = create_tensor(tn(LLM_TENSOR_ATTN_Q_A,      "weight", i), {n_embd, q_lora_rank}, 0);
-        layer.attn_q_a_norm = create_tensor(tn(LLM_TENSOR_ATTN_Q_A_NORM, "weight", i), {q_lora_rank}, 0);
-        layer.wq_b          = create_tensor(tn(LLM_TENSOR_ATTN_Q_B,      "weight", i), {q_lora_rank, n_head * n_embd_head}, 0);
-        layer.wkv           = create_tensor(tn(LLM_TENSOR_ATTN_KV,       "weight", i), {n_embd, n_embd_head}, 0);
-        layer.attn_kv_norm  = create_tensor(tn(LLM_TENSOR_ATTN_KV_NORM,  "weight", i), {n_embd_head}, 0);
-        layer.wo_a          = create_tensor(tn(LLM_TENSOR_ATTN_OUT_A,    "weight", i), {n_head * n_embd_head / o_groups, o_lora_rank * o_groups}, 0);
-        layer.wo_b          = create_tensor(tn(LLM_TENSOR_ATTN_OUT_B,    "weight", i), {o_groups * o_lora_rank, n_embd}, 0);
+        layer.attn_norm     = create_tensor(tn(LLM_TENSOR_ATTN_NORM,     "weight", i), {n_embd}, flags);
+        layer.attn_sinks    = create_tensor(tn(LLM_TENSOR_ATTN_SINKS,    "weight", i), {n_head}, flags);
+        layer.wq_a          = create_tensor(tn(LLM_TENSOR_ATTN_Q_A,      "weight", i), {n_embd, q_lora_rank}, flags);
+        layer.attn_q_a_norm = create_tensor(tn(LLM_TENSOR_ATTN_Q_A_NORM, "weight", i), {q_lora_rank}, flags);
+        layer.wq_b          = create_tensor(tn(LLM_TENSOR_ATTN_Q_B,      "weight", i), {q_lora_rank, n_head * n_embd_head}, flags);
+        layer.wkv           = create_tensor(tn(LLM_TENSOR_ATTN_KV,       "weight", i), {n_embd, n_embd_head}, flags);
+        layer.attn_kv_norm  = create_tensor(tn(LLM_TENSOR_ATTN_KV_NORM,  "weight", i), {n_embd_head}, flags);
+        // for wo_a, the shape in the file is (n_head * n_embd_head / o_groups, o_lora_rank*o_groups)
+        // so we reshape here, to avoid reshaping the tensor in the graph
+        layer.wo_a          = create_tensor(tn(LLM_TENSOR_ATTN_OUT_A,    "weight", i), {n_head * n_embd_head / o_groups, o_lora_rank, o_groups}, flags | TENSOR_ALLOW_RESHAPE);
+        layer.wo_b          = create_tensor(tn(LLM_TENSOR_ATTN_OUT_B,    "weight", i), {o_groups * o_lora_rank, n_embd}, flags);
 
-        layer.hc_attn_fn    = create_tensor(tn(LLM_TENSOR_HC_ATTN_FN,    "weight", i), {hc_dim, hc_mix_dim}, 0);
-        layer.hc_attn_base  = create_tensor(tn(LLM_TENSOR_HC_ATTN_BASE,  "weight", i), {hc_mix_dim}, 0);
-        layer.hc_attn_scale = create_tensor(tn(LLM_TENSOR_HC_ATTN_SCALE, "weight", i), {3}, 0);
-        layer.hc_ffn_fn     = create_tensor(tn(LLM_TENSOR_HC_FFN_FN,     "weight", i), {hc_dim, hc_mix_dim}, 0);
-        layer.hc_ffn_base   = create_tensor(tn(LLM_TENSOR_HC_FFN_BASE,   "weight", i), {hc_mix_dim}, 0);
-        layer.hc_ffn_scale  = create_tensor(tn(LLM_TENSOR_HC_FFN_SCALE,  "weight", i), {3}, 0);
+        layer.hc_attn_fn    = create_tensor(tn(LLM_TENSOR_HC_ATTN_FN,    "weight", i), {hc_dim, hc_mix_dim}, flags);
+        layer.hc_attn_base  = create_tensor(tn(LLM_TENSOR_HC_ATTN_BASE,  "weight", i), {hc_mix_dim}, flags);
+        layer.hc_attn_scale = create_tensor(tn(LLM_TENSOR_HC_ATTN_SCALE, "weight", i), {3}, flags);
+        layer.hc_ffn_fn     = create_tensor(tn(LLM_TENSOR_HC_FFN_FN,     "weight", i), {hc_dim, hc_mix_dim}, flags);
+        layer.hc_ffn_base   = create_tensor(tn(LLM_TENSOR_HC_FFN_BASE,   "weight", i), {hc_mix_dim}, flags);
+        layer.hc_ffn_scale  = create_tensor(tn(LLM_TENSOR_HC_FFN_SCALE,  "weight", i), {3}, flags);
 
         const int64_t ratio = hparams.dsv4_compress_ratios[i];
         if (ratio != 0) {
             const int64_t coff = ratio == 4 ? 2 : 1;
 
-            layer.attn_comp_wkv   = create_tensor(tn(LLM_TENSOR_ATTN_COMPRESSOR_WKV,   "weight", i), {n_embd, coff * n_embd_head}, 0);
-            layer.attn_comp_wgate = create_tensor(tn(LLM_TENSOR_ATTN_COMPRESSOR_WGATE, "weight", i), {n_embd, coff * n_embd_head}, 0);
-            layer.attn_comp_ape   = create_tensor(tn(LLM_TENSOR_ATTN_COMPRESSOR_APE,   "weight", i), {coff * n_embd_head, ratio}, 0);
-            layer.attn_comp_norm  = create_tensor(tn(LLM_TENSOR_ATTN_COMPRESSOR_NORM,  "weight", i), {n_embd_head}, 0);
+            layer.attn_comp_wkv   = create_tensor(tn(LLM_TENSOR_ATTN_COMPRESSOR_WKV,   "weight", i), {n_embd, coff * n_embd_head}, flags);
+            layer.attn_comp_wgate = create_tensor(tn(LLM_TENSOR_ATTN_COMPRESSOR_WGATE, "weight", i), {n_embd, coff * n_embd_head}, flags);
+            layer.attn_comp_ape   = create_tensor(tn(LLM_TENSOR_ATTN_COMPRESSOR_APE,   "weight", i), {coff * n_embd_head, ratio}, flags);
+            layer.attn_comp_norm  = create_tensor(tn(LLM_TENSOR_ATTN_COMPRESSOR_NORM,  "weight", i), {n_embd_head}, flags);
 
             if (ratio == 4) {
                 const int64_t n_embd_indexer = hparams.indexer_head_size;
 
-                layer.indexer_proj     = create_tensor(tn(LLM_TENSOR_INDEXER_PROJ,     "weight", i), {n_embd, hparams.indexer_n_head}, 0);
-                layer.indexer_attn_q_b = create_tensor(tn(LLM_TENSOR_INDEXER_ATTN_Q_B, "weight", i), {q_lora_rank, hparams.indexer_n_head * n_embd_indexer}, 0);
+                layer.indexer_proj     = create_tensor(tn(LLM_TENSOR_INDEXER_PROJ,     "weight", i), {n_embd, hparams.indexer_n_head}, flags);
+                layer.indexer_attn_q_b = create_tensor(tn(LLM_TENSOR_INDEXER_ATTN_Q_B, "weight", i), {q_lora_rank, hparams.indexer_n_head * n_embd_indexer}, flags);
 
-                layer.indexer_comp_wkv   = create_tensor(tn(LLM_TENSOR_INDEXER_COMPRESSOR_WKV,   "weight", i), {n_embd, 2 * n_embd_indexer}, 0);
-                layer.indexer_comp_wgate = create_tensor(tn(LLM_TENSOR_INDEXER_COMPRESSOR_WGATE, "weight", i), {n_embd, 2 * n_embd_indexer}, 0);
-                layer.indexer_comp_ape   = create_tensor(tn(LLM_TENSOR_INDEXER_COMPRESSOR_APE,   "weight", i), {2 * n_embd_indexer, ratio}, 0);
-                layer.indexer_comp_norm  = create_tensor(tn(LLM_TENSOR_INDEXER_COMPRESSOR_NORM,  "weight", i), {n_embd_indexer}, 0);
+                layer.indexer_comp_wkv   = create_tensor(tn(LLM_TENSOR_INDEXER_COMPRESSOR_WKV,   "weight", i), {n_embd, 2 * n_embd_indexer}, flags);
+                layer.indexer_comp_wgate = create_tensor(tn(LLM_TENSOR_INDEXER_COMPRESSOR_WGATE, "weight", i), {n_embd, 2 * n_embd_indexer}, flags);
+                layer.indexer_comp_ape   = create_tensor(tn(LLM_TENSOR_INDEXER_COMPRESSOR_APE,   "weight", i), {2 * n_embd_indexer, ratio}, flags);
+                layer.indexer_comp_norm  = create_tensor(tn(LLM_TENSOR_INDEXER_COMPRESSOR_NORM,  "weight", i), {n_embd_indexer}, flags);
             } else if (ratio != 128) {
                 throw std::runtime_error("DeepSeek-V4 loader only supports compression ratios 0, 4, and 128");
             }
         }
 
-        layer.ffn_gate_inp = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP, "weight", i), {n_embd, n_expert}, 0);
+        layer.ffn_gate_inp = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP, "weight", i), {n_embd, n_expert}, flags);
         if ((uint32_t) i < hparams.dsv4_hash_layer_count) {
-            layer.ffn_gate_tid2eid = create_tensor(tn(LLM_TENSOR_FFN_GATE_TID2EID, "weight", i), {n_expert_used, n_vocab}, 0);
+            layer.ffn_gate_tid2eid = create_tensor(tn(LLM_TENSOR_FFN_GATE_TID2EID, "weight", i), {n_expert_used, n_vocab}, flags);
         } else {
-            layer.ffn_exp_probs_b = create_tensor(tn(LLM_TENSOR_FFN_EXP_PROBS_B, "bias", i), {n_expert}, 0);
+            layer.ffn_exp_probs_b = create_tensor(tn(LLM_TENSOR_FFN_EXP_PROBS_B, "bias", i), {n_expert}, flags);
         }
-        layer.ffn_norm = create_tensor(tn(LLM_TENSOR_FFN_NORM, "weight", i), {n_embd}, 0);
+        // vision variant only: routing bias for image tokens
+        layer.ffn_exp_probs_b_vl = create_tensor(tn(LLM_TENSOR_FFN_EXP_PROBS_B_VL, "bias", i), {n_expert}, flags | TENSOR_NOT_REQUIRED);
+        layer.ffn_norm = create_tensor(tn(LLM_TENSOR_FFN_NORM, "weight", i), {n_embd}, flags);
 
-        layer.ffn_gate_exps = create_tensor(tn(LLM_TENSOR_FFN_GATE_EXPS, "weight", i), {n_embd,   n_ff_exp, n_expert}, 0);
-        layer.ffn_down_exps = create_tensor(tn(LLM_TENSOR_FFN_DOWN_EXPS, "weight", i), {n_ff_exp, n_embd,   n_expert}, 0);
-        layer.ffn_up_exps   = create_tensor(tn(LLM_TENSOR_FFN_UP_EXPS,   "weight", i), {n_embd,   n_ff_exp, n_expert}, 0);
+        layer.ffn_gate_exps = create_tensor(tn(LLM_TENSOR_FFN_GATE_EXPS, "weight", i), {n_embd,   n_ff_exp, n_expert}, flags);
+        layer.ffn_down_exps = create_tensor(tn(LLM_TENSOR_FFN_DOWN_EXPS, "weight", i), {n_ff_exp, n_embd,   n_expert}, flags);
+        layer.ffn_up_exps   = create_tensor(tn(LLM_TENSOR_FFN_UP_EXPS,   "weight", i), {n_embd,   n_ff_exp, n_expert}, flags);
 
-        layer.ffn_gate_shexp = create_tensor(tn(LLM_TENSOR_FFN_GATE_SHEXP, "weight", i), {n_embd,                     n_ff_exp * n_expert_shared}, 0);
-        layer.ffn_down_shexp = create_tensor(tn(LLM_TENSOR_FFN_DOWN_SHEXP, "weight", i), {n_ff_exp * n_expert_shared, n_embd                    }, 0);
-        layer.ffn_up_shexp   = create_tensor(tn(LLM_TENSOR_FFN_UP_SHEXP,   "weight", i), {n_embd,                     n_ff_exp * n_expert_shared}, 0);
+        layer.ffn_gate_shexp = create_tensor(tn(LLM_TENSOR_FFN_GATE_SHEXP, "weight", i), {n_embd,                     n_ff_exp * n_expert_shared}, flags);
+        layer.ffn_down_shexp = create_tensor(tn(LLM_TENSOR_FFN_DOWN_SHEXP, "weight", i), {n_ff_exp * n_expert_shared, n_embd                    }, flags);
+        layer.ffn_up_shexp   = create_tensor(tn(LLM_TENSOR_FFN_UP_SHEXP,   "weight", i), {n_embd,                     n_ff_exp * n_expert_shared}, flags);
+
+        if (i >= n_layer) {
+            layer.nextn.eh_proj          = create_tensor(tn(LLM_TENSOR_NEXTN_EH_PROJ,          "weight", i), {2 * n_embd, n_embd}, flags);
+            layer.nextn.enorm            = create_tensor(tn(LLM_TENSOR_NEXTN_ENORM,            "weight", i), {n_embd},             flags);
+            layer.nextn.hnorm            = create_tensor(tn(LLM_TENSOR_NEXTN_HNORM,            "weight", i), {n_embd},             flags);
+            layer.nextn.embed_tokens     = create_tensor(tn(LLM_TENSOR_NEXTN_EMBED_TOKENS,     "weight", i), {n_embd, n_vocab},    TENSOR_NOT_REQUIRED | flags);
+            layer.nextn.shared_head_head = create_tensor(tn(LLM_TENSOR_NEXTN_SHARED_HEAD_HEAD, "weight", i), {n_embd, n_vocab},    TENSOR_NOT_REQUIRED | flags);
+            layer.nextn.shared_head_norm = create_tensor(tn(LLM_TENSOR_NEXTN_SHARED_HEAD_NORM, "weight", i), {n_embd},             TENSOR_NOT_REQUIRED | flags);
+        }
     }
 }
 
+lm_memory_i * lm_model_deepseek4::create_memory(const lm_memory_params & params, const lm_cparams & cparams) const {
+    ANET_ASSERT(hparams.swa_type != LM_SWA_TYPE_NONE);
+
+    if (params.ctx_type == LM_CONTEXT_TYPE_MTP) {
+        const lm_memory_i::layer_filter_cb filter_mtp = [&](int32_t il) {
+            return il >= (int32_t) hparams.n_layer();
+        };
+
+        return new lm_kv_cache_iswa(
+                *this,
+                params.no_alloc,
+                params.type_k,
+                params.type_v,
+                !cparams.flash_attn,
+                cparams.offload_kqv,
+                params.swa_full,
+                cparams.kv_unified,
+                cparams.n_ctx_seq,
+                cparams.n_seq_max,
+                cparams.n_ubatch,
+                nullptr,
+                filter_mtp,
+                nullptr,
+                nullptr);
+    }
+
+    return new lm_kv_cache_dsv4(
+            *this,
+            params.no_alloc,
+            params.type_k,
+            params.type_v,
+            !cparams.flash_attn,
+            cparams.offload_kqv,
+            params.swa_full,
+            cparams.kv_unified,
+            cparams.n_ctx_seq,
+            cparams.n_seq_max,
+            cparams.n_ubatch,
+            cparams.n_rs_seq,
+            nullptr,
+            nullptr);
+}
+
 std::unique_ptr<llm_graph_context> lm_model_deepseek4::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+    if (params.gtype == LLM_GRAPH_TYPE_DECODER_MTP) {
+        return std::make_unique<graph_mtp>(params);
+    }
+    return std::make_unique<graph>(params);
 }
 
 static size_t dsv4_elem_offset(const anet_tensor * t, int64_t i) {
@@ -169,23 +244,73 @@ static anet_tensor * dsv4_view_2d(
 
 static anet_tensor * dsv4_append_zero_row(anet_context * ctx, anet_tensor * t, bool neg_inf) {
     anet_tensor * row = anet_view_1d(ctx, t, t->ne[0], 0);
-    row = neg_inf ? anet_scale_bias(ctx, row, 0.0f, -INFINITY) : anet_scale(ctx, row, 0.0f);
+    row = anet_fill(ctx, row, neg_inf ? -INFINITY : 0.0f);
     row = anet_reshape_2d(ctx, row, t->ne[0], 1);
 
     return anet_concat(ctx, t, row, 1);
 }
 
-static anet_tensor * dsv4_with_zero_dep(anet_context * ctx, anet_tensor * t, anet_tensor * dep) {
-    if (dep == nullptr) {
-        return t;
+struct dsv4_state_tensors {
+    anet_tensor * kv;
+    anet_tensor * score;
+};
+
+static dsv4_state_tensors dsv4_build_state_restore(
+        anet_context * ctx,
+        const llm_graph_input_dsv4::comp_input & inp,
+        const lm_dsv4_comp_state * state,
+        int32_t il) {
+    dsv4_state_tensors restored = {
+        state->get_kv_all(ctx, il),
+        state->get_score_all(ctx, il),
+    };
+
+    if (inp.state_restore_src_idxs == nullptr || inp.state_restore_dst_idxs == nullptr) {
+        return restored;
     }
 
-    anet_tensor * zero = anet_scale(ctx, anet_sum(ctx, dep), 0.0f);
-    return anet_add(ctx, t, zero);
+    anet_tensor * kv_rows = anet_get_rows(ctx, restored.kv, inp.state_restore_src_idxs);
+    restored.kv = state->cpy_kv(ctx, kv_rows, inp.state_restore_dst_idxs, il);
+
+    anet_tensor * score_rows = anet_get_rows(ctx, restored.score, inp.state_restore_src_idxs);
+    restored.score = state->cpy_score(ctx, score_rows, inp.state_restore_dst_idxs, il);
+
+    return restored;
+}
+
+static dsv4_state_tensors dsv4_build_state_snapshot(
+        anet_context * ctx,
+        const llm_graph_input_dsv4::comp_input & inp,
+        const lm_dsv4_comp_state * state,
+        anet_tensor * source_kv,
+        anet_tensor * source_score,
+        int32_t il) {
+    if (inp.state_snapshot_src_idxs == nullptr || inp.state_snapshot_dst_idxs == nullptr ||
+            source_kv == nullptr || source_score == nullptr) {
+        return {};
+    }
+
+    anet_tensor * kv_rows = anet_get_rows(ctx, source_kv, inp.state_snapshot_src_idxs);
+    anet_tensor * kv = state->cpy_kv(ctx, kv_rows, inp.state_snapshot_dst_idxs, il);
+
+    anet_tensor * score_rows = anet_get_rows(ctx, source_score, inp.state_snapshot_src_idxs);
+    anet_tensor * score = state->cpy_score(ctx, score_rows, inp.state_snapshot_dst_idxs, il);
+
+    return { kv, score };
 }
 
 static constexpr int64_t DSV4_CSA_RATIO  = 4;
 static constexpr int64_t DSV4_HCA_RATIO  = 128;
+
+anet_tensor * lm_model_deepseek4::graph::build_hc_mean(anet_tensor * x) const {
+    const int64_t hc = x->ne[1];
+
+    anet_tensor * acc = anet_view_2d(ctx0, x, x->ne[0], x->ne[2], x->nb[2], 0);
+    for (int64_t s = 1; s < hc; ++s) {
+        acc = anet_add(ctx0, acc, anet_view_2d(ctx0, x, x->ne[0], x->ne[2], x->nb[2], s*x->nb[1]));
+    }
+    return anet_scale(ctx0, acc, 1.0f/hc);
+}
 
 static anet_tensor * dsv4_hc_affine(
         anet_context * ctx,
@@ -261,13 +386,23 @@ anet_tensor * lm_model_deepseek4::graph::build_hc_sinkhorn(
     return comb;
 }
 
-anet_tensor * lm_model_deepseek4::graph::build_hc_pre(
+lm_model_deepseek4::graph::hc_pre
+lm_model_deepseek4::graph::build_hc_pre(
         anet_tensor * x,
         anet_tensor * hc_fn,
         anet_tensor * hc_scale,
         anet_tensor * hc_base,
-        anet_tensor ** post,
-        anet_tensor ** comb,
+        int il) const {
+    hc_mixes mixes = build_hc_mixes(x, hc_fn, hc_scale, hc_base, il);
+    return { build_hc_pre(x, mixes.pre, il), mixes.post, mixes.comb };
+}
+
+lm_model_deepseek4::graph::hc_mixes
+lm_model_deepseek4::graph::build_hc_mixes(
+        anet_tensor * x,
+        anet_tensor * hc_fn,
+        anet_tensor * hc_scale,
+        anet_tensor * hc_base,
         int il) const {
     const int64_t hc         = hparams.dsv4_hc_mult;
     const int64_t hc_dim     = hc*n_embd;
@@ -279,7 +414,7 @@ anet_tensor * lm_model_deepseek4::graph::build_hc_pre(
 
     anet_tensor * flat = anet_reshape_2d(ctx0, x, hc_dim, nt);
     anet_tensor * flat_norm = anet_rms_norm(ctx0, flat, norm_rms_eps);
-    anet_tensor * mixes = anet_mul_mat(ctx0, hc_fn, flat_norm);
+    anet_tensor * mixes = build_lora_mm(hc_fn, flat_norm);
     cb(mixes, "hc_mixes", il);
 
     anet_tensor * scale_pre  = dsv4_view_1d(ctx0, hc_scale, 1, 0);
@@ -294,29 +429,29 @@ anet_tensor * lm_model_deepseek4::graph::build_hc_pre(
     pre = anet_scale_bias(ctx0, pre, 1.0f, hparams.dsv4_hc_eps);
     cb(pre, "hc_pre", il);
 
-    *post = dsv4_view_2d(ctx0, mixes, hc, nt, hc);
-    *post = dsv4_hc_affine(ctx0, *post, scale_post, base_post);
-    *post = anet_sigmoid(ctx0, *post);
-    *post = anet_scale(ctx0, *post, 2.0f);
-    cb(*post, "hc_post", il);
+    anet_tensor * post = dsv4_view_2d(ctx0, mixes, hc, nt, hc);
+    post = dsv4_hc_affine(ctx0, post, scale_post, base_post);
+    post = anet_sigmoid(ctx0, post);
+    post = anet_scale(ctx0, post, 2.0f);
+    cb(post, "hc_post", il);
 
+    anet_tensor * comb = nullptr;
     if (cparams.fused_dsv4_hc_comb) {
-        *comb = anet_dsv4_hc_comb(ctx0, mixes, hc_scale, hc_base, hparams.dsv4_hc_eps,
+        comb = anet_dsv4_hc_comb(ctx0, mixes, hc_scale, hc_base, hparams.dsv4_hc_eps,
                 (int32_t) hparams.dsv4_hc_sinkhorn_iters);
-        res->add_fused_node({LLM_FUSED_OP_DSV4_HC_COMB, *comb, il});
+        res->add_fused_node({LLM_FUSED_OP_DSV4_HC_COMB, comb, il});
     } else {
         anet_tensor * scale_comb = dsv4_view_1d(ctx0, hc_scale, 1, 2);
         anet_tensor * base_comb  = dsv4_view_1d(ctx0, hc_base, hc*hc, 2*hc);
 
-        *comb = dsv4_view_2d(ctx0, mixes, hc*hc, nt, 2*hc);
-        *comb = dsv4_hc_affine(ctx0, *comb, scale_comb, base_comb);
-        *comb = anet_reshape_3d(ctx0, *comb, hc, hc, nt);
-        *comb = build_hc_sinkhorn(*comb, il);
+        comb = dsv4_view_2d(ctx0, mixes, hc*hc, nt, 2*hc);
+        comb = dsv4_hc_affine(ctx0, comb, scale_comb, base_comb);
+        comb = anet_reshape_3d(ctx0, comb, hc, hc, nt);
+        comb = build_hc_sinkhorn(comb, il);
     }
-    cb(*comb, "hc_comb", il);
+    cb(comb, "hc_comb", il);
 
-    anet_tensor * result = build_hc_pre(x, pre, il);
-    return result;
+    return { pre, post, comb };
 }
 
 anet_tensor * lm_model_deepseek4::graph::build_hc_post(
@@ -367,7 +502,7 @@ anet_tensor * lm_model_deepseek4::graph::build_hc_head(
 
     anet_tensor * flat = anet_reshape_2d(ctx0, x, hc_dim, nt);
     anet_tensor * flat_norm = anet_rms_norm(ctx0, flat, norm_rms_eps);
-    anet_tensor * mixes = anet_mul_mat(ctx0, hc_fn, flat_norm);
+    anet_tensor * mixes = build_lora_mm(hc_fn, flat_norm);
     cb(mixes, "hc_head_mixes", -1);
 
     anet_tensor * pre = dsv4_hc_affine(ctx0, mixes, hc_scale, hc_base);
@@ -416,21 +551,10 @@ anet_tensor * lm_model_deepseek4::graph::build_hca_compressed_kv_from_state(
     comp = build_norm(comp, norm, nullptr, LLM_NORM_RMS, il);
     cb(comp, name, il);
 
-    anet_tensor * comp_nope = anet_view_3d(ctx0, comp, n_embd_head_nope, 1, n_blocks,
-            anet_row_size(comp->type, n_embd_head),
-            anet_row_size(comp->type, n_embd_head),
-            0);
-    anet_tensor * comp_pe = anet_view_3d(ctx0, comp, n_embd_head_rope, 1, n_blocks,
-            anet_row_size(comp->type, n_embd_head),
-            anet_row_size(comp->type, n_embd_head),
-            anet_row_size(comp->type, n_embd_head_nope));
-
-    comp_pe = anet_rope_ext(ctx0, comp_pe, comp_pos, nullptr, n_embd_head_rope, rope_type, n_ctx_orig,
+    comp = anet_rope_ext(ctx0, comp, comp_pos, nullptr, n_embd_head_rope, rope_type, n_ctx_orig,
             hparams.dsv4_compress_rope_base, freq_scale, ext_factor,
             dsv4_rope_attn_factor(freq_scale, ext_factor), beta_fast, beta_slow);
-    cb(comp_pe, name, il);
-
-    comp = anet_concat(ctx0, comp_nope, comp_pe, 0);
+    comp = anet_rope_set_offset(comp, n_embd_head_nope);
     cb(comp, name, il);
 
     return comp;
@@ -500,28 +624,16 @@ anet_tensor * lm_model_deepseek4::graph::build_overlap_compressed_kv_from_state(
     comp = build_norm(comp, norm, nullptr, LLM_NORM_RMS, il);
     cb(comp, name, il);
 
-    anet_tensor * comp_nope = anet_view_3d(ctx0, comp, n_embd_head_nope, 1, n_blocks,
-            anet_row_size(comp->type, n_embd_head),
-            anet_row_size(comp->type, n_embd_head),
-            0);
-    anet_tensor * comp_pe = anet_view_3d(ctx0, comp, n_embd_head_rope, 1, n_blocks,
-            anet_row_size(comp->type, n_embd_head),
-            anet_row_size(comp->type, n_embd_head),
-            anet_row_size(comp->type, n_embd_head_nope));
-
-    comp_pe = anet_rope_ext(ctx0, comp_pe, comp_pos, nullptr, n_embd_head_rope, rope_type, n_ctx_orig,
+    comp = anet_rope_ext(ctx0, comp, comp_pos, nullptr, n_embd_head_rope, rope_type, n_ctx_orig,
             hparams.dsv4_compress_rope_base, freq_scale, ext_factor,
             dsv4_rope_attn_factor(freq_scale, ext_factor), beta_fast, beta_slow);
-    cb(comp_pe, name, il);
-
-    comp = anet_concat(ctx0, comp_nope, comp_pe, 0);
+    comp = anet_rope_set_offset(comp, n_embd_head_nope);
     cb(comp, name, il);
 
     return comp;
 }
 
 anet_tensor * lm_model_deepseek4::graph::build_lid_top_k(
-        const lm_model & model,
         llm_graph_input_dsv4 * inp_dsv4,
         anet_tensor * qr,
         anet_tensor * cur,
@@ -536,29 +648,20 @@ anet_tensor * lm_model_deepseek4::graph::build_lid_top_k(
     const int64_t nt                       = cur->ne[1];
 
     ANET_ASSERT(inp_lid.kq_mask);
-    ANET_ASSERT(inp_lid.k_rot);
+    ANET_ASSERT(inp_lid.k_rot[il]);
     ANET_ASSERT(n_embd_indexer_head >= n_embd_indexer_head_rope);
 
     anet_tensor * indexer_q = build_lora_mm(layer.indexer_attn_q_b, qr);
     indexer_q = anet_reshape_3d(ctx0, indexer_q, n_embd_indexer_head, n_indexer_head, nt);
     cb(indexer_q, "lid_q", il);
 
-    anet_tensor * indexer_q_nope = anet_view_3d(ctx0, indexer_q, n_embd_indexer_head_nope, n_indexer_head, nt,
-            anet_row_size(indexer_q->type, n_embd_indexer_head),
-            anet_row_size(indexer_q->type, n_embd_indexer_head)*n_indexer_head,
-            0);
-    anet_tensor * indexer_q_pe = anet_view_3d(ctx0, indexer_q, n_embd_indexer_head_rope, n_indexer_head, nt,
-            anet_row_size(indexer_q->type, n_embd_indexer_head),
-            anet_row_size(indexer_q->type, n_embd_indexer_head)*n_indexer_head,
-            anet_row_size(indexer_q->type, n_embd_indexer_head_nope));
-
-    indexer_q_pe = anet_rope_ext(ctx0, indexer_q_pe, inp_pos, nullptr, n_embd_indexer_head_rope,
+    indexer_q = anet_rope_ext(ctx0, indexer_q, inp_pos, nullptr, n_embd_indexer_head_rope,
             rope_type, n_ctx_orig, hparams.dsv4_compress_rope_base, freq_scale,
             ext_factor, dsv4_rope_attn_factor(freq_scale, ext_factor), beta_fast, beta_slow);
-    cb(indexer_q_pe, "lid_q_pe", il);
+    indexer_q = anet_rope_set_offset(indexer_q, n_embd_indexer_head_nope);
+    cb(indexer_q, "lid_q_rope", il);
 
-    indexer_q = anet_concat(ctx0, indexer_q_nope, indexer_q_pe, 0);
-    indexer_q = lm_mul_mat_hadamard(ctx0, indexer_q, inp_lid.k_rot);
+    indexer_q = lm_mul_mat_hadamard(ctx0, indexer_q, inp_lid.k_rot[il]);
     cb(indexer_q, "lid_q_rot", il);
 
     anet_tensor * indexer_weights = build_lora_mm(layer.indexer_proj, cur);
@@ -583,32 +686,8 @@ anet_tensor * lm_model_deepseek4::graph::build_lid_top_k(
             indexer_weights->ne[0], indexer_weights->ne[1]/n_stream, indexer_weights->ne[2], n_stream,
             indexer_weights->nb[1], indexer_weights->nb[2]/n_stream, indexer_weights->nb[3]/n_stream, 0);
 
-    anet_tensor * indexer_score = nullptr;
-    if (cparams.fused_lid) {
-        indexer_score = anet_lightning_indexer(ctx0, indexer_q, indexer_k, indexer_weights, inp_lid.kq_mask);
-        cb(indexer_score, "lid_score_masked", il);
-        res->add_fused_node({LLM_FUSED_OP_LIGHTNING_INDEXER, indexer_score, il});
-    } else {
-        indexer_q = anet_permute(ctx0, indexer_q, 0, 2, 1, 3);
-        cb(indexer_q, "lid_q", il);
-        indexer_k = anet_permute(ctx0, indexer_k, 0, 2, 1, 3);
-        cb(indexer_k, "lid_k", il);
-
-        anet_tensor * indexer_kq = anet_mul_mat(ctx0, indexer_k, indexer_q);
-        cb(indexer_kq, "lid_kq", il);
-
-        indexer_kq = anet_cont(ctx0, anet_permute(ctx0, indexer_kq, 2, 1, 0, 3));
-        cb(indexer_kq, "lid_kq", il);
-
-        indexer_score = anet_relu(ctx0, indexer_kq);
-        indexer_score = anet_mul(ctx0, indexer_score, indexer_weights);
-        indexer_score = anet_sum_rows(ctx0, indexer_score);
-        indexer_score = anet_cont(ctx0, anet_permute(ctx0, indexer_score, 2, 1, 0, 3));
-        cb(indexer_score, "lid_score", il);
-
-        indexer_score = anet_add(ctx0, indexer_score, inp_lid.kq_mask);
-        cb(indexer_score, "lid_score_masked", il);
-    }
+    anet_tensor * indexer_score = anet_lightning_indexer(ctx0, indexer_q, indexer_k, indexer_weights, inp_lid.kq_mask);
+    cb(indexer_score, "lid_score_masked", il);
 
     const uint32_t n_top_k = indexer_score->ne[0] < hparams.indexer_top_k ? indexer_score->ne[0] : hparams.indexer_top_k;
     anet_tensor * top_k = anet_cont(ctx0, anet_top_k(ctx0, indexer_score, n_top_k));
@@ -624,6 +703,13 @@ anet_tensor * lm_model_deepseek4::graph::build_top_k_mask(
         int il) const {
     ANET_ASSERT(kq_mask);
     ANET_ASSERT(top_k);
+
+    if (cparams.fused_top_k_mask) {
+        anet_tensor * kq_mask_top_k = build_fused_top_k_mask(kq_mask, top_k, il);
+        cb(kq_mask_top_k, name, il);
+
+        return kq_mask_top_k;
+    }
 
     anet_tensor * kq_mask_all = anet_fill(ctx0, kq_mask, -INFINITY);
     kq_mask_all = anet_view_4d(ctx0, kq_mask_all, 1, kq_mask_all->ne[0], kq_mask_all->ne[1], kq_mask_all->ne[3],
@@ -647,7 +733,6 @@ anet_tensor * lm_model_deepseek4::graph::build_top_k_mask(
 }
 
 anet_tensor * lm_model_deepseek4::graph::build_csa_lid_attention(
-        const lm_model & model,
         llm_graph_input_dsv4 * inp_dsv4,
         llm_graph_input_dsv4_raw * inp_attn,
         anet_tensor * q,
@@ -661,9 +746,9 @@ anet_tensor * lm_model_deepseek4::graph::build_csa_lid_attention(
     const auto & inp_csa = inp_dsv4->get_csa();
     ANET_ASSERT(inp_csa.kq_mask);
 
-    anet_tensor * top_k = build_lid_top_k(model, inp_dsv4, qr, cur, inp_pos, il);
+    anet_tensor * top_k = build_lid_top_k(inp_dsv4, qr, cur, inp_pos, il);
 
-    anet_tensor * k_rot = inp_attn->self_k_rot;
+    anet_tensor * k_rot = inp_attn->self_k_rot[il];
     if (k_rot) {
         q  = lm_mul_mat_hadamard(ctx0, q, k_rot);
         kv = lm_mul_mat_hadamard(ctx0, kv, k_rot);
@@ -692,13 +777,14 @@ anet_tensor * lm_model_deepseek4::graph::build_csa_lid_attention(
     anet_tensor * k_all = anet_concat(ctx0, raw_k, csa_k, 2);
     cb(k_all, "csa_k_all", il);
 
-    anet_tensor * raw_mask = inp_attn->get_kq_mask();
+    anet_tensor * raw_mask = inp_attn->self_attn_mask.raw;
     anet_tensor * csa_mask = build_top_k_mask(inp_csa.kq_mask, top_k, "csa_top_k_mask", il);
 
     anet_tensor * kq_mask = anet_concat(ctx0, raw_mask, csa_mask, 0);
     cb(kq_mask, "csa_lid_kq_mask", il);
 
-    anet_tensor * out = build_attn_mha(q, k_all, k_all, nullptr, kq_mask, sinks, nullptr, kq_scale, il);
+    const int64_t n_kv_max = std::min<int64_t>(raw_mask->ne[0], hparams.n_swa) + top_k->ne[0];
+    anet_tensor * out = build_attn_mha(q, k_all, k_all, kq_mask, nullptr, nullptr, nullptr, sinks, nullptr, n_kv_max, kq_scale, il);
     if (k_rot) {
         out = lm_mul_mat_hadamard(ctx0, out, k_rot);
     }
@@ -718,7 +804,7 @@ anet_tensor * lm_model_deepseek4::graph::build_hca_attention(
     const auto & inp_hca = inp_dsv4->get_hca();
     ANET_ASSERT(inp_hca.kq_mask);
 
-    anet_tensor * k_rot = inp_attn->self_k_rot;
+    anet_tensor * k_rot = inp_attn->self_k_rot[il];
     if (k_rot) {
         q  = lm_mul_mat_hadamard(ctx0, q, k_rot);
         kv = lm_mul_mat_hadamard(ctx0, kv, k_rot);
@@ -747,13 +833,13 @@ anet_tensor * lm_model_deepseek4::graph::build_hca_attention(
     anet_tensor * k_all = anet_concat(ctx0, raw_k, hca_k, 2);
     cb(k_all, "hca_k_all", il);
 
-    anet_tensor * raw_mask = inp_attn->get_kq_mask();
+    anet_tensor * raw_mask = inp_attn->self_attn_mask.raw;
     anet_tensor * hca_mask = inp_hca.kq_mask;
 
     anet_tensor * kq_mask = anet_concat(ctx0, raw_mask, hca_mask, 0);
     cb(kq_mask, "hca_kq_mask", il);
 
-    anet_tensor * out = build_attn_mha(q, k_all, k_all, nullptr, kq_mask, sinks, nullptr, kq_scale, il);
+    anet_tensor * out = build_attn_mha(q, k_all, k_all, kq_mask, nullptr, nullptr, nullptr, sinks, nullptr, 0, kq_scale, il);
     if (k_rot) {
         out = lm_mul_mat_hadamard(ctx0, out, k_rot);
     }
@@ -771,7 +857,7 @@ anet_tensor * lm_model_deepseek4::graph::build_raw_attention(
         int il) const {
     ANET_ASSERT(hparams.is_swa(il));
 
-    anet_tensor * k_rot = inp_attn->self_k_rot;
+    anet_tensor * k_rot = inp_attn->self_k_rot[il];
 
     if (k_rot) {
         q  = lm_mul_mat_hadamard(ctx0, q, k_rot);
@@ -785,11 +871,11 @@ anet_tensor * lm_model_deepseek4::graph::build_raw_attention(
 
     anet_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, kv, inp_attn->get_k_idxs(), il));
 
-    anet_tensor * kq_mask = inp_attn->get_kq_mask();
+    anet_tensor * kq_mask = inp_attn->self_attn_mask.raw;
 
     anet_tensor * k = mctx_cur->get_k(ctx0, il);
 
-    anet_tensor * out = build_attn_mha(q, k, k, nullptr, kq_mask, sinks, nullptr, kq_scale, il);
+    anet_tensor * out = build_attn_mha(q, k, k, kq_mask, nullptr, nullptr, nullptr, sinks, nullptr, 0, kq_scale, il);
     if (k_rot) {
         out = lm_mul_mat_hadamard(ctx0, out, k_rot);
     }
@@ -799,13 +885,31 @@ anet_tensor * lm_model_deepseek4::graph::build_raw_attention(
 }
 
 anet_tensor * lm_model_deepseek4::graph::build_attention(
-        const lm_model & model,
         llm_graph_input_dsv4 * inp_dsv4,
         anet_tensor * cur,
         anet_tensor * inp_pos,
         int il) const {
+    return build_attention_impl(inp_dsv4, nullptr, cur, inp_pos, il);
+}
+
+anet_tensor * lm_model_deepseek4::graph::build_attention(
+        llm_graph_input_attn_k_iswa * inp_mtp,
+        anet_tensor * cur,
+        anet_tensor * inp_pos,
+        int il) const {
+    return build_attention_impl(nullptr, inp_mtp, cur, inp_pos, il);
+}
+
+anet_tensor * lm_model_deepseek4::graph::build_attention_impl(
+        llm_graph_input_dsv4 * inp_dsv4,
+        llm_graph_input_attn_k_iswa * inp_mtp,
+        anet_tensor * cur,
+        anet_tensor * inp_pos,
+        int il) const {
+    ANET_ASSERT((inp_dsv4 == nullptr) != (inp_mtp == nullptr));
+
     const auto & layer = model.layers[il];
-    llm_graph_input_dsv4_raw * inp_attn = inp_dsv4->get_raw();
+    llm_graph_input_dsv4_raw * inp_attn = inp_dsv4 ? inp_dsv4->get_raw() : nullptr;
 
     const int64_t n_embd_head      = hparams.n_embd_head_k();
     const int64_t n_embd_head_rope = hparams.n_rot();
@@ -839,18 +943,9 @@ anet_tensor * lm_model_deepseek4::graph::build_attention(
     q = anet_rms_norm(ctx0, q, norm_rms_eps);
     cb(q, "q_norm", il);
 
-    anet_tensor * q_nope = anet_view_3d(ctx0, q, n_embd_head_nope, n_head, nt,
-            anet_row_size(q->type, n_embd_head),
-            anet_row_size(q->type, n_embd_head)*n_head,
-            0);
-    anet_tensor * q_pe = anet_view_3d(ctx0, q, n_embd_head_rope, n_head, nt,
-            anet_row_size(q->type, n_embd_head),
-            anet_row_size(q->type, n_embd_head)*n_head,
-            anet_row_size(q->type, n_embd_head_nope));
-    q_pe = anet_rope_ext(ctx0, q_pe, inp_pos, nullptr, n_embd_head_rope, rope_type, n_ctx_orig_l,
+    q = anet_rope_ext(ctx0, q, inp_pos, nullptr, n_embd_head_rope, rope_type, n_ctx_orig_l,
             freq_base_l, freq_scale_l, ext_factor_l, attn_factor_l, beta_fast_l, beta_slow_l);
-    cb(q_pe, "q_pe", il);
-    q = anet_concat(ctx0, q_nope, q_pe, 0);
+    q = anet_rope_set_offset(q, n_embd_head_nope);
     cb(q, "q", il);
 
     anet_tensor * kv = build_lora_mm(layer.wkv, cur);
@@ -858,24 +953,18 @@ anet_tensor * lm_model_deepseek4::graph::build_attention(
     kv = anet_reshape_3d(ctx0, kv, n_embd_head, 1, nt);
     cb(kv, "kv_norm", il);
 
-    anet_tensor * kv_nope = anet_view_3d(ctx0, kv, n_embd_head_nope, 1, nt,
-            anet_row_size(kv->type, n_embd_head),
-            anet_row_size(kv->type, n_embd_head),
-            0);
-    anet_tensor * kv_pe = anet_view_3d(ctx0, kv, n_embd_head_rope, 1, nt,
-            anet_row_size(kv->type, n_embd_head),
-            anet_row_size(kv->type, n_embd_head),
-            anet_row_size(kv->type, n_embd_head_nope));
-    kv_pe = anet_rope_ext(ctx0, kv_pe, inp_pos, nullptr, n_embd_head_rope, rope_type, n_ctx_orig_l,
+    kv = anet_rope_ext(ctx0, kv, inp_pos, nullptr, n_embd_head_rope, rope_type, n_ctx_orig_l,
             freq_base_l, freq_scale_l, ext_factor_l, attn_factor_l, beta_fast_l, beta_slow_l);
-    cb(kv_pe, "kv_pe", il);
-    kv = anet_concat(ctx0, kv_nope, kv_pe, 0);
+    kv = anet_rope_set_offset(kv, n_embd_head_nope);
     cb(kv, "kv", il);
 
     const int64_t ratio = hparams.dsv4_compress_ratios[il];
+    ANET_ASSERT(inp_dsv4 || ratio == 0);
 
     anet_tensor * hca_state_kv    = nullptr;
     anet_tensor * hca_state_score = nullptr;
+    anet_tensor * hca_source_kv   = nullptr;
+    anet_tensor * hca_source_score = nullptr;
     if (ratio == DSV4_HCA_RATIO && inp_dsv4->get_hca().state_pos) {
         hca_state_kv = build_lora_mm(layer.attn_comp_wkv, cur);
         cb(hca_state_kv, "hca_state_kv", il);
@@ -906,10 +995,16 @@ anet_tensor * lm_model_deepseek4::graph::build_attention(
 
         ANET_ASSERT(inp_dsv4->get_csa().state_write_idxs);
 
-        anet_tensor * csa_source_kv = anet_concat(ctx0,
-                inp_dsv4->mctx->get_csa_state()->get_kv(ctx0, il), csa_state_kv, 1);
-        anet_tensor * csa_source_score = anet_concat(ctx0,
-                inp_dsv4->mctx->get_csa_state()->get_score(ctx0, il), csa_state_score, 1);
+        const auto * csa_state = inp_dsv4->mctx->get_csa_state();
+        const dsv4_state_tensors csa_restored = dsv4_build_state_restore(
+                ctx0, inp_dsv4->get_csa(), csa_state, il);
+        anet_tensor * csa_base_kv = dsv4_view_2d(
+                ctx0, csa_restored.kv, csa_restored.kv->ne[0], csa_state->get_n_rows(), 0);
+        anet_tensor * csa_base_score = dsv4_view_2d(
+                ctx0, csa_restored.score, csa_restored.score->ne[0], csa_state->get_n_rows(), 0);
+
+        anet_tensor * csa_source_kv = anet_concat(ctx0, csa_base_kv, csa_state_kv, 1);
+        anet_tensor * csa_source_score = anet_concat(ctx0, csa_base_score, csa_state_score, 1);
 
         anet_tensor * kv_comp_csa_state = build_overlap_compressed_kv_from_state(
                 csa_source_kv,
@@ -922,16 +1017,27 @@ anet_tensor * lm_model_deepseek4::graph::build_attention(
                 "csa_state_compress",
                 il);
 
-        if (inp_dsv4->get_csa().k_rot) {
-            kv_comp_csa_state = lm_mul_mat_hadamard(ctx0, kv_comp_csa_state, inp_dsv4->get_csa().k_rot);
+        if (inp_dsv4->get_csa().k_rot[il]) {
+            kv_comp_csa_state = lm_mul_mat_hadamard(ctx0, kv_comp_csa_state, inp_dsv4->get_csa().k_rot[il]);
             cb(kv_comp_csa_state, "csa_state_compress_rot", il);
         }
 
         anet_build_forward_expand(gf, inp_dsv4->mctx->get_csa()->cpy_k(ctx0,
                     kv_comp_csa_state, inp_dsv4->get_csa().state_write_idxs, il));
 
-        csa_state_kv    = dsv4_with_zero_dep(ctx0, csa_state_kv,    kv_comp_csa_state);
-        csa_state_score = dsv4_with_zero_dep(ctx0, csa_state_score, kv_comp_csa_state);
+        anet_tensor * csa_snapshot_source_kv = anet_concat(ctx0,
+                csa_restored.kv, csa_state_kv, 1);
+        anet_tensor * csa_snapshot_source_score = anet_concat(ctx0,
+                csa_restored.score, csa_state_score, 1);
+
+        const dsv4_state_tensors csa_snapshot = dsv4_build_state_snapshot(
+                ctx0, inp_dsv4->get_csa(), csa_state, csa_snapshot_source_kv, csa_snapshot_source_score, il);
+        if (csa_snapshot.kv != nullptr) {
+            anet_build_forward_expand(gf, csa_snapshot.kv);
+        }
+        if (csa_snapshot.score != nullptr) {
+            anet_build_forward_expand(gf, csa_snapshot.score);
+        }
 
         anet_tensor * csa_persist_kv = anet_get_rows(ctx0, csa_state_kv, inp_dsv4->get_csa().state_persist_src_idxs);
         anet_tensor * csa_persist_score = anet_get_rows(ctx0, csa_state_score, inp_dsv4->get_csa().state_persist_src_idxs);
@@ -958,10 +1064,16 @@ anet_tensor * lm_model_deepseek4::graph::build_attention(
 
         ANET_ASSERT(inp_dsv4->get_lid().state_write_idxs);
 
-        anet_tensor * lid_source_kv = anet_concat(ctx0,
-                inp_dsv4->mctx->get_lid_state()->get_kv(ctx0, il), lid_state_kv, 1);
-        anet_tensor * lid_source_score = anet_concat(ctx0,
-                inp_dsv4->mctx->get_lid_state()->get_score(ctx0, il), lid_state_score, 1);
+        const auto * lid_state = inp_dsv4->mctx->get_lid_state();
+        const dsv4_state_tensors lid_restored = dsv4_build_state_restore(
+                ctx0, inp_dsv4->get_lid(), lid_state, il);
+        anet_tensor * lid_base_kv = dsv4_view_2d(
+                ctx0, lid_restored.kv, lid_restored.kv->ne[0], lid_state->get_n_rows(), 0);
+        anet_tensor * lid_base_score = dsv4_view_2d(
+                ctx0, lid_restored.score, lid_restored.score->ne[0], lid_state->get_n_rows(), 0);
+
+        anet_tensor * lid_source_kv = anet_concat(ctx0, lid_base_kv, lid_state_kv, 1);
+        anet_tensor * lid_source_score = anet_concat(ctx0, lid_base_score, lid_state_score, 1);
 
         anet_tensor * kv_comp_lid_state = build_overlap_compressed_kv_from_state(
                 lid_source_kv,
@@ -974,16 +1086,27 @@ anet_tensor * lm_model_deepseek4::graph::build_attention(
                 "lid_state_compress",
                 il);
 
-        if (inp_dsv4->get_lid().k_rot) {
-            kv_comp_lid_state = lm_mul_mat_hadamard(ctx0, kv_comp_lid_state, inp_dsv4->get_lid().k_rot);
+        if (inp_dsv4->get_lid().k_rot[il]) {
+            kv_comp_lid_state = lm_mul_mat_hadamard(ctx0, kv_comp_lid_state, inp_dsv4->get_lid().k_rot[il]);
             cb(kv_comp_lid_state, "lid_state_compress_rot", il);
         }
 
         anet_build_forward_expand(gf, inp_dsv4->mctx->get_lid()->cpy_k(ctx0,
                     kv_comp_lid_state, inp_dsv4->get_lid().state_write_idxs, il));
 
-        lid_state_kv    = dsv4_with_zero_dep(ctx0, lid_state_kv,    kv_comp_lid_state);
-        lid_state_score = dsv4_with_zero_dep(ctx0, lid_state_score, kv_comp_lid_state);
+        anet_tensor * lid_snapshot_source_kv = anet_concat(ctx0,
+                lid_restored.kv, lid_state_kv, 1);
+        anet_tensor * lid_snapshot_source_score = anet_concat(ctx0,
+                lid_restored.score, lid_state_score, 1);
+
+        const dsv4_state_tensors lid_snapshot = dsv4_build_state_snapshot(
+                ctx0, inp_dsv4->get_lid(), lid_state, lid_snapshot_source_kv, lid_snapshot_source_score, il);
+        if (lid_snapshot.kv != nullptr) {
+            anet_build_forward_expand(gf, lid_snapshot.kv);
+        }
+        if (lid_snapshot.score != nullptr) {
+            anet_build_forward_expand(gf, lid_snapshot.score);
+        }
 
         anet_tensor * lid_persist_kv = anet_get_rows(ctx0, lid_state_kv, inp_dsv4->get_lid().state_persist_src_idxs);
         anet_tensor * lid_persist_score = anet_get_rows(ctx0, lid_state_score, inp_dsv4->get_lid().state_persist_src_idxs);
@@ -997,15 +1120,21 @@ anet_tensor * lm_model_deepseek4::graph::build_attention(
         anet_build_forward_expand(gf, lid_state_score);
     }
 
-    anet_tensor * hca_state_dep = nullptr;
+    const lm_dsv4_comp_state * hca_state = nullptr;
+    dsv4_state_tensors hca_restored = {};
     if (ratio == DSV4_HCA_RATIO && inp_dsv4->get_hca().state_write_idxs) {
         ANET_ASSERT(hca_state_kv);
         ANET_ASSERT(hca_state_score);
 
-        anet_tensor * hca_source_kv = anet_concat(ctx0,
-                inp_dsv4->mctx->get_hca_state()->get_kv(ctx0, il), hca_state_kv, 1);
-        anet_tensor * hca_source_score = anet_concat(ctx0,
-                inp_dsv4->mctx->get_hca_state()->get_score(ctx0, il), hca_state_score, 1);
+        hca_state = inp_dsv4->mctx->get_hca_state();
+        hca_restored = dsv4_build_state_restore(ctx0, inp_dsv4->get_hca(), hca_state, il);
+        anet_tensor * hca_base_kv = dsv4_view_2d(
+                ctx0, hca_restored.kv, hca_restored.kv->ne[0], hca_state->get_n_rows(), 0);
+        anet_tensor * hca_base_score = dsv4_view_2d(
+                ctx0, hca_restored.score, hca_restored.score->ne[0], hca_state->get_n_rows(), 0);
+
+        hca_source_kv = anet_concat(ctx0, hca_base_kv, hca_state_kv, 1);
+        hca_source_score = anet_concat(ctx0, hca_base_score, hca_state_score, 1);
 
         anet_tensor * kv_comp_hca = build_hca_compressed_kv_from_state(
                 hca_source_kv,
@@ -1017,22 +1146,48 @@ anet_tensor * lm_model_deepseek4::graph::build_attention(
                 "hca_state_compress",
                 il);
 
-        if (inp_dsv4->get_hca().k_rot) {
-            kv_comp_hca = lm_mul_mat_hadamard(ctx0, kv_comp_hca, inp_dsv4->get_hca().k_rot);
+        if (inp_dsv4->get_hca().k_rot[il]) {
+            kv_comp_hca = lm_mul_mat_hadamard(ctx0, kv_comp_hca, inp_dsv4->get_hca().k_rot[il]);
             cb(kv_comp_hca, "hca_state_compress_rot", il);
         }
 
         anet_build_forward_expand(gf, inp_dsv4->mctx->get_hca()->cpy_k(ctx0,
                     kv_comp_hca, inp_dsv4->get_hca().state_write_idxs, il));
-        hca_state_dep = kv_comp_hca;
     }
 
     if (ratio == DSV4_HCA_RATIO && inp_dsv4->get_hca().state_pos) {
         ANET_ASSERT(hca_state_kv);
         ANET_ASSERT(hca_state_score);
 
-        hca_state_kv    = dsv4_with_zero_dep(ctx0, hca_state_kv,    hca_state_dep);
-        hca_state_score = dsv4_with_zero_dep(ctx0, hca_state_score, hca_state_dep);
+        if (hca_state == nullptr) {
+            hca_state = inp_dsv4->mctx->get_hca_state();
+        }
+        if (hca_restored.kv == nullptr) {
+            hca_restored = dsv4_build_state_restore(ctx0, inp_dsv4->get_hca(), hca_state, il);
+        }
+        if (hca_source_kv == nullptr || hca_source_score == nullptr) {
+            anet_tensor * hca_base_kv = dsv4_view_2d(
+                    ctx0, hca_restored.kv, hca_restored.kv->ne[0], hca_state->get_n_rows(), 0);
+            anet_tensor * hca_base_score = dsv4_view_2d(
+                    ctx0, hca_restored.score, hca_restored.score->ne[0], hca_state->get_n_rows(), 0);
+
+            hca_source_kv = anet_concat(ctx0, hca_base_kv, hca_state_kv, 1);
+            hca_source_score = anet_concat(ctx0, hca_base_score, hca_state_score, 1);
+        }
+
+        anet_tensor * hca_snapshot_source_kv = anet_concat(ctx0,
+                hca_restored.kv, hca_state_kv, 1);
+        anet_tensor * hca_snapshot_source_score = anet_concat(ctx0,
+                hca_restored.score, hca_state_score, 1);
+
+        const dsv4_state_tensors hca_snapshot = dsv4_build_state_snapshot(
+                ctx0, inp_dsv4->get_hca(), hca_state, hca_snapshot_source_kv, hca_snapshot_source_score, il);
+        if (hca_snapshot.kv != nullptr) {
+            anet_build_forward_expand(gf, hca_snapshot.kv);
+        }
+        if (hca_snapshot.score != nullptr) {
+            anet_build_forward_expand(gf, hca_snapshot.score);
+        }
 
         anet_tensor * hca_persist_kv = anet_get_rows(ctx0, hca_state_kv, inp_dsv4->get_hca().state_persist_src_idxs);
         anet_tensor * hca_persist_score = anet_get_rows(ctx0, hca_state_score, inp_dsv4->get_hca().state_persist_src_idxs);
@@ -1047,11 +1202,18 @@ anet_tensor * lm_model_deepseek4::graph::build_attention(
     }
 
     anet_tensor * out = nullptr;
-    if (ratio == DSV4_CSA_RATIO &&
+    if (inp_mtp) {
+        out = build_attn(inp_mtp,
+                nullptr, nullptr,
+                q, kv, kv,
+                nullptr, layer.attn_sinks, nullptr,
+                1.0f/sqrtf(float(n_embd_head)), il);
+        cb(out, "attn_raw", il);
+    } else if (ratio == DSV4_CSA_RATIO &&
             inp_dsv4->get_csa().kq_mask &&
             inp_dsv4->get_lid().kq_mask &&
-            inp_dsv4->get_lid().k_rot) {
-        out = build_csa_lid_attention(model, inp_dsv4, inp_attn, q, kv, qr, cur, inp_pos, layer.attn_sinks,
+            inp_dsv4->get_lid().k_rot[il]) {
+        out = build_csa_lid_attention(inp_dsv4, inp_attn, q, kv, qr, cur, inp_pos, layer.attn_sinks,
                 1.0f/sqrtf(float(n_embd_head)), il);
     } else if (ratio == DSV4_HCA_RATIO &&
             inp_dsv4->get_hca().kq_mask) {
@@ -1063,22 +1225,14 @@ anet_tensor * lm_model_deepseek4::graph::build_attention(
     }
 
     out = anet_reshape_3d(ctx0, out, n_embd_head, n_head, nt);
-    anet_tensor * out_nope = anet_view_3d(ctx0, out, n_embd_head_nope, n_head, nt,
-            anet_row_size(out->type, n_embd_head),
-            anet_row_size(out->type, n_embd_head)*n_head,
-            0);
-    anet_tensor * out_pe = anet_view_3d(ctx0, out, n_embd_head_rope, n_head, nt,
-            anet_row_size(out->type, n_embd_head),
-            anet_row_size(out->type, n_embd_head)*n_head,
-            anet_row_size(out->type, n_embd_head_nope));
-    out_pe = anet_rope_ext_back(ctx0, out_pe, inp_pos, nullptr, n_embd_head_rope, rope_type, n_ctx_orig_l,
+    out = anet_rope_ext_back(ctx0, out, inp_pos, nullptr, n_embd_head_rope, rope_type, n_ctx_orig_l,
             freq_base_l, freq_scale_l, ext_factor_l, attn_factor_l, beta_fast_l, beta_slow_l);
-    out = anet_concat(ctx0, out_nope, out_pe, 0);
+    out = anet_rope_set_offset(out, n_embd_head_nope);
     cb(out, "attn_derope", il);
 
     out = anet_reshape_3d(ctx0, out, o_group_dim, n_groups, nt);
     out = anet_permute(ctx0, out, 0, 2, 1, 3);
-    anet_tensor * oa = anet_mul_mat(ctx0, anet_reshape_3d(ctx0, layer.wo_a, layer.wo_a->ne[0], o_lora_rank, n_groups), out);
+    anet_tensor * oa = build_lora_mm(layer.wo_a, out);
     cb(oa, "attn_wo_a", il);
     oa = anet_permute(ctx0, oa, 0, 2, 1, 3);
     oa = anet_cont_2d(ctx0, oa, o_lora_rank*n_groups, nt);
@@ -1089,7 +1243,7 @@ anet_tensor * lm_model_deepseek4::graph::build_attention(
     return out;
 }
 
-lm_model_deepseek4::graph::graph(const lm_model & model, const llm_graph_params & params) :
+lm_model_deepseek4::graph::graph(const llm_graph_params & params) :
     llm_graph_context(params) {
     anet_tensor * cur;
 
@@ -1098,7 +1252,7 @@ lm_model_deepseek4::graph::graph(const lm_model & model, const llm_graph_params 
     anet_tensor * inp_out_ids = build_inp_out_ids();
     llm_graph_input_dsv4 * inp_dsv4 = build_inp_dsv4();
     llm_graph_input_dsv4_raw * inp_attn = inp_dsv4->get_raw();
-    anet_build_forward_expand(gf, inp_attn->self_kq_mask);
+    anet_build_forward_expand(gf, inp_attn->self_attn_mask.raw);
 
     const int64_t hc = hparams.dsv4_hc_mult;
     anet_tensor * inpL = anet_reshape_3d(ctx0, inp, n_embd, 1, n_tokens);
@@ -1106,36 +1260,41 @@ lm_model_deepseek4::graph::graph(const lm_model & model, const llm_graph_params 
     cb(inpL, "hc_init", -1);
 
     for (int il = 0; il < n_layer; ++il) {
-        anet_tensor * residual = inpL;
-        anet_tensor * post = nullptr;
-        anet_tensor * comb = nullptr;
+        if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
+            res->t_layer_inp[il] = build_hc_mean(inpL);
+            cb(res->t_layer_inp[il], "layer_inp", il);
+            anet_build_forward_expand(gf, res->t_layer_inp[il]);
+        }
 
-        cur = build_hc_pre(inpL,
+        anet_tensor * residual = inpL;
+        const hc_pre attn_hc = build_hc_pre(inpL,
                 model.layers[il].hc_attn_fn,
                 model.layers[il].hc_attn_scale,
                 model.layers[il].hc_attn_base,
-                &post, &comb, il);
+                il);
+        cur = attn_hc.cur;
         cb(cur, "hc_attn_pre", il);
 
         cur = build_norm(cur, model.layers[il].attn_norm, nullptr, LLM_NORM_RMS, il);
         cb(cur, "attn_norm", il);
 
-        cur = build_attention(model, inp_dsv4, cur, inp_pos, il);
+        cur = build_attention(inp_dsv4, cur, inp_pos, il);
 
-        inpL = build_hc_post(cur, residual, post, comb, il);
+        inpL = build_hc_post(cur, residual, attn_hc.post, attn_hc.comb, il);
         cb(inpL, "hc_attn_post", il);
 
         residual = inpL;
-        cur = build_hc_pre(inpL,
+        const hc_pre ffn_hc = build_hc_pre(inpL,
                 model.layers[il].hc_ffn_fn,
                 model.layers[il].hc_ffn_scale,
                 model.layers[il].hc_ffn_base,
-                &post, &comb, il);
+                il);
+        cur = ffn_hc.cur;
         cb(cur, "hc_ffn_pre", il);
 
         anet_build_forward_expand(gf, residual);
-        anet_build_forward_expand(gf, post);
-        anet_build_forward_expand(gf, comb);
+        anet_build_forward_expand(gf, ffn_hc.post);
+        anet_build_forward_expand(gf, ffn_hc.comb);
 
         cur = build_norm(cur, model.layers[il].ffn_norm, nullptr, LLM_NORM_RMS, il);
         cb(cur, "ffn_norm", il);
@@ -1143,7 +1302,15 @@ lm_model_deepseek4::graph::graph(const lm_model & model, const llm_graph_params 
         const auto & layer = model.layers[il];
         anet_tensor * selected_experts = nullptr;
         anet_tensor * exp_probs_b = layer.ffn_exp_probs_b;
-        if ((uint32_t) il < hparams.dsv4_hash_layer_count) {
+
+        // may apply exp_probs_b_vl is input is from mtmd
+        ASSERT_EMBD_OR_TOKEN(ubatch);
+        const bool is_media = ubatch.has_embd();
+        if (is_media) {
+            if (layer.ffn_exp_probs_b_vl) {
+                exp_probs_b = layer.ffn_exp_probs_b_vl;
+            }
+        } else if ((uint32_t) il < hparams.dsv4_hash_layer_count) {
             selected_experts = anet_get_rows(ctx0, layer.ffn_gate_tid2eid, res->t_inp_tokens);
             exp_probs_b = nullptr;
         }
@@ -1154,38 +1321,46 @@ lm_model_deepseek4::graph::graph(const lm_model & model, const llm_graph_params 
                 layer.ffn_gate_exps,
                 layer.ffn_down_exps,
                 exp_probs_b,
-                n_expert, hparams.n_expert_used,
+                n_expert, hparams.n_expert_used(),
                 LLM_FFN_SILU, hparams.expert_weights_norm,
                 hparams.expert_weights_scale,
                 (lm_expert_gating_func_type) hparams.expert_gating_func,
                 il,
                 nullptr,
                 nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
                 selected_experts);
         cb(moe_out, "ffn_moe_out", il);
 
         anet_tensor * ffn_shexp = build_ffn(cur,
-                layer.ffn_up_shexp, nullptr, nullptr,
-                layer.ffn_gate_shexp, nullptr, nullptr,
-                layer.ffn_down_shexp, nullptr, nullptr,
+                layer.ffn_up_shexp, nullptr,
+                layer.ffn_gate_shexp, nullptr,
+                layer.ffn_down_shexp, nullptr,
                 nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
         cb(ffn_shexp, "ffn_shexp", il);
 
         cur = anet_add(ctx0, moe_out, ffn_shexp);
         cb(cur, "ffn_out", il);
 
-        inpL = build_hc_post(cur, residual, post, comb, il);
+        inpL = build_hc_post(cur, residual, ffn_hc.post, ffn_hc.comb, il);
         inpL = build_cvec(inpL, il);
         cb(inpL, "l_last", il);
     }
 
+    if ((size_t) n_layer < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[n_layer]) {
+        res->t_layer_inp[n_layer] = build_hc_mean(inpL);
+        cb(res->t_layer_inp[n_layer], "layer_inp", n_layer);
+        anet_build_forward_expand(gf, res->t_layer_inp[n_layer]);
+    }
+
+    anet_tensor * flat = anet_reshape_2d(ctx0, inpL, n_embd*hc, n_tokens);
+    anet_tensor * flat_out = inp_out_ids ? anet_get_rows(ctx0, flat, inp_out_ids) : flat;
+
+    anet_tensor * h_nextn = cparams.embeddings_nextn_masked ? flat_out : inpL;
+    cb(h_nextn, "h_nextn", -1);
+    res->t_h_nextn = h_nextn;
+
     if (inp_out_ids) {
-        anet_tensor * flat = anet_reshape_2d(ctx0, inpL, n_embd*hc, n_tokens);
-        flat = anet_get_rows(ctx0, flat, inp_out_ids);
-        inpL = anet_reshape_3d(ctx0, flat, n_embd, hc, n_outputs);
+        inpL = anet_reshape_3d(ctx0, flat_out, n_embd, hc, n_outputs);
     }
 
     cur = build_hc_head(inpL, model.hc_head_fn, model.hc_head_scale, model.hc_head_base);
@@ -1195,9 +1370,151 @@ lm_model_deepseek4::graph::graph(const lm_model & model, const llm_graph_params 
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = anet_mul_mat(ctx0, model.output, cur);
+    cur = build_lora_mm(model.output, cur);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
+}
 
-    anet_build_forward_expand(gf, cur);
+
+lm_model_deepseek4::graph_mtp::graph_mtp(const llm_graph_params & params) :
+    graph(params, no_build{}) {
+    ANET_ASSERT(hparams.n_layer_nextn > 0 && "DEEPSEEK4 MTP requires n_layer_nextn > 0");
+    ANET_ASSERT(hparams.n_layer_nextn == 1 && "DEEPSEEK4 MTP currently only supports a single MTP block");
+    ANET_ASSERT(cparams.nextn_layer_offset >= 0 &&
+            cparams.nextn_layer_offset < (int) hparams.n_layer_nextn &&
+            "nextn_layer_offset out of range [0, n_layer_nextn)");
+    ASSERT_EMBD_OR_TOKEN(ubatch);
+
+    const int64_t hc = hparams.dsv4_hc_mult;
+    ANET_ASSERT(hparams.n_embd_nextn() == (uint32_t) (n_embd*hc) && "DEEPSEEK4 MTP hidden width mismatch");
+
+    const int il = hparams.n_layer() + cparams.nextn_layer_offset;
+    const auto & layer = model.layers[il];
+
+    ANET_ASSERT(layer.nextn.eh_proj && "MTP block missing nextn.eh_proj");
+    ANET_ASSERT(layer.nextn.enorm   && "MTP block missing nextn.enorm");
+    ANET_ASSERT(layer.nextn.hnorm   && "MTP block missing nextn.hnorm");
+
+    auto inp = std::make_unique<llm_graph_input_embd_h>(hparams.n_embd_inp(), hparams.n_embd_nextn());
+
+    inp->tokens = anet_new_tensor_1d(ctx0, ANET_TYPE_I32, n_tokens);
+    anet_set_input(inp->tokens);
+
+    inp->embd = anet_new_tensor_2d(ctx0, ANET_TYPE_F32, hparams.n_embd_inp(), n_tokens);
+    anet_set_input(inp->embd);
+
+    inp->h = build_inp_embd_state(inp.get(), hparams.n_embd_nextn());
+
+    anet_tensor * tok_embd;
+    if (ubatch.token) {
+        anet_tensor * tok_embd_w = layer.nextn.embed_tokens ? layer.nextn.embed_tokens : model.tok_embd;
+
+        tok_embd = anet_get_rows(ctx0, tok_embd_w, inp->tokens);
+    } else {
+        tok_embd = inp->embd;
+    }
+    cb(tok_embd, "mtp_tok_embd", il);
+
+    anet_tensor * h_state = anet_reshape_3d(ctx0, inp->h, n_embd, hc, n_tokens);
+    cb(h_state, "mtp_h_state", il);
+
+    res->add_input(std::move(inp));
+
+    anet_tensor * inp_pos = build_inp_pos();
+    anet_tensor * inp_out_ids = build_inp_out_ids();
+    llm_graph_input_attn_k_iswa * inp_attn = build_attn_inp_k_iswa();
+
+    anet_tensor * h_norm = build_norm(h_state, layer.nextn.hnorm, nullptr, LLM_NORM_RMS, il);
+    cb(h_norm, "mtp_hnorm", il);
+
+    anet_tensor * e_norm = build_norm(tok_embd, layer.nextn.enorm, nullptr, LLM_NORM_RMS, il);
+    e_norm = anet_reshape_3d(ctx0, e_norm, n_embd, 1, n_tokens);
+    e_norm = anet_repeat_4d(ctx0, e_norm, n_embd, hc, n_tokens, 1);
+    cb(e_norm, "mtp_enorm", il);
+
+    anet_tensor * concat = anet_concat(ctx0, e_norm, h_norm, 0);
+    cb(concat, "mtp_concat", il);
+
+    anet_tensor * inpL = build_lora_mm(layer.nextn.eh_proj, concat);
+    cb(inpL, "mtp_eh_proj", il);
+
+    anet_tensor * residual = inpL;
+    hc_pre attn_hc = build_hc_pre(inpL,
+            layer.hc_attn_fn,
+            layer.hc_attn_scale,
+            layer.hc_attn_base,
+            il);
+    anet_tensor * cur = attn_hc.cur;
+    cb(cur, "mtp_hc_attn_pre", il);
+
+    cur = build_norm(cur, layer.attn_norm, nullptr, LLM_NORM_RMS, il);
+    cb(cur, "mtp_attn_norm", il);
+
+    cur = build_attention(inp_attn, cur, inp_pos, il);
+
+    inpL = build_hc_post(cur, residual, attn_hc.post, attn_hc.comb, il);
+    cb(inpL, "mtp_hc_attn_post", il);
+
+    residual = inpL;
+    hc_pre ffn_hc = build_hc_pre(inpL,
+            layer.hc_ffn_fn,
+            layer.hc_ffn_scale,
+            layer.hc_ffn_base,
+            il);
+    cur = ffn_hc.cur;
+    cb(cur, "mtp_hc_ffn_pre", il);
+
+    cur = build_norm(cur, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
+    cb(cur, "mtp_ffn_norm", il);
+
+    ANET_ASSERT((uint32_t) il >= hparams.dsv4_hash_layer_count && "DEEPSEEK4 MTP does not support hash-routed MTP blocks");
+    anet_tensor * moe_out = build_moe_ffn(cur,
+            layer.ffn_gate_inp,
+            layer.ffn_up_exps,
+            layer.ffn_gate_exps,
+            layer.ffn_down_exps,
+            layer.ffn_exp_probs_b,
+            n_expert, hparams.n_expert_used(),
+            LLM_FFN_SILU, hparams.expert_weights_norm,
+            hparams.expert_weights_scale,
+            (lm_expert_gating_func_type) hparams.expert_gating_func,
+            il);
+    cb(moe_out, "mtp_ffn_moe_out", il);
+
+    anet_tensor * ffn_shexp = build_ffn(cur,
+            layer.ffn_up_shexp, nullptr,
+            layer.ffn_gate_shexp, nullptr,
+            layer.ffn_down_shexp, nullptr,
+            nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+    cb(ffn_shexp, "mtp_ffn_shexp", il);
+
+    cur = anet_add(ctx0, moe_out, ffn_shexp);
+    cb(cur, "mtp_ffn_out", il);
+
+    inpL = build_hc_post(cur, residual, ffn_hc.post, ffn_hc.comb, il);
+    inpL = build_cvec(inpL, il);
+    cb(inpL, "mtp_l_out", il);
+
+    anet_tensor * flat = anet_reshape_2d(ctx0, inpL, n_embd*hc, n_tokens);
+    anet_tensor * h_nextn = anet_get_rows(ctx0, flat, inp_out_ids);
+    cb(h_nextn, "h_nextn", -1);
+    res->t_h_nextn = h_nextn;
+
+    inpL = anet_reshape_3d(ctx0, h_nextn, n_embd, hc, n_outputs);
+
+    cur = build_hc_head(inpL, model.hc_head_fn, model.hc_head_scale, model.hc_head_base);
+    cb(cur, "mtp_hc_head", -1);
+
+    anet_tensor * head_norm_w = layer.nextn.shared_head_norm ? layer.nextn.shared_head_norm : model.output_norm;
+    ANET_ASSERT(head_norm_w && "DEEPSEEK4 MTP missing shared head norm");
+    cur = build_norm(cur, head_norm_w, nullptr, LLM_NORM_RMS, -1);
+    cb(cur, "mtp_shared_head_norm", -1);
+    res->t_embd = cur;
+
+    anet_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
+    ANET_ASSERT(head_w && "DEEPSEEK4 MTP missing LM head");
+    cur = build_lora_mm(head_w, cur);
+    cb(cur, "result_output", -1);
+
+    res->t_logits = cur;
 }

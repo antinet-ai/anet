@@ -37,7 +37,9 @@ struct common_sampler;
 // lm_sampler API overloads
 
 // note: can mutate params in some cases
-struct common_sampler * common_sampler_init(const struct lm_model * model, struct common_params_sampling & params);
+struct common_sampler * common_sampler_init(
+        const struct lm_model * model,
+        struct common_params_sampling & params);
 
 void common_sampler_free(struct common_sampler * gsmpl);
 
@@ -45,6 +47,7 @@ void common_sampler_free(struct common_sampler * gsmpl);
 void                    common_sampler_accept(struct common_sampler * gsmpl, lm_token token, bool is_generated);
 void                    common_sampler_reset (struct common_sampler * gsmpl);
 struct common_sampler * common_sampler_clone (struct common_sampler * gsmpl);
+void                    common_sampler_copy  (const struct common_sampler * src, struct common_sampler * dst);
 
 // arguments can be nullptr to skip printing
 void common_perf_print(const struct lm_context * ctx, const struct common_sampler * gsmpl);
@@ -82,6 +85,9 @@ lm_token common_sampler_sample(struct common_sampler * gsmpl, struct lm_context 
 //
 std::vector<lm_token> common_sampler_sample_and_accept_n(struct common_sampler * gsmpl, struct lm_context * ctx, const std::vector<int> & idxs, const lm_tokens & draft, bool grammar_first = false);
 
+// as above, but verifies by rejection sampling; draft_q holds the draft's candidates per token
+std::vector<lm_token> common_sampler_sample_and_accept_n_rejection(struct common_sampler * gsmpl, struct lm_context * ctx, const std::vector<int> & idxs, const lm_tokens & draft, const std::vector<std::vector<lm_token_data>> & draft_q, bool grammar_first = false);
+
 // assume idxs == [ 0, 1, 2, ..., draft.size() ]
 std::vector<lm_token> common_sampler_sample_and_accept_n(struct common_sampler * gsmpl, struct lm_context * ctx, const lm_tokens & draft, bool grammar_first = false);
 
@@ -100,6 +106,11 @@ lm_token_data_array * common_sampler_get_candidates(struct common_sampler * gsmp
 // get the last accepted token
 lm_token common_sampler_last(const struct common_sampler * gsmpl);
 
+// put the logits that can be in the top k into out as candidates in token order, with p = 0
+// lm_sampler_top_k gives the same result on out as on all logits, also when logits are equal
+// returns false if k < 1, k > 128 or k >= n_vocab, or if a logit is NaN
+bool common_sampler_top_k_logits(const float * logits, int32_t n_vocab, int32_t k, std::vector<lm_token_data> & out);
+
 // print the sampler chain into a string
 std::string common_sampler_print(const struct common_sampler * gsmpl);
 
@@ -111,6 +122,12 @@ std::string common_sampler_type_to_str(enum common_sampler_type cnstr);
 
 std::vector<enum common_sampler_type> common_sampler_types_from_names(const std::vector<std::string> & names);
 std::vector<enum common_sampler_type> common_sampler_types_from_chars(const std::string & chars);
+
+// add the strings that are a single token in the vocab to the preserved tokens
+void common_sampling_add_preserved_tokens(common_params_sampling & sampling, const lm_vocab * vocab, const std::vector<std::string> & tokens);
+
+// add grammar triggers, a trigger word that is a single token becomes a token trigger and must be a preserved token
+void common_sampling_add_grammar_triggers(common_params_sampling & sampling, const lm_vocab * vocab, std::vector<common_grammar_trigger> triggers);
 
 lm_sampler * lm_sampler_init_llg(const lm_vocab * vocab,
                 const char * grammar_kind, const char * grammar_data);

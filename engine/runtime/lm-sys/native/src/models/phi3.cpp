@@ -58,14 +58,14 @@ void lm_model_phi3::load_arch_tensors(lm_model_loader &) {
 
 std::unique_ptr<llm_graph_context> lm_model_phi3::build_arch_graph(const llm_graph_params & params) const {
     if (hparams.swa_type != LM_SWA_TYPE_NONE) {
-        return std::make_unique<graph<true>> (*this, params);
+        return std::make_unique<graph<true>> (params);
     } else {
-        return std::make_unique<graph<false>>(*this, params);
+        return std::make_unique<graph<false>>(params);
     }
 }
 
 template<bool iswa>
-lm_model_phi3::graph<iswa>::graph(const lm_model & model, const llm_graph_params & params) : llm_graph_context(params) {
+lm_model_phi3::graph<iswa>::graph(const llm_graph_params & params) : llm_graph_context(params) {
     const int64_t n_embd_head = hparams.n_embd_head_v();
 
     ANET_ASSERT(n_embd_head == hparams.n_embd_head_k());
@@ -93,8 +93,6 @@ lm_model_phi3::graph<iswa>::graph(const lm_model & model, const llm_graph_params
 
         // self-attention
         {
-            // rope freq factors for 128k context
-            anet_tensor * rope_factors = model.get_rope_factors(cparams, il);
 
             anet_tensor* attn_norm_output = build_norm(inpL,
                     model.layers[il].attn_norm,
@@ -104,17 +102,8 @@ lm_model_phi3::graph<iswa>::graph(const lm_model & model, const llm_graph_params
 
             auto [Qcur, Kcur, Vcur] = build_qkv(model.layers[il], attn_norm_output,
                     n_embd_head, n_head, n_head_kv, il);
-            Qcur = anet_rope_ext(
-                    ctx0, Qcur, inp_pos, rope_factors,
-                    n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                    ext_factor, attn_factor, beta_fast, beta_slow
-                    );
-
-            Kcur = anet_rope_ext(
-                    ctx0, Kcur, inp_pos, rope_factors,
-                    n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                    ext_factor, attn_factor, beta_fast, beta_slow
-                    );
+            Qcur = build_rope(Qcur, inp_pos, il);
+            Kcur = build_rope(Kcur, inp_pos, il);
 
             cb(Qcur, "Qcur", il);
             cb(Kcur, "Kcur", il);
@@ -124,7 +113,7 @@ lm_model_phi3::graph<iswa>::graph(const lm_model & model, const llm_graph_params
             cb(Qcur, "Qcur", il);
 
             cur = build_attn(inp_attn,
-                    model.layers[il].wo, model.layers[il].wo_b, model.layers[il].wo_s,
+                    model.layers[il].wo, model.layers[il].wo_b,
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f, il);
         }
         if (il == n_layer - 1 && inp_out_ids) {
@@ -142,9 +131,9 @@ lm_model_phi3::graph<iswa>::graph(const lm_model & model, const llm_graph_params
         // feed-forward network
         if (model.layers[il].ffn_gate_inp == nullptr) {
             cur = build_ffn(cur,
-                    model.layers[il].ffn_up,   NULL, NULL,
-                    NULL,                      NULL, NULL,
-                    model.layers[il].ffn_down, NULL, NULL,
+                    model.layers[il].ffn_up,   NULL,
+                    NULL,                      NULL,
+                    model.layers[il].ffn_down, NULL,
                     NULL,
                     LLM_FFN_SWIGLU, LLM_FFN_SEQ, il);
             cb(cur, "ffn_out", il);
@@ -179,7 +168,7 @@ lm_model_phi3::graph<iswa>::graph(const lm_model & model, const llm_graph_params
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
 
     if (model.output_b != nullptr) {
         cb(cur, "result_output_no_bias", -1);
@@ -187,8 +176,6 @@ lm_model_phi3::graph<iswa>::graph(const lm_model & model, const llm_graph_params
     }
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-
-    anet_build_forward_expand(gf, cur);
 }
 
 // Explicit template instantiations

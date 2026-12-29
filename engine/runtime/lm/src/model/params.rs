@@ -461,7 +461,9 @@ impl LmModelParams {
     pub fn use_mmap(&self) -> bool {
         matches!(
             self.params.load_mode,
-            anet_lm_sys::LM_LOAD_MODE_MMAP | anet_lm_sys::LM_LOAD_MODE_MMAP_MLOCK
+            anet_lm_sys::LM_LOAD_MODE_AUTO
+                | anet_lm_sys::LM_LOAD_MODE_MMAP
+                | anet_lm_sys::LM_LOAD_MODE_MMAP_MLOCK
         )
     }
 
@@ -666,7 +668,10 @@ impl LmModelParams {
 /// ```
 impl Default for LmModelParams {
     fn default() -> Self {
-        let default_params = unsafe { anet_lm_sys::lm_model_default_params() };
+        let mut default_params = unsafe { anet_lm_sys::lm_model_default_params() };
+        // The runtime would keep a file mapped for its largest tables even where mapping is off,
+        // and leave their memory out of every count.
+        default_params.lazy_mode = anet_lm_sys::LM_LAZY_MODE_OFF;
         LmModelParams {
             params: default_params,
             // push the next one to ensure we maintain the iterator invariant of ending with a 0
@@ -690,6 +695,14 @@ impl Default for LmModelParams {
 #[cfg(test)]
 mod tests {
     use super::{LmModelParams, LmSplitMode};
+
+    #[test]
+    fn a_file_is_mapped_for_no_table_where_mapping_is_off() {
+        let params = LmModelParams::default();
+        assert!(params.use_mmap());
+        assert_eq!(params.params.lazy_mode, anet_lm_sys::LM_LAZY_MODE_OFF);
+        assert!(params.with_use_mlock(true).use_mmap());
+    }
     use std::pin::pin;
 
     #[test]

@@ -1,6 +1,7 @@
 // This file contains functionality for training models using ANET.
 // It is not strictly needed vs. just vanilla ANET but it provides a more high-level interface for common needs such as datasets.
 // At the bottom of this file especially there are relatively high-level functions that are suitable use or adaptation in user code.
+//
 
 #pragma once
 

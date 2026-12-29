@@ -2,9 +2,8 @@
 
 #include "lm-memory-recurrent.h"
 
-llm_build_rwkv7_base::llm_build_rwkv7_base(const lm_model & model, const llm_graph_params & params) :
-    llm_graph_context(params),
-    model(model) {}
+llm_build_rwkv7_base::llm_build_rwkv7_base(const llm_graph_params & params) :
+    llm_graph_context(params) {}
 
 anet_tensor * llm_build_rwkv7_base::build_rwkv7_channel_mix(const lm_layer * layer,
                                                             anet_tensor *       cur,
@@ -65,7 +64,7 @@ anet_tensor * llm_build_rwkv7_base::build_rwkv7_time_mix(llm_graph_input_rs * in
 
     anet_tensor * r = build_lora_mm(layer.time_mix_receptance, xr);
     anet_tensor * w = anet_add(
-        ctx0, anet_mul_mat(ctx0, layer.time_mix_w2, anet_tanh(ctx0, anet_mul_mat(ctx0, layer.time_mix_w1, xw))),
+        ctx0, build_lora_mm(layer.time_mix_w2, anet_tanh(ctx0, build_lora_mm(layer.time_mix_w1, xw))),
         layer.time_mix_w0);
     w = anet_exp(ctx0, anet_scale(ctx0, anet_sigmoid(ctx0, w), -0.606531));
 
@@ -78,16 +77,16 @@ anet_tensor * llm_build_rwkv7_base::build_rwkv7_time_mix(llm_graph_input_rs * in
         v = anet_add(ctx0, v,
                      anet_mul(ctx0, anet_sub(ctx0, first_layer_value, v),
                               anet_sigmoid(ctx0, anet_add(ctx0,
-                                                          anet_mul_mat(ctx0, layer.time_mix_v2,
-                                                                       anet_mul_mat(ctx0, layer.time_mix_v1, xv)),
+                                                          build_lora_mm(layer.time_mix_v2,
+                                                                       build_lora_mm(layer.time_mix_v1, xv)),
                                                           layer.time_mix_v0))));
     }
     anet_tensor * g = nullptr;
     if (layer.time_mix_g1 && layer.time_mix_g2) {
-        g = anet_mul_mat(ctx0, layer.time_mix_g2, anet_sigmoid(ctx0, anet_mul_mat(ctx0, layer.time_mix_g1, xg)));
+        g = build_lora_mm(layer.time_mix_g2, anet_sigmoid(ctx0, build_lora_mm(layer.time_mix_g1, xg)));
     }
     anet_tensor * a = anet_sigmoid(
-        ctx0, anet_add(ctx0, anet_mul_mat(ctx0, layer.time_mix_a2, anet_mul_mat(ctx0, layer.time_mix_a1, xa)),
+        ctx0, anet_add(ctx0, build_lora_mm(layer.time_mix_a2, build_lora_mm(layer.time_mix_a1, xa)),
                        layer.time_mix_a0));
 
     anet_tensor * kk = anet_reshape_3d(ctx0, anet_mul(ctx0, k, layer.time_mix_k_k), head_size, head_count, n_tokens);

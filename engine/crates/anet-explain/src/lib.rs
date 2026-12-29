@@ -52,6 +52,8 @@ mod restored_cells_model_tests;
 mod restored_cells_tests;
 pub mod sampler_config;
 pub mod shared_steps;
+#[cfg(test)]
+mod step_division_tests;
 #[cfg(any(test, fuzzing))]
 mod small_model_file;
 #[cfg(test)]

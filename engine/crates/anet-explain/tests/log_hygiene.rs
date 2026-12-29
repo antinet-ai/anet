@@ -12,7 +12,7 @@ use anet_explain::sampler_config::SamplerConfig;
 use anet_explain::text_prompt::TextPrompt;
 use anet_explain::tool_conversation::{ToolChoice, ToolConversation};
 use anet_explain::{EngineBudget, TextCompletionRequest};
-use anet_lm::tool_format::{ToolAnswerReader, ToolFormat};
+use anet_lm::tool_format::ToolFormat;
 use anet_test_support::SignedModelSite;
 use serde_json::json;
 use std::io::Write;
@@ -129,7 +129,7 @@ fn text_prompts() -> [TextPrompt; 3] {
 /// An answer the format's reader refuses.
 fn refuse_an_answer() {
     let template = "{% for tool in tools %}{{ tool | tojson }}{% endfor %}{% for message in messages %}{{ message.content }}{% for call in message.tool_calls or [] %}<tool_call>\n{\"name\": \"{{ call.function.name }}\", \"arguments\": {{ call.function.arguments | tojson }}}\n</tool_call>{% endfor %}{% endfor %}";
-    let format = ToolFormat::new(template, "", "").unwrap();
+    let format = ToolFormat::new(template, "", "", None).unwrap();
     let mut conversation = tool_conversation();
     conversation.tools[0]["function"]["parameters"] = json!({ "type": "object" });
     let rendered = format
@@ -146,20 +146,14 @@ fn refuse_an_answer() {
             .to_string(),
         )
         .unwrap();
-    let rendered: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    let reader = ToolAnswerReader::new(
-        i32::try_from(rendered["format_id"].as_i64().unwrap()).unwrap(),
-        rendered["generation_prompt"].as_str().unwrap(),
-        rendered["parser"].as_str().unwrap(),
-    )
-    .unwrap();
+    let reader = rendered.reader;
     let answers = [
         format!("<tool_call>\n{{\"name\": \"{RESULT_MARKER}\", {RESULT_MARKER}"),
         format!("<tool_call>\n{RESULT_MARKER}\n</tool_call> {RESULT_MARKER}"),
     ];
     for answer in answers {
         for is_partial in [true, false] {
-            if let Err(error) = reader.read(&answer, is_partial) {
+            if let Err(error) = reader.read(&answer, &[], &[], is_partial) {
                 assert!(!error.to_string().contains(RESULT_MARKER));
             }
         }

@@ -92,7 +92,7 @@ fn an_answer_without_a_call_marker_is_left_alone() {
 /// TCL-16: a marker that ordinary text may hold starts nothing.
 #[test]
 fn only_control_and_user_defined_tokens_start_a_call() {
-    let format = OwnToolFormat::of(crate::tool_templates::MARKED_TEMPLATE, "<s>", "</s>")
+    let format = OwnToolFormat::of(crate::tool_templates::MARKED_TEMPLATE, "<s>", "</s>", None)
         .expect("a tool format");
     for (token_type, starts_calls) in [
         (CONTROL_TOKEN, true),
@@ -156,7 +156,7 @@ fn the_starts_of_a_model_file_are_control_or_user_defined_tokens() {
         .expect("the template is text");
     let thinking = ThinkingMarkers::of(&model).expect("a vocabulary");
     let format = ReasoningFormat::of(&model, &template, thinking).expect("a vocabulary");
-    let tools = OwnToolFormat::of(&template, "", "").expect("a tool format");
+    let tools = OwnToolFormat::of(&template, "", "", Some(&model)).expect("a tool format");
     let starts = CallStarts::of(&model, format, Some(&tools))
         .expect("a vocabulary")
         .expect("the format starts calls");

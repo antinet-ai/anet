@@ -335,7 +335,7 @@ impl ActiveRequest {
                 } else {
                     text.clone()
                 };
-                read_with_calls(reader, place, &written, text)?
+                read_with_calls(reader, place, selected.token, &written, text)?
             }
             None => NewlyRead {
                 text: match place {
@@ -369,7 +369,7 @@ impl ActiveRequest {
         let place = self.last_token_place?;
         let text = match &mut self.calls {
             Some(reader) => {
-                reader.push_written(&text);
+                reader.push_written(&text, None);
                 match place {
                     TokenPlace::Answer => reader.push_answer_text(&text, &text),
                     _ => text,
@@ -458,10 +458,11 @@ fn control_token_text(model: &LmModel, token: LmToken) -> Result<String, EmitErr
 pub(crate) fn read_with_calls(
     reader: &mut CallReader,
     place: TokenPlace,
+    token: LmToken,
     written: &str,
     text: String,
 ) -> Result<NewlyRead, EmitError> {
-    reader.push_written(written);
+    reader.push_written(written, Some(token));
     let certain_text = match place {
         TokenPlace::Reasoning => {
             return Ok(NewlyRead {

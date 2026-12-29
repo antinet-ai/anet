@@ -13,14 +13,26 @@ void lm_model_qwen3vl::load_arch_hparams(lm_model_loader & ml) {
     }
 }
 
-void lm_model_qwen3vl::load_arch_tensors(lm_model_loader &) {
+void lm_model_qwen3vl::load_arch_tensors(lm_model_loader & ml) {
     LM_LOAD_LOCALS;
+
+    // the output head can be smaller than the vocab (Qwen3-TTS codec head, Qwen3-ForcedAligner timestamp head)
+    int64_t n_vocab_out = n_vocab;
+    if (const anet_tensor * meta = ml.get_tensor_meta(tn(LLM_TENSOR_OUTPUT, "weight").str().c_str())) {
+        n_vocab_out = meta->ne[1];
+    } else if (arch == LLM_ARCH_QWEN3TTS) {
+        // [TAG_LM_N_VOCAB_OUT]
+        n_vocab_out = 3072;
+    }
+    if (n_vocab_out < 1 || n_vocab_out > n_vocab) {
+        throw std::runtime_error(format("tensor 'output.weight' has invalid head size %lld (vocab size %lld)", (long long) n_vocab_out, (long long) n_vocab));
+    }
 
     tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
 
     // output
     output_norm = create_tensor(tn(LLM_TENSOR_OUTPUT_NORM, "weight"), {n_embd}, 0);
-    output      = create_tensor(tn(LLM_TENSOR_OUTPUT,      "weight"), {n_embd, n_vocab}, TENSOR_NOT_REQUIRED);
+    output      = create_tensor(tn(LLM_TENSOR_OUTPUT,      "weight"), {n_embd, n_vocab_out}, TENSOR_NOT_REQUIRED);
     // if output is NULL, init from the input tok embed
     if (output == NULL) {
         output = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, TENSOR_DUPLICATED);
@@ -48,10 +60,10 @@ void lm_model_qwen3vl::load_arch_tensors(lm_model_loader &) {
 }
 
 std::unique_ptr<llm_graph_context> lm_model_qwen3vl::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+    return std::make_unique<graph>(params);
 }
 
-lm_model_qwen3vl::graph::graph(const lm_model & model, const llm_graph_params & params) : llm_graph_context(params) {
+lm_model_qwen3vl::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
     const size_t n_deepstack_layers = hparams.n_deepstack_layers;
 
     const int64_t n_embd      = hparams.n_embd;
@@ -65,9 +77,6 @@ lm_model_qwen3vl::graph::graph(const lm_model & model, const llm_graph_params & 
 
     inpL = build_inp_embd(model.tok_embd);
 
-    int sections[4];
-    std::copy(std::begin(hparams.rope_sections), std::begin(hparams.rope_sections) + 4, sections);
-
     // inp_pos - contains the positions
     anet_tensor * inp_pos = build_inp_pos();
 
@@ -76,6 +85,8 @@ lm_model_qwen3vl::graph::graph(const lm_model & model, const llm_graph_params & 
     anet_tensor * inp_out_ids = build_inp_out_ids();
 
     for (int il = 0; il < n_layer; ++il) {
+        res->t_layer_inp[il] = inpL;
+
         anet_tensor * inpSA = inpL;
 
         // norm
@@ -93,27 +104,19 @@ lm_model_qwen3vl::graph::graph(const lm_model & model, const llm_graph_params & 
             Qcur = build_norm(Qcur, model.layers[il].attn_q_norm, NULL, LLM_NORM_RMS, il);
             cb(Qcur, "Qcur_normed", il);
 
-            Qcur = anet_rope_multi(
-                    ctx0, Qcur, inp_pos, nullptr,
-                    n_rot, sections, rope_type, n_ctx_orig, freq_base, freq_scale,
-                    ext_factor, attn_factor, beta_fast, beta_slow
-                    );
+            Qcur = build_rope(Qcur, inp_pos, il);
 
             Kcur = build_norm(Kcur, model.layers[il].attn_k_norm, NULL, LLM_NORM_RMS, il);
             cb(Kcur, "Kcur_normed", il);
 
-            Kcur = anet_rope_multi(
-                    ctx0, Kcur, inp_pos, nullptr,
-                    n_rot, sections, rope_type, n_ctx_orig, freq_base, freq_scale,
-                    ext_factor, attn_factor, beta_fast, beta_slow
-                    );
+            Kcur = build_rope(Kcur, inp_pos, il);
 
             cb(Qcur, "Qcur", il);
             cb(Kcur, "Kcur", il);
             cb(Vcur, "Vcur", il);
 
             cur = build_attn(inp_attn,
-                    model.layers[il].wo, model.layers[il].wo_b, model.layers[il].wo_s,
+                    model.layers[il].wo, model.layers[il].wo_b,
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
         }
 
@@ -132,9 +135,9 @@ lm_model_qwen3vl::graph::graph(const lm_model & model, const llm_graph_params & 
         cb(cur, "ffn_norm", il);
 
         cur = build_ffn(cur,
-                model.layers[il].ffn_up,   NULL, NULL,
-                model.layers[il].ffn_gate, NULL, NULL,
-                model.layers[il].ffn_down, NULL, NULL,
+                model.layers[il].ffn_up,   NULL,
+                model.layers[il].ffn_gate, NULL,
+                model.layers[il].ffn_down, NULL,
                 NULL,
                 LLM_FFN_SILU, LLM_FFN_PAR, il);
         cb(cur, "ffn_out", il);
@@ -164,10 +167,26 @@ lm_model_qwen3vl::graph::graph(const lm_model & model, const llm_graph_params & 
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
+
+    int64_t n_vocab_in  = model.tok_embd->ne[1];
+    int64_t n_vocab_out = model.output->ne[1];
+    if (n_vocab_in > n_vocab_out) {
+        // case: output head smaller than vocab, see load_arch_tensors
+        ANET_ASSERT(model.output_norm);
+        int64_t pad = n_vocab_in - n_vocab_out;
+
+        // using this trick to get a scalar -inf tensor to pad the output
+        anet_tensor * neg_inf = anet_scale_bias(ctx0,
+                anet_view_1d(ctx0, model.output_norm, 1, 0),
+                0.0f, -INFINITY);
+        neg_inf = anet_repeat_4d(ctx0, neg_inf, pad, cur->ne[1], 1, 1);
+        cur = anet_concat(ctx0, neg_inf, cur, 0); // [padded .. n_vocab_out, n_stream]
+
+    } else if (n_vocab_in < n_vocab_out) {
+        ANET_ABORT("invalid case");
+    }
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-
-    anet_build_forward_expand(gf, cur);
 }

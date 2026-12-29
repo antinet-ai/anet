@@ -1,7 +1,10 @@
 #import "anet-metal-device.h"
+#import "anet-metal-fusion.h"
 
 #import "anet-impl.h"
 #import "anet-backend-impl.h"
+#import "anet-metal-impl.h"
+#import "anet-metal-common.h"
 
 #include <Foundation/Foundation.h>
 
@@ -24,6 +27,12 @@
 // overload of MTLGPUFamilyMetalX (not available in some environments)
 static const NSInteger MTLGPUFamilyMetal3_ANET = 5001;
 static const NSInteger MTLGPUFamilyMetal4_ANET = 5002;
+
+// overload of MTLGPUFamilyAppleX (not available in some environments)
+static const NSInteger MTLGPUFamilyApple10_ANET = 1010;
+
+// MTLLanguageVersion4_0 is not present in older SDKs
+static const NSUInteger MTLLanguageVersion4_0_ANET = 4 << 16;
 
 #if !ANET_METAL_EMBED_LIBRARY
 // Here to assist with NSBundle Path Hack
@@ -94,8 +103,85 @@ int anet_metal_pipeline_max_theads_per_threadgroup(struct anet_metal_pipeline_wi
     return pipeline.pipeline->obj.maxTotalThreadsPerThreadgroup;
 }
 
+//
+// MTLLibrary collection (one library per op-source, compiled separately)
+//
+
+// Single source of truth for the per-kind metal libraries. The order here
+// defines the enum values and every per-kind table below, so adding a library
+// is a one-line change here (plus adding its source to CMakeLists.txt).
+//   X(suffix, name): name is both the kernels/<name>.metal basename and the
+//   anet_metallib_<name>_{start,end} embed-symbol stem.
+#define ANET_METAL_LIBS \
+    X(FA_AUX,          fa_aux)         \
+    X(FA_F8_E4M3,      fa_f8_e4m3)     \
+    X(FA_F16,          fa_f16)         \
+    X(FA_F32,          fa_f32)         \
+    X(FA_Q4_0,         fa_q4_0)        \
+    X(FA_Q4_1,         fa_q4_1)        \
+    X(FA_Q5_0,         fa_q5_0)        \
+    X(FA_Q5_1,         fa_q5_1)        \
+    X(FA_Q8_0,         fa_q8_0)        \
+    X(FA_TENSOR,       fa_tensor)      \
+    X(FA_VEC_F8_E4M3,  fa_vec_f8_e4m3) \
+    X(FA_VEC_F16,      fa_vec_f16)     \
+    X(FA_VEC_F32,      fa_vec_f32)     \
+    X(FA_VEC_Q4_0,     fa_vec_q4_0)    \
+    X(FA_VEC_Q4_1,     fa_vec_q4_1)    \
+    X(FA_VEC_Q5_0,     fa_vec_q5_0)    \
+    X(FA_VEC_Q5_1,     fa_vec_q5_1)    \
+    X(FA_VEC_Q8_0,     fa_vec_q8_0)    \
+    X(MUL_MV,          mul_mv)         \
+    X(MUL_MV_MMA,      mul_mv_mma)     \
+    X(MUL_MM,          mul_mm)         \
+    X(MUL_MM_TENSOR,   mul_mm_tensor)  \
+    X(QUANTIZE,        quantize)       \
+    X(SOFTMAX,         softmax)        \
+    X(NORM,            norm)           \
+    X(UNARY,           unary)          \
+    X(BINBCAST,        binbcast)       \
+    X(REDUCE,          reduce)         \
+    X(TRI,             tri)            \
+    X(SSM,             ssm)            \
+    X(WKV,             wkv)            \
+    X(GATED_DELTA_NET, gated_delta_net)\
+    X(SOLVE_TRI,       solve_tri)      \
+    X(ROPE,            rope)           \
+    X(CONV,            conv)           \
+    X(UPSCALE,         upscale)        \
+    X(ARGSORT,         argsort)        \
+    X(POOL,            pool)           \
+    X(MISC,            misc)
+
+enum anet_metal_lib_kind {
+#define X(e, s) ANET_METAL_LIB_##e,
+    ANET_METAL_LIBS
+#undef X
+    ANET_METAL_LIB_COUNT,
+};
+
+static const char * const k_lib_names[ANET_METAL_LIB_COUNT] = {
+#define X(e, s) [ANET_METAL_LIB_##e] = #s,
+    ANET_METAL_LIBS
+#undef X
+};
+
 struct anet_metal_library {
-    id<MTLLibrary> obj;
+    // Per-kind compiled libraries. When single_library is true, the whole library
+    // (e.g. a pre-compiled default.metallib or a from-source build) lives at
+    // objs[0] and the remaining slots are nil.
+    id<MTLLibrary> objs[ANET_METAL_LIB_COUNT];
+    bool single_library; // true: combined library at objs[0]; false: per-kind libs in objs[*]
+
+    // Routing table: kernel function name -> objs[] index, populated from each
+    // compiled library's -[MTLLibrary functionNames]. The actual compiled
+    // libraries are the single source of truth for which library owns a kernel,
+    // so adding kernels later requires no manual routing maintenance.
+    // nil in single_library mode (everything resolves to objs[0]).
+    NSMutableDictionary<NSString *, NSNumber *> * fn_to_lib;
+
+    // kernels from a second metallib, resolved ahead of the combined library
+    NSSet<NSString *> * override_fns;
 
     anet_metal_device_t dev;
     anet_metal_pipelines_t pipelines; // cache of compiled pipelines
@@ -103,160 +189,422 @@ struct anet_metal_library {
     NSLock * lock;
 };
 
-anet_metal_library_t anet_metal_library_init(anet_metal_device_t dev) {
-    id<MTLLibrary> library = nil;
-    id<MTLDevice> device = anet_metal_device_get_obj(dev);
-
-    // load library
-    //
-    // - first check if the library is embedded
-    // - then check if the library is in the bundle
-    // - if not found, load the source and compile it
-    // - if that fails, return NULL
-    //
-    // TODO: move to a function
-    {
-        const int64_t t_start = anet_time_us();
-
-        NSError * error = nil;
-        NSString * src = nil;
-
-#if ANET_METAL_EMBED_LIBRARY
-        ANET_LOG_INFO("%s: using embedded metal library\n", __func__);
-
-        extern const char anet_metallib_start[];
-        extern const char anet_metallib_end[];
-
-        src = [[NSString alloc] initWithBytes:anet_metallib_start length:(anet_metallib_end-anet_metallib_start) encoding:NSUTF8StringEncoding];
-#else
-
-#ifdef SWIFT_PACKAGE
-        NSBundle * bundle = SWIFTPM_MODULE_BUNDLE;
-#else
-        NSBundle * bundle = [NSBundle bundleForClass:[ANETMetalClass class]];
-#endif
-
-        NSString * path_lib = [bundle pathForResource:@"default" ofType:@"metallib"];
-        if (path_lib == nil) {
-            // Try to find the resource in the directory where the current binary located.
-            NSString * bin_cur = [[NSProcessInfo processInfo] arguments][0];
-            NSString * bin_dir = [bin_cur stringByDeletingLastPathComponent];
-
-            NSString * path_lib_default = [NSString pathWithComponents:@[bin_dir, @"default.metallib"]];
-            if ([[NSFileManager defaultManager] isReadableFileAtPath:path_lib_default]) {
-                ANET_LOG_INFO("%s: found '%s'\n", __func__, [path_lib_default UTF8String]);
-
-                NSDictionary * atts = [[NSFileManager defaultManager] attributesOfItemAtPath:path_lib_default error:&error];
-                if (atts && atts[NSFileType] == NSFileTypeSymbolicLink) {
-                    // Optionally, if this is a symlink, try to resolve it.
-                    path_lib_default = [[NSFileManager defaultManager] destinationOfSymbolicLinkAtPath:path_lib_default error:&error];
-                    if (path_lib_default && [path_lib_default length] > 0 && ![[path_lib_default substringToIndex:1] isEqualToString:@"/"]) {
-                        // It is a relative path, adding the binary directory as directory prefix.
-                        path_lib_default = [NSString pathWithComponents:@[bin_dir, path_lib_default]];
-                    }
-                    if (!path_lib_default || ![[NSFileManager defaultManager] isReadableFileAtPath:path_lib_default]) {
-                        // Link to the resource could not be resolved.
-                        path_lib_default = nil;
-                    } else {
-                        ANET_LOG_INFO("%s: symlink resolved '%s'\n", __func__, [path_lib_default UTF8String]);
-                    }
-                }
-            } else {
-                // The resource couldn't be found in the binary's directory.
-                path_lib_default = nil;
-            }
-
-            path_lib = path_lib_default;
-        }
-
-        if (path_lib != nil) {
-            // pre-compiled library found
-            NSURL * libURL = [NSURL fileURLWithPath:path_lib];
-            ANET_LOG_INFO("%s: loading '%s'\n", __func__, [path_lib UTF8String]);
-
-            library = [device newLibraryWithURL:libURL error:&error];
-            if (error) {
-                ANET_LOG_ERROR("%s: error: %s\n", __func__, [[error description] UTF8String]);
-                return nil;
-            }
-        } else {
-            ANET_LOG_INFO("%s: default.metallib not found, loading from source\n", __func__);
-
-            NSString * path_source;
-            NSString * path_resource = [[NSProcessInfo processInfo].environment objectForKey:@"ANET_METAL_PATH_RESOURCES"];
-
-            ANET_LOG_INFO("%s: ANET_METAL_PATH_RESOURCES = %s\n", __func__, path_resource ? [path_resource UTF8String] : "nil");
-
-            if (path_resource) {
-                path_source = [path_resource stringByAppendingPathComponent:@"anet-metal.metal"];
-            } else {
-                path_source = [bundle pathForResource:@"anet-metal" ofType:@"metal"];
-            }
-
-            if (path_source == nil) {
-                ANET_LOG_WARN("%s: error: could not use bundle path to find anet-metal.metal, falling back to trying cwd\n", __func__);
-                path_source = @"anet-metal.metal";
-            }
-
-            ANET_LOG_INFO("%s: loading '%s'\n", __func__, [path_source UTF8String]);
-
-            src = [NSString stringWithContentsOfFile:path_source encoding:NSUTF8StringEncoding error:&error];
-            if (error) {
-                ANET_LOG_ERROR("%s: error: %s\n", __func__, [[error description] UTF8String]);
-                return nil;
+// Build the fn_to_lib routing table by querying each compiled library's public
+// function names. Call once after all per-kind libraries have been compiled.
+static void anet_metal_library_build_index(anet_metal_library_t lib) {
+    @autoreleasepool {
+        NSMutableDictionary<NSString *, NSNumber *> * index = [[NSMutableDictionary alloc] init];
+        for (int kind = 0; kind < ANET_METAL_LIB_COUNT; ++kind) {
+            for (NSString * fname in [lib->objs[kind] functionNames]) {
+                index[fname] = @(kind);
             }
         }
-#endif
+        lib->fn_to_lib = index;
+    }
+}
 
-        if (!library) {
-            @autoreleasepool {
-                // dictionary of preprocessor macros
-                NSMutableDictionary * prep = [NSMutableDictionary dictionary];
+// note: defined below, after struct anet_metal_device
+static void anet_metal_device_disable_tensor(anet_metal_device_t dev);
 
-                if (anet_metal_device_get_props(dev)->has_bfloat) {
-                    [prep setObject:@"1" forKey:@"ANET_METAL_HAS_BF16"];
-                }
-
-                if (anet_metal_device_get_props(dev)->has_tensor) {
-                    [prep setObject:@"1" forKey:@"ANET_METAL_HAS_TENSOR"];
-                }
-
-#if ANET_METAL_EMBED_LIBRARY
-                [prep setObject:@"1" forKey:@"ANET_METAL_EMBED_LIBRARY"];
-#endif
-
-                MTLCompileOptions * options = [MTLCompileOptions new];
-                options.preprocessorMacros = prep;
-
-                //[options setFastMathEnabled:false];
-
-                library = [device newLibraryWithSource:src options:options error:&error];
-                if (error) {
-                    ANET_LOG_ERROR("%s: error: %s\n", __func__, [[error description] UTF8String]);
-                    return nil;
-                }
-
-#if !__has_feature(objc_arc)
-                [options release];
-#endif
-            }
-        }
-
-#if ANET_METAL_EMBED_LIBRARY
-        [src release];
-#endif // ANET_METAL_EMBED_LIBRARY
-
-        ANET_LOG_INFO("%s: loaded in %.3f sec\n", __func__, (anet_time_us() - t_start) / 1e6);
+// the tensor API headers are exposed to the shader compiler only at Metal language version 4.0
+static void anet_metal_compile_options_set_lang(MTLCompileOptions * options, bool has_tensor) {
+    if (!has_tensor) {
+        return;
     }
 
-    anet_metal_library_t res = calloc(1, sizeof(struct anet_metal_library));
+    options.languageVersion = (MTLLanguageVersion) MTLLanguageVersion4_0_ANET;
+}
 
-    res->obj       = library;
+// Parse a `#include "name"` line. Returns the quoted name in *include_name on
+// success. Whitespace-tolerant; ignores `#include <...>` (system headers).
+static bool anet_metal_library_parse_quoted_include(NSString * line, NSString ** include_name) {
+    NSScanner * scanner = [NSScanner scannerWithString:line];
+    scanner.charactersToBeSkipped = [NSCharacterSet whitespaceCharacterSet];
+
+    if (![scanner scanString:@"#" intoString:NULL] ||
+        ![scanner scanString:@"include" intoString:NULL] ||
+        ![scanner scanString:@"\"" intoString:NULL]) {
+        return false;
+    }
+
+    NSString * name = nil;
+    if (![scanner scanUpToString:@"\"" intoString:&name]) {
+        return false;
+    }
+
+    if (include_name) {
+        *include_name = name;
+    }
+    return true;
+}
+
+// Recursively inline `#include "name"` directives. System includes (<...>),
+// `#if/#else/#endif`, and other preprocessor lines are passed through to the
+// Metal compiler unchanged. `#pragma once` is dropped since `seen` already
+// guards against double-inclusion.
+static bool anet_metal_library_flatten_file(NSMutableString * dst, NSString * path,
+                                            NSArray<NSString *> * search_paths,
+                                            NSMutableSet<NSString *> * seen, NSError ** error) {
+    NSString * key = [path stringByStandardizingPath];
+    if ([seen containsObject:key]) {
+        return true;
+    }
+    [seen addObject:key];
+
+    NSString * src = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:error];
+    if (!src) {
+        return false;
+    }
+
+    NSFileManager * fm = [NSFileManager defaultManager];
+    for (NSString * line in [src componentsSeparatedByString:@"\n"]) {
+        NSString * trimmed = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if ([trimmed isEqualToString:@"#pragma once"]) {
+            continue;
+        }
+
+        NSString * include_name = nil;
+        if (anet_metal_library_parse_quoted_include(line, &include_name)) {
+            NSString * resolved = nil;
+            for (NSString * dir in search_paths) {
+                NSString * candidate = [dir stringByAppendingPathComponent:include_name];
+                if ([fm isReadableFileAtPath:candidate]) {
+                    resolved = candidate;
+                    break;
+                }
+            }
+            if (!resolved) {
+                if (error) {
+                    NSString * msg = [NSString stringWithFormat:@"could not resolve include \"%@\" from '%@'", include_name, path];
+                    *error = [NSError errorWithDomain:@"anet-metal-source-flatten" code:1
+                                             userInfo:@{NSLocalizedDescriptionKey: msg}];
+                }
+                return false;
+            }
+            if (!anet_metal_library_flatten_file(dst, resolved, search_paths, seen, error)) {
+                return false;
+            }
+            continue;
+        }
+
+        [dst appendString:line];
+        [dst appendString:@"\n"];
+    }
+
+    return true;
+}
+
+static NSString * anet_metal_library_flatten_source(NSString * path_source, NSError ** error) {
+    // Search paths cover both runtime layout (build/bin/kernels + build/bin)
+    // and source-tree layout (anet/src/anet-metal/kernels + anet/src/anet-metal + anet/src).
+    NSString * path_kernels = [path_source stringByDeletingLastPathComponent];
+    NSString * path_base    = [path_kernels stringByDeletingLastPathComponent];
+    NSArray<NSString *> * search_paths = @[
+        path_kernels,
+        path_base,
+        [path_base stringByDeletingLastPathComponent],
+    ];
+
+    NSMutableString * src = [[NSMutableString alloc] init];
+    NSMutableSet<NSString *> * seen = [NSMutableSet set];
+
+    if (!anet_metal_library_flatten_file(src, path_source, search_paths, seen, error)) {
+        [src release];
+        return nil;
+    }
+    return src;
+}
+
+// Compile all per-kind libraries in parallel. `source_for_kind` returns the MSL
+// source for a kind (the helper takes ownership and releases it), or nil with
+// *err set on failure. On success the objs[] slots are populated and the routing
+// index is built; on any failure every error is logged and false is returned
+// (the caller is responsible for freeing `res`).
+static bool anet_metal_library_compile_all(
+        anet_metal_library_t res,
+        id<MTLDevice> device,
+        NSDictionary * prep,
+        NSString * (^source_for_kind)(int kind, NSError ** err),
+        const char * origin) {
+    const int64_t t_start = anet_time_us();
+
+    int64_t  * t_per_lib   = calloc(ANET_METAL_LIB_COUNT, sizeof(int64_t));
+    NSError ** err_per_lib = calloc(ANET_METAL_LIB_COUNT, sizeof(NSError *));
+    __block atomic_bool any_failure = false;
+
+    dispatch_group_t group = dispatch_group_create();
+    dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+
+    for (int kind = 0; kind < ANET_METAL_LIB_COUNT; ++kind) {
+        dispatch_group_async(group, queue, ^{
+
+            const int64_t t0 = anet_time_us();
+
+            NSError * error = nil;
+
+            NSString * src = source_for_kind(kind, &error);
+            if (!src) {
+                err_per_lib[kind] = [error retain];
+                atomic_store(&any_failure, true);
+                return;
+            }
+
+            id<MTLLibrary> lib = nil;
+
+            @autoreleasepool {
+                MTLCompileOptions * options = [MTLCompileOptions new];
+                options.preprocessorMacros = prep;
+                anet_metal_compile_options_set_lang(options, anet_metal_device_get_props(res->dev)->has_tensor);
+
+                lib = [device newLibraryWithSource:src options:options error:&error];
+
+                [options release];
+
+                // retain the error before the autorelease pool drains it
+                if (!lib) {
+                    err_per_lib[kind] = [error retain];
+                }
+            }
+
+            [src release];
+
+            t_per_lib[kind] = anet_time_us() - t0;
+
+            if (!lib) {
+                atomic_store(&any_failure, true);
+                return;
+            }
+
+            res->objs[kind] = lib;
+        });
+    }
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    dispatch_release(group);
+
+    const bool ok = !atomic_load(&any_failure);
+
+    if (ok) {
+        const int64_t t_total = anet_time_us() - t_start;
+        int64_t t_max = 0;
+        for (int kind = 0; kind < ANET_METAL_LIB_COUNT; ++kind) {
+            ANET_LOG_DEBUG("%s: compiled '%s' library in %.3f sec\n",
+                           __func__, k_lib_names[kind], t_per_lib[kind] / 1e6);
+            if (t_per_lib[kind] > t_max) t_max = t_per_lib[kind];
+        }
+        ANET_LOG_INFO("%s: loaded %d libraries from %s in %.3f sec (max single = %.3f sec)\n",
+                      __func__, ANET_METAL_LIB_COUNT, origin, t_total / 1e6, t_max / 1e6);
+
+        anet_metal_library_build_index(res);
+    } else {
+        for (int kind = 0; kind < ANET_METAL_LIB_COUNT; ++kind) {
+            if (err_per_lib[kind]) {
+                ANET_LOG_ERROR("%s: failed to build '%s' library: %s\n", __func__,
+                               k_lib_names[kind], [[err_per_lib[kind] description] UTF8String]);
+                [err_per_lib[kind] release];
+            }
+        }
+    }
+
+    free(err_per_lib);
+    free(t_per_lib);
+
+    return ok;
+}
+
+// look for <name>.metallib as a bundle resource, then next to the running binary
+static NSString * anet_metal_find_metallib(NSBundle * bundle, NSString * name) {
+    NSError * error = nil;
+
+    NSString * path_lib = [bundle pathForResource:name ofType:@"metallib"];
+    if (path_lib == nil) {
+        // Try to find the resource in the directory where the current binary located.
+        NSString * bin_cur = [[NSProcessInfo processInfo] arguments][0];
+        NSString * bin_dir = [bin_cur stringByDeletingLastPathComponent];
+
+        NSString * path_lib_default = [NSString pathWithComponents:@[bin_dir, [name stringByAppendingPathExtension:@"metallib"]]];
+        if ([[NSFileManager defaultManager] isReadableFileAtPath:path_lib_default]) {
+            ANET_LOG_INFO("%s: found '%s'\n", __func__, [path_lib_default UTF8String]);
+
+            NSDictionary * atts = [[NSFileManager defaultManager] attributesOfItemAtPath:path_lib_default error:&error];
+            if (atts && atts[NSFileType] == NSFileTypeSymbolicLink) {
+                // Optionally, if this is a symlink, try to resolve it.
+                path_lib_default = [[NSFileManager defaultManager] destinationOfSymbolicLinkAtPath:path_lib_default error:&error];
+                if (path_lib_default && [path_lib_default length] > 0 && ![[path_lib_default substringToIndex:1] isEqualToString:@"/"]) {
+                    // It is a relative path, adding the binary directory as directory prefix.
+                    path_lib_default = [NSString pathWithComponents:@[bin_dir, path_lib_default]];
+                }
+                if (!path_lib_default || ![[NSFileManager defaultManager] isReadableFileAtPath:path_lib_default]) {
+                    // Link to the resource could not be resolved.
+                    path_lib_default = nil;
+                } else {
+                    ANET_LOG_INFO("%s: symlink resolved '%s'\n", __func__, [path_lib_default UTF8String]);
+                }
+            }
+        } else {
+            // The resource couldn't be found in the binary's directory.
+            path_lib_default = nil;
+        }
+
+        path_lib = path_lib_default;
+    }
+
+    return path_lib;
+}
+
+anet_metal_library_t anet_metal_library_init(anet_metal_device_t dev) {
+    id<MTLDevice> device = anet_metal_device_get_obj(dev);
+
+    anet_metal_library_t res = calloc(1, sizeof(struct anet_metal_library));
     res->dev       = dev;
     res->pipelines = anet_metal_pipelines_init();
     res->lock      = [NSLock new];
 
+    // shared MTLCompileOptions preprocessor macros (matches the build-time defines)
+    NSMutableDictionary * prep = [NSMutableDictionary dictionary];
+    if (anet_metal_device_get_props(dev)->has_bfloat) {
+        [prep setObject:@"1" forKey:@"ANET_METAL_HAS_BF16"];
+    }
+    if (anet_metal_device_get_props(dev)->has_tensor) {
+        [prep setObject:@"1" forKey:@"ANET_METAL_HAS_TENSOR"];
+    }
+#if ANET_METAL_EMBED_LIBRARY
+    [prep setObject:@"1" forKey:@"ANET_METAL_EMBED_LIBRARY"];
+#endif
+
+#if ANET_METAL_EMBED_LIBRARY
+    ANET_LOG_INFO("%s: using embedded metal library\n", __func__);
+
+    // start/end symbols emitted by CMake (see CMakeLists.txt), one pair per kind
+#define X(e, s) extern const char anet_metallib_##s##_start[]; extern const char anet_metallib_##s##_end[];
+    ANET_METAL_LIBS
+#undef X
+
+    static const char * const lib_start[ANET_METAL_LIB_COUNT] = {
+#define X(e, s) [ANET_METAL_LIB_##e] = anet_metallib_##s##_start,
+    ANET_METAL_LIBS
+#undef X
+    };
+    static const char * const lib_end[ANET_METAL_LIB_COUNT] = {
+#define X(e, s) [ANET_METAL_LIB_##e] = anet_metallib_##s##_end,
+    ANET_METAL_LIBS
+#undef X
+    };
+
+    const bool ok = anet_metal_library_compile_all(res, device, prep,
+        ^NSString * (int kind, NSError ** err) {
+            (void) err;
+            return [[NSString alloc] initWithBytes:lib_start[kind]
+                                            length:(lib_end[kind] - lib_start[kind])
+                                          encoding:NSUTF8StringEncoding];
+        }, "embedded data");
+
+    if (!ok) {
+        anet_metal_library_free(res);
+        return NULL;
+    }
+
     return res;
+#else
+#ifdef SWIFT_PACKAGE
+    NSBundle * bundle = SWIFTPM_MODULE_BUNDLE;
+#else
+    NSBundle * bundle = [NSBundle bundleForClass:[ANETMetalClass class]];
+#endif
+
+    const int64_t t_start = anet_time_us();
+
+    NSError * error = nil;
+    NSString * path_lib = anet_metal_find_metallib(bundle, @"default");
+
+    if (path_lib != nil) {
+        // pre-compiled library found: a single combined default.metallib
+        NSURL * libURL = [NSURL fileURLWithPath:path_lib];
+        ANET_LOG_INFO("%s: loading '%s'\n", __func__, [path_lib UTF8String]);
+
+        res->objs[0]        = [device newLibraryWithURL:libURL error:&error];
+        res->single_library = true;
+        if (!res->objs[0]) {
+            ANET_LOG_ERROR("%s: error: %s\n", __func__, [[error description] UTF8String]);
+            anet_metal_library_free(res);
+            return NULL;
+        }
+
+        // the tensor API kernels are built into a separate metallib
+        if (anet_metal_device_get_props(dev)->has_tensor) {
+            NSString * path_mm = anet_metal_find_metallib(bundle, @"anet-tensor");
+
+            id<MTLLibrary> lib_mm = nil;
+            if (path_mm != nil) {
+                lib_mm = [device newLibraryWithURL:[NSURL fileURLWithPath:path_mm] error:&error];
+                if (!lib_mm && error) {
+                    ANET_LOG_ERROR("%s: %s\n", __func__, [[error description] UTF8String]);
+                }
+            }
+
+            if (lib_mm) {
+                ANET_LOG_INFO("%s: loaded '%s'\n", __func__, [path_mm UTF8String]);
+
+                res->objs[ANET_METAL_LIB_MUL_MM] = [lib_mm retain];
+                res->override_fns                = [[NSSet setWithArray:[lib_mm functionNames]] retain];
+            } else {
+                ANET_LOG_INFO("%s: anet-tensor.metallib not found - disabling the tensor API\n", __func__);
+
+                anet_metal_device_disable_tensor(dev);
+            }
+        }
+
+        ANET_LOG_INFO("%s: loaded in %.3f sec\n", __func__, (anet_time_us() - t_start) / 1e6);
+        return res;
+    }
+
+    // no pre-compiled metallib: fall back to compiling each kernel source separately
+    ANET_LOG_INFO("%s: default.metallib not found, loading kernel sources\n", __func__);
+
+    NSString * path_resource = [[NSProcessInfo processInfo].environment objectForKey:@"ANET_METAL_PATH_RESOURCES"];
+    if (path_resource) {
+        ANET_LOG_INFO("%s: ANET_METAL_PATH_RESOURCES = %s\n", __func__, [path_resource UTF8String]);
+    }
+
+    // resolve each kind's source path up front (file lookup/logging stays on the calling thread)
+    NSString ** path_per_kind = calloc(ANET_METAL_LIB_COUNT, sizeof(NSString *));
+    for (int kind = 0; kind < ANET_METAL_LIB_COUNT; ++kind) {
+        NSString * rel = [NSString stringWithFormat:@"kernels/%s.metal", k_lib_names[kind]];
+
+        NSString * path_source = nil;
+        if (path_resource) {
+            path_source = [path_resource stringByAppendingPathComponent:rel];
+        } else {
+            NSString * stem = [NSString stringWithFormat:@"kernels/%s", k_lib_names[kind]];
+            path_source = [bundle pathForResource:stem ofType:@"metal"];
+        }
+
+        if (path_source == nil || ![[NSFileManager defaultManager] isReadableFileAtPath:path_source]) {
+            ANET_LOG_WARN("%s: could not locate %s in bundle, falling back to cwd\n", __func__, [rel UTF8String]);
+            path_source = rel;
+        }
+
+        ANET_LOG_DEBUG("%s: loading '%s'\n", __func__, [path_source UTF8String]);
+
+        path_per_kind[kind] = [path_source retain];
+    }
+
+    const bool ok = anet_metal_library_compile_all(res, device, prep,
+        ^NSString * (int kind, NSError ** err) {
+            return anet_metal_library_flatten_source(path_per_kind[kind], err);
+        }, "source");
+
+    for (int kind = 0; kind < ANET_METAL_LIB_COUNT; ++kind) {
+        [path_per_kind[kind] release];
+    }
+    free(path_per_kind);
+
+    if (!ok) {
+        anet_metal_library_free(res);
+        return NULL;
+    }
+
+    return res;
+#endif
 }
 
 anet_metal_library_t anet_metal_library_init_from_source(anet_metal_device_t dev, const char * source, bool verbose) {
@@ -284,6 +632,7 @@ anet_metal_library_t anet_metal_library_init_from_source(anet_metal_device_t dev
 
         MTLCompileOptions * options = [MTLCompileOptions new];
         options.preprocessorMacros = prep;
+        anet_metal_compile_options_set_lang(options, anet_metal_device_get_props(dev)->has_tensor);
 
         library = [device newLibraryWithSource:src options:options error:&error];
         if (error) {
@@ -318,10 +667,11 @@ anet_metal_library_t anet_metal_library_init_from_source(anet_metal_device_t dev
         return NULL;
     }
 
-    res->obj       = library;
-    res->dev       = dev;
-    res->pipelines = anet_metal_pipelines_init();
-    res->lock      = [NSLock new];
+    res->objs[0]        = library;
+    res->single_library = true;
+    res->dev            = dev;
+    res->pipelines      = anet_metal_pipelines_init();
+    res->lock           = [NSLock new];
 
     return res;
 }
@@ -331,8 +681,18 @@ void anet_metal_library_free(anet_metal_library_t lib) {
         return;
     }
 
-    if (lib->obj) {
-        [lib->obj release];
+    for (int kind = 0; kind < ANET_METAL_LIB_COUNT; ++kind) {
+        if (lib->objs[kind]) {
+            [lib->objs[kind] release];
+        }
+    }
+
+    if (lib->fn_to_lib) {
+        [lib->fn_to_lib release];
+    }
+
+    if (lib->override_fns) {
+        [lib->override_fns release];
     }
 
     anet_metal_pipelines_free(lib->pipelines);
@@ -393,11 +753,30 @@ struct anet_metal_pipeline_with_params anet_metal_library_compile_pipeline(anet_
 
         ANET_LOG_DEBUG("%s: compiling pipeline: base = '%s', name = '%s'\n", __func__, base, name);
 
+        // route to the library that actually defines this kernel; fn_to_lib is
+        // built from -[MTLLibrary functionNames] so it's always in sync
+        int lib_idx = 0;
+        if (lib->override_fns && [lib->override_fns containsObject:base_func]) {
+            lib_idx = ANET_METAL_LIB_MUL_MM;
+        } else if (!lib->single_library) {
+            NSNumber * idx = lib->fn_to_lib[base_func];
+            if (!idx) {
+                [lib->lock unlock];
+
+                ANET_LOG_ERROR("%s: kernel not found in any metal library: base = '%s', name = '%s'\n", __func__, base, name);
+
+                return res;
+            }
+            lib_idx = [idx intValue];
+        }
+
+        id<MTLLibrary> mtl_lib = lib->objs[lib_idx];
+
         id<MTLFunction> mtl_function;
         if (!cv) {
-            mtl_function = [lib->obj newFunctionWithName:base_func];
+            mtl_function = [mtl_lib newFunctionWithName:base_func];
         } else {
-            mtl_function = [lib->obj newFunctionWithName:base_func constantValues:cv->obj error:&error];
+            mtl_function = [mtl_lib newFunctionWithName:base_func constantValues:cv->obj error:&error];
         }
         if (!mtl_function) {
             [lib->lock unlock];
@@ -482,7 +861,9 @@ void anet_metal_encoder_free(anet_metal_encoder_t encoder) {
 }
 
 void anet_metal_encoder_debug_group_push(anet_metal_encoder_t encoder, const char * name) {
-    [encoder->obj pushDebugGroup:[NSString stringWithCString:name encoding:NSUTF8StringEncoding]];
+    @autoreleasepool {
+        [encoder->obj pushDebugGroup:[NSString stringWithCString:name encoding:NSUTF8StringEncoding]];
+    }
 }
 
 void anet_metal_encoder_debug_group_pop (anet_metal_encoder_t encoder) {
@@ -490,6 +871,10 @@ void anet_metal_encoder_debug_group_pop (anet_metal_encoder_t encoder) {
 }
 
 void anet_metal_encoder_set_pipeline(anet_metal_encoder_t encoder, struct anet_metal_pipeline_with_params pipeline) {
+    if (!pipeline.pipeline) {
+        ANET_ABORT("%s: nil Metal pipeline (missing kernel; see compile_pipeline log above)\n", __func__);
+    }
+
     [encoder->obj setComputePipelineState:pipeline.pipeline->obj];
 }
 
@@ -502,6 +887,9 @@ void anet_metal_encoder_set_buffer(anet_metal_encoder_t encoder, struct anet_met
 }
 
 void anet_metal_encoder_set_threadgroup_memory_size(anet_metal_encoder_t encoder, size_t size, int idx) {
+    // ref: https://developer.apple.com/documentation/metal/mtlcomputecommandencoder/setthreadgroupmemorylength(_:index:)
+    ANET_ASSERT(size % 16 == 0);
+
     [encoder->obj setThreadgroupMemoryLength:size atIndex:idx];
 }
 
@@ -529,6 +917,9 @@ struct anet_metal_device {
     anet_metal_library_t library;
 
     struct anet_metal_device_props props;
+
+    // shared fusion debugging context
+    struct anet_metal_fusion_info * finfo;
 
     // virtual address for GPU memory allocations
     atomic_uintptr_t addr_virt;
@@ -664,6 +1055,35 @@ void anet_metal_rsets_free(anet_metal_rsets_t rsets) {
     free(rsets);
 }
 
+static const struct {
+    const char *              name;
+    const char *              token;
+    enum anet_metal_device_id id;
+} k_metal_devices[] = {
+#define DEV(name, id) { name, #id, id }
+    DEV("M1",       ANET_METAL_DEVICE_M1),
+    DEV("M1 Pro",   ANET_METAL_DEVICE_M1_PRO),
+    DEV("M1 Max",   ANET_METAL_DEVICE_M1_MAX),
+    DEV("M1 Ultra", ANET_METAL_DEVICE_M1_ULTRA),
+    DEV("M2",       ANET_METAL_DEVICE_M2),
+    DEV("M2 Pro",   ANET_METAL_DEVICE_M2_PRO),
+    DEV("M2 Max",   ANET_METAL_DEVICE_M2_MAX),
+    DEV("M2 Ultra", ANET_METAL_DEVICE_M2_ULTRA),
+    DEV("M3",       ANET_METAL_DEVICE_M3),
+    DEV("M3 Pro",   ANET_METAL_DEVICE_M3_PRO),
+    DEV("M3 Max",   ANET_METAL_DEVICE_M3_MAX),
+    DEV("M3 Ultra", ANET_METAL_DEVICE_M3_ULTRA),
+    DEV("M4",       ANET_METAL_DEVICE_M4),
+    DEV("M4 Pro",   ANET_METAL_DEVICE_M4_PRO),
+    DEV("M4 Max",   ANET_METAL_DEVICE_M4_MAX),
+    DEV("M5",       ANET_METAL_DEVICE_M5),
+    DEV("M5 Pro",   ANET_METAL_DEVICE_M5_PRO),
+    DEV("M5 Max",   ANET_METAL_DEVICE_M5_MAX),
+    DEV("M5 Ultra", ANET_METAL_DEVICE_M5_ULTRA),
+    DEV("A18 Pro",  ANET_METAL_DEVICE_A18_PRO),
+#undef DEV
+};
+
 static enum anet_metal_device_id anet_metal_device_id_parse(const char * name) {
     if (!name) {
         return ANET_METAL_DEVICE_GENERIC;
@@ -675,274 +1095,290 @@ static enum anet_metal_device_id anet_metal_device_id_parse(const char * name) {
     }
     const char * suffix = name + sizeof(prefix) - 1;
 
-    static const struct {
-        const char * name;
-        enum anet_metal_device_id id;
-    } table[] = {
-        {"M1",       ANET_METAL_DEVICE_M1},
-        {"M1 Pro",   ANET_METAL_DEVICE_M1_PRO},
-        {"M1 Max",   ANET_METAL_DEVICE_M1_MAX},
-        {"M1 Ultra", ANET_METAL_DEVICE_M1_ULTRA},
-        {"M2",       ANET_METAL_DEVICE_M2},
-        {"M2 Pro",   ANET_METAL_DEVICE_M2_PRO},
-        {"M2 Max",   ANET_METAL_DEVICE_M2_MAX},
-        {"M2 Ultra", ANET_METAL_DEVICE_M2_ULTRA},
-        {"M3",       ANET_METAL_DEVICE_M3},
-        {"M3 Pro",   ANET_METAL_DEVICE_M3_PRO},
-        {"M3 Max",   ANET_METAL_DEVICE_M3_MAX},
-        {"M3 Ultra", ANET_METAL_DEVICE_M3_ULTRA},
-        {"M4",       ANET_METAL_DEVICE_M4},
-        {"M4 Pro",   ANET_METAL_DEVICE_M4_PRO},
-        {"M4 Max",   ANET_METAL_DEVICE_M4_MAX},
-        {"M5",       ANET_METAL_DEVICE_M5},
-        {"M5 Pro",   ANET_METAL_DEVICE_M5_PRO},
-        {"M5 Max",   ANET_METAL_DEVICE_M5_MAX},
-        {"M5 Ultra", ANET_METAL_DEVICE_M5_ULTRA},
-    };
-
-    for (size_t i = 0; i < sizeof(table)/sizeof(table[0]); ++i) {
-        if (strcmp(suffix, table[i].name) == 0) {
-            return table[i].id;
+    for (size_t i = 0; i < sizeof(k_metal_devices)/sizeof(k_metal_devices[0]); ++i) {
+        if (strcmp(suffix, k_metal_devices[i].name) == 0) {
+            return k_metal_devices[i].id;
         }
     }
     return ANET_METAL_DEVICE_GENERIC;
 }
 
-anet_metal_device_t anet_metal_device_init(int device) {
+const char * anet_metal_device_id_token(enum anet_metal_device_id id) {
+    for (size_t i = 0; i < sizeof(k_metal_devices)/sizeof(k_metal_devices[0]); ++i) {
+        if (k_metal_devices[i].id == id) {
+            return k_metal_devices[i].token;
+        }
+    }
+    return "ANET_METAL_DEVICE_GENERIC";
+}
+
+static bool anet_metal_has_tensor(id<MTLDevice> device) {
+    if (![device supportsFamily:MTLGPUFamilyMetal4_ANET]) {
+        return false;
+    }
+
+    if (getenv("ANET_METAL_TENSOR_DISABLE") != NULL) {
+        return false;
+    }
+
+    if (getenv("ANET_METAL_TENSOR_ENABLE") != NULL) {
+        return true;
+    }
+
+    // enable the tensor API by default for M5+ and A19+
+    // disable it for older chips because with the current implementation it is not useful
+    // - M2 Ultra:   ~5% slower
+    // - M4, M4 Max: no significant difference
+    //
+    // TODO: try to update the tensor API kernels to at least match the simdgroup performance
+    if ([device supportsFamily:MTLGPUFamilyApple10_ANET]) {
+        return true;
+    }
+
+    ANET_LOG_INFO("%s: tensor API disabled for pre-M5 and pre-A19 devices\n", __func__);
+    return false;
+}
+
+anet_metal_device_t anet_metal_device_init(int device, int n_devices) {
     anet_metal_device_t dev = calloc(1, sizeof(struct anet_metal_device));
 
     assert(dev != NULL);
 
-    if (dev->mtl_device == nil) {
-        dev->mtl_device = MTLCreateSystemDefaultDevice();
+    @autoreleasepool {
+        if (dev->mtl_device == nil) {
+            dev->mtl_device = MTLCreateSystemDefaultDevice();
 
-        if (dev->mtl_device) {
-            dev->mtl_queue = [dev->mtl_device newCommandQueue];
-            if (dev->mtl_queue == nil) {
-                ANET_LOG_ERROR("%s: error: failed to create command queue\n", __func__);
-            }
+            if (dev->mtl_device) {
+                dev->mtl_queue = [dev->mtl_device newCommandQueue];
+                if (dev->mtl_queue == nil) {
+                    ANET_LOG_ERROR("%s: error: failed to create command queue\n", __func__);
+                }
 
-            dev->addr_virt = 0x000000400ULL;
+                dev->addr_virt = 0x000000400ULL;
 
-            dev->props.device = device;
-            dev->props.has_simdgroup_reduction  = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
-            dev->props.has_simdgroup_reduction |= [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_ANET];
+                dev->props.device = device;
 
-            dev->props.has_simdgroup_mm = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
-            dev->props.has_unified_memory = dev->mtl_device.hasUnifiedMemory;
+                // the Metal backend uses the system default device as the single physical device;
+                // additional (virtual) devices are emulated on top of it via ANET_METAL_DEVICES
+                dev->props.device_phys = 0;
+                dev->props.device_virt = device;
 
-            dev->props.has_bfloat  = [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_ANET];
-            dev->props.has_bfloat |= [dev->mtl_device supportsFamily:MTLGPUFamilyApple6];
-            if (getenv("ANET_METAL_BF16_DISABLE") != NULL) {
-                dev->props.has_bfloat = false;
-            }
+                dev->props.has_simdgroup_reduction  = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
+                dev->props.has_simdgroup_reduction |= [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_ANET];
 
-            dev->props.has_tensor = [dev->mtl_device supportsFamily:MTLGPUFamilyMetal4_ANET];
-            if (getenv("ANET_METAL_TENSOR_DISABLE") != NULL) {
-                dev->props.has_tensor = false;
-            }
+                dev->props.has_simdgroup_mm = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
+                dev->props.has_unified_memory = dev->mtl_device.hasUnifiedMemory;
 
-            // note: disable the tensor API by default for old chips because with the current implementation it is not useful
-            // - M2 Ultra:   ~5% slower
-            // - M4, M4 Max: no significant difference
-            //
-            // TODO: try to update the tensor API kernels to at least match the simdgroup performance
-            if (getenv("ANET_METAL_TENSOR_ENABLE") == NULL &&
-                ![[dev->mtl_device name] containsString:@"M5"] &&
-                ![[dev->mtl_device name] containsString:@"M6"] &&
-                ![[dev->mtl_device name] containsString:@"A19"] &&
-                ![[dev->mtl_device name] containsString:@"A20"]) {
-                ANET_LOG_INFO("%s: tensor API disabled for pre-M5 and pre-A19 devices\n", __func__);
-                dev->props.has_tensor = false;
-            }
+                dev->props.has_bfloat  = [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_ANET];
+                dev->props.has_bfloat |= [dev->mtl_device supportsFamily:MTLGPUFamilyApple6];
+                if (getenv("ANET_METAL_BF16_DISABLE") != NULL) {
+                    dev->props.has_bfloat = false;
+                }
 
-            // double-check that the tensor API compiles
-            if (dev->props.has_tensor) {
-                const char * src_tensor_f16 = "\n"
-                    "#include <metal_stdlib> \n"
-                    "#include <metal_tensor> \n"
-                    "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h> \n"
-                    " \n"
-                    "using namespace metal; \n"
-                    "using namespace mpp::tensor_ops; \n"
-                    " \n"
-                    "kernel void dummy_kernel( \n"
-                    "    tensor<device  half, dextents<int32_t, 2>> A [[buffer(0)]], \n"
-                    "    tensor<device  half, dextents<int32_t, 2>> B [[buffer(1)]], \n"
-                    "    device float * C [[buffer(2)]], \n"
-                    "    uint2 tgid [[threadgroup_position_in_grid]]) \n"
-                    "{ \n"
-                    "    auto tA = A.slice(0, (int)tgid.y); \n"
-                    "    auto tB = B.slice((int)tgid.x, 0); \n"
-                    " \n"
-                    "    matmul2d< \n"
-                    "        matmul2d_descriptor(16, 16, dynamic_extent), \n"
-                    "        execution_simdgroups<4>> mm; \n"
-                    " \n"
-                    "    auto cT = mm.get_destination_cooperative_tensor<decltype(tA), decltype(tB), float>(); \n"
-                    " \n"
-                    "    auto sA = tA.slice(0, 0); \n"
-                    "    auto sB = tB.slice(0, 0); \n"
-                    "    mm.run(sB, sA, cT); \n"
-                    " \n"
-                    "    auto tC = tensor<device float, dextents<int32_t, 2>, tensor_inline>(C, dextents<int32_t, 2>(16, 16)); \n"
-                    " \n"
-                    "    cT.store(tC); \n"
-                    "}";
+                dev->props.has_tensor = anet_metal_has_tensor(dev->mtl_device);
 
-                ANET_LOG_INFO("%s: testing tensor API for f16 support\n", __func__);
-                anet_metal_library_t lib = anet_metal_library_init_from_source(dev, src_tensor_f16, false);
-                if (lib == NULL) {
-                    ANET_LOG_WARN("%s: - the tensor API is not supported in this environment - disabling\n", __func__);
-                    dev->props.has_tensor = false;
-                } else {
-                    struct anet_metal_pipeline_with_params ppl = anet_metal_library_compile_pipeline(lib, "dummy_kernel", "dummy_kernel", nil);
-                    if (!ppl.pipeline) {
+                // double-check that the tensor API compiles
+                if (dev->props.has_tensor) {
+                    const char * src_tensor_f16 = "\n"
+                        "#include <metal_stdlib> \n"
+                        "#include <metal_tensor> \n"
+                        "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h> \n"
+                        " \n"
+                        "using namespace metal; \n"
+                        "using namespace mpp::tensor_ops; \n"
+                        " \n"
+                        "kernel void dummy_kernel( \n"
+                        "    tensor<device  half, dextents<int32_t, 2>> A [[buffer(0)]], \n"
+                        "    tensor<device  half, dextents<int32_t, 2>> B [[buffer(1)]], \n"
+                        "    device float * C [[buffer(2)]], \n"
+                        "    uint2 tgid [[threadgroup_position_in_grid]]) \n"
+                        "{ \n"
+                        "    auto tA = A.slice(0, (int)tgid.y); \n"
+                        "    auto tB = B.slice((int)tgid.x, 0); \n"
+                        " \n"
+                        "    matmul2d< \n"
+                        "        matmul2d_descriptor(16, 16, dynamic_extent), \n"
+                        "        execution_simdgroups<4>> mm; \n"
+                        " \n"
+                        "    auto cT = mm.get_destination_cooperative_tensor<decltype(tA), decltype(tB), float>(); \n"
+                        " \n"
+                        "    auto sA = tA.slice(0, 0); \n"
+                        "    auto sB = tB.slice(0, 0); \n"
+                        "    mm.run(sB, sA, cT); \n"
+                        " \n"
+                        "    auto tC = tensor<device float, dextents<int32_t, 2>, tensor_inline>(C, dextents<int32_t, 2>(16, 16)); \n"
+                        " \n"
+                        "    cT.store(tC); \n"
+                        "}";
+
+                    ANET_LOG_INFO("%s: testing tensor API for f16 support\n", __func__);
+                    anet_metal_library_t lib = anet_metal_library_init_from_source(dev, src_tensor_f16, false);
+                    if (lib == NULL) {
                         ANET_LOG_WARN("%s: - the tensor API is not supported in this environment - disabling\n", __func__);
                         dev->props.has_tensor = false;
+                    } else {
+                        struct anet_metal_pipeline_with_params ppl = anet_metal_library_compile_pipeline(lib, "dummy_kernel", "dummy_kernel", nil);
+                        if (!ppl.pipeline) {
+                            ANET_LOG_WARN("%s: - the tensor API is not supported in this environment - disabling\n", __func__);
+                            dev->props.has_tensor = false;
+                        }
+
+                        anet_metal_library_free(lib);
                     }
-
-                    anet_metal_library_free(lib);
                 }
-            }
 
-            // try to compile a dummy kernel to determine if the tensor API is supported for bfloat
-            if (dev->props.has_tensor && dev->props.has_bfloat) {
-                const char * src_tensor_bf16 = "\n"
-                    "#include <metal_stdlib> \n"
-                    "#include <metal_tensor> \n"
-                    "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h> \n"
-                    " \n"
-                    "using namespace metal; \n"
-                    "using namespace mpp::tensor_ops; \n"
-                    " \n"
-                    "kernel void dummy_kernel( \n"
-                    "    tensor<device bfloat, dextents<int32_t, 2>> A [[buffer(0)]], \n"
-                    "    tensor<device bfloat, dextents<int32_t, 2>> B [[buffer(1)]], \n"
-                    "    device float * C [[buffer(2)]], \n"
-                    "    uint2 tgid [[threadgroup_position_in_grid]]) \n"
-                    "{ \n"
-                    "    auto tA = A.slice(0, (int)tgid.y); \n"
-                    "    auto tB = B.slice((int)tgid.x, 0); \n"
-                    " \n"
-                    "    matmul2d< \n"
-                    "        matmul2d_descriptor(16, 16, dynamic_extent), \n"
-                    "        execution_simdgroups<4>> mm; \n"
-                    " \n"
-                    "    auto cT = mm.get_destination_cooperative_tensor<decltype(tA), decltype(tB), float>(); \n"
-                    " \n"
-                    "    auto sA = tA.slice(0, 0); \n"
-                    "    auto sB = tB.slice(0, 0); \n"
-                    "    mm.run(sB, sA, cT); \n"
-                    " \n"
-                    "    auto tC = tensor<device float, dextents<int32_t, 2>, tensor_inline>(C, dextents<int32_t, 2>(16, 16)); \n"
-                    " \n"
-                    "    cT.store(tC); \n"
-                    "}";
+                // try to compile a dummy kernel to determine if the tensor API is supported for bfloat
+                if (dev->props.has_tensor && dev->props.has_bfloat) {
+                    const char * src_tensor_bf16 = "\n"
+                        "#include <metal_stdlib> \n"
+                        "#include <metal_tensor> \n"
+                        "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h> \n"
+                        " \n"
+                        "using namespace metal; \n"
+                        "using namespace mpp::tensor_ops; \n"
+                        " \n"
+                        "kernel void dummy_kernel( \n"
+                        "    tensor<device bfloat, dextents<int32_t, 2>> A [[buffer(0)]], \n"
+                        "    tensor<device bfloat, dextents<int32_t, 2>> B [[buffer(1)]], \n"
+                        "    device float * C [[buffer(2)]], \n"
+                        "    uint2 tgid [[threadgroup_position_in_grid]]) \n"
+                        "{ \n"
+                        "    auto tA = A.slice(0, (int)tgid.y); \n"
+                        "    auto tB = B.slice((int)tgid.x, 0); \n"
+                        " \n"
+                        "    matmul2d< \n"
+                        "        matmul2d_descriptor(16, 16, dynamic_extent), \n"
+                        "        execution_simdgroups<4>> mm; \n"
+                        " \n"
+                        "    auto cT = mm.get_destination_cooperative_tensor<decltype(tA), decltype(tB), float>(); \n"
+                        " \n"
+                        "    auto sA = tA.slice(0, 0); \n"
+                        "    auto sB = tB.slice(0, 0); \n"
+                        "    mm.run(sB, sA, cT); \n"
+                        " \n"
+                        "    auto tC = tensor<device float, dextents<int32_t, 2>, tensor_inline>(C, dextents<int32_t, 2>(16, 16)); \n"
+                        " \n"
+                        "    cT.store(tC); \n"
+                        "}";
 
-                ANET_LOG_INFO("%s: testing tensor API for bfloat support\n", __func__);
-                anet_metal_library_t lib = anet_metal_library_init_from_source(dev, src_tensor_bf16, false);
-                if (lib == NULL) {
-                    ANET_LOG_WARN("%s: - the tensor API does not support bfloat - disabling bfloat support\n", __func__);
-                    dev->props.has_bfloat = false;
-                } else {
-                    struct anet_metal_pipeline_with_params ppl = anet_metal_library_compile_pipeline(lib, "dummy_kernel", "dummy_kernel", nil);
-                    if (!ppl.pipeline) {
+                    ANET_LOG_INFO("%s: testing tensor API for bfloat support\n", __func__);
+                    anet_metal_library_t lib = anet_metal_library_init_from_source(dev, src_tensor_bf16, false);
+                    if (lib == NULL) {
                         ANET_LOG_WARN("%s: - the tensor API does not support bfloat - disabling bfloat support\n", __func__);
                         dev->props.has_bfloat = false;
+                    } else {
+                        struct anet_metal_pipeline_with_params ppl = anet_metal_library_compile_pipeline(lib, "dummy_kernel", "dummy_kernel", nil);
+                        if (!ppl.pipeline) {
+                            ANET_LOG_WARN("%s: - the tensor API does not support bfloat - disabling bfloat support\n", __func__);
+                            dev->props.has_bfloat = false;
+                        }
+
+                        anet_metal_library_free(lib);
                     }
-
-                    anet_metal_library_free(lib);
                 }
-            }
 
-            dev->props.use_residency_sets = true;
+                dev->props.use_residency_sets = true;
 #if defined(ANET_METAL_HAS_RESIDENCY_SETS)
-            dev->props.use_residency_sets = getenv("ANET_METAL_NO_RESIDENCY") == nil;
+                dev->props.use_residency_sets = getenv("ANET_METAL_NO_RESIDENCY") == nil;
 #endif
 
-            dev->props.use_shared_buffers = dev->props.has_unified_memory;
-#if TARGET_OS_OSX
-            // In case of eGPU, shared memory may be preferable.
-            dev->props.use_shared_buffers |= [dev->mtl_device location] == MTLDeviceLocationExternal;
+                dev->props.use_shared_buffers = dev->props.has_unified_memory;
+#if TARGET_OS_OSX && TARGET_CPU_X86_64
+                // In case of eGPU, shared memory may be preferable.
+                dev->props.use_shared_buffers |= [dev->mtl_device location] == MTLDeviceLocationExternal;
 #endif
-            if (getenv("ANET_METAL_SHARED_BUFFERS_DISABLE") != NULL) {
-                dev->props.use_shared_buffers = false;
-            }
-            if (getenv("ANET_METAL_SHARED_BUFFERS_ENABLE") != NULL) {
-                dev->props.use_shared_buffers = true;
-            }
+                if (getenv("ANET_METAL_SHARED_BUFFERS_DISABLE") != NULL) {
+                    dev->props.use_shared_buffers = false;
+                }
+                if (getenv("ANET_METAL_SHARED_BUFFERS_ENABLE") != NULL) {
+                    dev->props.use_shared_buffers = true;
+                }
 
-            dev->props.supports_gpu_family_apple7 = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
+                dev->props.device_id = anet_metal_device_id_parse([[dev->mtl_device name] UTF8String]);
 
-            dev->props.device_id = anet_metal_device_id_parse([[dev->mtl_device name] UTF8String]);
+                dev->props.op_offload_min_batch_size  = getenv("ANET_OP_OFFLOAD_MIN_BATCH") ? atoi(getenv("ANET_OP_OFFLOAD_MIN_BATCH")) : 32;
 
-            dev->props.op_offload_min_batch_size  = getenv("ANET_OP_OFFLOAD_MIN_BATCH") ? atoi(getenv("ANET_OP_OFFLOAD_MIN_BATCH")) : 32;
+                dev->props.max_buffer_size            = dev->mtl_device.maxBufferLength;
+                dev->props.max_theadgroup_memory_size = dev->mtl_device.maxThreadgroupMemoryLength;
+                if (@available(macOS 10.12, iOS 16.0, *)) {
+                    dev->props.max_working_set_size   = dev->mtl_device.recommendedMaxWorkingSetSize;
+                } else {
+                    dev->props.max_working_set_size   = dev->mtl_device.maxBufferLength;
+                }
 
-            dev->props.max_buffer_size            = dev->mtl_device.maxBufferLength;
-            dev->props.max_theadgroup_memory_size = dev->mtl_device.maxThreadgroupMemoryLength;
-            if (@available(macOS 10.12, iOS 16.0, *)) {
-                dev->props.max_working_set_size   = dev->mtl_device.recommendedMaxWorkingSetSize;
-            } else {
-                dev->props.max_working_set_size   = dev->mtl_device.maxBufferLength;
-            }
+                {
+                    const char * val = getenv("ANET_METAL_FUSION_DEBUG");
+                    dev->finfo = anet_metal_fusion_info_init(
+                            getenv("ANET_METAL_FUSION_DISABLE") == nil,
+                            val ? atoi(val) : 0);
+                }
 
-            snprintf(dev->props.name, sizeof(dev->props.name), "%s%d", "MTL", device);
-            snprintf(dev->props.desc, sizeof(dev->props.desc), "%s", [[dev->mtl_device name] UTF8String]);
+                snprintf(dev->props.name, sizeof(dev->props.name), "%s%d", "MTL", device);
+                const char * gpu_name = [[dev->mtl_device name] UTF8String];
+                if (n_devices > 1) {
+                    snprintf(dev->props.desc, sizeof(dev->props.desc), "%s (dev p%d/v%d)",
+                             gpu_name, dev->props.device_phys, dev->props.device_virt);
+                } else {
+                    snprintf(dev->props.desc, sizeof(dev->props.desc), "%s", gpu_name);
+                }
 
-            dev->library = anet_metal_library_init(dev);
-            if (!dev->library) {
-                ANET_LOG_ERROR("%s: error: failed to create library\n", __func__);
-            }
+                dev->library = anet_metal_library_init(dev);
+                if (!dev->library) {
+                    ANET_LOG_ERROR("%s: error: failed to create library\n", __func__);
+                }
 
-            if (dev->props.use_residency_sets) {
-                dev->rsets = anet_metal_rsets_init(dev);
-            } else {
-                dev->rsets = nil;
-            }
+                if (dev->props.use_residency_sets) {
+                    dev->rsets = anet_metal_rsets_init(dev);
+                } else {
+                    dev->rsets = nil;
+                }
 
-            // print MTL GPU family:
-            ANET_LOG_INFO("%s: GPU name:   %s (%s)\n", __func__, dev->props.name, dev->props.desc);
+                // print MTL GPU family:
+                ANET_LOG_INFO("%s: GPU name:   %s (%s)\n", __func__, dev->props.name, dev->props.desc);
 
-            // determine max supported GPU family
-            // https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf
-            // https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
-            {
-                for (int i = MTLGPUFamilyApple1 + 20; i >= MTLGPUFamilyApple1; --i) {
-                    if ([dev->mtl_device supportsFamily:i]) {
-                        ANET_LOG_INFO("%s: GPU family: MTLGPUFamilyApple%d  (%d)\n", __func__, i - (int) MTLGPUFamilyApple1 + 1, i);
-                        break;
+                // determine max supported GPU family
+                // https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf
+                // https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
+                {
+                    for (int i = MTLGPUFamilyApple1 + 20; i >= MTLGPUFamilyApple1; --i) {
+                        if ([dev->mtl_device supportsFamily:i]) {
+                            dev->props.gpu_family = i - (int) MTLGPUFamilyApple1 + 1;
+                            ANET_LOG_INFO("%s: GPU family: MTLGPUFamilyApple%d  (%d)\n", __func__, dev->props.gpu_family, i);
+                            break;
+                        }
+                    }
+
+#if TARGET_CPU_X86_64
+                    for (int i = MTLGPUFamilyCommon1 + 5; i >= MTLGPUFamilyCommon1; --i) {
+                        if ([dev->mtl_device supportsFamily:i]) {
+                            ANET_LOG_INFO("%s: GPU family: MTLGPUFamilyCommon%d (%d)\n", __func__, i - (int) MTLGPUFamilyCommon1 + 1, i);
+                            break;
+                        }
+                    }
+#endif
+
+                    for (int i = MTLGPUFamilyMetal3_ANET + 5; i >= MTLGPUFamilyMetal3_ANET; --i) {
+                        if ([dev->mtl_device supportsFamily:i]) {
+                            ANET_LOG_INFO("%s: GPU family: MTLGPUFamilyMetal%d  (%d)\n", __func__, i - (int) MTLGPUFamilyMetal3_ANET + 3, i);
+                            break;
+                        }
                     }
                 }
 
-                for (int i = MTLGPUFamilyCommon1 + 5; i >= MTLGPUFamilyCommon1; --i) {
-                    if ([dev->mtl_device supportsFamily:i]) {
-                        ANET_LOG_INFO("%s: GPU family: MTLGPUFamilyCommon%d (%d)\n", __func__, i - (int) MTLGPUFamilyCommon1 + 1, i);
-                        break;
-                    }
-                }
-
-                for (int i = MTLGPUFamilyMetal3_ANET + 5; i >= MTLGPUFamilyMetal3_ANET; --i) {
-                    if ([dev->mtl_device supportsFamily:i]) {
-                        ANET_LOG_INFO("%s: GPU family: MTLGPUFamilyMetal%d  (%d)\n", __func__, i - (int) MTLGPUFamilyMetal3_ANET + 3, i);
-                        break;
-                    }
-                }
-            }
-
-            ANET_LOG_INFO("%s: simdgroup reduction   = %s\n", __func__, dev->props.has_simdgroup_reduction ? "true" : "false");
-            ANET_LOG_INFO("%s: simdgroup matrix mul. = %s\n", __func__, dev->props.has_simdgroup_mm        ? "true" : "false");
-            ANET_LOG_INFO("%s: has unified memory    = %s\n", __func__, dev->props.has_unified_memory      ? "true" : "false");
-            ANET_LOG_INFO("%s: has bfloat            = %s\n", __func__, dev->props.has_bfloat              ? "true" : "false");
-            ANET_LOG_INFO("%s: has tensor            = %s\n", __func__, dev->props.has_tensor              ? "true" : "false");
-            ANET_LOG_INFO("%s: use residency sets    = %s\n", __func__, dev->props.use_residency_sets      ? "true" : "false");
-            ANET_LOG_INFO("%s: use shared buffers    = %s\n", __func__, dev->props.use_shared_buffers      ? "true" : "false");
+                ANET_LOG_INFO("%s: simdgroup reduction   = %s\n", __func__, dev->props.has_simdgroup_reduction ? "true" : "false");
+                ANET_LOG_INFO("%s: simdgroup matrix mul. = %s\n", __func__, dev->props.has_simdgroup_mm        ? "true" : "false");
+                ANET_LOG_INFO("%s: has unified memory    = %s\n", __func__, dev->props.has_unified_memory      ? "true" : "false");
+                ANET_LOG_INFO("%s: has bfloat            = %s\n", __func__, dev->props.has_bfloat              ? "true" : "false");
+                ANET_LOG_INFO("%s: has tensor            = %s\n", __func__, dev->props.has_tensor              ? "true" : "false");
+                ANET_LOG_INFO("%s: use residency sets    = %s\n", __func__, dev->props.use_residency_sets      ? "true" : "false");
+                ANET_LOG_INFO("%s: use shared buffers    = %s\n", __func__, dev->props.use_shared_buffers      ? "true" : "false");
 
 #if TARGET_OS_OSX || (TARGET_OS_IOS && __clang_major__ >= 15)
-            if (@available(macOS 10.12, iOS 16.0, *)) {
-                ANET_LOG_INFO("%s: recommendedMaxWorkingSetSize  = %8.2f MB\n", __func__, dev->props.max_working_set_size / 1e6);
-            }
+                if (@available(macOS 10.12, iOS 16.0, *)) {
+                    ANET_LOG_INFO("%s: recommendedMaxWorkingSetSize  = %8.2f MB\n", __func__, dev->props.max_working_set_size / 1e6);
+                }
 #endif
+            }
         }
     }
 
@@ -952,19 +1388,23 @@ anet_metal_device_t anet_metal_device_init(int device) {
 void anet_metal_device_free(anet_metal_device_t dev) {
     assert(dev != NULL);
 
-    anet_metal_rsets_free(dev->rsets);
+    @autoreleasepool {
+        anet_metal_fusion_info_free(dev->finfo);
 
-    anet_metal_library_free(dev->library);
-    dev->library = NULL;
+        anet_metal_rsets_free(dev->rsets);
 
-    if (dev->mtl_queue) {
-        [dev->mtl_queue release];
-        dev->mtl_queue = nil;
-    }
+        anet_metal_library_free(dev->library);
+        dev->library = NULL;
 
-    if (dev->mtl_device) {
-        [dev->mtl_device release];
-        dev->mtl_device = nil;
+        if (dev->mtl_queue) {
+            [dev->mtl_queue release];
+            dev->mtl_queue = nil;
+        }
+
+        if (dev->mtl_device) {
+            [dev->mtl_device release];
+            dev->mtl_device = nil;
+        }
     }
 
     free(dev);
@@ -1052,12 +1492,14 @@ anet_metal_event_t anet_metal_device_event_init(anet_metal_device_t dev) {
 }
 
 void anet_metal_device_event_free(anet_metal_device_t dev, anet_metal_event_t ev) {
-    id<MTLSharedEvent> event = ev->obj;
-    [event release];
+    @autoreleasepool {
+        id<MTLSharedEvent> event = ev->obj;
+        [event release];
 
-    free(ev);
+        free(ev);
 
-    ANET_UNUSED(dev);
+        ANET_UNUSED(dev);
+    }
 }
 
 void anet_metal_device_event_synchronize(anet_metal_device_t dev, anet_metal_event_t ev) {
@@ -1072,11 +1514,134 @@ void anet_metal_device_event_synchronize(anet_metal_device_t dev, anet_metal_eve
 
 void anet_metal_device_get_memory(anet_metal_device_t dev, size_t * free, size_t * total) {
     if (@available(macOS 10.12, iOS 16.0, *)) {
-        *total = dev->mtl_device.recommendedMaxWorkingSetSize;
-        *free  = *total - dev->mtl_device.currentAllocatedSize;
+        *total     = dev->mtl_device.recommendedMaxWorkingSetSize;
+        size_t cur = dev->mtl_device.currentAllocatedSize;
+        // it's possible to allocate more than `recommendedMaxWorkingSetSize`
+        *free      = *total > cur ? *total - cur : 0;
     } else {
         *free = 0;
         *total = 0;
+    }
+}
+
+static bool anet_metal_supports_mul_mat_src1_prec(const struct anet_tensor * op, bool has_bfloat) {
+    ANET_ASSERT(op->op == ANET_OP_MUL_MAT || op->op == ANET_OP_MUL_MAT_ID);
+
+    const enum anet_prec prec = anet_prec_get_src(op, 1);
+
+    if (prec == ANET_PREC_F32) {
+        return true;
+    }
+    if (prec == ANET_PREC_BF16) {
+        return has_bfloat && op->src[1]->type == ANET_TYPE_F32;
+    }
+    return true;
+}
+
+static bool anet_metal_supports_mul_mat_op(
+        bool has_simdgroup_reduction,
+        const struct anet_tensor * op,
+        bool src0_f16_has_mv,
+        bool mm_path) {
+    if (!has_simdgroup_reduction ||
+        op->src[0]->type == ANET_TYPE_PTQ1_0) {
+        return false;
+    }
+
+    if (op->src[0]->type == ANET_TYPE_F8_E4M3) {
+        return true;
+    }
+
+    // BF16 src1 kernels: mul_mv for F32 and BF16 src0, mul_mm for BF16 src0
+    if (op->src[1]->type == ANET_TYPE_BF16) {
+        return op->op == ANET_OP_MUL_MAT && (op->src[0]->type == ANET_TYPE_BF16 || (op->src[0]->type == ANET_TYPE_F32 && !mm_path));
+    }
+
+    if (op->src[1]->type != ANET_TYPE_F16) {
+        return true;
+    }
+
+    if (op->src[0]->type == ANET_TYPE_BF16) {
+        return false;
+    }
+
+    if (src0_f16_has_mv && op->src[0]->type == ANET_TYPE_F16) {
+        return true;
+    }
+
+    return mm_path;
+}
+
+static bool anet_metal_supports_cpy_type(enum anet_type tsrc, enum anet_type tdst) {
+    if (tsrc == ANET_TYPE_F8_E4M3) {
+        return tdst == ANET_TYPE_F8_E4M3 ||
+            tdst == ANET_TYPE_F32 ||
+            tdst == ANET_TYPE_F16 ||
+            tdst == ANET_TYPE_BF16;
+    }
+    if (tdst == ANET_TYPE_F8_E4M3) {
+        return tsrc == ANET_TYPE_F32 ||
+            tsrc == ANET_TYPE_F16 ||
+            tsrc == ANET_TYPE_BF16;
+    }
+    switch (tsrc) {
+        case ANET_TYPE_F32:
+            switch (tdst) {
+                case ANET_TYPE_F32:
+                case ANET_TYPE_F16:
+                case ANET_TYPE_BF16:
+                case ANET_TYPE_Q8_0:
+                case ANET_TYPE_Q1_0:
+                case ANET_TYPE_Q2_0:
+                case ANET_TYPE_Q4_0:
+                case ANET_TYPE_Q4_1:
+                case ANET_TYPE_Q5_0:
+                case ANET_TYPE_Q5_1:
+                case ANET_TYPE_IQ4_NL:
+                case ANET_TYPE_TQ2_0:
+                case ANET_TYPE_I32:
+                    return true;
+                default:
+                    return false;
+            }
+        case ANET_TYPE_F16:
+            switch (tdst) {
+                case ANET_TYPE_F32:
+                case ANET_TYPE_F16:
+                case ANET_TYPE_BF16:
+                    return true;
+                default:
+                    return false;
+            }
+        case ANET_TYPE_BF16:
+            switch (tdst) {
+                case ANET_TYPE_F32:
+                case ANET_TYPE_F16:
+                case ANET_TYPE_BF16:
+                    return true;
+                default:
+                    return false;
+            }
+        case ANET_TYPE_Q1_0:
+        case ANET_TYPE_Q2_0:
+        case ANET_TYPE_Q4_0:
+        case ANET_TYPE_Q4_1:
+        case ANET_TYPE_Q5_0:
+        case ANET_TYPE_Q5_1:
+        case ANET_TYPE_Q8_0:
+        case ANET_TYPE_TQ2_0:
+        case ANET_TYPE_NVFP4:
+            switch (tdst) {
+                case ANET_TYPE_F32:
+                case ANET_TYPE_F16:
+                    return true;
+                default:
+                    return false;
+            }
+        case ANET_TYPE_I32:
+            return tdst == ANET_TYPE_F32 || tdst == ANET_TYPE_I32;
+        default:
+            return false;
     }
 }
 
@@ -1099,14 +1664,16 @@ bool anet_metal_device_supports_op(anet_metal_device_t dev, const struct anet_te
 
     switch (op->op) {
         case ANET_OP_SCALE:
+            return anet_is_contiguous_rows(op->src[0]) && (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_BF16);
         case ANET_OP_FILL:
         case ANET_OP_CLAMP:
+            return anet_is_contiguous_rows(op->src[0]) && (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16);
         case ANET_OP_SQR:
         case ANET_OP_SQRT:
         case ANET_OP_SIN:
         case ANET_OP_COS:
         case ANET_OP_LOG:
-            return anet_is_contiguous_rows(op->src[0]) && (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16);
+            return anet_is_contiguous_rows(op->src[0]) && (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_BF16);
         case ANET_OP_UNARY:
             switch (anet_get_unary_op(op)) {
                 case ANET_UNARY_OP_TANH:
@@ -1130,11 +1697,20 @@ bool anet_metal_device_supports_op(anet_metal_device_t dev, const struct anet_te
                 case ANET_UNARY_OP_CEIL:
                 case ANET_UNARY_OP_ROUND:
                 case ANET_UNARY_OP_TRUNC:
+                    return anet_is_contiguous_rows(op->src[0]) && (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_BF16);
                 case ANET_UNARY_OP_XIELU:
-                    return anet_is_contiguous_rows(op->src[0]) && (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16);
+                    return anet_is_contiguous_rows(op->src[0]) && (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_BF16);
                 default:
                     return false;
             }
+        case ANET_OP_SILU_BACK:
+            return (op->src[0]->type == ANET_TYPE_F32) &&
+                (op->src[1]->type == ANET_TYPE_F32) &&
+                (op->type == ANET_TYPE_F32) &&
+                anet_is_contiguous(op->src[0]) &&
+                anet_is_contiguous(op->src[1]) &&
+                anet_is_contiguous(op) &&
+                anet_are_same_shape(op->src[0], op->src[1]);
         case ANET_OP_GLU:
             switch (anet_get_glu_op(op)) {
                 case ANET_GLU_OP_REGLU:
@@ -1143,7 +1719,12 @@ bool anet_metal_device_supports_op(anet_metal_device_t dev, const struct anet_te
                 case ANET_GLU_OP_SWIGLU_OAI:
                 case ANET_GLU_OP_GEGLU_ERF:
                 case ANET_GLU_OP_GEGLU_QUICK:
-                    return anet_is_contiguous_1(op->src[0]) && (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16);
+                case ANET_GLU_OP_SWIGLU_CLAMP:
+                    if (op->src[0]->type == ANET_TYPE_BF16 &&
+                            (anet_get_glu_op(op) == ANET_GLU_OP_SWIGLU_OAI || anet_get_glu_op(op) == ANET_GLU_OP_SWIGLU_CLAMP)) {
+                        return false;
+                    }
+                    return anet_is_contiguous_1(op->src[0]) && (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_BF16);
                default:
                     return false;
             }
@@ -1170,6 +1751,12 @@ bool anet_metal_device_supports_op(anet_metal_device_t dev, const struct anet_te
                         return true;
                     case ANET_TYPE_BF16:
                         return has_bfloat;
+                    case ANET_TYPE_Q4_0:
+                    case ANET_TYPE_Q4_1:
+                    case ANET_TYPE_Q5_0:
+                    case ANET_TYPE_Q5_1:
+                    case ANET_TYPE_Q8_0:
+                        return true;
                     default:
                         return false;
                 }
@@ -1178,12 +1765,38 @@ bool anet_metal_device_supports_op(anet_metal_device_t dev, const struct anet_te
         case ANET_OP_SUB:
         case ANET_OP_MUL:
         case ANET_OP_DIV:
+            if (!anet_is_contiguous_rows(op->src[0]) || !anet_is_contiguous_rows(op->src[1])) {
+                return false;
+            }
+            if (op->src[0]->type == ANET_TYPE_F8_E4M3) {
+                return op->type == ANET_TYPE_F8_E4M3 &&
+                    (op->src[1]->type == ANET_TYPE_F32 ||
+                     op->src[1]->type == ANET_TYPE_F16 ||
+                     (op->src[1]->type == ANET_TYPE_BF16 && has_bfloat));
+            }
+            if (op->src[0]->type == ANET_TYPE_BF16 || op->src[1]->type == ANET_TYPE_BF16 || op->type == ANET_TYPE_BF16) {
+                return op->src[0]->type == ANET_TYPE_BF16 && op->type == ANET_TYPE_BF16 &&
+                    (op->src[1]->type == ANET_TYPE_BF16 || op->src[1]->type == ANET_TYPE_F32);
+            }
+            return op->src[0]->type == op->src[1]->type &&
+                op->src[0]->type == op->type &&
+                (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16);
         case ANET_OP_ADD_ID:
+            return anet_is_contiguous_rows(op->src[0]) &&
+                anet_is_contiguous_rows(op->src[1]) &&
+                op->src[0]->type == ANET_TYPE_F32 &&
+                op->src[1]->type == ANET_TYPE_F32 &&
+                op->type == ANET_TYPE_F32 &&
+                op->src[2]->type == ANET_TYPE_I32;
         case ANET_OP_ACC:
             return anet_is_contiguous_rows(op->src[0]) && anet_is_contiguous_rows(op->src[1]) && op->src[0]->type == ANET_TYPE_F32;
         case ANET_OP_REPEAT:
-        case ANET_OP_CONV_TRANSPOSE_1D:
             return true;
+        case ANET_OP_CONV_TRANSPOSE_1D:
+            return anet_is_contiguous(op->src[0]) && anet_is_contiguous(op->src[1]) &&
+                (op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_F32) &&
+                op->src[1]->type == ANET_TYPE_F32 &&
+                op->type == ANET_TYPE_F32;
         case ANET_OP_CONV_TRANSPOSE_2D:
             return anet_is_contiguous(op->src[0]) && anet_is_contiguous(op->src[1]) &&
                 (op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_F32) &&
@@ -1200,31 +1813,39 @@ bool anet_metal_device_supports_op(anet_metal_device_t dev, const struct anet_te
                    (op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_F32) &&
                    op->src[1]->type == ANET_TYPE_F32;
         case ANET_OP_SUM:
-            return has_simdgroup_reduction && anet_is_contiguous(op->src[0]);
+            return has_simdgroup_reduction && op->src[0]->type == ANET_TYPE_F32 && anet_is_contiguous(op->src[0]);
         case ANET_OP_TRI:
             return anet_is_contiguous_rows(op->src[0]);
         case ANET_OP_SUM_ROWS:
         case ANET_OP_CUMSUM:
         case ANET_OP_MEAN:
         case ANET_OP_SOFT_MAX:
-        case ANET_OP_GROUP_NORM:
         case ANET_OP_L2_NORM:
-            return has_simdgroup_reduction && anet_is_contiguous_rows(op->src[0]);
+            return has_simdgroup_reduction && op->src[0]->type == ANET_TYPE_F32 && (anet_is_contiguous_rows(op->src[0]));
+        case ANET_OP_GROUP_NORM:
+            return has_simdgroup_reduction &&
+                op->src[0]->type == ANET_TYPE_F32 &&
+                op->type == ANET_TYPE_F32 &&
+                anet_is_contiguous_rows(op->src[0]);
         case ANET_OP_COUNT_EQUAL:
             return has_simdgroup_reduction &&
                 op->src[0]->type == ANET_TYPE_I32 &&
                 op->src[1]->type == ANET_TYPE_I32 &&
                 op->type == ANET_TYPE_I64;
         case ANET_OP_ARGMAX:
-            return has_simdgroup_reduction;
+            return has_simdgroup_reduction && op->src[0]->type == ANET_TYPE_F32;
         case ANET_OP_NORM:
+            return has_simdgroup_reduction && op->src[0]->type == ANET_TYPE_F32 && (anet_is_contiguous_rows(op->src[0]));
         case ANET_OP_RMS_NORM:
-            return has_simdgroup_reduction && (anet_is_contiguous_rows(op->src[0]));
+            return has_simdgroup_reduction && (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_BF16) &&
+                   op->type == op->src[0]->type && (anet_is_contiguous_rows(op->src[0]));
         case ANET_OP_ROPE:
         case ANET_OP_ROPE_BACK:
-            return true;
+            return anet_rope_get_truncate(op) &&
+                (op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_BF16) &&
+                op->type == op->src[0]->type;
         case ANET_OP_IM2COL:
-            return anet_is_contiguous(op->src[1]) && op->src[1]->type == ANET_TYPE_F32 && (op->type == ANET_TYPE_F16 || op->type == ANET_TYPE_F32);
+            return anet_is_contiguous(op->src[1]) && op->src[1]->type == ANET_TYPE_F32 && (op->type == ANET_TYPE_F16 || op->type == ANET_TYPE_F32 || op->type == ANET_TYPE_BF16);
         case ANET_OP_CONV_2D:
             return anet_is_contiguous(op->src[0]) &&
                    op->src[1]->type == ANET_TYPE_F32 &&
@@ -1233,7 +1854,7 @@ bool anet_metal_device_supports_op(anet_metal_device_t dev, const struct anet_te
         case ANET_OP_CONV_2D_DW:
             return op->src[1]->type == ANET_TYPE_F32 &&
                    op->type == ANET_TYPE_F32 &&
-                   (op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_F32);
+                   (op->src[0]->type == ANET_TYPE_F16 || op->src[0]->type == ANET_TYPE_BF16 || op->src[0]->type == ANET_TYPE_F32);
         case ANET_OP_UPSCALE:
             return op->src[0]->type == ANET_TYPE_F32;
         case ANET_OP_POOL_1D:
@@ -1241,24 +1862,62 @@ bool anet_metal_device_supports_op(anet_metal_device_t dev, const struct anet_te
         case ANET_OP_POOL_2D:
             return op->src[0]->type == ANET_TYPE_F32;
         case ANET_OP_PAD:
-            // TODO: add circular padding support for metal
-            if (anet_get_op_params_i32(op, 8) != 0) {
-                return false;
-            }
-
-            return (anet_get_op_params_i32(op, 0) == 0) && (anet_get_op_params_i32(op, 2) == 0) &&
-                   (anet_get_op_params_i32(op, 4) == 0) && (anet_get_op_params_i32(op, 6) == 0);
         case ANET_OP_PAD_REFLECT_1D:
         case ANET_OP_TIMESTEP_EMBEDDING:
             return op->src[0]->type == ANET_TYPE_F32;
         case ANET_OP_LEAKY_RELU:
             return op->src[0]->type == ANET_TYPE_F32 || op->src[0]->type == ANET_TYPE_F16;
         case ANET_OP_ARGSORT:
+            return op->src[0]->type == ANET_TYPE_F32;
         case ANET_OP_TOP_K:
+            return op->src[0]->type == ANET_TYPE_F32;
         case ANET_OP_ARANGE:
-        case ANET_OP_ROLL:
             return true;
+        case ANET_OP_ROLL:
+            return op->src[0]->type == ANET_TYPE_F32 && anet_is_contiguous(op->src[0]);
         case ANET_OP_FLASH_ATTN_EXT:
+            if (anet_flash_attn_ext_has_bias(op)) {
+                return false;
+            }
+            // K/V row lists (anet_flash_attn_ext_rows): one list of cache rows per q slice
+            if (op->src[5] != NULL) {
+                const struct anet_tensor * kv_rows = op->src[5];
+
+                if (kv_rows->type != ANET_TYPE_I32 ||
+                    !anet_is_contiguous(kv_rows) ||
+                    kv_rows->ne[2] != 1 || kv_rows->ne[3] != 1 ||
+                    kv_rows->ne[1] != op->src[0]->ne[3] ||
+                    !op->src[3] || op->src[1]->ne[3] != 1 || op->src[2]->ne[3] != 1) {
+                    return false;
+                }
+
+                // the non-vec kernels attend over a contiguous copy of the referenced rows:
+                // - F16/BF16/F8_E4M3 K/V is gathered directly in the K/V cache type
+                // - quantized K/V is first dequantized with kernel_flash_attn_ext_kv_*_f16
+                // - other types keep attending to the whole cache (dense mask)
+                switch (op->src[1]->type) {
+                    case ANET_TYPE_F16:
+                    case ANET_TYPE_F8_E4M3:
+                    case ANET_TYPE_Q4_0:
+                    case ANET_TYPE_Q4_1:
+                    case ANET_TYPE_Q5_0:
+                    case ANET_TYPE_Q5_1:
+                    case ANET_TYPE_Q8_0:
+                        break;
+                    case ANET_TYPE_BF16:
+                        if (!has_bfloat) {
+                            return false;
+                        }
+                        break;
+                    default:
+                        return false;
+                }
+
+                // the row gather copies 4 values at a time
+                if (op->src[2]->ne[0] % 4 != 0) {
+                    return false;
+                }
+            }
             // for new head sizes, add checks here
             if (op->src[0]->ne[0] != 32 &&
                 op->src[0]->ne[0] != 40 &&
@@ -1276,6 +1935,15 @@ bool anet_metal_device_supports_op(anet_metal_device_t dev, const struct anet_te
                 op->src[0]->ne[0] != 576) {
                 return false;
             }
+            // the kernels exist for K == V and for these K > V pairs only
+            if (op->src[1]->ne[0] != op->src[2]->ne[0] &&
+                !(op->src[1]->ne[0] ==  96 && op->src[2]->ne[0] ==  64) &&
+                !(op->src[1]->ne[0] == 128 && op->src[2]->ne[0] ==  96) &&
+                !(op->src[1]->ne[0] == 192 && op->src[2]->ne[0] == 128) &&
+                !(op->src[1]->ne[0] == 320 && op->src[2]->ne[0] == 256) &&
+                !(op->src[1]->ne[0] == 576 && op->src[2]->ne[0] == 512)) {
+                return false;
+            }
             if (op->src[1]->type != op->src[2]->type) {
                 return false;
             }
@@ -1288,6 +1956,11 @@ bool anet_metal_device_supports_op(anet_metal_device_t dev, const struct anet_te
                 case ANET_TYPE_Q5_0:
                 case ANET_TYPE_Q5_1:
                     break;
+                case ANET_TYPE_F8_E4M3:
+                    if (op->src[1]->ne[0] % 32 != 0 || op->src[2]->ne[0] % 32 != 0) {
+                        return false;
+                    }
+                    break;
                 case ANET_TYPE_BF16:
                     if (!has_bfloat) {
                         return false;
@@ -1297,84 +1970,154 @@ bool anet_metal_device_supports_op(anet_metal_device_t dev, const struct anet_te
                     return false;
             }
             return has_simdgroup_mm; // TODO: over-restricted for vec-kernels
-        case ANET_OP_SSM_CONV:
+        case ANET_OP_LIGHTNING_INDEXER:
+            if (op->src[0]->ne[0] != OP_LIGHTNING_INDEXER_DK) {
+                return false;
+            }
+            if (!has_simdgroup_mm ||
+                op->src[0]->type != ANET_TYPE_F32 ||
+                op->src[2]->type != ANET_TYPE_F32 ||
+                op->src[3]->type != ANET_TYPE_F16 ||
+                op->type         != ANET_TYPE_F32 ||
+                !anet_is_contiguous_rows(op->src[0]) ||
+                !anet_is_contiguous_rows(op->src[1]) ||
+                !anet_is_contiguous_rows(op->src[2]) ||
+                !anet_is_contiguous_rows(op->src[3])) {
+                return false;
+            }
+            switch (op->src[1]->type) {
+                case ANET_TYPE_F32:
+                case ANET_TYPE_F16:
+                case ANET_TYPE_Q4_0:
+                case ANET_TYPE_Q4_1:
+                case ANET_TYPE_Q5_0:
+                case ANET_TYPE_Q5_1:
+                case ANET_TYPE_Q8_0:
+                case ANET_TYPE_F8_E4M3:
+                    return true;
+                case ANET_TYPE_BF16:
+                    return has_bfloat;
+                default:
+                    return false;
+            }
+        case ANET_OP_DSV4_HC_COMB:
+            return has_simdgroup_reduction &&
+                op->src[0]->type == ANET_TYPE_F32 &&
+                op->src[1]->type == ANET_TYPE_F32 &&
+                op->src[2]->type == ANET_TYPE_F32 &&
+                op->type         == ANET_TYPE_F32 &&
+                op->src[0]->ne[0] == 24 &&
+                op->src[1]->ne[0] >= 3 &&
+                op->src[2]->ne[0] == 24 &&
+                anet_is_contiguous_rows(op->src[0]) &&
+                anet_is_contiguous_rows(op->src[1]) &&
+                anet_is_contiguous_rows(op->src[2]);
+        case ANET_OP_DSV4_HC_PRE:
+            return has_simdgroup_reduction &&
+                op->src[0]->type == ANET_TYPE_F32 &&
+                op->src[1]->type == ANET_TYPE_F32 &&
+                op->type         == ANET_TYPE_F32 &&
+                anet_is_contiguous_rows(op->src[0]) &&
+                anet_is_contiguous_rows(op->src[1]);
+        case ANET_OP_DSV4_HC_POST:
+            return has_simdgroup_reduction &&
+                op->src[0]->type == ANET_TYPE_F32 &&
+                op->src[1]->type == ANET_TYPE_F32 &&
+                op->src[2]->type == ANET_TYPE_F32 &&
+                (op->src[3] == NULL || op->src[3]->type == ANET_TYPE_F32) &&
+                op->type         == ANET_TYPE_F32 &&
+                op->src[1]->ne[1] == 4 &&
+                op->src[2]->ne[0] == 4 &&
+                (op->src[3] == NULL || (op->src[3]->ne[0] == 4 && op->src[3]->ne[1] == 4)) &&
+                anet_is_contiguous_rows(op->src[0]) &&
+                anet_is_contiguous_rows(op->src[1]) &&
+                anet_is_contiguous_rows(op->src[2]) &&
+                (op->src[3] == NULL || anet_is_contiguous_rows(op->src[3]));
+        case ANET_OP_TOP_K_MASK:
+            return (op->type == ANET_TYPE_F16 || op->type == ANET_TYPE_F32) &&
+                op->src[0]->type == op->type &&
+                op->src[0]->nb[0] == anet_type_size(op->src[0]->type) &&
+                op->nb[0] == anet_type_size(op->type) &&
+                op->src[1]->type == ANET_TYPE_I32 &&
+                (op->src[2] == NULL || op->src[2]->type == ANET_TYPE_F32) &&
+                (op->src[3] == NULL || op->src[3]->type == ANET_TYPE_I32) &&
+                (op->src[4] == NULL || op->src[4]->type == ANET_TYPE_I32);
         case ANET_OP_SSM_SCAN:
             return has_simdgroup_reduction;
+        case ANET_OP_SSM_CONV:
+            return has_simdgroup_reduction && op->src[0]->type == ANET_TYPE_F32 && op->src[1]->type == ANET_TYPE_F32;
         case ANET_OP_RWKV_WKV6:
         case ANET_OP_RWKV_WKV7:
             return true;
         case ANET_OP_GATED_DELTA_NET:
-            return has_simdgroup_reduction && op->src[2]->ne[0] % 32 == 0;
+            return has_simdgroup_reduction && op->src[0]->type == ANET_TYPE_F32 && op->src[2]->ne[0] % 32 == 0;
         case ANET_OP_SOLVE_TRI:
+            return has_simdgroup_reduction && op->src[0]->type == ANET_TYPE_F32;
         case ANET_OP_MUL_MAT:
+            if (op->type != ANET_TYPE_F32) { // the kernels write an F32 result
+                return false;
+            }
+            if (!anet_metal_supports_mul_mat_src1_prec(op, dev->props.has_bfloat)) {
+                return false;
+            }
+            if (op->src[0]->type == ANET_TYPE_F8_E4M3 && op->src[0]->ne[0] % 32 != 0) {
+                return false;
+            }
+            // the FWHT kernels read an F16 source directly; every other F16 src1 path
+            // still goes through anet_metal_supports_mul_mat_op
+            if (op->src[0]->type == ANET_TYPE_F32 && op->src[1]->type == ANET_TYPE_F16 &&
+                anet_metal_op_mul_mat_use_fwht(op, dev->props.max_theadgroup_memory_size)) {
+                return has_simdgroup_reduction;
+            }
+            return anet_metal_supports_mul_mat_op(
+                    has_simdgroup_reduction, op, true,
+                    anet_metal_op_mul_mat_use_mm(op, has_simdgroup_mm));
         case ANET_OP_MUL_MAT_ID:
-            return has_simdgroup_reduction && op->src[0]->type != ANET_TYPE_NVFP4;
-        case ANET_OP_SET:
+            if (op->type != ANET_TYPE_F32) { // the kernels write an F32 result
+                return false;
+            }
+            if (!anet_metal_supports_mul_mat_src1_prec(op, dev->props.has_bfloat)) {
+                return false;
+            }
+            if (op->src[0]->type == ANET_TYPE_F8_E4M3 && op->src[0]->ne[0] % 32 != 0) {
+                return false;
+            }
+            return anet_metal_supports_mul_mat_op(
+                    has_simdgroup_reduction, op, false,
+                    anet_metal_op_mul_mat_id_use_mm(op, has_simdgroup_mm));
         case ANET_OP_CPY:
         case ANET_OP_DUP:
         case ANET_OP_CONT:
-            {
-                switch (op->src[0]->type) {
-                    case ANET_TYPE_F32:
-                        switch (op->type) {
-                           case ANET_TYPE_F32:
-                           case ANET_TYPE_F16:
-                           case ANET_TYPE_BF16:
-                           case ANET_TYPE_Q8_0:
-                           case ANET_TYPE_Q1_0:
-                           case ANET_TYPE_Q2_0:
-                           case ANET_TYPE_Q4_0:
-                           case ANET_TYPE_Q4_1:
-                           case ANET_TYPE_Q5_0:
-                           case ANET_TYPE_Q5_1:
-                           case ANET_TYPE_IQ4_NL:
-                           case ANET_TYPE_I32:
-                                return true;
-                           default:
-                                return false;
-                        }
-                    case ANET_TYPE_F16:
-                        switch (op->type) {
-                            case ANET_TYPE_F32:
-                            case ANET_TYPE_F16:
-                                return true;
-                            default:
-                                return false;
-                        }
-                    case ANET_TYPE_BF16:
-                        switch (op->type) {
-                            case ANET_TYPE_F32:
-                            case ANET_TYPE_BF16:
-                                return true;
-                            default:
-                                return false;
-                        }
-                    case ANET_TYPE_Q1_0:
-                    case ANET_TYPE_Q2_0:
-                    case ANET_TYPE_Q4_0:
-                    case ANET_TYPE_Q4_1:
-                    case ANET_TYPE_Q5_0:
-                    case ANET_TYPE_Q5_1:
-                    case ANET_TYPE_Q8_0:
-                        switch (op->type) {
-                            case ANET_TYPE_F32:
-                            case ANET_TYPE_F16:
-                                return true;
-                            default:
-                                return false;
-                        }
-                    case ANET_TYPE_I32:
-                        return op->type == ANET_TYPE_F32 || op->type == ANET_TYPE_I32;
-                    default:
-                        return false;
-                };
-            }
+            return anet_metal_supports_cpy_type(op->src[0]->type, op->type);
+        case ANET_OP_SET:
+            return anet_metal_supports_cpy_type(op->src[0]->type, op->type) &&
+                   anet_metal_supports_cpy_type(op->src[1]->type, op->type);
         case ANET_OP_GET_ROWS:
-            return op->src[0]->type != ANET_TYPE_NVFP4;
+            return op->src[0]->type != ANET_TYPE_TQ1_0 &&
+                   op->src[0]->type != ANET_TYPE_PTQ1_0;
         case ANET_OP_SET_ROWS:
             {
                 if (op->src[0]->type == ANET_TYPE_F16) {
-                    return op->type == ANET_TYPE_F16;
+                    return op->type == ANET_TYPE_F16 ||
+                        op->type == ANET_TYPE_F8_E4M3;
+                }
+
+                if (op->src[0]->type == ANET_TYPE_BF16) {
+                    switch (op->type) {
+                        case ANET_TYPE_F32:
+                        case ANET_TYPE_F16:
+                        case ANET_TYPE_BF16:
+                        case ANET_TYPE_F8_E4M3:
+                        case ANET_TYPE_Q8_0:
+                        case ANET_TYPE_Q4_0:
+                        case ANET_TYPE_Q4_1:
+                        case ANET_TYPE_Q5_0:
+                        case ANET_TYPE_Q5_1:
+                        case ANET_TYPE_IQ4_NL:
+                            return true;
+                        default:
+                            return false;
+                    }
                 }
 
                 if (op->src[0]->type != ANET_TYPE_F32) {
@@ -1385,22 +2128,31 @@ bool anet_metal_device_supports_op(anet_metal_device_t dev, const struct anet_te
                     case ANET_TYPE_F32:
                     case ANET_TYPE_F16:
                     case ANET_TYPE_BF16:
+                    case ANET_TYPE_F8_E4M3:
                     case ANET_TYPE_Q8_0:
                     case ANET_TYPE_Q4_0:
                     case ANET_TYPE_Q4_1:
                     case ANET_TYPE_Q5_0:
                     case ANET_TYPE_Q5_1:
                     case ANET_TYPE_IQ4_NL:
+                    case ANET_TYPE_TQ2_0:
                         return true;
                     default:
                         return false;
                 };
             }
         case ANET_OP_DIAG:
-            return true;
+            return op->src[0]->type == ANET_TYPE_F32;
         case ANET_OP_OPT_STEP_ADAMW:
         case ANET_OP_OPT_STEP_SGD:
-            return has_simdgroup_reduction;
+            {
+                for (int i = 0; i < ANET_MAX_SRC && op->src[i]; ++i) {
+                    if (op->src[i]->type != ANET_TYPE_F32) {
+                        return false;
+                    }
+                }
+                return has_simdgroup_reduction;
+            }
         default:
             return false;
     }
@@ -1408,6 +2160,14 @@ bool anet_metal_device_supports_op(anet_metal_device_t dev, const struct anet_te
 
 const struct anet_metal_device_props * anet_metal_device_get_props(anet_metal_device_t dev) {
     return &dev->props;
+}
+
+static void anet_metal_device_disable_tensor(anet_metal_device_t dev) {
+    dev->props.has_tensor = false;
+}
+
+struct anet_metal_fusion_info * anet_metal_device_get_fusion_info(anet_metal_device_t dev) {
+    return dev->finfo;
 }
 
 //
@@ -1528,19 +2288,11 @@ static void anet_metal_buffer_rset_free(anet_metal_buffer_t buf) {
 static void * anet_metal_host_malloc(size_t n) {
     void * data = NULL;
 
-#if TARGET_OS_OSX
     kern_return_t err = vm_allocate((vm_map_t) mach_task_self(), (void *) &data, n, VM_FLAGS_ANYWHERE);
     if (err != KERN_SUCCESS) {
         ANET_LOG_ERROR("%s: error: vm_allocate failed\n", __func__);
         return NULL;
     }
-#else
-    const int result = posix_memalign((void **) &data, sysconf(_SC_PAGESIZE), n);
-    if (result != 0) {
-        ANET_LOG_ERROR("%s: error: posix_memalign failed\n", __func__);
-        return NULL;
-    }
-#endif
 
     return data;
 }
@@ -1711,20 +2463,18 @@ anet_metal_buffer_t anet_metal_buffer_map(anet_metal_device_t dev, void * ptr, s
 }
 
 void anet_metal_buffer_free(anet_metal_buffer_t buf) {
-    anet_metal_device_rsets_rm(buf->dev, buf->rset);
+    @autoreleasepool {
+        anet_metal_device_rsets_rm(buf->dev, buf->rset);
 
-    for (int i = 0; i < buf->n_buffers; i++) {
-        [buf->buffers[i].metal release];
+        for (int i = 0; i < buf->n_buffers; i++) {
+            [buf->buffers[i].metal release];
+        }
+
+        anet_metal_buffer_rset_free(buf);
     }
 
-    anet_metal_buffer_rset_free(buf);
-
     if (buf->is_shared && buf->owned) {
-#if TARGET_OS_OSX
         vm_deallocate((vm_map_t)mach_task_self(), (vm_address_t)buf->all_data, buf->all_size);
-#else
-        free(buf->all_data);
-#endif
     }
 
     free(buf);
@@ -1755,7 +2505,7 @@ void anet_metal_buffer_memset_tensor(anet_metal_buffer_t buf, struct anet_tensor
             id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
 
             [encoder fillBuffer:bid_dst.metal
-                          range:NSMakeRange(bid_dst.offs, bid_dst.offs + size)
+                          range:NSMakeRange(bid_dst.offs, size)
                           value:value];
 
             [encoder endEncoding];
@@ -1817,6 +2567,8 @@ void anet_metal_buffer_set_tensor(anet_metal_buffer_t buf, struct anet_tensor * 
         dispatch_release(completion_semaphore);
 
         //[cmd_buf waitUntilCompleted];
+
+        [buf_src release];
     }
 }
 
@@ -1855,6 +2607,150 @@ void anet_metal_buffer_get_tensor(anet_metal_buffer_t buf, const struct anet_ten
 
         [cmd_buf commit];
         [cmd_buf waitUntilCompleted];
+
+        [buf_dst release];
+    }
+}
+
+static bool anet_metal_buffer_data_span(const void * const * data, const size_t * sizes, size_t n_tensors, uintptr_t * min_data, uintptr_t * max_data) {
+    bool found = false;
+
+    for (size_t i = 0; i < n_tensors; i++) {
+        if (sizes[i] == 0) {
+            continue;
+        }
+
+        const uintptr_t start = (uintptr_t) data[i];
+        const uintptr_t end   = start + sizes[i];
+        if (!found) {
+            *min_data = start;
+            *max_data = end;
+            found = true;
+        } else {
+            if (start < *min_data) {
+                *min_data = start;
+            }
+            if (end > *max_data) {
+                *max_data = end;
+            }
+        }
+    }
+
+    return found;
+}
+
+void anet_metal_buffer_set_tensor_n(anet_metal_buffer_t buf, struct anet_tensor * const * tensors, const void * const * data,
+        const size_t * offsets, const size_t * sizes, size_t n_tensors) {
+    if (buf->is_shared) {
+        for (size_t i = 0; i < n_tensors; i++) {
+            if (sizes[i] == 0) {
+                continue;
+            }
+            memcpy((char *) tensors[i]->data + offsets[i], data[i], sizes[i]);
+        }
+        return;
+    }
+
+    uintptr_t min_data = 0, max_data = 0;
+    if (!anet_metal_buffer_data_span(data, sizes, n_tensors, &min_data, &max_data)) {
+        return;
+    }
+
+    @autoreleasepool {
+        void * data_ptr = (void *) min_data;
+        id<MTLBuffer> buf_src = [buf->dev->mtl_device newBufferWithBytesNoCopy:data_ptr
+                                                               length:max_data - min_data
+                                                              options:MTLResourceStorageModeShared
+                                                          deallocator:nil];
+
+        ANET_ASSERT(buf_src);
+
+        id<MTLCommandBuffer> cmd_buf = [buf->dev->mtl_queue commandBufferWithUnretainedReferences];
+
+        {
+            id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
+
+            for (size_t i = 0; i < n_tensors; i++) {
+                if (sizes[i] == 0) {
+                    continue;
+                }
+
+                anet_backend_buffer_t tensor_buf_anet = tensors[i]->view_src ? tensors[i]->view_src->buffer : tensors[i]->buffer;
+                anet_metal_buffer_t tensor_buf = (anet_metal_buffer_t) tensor_buf_anet->context;
+                struct anet_metal_buffer_id bid_dst = anet_metal_buffer_get_id(tensor_buf, tensors[i]);
+                bid_dst.offs += offsets[i];
+
+                [encoder copyFromBuffer:buf_src
+                           sourceOffset:(uintptr_t) data[i] - min_data
+                               toBuffer:bid_dst.metal
+                      destinationOffset:bid_dst.offs
+                                   size:sizes[i]];
+            }
+
+            [encoder endEncoding];
+        }
+
+        [cmd_buf commit];
+        [cmd_buf waitUntilCompleted];
+
+        [buf_src release];
+    }
+}
+
+void anet_metal_buffer_get_tensor_n(anet_metal_buffer_t buf, const struct anet_tensor * const * tensors, void * const * data,
+        const size_t * offsets, const size_t * sizes, size_t n_tensors) {
+    if (buf->is_shared) {
+        for (size_t i = 0; i < n_tensors; i++) {
+            if (sizes[i] == 0) {
+                continue;
+            }
+            memcpy(data[i], (const char *) tensors[i]->data + offsets[i], sizes[i]);
+        }
+        return;
+    }
+
+    uintptr_t min_data = 0, max_data = 0;
+    if (!anet_metal_buffer_data_span((const void * const *) data, sizes, n_tensors, &min_data, &max_data)) {
+        return;
+    }
+
+    @autoreleasepool {
+        id<MTLBuffer> buf_dst = [buf->dev->mtl_device newBufferWithBytesNoCopy:(void *) min_data
+                                                               length:max_data - min_data
+                                                              options:MTLResourceStorageModeShared
+                                                          deallocator:nil];
+
+        ANET_ASSERT(buf_dst);
+
+        id<MTLCommandBuffer> cmd_buf = [buf->dev->mtl_queue commandBufferWithUnretainedReferences];
+
+        {
+            id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
+
+            for (size_t i = 0; i < n_tensors; i++) {
+                if (sizes[i] == 0) {
+                    continue;
+                }
+
+                anet_backend_buffer_t tensor_buf_anet = tensors[i]->view_src ? tensors[i]->view_src->buffer : tensors[i]->buffer;
+                anet_metal_buffer_t tensor_buf = (anet_metal_buffer_t) tensor_buf_anet->context;
+                struct anet_metal_buffer_id bid_src = anet_metal_buffer_get_id(tensor_buf, tensors[i]);
+                bid_src.offs += offsets[i];
+
+                [encoder copyFromBuffer:bid_src.metal
+                           sourceOffset:bid_src.offs
+                               toBuffer:buf_dst
+                      destinationOffset:(uintptr_t) data[i] - min_data
+                                   size:sizes[i]];
+            }
+
+            [encoder endEncoding];
+        }
+
+        [cmd_buf commit];
+        [cmd_buf waitUntilCompleted];
+
+        [buf_dst release];
     }
 }
 
@@ -1894,6 +2790,74 @@ bool anet_metal_buffer_cpy_tensor(anet_metal_buffer_t buf_dst, const struct anet
 
         [cmd_buf commit];
         [cmd_buf waitUntilCompleted];
+    }
+
+    return true;
+}
+
+bool anet_metal_buffer_cpy_tensor_n(anet_metal_buffer_t buf_dst, const struct anet_tensor * const * srcs, struct anet_tensor * const * dsts, size_t n_tensors) {
+    if (n_tensors == 0) {
+        return true;
+    }
+
+    bool all_shared = true;
+    for (size_t i = 0; i < n_tensors; ++i) {
+        anet_backend_buffer_t src_buf = srcs[i]->view_src ? srcs[i]->view_src->buffer : srcs[i]->buffer;
+        anet_metal_buffer_t buf_src = (anet_metal_buffer_t) src_buf->context;
+        if (!buf_dst->is_shared || !buf_src->is_shared) {
+            all_shared = false;
+            break;
+        }
+    }
+
+    if (all_shared) {
+        for (size_t i = 0; i < n_tensors; ++i) {
+            memcpy(dsts[i]->data, srcs[i]->data, anet_nbytes(srcs[i]));
+        }
+        return true;
+    }
+
+    // for private buffers, we need to use Metal blit commands
+    @autoreleasepool {
+        struct anet_metal_buffer_id * bid_srcs = malloc(n_tensors * sizeof(struct anet_metal_buffer_id));
+        struct anet_metal_buffer_id * bid_dsts = malloc(n_tensors * sizeof(struct anet_metal_buffer_id));
+
+        for (size_t i = 0; i < n_tensors; ++i) {
+            anet_backend_buffer_t src_buf = srcs[i]->view_src ? srcs[i]->view_src->buffer : srcs[i]->buffer;
+            anet_backend_buffer_t dst_buf = dsts[i]->view_src ? dsts[i]->view_src->buffer : dsts[i]->buffer;
+            anet_metal_buffer_t buf_src = (anet_metal_buffer_t) src_buf->context;
+            anet_metal_buffer_t buf_dst_i = (anet_metal_buffer_t) dst_buf->context;
+            bid_srcs[i] = anet_metal_buffer_get_id(buf_src, srcs[i]);
+            bid_dsts[i] = anet_metal_buffer_get_id(buf_dst_i, dsts[i]);
+
+            if (bid_srcs[i].metal == nil || bid_dsts[i].metal == nil) {
+                free(bid_srcs);
+                free(bid_dsts);
+                return false;
+            }
+        }
+
+        id<MTLCommandBuffer> cmd_buf = [buf_dst->dev->mtl_queue commandBufferWithUnretainedReferences];
+
+        {
+            id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
+
+            for (size_t i = 0; i < n_tensors; ++i) {
+                [encoder copyFromBuffer:bid_srcs[i].metal
+                           sourceOffset:bid_srcs[i].offs
+                               toBuffer:bid_dsts[i].metal
+                      destinationOffset:bid_dsts[i].offs
+                                   size:anet_nbytes(srcs[i])];
+            }
+
+            [encoder endEncoding];
+        }
+
+        [cmd_buf commit];
+        [cmd_buf waitUntilCompleted];
+
+        free(bid_srcs);
+        free(bid_dsts);
     }
 
     return true;

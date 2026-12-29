@@ -1,6 +1,9 @@
 #include "models.h"
 
-anet_cgraph * clip_graph_paddleocr::build() {
+anet_cgraph * mtmd_graph_paddleocr::build() {
+    ANET_ASSERT(img.nx() % (patch_size * model.hparams.n_merge) == 0);
+    ANET_ASSERT(img.ny() % (patch_size * model.hparams.n_merge) == 0);
+
     const int n_pos            = n_patches;
     const int num_position_ids = n_pos * 4; // m-rope requires 4 dim per position
 
@@ -10,7 +13,7 @@ anet_cgraph * clip_graph_paddleocr::build() {
     anet_set_name(positions, "positions");
     anet_set_input(positions);
 
-    auto add_pos = [&](anet_tensor * cur, const clip_layer &) {
+    auto add_pos = [&](anet_tensor * cur, const mtmd_layer &) {
         return anet_rope_multi(
                     ctx0, cur, positions, nullptr,
                     d_head/2, mrope_sections, ANET_ROPE_TYPE_VISION,

@@ -20,6 +20,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #ifdef __APPLE__
@@ -44,6 +46,138 @@ anet_backend_buffer_t anet_backend_buft_alloc_buffer(anet_backend_buffer_type_t 
     return buft->iface.alloc_buffer(buft, size);
 }
 
+// shared planning logic for allocating a list of tensors into one or more buffers of the given type
+struct anet_backend_buft_alloc_buffer_n_plan_item {
+    size_t size;  // total bytes for this buffer
+    int    first; // first tensor index (inclusive)
+    int    last;  // last tensor index (exclusive)
+};
+
+using anet_backend_buft_alloc_buffer_n_plan_t = std::vector<anet_backend_buft_alloc_buffer_n_plan_item>;
+
+static anet_backend_buft_alloc_buffer_n_plan_t anet_backend_buft_alloc_buffer_n_plan(
+        anet_backend_buffer_type_t buft, struct anet_tensor ** tensors, int n_tensors) {
+    anet_backend_buft_alloc_buffer_n_plan_t plan;
+
+    const size_t alignment = anet_backend_buft_get_alignment(buft);
+    const size_t max_size  = anet_backend_buft_get_max_size(buft);
+
+    size_t cur_buf_size = 0;
+    int    first        = 0;
+
+    for (int i = 0; i < n_tensors; i++) {
+        size_t this_size = 0;
+        struct anet_tensor * t = tensors[i];
+        if (t->data == NULL && t->view_src == NULL) {
+            this_size = ANET_PAD(anet_backend_buft_get_alloc_size(buft, t), alignment);
+        }
+
+        // flush the current buffer if adding this tensor would exceed max_size
+        if (this_size > 0 && cur_buf_size > 0 && (cur_buf_size + this_size) > max_size) {
+            plan.push_back({ cur_buf_size, first, i });
+            cur_buf_size = this_size;
+            first        = i;
+        } else {
+            cur_buf_size += this_size;
+        }
+    }
+
+    if (cur_buf_size > 0) {
+        plan.push_back({ cur_buf_size, first, n_tensors });
+    }
+
+    return plan;
+}
+
+// default implementation of alloc_buffer_n
+// allocates tensors from a list into one or more buffers of the given type
+static anet_backend_buffer_t anet_backend_buft_alloc_buffer_n_default(anet_backend_buffer_type_t buft, struct anet_tensor ** tensors, int n_tensors) {
+    const anet_backend_buft_alloc_buffer_n_plan_t plan = anet_backend_buft_alloc_buffer_n_plan(buft, tensors, n_tensors);
+
+    std::vector<anet_backend_buffer_t> buffers;
+    buffers.reserve(plan.size());
+
+    for (const anet_backend_buft_alloc_buffer_n_plan_item & item : plan) {
+        anet_backend_buffer_t buffer = anet_backend_buft_alloc_buffer(buft, item.size);
+        if (buffer == NULL) {
+            ANET_LOG_ERROR("%s: failed to allocate %s buffer of size %zu\n", __func__, anet_backend_buft_name(buft), item.size);
+            for (anet_backend_buffer_t b : buffers) {
+                anet_backend_buffer_free(b);
+            }
+            return NULL;
+        }
+
+        struct anet_tallocr tallocr = anet_tallocr_new(buffer);
+
+        // allocate tensors in the current buffer
+        struct anet_tensor * t_failed = NULL;
+        for (int j = item.first; j < item.last; j++) {
+            struct anet_tensor * t = tensors[j];
+            if (t->data == NULL) {
+                if (t->view_src == NULL) {
+                    if (anet_tallocr_alloc(&tallocr, t) != ANET_STATUS_SUCCESS) {
+                        t_failed = t;
+                        break;
+                    }
+                } else if (t->buffer == NULL) {
+                    if (anet_backend_view_init(t) != ANET_STATUS_SUCCESS) {
+                        t_failed = t;
+                        break;
+                    }
+                }
+            } else {
+                if (t->view_src != NULL && t->buffer == NULL) {
+                    // view of a pre-allocated tensor
+                    if (anet_backend_view_init(t) != ANET_STATUS_SUCCESS) {
+                        t_failed = t;
+                        break;
+                    }
+                }
+            }
+        }
+        if (t_failed != NULL) {
+            ANET_LOG_ERROR("%s: failed to initialize tensor %s\n", __func__, t_failed->name);
+            for (anet_backend_buffer_t b : buffers) {
+                anet_backend_buffer_free(b);
+            }
+            anet_backend_buffer_free(buffer);
+            return NULL;
+        }
+
+        buffers.push_back(buffer);
+    }
+
+    if (buffers.empty()) {
+        return NULL;
+    }
+
+    if (buffers.size() == 1) {
+        return buffers[0];
+    }
+
+    return anet_backend_multi_buffer_alloc_buffer(buffers.data(), buffers.size());
+}
+
+// default implementation of get_alloc_size_n
+// returns the total size that alloc_buffer_n_default would allocate for the given tensors
+static size_t anet_backend_buft_get_alloc_size_n_default(anet_backend_buffer_type_t buft, struct anet_tensor ** tensors, int n_tensors) {
+    const anet_backend_buft_alloc_buffer_n_plan_t plan = anet_backend_buft_alloc_buffer_n_plan(buft, tensors, n_tensors);
+
+    size_t total = 0;
+    for (const anet_backend_buft_alloc_buffer_n_plan_item & item : plan) {
+        total += item.size;
+    }
+    return total;
+}
+
+anet_backend_buffer_t anet_backend_buft_alloc_buffer_n(anet_backend_buffer_type_t buft, struct anet_tensor ** tensors, int n_tensors) {
+    ANET_ASSERT(buft);
+    if (buft->iface.alloc_buffer_n) {
+        return buft->iface.alloc_buffer_n(buft, tensors, n_tensors);
+    }
+    return anet_backend_buft_alloc_buffer_n_default(buft, tensors, n_tensors);
+}
+
 size_t anet_backend_buft_get_alignment(anet_backend_buffer_type_t buft) {
     ANET_ASSERT(buft);
     return buft->iface.get_alignment(buft);
@@ -64,9 +198,25 @@ size_t anet_backend_buft_get_alloc_size(anet_backend_buffer_type_t buft, const s
     if (buft->iface.get_alloc_size) {
         size_t size = buft->iface.get_alloc_size(buft, tensor);
         assert(size >= anet_nbytes(tensor));
+
+        // [TAG_ALLOC_SIZE_EXPAND]
+        // if you hit this assert, update anet_backend_op_alloc_size_may_expand() accordingly
+        ANET_ASSERT(size <= anet_nbytes(tensor) ||
+                    anet_op_is_empty(tensor->op) ||
+                    anet_is_quantized(tensor->type) || // [TAG_ALLOC_SIZE_EXPAND]
+                    anet_op_alloc_size_may_expand(tensor->op));
+
         return size;
     }
     return anet_nbytes(tensor);
+}
+
+size_t anet_backend_buft_get_alloc_size_n(anet_backend_buffer_type_t buft, struct anet_tensor ** tensors, int n_tensors) {
+    ANET_ASSERT(buft);
+    if (buft->iface.get_alloc_size_n) {
+        return buft->iface.get_alloc_size_n(buft, tensors, n_tensors);
+    }
+    return anet_backend_buft_get_alloc_size_n_default(buft, tensors, n_tensors);
 }
 
 bool anet_backend_buft_is_host(anet_backend_buffer_type_t buft) {
@@ -182,6 +332,8 @@ void anet_backend_buffer_set_usage(anet_backend_buffer_t buffer, enum anet_backe
     // FIXME: add a generic callback to the buffer interface
     if (anet_backend_buffer_is_multi_buffer(buffer)) {
         anet_backend_multi_buffer_set_usage(buffer, usage);
+    } else if (anet_backend_buffer_is_meta(buffer)) {
+        anet_backend_meta_buffer_set_usage(buffer, usage);
     }
 }
 
@@ -251,6 +403,62 @@ size_t anet_backend_get_max_size(anet_backend_t backend) {
     return anet_backend_buft_get_max_size(anet_backend_get_default_buffer_type(backend));
 }
 
+template <typename cb_get_buffer>
+static void anet_backend_tensor_buft_groups(size_t n_tensors, cb_get_buffer && get_buffer, std::vector<std::vector<size_t>> & groups) {
+    std::unordered_map<anet_backend_buffer_type_t, size_t> buft_idx;
+    groups.clear();
+    for (size_t i = 0; i < n_tensors; i++) {
+        anet_backend_buffer_t buf = get_buffer(i);
+        auto it = buft_idx.find(buf->buft);
+        if (it == buft_idx.end()) {
+            buft_idx[buf->buft] = groups.size();
+            groups.emplace_back();
+        }
+        groups[buft_idx[buf->buft]].push_back(i);
+    }
+}
+
+static bool anet_backend_tensor_batch_is_2d(
+        const struct anet_tensor * const * tensors,
+        const size_t * offsets,
+        const size_t * sizes,
+        const size_t * data_offsets,
+        size_t n_tensors,
+        size_t * base_offset,
+        size_t * size,
+        size_t * stride_tensor,
+        size_t * stride_data) {
+    if (n_tensors <= 1) {
+        return false;
+    }
+
+    const struct anet_tensor * tensor = tensors[0];
+    const size_t size0 = sizes[0];
+
+    if (size0 == 0 || offsets[1] < offsets[0] || data_offsets[1] < data_offsets[0]) {
+        return false;
+    }
+
+    const size_t stride_tensor0 = offsets[1] - offsets[0];
+    const size_t stride_data0   = data_offsets[1] - data_offsets[0];
+
+    for (size_t i = 1; i < n_tensors; i++) {
+        if (tensors[i] != tensor || sizes[i] != size0) {
+            return false;
+        }
+        if (offsets[i] != offsets[0] + i*stride_tensor0 || data_offsets[i] != data_offsets[0] + i*stride_data0) {
+            return false;
+        }
+    }
+
+    *base_offset   = offsets[0];
+    *size          = size0;
+    *stride_tensor = stride_tensor0;
+    *stride_data   = stride_data0;
+
+    return true;
+}
+
 void anet_backend_tensor_set_async(anet_backend_t backend, struct anet_tensor * tensor, const void * data, size_t offset, size_t size) {
     ANET_ASSERT(backend);
     ANET_ASSERT(tensor);
@@ -268,6 +476,11 @@ void anet_backend_tensor_set_async(anet_backend_t backend, struct anet_tensor * 
 void anet_backend_tensor_get_async(anet_backend_t backend, const struct anet_tensor * tensor, void * data, size_t offset, size_t size) {
     ANET_ASSERT(backend);
     ANET_ASSERT(tensor);
+
+    if (size == 0) {
+        return;
+    }
+
     ANET_ASSERT(tensor->data != NULL && "tensor not allocated");
     ANET_ASSERT(offset + size <= anet_nbytes(tensor) && "tensor read out of bounds");
 
@@ -395,6 +608,154 @@ void anet_backend_tensor_get_2d(const struct anet_tensor * tensor, void * data, 
     buf->iface.get_tensor_2d(buf, tensor, data, offset, size, n_copies, stride_tensor, stride_data);
 }
 
+void anet_backend_tensor_set_n(struct anet_tensor * const * tensors, const void * data,
+        const size_t * offsets, const size_t * sizes, const size_t * data_offsets, size_t n_tensors) {
+    if (n_tensors == 0) {
+        return;
+    }
+
+    std::vector<const void *> data_ptrs(n_tensors);
+    for (size_t i = 0; i < n_tensors; i++) {
+        data_ptrs[i] = (const char *) data + data_offsets[i];
+    }
+
+    anet_backend_buffer_t buf = NULL;
+    bool same_buft = true;
+
+    for (size_t i = 0; i < n_tensors; i++) {
+        ANET_ASSERT(tensors[i] != NULL);
+        anet_backend_buffer_t tensor_buf = tensors[i]->view_src ? tensors[i]->view_src->buffer : tensors[i]->buffer;
+        ANET_ASSERT(tensor_buf != NULL && "tensor buffer not set");
+        ANET_ASSERT(tensors[i]->data != NULL && "tensor not allocated");
+        ANET_ASSERT(offsets[i] + sizes[i] <= anet_nbytes(tensors[i]) && "tensor write out of bounds");
+
+        if (buf == NULL) {
+            buf = tensor_buf;
+        } else if (buf->buft != tensor_buf->buft) {
+            same_buft = false;
+        }
+    }
+
+    if (same_buft && buf->iface.set_tensor_n != NULL) {
+        buf->iface.set_tensor_n(buf, tensors, data_ptrs.data(), offsets, sizes, n_tensors);
+        return;
+    }
+
+    if (!same_buft) {
+        std::vector<std::vector<size_t>> groups;
+        anet_backend_tensor_buft_groups(n_tensors, [&](size_t i) {
+            return tensors[i]->view_src ? tensors[i]->view_src->buffer : tensors[i]->buffer;
+        }, groups);
+
+        for (size_t g = 0; g < groups.size(); g++) {
+            std::vector<anet_tensor *> g_tensors;
+            std::vector<size_t> g_offsets;
+            std::vector<size_t> g_sizes;
+            std::vector<size_t> g_data_offsets;
+            g_tensors.reserve(groups[g].size());
+            g_offsets.reserve(groups[g].size());
+            g_sizes.reserve(groups[g].size());
+            g_data_offsets.reserve(groups[g].size());
+
+            for (size_t i : groups[g]) {
+                g_tensors.push_back(tensors[i]);
+                g_offsets.push_back(offsets[i]);
+                g_sizes.push_back(sizes[i]);
+                g_data_offsets.push_back(data_offsets[i]);
+            }
+
+            anet_backend_tensor_set_n(g_tensors.data(), data, g_offsets.data(), g_sizes.data(), g_data_offsets.data(), g_tensors.size());
+        }
+        return;
+    }
+
+    size_t base_offset = 0, size = 0, stride_tensor = 0, stride_data = 0;
+    if (anet_backend_tensor_batch_is_2d(tensors, offsets, sizes, data_offsets, n_tensors,
+                &base_offset, &size, &stride_tensor, &stride_data)) {
+        anet_backend_tensor_set_2d(tensors[0], data_ptrs[0], base_offset, size,
+                n_tensors, stride_tensor, stride_data);
+        return;
+    }
+
+    for (size_t i = 0; i < n_tensors; i++) {
+        anet_backend_tensor_set(tensors[i], data_ptrs[i], offsets[i], sizes[i]);
+    }
+}
+
+void anet_backend_tensor_get_n(const struct anet_tensor * const * tensors, void * data,
+        const size_t * offsets, const size_t * sizes, const size_t * data_offsets, size_t n_tensors) {
+    if (n_tensors == 0) {
+        return;
+    }
+
+    std::vector<void *> data_ptrs(n_tensors);
+    for (size_t i = 0; i < n_tensors; i++) {
+        data_ptrs[i] = (char *) data + data_offsets[i];
+    }
+
+    anet_backend_buffer_t buf = NULL;
+    bool same_buft = true;
+
+    for (size_t i = 0; i < n_tensors; i++) {
+        ANET_ASSERT(tensors[i] != NULL);
+        anet_backend_buffer_t tensor_buf = tensors[i]->view_src ? tensors[i]->view_src->buffer : tensors[i]->buffer;
+        ANET_ASSERT(tensor_buf != NULL && "tensor buffer not set");
+        ANET_ASSERT(tensors[i]->data != NULL && "tensor not allocated");
+        ANET_ASSERT(offsets[i] + sizes[i] <= anet_nbytes(tensors[i]) && "tensor read out of bounds");
+
+        if (buf == NULL) {
+            buf = tensor_buf;
+        } else if (buf->buft != tensor_buf->buft) {
+            same_buft = false;
+        }
+    }
+
+    if (same_buft && buf->iface.get_tensor_n != NULL) {
+        buf->iface.get_tensor_n(buf, tensors, data_ptrs.data(), offsets, sizes, n_tensors);
+        return;
+    }
+
+    if (!same_buft) {
+        std::vector<std::vector<size_t>> groups;
+        anet_backend_tensor_buft_groups(n_tensors, [&](size_t i) {
+            return tensors[i]->view_src ? tensors[i]->view_src->buffer : tensors[i]->buffer;
+        }, groups);
+
+        for (size_t g = 0; g < groups.size(); g++) {
+            std::vector<const anet_tensor *> g_tensors;
+            std::vector<size_t> g_offsets;
+            std::vector<size_t> g_sizes;
+            std::vector<size_t> g_data_offsets;
+            g_tensors.reserve(groups[g].size());
+            g_offsets.reserve(groups[g].size());
+            g_sizes.reserve(groups[g].size());
+            g_data_offsets.reserve(groups[g].size());
+
+            for (size_t i : groups[g]) {
+                g_tensors.push_back(tensors[i]);
+                g_offsets.push_back(offsets[i]);
+                g_sizes.push_back(sizes[i]);
+                g_data_offsets.push_back(data_offsets[i]);
+            }
+
+            anet_backend_tensor_get_n(g_tensors.data(), data, g_offsets.data(), g_sizes.data(), g_data_offsets.data(), g_tensors.size());
+        }
+        return;
+    }
+
+    size_t base_offset = 0, size = 0, stride_tensor = 0, stride_data = 0;
+    if (anet_backend_tensor_batch_is_2d(tensors, offsets, sizes, data_offsets, n_tensors,
+                &base_offset, &size, &stride_tensor, &stride_data)) {
+        anet_backend_tensor_get_2d(tensors[0], data_ptrs[0], base_offset, size,
+                n_tensors, stride_tensor, stride_data);
+        return;
+    }
+
+    for (size_t i = 0; i < n_tensors; i++) {
+        anet_backend_tensor_get(tensors[i], data_ptrs[i], offsets[i], sizes[i]);
+    }
+}
+
 void anet_backend_tensor_memset(struct anet_tensor * tensor, uint8_t value, size_t offset, size_t size) {
     ANET_ASSERT(tensor);
     anet_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
@@ -406,7 +767,17 @@ void anet_backend_tensor_memset(struct anet_tensor * tensor, uint8_t value, size
     ANET_ASSERT(buf != NULL && "tensor buffer not set");
     ANET_ASSERT(tensor->data != NULL && "tensor not allocated");
     ANET_ASSERT(offset + size <= anet_nbytes(tensor) && "tensor write out of bounds");
-    ANET_ASSERT(buf->iface.memset_tensor != NULL && "memset not implemented by backend buffer");
+
+    if (buf->iface.memset_tensor == NULL) {
+        ANET_ASSERT(buf->iface.set_tensor != NULL && "memset not implemented by backend buffer");
+
+        // fallback: write the value in chunks with set_tensor
+        const std::vector<uint8_t> chunk(std::min(size, (size_t) 1024*1024), value);
+        for (size_t chunk_offset = 0; chunk_offset < size; chunk_offset += chunk.size()) {
+            anet_backend_tensor_set(tensor, chunk.data(), offset + chunk_offset, std::min(size - chunk_offset, chunk.size()));
+        }
+        return;
+    }
 
     buf->iface.memset_tensor(buf, tensor, value, offset, size);
 }
@@ -497,6 +868,59 @@ void anet_backend_tensor_copy(const struct anet_tensor * src, struct anet_tensor
     }
 }
 
+void anet_backend_tensor_copy_n(const struct anet_tensor * const * srcs, struct anet_tensor * const * dsts, size_t n_tensors) {
+    if (n_tensors == 0) {
+        return;
+    }
+
+    for (size_t i = 0; i < n_tensors; ++i) {
+        ANET_ASSERT(anet_are_same_layout(srcs[i], dsts[i]) && "cannot copy tensors with different layouts");
+    }
+
+    anet_backend_buffer_t buf = dsts[0]->view_src ? dsts[0]->view_src->buffer : dsts[0]->buffer;
+    bool same_buft = true;
+    for (size_t i = 0; i < n_tensors; ++i) {
+        anet_backend_buffer_t dst_buf = dsts[i]->view_src ? dsts[i]->view_src->buffer : dsts[i]->buffer;
+        if (dst_buf->buft != buf->buft) {
+            same_buft = false;
+            break;
+        }
+    }
+
+    // if cpy_tensor_n returns false, it must not have performed any copies
+    if (same_buft && buf->iface.cpy_tensor_n != NULL) {
+        if (buf->iface.cpy_tensor_n(buf, srcs, dsts, n_tensors)) {
+            return;
+        }
+    }
+
+    if (!same_buft) {
+        std::vector<std::vector<size_t>> groups;
+        anet_backend_tensor_buft_groups(n_tensors, [&](size_t i) {
+            return dsts[i]->view_src ? dsts[i]->view_src->buffer : dsts[i]->buffer;
+        }, groups);
+
+        for (size_t g = 0; g < groups.size(); g++) {
+            std::vector<const anet_tensor *> g_srcs;
+            std::vector<anet_tensor *> g_dsts;
+            g_srcs.reserve(groups[g].size());
+            g_dsts.reserve(groups[g].size());
+
+            for (size_t i : groups[g]) {
+                g_srcs.push_back(srcs[i]);
+                g_dsts.push_back(dsts[i]);
+            }
+
+            anet_backend_tensor_copy_n(g_srcs.data(), g_dsts.data(), g_srcs.size());
+        }
+        return;
+    }
+
+    for (size_t i = 0; i < n_tensors; ++i) {
+        anet_backend_tensor_copy(srcs[i], dsts[i]);
+    }
+}
+
 void anet_backend_tensor_copy_async(anet_backend_t backend_src, anet_backend_t backend_dst, const struct anet_tensor * src, struct anet_tensor * dst) {
     ANET_ASSERT(anet_are_same_layout(src, dst) && "cannot copy tensors with different layouts");
 
@@ -556,10 +980,10 @@ void anet_backend_event_wait(anet_backend_t backend, anet_backend_event_t event)
     backend->iface.event_wait(backend, event);
 }
 
-static void anet_backend_graph_optimize(anet_backend_t backend, struct anet_cgraph * cgraph) {
+static void anet_backend_graph_optimize(anet_backend_t backend, struct anet_cgraph * cgraph, struct anet_backend_graph_optimize_params * params) {
     ANET_ASSERT(backend);
     if (backend->iface.graph_optimize != NULL) {
-        backend->iface.graph_optimize(backend, cgraph);
+        backend->iface.graph_optimize(backend, cgraph, params);
     }
 }
 
@@ -702,6 +1126,9 @@ static const struct anet_backend_buffer_i anet_backend_multi_buffer_i = {
     /* .cpy_tensor      = */ NULL,
     /* .clear           = */ anet_backend_multi_buffer_clear,
     /* .reset           = */ NULL,
+    /* .set_tensor_n    = */ NULL,
+    /* .get_tensor_n    = */ NULL,
+    /* .cpy_tensor_n    = */ NULL,
 };
 
 anet_backend_buffer_t anet_backend_multi_buffer_alloc_buffer(anet_backend_buffer_t * buffers, size_t n_buffers) {
@@ -761,12 +1188,20 @@ static bool anet_is_view_op(enum anet_op op) {
 #define ANET_SCHED_MAX_COPIES 4
 #endif
 
+struct anet_backend_sched_split_input {
+    struct anet_tensor * tensor;
+    struct anet_tensor * copy; // copy of tensor when n_copies == 1, a host weight can have a copy in each split
+    bool is_split_copy;        // true if this split owns its own copy (not shared across splits)
+    bool requires_copy;        // for split-local copies, true if a computed node in this split reads it
+};
+
 struct anet_backend_sched_split {
     int backend_id;
     int i_start;
     int i_end;
-    struct anet_tensor * inputs[ANET_SCHED_MAX_SPLIT_INPUTS];
+    struct anet_backend_sched_split_input * inputs;
     int n_inputs;
+    int inputs_capacity;
     // graph view of this split
     struct anet_cgraph graph;
 };
@@ -783,8 +1218,9 @@ struct anet_backend_sched {
 
     // hash map of the nodes in the graph
     struct anet_hash_set  hash_set;
-    int                 * hv_tensor_backend_ids; // [hash_set.size]
-    struct anet_tensor ** hv_tensor_copies;      // [hash_set.size][n_backends][n_copies]
+    int                 * hv_tensor_backend_ids;   // [hash_set.size]
+    struct anet_tensor ** hv_tensor_copies;        // [hash_set.size][n_backends][n_copies]
+    bool                * hv_tensor_requires_copy; // [hash_set.size] decides if input needs to be copied to each split
 
     int * node_backend_ids; // [graph_size]
     int * leaf_backend_ids; // [graph_size]
@@ -805,13 +1241,20 @@ struct anet_backend_sched {
     int cur_copy;
     int next_copy;
     anet_backend_event_t events[ANET_SCHED_MAX_BACKENDS][ANET_SCHED_MAX_COPIES];
-    struct anet_tensor * graph_inputs[ANET_SCHED_MAX_SPLIT_INPUTS];
+    struct anet_tensor ** graph_inputs;
     int n_graph_inputs;
+    int graph_inputs_capacity;
 
     struct anet_context * ctx;
 
     anet_backend_sched_eval_callback callback_eval;
     void * callback_eval_user_data;
+
+    anet_backend_sched_copy_callback callback_copy;
+    void * callback_copy_user_data;
+
+    anet_backend_sched_realloc_callback callback_realloc;
+    void * callback_realloc_user_data;
 
     char * context_buffer;
     size_t context_buffer_size;
@@ -820,16 +1263,82 @@ struct anet_backend_sched {
 
     int debug;
 
-    // used for debugging graph reallocations [ANET_SCHED_DEBUG_REALLOC]
+    // graph size of the current and the previous scheduling, used by the realloc callback and for debugging
+    // graph reallocations [ANET_SCHED_DEBUG_REALLOC]
+    int graph_size;
+    int prev_graph_size;
+
+    size_t nodes_capacity; // size of node_backend_ids, leaf_backend_ids and their prev_ copies
+
     int debug_realloc;
-    int debug_graph_size;
-    int debug_prev_graph_size;
+
+    // inputs of the next split read from the backend of the current split before it computes, see anet_backend_sched_prefetch_inputs
+    anet_backend_event_t prefetch_events[ANET_SCHED_MAX_BACKENDS]; // created on first use, NULL if the backend has no events
+    bool                 prefetch_tried [ANET_SCHED_MAX_BACKENDS];
+
+    // backends that take host inputs with set_tensor_async, see anet_backend_dev_caps
+    bool fast_async_host_input[ANET_SCHED_MAX_BACKENDS];
+    struct anet_tensor * prefetched[ANET_SCHED_MAX_SPLIT_INPUTS];
+    int n_prefetched;
+    int prefetch_split;     // the split that reads the prefetched inputs
+    int prefetch_backend_id; // the backend that copies them
 };
 
 #define hash_id(tensor) anet_hash_find_or_insert(&sched->hash_set, tensor)
 #define tensor_backend_id(tensor) sched->hv_tensor_backend_ids[hash_id(tensor)]
 #define tensor_id_copy(id, backend_id, copy_id) sched->hv_tensor_copies[(id) * sched->n_backends * sched->n_copies + (backend_id) * sched->n_copies + (copy_id)]
 #define tensor_copy(tensor, backend_id, copy_id) tensor_id_copy(hash_id(tensor), backend_id, copy_id)
+
+static void anet_backend_sched_split_inputs_grow(struct anet_backend_sched_split * split) {
+    int new_cap = ANET_SCHED_MAX_SPLIT_INPUTS;
+    if (split->inputs_capacity > 0) {
+        new_cap = 2*split->inputs_capacity;
+        ANET_LOG_DEBUG("%s: increasing split inputs capacity from %d to %d\n", __func__, split->inputs_capacity, new_cap);
+    }
+    auto * pnew = (struct anet_backend_sched_split_input *) realloc((void *) split->inputs, new_cap * sizeof(struct anet_backend_sched_split_input));
+    if (pnew == NULL) {
+        ANET_LOG_ERROR("%s: failed to allocate %zu bytes\n", __func__, new_cap * sizeof(struct anet_backend_sched_split_input));
+        ANET_ABORT("failed to grow split inputs container");
+    }
+    split->inputs = pnew;
+    split->inputs_capacity = new_cap;
+}
+
+static struct anet_tensor * anet_backend_sched_split_input_copy(anet_backend_sched_t sched, const struct anet_backend_sched_split * split, int i) {
+    if (sched->n_copies == 1) {
+        return split->inputs[i].copy;
+    }
+    return tensor_copy(split->inputs[i].tensor, split->backend_id, sched->cur_copy);
+}
+
+static bool anet_backend_sched_split_input_requires_copy(anet_backend_sched_t sched, const struct anet_backend_sched_split_input * split_input) {
+    if (split_input->is_split_copy) {
+        return split_input->requires_copy;
+    }
+    return sched->hv_tensor_requires_copy[hash_id(split_input->tensor)];
+}
+
+static bool anet_backend_sched_is_host_weight(const struct anet_tensor * t) {
+    anet_backend_buffer_t buf = t->view_src ? t->view_src->buffer : t->buffer;
+    return buf != NULL &&
+        anet_backend_buffer_get_usage(buf) == ANET_BACKEND_BUFFER_USAGE_WEIGHTS &&
+        anet_backend_buffer_is_host(buf);
+}
+
+static void anet_backend_sched_graph_inputs_grow(anet_backend_sched_t sched) {
+    int new_cap = ANET_SCHED_MAX_SPLIT_INPUTS;
+    if (sched->graph_inputs_capacity > 0) {
+        new_cap = 2*sched->graph_inputs_capacity;
+        ANET_LOG_DEBUG("%s: increasing graph inputs capacity from %d to %d\n", __func__, sched->graph_inputs_capacity, new_cap);
+    }
+    auto * pnew = (struct anet_tensor **) realloc((void *) sched->graph_inputs, new_cap * sizeof(struct anet_tensor *));
+    if (pnew == NULL) {
+        ANET_LOG_ERROR("%s: failed to allocate %zu bytes\n", __func__, new_cap * sizeof(struct anet_tensor *));
+        ANET_ABORT("failed to grow graph inputs container");
+    }
+    sched->graph_inputs = pnew;
+    sched->graph_inputs_capacity = new_cap;
+}
 
 // returns the priority of the backend, lower id is higher priority
 static int anet_backend_sched_backend_id(anet_backend_sched_t sched, anet_backend_t backend) {
@@ -961,8 +1470,8 @@ static void anet_backend_sched_print_assignments(anet_backend_sched_t sched, str
                 if (j == 0) {
                     ANET_LOG_DEBUG(": ");
                 }
-                ANET_LOG_DEBUG("[%s (%5.5s)] ", sched->splits[cur_split].inputs[j]->name,
-                    fmt_size(anet_nbytes(sched->splits[cur_split].inputs[j])));
+                ANET_LOG_DEBUG("[%s (%5.5s)] ", sched->splits[cur_split].inputs[j].tensor->name,
+                    fmt_size(anet_nbytes(sched->splits[cur_split].inputs[j].tensor)));
             }
             ANET_LOG_DEBUG("\n");
             cur_split++;
@@ -981,7 +1490,10 @@ static void anet_backend_sched_print_assignments(anet_backend_sched_t sched, str
                 if (src == NULL) {
                     continue;
                 }
-                anet_backend_t src_backend = anet_backend_sched_get_tensor_backend(sched, src);
+                size_t src_id = anet_hash_find(&sched->hash_set, src);
+                int src_backend_id = (src_id != ANET_HASHSET_FULL && anet_bitset_get(sched->hash_set.used, src_id))
+                    ? sched->hv_tensor_backend_ids[src_id] : -1;
+                anet_backend_t src_backend = src_backend_id != -1 ? sched->backends[src_backend_id] : NULL;
                 ANET_LOG_DEBUG(" %20.20s (%5.5s) [%5.5s %8.8s]", src->name,
                     fmt_size(anet_nbytes(src)), src_backend ? anet_backend_name(src_backend) : "NULL", GET_CAUSE(src));
             }
@@ -1222,9 +1734,20 @@ void anet_backend_sched_split_graph(anet_backend_sched_t sched, struct anet_cgra
     for (int i = 0; i < graph->n_nodes; i++) {
         struct anet_tensor * node = graph->nodes[i];
         int * cur_backend_id = &tensor_backend_id(node);
-        if (node->view_src != NULL && *cur_backend_id == -1) {
-            *cur_backend_id = tensor_backend_id(node->view_src);
-            SET_CAUSE(node, "4.vsrc");
+        if (node->view_src != NULL) {
+            const int view_backend_id = tensor_backend_id(node->view_src);
+            if (view_backend_id != -1 && (*cur_backend_id == -1 || !anet_backend_sched_buffer_supported(sched, node->view_src, *cur_backend_id))) {
+                // An in-place result must be written to the original buffer even if the scheduler copies its inputs.
+                *cur_backend_id = -1;
+                anet_backend_sched_set_if_supported(sched, node, view_backend_id, cur_backend_id);
+                for (int b = 0; b < sched->n_backends && *cur_backend_id == -1; b++) {
+                    if (anet_backend_sched_buffer_supported(sched, node->view_src, b)) {
+                        anet_backend_sched_set_if_supported(sched, node, b, cur_backend_id);
+                    }
+                }
+                ANET_ASSERT(*cur_backend_id != -1);
+                SET_CAUSE(node, "4.vsrc");
+            }
         }
         for (int j = 0; j < ANET_MAX_SRC; j++) {
             struct anet_tensor * src = node->src[j];
@@ -1266,6 +1789,7 @@ void anet_backend_sched_split_graph(anet_backend_sched_t sched, struct anet_cgra
         split->i_start = 0;
         split->n_inputs = 0;
         int cur_backend_id = split->backend_id;
+        bool split_has_nodes = false;
         for (; i < graph->n_nodes; i++) {
             struct anet_tensor * node = graph->nodes[i];
 
@@ -1278,8 +1802,9 @@ void anet_backend_sched_split_graph(anet_backend_sched_t sched, struct anet_cgra
             ANET_ASSERT(node_backend_id != -1); // all nodes should be assigned by now, this can happen if there is no CPU fallback
 
             // check if we should start a new split based on the sources of the current node
+            // this also applies to a split without inputs, e.g. one that follows a split that only writes to a host buffer
             bool need_new_split = false;
-            if (node_backend_id == cur_backend_id && split->n_inputs > 0) {
+            if (node_backend_id == cur_backend_id && split_has_nodes) {
                 for (int j = 0; j < ANET_MAX_SRC; j++) {
                     struct anet_tensor * src = node->src[j];
                     if (src == NULL) {
@@ -1287,20 +1812,10 @@ void anet_backend_sched_split_graph(anet_backend_sched_t sched, struct anet_cgra
                     }
                     // check if a weight is on a different and incompatible backend
                     // by starting a new split, the memory of the previously offloaded weights can be reused
-                    if (src->buffer != NULL && src->buffer->usage == ANET_BACKEND_BUFFER_USAGE_WEIGHTS) {
+                    anet_backend_buffer_t src_buf = src->view_src ? src->view_src->buffer : src->buffer;
+                    if (src_buf != NULL && src_buf->usage == ANET_BACKEND_BUFFER_USAGE_WEIGHTS) {
                         int src_backend_id = tensor_backend_id(src);
                         if (src_backend_id != cur_backend_id && !anet_backend_sched_buffer_supported(sched, src, cur_backend_id)) {
-                            need_new_split = true;
-                            break;
-                        }
-                    }
-                    // check if the split has too many inputs
-                    // FIXME: count the number of inputs instead of only checking when full
-                    if (split->n_inputs == ANET_SCHED_MAX_SPLIT_INPUTS) {
-                        const size_t id = hash_id(src);
-                        int src_backend_id = sched->hv_tensor_backend_ids[id];
-                        bool supported = anet_backend_sched_buffer_supported(sched, src, cur_backend_id);
-                        if (src_backend_id != cur_backend_id && tensor_id_copy(id, cur_backend_id, 0) == NULL && !supported) {
                             need_new_split = true;
                             break;
                         }
@@ -1312,10 +1827,14 @@ void anet_backend_sched_split_graph(anet_backend_sched_t sched, struct anet_cgra
                 split->i_end = i;
                 i_split++;
                 if (i_split >= sched->splits_capacity) {
+                    int old_cap = sched->splits_capacity;
                     sched->splits_capacity *= 2;
                     sched->splits = (anet_backend_sched_split *)
                         realloc(sched->splits, sched->splits_capacity * sizeof(struct anet_backend_sched_split));
                     ANET_ASSERT(sched->splits != NULL);
+                    for (int k = old_cap; k < sched->splits_capacity; k++) {
+                        memset(&sched->splits[k], 0, sizeof(struct anet_backend_sched_split));
+                    }
                 }
                 split = &sched->splits[i_split];
                 split->backend_id = node_backend_id;
@@ -1323,6 +1842,7 @@ void anet_backend_sched_split_graph(anet_backend_sched_t sched, struct anet_cgra
                 split->n_inputs = 0;
                 cur_backend_id = node_backend_id;
             }
+            split_has_nodes = true;
 
             // find inputs that are not on the same backend
             for (int j = 0; j < ANET_MAX_SRC; j++) {
@@ -1335,35 +1855,32 @@ void anet_backend_sched_split_graph(anet_backend_sched_t sched, struct anet_cgra
                 const int src_backend_id = sched->hv_tensor_backend_ids[src_id];
                 ANET_ASSERT(src_backend_id != -1); // all inputs should be assigned by now
 
-                if (src->flags & ANET_TENSOR_FLAG_INPUT && sched->n_copies > 1) {
-                    if (tensor_id_copy(src_id, src_backend_id, 0) == NULL) {
-                        anet_backend_t backend = sched->backends[src_backend_id];
-                        for (int c = 0; c < sched->n_copies; c++) {
-                            struct anet_tensor * tensor_copy;
-                            if (c == sched->cur_copy) {
-                                tensor_copy = src; // use the original tensor as the current copy
-                            } else {
-                                tensor_copy = anet_dup_tensor_layout(sched->ctx, src);
-                                anet_format_name(tensor_copy, "%s#%s#%d", anet_backend_name(backend), src->name, c);
-                            }
-                            anet_set_input(tensor_copy);
-                            anet_set_output(tensor_copy); // prevent anet-alloc from overwriting the tensor
-                            tensor_id_copy(src_id, src_backend_id, c) = tensor_copy;
-                            SET_CAUSE(tensor_copy, "4.cpy");
-                        }
-                        int n_graph_inputs = sched->n_graph_inputs++;
-                        ANET_ASSERT(n_graph_inputs < ANET_SCHED_MAX_SPLIT_INPUTS);
-                        sched->graph_inputs[n_graph_inputs] = src;
-                    }
-                }
-
                 if (src_backend_id != cur_backend_id && !anet_backend_sched_buffer_supported(sched, src, cur_backend_id)) {
+                    const bool is_split_host_copy = sched->n_copies == 1 && anet_backend_sched_is_host_weight(src);
+                    bool new_copy = tensor_id_copy(src_id, cur_backend_id, 0) == NULL;
+                    int split_input_id = -1;
+                    // a host weight read by several splits (e.g. a looped layer) gets a new copy in each split
+                    // so the copy is freed after the split and the copy callback runs for each split
+                    if (!new_copy && is_split_host_copy) {
+                        new_copy = true;
+                        for (int k = 0; k < split->n_inputs; k++) {
+                            if (split->inputs[k].tensor == src) {
+                                split_input_id = k;
+                                new_copy = false;
+                                break;
+                            }
+                        }
+                    }
                     // create a copy of the input in the split's backend
-                    if (tensor_id_copy(src_id, cur_backend_id, 0) == NULL) {
+                    if (new_copy) {
                         anet_backend_t backend = sched->backends[cur_backend_id];
                         for (int c = 0; c < sched->n_copies; c++) {
                             struct anet_tensor * tensor_copy = anet_dup_tensor_layout(sched->ctx, src);
-                            anet_format_name(tensor_copy, "%s#%s#%d", anet_backend_name(backend), src->name, c);
+                            if (is_split_host_copy) {
+                                anet_format_name(tensor_copy, "%s#%s#s%d", anet_backend_name(backend), src->name, i_split);
+                            } else {
+                                anet_format_name(tensor_copy, "%s#%s#%d", anet_backend_name(backend), src->name, c);
+                            }
                             if (sched->n_copies > 1) {
                                 anet_set_input(tensor_copy);
                                 anet_set_output(tensor_copy); // prevent anet-alloc from overwriting the tensor
@@ -1372,8 +1889,21 @@ void anet_backend_sched_split_graph(anet_backend_sched_t sched, struct anet_cgra
                             SET_CAUSE(tensor_copy, "4.cpy");
                         }
                         int n_inputs = split->n_inputs++;
-                        ANET_ASSERT(n_inputs < ANET_SCHED_MAX_SPLIT_INPUTS);
-                        split->inputs[n_inputs] = src;
+                        if (n_inputs >= split->inputs_capacity) {
+                            anet_backend_sched_split_inputs_grow(split);
+                        }
+                        split->inputs[n_inputs] = { src, tensor_id_copy(src_id, cur_backend_id, 0), is_split_host_copy, false };
+                        split_input_id = n_inputs;
+                    }
+                    // inputs of nodes that are not computed (e.g. the unselected branches of anet_build_forward_select)
+                    // stay in the split so that the allocation does not change, but they do not need to be copied
+                    if (node->flags & ANET_TENSOR_FLAG_COMPUTE) {
+                        if (is_split_host_copy) {
+                            ANET_ASSERT(split_input_id >= 0);
+                            split->inputs[split_input_id].requires_copy = true;
+                        } else {
+                            sched->hv_tensor_requires_copy[src_id] = true;
+                        }
                     }
                     node->src[j] = tensor_id_copy(src_id, cur_backend_id, sched->cur_copy);
                 }
@@ -1387,6 +1917,46 @@ void anet_backend_sched_split_graph(anet_backend_sched_t sched, struct anet_cgra
         anet_backend_sched_print_assignments(sched, graph);
     }
 
+    // pass 6: collect all input tensors into graph_inputs
+    //         this includes inputs not consumed by any node (e.g. the embeddings input of a text-only batch) so that
+    //         the graph composition does not depend on which inputs are used, which would otherwise cause graph
+    //         reallocations when switching between different types of batches [ANET_SCHED_DEBUG_REALLOC]
+    if (sched->n_copies > 1) {
+        for (int i = 0; i < graph->n_leafs; i++) {
+            struct anet_tensor * leaf = graph->leafs[i];
+            if ((leaf->flags & ANET_TENSOR_FLAG_INPUT) == 0) {
+                continue;
+            }
+
+            const size_t leaf_id = hash_id(leaf);
+            const int leaf_backend_id = tensor_backend_id(leaf);
+            ANET_ASSERT(leaf_backend_id != -1); // all leafs should be assigned by now
+
+            if (tensor_id_copy(leaf_id, leaf_backend_id, 0) == NULL) {
+                anet_backend_t backend = sched->backends[leaf_backend_id];
+                for (int c = 0; c < sched->n_copies; c++) {
+                    struct anet_tensor * tensor_copy;
+                    if (c == sched->cur_copy) {
+                        tensor_copy = leaf; // use the original tensor as the current copy
+                    } else {
+                        tensor_copy = anet_dup_tensor_layout(sched->ctx, leaf);
+                        anet_format_name(tensor_copy, "%s#%s#%d", anet_backend_name(backend), leaf->name, c);
+                    }
+                    anet_set_input(tensor_copy);
+                    anet_set_output(tensor_copy); // prevent anet-alloc from overwriting the tensor
+                    tensor_id_copy(leaf_id, leaf_backend_id, c) = tensor_copy;
+                    SET_CAUSE(tensor_copy, "6.cpy");
+                }
+            }
+
+            int n_graph_inputs = sched->n_graph_inputs++;
+            if (n_graph_inputs >= sched->graph_inputs_capacity) {
+                anet_backend_sched_graph_inputs_grow(sched);
+            }
+            sched->graph_inputs[n_graph_inputs] = leaf;
+        }
+    }
+
     // swap node_backend_ids and leaf _backend_ids with prevs
     {
         int * tmp = sched->node_backend_ids;
@@ -1398,11 +1968,72 @@ void anet_backend_sched_split_graph(anet_backend_sched_t sched, struct anet_cgra
         sched->prev_leaf_backend_ids = tmp;
     }
 
-    int graph_size = std::max(graph->n_nodes, graph->n_leafs) + sched->n_splits*ANET_SCHED_MAX_SPLIT_INPUTS*2*sched->n_copies;
+    // optimize the split graphs and collect the allocation dependencies and scratch tensors added by the backends
+    // this needs to happen before we make graph_copy, so they are in sync
+    // TODO: this may create many small allocations in the scheduler, restructure to use a flat array
+    struct optimize_state {
+        anet_context * ctx;
+        // node -> tensors kept allocated until the node has been computed
+        std::unordered_map<anet_tensor *, std::vector<anet_tensor *>> alloc_deps;
+        // node -> scratch tensors allocated before the node is computed
+        std::unordered_map<anet_tensor *, std::vector<anet_tensor *>> scratch;
+    } opt_state;
+    opt_state.ctx = sched->ctx;
 
-    // remember the actual graph_size for performing reallocation checks later [ANET_SCHED_DEBUG_REALLOC]
-    sched->debug_prev_graph_size = sched->debug_graph_size;
-    sched->debug_graph_size = graph_size;
+    struct anet_backend_graph_optimize_params opt_params = {
+        /* .add_alloc_dep = */ [](void * user_data, anet_tensor * tensor, anet_tensor * until) {
+            auto & state = *(optimize_state *) user_data;
+            std::vector<anet_tensor *> & keep = state.alloc_deps[until];
+            if (std::find(keep.begin(), keep.end(), tensor) == keep.end()) {
+                keep.push_back(tensor);
+            }
+        },
+        /* .add_scratch   = */ [](void * user_data, size_t nbytes, anet_tensor * first, anet_tensor * last) {
+            auto & state = *(optimize_state *) user_data;
+            ANET_ASSERT(nbytes > 0);
+            anet_tensor * t = anet_new_tensor_1d(state.ctx, ANET_TYPE_I8, (int64_t) nbytes);
+            std::vector<anet_tensor *> & first_scratch = state.scratch[first];
+            anet_format_name(t, "scratch-%zu (%s)", first_scratch.size(), first->name);
+            first_scratch.push_back(t);
+            // the scratch tensor has no other users, the dep at `last` is what frees it
+            state.alloc_deps[last].push_back(t);
+            return t;
+        },
+        /* .user_data     = */ &opt_state,
+    };
+
+    for (int i = 0; i < sched->n_splits; i++) {
+        struct anet_backend_sched_split * split = &sched->splits[i];
+        split->graph = anet_graph_view(graph, split->i_start, split->i_end);
+
+        anet_backend_graph_optimize(sched->backends[split->backend_id], &split->graph, &opt_params);
+    }
+
+    const auto & alloc_deps = opt_state.alloc_deps;
+
+    // each dep is added to graph_copy as a ANET_OP_NONE node with the kept tensors as srcs
+    int n_dep_nodes = 0;
+    for (const auto & it : alloc_deps) {
+        n_dep_nodes += (it.second.size() + ANET_MAX_SRC - 1) / ANET_MAX_SRC;
+    }
+
+    // each scratch tensor is added to graph_copy as a ANET_OP_NONE node right before its first user
+    // scratch tensors not yet added to graph_copy
+    std::unordered_set<anet_tensor *> scratch_pending;
+    for (const auto & it : opt_state.scratch) {
+        scratch_pending.insert(it.second.begin(), it.second.end());
+    }
+    const int n_scratch_nodes = (int) scratch_pending.size();
+
+    int total_inputs = sched->n_graph_inputs;
+    for (int i = 0; i < sched->n_splits; i++) {
+        total_inputs += sched->splits[i].n_inputs;
+    }
+    int graph_size = std::max(graph->n_nodes, graph->n_leafs) + total_inputs * 2 * sched->n_copies + n_dep_nodes + n_scratch_nodes;
+
+    // remember the actual graph_size for performing reallocation checks later
+    sched->prev_graph_size = sched->graph_size;
+    sched->graph_size = graph_size;
 
     if (sched->graph.size < graph_size) {
         sched->graph.size = graph_size;
@@ -1416,21 +2047,18 @@ void anet_backend_sched_split_graph(anet_backend_sched_t sched, struct anet_cgra
 
     struct anet_cgraph * graph_copy = &sched->graph;
 
+    int n_dep_nodes_added = 0;
+
     for (int i = 0; i < sched->n_splits; i++) {
         struct anet_backend_sched_split * split = &sched->splits[i];
-        split->graph = anet_graph_view(graph, split->i_start, split->i_end);
-
-        // Optimize this split of the graph. This needs to happen before we make graph_copy,
-        // so they are in sync.
-        anet_backend_graph_optimize(sched->backends[split->backend_id], &split->graph);
 
         // add inputs to the graph copy so that they are allocated by anet-alloc at the start of the split
         for (int j = 0; j < split->n_inputs; j++) {
             assert(graph_copy->size > (graph_copy->n_nodes + 1));
 
-            struct anet_tensor * input = split->inputs[j];
+            struct anet_tensor * input = split->inputs[j].tensor;
             const size_t input_id = hash_id(input);
-            struct anet_tensor * input_cpy = tensor_id_copy(input_id, split->backend_id, sched->cur_copy);
+            struct anet_tensor * input_cpy = anet_backend_sched_split_input_copy(sched, split, j);
 
             // add a dependency to the input source so that it is not freed before the copy is done
             struct anet_tensor * input_dep = anet_view_tensor(sched->ctx, input);
@@ -1444,11 +2072,51 @@ void anet_backend_sched_split_graph(anet_backend_sched_t sched, struct anet_cgra
         }
 
         for (int j = split->i_start; j < split->i_end; j++) {
+            // add the scratch tensors first so that they are allocated before this node is computed
+            if (!scratch_pending.empty()) {
+                auto it = opt_state.scratch.find(graph->nodes[j]);
+                if (it != opt_state.scratch.end()) {
+                    for (anet_tensor * t : it->second) {
+                        assert(graph_copy->size > graph_copy->n_nodes);
+                        sched->node_backend_ids[graph_copy->n_nodes] = split->backend_id;
+                        graph_copy->nodes[graph_copy->n_nodes++] = t;
+                        scratch_pending.erase(t);
+                    }
+                }
+            }
+
             assert(graph_copy->size > graph_copy->n_nodes);
             sched->node_backend_ids[graph_copy->n_nodes] = tensor_backend_id(graph->nodes[j]);
             graph_copy->nodes[graph_copy->n_nodes++] = graph->nodes[j];
+
+            if (alloc_deps.empty()) {
+                continue;
+            }
+
+            // add a dependency node so that the kept tensors are not freed before this node is computed
+            auto it = alloc_deps.find(graph->nodes[j]);
+            if (it != alloc_deps.end()) {
+                const std::vector<anet_tensor *> & keep = it->second;
+                for (size_t k = 0; k < keep.size(); k += ANET_MAX_SRC) {
+                    struct anet_tensor * dep = anet_view_tensor(sched->ctx, keep[k]);
+                    for (size_t s = 0; s < ANET_MAX_SRC && k + s < keep.size(); s++) {
+                        // a scratch tensor freed before it was allocated: its `last` comes before its `first`
+                        ANET_ASSERT(scratch_pending.count(keep[k + s]) == 0 && "add_scratch: last is before first");
+                        dep->src[s] = keep[k + s];
+                    }
+                    assert(graph_copy->size > graph_copy->n_nodes);
+                    sched->node_backend_ids[graph_copy->n_nodes] = split->backend_id;
+                    graph_copy->nodes[graph_copy->n_nodes++] = dep;
+                    n_dep_nodes_added++;
+                }
+            }
         }
     }
+
+    // a mismatch means a backend added a dep with an `until` tensor that is not a node of the optimized graph
+    ANET_ASSERT(n_dep_nodes_added == n_dep_nodes);
+    // a scratch tensor left over means a backend passed a `first` tensor that is not a node of the optimized graph
+    ANET_ASSERT(scratch_pending.empty() && "add_scratch: first is not a node of the graph");
 
     if (sched->n_copies > 1) {
         // add input copies as leafs so that they are allocated first
@@ -1468,7 +2136,7 @@ void anet_backend_sched_split_graph(anet_backend_sched_t sched, struct anet_cgra
             struct anet_backend_sched_split * split = &sched->splits[i];
             int backend_id = split->backend_id;
             for (int j = 0; j < split->n_inputs; j++) {
-                struct anet_tensor * input = split->inputs[j];
+                struct anet_tensor * input = split->inputs[j].tensor;
                 size_t id = hash_id(input);
                 for (int c = 0; c < sched->n_copies; c++) {
                     struct anet_tensor * input_cpy = tensor_id_copy(id, backend_id, c);
@@ -1492,6 +2160,31 @@ void anet_backend_sched_split_graph(anet_backend_sched_t sched, struct anet_cgra
     for (int i = 0; i < sched->n_splits; ++i) {
         sched->splits[i].graph.uid = anet_graph_next_uid();
     }
+}
+
+static void anet_backend_sched_on_realloc(anet_backend_sched_t sched, bool backend_ids_changed, bool graph_size_changed) {
+    if (sched->callback_realloc != NULL) {
+        sched->callback_realloc(sched, &sched->graph, backend_ids_changed, graph_size_changed, sched->callback_realloc_user_data);
+    }
+
+    if (sched->debug_realloc > 0) {
+        // we are interested only in situations where the graph was reallocated even though its size remained the same [ANET_SCHED_DEBUG_REALLOC]
+        // example:
+        const bool unexpected = !backend_ids_changed && !graph_size_changed;
+
+        if (unexpected || sched->debug_realloc > 1) {
+            ANET_ABORT("%s: unexpected graph reallocation (graph size = %d, nodes = %d, leafs = %d), debug_realloc = %d\n", __func__,
+                    sched->graph_size, sched->graph.n_nodes, sched->graph.n_leafs, sched->debug_realloc);
+        }
+    }
+}
+
+static size_t anet_backend_sched_get_buffers_size(anet_backend_sched_t sched) {
+    size_t size = 0;
+    for (int i = 0; i < sched->n_backends; i++) {
+        size += anet_gallocr_get_buffer_size(sched->galloc, i);
+    }
+    return size;
 }
 
 static bool anet_backend_sched_alloc_splits(anet_backend_sched_t sched) {
@@ -1519,14 +2212,14 @@ static bool anet_backend_sched_alloc_splits(anet_backend_sched_t sched) {
         ANET_LOG_DEBUG("%s: failed to allocate graph, reserving (backend_ids_changed = %d)\n", __func__, backend_ids_changed);
 #endif
 
-        if (sched->debug_realloc > 0) {
-            // we are interested only in situations where the graph was reallocated even though its size remained the same [ANET_SCHED_DEBUG_REALLOC]
-            const bool unexpected = !backend_ids_changed && sched->debug_prev_graph_size == sched->debug_graph_size;
+        // a reallocation with an unchanged graph size means that the previous reservation was not sufficient
+        const bool graph_size_changed = sched->prev_graph_size != sched->graph_size;
 
-            if (unexpected || sched->debug_realloc > 1) {
-                ANET_ABORT("%s: unexpected graph reallocation (graph size = %d, nodes = %d, leafs = %d), debug_realloc = %d\n", __func__,
-                        sched->debug_graph_size, sched->graph.n_nodes, sched->graph.n_leafs, sched->debug_realloc);
-            }
+        // a scheduler that shares its buffers plans each new graph in buffers sized for the graphs of all its users,
+        // so only a growth of the buffers is a reallocation
+        const bool shared = anet_gallocr_buf_pool_shared(sched->galloc);
+        if (!shared) {
+            anet_backend_sched_on_realloc(sched, backend_ids_changed, graph_size_changed);
         }
 
         // the re-allocation may cause the split inputs to be moved to a different address
@@ -1535,7 +2228,16 @@ static bool anet_backend_sched_alloc_splits(anet_backend_sched_t sched) {
             anet_backend_synchronize(sched->backends[i]);
         }
 
-        anet_gallocr_reserve_n(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids);
+        const size_t size_prev = shared ? anet_backend_sched_get_buffers_size(sched) : 0;
+
+        if (!anet_gallocr_reserve_n(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids)) {
+            ANET_LOG_ERROR("%s: failed to reserve graph buffers\n", __func__);
+            return false;
+        }
+
+        if (shared && anet_backend_sched_get_buffers_size(sched) > size_prev) {
+            anet_backend_sched_on_realloc(sched, backend_ids_changed, graph_size_changed);
+        }
         if (!anet_gallocr_alloc_graph(sched->galloc, &sched->graph)) {
             ANET_LOG_ERROR("%s: failed to allocate graph\n", __func__);
             return false;
@@ -1545,139 +2247,172 @@ static bool anet_backend_sched_alloc_splits(anet_backend_sched_t sched) {
     return true;
 }
 
+// returns true if the copy is reading asynchronously from host memory, to safely write to the memory a synchronization on the split backend is then needed
+static bool anet_backend_sched_copy_input(anet_backend_sched_t sched, struct anet_backend_sched_split * split, int input_id) {
+    const int split_backend_id = split->backend_id;
+    anet_backend_t split_backend = sched->backends[split_backend_id];
+    struct anet_tensor * input = split->inputs[input_id].tensor;
+    anet_backend_t input_backend = anet_backend_sched_get_tensor_backend(sched, input);
+    struct anet_tensor * input_cpy = anet_backend_sched_split_input_copy(sched, split, input_id);
+
+    // read before the previous split, wait for the copy only
+    if (split == &sched->splits[sched->prefetch_split]) {
+        for (int i = 0; i < sched->n_prefetched; i++) {
+            if (sched->prefetched[i] == input) {
+                anet_backend_event_synchronize(sched->prefetch_events[sched->prefetch_backend_id]);
+                return false;
+            }
+        }
+    }
+
+    // without pipeline parallelism the input copy has a single slot, so it can be written in order on the split backend
+    anet_backend_buffer_t input_buf = input->view_src ? input->view_src->buffer : input->buffer;
+    if (sched->fast_async_host_input[split_backend_id] && sched->events[split_backend_id][sched->cur_copy] == NULL &&
+            anet_backend_dev_type(anet_backend_get_device(input_backend)) == ANET_BACKEND_DEVICE_TYPE_CPU &&
+            anet_backend_buffer_is_host(input_buf) && !anet_backend_sched_is_host_weight(input) && anet_nbytes(input) > 0) {
+        anet_backend_tensor_set_async(split_backend, input_cpy, input->data, 0, anet_nbytes(input));
+        return true;
+    }
+
+    if (input->flags & ANET_TENSOR_FLAG_INPUT) {
+        // inputs from the user must be copied immediately to prevent the user overwriting the data before the copy is done
+        if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
+            anet_backend_event_synchronize(sched->events[split_backend_id][sched->cur_copy]);
+        } else {
+            anet_backend_synchronize(split_backend);
+        }
+        anet_backend_tensor_copy(input, input_cpy);
+        return false;
+    }
+
+    // wait for the split backend to finish using the input before overwriting it
+    if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
+        anet_backend_event_wait(split_backend, sched->events[split_backend_id][sched->cur_copy]);
+    } else {
+        anet_backend_synchronize(split_backend);
+    }
+
+    if (sched->callback_copy != NULL && anet_backend_sched_is_host_weight(input) &&
+        sched->callback_copy(split_backend, input, input_cpy, &split->graph, sched->callback_copy_user_data)) {
+        return false;
+    }
+
+    // try async copy, but if not possible, we can still use a sync copy without synchronizing the dst backend, since we handle the synchronization here with multiple copies and events
+    // TODO: add public function to facilitate this, since applications do not have direct access to the backend interface
+    if (!split_backend->iface.cpy_tensor_async || !split_backend->iface.cpy_tensor_async(input_backend, split_backend, input, input_cpy)) {
+        anet_backend_synchronize(input_backend);
+        if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
+            anet_backend_event_synchronize(sched->events[split_backend_id][sched->cur_copy]);
+        } else {
+            anet_backend_synchronize(split_backend);
+        }
+        anet_backend_tensor_copy(input, input_cpy);
+    }
+    return false;
+}
+
+// the inputs of the next split that are computed on the backend of this split before it, and copied to host memory,
+// are copied before this split computes, so that the next split waits for these copies instead of this split
+// e.g. a CPU split runs while a GPU split computes, if it reads only the results of the earlier splits
+static void anet_backend_sched_prefetch_inputs(anet_backend_sched_t sched, int split_id) {
+    sched->n_prefetched = 0;
+    if (split_id + 1 >= sched->n_splits) {
+        return;
+    }
+    struct anet_backend_sched_split * split = &sched->splits[split_id];
+    struct anet_backend_sched_split * next  = &sched->splits[split_id + 1];
+    const int backend_id = split->backend_id;
+    anet_backend_t backend = sched->backends[backend_id];
+    if (backend->iface.get_tensor_async == NULL) {
+        return;
+    }
+
+    for (int i = 0; i < next->n_inputs && sched->n_prefetched < ANET_SCHED_MAX_SPLIT_INPUTS; i++) {
+        struct anet_tensor * input = next->inputs[i].tensor;
+        if ((input->flags & ANET_TENSOR_FLAG_INPUT) || tensor_backend_id(input) != backend_id) {
+            continue;
+        }
+        struct anet_tensor * input_cpy = anet_backend_sched_split_input_copy(sched, next, i);
+        if (input_cpy->buffer == NULL || !anet_backend_buffer_is_host(input_cpy->buffer)) {
+            continue;
+        }
+
+        // only results of earlier splits, the copy callback of this split runs later and can write other tensors (e.g. the MoE cache)
+        const struct anet_tensor * base = input->view_src ? input->view_src : input;
+        if (base->buffer == NULL || anet_backend_buffer_get_usage(base->buffer) != ANET_BACKEND_BUFFER_USAGE_COMPUTE) {
+            continue;
+        }
+
+        // not if this split computes or writes the input
+        bool written = false;
+        for (int j = 0; j < split->graph.n_nodes && !written; j++) {
+            const struct anet_tensor * node = split->graph.nodes[j];
+            written = !anet_is_view_op(node->op) && (node == base || node->view_src == base);
+        }
+        if (written) {
+            continue;
+        }
+
+        if (!sched->prefetch_tried[backend_id]) {
+            sched->prefetch_tried[backend_id]  = true;
+            sched->prefetch_events[backend_id] = anet_backend_event_new(backend->device);
+        }
+        if (sched->prefetch_events[backend_id] == NULL) {
+            return;
+        }
+
+        anet_backend_tensor_get_async(backend, input, input_cpy->data, 0, anet_nbytes(input));
+        sched->prefetched[sched->n_prefetched++] = input;
+    }
+
+    if (sched->n_prefetched > 0) {
+        sched->prefetch_split      = split_id + 1;
+        sched->prefetch_backend_id = backend_id;
+        anet_backend_event_record(sched->prefetch_events[backend_id], backend);
+    }
+}
+
 static enum anet_status anet_backend_sched_compute_splits(anet_backend_sched_t sched) {
     ANET_ASSERT(sched);
     struct anet_backend_sched_split * splits = sched->splits;
 
-    anet_tensor * prev_ids_tensor = nullptr;
-    std::vector<int32_t> ids;
-    std::vector<anet_bitset_t> used_ids;
+    int prev_backend_id = -1;
 
     for (int split_id = 0; split_id < sched->n_splits; split_id++) {
         struct anet_backend_sched_split * split = &splits[split_id];
         int split_backend_id = split->backend_id;
         anet_backend_t split_backend = sched->backends[split_backend_id];
 
-        // copy the input tensors to the split backend
-        for (int input_id = 0; input_id < split->n_inputs; input_id++) {
-            anet_backend_t input_backend = anet_backend_sched_get_tensor_backend(sched, split->inputs[input_id]);
-            struct anet_tensor * input = split->inputs[input_id];
-            struct anet_tensor * input_cpy = tensor_copy(input, split_backend_id, sched->cur_copy);
-
-            if (input->flags & ANET_TENSOR_FLAG_INPUT) {
-                // inputs from the user must be copied immediately to prevent the user overwriting the data before the copy is done
-                if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
-                    anet_backend_event_synchronize(sched->events[split_backend_id][sched->cur_copy]);
-                } else {
-                    anet_backend_synchronize(split_backend);
-                }
-                anet_backend_tensor_copy(input, input_cpy);
+        // ensure the previous split's async work has completed before we start
+        // this split, the allocator may have reused buffer regions across splits
+        if (split->n_inputs == 0 && prev_backend_id >= 0 && prev_backend_id != split_backend_id) {
+            if (sched->events[prev_backend_id][sched->cur_copy] != NULL) {
+                anet_backend_event_synchronize(sched->events[prev_backend_id][sched->cur_copy]);
             } else {
-                // wait for the split backend to finish using the input before overwriting it
-                if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
-                    anet_backend_event_wait(split_backend, sched->events[split_backend_id][sched->cur_copy]);
-                } else {
-                    anet_backend_synchronize(split_backend);
-                }
+                anet_backend_synchronize(sched->backends[prev_backend_id]);
+            }
+        }
 
-                // when offloading MoE weights, we can reduce the amount of data copied by copying only the experts that are used
-                anet_tensor * node = split->graph.nodes[0];
-                if (split->graph.n_nodes > 0 &&
-                    anet_backend_buffer_get_usage(input->buffer) == ANET_BACKEND_BUFFER_USAGE_WEIGHTS &&
-                    anet_backend_buffer_is_host(input->buffer) && (
-                    (node->src[0] == input_cpy && node->op == ANET_OP_MUL_MAT_ID)
-                    //|| (node->src[1] == input_cpy && node->op == ANET_OP_ADD_ID) /* ANET_OP_ADD_ID weights are small and not worth splitting */
-                    )) {
-
-                    const int64_t n_expert   = node->op == ANET_OP_MUL_MAT_ID ? input->ne[2] : input->ne[1];
-                    const size_t expert_size = node->op == ANET_OP_MUL_MAT_ID ? input->nb[2] : input->nb[1];
-
-                    anet_backend_synchronize(input_backend);
-
-                    // get the ids
-                    anet_tensor * ids_tensor = node->src[2];
-                    anet_backend_t ids_backend = split_backend;
-
-                    // if the ids tensor is also an input of the split, it may not have been copied yet to the split backend
-                    // in that case, we use the original ids tensor
-                    for (int i = input_id + 1; i < split->n_inputs; i++) {
-                        if (ids_tensor == tensor_copy(split->inputs[i], split_backend_id, sched->cur_copy)) {
-                            ids_tensor = split->inputs[i];
-                            ids_backend = anet_backend_sched_get_tensor_backend(sched, split->inputs[i]);
-                            break;
-                        }
-                    }
-
-                    if (ids_tensor != prev_ids_tensor) {
-                        ids.resize(anet_nbytes(ids_tensor) / sizeof(int32_t));
-                        anet_backend_tensor_get_async(ids_backend, ids_tensor, ids.data(), 0, anet_nbytes(ids_tensor));
-                        anet_backend_synchronize(ids_backend);
-
-                        // find the used experts
-                        used_ids.clear();
-                        used_ids.resize(anet_bitset_size(n_expert));
-                        for (int64_t i1 = 0; i1 < ids_tensor->ne[1]; i1++) {
-                            for (int64_t i0 = 0; i0 < ids_tensor->ne[0]; i0++) {
-                                int32_t id = ids[i1 * ids_tensor->nb[1]/sizeof(int32_t) + i0 * ids_tensor->nb[0]/sizeof(int32_t)];
-                                ANET_ASSERT(id >= 0 && id < n_expert);
-                                anet_bitset_set(used_ids.data(), id);
-                            }
-                        }
-
-                        prev_ids_tensor = ids_tensor;
-                    }
-
-                    // group consecutive experts and copy them together
-                    auto copy_experts = [&](int32_t first_id, int32_t last_id) {
-                        const size_t expert_offset = first_id * expert_size;
-                        const size_t expert_size_copy =  (last_id - first_id + 1) * expert_size;
-                        const size_t padding = std::min<size_t>(expert_size, 512);
-                        const size_t padding_end = last_id < n_expert - 1 ? padding : 0;
-
-                        anet_backend_tensor_set_async(split_backend,
-                            input_cpy,
-                            (const uint8_t *)input->data + expert_offset, expert_offset,
-                            // copy a bit extra at the to ensure there are no NaNs in the padding of the last expert
-                            // this is necessary for MMQ in the CUDA backend
-                            expert_size_copy + padding_end);
-                    };
-
-                    int id = 0;
-                    while (!anet_bitset_get(used_ids.data(), id)) {
-                        id++;
-                    }
-                    int32_t first_id = id;
-                    int32_t last_id = first_id;
-
-                    for (++id; id < n_expert; ++id) {
-                        if (!anet_bitset_get(used_ids.data(), id)) {
-                            continue;
-                        }
-
-                        if (id == last_id + 1) {
-                            last_id = id;
-                            continue;
-                        }
-
-                        copy_experts(first_id, last_id);
-
-                        first_id = id;
-                        last_id = id;
-                    }
-                    copy_experts(first_id, last_id);
-                } else {
-                    // try async copy, but if not possible, we can still use a sync copy without synchronizing the dst backend, since we handle the synchronization here with multiple copies and events
-                    // TODO: add public function to facilitate this, since applications do not have direct access to the backend interface
-                    if (!split_backend->iface.cpy_tensor_async || !split_backend->iface.cpy_tensor_async(input_backend, split_backend, input, input_cpy)) {
-                        anet_backend_synchronize(input_backend);
-                        if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
-                            anet_backend_event_synchronize(sched->events[split_backend_id][sched->cur_copy]);
-                        } else {
-                            anet_backend_synchronize(split_backend);
-                        }
-                        anet_backend_tensor_copy(input, input_cpy);
-                    }
-                }
+        // copy the input tensors to the split backend
+        // the weights in host memory are copied last, so that the copy callback can read the other inputs of the split
+        bool host_read_pending = false;
+        for (int input_id = 0; input_id < split->n_inputs; input_id++) {
+            struct anet_tensor * input = split->inputs[input_id].tensor;
+            if (!anet_backend_sched_is_host_weight(input) && anet_backend_sched_split_input_requires_copy(sched, &split->inputs[input_id])) {
+                host_read_pending |= anet_backend_sched_copy_input(sched, split, input_id);
+            }
+        }
+        // the host data of async copies can be overwritten by later splits or by the user after this function returns
+        if (host_read_pending) {
+            anet_backend_synchronize(split_backend);
+        }
+        // after the copies above, which may read host memory reused by the copies of the next split
+        // before the weights, whose copy callback may queue large uploads
+        anet_backend_sched_prefetch_inputs(sched, split_id);
+        for (int input_id = 0; input_id < split->n_inputs; input_id++) {
+            struct anet_tensor * input = split->inputs[input_id].tensor;
+            if (anet_backend_sched_is_host_weight(input) && anet_backend_sched_split_input_requires_copy(sched, &split->inputs[input_id])) {
+                anet_backend_sched_copy_input(sched, split, input_id);
             }
         }
 
@@ -1720,15 +2455,80 @@ static enum anet_status anet_backend_sched_compute_splits(anet_backend_sched_t s
             }
         }
 
-        // record the event of this copy
-        if (split->n_inputs > 0) {
-            if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
-                anet_backend_event_record(sched->events[split_backend_id][sched->cur_copy], split_backend);
-            }
+        // record the event of this split
+        if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
+            anet_backend_event_record(sched->events[split_backend_id][sched->cur_copy], split_backend);
         }
+
+        prev_backend_id = split_backend_id;
     }
 
     return ANET_STATUS_SUCCESS;
+}
+
+// the tensors already in the hash table keep their backend assignment (e.g. anet_backend_sched_set_tensor_backend) and the backend ids of the previous graph are kept
+// the tensor copies are not kept, the ones created by the split live in the context buffer freed below
+static void anet_backend_sched_set_graph_size(anet_backend_sched_t sched, size_t graph_size) {
+    struct anet_hash_set hash_set = anet_hash_set_new(graph_size);
+
+    const size_t n_copies = sched->n_backends * sched->n_copies;
+
+    int                 * backend_ids   = (int *) malloc(hash_set.size * sizeof(int));
+    struct anet_tensor ** copies        = (anet_tensor **) malloc(hash_set.size * n_copies * sizeof(struct anet_tensor *));
+    bool                * requires_copy = (bool *) malloc(hash_set.size * sizeof(bool));
+    ANET_ASSERT(backend_ids != NULL && copies != NULL && requires_copy != NULL);
+
+    memset(backend_ids,   -1, hash_set.size * sizeof(int));
+    memset(copies,         0, hash_set.size * n_copies * sizeof(struct anet_tensor *));
+    memset(requires_copy,  0, hash_set.size * sizeof(bool));
+
+    for (size_t i = 0; i < sched->hash_set.size; i++) {
+        if (!anet_bitset_get(sched->hash_set.used, i)) {
+            continue;
+        }
+        const size_t j = anet_hash_insert(&hash_set, sched->hash_set.keys[i]);
+        backend_ids[j]   = sched->hv_tensor_backend_ids[i];
+        requires_copy[j] = sched->hv_tensor_requires_copy[i];
+    }
+
+    anet_hash_set_free(&sched->hash_set);
+    free(sched->hv_tensor_backend_ids);
+    free(sched->hv_tensor_copies);
+    free(sched->hv_tensor_requires_copy);
+
+    sched->hash_set                = hash_set;
+    sched->hv_tensor_backend_ids   = backend_ids;
+    sched->hv_tensor_copies        = copies;
+    sched->hv_tensor_requires_copy = requires_copy;
+
+    const size_t anet_sched_max_splits = graph_size; // at most there is one split for each node in the graph
+    const size_t nodes_size = graph_size + anet_sched_max_splits*ANET_SCHED_MAX_SPLIT_INPUTS*2;
+    int ** ids[] = { &sched->node_backend_ids, &sched->leaf_backend_ids, &sched->prev_node_backend_ids, &sched->prev_leaf_backend_ids };
+    for (int ** p : ids) {
+        *p = (int *) realloc(*p, nodes_size * sizeof(int));
+        ANET_ASSERT(*p != NULL);
+        memset(*p + sched->nodes_capacity, 0, (nodes_size - sched->nodes_capacity) * sizeof(int));
+    }
+    sched->nodes_capacity = nodes_size;
+
+    free(sched->context_buffer);
+    sched->context_buffer_size = anet_sched_max_splits*ANET_SCHED_MAX_SPLIT_INPUTS*2*sizeof(struct anet_tensor) + anet_graph_overhead_custom(graph_size, false);
+    sched->context_buffer = (char *) malloc(sched->context_buffer_size);
+    ANET_ASSERT(sched->context_buffer != NULL);
+}
+
+static void anet_backend_sched_fit_graph(anet_backend_sched_t sched, const struct anet_cgraph * graph) {
+    const size_t n = graph->n_nodes + graph->n_leafs;
+    if (sched->hash_set.size >= n) {
+        return;
+    }
+    // the previous graph may still use the split inputs in the context buffer
+    // synchronize without anet_backend_sched_synchronize to avoid changing cur_copy
+    for (int i = 0; i < sched->n_backends; i++) {
+        anet_backend_synchronize(sched->backends[i]);
+    }
+    // twice the size keeps the hash table at most half full, as the hash table of a graph
+    anet_backend_sched_set_graph_size(sched, 2*n);
 }
 
 anet_backend_sched_t anet_backend_sched_new(
@@ -1757,33 +2557,26 @@ anet_backend_sched_t anet_backend_sched_new(
     sched->n_backends = n_backends;
     sched->n_copies = parallel ? ANET_SCHED_MAX_COPIES : 1;
 
-    // initialize hash table
-    // FIXME: needs to be size*2 to account for leafs (do it in graph_split instead)
-    sched->hash_set    = anet_hash_set_new(graph_size);
-    sched->hv_tensor_backend_ids = (int *) malloc(sched->hash_set.size * sizeof(sched->hv_tensor_backend_ids[0]));
-    sched->hv_tensor_copies      = (anet_tensor **) malloc(sched->hash_set.size * sched->n_backends * sched->n_copies * sizeof(struct anet_tensor *));
+    anet_backend_sched_set_graph_size(sched, graph_size);
 
-    const size_t anet_sched_max_splits = graph_size; // at most there is one split for each node in the graph
-    const size_t nodes_size = graph_size + anet_sched_max_splits*ANET_SCHED_MAX_SPLIT_INPUTS*2;
-    sched->node_backend_ids = (int *) calloc(nodes_size, sizeof(sched->node_backend_ids[0]));
-    sched->leaf_backend_ids = (int *) calloc(nodes_size, sizeof(sched->leaf_backend_ids[0]));
-    sched->prev_node_backend_ids = (int *) calloc(nodes_size, sizeof(sched->prev_node_backend_ids[0]));
-    sched->prev_leaf_backend_ids = (int *) calloc(nodes_size, sizeof(sched->prev_leaf_backend_ids[0]));
-
-    sched->debug_graph_size = 0;
-    sched->debug_prev_graph_size = 0;
-
-    sched->context_buffer_size = anet_sched_max_splits*ANET_SCHED_MAX_SPLIT_INPUTS*2*sizeof(struct anet_tensor) + anet_graph_overhead_custom(graph_size, false);
-    sched->context_buffer = (char *) malloc(sched->context_buffer_size);
+    sched->graph_size      = 0;
+    sched->prev_graph_size = 0;
 
     const int initial_splits_capacity = 16;
     sched->splits = (anet_backend_sched_split *) calloc(initial_splits_capacity, sizeof(sched->splits[0]));
     sched->splits_capacity = initial_splits_capacity;
 
+    sched->graph_inputs_capacity = ANET_SCHED_MAX_SPLIT_INPUTS;
+    sched->graph_inputs = (struct anet_tensor **) calloc(sched->graph_inputs_capacity, sizeof(struct anet_tensor *));
+
     for (int b = 0; b < n_backends; b++) {
         sched->backends[b] = backends[b];
         sched->bufts[b] = bufts ? bufts[b] : anet_backend_get_default_buffer_type(backends[b]);
         ANET_ASSERT(anet_backend_supports_buft(backends[b], sched->bufts[b]));
+
+        struct anet_backend_dev_props props;
+        anet_backend_dev_get_props(anet_backend_get_device(backends[b]), &props);
+        sched->fast_async_host_input[b] = props.caps.fast_async_host_input && backends[b]->iface.set_tensor_async != NULL && !anet_backend_is_meta(backends[b]);
 
         if (sched->n_copies > 1) {
             for (int c = 0; c < sched->n_copies; c++) {
@@ -1808,13 +2601,19 @@ void anet_backend_sched_free(anet_backend_sched_t sched) {
         for (int c = 0; c < sched->n_copies; c++) {
             anet_backend_event_free(sched->events[b][c]);
         }
+        anet_backend_event_free(sched->prefetch_events[b]);
     }
     anet_gallocr_free(sched->galloc);
     anet_free(sched->ctx);
     anet_hash_set_free(&sched->hash_set);
+    for (int i = 0; i < sched->splits_capacity; i++) {
+        free(sched->splits[i].inputs);
+    }
     free(sched->splits);
+    free(sched->graph_inputs);
     free(sched->hv_tensor_backend_ids);
     free(sched->hv_tensor_copies);
+    free(sched->hv_tensor_requires_copy);
     free(sched->node_backend_ids);
     free(sched->leaf_backend_ids);
     free(sched->prev_node_backend_ids);
@@ -1830,8 +2629,9 @@ void anet_backend_sched_reset(anet_backend_sched_t sched) {
     // reset state for the next run
     if (!sched->is_reset) {
         anet_hash_set_reset(&sched->hash_set);
-        memset(sched->hv_tensor_backend_ids, -1, sched->hash_set.size * sizeof(sched->hv_tensor_backend_ids[0]));
-        memset(sched->hv_tensor_copies,       0, sched->hash_set.size * sched->n_backends * sched->n_copies * sizeof(struct anet_tensor *));
+        memset(sched->hv_tensor_backend_ids,  -1, sched->hash_set.size * sizeof(sched->hv_tensor_backend_ids[0]));
+        memset(sched->hv_tensor_copies,        0, sched->hash_set.size * sched->n_backends * sched->n_copies * sizeof(struct anet_tensor *));
+        memset(sched->hv_tensor_requires_copy, 0, sched->hash_set.size * sizeof(sched->hv_tensor_requires_copy[0]));
         sched->is_reset = true;
     }
     sched->is_alloc = false;
@@ -1839,8 +2639,8 @@ void anet_backend_sched_reset(anet_backend_sched_t sched) {
 
 void anet_backend_sched_reserve_size(anet_backend_sched_t sched, struct anet_cgraph * measure_graph, size_t * sizes) {
     ANET_ASSERT(sched);
-    ANET_ASSERT((int)sched->hash_set.size >= measure_graph->n_nodes + measure_graph->n_leafs);
     ANET_ASSERT(sizes);
+    anet_backend_sched_fit_graph(sched, measure_graph);
 
     anet_backend_sched_reset(sched);
 
@@ -1853,7 +2653,7 @@ void anet_backend_sched_reserve_size(anet_backend_sched_t sched, struct anet_cgr
 
 bool anet_backend_sched_reserve(anet_backend_sched_t sched, struct anet_cgraph * measure_graph) {
     ANET_ASSERT(sched);
-    ANET_ASSERT((int)sched->hash_set.size >= measure_graph->n_nodes + measure_graph->n_leafs);
+    anet_backend_sched_fit_graph(sched, measure_graph);
 
     anet_backend_sched_synchronize(sched);
 
@@ -1868,9 +2668,37 @@ bool anet_backend_sched_reserve(anet_backend_sched_t sched, struct anet_cgraph *
     return true;
 }
 
+anet_backend_sched_t anet_backend_sched_new_child(
+        anet_backend_sched_t parent,
+        anet_backend_t * backends,
+        anet_backend_buffer_type_t * bufts,
+        int n_backends,
+        size_t graph_size,
+        bool parallel,
+        bool op_offload) {
+    ANET_ASSERT(parent && n_backends == parent->n_backends);
+
+    anet_backend_sched_t sched = anet_backend_sched_new(backends, bufts, n_backends, graph_size, parallel, op_offload);
+
+    for (int i = 0; i < n_backends; i++) {
+        ANET_ASSERT(anet_backend_get_device(sched->backends[i]) == anet_backend_get_device(parent->backends[i]));
+        ANET_ASSERT(sched->bufts[i] == parent->bufts[i]);
+    }
+
+    anet_gallocr_free(sched->galloc);
+    sched->galloc = anet_gallocr_new_child(parent->galloc);
+
+    return sched;
+}
+
+bool anet_backend_sched_can_reuse(anet_backend_sched_t sched) {
+    ANET_ASSERT(sched);
+    return sched->is_alloc && anet_gallocr_can_reuse(sched->galloc);
+}
+
 bool anet_backend_sched_alloc_graph(anet_backend_sched_t sched, struct anet_cgraph * graph) {
     ANET_ASSERT(sched);
-    ANET_ASSERT((int)sched->hash_set.size >= graph->n_nodes + graph->n_leafs);
+    anet_backend_sched_fit_graph(sched, graph);
     ANET_ASSERT(!sched->is_alloc);
 
     sched->cur_copy = sched->next_copy;
@@ -1925,6 +2753,18 @@ void anet_backend_sched_set_eval_callback(anet_backend_sched_t sched, anet_backe
     ANET_ASSERT(sched);
     sched->callback_eval = callback;
     sched->callback_eval_user_data = user_data;
+}
+
+void anet_backend_sched_set_copy_callback(anet_backend_sched_t sched, anet_backend_sched_copy_callback callback, void * user_data) {
+    ANET_ASSERT(sched);
+    sched->callback_copy = callback;
+    sched->callback_copy_user_data = user_data;
+}
+
+void anet_backend_sched_set_realloc_callback(anet_backend_sched_t sched, anet_backend_sched_realloc_callback callback, void * user_data) {
+    ANET_ASSERT(sched);
+    sched->callback_realloc = callback;
+    sched->callback_realloc_user_data = user_data;
 }
 
 int anet_backend_sched_get_n_splits(anet_backend_sched_t sched) {
@@ -1983,6 +2823,22 @@ anet_backend_t anet_backend_sched_get_tensor_backend(anet_backend_sched_t sched,
 }
 
 // utils
+
+bool anet_op_alloc_size_may_expand(enum anet_op op) {
+    switch (op) {
+        case ANET_OP_FLASH_ATTN_EXT:
+        case ANET_OP_MUL_MAT:
+        case ANET_OP_MUL_MAT_ID:
+        case ANET_OP_CUMSUM:
+        case ANET_OP_ARGSORT:
+        case ANET_OP_TOP_K:
+        case ANET_OP_ARGMAX:
+        case ANET_OP_CONV_2D:
+            return true;
+        default:
+            return false;
+    }
+}
 
 enum anet_status anet_backend_view_init(struct anet_tensor * tensor) {
     ANET_ASSERT(tensor);
@@ -2283,6 +3139,9 @@ static const struct anet_backend_buffer_i anet_backend_cpu_buffer_i = {
     /* .cpy_tensor      = */ anet_backend_cpu_buffer_cpy_tensor,
     /* .clear           = */ anet_backend_cpu_buffer_clear,
     /* .reset           = */ NULL,
+    /* .set_tensor_n    = */ NULL,
+    /* .get_tensor_n    = */ NULL,
+    /* .cpy_tensor_n    = */ NULL,
 };
 
 static const struct anet_backend_buffer_i anet_backend_cpu_buffer_from_ptr_i = {
@@ -2297,6 +3156,9 @@ static const struct anet_backend_buffer_i anet_backend_cpu_buffer_from_ptr_i = {
     /* .cpy_tensor      = */ anet_backend_cpu_buffer_cpy_tensor,
     /* .clear           = */ anet_backend_cpu_buffer_clear,
     /* .reset           = */ NULL,
+    /* .set_tensor_n    = */ NULL,
+    /* .get_tensor_n    = */ NULL,
+    /* .cpy_tensor_n    = */ NULL,
 };
 
 // CPU backend buffer type
@@ -2335,12 +3197,14 @@ static bool anet_backend_cpu_buffer_type_is_host(anet_backend_buffer_type_t buft
 anet_backend_buffer_type_t anet_backend_cpu_buffer_type(void) {
     static struct anet_backend_buffer_type anet_backend_cpu_buffer_type = {
         /* .iface   = */ {
-            /* .get_name         = */ anet_backend_cpu_buffer_type_get_name,
-            /* .alloc_buffer     = */ anet_backend_cpu_buffer_type_alloc_buffer,
-            /* .get_alignment    = */ anet_backend_cpu_buffer_type_get_alignment,
-            /* .get_max_size     = */ NULL, // defaults to SIZE_MAX
-            /* .get_alloc_size   = */ NULL, // defaults to anet_nbytes
-            /* .is_host          = */ anet_backend_cpu_buffer_type_is_host,
+            /* .get_name            = */ anet_backend_cpu_buffer_type_get_name,
+            /* .alloc_buffer        = */ anet_backend_cpu_buffer_type_alloc_buffer,
+            /* .alloc_buffer_n      = */ NULL,
+            /* .get_alignment       = */ anet_backend_cpu_buffer_type_get_alignment,
+            /* .get_max_size        = */ NULL, // defaults to SIZE_MAX
+            /* .get_alloc_size      = */ NULL, // defaults to anet_nbytes
+            /* .get_alloc_size_n    = */ NULL,
+            /* .is_host             = */ anet_backend_cpu_buffer_type_is_host,
         },
         /* .device  = */ NULL, // FIXME anet_backend_reg_dev_get(anet_backend_cpu_reg(), 0),
         /* .context = */ NULL,
@@ -2358,12 +3222,14 @@ static const char * anet_backend_cpu_buffer_from_ptr_type_get_name(anet_backend_
 static anet_backend_buffer_type_t anet_backend_cpu_buffer_from_ptr_type(void) {
     static struct anet_backend_buffer_type anet_backend_cpu_buffer_type = {
         /* .iface   = */ {
-            /* .get_name         = */ anet_backend_cpu_buffer_from_ptr_type_get_name,
-            /* .alloc_buffer     = */ anet_backend_cpu_buffer_type_alloc_buffer,
-            /* .get_alignment    = */ anet_backend_cpu_buffer_type_get_alignment,
-            /* .get_max_size     = */ NULL, // defaults to SIZE_MAX
-            /* .get_alloc_size   = */ NULL, // defaults to anet_nbytes
-            /* .is_host          = */ anet_backend_cpu_buffer_type_is_host,
+            /* .get_name            = */ anet_backend_cpu_buffer_from_ptr_type_get_name,
+            /* .alloc_buffer        = */ anet_backend_cpu_buffer_type_alloc_buffer,
+            /* .alloc_buffer_n      = */ NULL,
+            /* .get_alignment       = */ anet_backend_cpu_buffer_type_get_alignment,
+            /* .get_max_size        = */ NULL, // defaults to SIZE_MAX
+            /* .get_alloc_size      = */ NULL, // defaults to anet_nbytes
+            /* .get_alloc_size_n    = */ NULL,
+            /* .is_host             = */ anet_backend_cpu_buffer_type_is_host,
         },
         /* .device  = */ NULL, // FIXME anet_backend_reg_dev_get(anet_backend_cpu_reg(), 0),
         /* .context = */ NULL,

@@ -20,6 +20,7 @@ class lm_memory_hybrid_iswa : public lm_memory_i {
 public:
     lm_memory_hybrid_iswa(
         const lm_model & model,
+                      bool   no_alloc,
                             /* attn */
                 anet_type   type_k,
                 anet_type   type_v,
@@ -27,7 +28,6 @@ public:
                      bool   swa_full,
                  uint32_t   kv_size,
                  uint32_t   n_ubatch,
-                 uint32_t   n_pad,
                             /* recurrent */
                 anet_type   type_r,
                 anet_type   type_s,

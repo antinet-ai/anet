@@ -211,7 +211,7 @@ static void anet_backend_blas_out_prod(anet_backend_blas_context * ctx, struct a
     // src1: (k,m)
     // dst:  (m,n)
     //
-    // Arguments to sgemm, in its row-major form
+    // Arguments to sgemm (see )
     // Also expressed as (major,minor)
     // a: (m,k): so src1 transposed
     // b: (k,n): so src0
@@ -371,6 +371,8 @@ static const char * anet_backend_blas_device_get_description(anet_backend_dev_t 
         return "Accelerate";
     #elif defined(ANET_BLAS_USE_MKL)
         return "MKL";
+    #elif defined(ANET_BLAS_USE_AOCL)
+        return "AOCL-BLAS";
     #elif defined(ANET_BLAS_USE_BLIS)
         return "BLIS";
     #elif defined(ANET_BLAS_USE_NVPL)
@@ -408,6 +410,8 @@ static void anet_backend_blas_device_get_props(anet_backend_dev_t dev, struct an
         /* .host_buffer           = */ false,
         /* .buffer_from_host_ptr  = */ true,
         /* .events                = */ false,
+        /* .mmap_support          = */ true,
+        /* .fast_async_host_input = */ false,
     };
 }
 
@@ -435,6 +439,10 @@ static bool anet_backend_blas_device_supports_op(anet_backend_dev_t dev, const s
     const struct anet_tensor * src0 = op->src[0];
     const struct anet_tensor * src1 = op->src[1];
 
+    if (anet_get_src_scale(op, 0)) {
+        return false;
+    }
+
     switch (op->op) {
         case ANET_OP_NONE:
         case ANET_OP_RESHAPE:
@@ -457,7 +465,7 @@ static bool anet_backend_blas_device_supports_op(anet_backend_dev_t dev, const s
             // TODO: find the optimal value
             const int64_t min_batch = 32;
 
-            // A Hadamard-transformed weight has its own CPU fast path.
+            // default back to CPU fast path
             if (anet_get_op_params_i32(op, 1) == ANET_HINT_SRC0_IS_HADAMARD) {
                 return false;
             }
@@ -472,6 +480,10 @@ static bool anet_backend_blas_device_supports_op(anet_backend_dev_t dev, const s
             const bool converted_type = src0->type == ANET_TYPE_F32 ||
                                         src0->type == ANET_TYPE_F16 ||
                                         src0->type == ANET_TYPE_BF16;
+            if (op->type != ANET_TYPE_F32) { // the result is written as F32
+                return false;
+            }
+
             return anet_is_contiguous(src0) &&
                    anet_is_contiguous(src1) &&
                    src1->type == ANET_TYPE_F32 &&

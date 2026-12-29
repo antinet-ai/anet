@@ -116,6 +116,9 @@ static anet_backend_buffer_i anet_backend_amx_buffer_interface = {
     /* .cpy_tensor      = */ nullptr,
     /* .clear           = */ anet_backend_amx_buffer_clear,
     /* .reset           = */ nullptr,
+    /* .set_tensor_n    = */ NULL,
+    /* .get_tensor_n    = */ NULL,
+    /* .cpy_tensor_n    = */ NULL,
 };
 
 static const char * anet_backend_amx_buffer_type_get_name(anet_backend_buffer_type_t buft) {
@@ -183,7 +186,7 @@ class extra_buffer_type : anet::cpu::extra_buffer_type {
         if (src0->ne[0] % alignment) {
             return false;
         }
-        if (src1->type != ANET_TYPE_F32) {
+        if (src1->type != ANET_TYPE_F32 || op->type != ANET_TYPE_F32) {
             return false;
         }
         return true;
@@ -228,12 +231,14 @@ static bool anet_amx_init() {
 anet_backend_buffer_type_t anet_backend_amx_buffer_type() {
     static struct anet_backend_buffer_type anet_backend_buffer_type_amx = {
         /* .iface = */ {
-                        /* .get_name         = */ anet_backend_amx_buffer_type_get_name,
-                        /* .alloc_buffer     = */ anet_backend_amx_buffer_type_alloc_buffer,
-                        /* .get_alignment    = */ anet_backend_amx_buffer_type_get_alignment,
-                        /* .get_max_size     = */ nullptr,  // defaults to SIZE_MAX
-                        /* .get_alloc_size   = */ anet_backend_amx_buffer_type_get_alloc_size,
-                        /* .is_host          = */ nullptr,
+                        /* .get_name            = */ anet_backend_amx_buffer_type_get_name,
+                        /* .alloc_buffer        = */ anet_backend_amx_buffer_type_alloc_buffer,
+                        /* .alloc_buffer_n      = */ nullptr,
+                        /* .get_alignment       = */ anet_backend_amx_buffer_type_get_alignment,
+                        /* .get_max_size        = */ nullptr,  // defaults to SIZE_MAX
+                        /* .get_alloc_size      = */ anet_backend_amx_buffer_type_get_alloc_size,
+                        /* .get_alloc_size_n    = */ NULL,
+                        /* .is_host             = */ nullptr,
                         },
         /* .device  = */ anet_backend_reg_dev_get(anet_backend_cpu_reg(), 0),
         /* .context = */ new anet::cpu::amx::extra_buffer_type(),

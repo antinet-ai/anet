@@ -167,7 +167,7 @@ impl LmContext<'_> {
         let cstr = CString::new(path)?;
 
         if unsafe {
-            anet_lm_sys::lm_save_session_file(
+            anet_lm_sys::lm_state_save_file(
                 self.context.as_ptr(),
                 cstr.as_ptr(),
                 tokens.as_ptr().cast::<anet_lm_sys::lm_token>(),
@@ -210,7 +210,7 @@ impl LmContext<'_> {
         let tokens_out = tokens.as_mut_ptr().cast::<anet_lm_sys::lm_token>();
 
         let load_session_success = unsafe {
-            anet_lm_sys::lm_load_session_file(
+            anet_lm_sys::lm_state_load_file(
                 self.context.as_ptr(),
                 cstr.as_ptr(),
                 tokens_out,
@@ -447,7 +447,7 @@ impl LmContext<'_> {
     /// and `kv_cache`) - will often be smaller after compacting tokens
     #[must_use]
     pub fn get_state_size(&self) -> usize {
-        unsafe { anet_lm_sys::lm_get_state_size(self.context.as_ptr()) }
+        unsafe { anet_lm_sys::lm_state_get_size(self.context.as_ptr()) }
     }
 
     /// Copies the state to the specified destination address.
@@ -458,7 +458,8 @@ impl LmContext<'_> {
     ///
     /// Destination needs to have allocated enough memory.
     pub unsafe fn copy_state_data(&self, dest: *mut u8) -> usize {
-        unsafe { anet_lm_sys::lm_copy_state_data(self.context.as_ptr(), dest) }
+        let size = self.get_state_size();
+        unsafe { anet_lm_sys::lm_state_get_data(self.context.as_ptr(), dest, size) }
     }
 
     /// Set the state reading from the specified address
@@ -468,7 +469,7 @@ impl LmContext<'_> {
     ///
     /// help wanted: not entirely sure what the safety requirements are here.
     pub unsafe fn set_state_data(&mut self, src: &[u8]) -> usize {
-        unsafe { anet_lm_sys::lm_set_state_data(self.context.as_ptr(), src.as_ptr()) }
+        unsafe { anet_lm_sys::lm_state_set_data(self.context.as_ptr(), src.as_ptr(), src.len()) }
     }
 
     /// Get the size of the state for a single sequence with optional flags.
@@ -485,9 +486,7 @@ impl LmContext<'_> {
     /// The size in bytes needed to store the sequence state.
     #[must_use]
     pub fn state_seq_get_size_ext(&self, seq_id: i32, flags: LmStateSeqFlags) -> usize {
-        unsafe {
-            anet_lm_sys::lm_state_seq_get_size_ext(self.context.as_ptr(), seq_id, flags.0)
-        }
+        unsafe { anet_lm_sys::lm_state_seq_get_size_ext(self.context.as_ptr(), seq_id, flags.0) }
     }
 
     /// Copy the state of a single sequence into the specified buffer with optional flags.

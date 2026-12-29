@@ -2,6 +2,7 @@
 //! text before a call goes out as it comes, text that may still turn out to be a call is held
 //! back, and each call comes out whole.
 
+use anet_lm::token::LmToken;
 use anet_lm::tool_format::{ToolAnswerReader, ToolFormatError};
 use serde::Deserialize;
 use serde_json::Value;
@@ -110,6 +111,9 @@ pub(crate) struct CallReader {
     start: CallStart,
     /// Everything the model wrote, reasoning and markup included, as the format's reader takes it.
     whole: String,
+    tokens: Vec<LmToken>,
+    /// Where in `whole` each of `tokens` ends.
+    token_ends: Vec<usize>,
     held: HeldAnswer,
     call_has_begun: bool,
     /// The answer text the format's reader returned and that was sent on, for a format only it
@@ -125,6 +129,8 @@ impl CallReader {
             reader,
             start,
             whole: String::new(),
+            tokens: Vec::new(),
+            token_ends: Vec::new(),
             held: HeldAnswer::default(),
             call_has_begun: false,
             sent_text: String::new(),
@@ -133,9 +139,13 @@ impl CallReader {
         }
     }
 
-    /// Takes the text of one token as the model wrote it.
-    pub(crate) fn push_written(&mut self, text: &str) {
+    /// Takes the text of one token as the model wrote it, or text that is no token of its own.
+    pub(crate) fn push_written(&mut self, text: &str, token: Option<LmToken>) {
         self.whole.push_str(text);
+        if let Some(token) = token {
+            self.tokens.push(token);
+            self.token_ends.push(self.whole.len());
+        }
     }
 
     /// Takes one token of the answer, as the model wrote it and as text of the answer (empty for a
@@ -227,7 +237,9 @@ impl CallReader {
     }
 
     fn read(&self, is_partial: bool) -> Result<ReadAnswer, ToolFormatError> {
-        let read = self.reader.read(&self.whole, is_partial)?;
+        let read = self
+            .reader
+            .read(&self.whole, &self.tokens, &self.token_ends, is_partial)?;
         serde_json::from_str(&read).map_err(|_| ToolFormatError::NotUtf8)
     }
 

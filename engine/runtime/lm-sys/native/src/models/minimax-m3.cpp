@@ -1,5 +1,5 @@
 #include "models.h"
-#include "lm-kv-cache.h"
+#include "lm-kv-cache-msa.h"
 #include <cmath>
 #include <vector>
 #include <cstdint>
@@ -7,12 +7,13 @@
 // MiniMax-M3: MiniMax-M2 style GQA (per-head QK-norm, partial rotary) with
 // DeepSeek-V3 leading-dense + routed/shared experts (sigmoid gating, routed scaling),
 // swigluoai activation, and MiniMax Sparse Attention (MSA). MTP is not in released model weights.
-// Notes: Blocks are anchored to absolute KV cache slots.
+// MSA blocks are defined over token positions. The graph translates between position space (block
+// selection) and cell space (K/V/indexer storage) via per-ubatch pos<->cell maps populated from lm_kv_cells
 
 void lm_model_minimax_m3::load_arch_hparams(lm_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
     ml.get_key(LLM_KV_LEADING_DENSE_BLOCK_COUNT,   hparams.n_layer_dense_lead, false);
-    ml.get_key(LLM_KV_EXPERT_FEED_FORWARD_LENGTH,  hparams.n_ff_exp);
+    ml.get_key_or_arr(LLM_KV_EXPERT_FEED_FORWARD_LENGTH, hparams.n_ff_exp_arr, hparams.n_layer_all);
     ml.get_key(LLM_KV_EXPERT_SHARED_COUNT,         hparams.n_expert_shared);
     ml.get_key(LLM_KV_EXPERT_WEIGHTS_SCALE,        hparams.expert_weights_scale, false);
     ml.get_key(LLM_KV_EXPERT_WEIGHTS_NORM,         hparams.expert_weights_norm, false);
@@ -22,8 +23,24 @@ void lm_model_minimax_m3::load_arch_hparams(lm_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_INDEXER_TOP_K,         hparams.indexer_top_k);
     ml.get_key(LLM_KV_ATTENTION_INDEXER_BLOCK_SIZE,    hparams.indexer_block_size);
     ml.get_key(LLM_KV_ATTENTION_INDEXER_LOCAL_BLOCKS,  hparams.indexer_local_blocks);
-    msa_p = { (int) hparams.indexer_block_size, (int) hparams.indexer_top_k, (int) hparams.indexer_local_blocks };
-    hparams.indexer_kv = true;
+
+    // Preserve legacy indexer defaults and detect indexers in leading dense layers when metadata is absent.
+    if (!ml.get_key_or_arr(LLM_KV_ATTENTION_INDEXER_TYPES, hparams.is_indexer_full_impl, hparams.n_layer(), false)) {
+        for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
+            const std::string name = tn(LLM_TENSOR_INDEXER_K_NORM, "weight", il).str();
+            hparams.is_indexer_full_impl[il] =
+                il >= hparams.n_layer_dense_lead ||
+                ml.get_tensor_meta(name.c_str()) != nullptr;
+        }
+    }
+
+    msa_p = {
+        /*.blk          =*/ (int) hparams.indexer_block_size,
+        /*.topk_blocks  =*/ (int) hparams.indexer_top_k,
+        /*.local        =*/ (int) hparams.indexer_local_blocks,
+    };
+
+    LM_FILE_CHECK(hparams.indexer_block_size > 0); // avoid div by zero
 
     switch (hparams.n_layer()) {
         case 60: type = LLM_TYPE_428B_A23B; break;
@@ -34,7 +51,7 @@ void lm_model_minimax_m3::load_arch_hparams(lm_model_loader & ml) {
 void lm_model_minimax_m3::load_arch_tensors(lm_model_loader &) {
     LM_LOAD_LOCALS;
     const int64_t n_expert_shared = hparams.n_expert_shared;
-    const int64_t n_ff_exp        = hparams.n_ff_exp;
+    const int64_t n_ff_exp        = hparams.n_ff_exp();
 
     tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
 
@@ -72,8 +89,9 @@ void lm_model_minimax_m3::load_arch_tensors(lm_model_loader &) {
             layer.ffn_gate_shexp = create_tensor(tn(LLM_TENSOR_FFN_GATE_SHEXP, "weight", i), {n_embd, n_ff_exp * n_expert_shared}, 0);
             layer.ffn_down_shexp = create_tensor(tn(LLM_TENSOR_FFN_DOWN_SHEXP, "weight", i), {        n_ff_exp * n_expert_shared, n_embd}, 0);
             layer.ffn_up_shexp   = create_tensor(tn(LLM_TENSOR_FFN_UP_SHEXP,   "weight", i), {n_embd, n_ff_exp * n_expert_shared}, 0);
+        }
 
-            // indexer
+        if (hparams.is_indexer_full(i)) {
             layer.index_q_proj = create_tensor(tn(LLM_TENSOR_INDEXER_Q_PROJ, "weight", i), {n_embd, hparams.indexer_n_head * hparams.indexer_head_size}, 0);
             layer.index_k_proj = create_tensor(tn(LLM_TENSOR_INDEXER_K_PROJ, "weight", i), {n_embd, hparams.indexer_head_size}, 0);
             layer.index_q_norm = create_tensor(tn(LLM_TENSOR_INDEXER_Q_NORM, "weight", i), {hparams.indexer_head_size}, 0);
@@ -82,47 +100,109 @@ void lm_model_minimax_m3::load_arch_tensors(lm_model_loader &) {
     }
 }
 
-std::unique_ptr<llm_graph_context> lm_model_minimax_m3::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+lm_memory_i * lm_model_minimax_m3::create_memory(const lm_memory_params & params, const lm_cparams & cparams) const {
+    // only sparse (MSA) layers carry an indexer key cache
+    lm_kv_cache::layer_filter_cb filter_idx =
+        [&](int32_t il) { return (uint32_t) il < hparams.n_layer() && hparams.is_indexer_full(il); };
+
+    return new lm_kv_cache_msa(
+            *this,
+            params.no_alloc,
+            params.type_k,
+            params.type_v,
+            !cparams.flash_attn,
+            cparams.offload_kqv,
+            cparams.kv_unified,
+            cparams.n_ctx_seq,
+            cparams.n_seq_max,
+            hparams.n_swa,
+            hparams.swa_type,
+            nullptr,
+            filter_idx,
+            nullptr);
 }
 
-// per-query local-force bias for MSA selection
-// local window always wins a slot
-class llm_graph_input_msa_local : public llm_graph_input_i {
+std::unique_ptr<llm_graph_context> lm_model_minimax_m3::build_arch_graph(const llm_graph_params & params) const {
+    return std::make_unique<graph>(params);
+}
+
+class llm_graph_input_msa : public llm_graph_input_i {
 public:
-    llm_graph_input_msa_local(int blk, int local, int64_t nblk) : blk(blk), local(local), nblk(nblk) {}
+    llm_graph_input_msa(const lm_kv_cache_msa_context * mctx, int blk, int local) :
+        mctx(mctx), blk(blk), local(local) {}
 
     void set_input(const lm_ubatch * ubatch) override {
-        if (!bias || !ubatch->pos) {
-            return;
-        }
-        const int64_t n_tokens = ubatch->n_tokens;
-        std::vector<float> data((size_t) nblk * n_tokens, 0.0f);
-        for (int64_t i = 0; i < n_tokens; ++i) {
-            const int64_t L = ubatch->pos[i] / blk;
-            for (int l = 0; l < local && L - l >= 0; ++l) {
-                if (L - l < nblk) {
-                    data[(size_t) i * nblk + (L - l)] = 1e30f;
+        if (pos_slot_i) { mctx->set_input_pos_slot(pos_slot_i, ubatch); }
+        if (pos_slot_f) { mctx->set_input_pos_slot(pos_slot_f, ubatch); }
+        if (cell_blk)   { mctx->set_input_cell_pos(cell_blk, ubatch, blk); }
+        if (pos_mask)   { mctx->set_input_pos_mask(pos_mask, ubatch); }
+
+        // local-force bias over position blocks
+        if (bias && ubatch->pos) {
+            const int64_t n_tokens = ubatch->n_tokens;
+            const int64_t nblk     = bias->ne[0];
+            std::vector<float> data((size_t) nblk * n_tokens, 0.0f);
+            for (int64_t i = 0; i < n_tokens; ++i) {
+                const int64_t L = ubatch->pos[i] / blk;
+                for (int l = 0; l < local && L - l >= 0; ++l) {
+                    if (L - l < nblk) {
+                        data[(size_t) i * nblk + (L - l)] = 1e30f;
+                    }
                 }
             }
+            anet_backend_tensor_set(bias, data.data(), 0, data.size() * sizeof(float));
         }
-        anet_backend_tensor_set(bias, data.data(), 0, data.size() * sizeof(float));
     }
 
-    // valid as long as the bias tensor dims still match the new ubatch/cache window
+    // valid as long as the tensor dims still match the new ubatch/cache window and the
+    // ubatch is in the same regime (decode graphs have pos_slot_f, batch graphs cell_blk)
     bool can_reuse(const llm_graph_params & params) override {
-        const auto * mctx = static_cast<const lm_kv_cache_context *>(params.mctx);
+        const auto * mctx_new = static_cast<const lm_kv_cache_msa_context *>(params.mctx);
+
+        this->mctx = mctx_new;
+
+        const int64_t n_ps = ANET_PAD((int64_t) mctx_new->get_n_pos(), blk);
+        const int64_t ns   = params.cparams.kv_unified ? 1 : params.ubatch.n_seqs_unq;
+
+        const bool decode = params.ubatch.n_tokens == ns;   // one token per stream
 
         bool res = true;
-        res &= bias->ne[1] == params.ubatch.n_tokens;
-        res &= bias->ne[0] * blk == (int64_t) mctx->get_n_kv();
+
+        res &= bias->ne[0] * blk == n_ps;
+        res &= bias->ne[1]       == params.ubatch.n_tokens;
+
+        res &= pos_mask->ne[0] == n_ps;
+        res &= pos_mask->ne[1] == params.ubatch.n_tokens;
+
+        res &= pos_slot_i->ne[0] == n_ps;
+        res &= pos_slot_i->ne[1] == ns;
+
+        res &= decode == (pos_slot_f != nullptr);
+        res &= decode == (cell_blk   == nullptr);
+
+        if (pos_slot_f) {
+            res &= pos_slot_f->ne[0] == n_ps;
+            res &= pos_slot_f->ne[1] == ns;
+        }
+
+        if (cell_blk) {
+            res &= cell_blk->ne[0] == (int64_t) mctx_new->get_base()->get_n_kv();
+            res &= cell_blk->ne[1] == ns;
+        }
+
         return res;
     }
 
-    anet_tensor * bias = nullptr;
-    int     blk;
-    int     local;
-    int64_t nblk;
+    anet_tensor * bias       = nullptr; // F32 [nblk, n_tokens] local-force bias (position blocks)
+    anet_tensor * pos_mask   = nullptr; // F32 [n_ps, n_tokens] 0/-inf visibility, by position
+    anet_tensor * pos_slot_i = nullptr; // I32 [n_ps, ns]       pos -> cell (get_rows index)
+    anet_tensor * pos_slot_f = nullptr; // F32 [n_ps, ns]       pos -> cell (gatherable values, decode)
+    anet_tensor * cell_blk   = nullptr; // I32 [n_kv, ns]       cell -> position block (batch)
+
+    const lm_kv_cache_msa_context * mctx;
+
+    int blk;
+    int local;
 };
 
 // One FA call for all GQA groups (and at multi-stream decode, all streams) by mapping them onto the FA sequence dim (ne[3])
@@ -149,7 +229,7 @@ anet_tensor * lm_model_minimax_m3::graph::build_attn_msa_fa(
 
     anet_tensor * o = anet_flash_attn_ext(ctx0, q, k, v, mask, kq_scale,
                                           hparams.f_max_alibi_bias, 0.0f);
-    anet_flash_attn_ext_set_prec(o, ANET_PREC_F32);
+    anet_prec_set_acc(o, ANET_PREC_F32);
     cb(o, "msa_fattn", il);
 
     // [D, Gp, R, C] -> [D, Gp, C, R] -> [n_embd, T]
@@ -160,7 +240,7 @@ anet_tensor * lm_model_minimax_m3::graph::build_attn_msa_fa(
     return anet_reshape_2d(ctx0, o, D*HQ, T);
 }
 
-lm_model_minimax_m3::graph::graph(const lm_model & model, const llm_graph_params & params) : llm_graph_context(params) {
+lm_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
     const int64_t n_embd_head = hparams.n_embd_head_v();
     const auto & mm = static_cast<const lm_model_minimax_m3 &>(model);
 
@@ -173,7 +253,9 @@ lm_model_minimax_m3::graph::graph(const lm_model & model, const llm_graph_params
     inpL = build_inp_embd(model.tok_embd);
 
     anet_tensor * inp_pos = build_inp_pos();
-    auto inp_attn = build_attn_inp_kv();
+
+    // ==========================================
+    // TODO: avoid such kind of complexity in the model graphs
 
     // MSA calls anet_flash_attn_ext directly and assumes the non-transposed V layout that
     // The runtime only provides when flash attention is enabled. Block selection is anchored
@@ -184,6 +266,8 @@ lm_model_minimax_m3::graph::graph(const lm_model & model, const llm_graph_params
     const bool fa_on       = cparams.flash_attn;
     const bool streams_ok  = cparams.n_seq_max == 1 || !cparams.kv_unified;
     const bool msa_enabled = fa_on && streams_ok;
+
+    auto * inp_attn = build_attn_inp_kv_msa(msa_enabled);
 
     static bool warned_no_fa = false;
     if (!fa_on && !warned_no_fa) {
@@ -197,41 +281,63 @@ lm_model_minimax_m3::graph::graph(const lm_model & model, const llm_graph_params
                        "-> running DENSE attention. Output may be degraded. Drop --kv-unified to enable MSA.\n", __func__);
         warned_unified = true;
     }
+    // ==========================================
 
     // hoisted per-graph MSA state (shared by every sparse layer)
-    llm_graph_input_msa_local * msa_loc = nullptr;
+    llm_graph_input_msa * msa = nullptr;
     anet_tensor * msa_kqm = nullptr;
-    anet_tensor * msa_mf  = nullptr;
-    int64_t n_kv = 0, nblk = 0, ns = 1, n_tps = 0;
+    anet_tensor * msa_mf  = nullptr;   // F32 copy of the FA mask for the final mask add
+    int64_t n_kv = 0, n_ps = 0, nblk = 0, ns = 1, n_tps = 0;
     bool msa_decode = false;           // gather (1 token per stream) vs mask
     const int     blk = mm.msa_p.blk;
     const int64_t Hd  = hparams.indexer_n_head;   // one indexer head per GQA group
 
     if (msa_enabled) {
-        msa_kqm = inp_attn->get_kq_mask();
+        const auto * mctx_msa = static_cast<const lm_kv_cache_msa_context *>(mctx);
+
+        msa_kqm = inp_attn->self_attn_mask.raw;
         n_kv  = msa_kqm->ne[0];
         n_tps = msa_kqm->ne[1];        // tokens per stream
         ns    = msa_kqm->ne[3];        // streams in this ubatch
         ANET_ASSERT(msa_kqm->type == ANET_TYPE_F16 && "MSA requires the FA (f16) mask");
         ANET_ASSERT(n_tps*ns == n_tokens);
-        ANET_ASSERT(n_kv % blk == 0 &&
-            "MSA: KV/mask n_kv must be a multiple of indexer.block_size (128); "
-            "the flash-attention KV padding must be a multiple of the block size. "
-            "A non-multiple would silently drop the partial tail block.");
-        nblk = n_kv / blk;
+
+        // the position axis covers every position currently in the cache and is padded to whole blocks
+        n_ps = ANET_PAD((int64_t) mctx_msa->get_n_pos(), blk);
+        nblk = n_ps / blk;
         msa_decode = n_tps == 1;
 
-        msa_mf = anet_cast(ctx0, msa_kqm, ANET_TYPE_F32);
+        auto inp = std::make_unique<llm_graph_input_msa>(mctx_msa, blk, mm.msa_p.local);
 
-        auto loc = std::make_unique<llm_graph_input_msa_local>(blk, mm.msa_p.local, nblk);
-        loc->bias = anet_new_tensor_2d(ctx0, ANET_TYPE_F32, nblk, n_tokens);  // stream-grouped tokens
-        anet_set_input(loc->bias);
-        msa_loc = (llm_graph_input_msa_local *) res->add_input(std::move(loc));
+        inp->bias = anet_new_tensor_2d(ctx0, ANET_TYPE_F32, nblk, n_tokens);  // stream-grouped tokens
+        anet_set_input(inp->bias);
+
+        inp->pos_mask = anet_new_tensor_2d(ctx0, ANET_TYPE_F32, n_ps, n_tokens);
+        anet_set_input(inp->pos_mask);
+
+        inp->pos_slot_i = anet_new_tensor_2d(ctx0, ANET_TYPE_I32, n_ps, ns);
+        anet_set_input(inp->pos_slot_i);
+
+        if (msa_decode) {
+            inp->pos_slot_f = anet_new_tensor_2d(ctx0, ANET_TYPE_F32, n_ps, ns);
+            anet_set_input(inp->pos_slot_f);
+        } else {
+            inp->cell_blk = anet_new_tensor_2d(ctx0, ANET_TYPE_I32, n_kv, ns);
+            anet_set_input(inp->cell_blk);
+
+            msa_mf = anet_cast(ctx0, msa_kqm, ANET_TYPE_F32);
+        }
+
+        msa = (llm_graph_input_msa *) res->add_input(std::move(inp));
     }
 
     anet_tensor * inp_out_ids = build_inp_out_ids();
 
+    const bool extract_last = (size_t) n_layer < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[n_layer];
+
     for (int il = 0; il < n_layer; ++il) {
+        res->t_layer_inp[il] = inpL;
+
         anet_tensor * inpSA = inpL;
 
         // self-attention
@@ -249,29 +355,21 @@ lm_model_minimax_m3::graph::graph(const lm_model & model, const llm_graph_params
             cb(Kcur, "Kcur_normed", il);
 
             // partial rotary: only the first n_rot dims are rotated
-            Qcur = anet_rope_ext(
-                ctx0, Qcur, inp_pos, nullptr,
-                n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                ext_factor, attn_factor, beta_fast, beta_slow);
-            Kcur = anet_rope_ext(
-                ctx0, Kcur, inp_pos, nullptr,
-                n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                ext_factor, attn_factor, beta_fast, beta_slow);
+            Qcur = build_rope(Qcur, inp_pos, il);
+            Kcur = build_rope(Kcur, inp_pos, il);
 
             cb(Qcur, "Qcur", il);
             cb(Kcur, "Kcur", il);
             cb(Vcur, "Vcur", il);
 
-            const bool is_sparse = msa_enabled && il >= (int) hparams.n_layer_dense_lead;
+            const bool is_sparse = msa_enabled && hparams.is_indexer_full(il);
 
             if (!is_sparse) {
-                cur = build_attn(inp_attn, model.layers[il].wo, NULL, model.layers[il].wo_s,
+                cur = build_attn(inp_attn, model.layers[il].wo, NULL,
                         Qcur, Kcur, Vcur, nullptr, nullptr, nullptr,
                         1.0f/sqrtf(float(n_embd_head)), il);
             } else {
                 const int64_t n_idx_dim = hparams.indexer_head_size;   // 128
-
-                ANET_ASSERT(!inp_attn->self_k_rot && !inp_attn->self_v_rot && "MSA: attn-rot not supported");
 
                 // Index Branch, project, norm, partial RoPE, cache
                 anet_tensor * iq = build_lora_mm(model.layers[il].index_q_proj, cur);
@@ -280,14 +378,22 @@ lm_model_minimax_m3::graph::graph(const lm_model & model, const llm_graph_params
                 ik = anet_reshape_3d(ctx0, ik, n_idx_dim, 1,  n_tokens);
                 iq = build_norm(iq, model.layers[il].index_q_norm, NULL, LLM_NORM_RMS, il);  // +1 baked
                 ik = build_norm(ik, model.layers[il].index_k_norm, NULL, LLM_NORM_RMS, il);
-                iq = anet_rope_ext(ctx0, iq, inp_pos, nullptr, n_rot, rope_type, n_ctx_orig,
-                                   freq_base, freq_scale, ext_factor, attn_factor, beta_fast, beta_slow);
-                ik = anet_rope_ext(ctx0, ik, inp_pos, nullptr, n_rot, rope_type, n_ctx_orig,
-                                   freq_base, freq_scale, ext_factor, attn_factor, beta_fast, beta_slow);
+                iq = build_rope(iq, inp_pos, il);
+                ik = build_rope(ik, inp_pos, il);
 
-                const auto * mctx_cur = inp_attn->mctx;
-                anet_build_forward_expand(gf, mctx_cur->cpy_k_idx(ctx0, ik, inp_attn->get_k_idxs(), il));
-                anet_tensor * ik_kv = mctx_cur->get_k_idx(ctx0, il);
+                const auto * mctx_msa_l = static_cast<const lm_kv_cache_msa_context *>(mctx);
+                const auto * mctx_cur = mctx_msa_l->get_base();
+                const auto * mctx_idx = mctx_msa_l->get_idx();
+                anet_build_forward_expand(gf, mctx_idx->cpy_k(ctx0, ik, inp_attn->get_k_idxs_idx(), il));
+                anet_tensor * ik_kv = mctx_idx->get_k(ctx0, il);
+
+                if (inp_attn->self_k_rot[il]) {
+                    Qcur = lm_mul_mat_hadamard(ctx0, Qcur, inp_attn->self_k_rot[il]);
+                    Kcur = lm_mul_mat_hadamard(ctx0, Kcur, inp_attn->self_k_rot[il]);
+                }
+                if (inp_attn->self_v_rot[il]) {
+                    Vcur = lm_mul_mat_hadamard(ctx0, Vcur, inp_attn->self_v_rot[il]);
+                }
 
                 // Main branch: store K/V, take cache views
                 anet_build_forward_expand(gf, Qcur);
@@ -310,42 +416,53 @@ lm_model_minimax_m3::graph::graph(const lm_model & model, const llm_graph_params
 
                 if (msa_decode) {
                     // decode: batched over streams top-k + gather, one grouped FA
-                    // scores: per-stream batched matmul over the stream dim (ne[3]).
-                    // the cache views are not contiguous across streams (stride = kv_size, not n_kv)
-                    anet_tensor * ikv4 = anet_view_4d(ctx0, ik_kv, n_idx_dim, n_kv, 1, ns,
-                            ik_kv->nb[2], ik_kv->nb[3], ik_kv->nb[3], 0);
+                    // gather the indexer keys through the pos -> cell map
+                    anet_tensor * ik3 = anet_view_3d(ctx0, ik_kv, n_idx_dim, n_kv, ns,
+                            ik_kv->nb[2], ik_kv->nb[3], 0);
+                    anet_tensor * ikp = anet_get_rows(ctx0, ik3, msa->pos_slot_i);   // [n_idx_dim, n_ps, ns]
                     anet_tensor * iq4 = anet_reshape_4d(ctx0, iq, n_idx_dim, Hd, 1, ns);
-                    anet_tensor * sc  = anet_mul_mat(ctx0, ikv4, iq4);
-                    anet_mul_mat_set_prec(sc, ANET_PREC_F32);
-                    sc = anet_add_inplace(ctx0, sc, msa_mf);
+                    anet_tensor * sc  = anet_mul_mat(ctx0,
+                            anet_reshape_4d(ctx0, ikp, n_idx_dim, n_ps, 1, ns), iq4);
+                    // the reference computes the indexer scores in F32:
+                    anet_prec_set_acc(sc, ANET_PREC_F32);
+                    // unmapped positions come out -inf, so they can never rank into the top-k
+                    sc = anet_add(ctx0, sc,
+                            anet_reshape_4d(ctx0, msa->pos_mask, n_ps, 1, 1, ns));
                     anet_tensor * bs = anet_pool_2d(ctx0, sc, ANET_OP_POOL_MAX, blk, 1, blk, 1, 0, 0);
                     cb(bs, "msa_bs", il);
 
                     anet_tensor * bsf = anet_add(ctx0, bs,
-                            anet_reshape_4d(ctx0, msa_loc->bias, nblk, 1, 1, ns));
-                    anet_tensor * idx = anet_top_k(ctx0, bsf, K);
+                            anet_reshape_4d(ctx0, msa->bias, nblk, 1, 1, ns));
+                    anet_tensor * idx = anet_top_k(ctx0, bsf, K);   // position blocks
 
-                    // token idx: tj[t,k,h,s] = blk*idx[k,h,s] + t   (for the mask gather)
-                    // row   idx: tr[t,k,h,s] = tj*HKV + h           (for the per-stream K/V gather)
+                    // pos idx:  tj[t,k,h,s] = blk*idx[k,h,s] + t   (positions - mask gather)
+                    // cell idx: cs[t,k,h,s] = pos_slot[tj]         (pos -> cell translation)
+                    // row idx:  tr[t,k,h,s] = cs*HKV + h           (per-stream K/V gather)
                     anet_tensor * a = anet_scale(ctx0, anet_cast(ctx0, idx, ANET_TYPE_F32), (float) blk);
                     a = anet_reshape_4d(ctx0, a, 1, K, Hd, ns);
                     anet_tensor * tj = anet_add(ctx0,
                             anet_repeat_4d(ctx0, a, blk, K, Hd, ns),
                             anet_reshape_3d(ctx0, anet_arange(ctx0, 0.0f, (float) blk, 1.0f), blk, 1, 1));
-                    anet_tensor * tr = anet_add(ctx0,
-                            anet_scale(ctx0, tj, (float) HKV),
-                            anet_reshape_3d(ctx0, anet_arange(ctx0, 0.0f, (float) HKV, 1.0f), 1, 1, Hd));
 
                     anet_tensor * tokj = anet_cast(ctx0, anet_reshape_2d(ctx0, tj, (int64_t) blk*K*Hd, ns), ANET_TYPE_I32);
+
+                    anet_tensor * cs = anet_get_rows(ctx0,
+                            anet_reshape_3d(ctx0, msa->pos_slot_f, 1, n_ps, ns), tokj);   // [1, blk*K*Hd, ns]
+                    cs = anet_reshape_4d(ctx0, cs, blk, K, Hd, ns);
+
+                    anet_tensor * tr = anet_add(ctx0,
+                            anet_scale(ctx0, cs, (float) HKV),
+                            anet_reshape_3d(ctx0, anet_arange(ctx0, 0.0f, (float) HKV, 1.0f), 1, 1, Hd));
+
                     anet_tensor * tokr = anet_cast(ctx0, anet_reshape_2d(ctx0, tr, (int64_t) blk*K*Hd, ns), ANET_TYPE_I32);
 
                     anet_tensor * k3 = anet_view_3d(ctx0, k, D, HKV*n_kv, ns, k->nb[1], k->nb[3], 0);
                     anet_tensor * v3 = anet_view_3d(ctx0, v, D, HKV*n_kv, ns, v->nb[1], v->nb[3], 0);
-                    anet_tensor * m3 = anet_reshape_3d(ctx0, msa_kqm, 1, n_kv, ns);
+                    anet_tensor * mp = anet_reshape_3d(ctx0, msa->pos_mask, 1, n_ps, ns);
 
                     anet_tensor * kg = anet_get_rows(ctx0, k3, tokr);
                     anet_tensor * vg = anet_get_rows(ctx0, v3, tokr);
-                    anet_tensor * mg = anet_get_rows(ctx0, m3, tokj);
+                    anet_tensor * mg = anet_get_rows(ctx0, mp, tokj);
 
                     // fold (group, stream) onto the FA channel dim
                     const anet_type kt = anet_is_quantized(k->type) ? ANET_TYPE_F16 : k->type;
@@ -366,12 +483,16 @@ lm_model_minimax_m3::graph::graph(const lm_model & model, const llm_graph_params
                                 iq->nb[1], iq->nb[2], st*n_tps*iq->nb[2]);
                         anet_tensor * ik_s = anet_view_2d(ctx0, ik_kv, n_idx_dim, n_kv,
                                 ik_kv->nb[2], st*ik_kv->nb[3]);
-                        anet_tensor * mf_s = anet_view_3d(ctx0, msa_mf, n_kv, 1, n_tps,
-                                msa_mf->nb[1], msa_mf->nb[1], st*msa_mf->nb[3]);
-                        anet_tensor * km_s = anet_view_3d(ctx0, msa_kqm, n_kv, n_tps, 1,
-                                msa_kqm->nb[1], msa_kqm->nb[3], st*msa_kqm->nb[3]);
-                        anet_tensor * bias_s = anet_view_3d(ctx0, msa_loc->bias, nblk, 1, n_tps,
-                                msa_loc->bias->nb[1], msa_loc->bias->nb[1], st*n_tps*msa_loc->bias->nb[1]);
+                        anet_tensor * psl_s = anet_view_1d(ctx0, msa->pos_slot_i, n_ps,
+                                st*msa->pos_slot_i->nb[1]);
+                        anet_tensor * pm_s = anet_view_3d(ctx0, msa->pos_mask, n_ps, 1, n_tps,
+                                msa->pos_mask->nb[1], msa->pos_mask->nb[1], st*n_tps*msa->pos_mask->nb[1]);
+                        anet_tensor * cb_s = anet_view_1d(ctx0, msa->cell_blk, n_kv,
+                                st*msa->cell_blk->nb[1]);
+                        anet_tensor * mf_s = anet_view_3d(ctx0, msa_mf, n_kv, n_tps, 1,
+                                msa_mf->nb[1], msa_mf->nb[3], st*msa_mf->nb[3]);
+                        anet_tensor * bias_s = anet_view_3d(ctx0, msa->bias, nblk, 1, n_tps,
+                                msa->bias->nb[1], msa->bias->nb[1], st*n_tps*msa->bias->nb[1]);
                         anet_tensor * q_s = anet_view_3d(ctx0, Qcur, D, n_head, n_tps,
                                 Qcur->nb[1], Qcur->nb[2], st*n_tps*Qcur->nb[2]);
                         anet_tensor * k_s = anet_view_4d(ctx0, k, D, HKV, n_kv, 1,
@@ -379,14 +500,16 @@ lm_model_minimax_m3::graph::graph(const lm_model & model, const llm_graph_params
                         anet_tensor * v_s = anet_view_4d(ctx0, v, D, HKV, n_kv, 1,
                                 v->nb[1], v->nb[2], v->nb[3], st*v->nb[3]);
 
-                        // block scores: bs = maxpool_blk(idx_q * idx_k^T + causal mask)
+                        // block scores: the indexer keys are gathered through the pos -> cell map first
                         // scores are unscaled, only the top-k ordering matters
-                        anet_tensor * sc = anet_mul_mat(ctx0, ik_s,
+                        anet_tensor * ikp = anet_get_rows(ctx0, ik_s, psl_s);   // [n_idx_dim, n_ps]
+                        anet_tensor * sc = anet_mul_mat(ctx0, ikp,
                                 anet_reshape_2d(ctx0, iq_s, n_idx_dim, Hd*n_tps));
-                        // indexer scores run in F32
-                        anet_mul_mat_set_prec(sc, ANET_PREC_F32);
-                        sc = anet_reshape_3d(ctx0, sc, n_kv, Hd, n_tps);
-                        sc = anet_add_inplace(ctx0, sc, mf_s);
+                        // the reference computes the indexer scores in F32:
+                        anet_prec_set_acc(sc, ANET_PREC_F32);
+                        sc = anet_reshape_3d(ctx0, sc, n_ps, Hd, n_tps);
+                        // unmapped positions (holes, padding, empty cells) come out -inf
+                        sc = anet_add(ctx0, sc, pm_s);
                         anet_tensor * bs = anet_pool_2d(ctx0, sc, ANET_OP_POOL_MAX, blk, 1, blk, 1, 0, 0);
                         cb(bs, "msa_bs", il);
 
@@ -410,14 +533,16 @@ lm_model_minimax_m3::graph::graph(const lm_model & model, const llm_graph_params
                         bm = anet_cont(ctx0, anet_permute(ctx0, bm, 0, 2, 1, 3)); // [nblk, n_tps, Hd]
                         cb(bm, "msa_block_mask", il);
 
-                        // expand block -> token granularity (j = bk*blk + t),
-                        // then combine with the causal mask in place
-                        anet_tensor * bmx = anet_repeat_4d(ctx0,
-                                anet_reshape_3d(ctx0, bm, 1, nblk, n_tps*Hd),
-                                blk, nblk, n_tps*Hd, 1);
+                        // expand block -> cell granularity through the cell -> position block
+                        // map, then combine with the causal mask. empty cells are masked by the causal mask.
+                        anet_tensor * bm2 = anet_cont(ctx0, anet_transpose(ctx0,
+                                anet_reshape_2d(ctx0, bm, nblk, n_tps*Hd)));       // [n_tps*Hd, nblk]
+                        anet_tensor * bmc = anet_get_rows(ctx0, bm2, cb_s);        // [n_tps*Hd, n_kv] F32
+                        anet_tensor * bmx = anet_cont(ctx0, anet_transpose(ctx0, bmc));
                         bmx = anet_reshape_3d(ctx0, bmx, n_kv, n_tps, Hd);
-                        anet_tensor * mask4 = anet_add_inplace(ctx0, bmx, km_s);
-                        mask4 = anet_reshape_4d(ctx0, mask4, n_kv, n_tps, 1, Hd);
+                        anet_tensor * mask4 = anet_add(ctx0, bmx, mf_s);
+                        mask4 = anet_cast(ctx0,
+                                anet_reshape_4d(ctx0, mask4, n_kv, n_tps, 1, Hd), ANET_TYPE_F16);
                         cb(mask4, "msa_mask4", il);
 
                         // cache views with groups on ne[3];
@@ -431,15 +556,17 @@ lm_model_minimax_m3::graph::graph(const lm_model & model, const llm_graph_params
                         cur = anet_concat(ctx0, cur, outs[st], 1);
                     }
                 }
-
+                if (inp_attn->self_v_rot[il]) {
+                    cur = lm_mul_mat_hadamard(ctx0, cur, inp_attn->self_v_rot[il]);
+                }
                 cb(cur, "kqv_out", il);
                 if (model.layers[il].wo) {
-                    cur = build_lora_mm(model.layers[il].wo, cur, model.layers[il].wo_s);
+                    cur = build_lora_mm(model.layers[il].wo, cur);
                 }
             }
         }
 
-        if (il == n_layer - 1 && inp_out_ids) {
+        if (il == n_layer - 1 && inp_out_ids && !extract_last) {
             cur   = anet_get_rows(ctx0,   cur, inp_out_ids);
             inpSA = anet_get_rows(ctx0, inpSA, inp_out_ids);
         }
@@ -453,9 +580,9 @@ lm_model_minimax_m3::graph::graph(const lm_model & model, const llm_graph_params
         if ((uint32_t) il < hparams.n_layer_dense_lead) {
             // leading dense FFN (swigluoai)
             cur = build_ffn(cur,
-                    model.layers[il].ffn_up,   NULL, NULL,
-                    model.layers[il].ffn_gate, NULL, NULL,
-                    model.layers[il].ffn_down, NULL, NULL,
+                    model.layers[il].ffn_up,   NULL,
+                    model.layers[il].ffn_gate, NULL,
+                    model.layers[il].ffn_down, NULL,
                     NULL,
                     LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
             cb(cur, "ffn_out", il);
@@ -476,9 +603,9 @@ lm_model_minimax_m3::graph::graph(const lm_model & model, const llm_graph_params
 
             // shared expert (swigluoai)
             anet_tensor * ffn_shexp = build_ffn(cur,
-                    model.layers[il].ffn_up_shexp,   NULL, NULL,
-                    model.layers[il].ffn_gate_shexp, NULL, NULL,
-                    model.layers[il].ffn_down_shexp, NULL, NULL,
+                    model.layers[il].ffn_up_shexp,   NULL,
+                    model.layers[il].ffn_gate_shexp, NULL,
+                    model.layers[il].ffn_down_shexp, NULL,
                     NULL,
                     LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
             cb(ffn_shexp, "ffn_shexp", il);
@@ -496,6 +623,13 @@ lm_model_minimax_m3::graph::graph(const lm_model & model, const llm_graph_params
         inpL = cur;
     }
 
+    if (extract_last) {
+        res->t_layer_inp[n_layer] = inpL;
+        if (inp_out_ids) {
+            inpL = anet_get_rows(ctx0, inpL, inp_out_ids);
+        }
+    }
+
     cur = inpL;
 
     cur = build_norm(cur, model.output_norm, NULL, LLM_NORM_RMS, -1);
@@ -503,9 +637,7 @@ lm_model_minimax_m3::graph::graph(const lm_model & model, const llm_graph_params
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-
-    anet_build_forward_expand(gf, cur);
 }

@@ -13,26 +13,23 @@ void lm_model_cohere2moe::load_arch_hparams(lm_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW,    hparams.n_swa);
     ml.get_key(LLM_KV_LOGIT_SCALE,                 hparams.f_logit_scale);
     ml.get_key(LLM_KV_LEADING_DENSE_BLOCK_COUNT,   hparams.n_layer_dense_lead);
-    ml.get_key(LLM_KV_EXPERT_FEED_FORWARD_LENGTH,  hparams.n_ff_exp);
+    ml.get_key_or_arr(LLM_KV_EXPERT_FEED_FORWARD_LENGTH, hparams.n_ff_exp_arr, hparams.n_layer_all);
     ml.get_key(LLM_KV_EXPERT_SHARED_FEED_FORWARD_LENGTH, hparams.n_ff_shexp, false);
     ml.get_key(LLM_KV_EXPERT_SHARED_COUNT,         hparams.n_expert_shared, false);
     ml.get_key(LLM_KV_EXPERT_WEIGHTS_NORM,         hparams.expert_weights_norm, false);
     ml.get_key(LLM_KV_EXPERT_WEIGHTS_SCALE,        hparams.expert_weights_scale, false);
     ml.get_key(LLM_KV_EXPERT_GATING_FUNC,          hparams.expert_gating_func, false);
 
-    ml.get_key(LLM_KV_NEXTN_PREDICT_LAYERS,        hparams.n_layer_nextn, false);
-    ANET_ASSERT(hparams.n_layer_nextn < hparams.n_layer_all && "n_layer_nextn must be < n_layer");
-
     if (hparams.expert_gating_func == LM_EXPERT_GATING_FUNC_TYPE_NONE) {
         hparams.expert_gating_func = LM_EXPERT_GATING_FUNC_TYPE_SIGMOID;
     }
 
     hparams.swa_type = LM_SWA_TYPE_STANDARD;
-    uint32_t swa_period = 4;
-    if (ml.get_key_or_arr(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN, swa_period, false)) {
-        hparams.set_swa_pattern(swa_period, true);
-    } else {
-        ml.get_key_or_arr(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN, hparams.is_swa_impl, hparams.n_layer());
+    load_swa_pattern(ml, 4, true);
+
+    // the dense prefix and the MTP layers use RoPE even if they are not SWA
+    for (uint32_t il = 0; il < hparams.n_layer_all; ++il) {
+        hparams.rope_pattern[il] = hparams.is_swa(il) || il < hparams.n_layer_dense_lead || il >= hparams.n_layer();
     }
 
     hparams.rope_freq_base_train_swa  = hparams.rope_freq_base_train;
@@ -48,14 +45,9 @@ void lm_model_cohere2moe::load_arch_hparams(lm_model_loader & ml) {
 void lm_model_cohere2moe::load_arch_tensors(lm_model_loader & ml) {
     LM_LOAD_LOCALS;
 
-    const bool mtp_only = (hparams.n_layer_nextn > 0) && (ml.get_weight("blk.0.attn_norm.weight") == nullptr);
-    // Trunk-only: the GGUF declares MTP layers in metadata but the actual MTP
-    // tensors live in a separate file. Mark MTP tensors NOT_REQUIRED so the
-    // trunk loads cleanly.
-    const std::string mtp_probe = "blk." + std::to_string(n_layer) + ".nextn.eh_proj.weight";
-    const bool trunk_only = (hparams.n_layer_nextn > 0) && (ml.get_weight(mtp_probe.c_str()) == nullptr);
-    const int trunk_flags = mtp_only  ? TENSOR_NOT_REQUIRED : 0;
-    const int mtp_flags   = trunk_only ? TENSOR_NOT_REQUIRED : 0;
+    const auto nf = nextn_flags(ml);
+    const int trunk_flags = nf.trunk;
+    const int mtp_flags   = nf.mtp;
 
     tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), { n_embd, n_vocab }, 0);
 
@@ -88,7 +80,7 @@ void lm_model_cohere2moe::load_arch_tensors(lm_model_loader & ml) {
             layer.ffn_down = create_tensor(tn(LLM_TENSOR_FFN_DOWN, "weight", i), { n_ff, n_embd }, flags);
             layer.ffn_up   = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", i), { n_embd, n_ff }, flags);
         } else {
-            const int64_t n_ff_exp = hparams.n_ff_exp ? hparams.n_ff_exp : n_ff;
+            const int64_t n_ff_exp = hparams.n_ff_exp() ? hparams.n_ff_exp() : n_ff;
 
             layer.ffn_gate_inp  = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP,  "weight", i), { n_embd, n_expert }, flags);
             layer.ffn_down_exps = create_tensor(tn(LLM_TENSOR_FFN_DOWN_EXPS, "weight", i), { n_ff_exp, n_embd, n_expert }, flags);
@@ -112,7 +104,7 @@ void lm_model_cohere2moe::load_arch_tensors(lm_model_loader & ml) {
         create_tensor_qkv(layer, i, n_embd, n_embd_head_k * n_head, n_embd_gqa, n_embd_gqa, flags);
         layer.wo = create_tensor(tn(LLM_TENSOR_ATTN_OUT, "weight", i), { n_embd_head_k * n_head, n_embd }, flags);
 
-        const int64_t n_ff_exp = hparams.n_ff_exp ? hparams.n_ff_exp : n_ff;
+        const int64_t n_ff_exp = hparams.n_ff_exp() ? hparams.n_ff_exp() : n_ff;
 
         // Routed experts
         layer.ffn_gate_inp  = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP,  "weight", i), { n_embd, n_expert }, flags);
@@ -146,14 +138,24 @@ void lm_model_cohere2moe::load_arch_tensors(lm_model_loader & ml) {
     }
 }
 
-std::unique_ptr<llm_graph_context> lm_model_cohere2moe::build_arch_graph(const llm_graph_params & params) const {
-    if (params.gtype == LLM_GRAPH_TYPE_DECODER_MTP) {
-        return std::make_unique<graph_mtp>(*this, params);
-    }
-    return std::make_unique<graph>(*this, params);
+lm_rope_params lm_model_cohere2moe::get_rope_params(const lm_cparams & cparams, int il) const {
+    auto res = lm_model::get_rope_params(cparams, il);
+
+    // the SWA layers use the global base and scale
+    res.freq_base  = cparams.rope_freq_base;
+    res.freq_scale = cparams.rope_freq_scale;
+
+    return res;
 }
 
-lm_model_cohere2moe::graph::graph(const lm_model & model, const llm_graph_params & params) : llm_graph_context(params) {
+std::unique_ptr<llm_graph_context> lm_model_cohere2moe::build_arch_graph(const llm_graph_params & params) const {
+    if (params.gtype == LLM_GRAPH_TYPE_DECODER_MTP) {
+        return std::make_unique<graph_mtp>(params);
+    }
+    return std::make_unique<graph>(params);
+}
+
+lm_model_cohere2moe::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
     const int64_t n_embd_head = hparams.n_embd_head_v();
 
     ANET_ASSERT(n_embd_head == hparams.n_embd_head_k());
@@ -170,9 +172,6 @@ lm_model_cohere2moe::graph::graph(const lm_model & model, const llm_graph_params
 
     // MTP/NextN layers are loaded as extra decoder blocks but not executed in the main pass.
     for (int il = 0; il < n_layer; ++il) {
-        const bool is_swa = hparams.is_swa(il);
-        // Dense-prefix full-attention layers use RoPE; later layers follow the SWA pattern.
-        const bool force_rope = static_cast<uint32_t>(il) < hparams.n_layer_dense_lead;
 
         cur = build_norm(inpL, model.layers[il].attn_norm, nullptr, cohere2moe_norm_type, il);
         cb(cur, "attn_norm", il);
@@ -185,31 +184,20 @@ lm_model_cohere2moe::graph::graph(const lm_model & model, const llm_graph_params
             auto [Qcur, Kcur, Vcur] = build_qkv(layer, cur,
                     n_embd_head, n_head, n_head_kv, il);
 
-            if (is_swa || force_rope) {
-                anet_tensor * rope_factors = model.get_rope_factors(cparams, il);
-
-                Qcur = anet_rope_ext(
-                        ctx0, Qcur, inp_pos, rope_factors,
-                        n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                        ext_factor, attn_factor, beta_fast, beta_slow);
-
-                Kcur = anet_rope_ext(
-                        ctx0, Kcur, inp_pos, rope_factors,
-                        n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                        ext_factor, attn_factor, beta_fast, beta_slow);
-            }
+            Qcur = build_rope(Qcur, inp_pos, il);
+            Kcur = build_rope(Kcur, inp_pos, il);
 
             cb(Qcur, "Qcur", il);
             cb(Kcur, "Kcur", il);
             cb(Vcur, "Vcur", il);
 
             cur = build_attn(inp_attn,
-                    layer.wo, layer.wo_b, layer.wo_s,
+                    layer.wo, layer.wo_b,
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr,
                     1.0f / sqrtf(float(n_embd_head)), il);
         }
 
-        if (il == n_layer - 1 && inp_out_ids && cparams.embeddings_nextn_masked) {
+        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
             cur     = anet_get_rows(ctx0, cur, inp_out_ids);
             inpL    = anet_get_rows(ctx0, inpL, inp_out_ids);
             ffn_inp = anet_get_rows(ctx0, ffn_inp, inp_out_ids);
@@ -221,9 +209,9 @@ lm_model_cohere2moe::graph::graph(const lm_model & model, const llm_graph_params
 
         if (layer.ffn_gate_inp == nullptr) {
             cur = build_ffn(ffn_inp,
-                    layer.ffn_up,   nullptr, layer.ffn_up_s,
-                    layer.ffn_gate, nullptr, layer.ffn_gate_s,
-                    layer.ffn_down, nullptr, layer.ffn_down_s,
+                    layer.ffn_up,   nullptr,
+                    layer.ffn_gate, nullptr,
+                    layer.ffn_down, nullptr,
                     nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
             cb(cur, "ffn_out", il);
         } else {
@@ -238,17 +226,14 @@ lm_model_cohere2moe::graph::graph(const lm_model & model, const llm_graph_params
                     hparams.expert_weights_scale,
                     (lm_expert_gating_func_type) hparams.expert_gating_func,
                     il,
-                    nullptr, layer.ffn_gate_up_exps,
-                    layer.ffn_up_exps_s,
-                    layer.ffn_gate_exps_s,
-                    layer.ffn_down_exps_s);
+                    nullptr, layer.ffn_gate_up_exps);
             cb(cur, "ffn_moe_out", il);
 
             if (layer.ffn_up_shexp) {
                 anet_tensor * ffn_shexp = build_ffn(ffn_inp,
-                        layer.ffn_up_shexp,   nullptr, layer.ffn_up_shexp_s,
-                        layer.ffn_gate_shexp, nullptr, layer.ffn_gate_shexp_s,
-                        layer.ffn_down_shexp, nullptr, layer.ffn_down_shexp_s,
+                        layer.ffn_up_shexp,   nullptr,
+                        layer.ffn_gate_shexp, nullptr,
+                        layer.ffn_down_shexp, nullptr,
                         nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
                 cb(ffn_shexp, "ffn_shexp", il);
 
@@ -273,7 +258,7 @@ lm_model_cohere2moe::graph::graph(const lm_model & model, const llm_graph_params
     cb(cur, "h_nextn", -1);
     res->t_h_nextn = cur;
 
-    if (!cparams.embeddings_nextn_masked && inp_out_ids) {
+    if (crop_after_nextn(inp_out_ids)) {
         cur = anet_get_rows(ctx0, cur, inp_out_ids);
     }
 
@@ -288,11 +273,9 @@ lm_model_cohere2moe::graph::graph(const lm_model & model, const llm_graph_params
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-
-    anet_build_forward_expand(gf, cur);
 }
 
-lm_model_cohere2moe::graph_mtp::graph_mtp(const lm_model & model, const llm_graph_params & params) : llm_graph_context(params) {
+lm_model_cohere2moe::graph_mtp::graph_mtp(const llm_graph_params & params) : llm_graph_context(params) {
     ANET_ASSERT(hparams.n_layer_nextn > 0 && "COHERE2MOE MTP requires n_layer_nextn > 0");
     ANET_ASSERT(hparams.n_layer_nextn == 1 && "COHERE2MOE MTP currently only supports a single MTP block");
 
@@ -310,7 +293,7 @@ lm_model_cohere2moe::graph_mtp::graph_mtp(const lm_model & model, const llm_grap
     const llm_norm_type cohere2moe_norm_type = hparams.f_norm_rms_eps == 0.0f ? LLM_NORM : LLM_NORM_RMS;
 
     // TODO: extract in a common llm_graph_context::build_inp_embd_h()
-    auto inp = std::make_unique<llm_graph_input_embd_h>(hparams.n_embd);
+    auto inp = std::make_unique<llm_graph_input_embd_h>(hparams.n_embd_inp(), hparams.n_embd);
 
     inp->tokens = anet_new_tensor_1d(ctx0, ANET_TYPE_I32, n_tokens);
     anet_set_input(inp->tokens);
@@ -321,6 +304,7 @@ lm_model_cohere2moe::graph_mtp::graph_mtp(const lm_model & model, const llm_grap
     // TODO: make static using `anet_build_forward_select()`
     //       see llm_graph_context::build_inp_embd() for reference
     anet_tensor * tok_embd;
+    ASSERT_EMBD_OR_TOKEN(ubatch);
     if (ubatch.token) {
         anet_tensor * tok_embd_w = layer.nextn.embed_tokens ? layer.nextn.embed_tokens : model.tok_embd;
         tok_embd = anet_get_rows(ctx0, tok_embd_w, inp->tokens);
@@ -329,9 +313,7 @@ lm_model_cohere2moe::graph_mtp::graph_mtp(const lm_model & model, const llm_grap
     }
     cb(tok_embd, "mtp_tok_embd", il);
 
-    inp->h = anet_new_tensor_2d(ctx0, ANET_TYPE_F32, hparams.n_embd, n_tokens);
-    anet_set_input(inp->h);
-    anet_set_name(inp->h, "mtp_h_input");
+    inp->h = build_inp_embd_state(inp.get(), hparams.n_embd);
 
     anet_tensor * h_embd = inp->h;
 
@@ -350,7 +332,7 @@ lm_model_cohere2moe::graph_mtp::graph_mtp(const lm_model & model, const llm_grap
     anet_tensor * concat = anet_concat(ctx0, e_norm, h_norm, /*dim=*/ 0);
     cb(concat, "mtp_concat", il);
 
-    anet_tensor * cur = build_lora_mm(layer.nextn.eh_proj, concat, layer.nextn.eh_proj_s);
+    anet_tensor * cur = build_lora_mm(layer.nextn.eh_proj, concat);
     cb(cur, "mtp_eh_proj", il);
 
     anet_tensor * inpL = cur;
@@ -360,22 +342,15 @@ lm_model_cohere2moe::graph_mtp::graph_mtp(const lm_model & model, const llm_grap
     anet_tensor * ffn_inp = cur;
 
     auto [Qcur, Kcur, Vcur] = build_qkv(layer, cur, n_embd_head, n_head, n_head_kv, il);
-    anet_tensor * rope_factors = model.get_rope_factors(cparams, il);
-    Qcur = anet_rope_ext(
-            ctx0, Qcur, inp_pos, rope_factors,
-            n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-            ext_factor, attn_factor, beta_fast, beta_slow);
-    Kcur = anet_rope_ext(
-            ctx0, Kcur, inp_pos, rope_factors,
-            n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-            ext_factor, attn_factor, beta_fast, beta_slow);
+    Qcur = build_rope(Qcur, inp_pos, il);
+    Kcur = build_rope(Kcur, inp_pos, il);
 
     cb(Qcur, "mtp_Qcur", il);
     cb(Kcur, "mtp_Kcur", il);
     cb(Vcur, "mtp_Vcur", il);
 
     cur = build_attn(inp_attn,
-            layer.wo, layer.wo_b, layer.wo_s,
+            layer.wo, layer.wo_b,
             Qcur, Kcur, Vcur, nullptr, nullptr, nullptr,
             1.0f / sqrtf(float(n_embd_head)), il);
     cb(cur, "mtp_attn_out", il);
@@ -393,17 +368,14 @@ lm_model_cohere2moe::graph_mtp::graph_mtp(const lm_model & model, const llm_grap
             hparams.expert_weights_scale,
             (lm_expert_gating_func_type) hparams.expert_gating_func,
             il,
-            nullptr, layer.ffn_gate_up_exps,
-            layer.ffn_up_exps_s,
-            layer.ffn_gate_exps_s,
-            layer.ffn_down_exps_s);
+            nullptr, layer.ffn_gate_up_exps);
     cb(cur, "mtp_ffn_moe_out", il);
 
     if (layer.ffn_up_shexp) {
         anet_tensor * ffn_shexp = build_ffn(ffn_inp,
-                layer.ffn_up_shexp,   nullptr, layer.ffn_up_shexp_s,
-                layer.ffn_gate_shexp, nullptr, layer.ffn_gate_shexp_s,
-                layer.ffn_down_shexp, nullptr, layer.ffn_down_shexp_s,
+                layer.ffn_up_shexp,   nullptr,
+                layer.ffn_gate_shexp, nullptr,
+                layer.ffn_down_shexp, nullptr,
                 nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
         cb(ffn_shexp, "mtp_ffn_shexp", il);
 
@@ -430,7 +402,7 @@ lm_model_cohere2moe::graph_mtp::graph_mtp(const lm_model & model, const llm_grap
 
     anet_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
     ANET_ASSERT(head_w && "COHERE2MOE MTP: missing LM head (nextn.shared_head_head or model.output)");
-    cur = build_lora_mm(head_w, cur, layer.nextn.shared_head_head ? layer.nextn.shared_head_head_s : nullptr);
+    cur = build_lora_mm(head_w, cur);
 
     if (hparams.f_logit_scale) {
         cur = anet_scale(ctx0, cur, hparams.f_logit_scale);
@@ -438,6 +410,4 @@ lm_model_cohere2moe::graph_mtp::graph_mtp(const lm_model & model, const llm_grap
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-
-    anet_build_forward_expand(gf, cur);
 }

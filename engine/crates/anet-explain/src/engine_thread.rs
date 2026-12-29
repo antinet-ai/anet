@@ -107,6 +107,7 @@ impl LoadedToolFormat {
             &template_text,
             chat_template.bos_token(),
             chat_template.eos_token(),
+            Some(&model.language_model),
         ) else {
             return Ok(None);
         };
@@ -602,12 +603,12 @@ impl<'model> EngineThread<'model> {
                 let selector = request.sampler_config.to_tool_call_selector(
                     language_model,
                     reading.constraint,
-                    reading.must_call,
-                    thinking_gate(reading.must_call),
+                    reading.covers_the_turn,
+                    thinking_gate(reading.covers_the_turn),
                     answer_room,
                 );
                 let reasoning = read_answer_as(AnswerContent::TextAndCalls);
-                let start = CallStart::of(&reading.triggers, reasoning.calls_are_messages());
+                let start = CallStart::of(&reading.text_ends_at, reasoning.calls_are_messages());
                 let calls = CallReader::new(reading.reader, start);
                 (selector, reasoning, Some(calls))
             }

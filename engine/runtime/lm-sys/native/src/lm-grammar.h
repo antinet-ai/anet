@@ -3,6 +3,7 @@
 #include "lm.h"
 
 #include <map>
+#include <memory>
 #include <regex>
 #include <string>
 #include <vector>
@@ -37,11 +38,17 @@ enum lm_gretype {
     // any character (.)
     LM_GRETYPE_CHAR_ANY       = 7,
 
-    // terminal element: token (<[token-id]>)
+    // terminal element: token (<[token-id]>, <[token-id,token-id-token-id]>)
     LM_GRETYPE_TOKEN          = 8,
 
-    // inverse token (!<[token-id]>)
+    // inverse token (!<[token-id]>, !<[token-id,token-id-token-id]>)
     LM_GRETYPE_TOKEN_NOT      = 9,
+
+    // modifies a preceding LM_GRETYPE_TOKEN, LM_GRETYPE_TOKEN_NOT, or LM_GRETYPE_TOKEN_ALT to be an inclusive range (<[1-5]>)
+    LM_GRETYPE_TOKEN_RNG_UPPER = 10,
+
+    // modifies a preceding LM_GRETYPE_TOKEN, LM_GRETYPE_TOKEN_NOT, or LM_GRETYPE_TOKEN_RNG_UPPER to add an alternate token to match (<[1,5]>, <[1-5,9]>)
+    LM_GRETYPE_TOKEN_ALT       = 11,
 };
 
 typedef struct lm_grammar_element {
@@ -59,6 +66,7 @@ struct lm_grammar_candidate {
     const uint32_t     * code_points;
     lm_partial_utf8   partial_utf8;
     lm_token          id;
+    bool                 opaque;
 };
 
 using lm_grammar_rule  = std::vector<      lm_grammar_element>;
@@ -83,6 +91,10 @@ std::vector<lm_grammar_candidate> lm_grammar_reject_candidates_for_stack(
         const lm_grammar_stack      & stack,
         const lm_grammar_candidates & candidates);
 
+std::pair<std::vector<uint32_t>, lm_partial_utf8> lm_grammar_decode_utf8(
+        const std::string  & src,
+        lm_partial_utf8   partial_start);
+
 struct lm_grammar_parser {
     const lm_vocab * vocab;
     std::map<std::string, uint32_t> symbol_ids;
@@ -102,13 +114,15 @@ struct lm_grammar_parser {
             const char        * src,
             const std::string & rule_name,
             uint32_t            rule_id,
-            bool                is_nested);
+            bool                is_nested,
+            uint32_t            depth = 0);
 
     const char * parse_sequence(
             const char         * src,
             const std::string  & rule_name,
             lm_grammar_rule & rule,
-            bool               is_nested);
+            bool               is_nested,
+            uint32_t           depth = 0);
 
     const char * parse_rule(const char * src);
 
@@ -130,8 +144,8 @@ struct lm_grammar {
     // note: allow null vocab for testing (not great)
     const lm_vocab * vocab;
 
-    const lm_grammar_rules  rules;  // TODO: shared ptr
-          lm_grammar_stacks stacks;
+    const std::shared_ptr<const lm_grammar_rules> rules;
+    lm_grammar_stacks stacks;
 
     // buffer for partially generated UTF-8 sequence from accepted tokens
     lm_partial_utf8 partial_utf8;
@@ -147,7 +161,11 @@ struct lm_grammar {
     std::vector<lm_grammar_trigger_pattern>
                              trigger_patterns;         // Regular expressions that trigger a lazy grammar. Must be a full match of the entire generated
                                                        // string, and the grammar will be given the string from the first match group onwards.
-    bool                     trigger_buffer_trimmed = false; // The start of the answer is no longer in trigger_buffer.
+
+    // token ids named by token rules, as sorted inclusive ranges. char rules never match these tokens.
+    std::vector<std::pair<uint32_t, uint32_t>> opaque_tokens;
+
+    bool trigger_buffer_trimmed = false; // the start of the answer is no longer in trigger_buffer
 };
 
 //
@@ -192,3 +210,6 @@ void lm_grammar_accept_token(
               struct lm_grammar & grammar,
                        lm_token   token,
                  const std::string & piece);
+
+// true if a token rule names the token, char rules do not match it
+bool lm_grammar_is_opaque(const lm_grammar & grammar, lm_token token);

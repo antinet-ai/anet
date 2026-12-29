@@ -6,21 +6,17 @@
 
 #include <vector>
 
-// FIXME temporary function for better error messages
-bool lm_model_saver_supports_arch(llm_arch arch);
-
 struct lm_model_saver {
     struct gguf_context * gguf_ctx = nullptr;
-    const bool gguf_ctx_owned;
     const struct lm_model * model;
     const struct LLM_KV llm_kv;
 
     lm_model_saver(const struct lm_model * model);
-    lm_model_saver(enum llm_arch arch, struct gguf_context * gguf_ctx);
     ~lm_model_saver();
 
     void add_kv(enum llm_kv key, uint32_t     value);
     void add_kv(enum llm_kv key, int32_t      value);
+    void add_kv(enum llm_kv key, uint64_t     value);
     void add_kv(enum llm_kv key, float        value);
     void add_kv(enum llm_kv key, bool         value);
     void add_kv(enum llm_kv key, const char * value);
@@ -40,5 +36,4 @@ struct lm_model_saver {
     void add_tensors_from_model();
 
     void save(const std::string & path_model);
-    void save(FILE * file);
 };

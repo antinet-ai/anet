@@ -42,7 +42,7 @@ fn both_template_engines_write_the_time_they_are_given() {
     assert!(clock.was_read());
 
     let clock = TemplateClock::at(NOON);
-    let own = OwnToolFormat::of(TEMPLATE, "", "<|im_end|>").expect("a tool format");
+    let own = OwnToolFormat::of(TEMPLATE, "", "<|im_end|>", None).expect("a tool format");
     let with_tools = own
         .prompt(
             &[json!({ "role": "user", "content": "hello" })],
@@ -59,7 +59,7 @@ fn both_template_engines_write_the_time_they_are_given() {
 #[test]
 fn a_template_given_the_date_as_a_variable_reads_the_time() {
     let given = TEMPLATE.replace("strftime_now('%Y-%m-%d %H:%M:%S')", "date_string");
-    let own = OwnToolFormat::of(&given, "", "<|im_end|>").expect("a tool format");
+    let own = OwnToolFormat::of(&given, "", "<|im_end|>", None).expect("a tool format");
     let clock = TemplateClock::at(NOON);
     let prompt = own
         .prompt(
@@ -87,7 +87,7 @@ fn a_template_without_a_date_reads_no_time() {
     plain
         .render(&[Message::new_user("hello".to_string())], &settings(&clock))
         .expect("the conversation is rendered");
-    let own = OwnToolFormat::of(&undated, "", "<|im_end|>").expect("a tool format");
+    let own = OwnToolFormat::of(&undated, "", "<|im_end|>", None).expect("a tool format");
     own.prompt(
         &[json!({ "role": "user", "content": "hello" })],
         &[weather()],

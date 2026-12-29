@@ -139,6 +139,14 @@ impl LmContextParams {
         self
     }
 
+    /// Sets for how many tokens of one sequence a batch may ask for outputs, where samplers run on
+    /// the device: a block drafter chooses a whole block in one pass.
+    #[must_use]
+    pub fn with_n_outputs_max_per_seq(mut self, n_outputs: u32) -> Self {
+        self.context_params.n_outputs_max_per_seq = n_outputs;
+        self
+    }
+
     /// Makes the context read tensors it shares with `other`, as a block drafter reads its
     /// target's token embeddings and output projection.
     ///
@@ -500,27 +508,6 @@ impl LmContextParams {
     #[must_use]
     pub fn yarn_orig_ctx(&self) -> u32 {
         self.context_params.yarn_orig_ctx
-    }
-
-    /// Set the KV cache defragmentation threshold
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// # use anet_lm::context::params::LmContextParams;
-    /// let params = LmContextParams::default().with_defrag_thold(0.1);
-    /// assert_eq!(params.defrag_thold(), 0.1);
-    /// ```
-    #[must_use]
-    pub fn with_defrag_thold(mut self, defrag_thold: f32) -> Self {
-        self.context_params.defrag_thold = defrag_thold;
-        self
-    }
-
-    /// Get the KV cache defragmentation threshold
-    #[must_use]
-    pub fn defrag_thold(&self) -> f32 {
-        self.context_params.defrag_thold
     }
 
     /// Set the KV cache data type for K

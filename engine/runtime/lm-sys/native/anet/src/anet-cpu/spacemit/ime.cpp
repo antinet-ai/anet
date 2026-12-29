@@ -27,6 +27,7 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdio>  // for ANET_ASSERT
+#include <limits>
 #include <stdexcept>
 #include <thread>
 // clang-format off
@@ -82,7 +83,8 @@ struct TLSContext {
 thread_local TLSContext tls_context;
 
 template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> constexpr size_t get_repacked_block_type_size() {
-    if constexpr (std::is_same_v<BLOC_TYPE, block_q6_K> || std::is_same_v<BLOC_TYPE, block_q8_0>) {
+    if constexpr (std::is_same_v<BLOC_TYPE, block_q6_K> || std::is_same_v<BLOC_TYPE, block_q8_0> ||
+                  std::is_same_v<BLOC_TYPE, anet_fp8_e4m3_t>) {
         return sizeof(block_q8_0);
     } else if constexpr (std::is_same_v<BLOC_TYPE, block_q4_0>) {
         return sizeof(block_q4_0) * INTER_SIZE / QK4_0;
@@ -106,6 +108,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> constexpr siz
 
 template <typename BLOC_TYPE> constexpr bool block_type_has_zp() {
     if constexpr (std::is_same_v<BLOC_TYPE, block_q6_K> || std::is_same_v<BLOC_TYPE, block_q8_0> ||
+                  std::is_same_v<BLOC_TYPE, anet_fp8_e4m3_t> ||
                   std::is_same_v<BLOC_TYPE, block_q3_K> || std::is_same_v<BLOC_TYPE, block_q4_0> ||
                   std::is_same_v<BLOC_TYPE, block_mxfp4> || std::is_same_v<BLOC_TYPE, block_q5_0>) {
         return false;
@@ -195,9 +198,11 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> class tensor_
                     case ANET_TYPE_Q4_K:
                     case ANET_TYPE_Q6_K:
                     case ANET_TYPE_Q8_0:
+                    case ANET_TYPE_F8_E4M3:
+                    case ANET_TYPE_Q5_0:
                     case ANET_TYPE_Q5_1:
                     case ANET_TYPE_Q5_K:
-                        //case ANET_TYPE_MXFP4:
+                    case ANET_TYPE_MXFP4:
                         forward_mul_mat(params, op);
                         return true;
                     default:
@@ -214,6 +219,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> class tensor_
                     case ANET_TYPE_Q4_K:
                     case ANET_TYPE_Q6_K:
                     case ANET_TYPE_Q8_0:
+                    case ANET_TYPE_F8_E4M3:
+                    case ANET_TYPE_Q5_0:
                     case ANET_TYPE_Q5_1:
                     case ANET_TYPE_Q5_K:
                         //case ANET_TYPE_MXFP4:
@@ -267,7 +274,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> class tensor_
             quantize_a_4row_i8 = spacemit_kernels::rvv::quantize_a_4row_i8;
             block_stride_a     = spacemit_kernels::q8_blk_size(a_blk_len, true);
 
-            if constexpr (std::is_same_v<BLOC_TYPE, block_q6_K> || std::is_same_v<BLOC_TYPE, block_q8_0>) {
+            if constexpr (std::is_same_v<BLOC_TYPE, block_q6_K> || std::is_same_v<BLOC_TYPE, block_q8_0> ||
+                          std::is_same_v<BLOC_TYPE, anet_fp8_e4m3_t>) {
                 gemm_kernel     = spacemit_kernels::ime2::gemm_kernel_i8i8;
                 set_kernel_impl = true;
             } else if constexpr (std::is_same_v<BLOC_TYPE, block_q4_0> || std::is_same_v<BLOC_TYPE, block_q4_1> ||
@@ -319,6 +327,9 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> class tensor_
                           std::is_same_v<BLOC_TYPE, block_q4_K>) {
                 gemm_kernel     = spacemit_kernels::ime1::gemm_kernel_i8i4;
                 set_kernel_impl = true;
+            } else if constexpr (std::is_same_v<BLOC_TYPE, block_q8_0>) {
+                gemm_kernel     = spacemit_kernels::ime1::gemm_kernel_i8i8;
+                set_kernel_impl = true;
             }
         }
 #endif
@@ -332,7 +343,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> class tensor_
         const int64_t row_stride_a        = a_k_blks * block_stride_a;
         const int64_t gemm_workspace_size = ANET_PAD(gemm_m * row_stride_a, alignof(int64_t));
 
-        if (ith == 0 && params->wsize < gemm_workspace_size) {
+        if (ith == 0 && params->wsize < static_cast<size_t>(gemm_workspace_size)) {
             ANET_ABORT("wsize less than gemm_workspace_size");
         }
 
@@ -350,7 +361,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> class tensor_
         const int64_t per_mb_rows_wsize = row_align * row_stride_a;
         const int64_t per_nb_cols_wsize = NB_COLS * row_stride_b;
 
-        const int64_t barrier_idx = static_cast<int64_t>(ith / 2);
+        const size_t barrier_idx = static_cast<size_t>(ith / 2);
 
         ANET_ASSERT(global_spine_env_info.init_barrier != nullptr);
         ANET_ASSERT(barrier_idx < spine_init_barrier_count);
@@ -444,7 +455,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> class tensor_
 
             if (ith % 2 == 0 && nb_real > 0) {
                 spacemit_kernels::rvv::memcpy1d(b_col, reinterpret_cast<uint8_t *>(w_data) + ni * row_stride_b,
-                                                nb_real * row_stride_b);
+                                                per_nb_cols_wsize);
                 if (a_row != quant_a_buffer) {
                     spacemit_kernels::rvv::memcpy1d(a_row, quant_a_buffer, gemm_workspace_size);
                 }
@@ -457,7 +468,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> class tensor_
                     spacemit_kernels::rvv::memcpy1d(a_row, quant_a_buffer, gemm_workspace_size);
                 }
                 spacemit_kernels::rvv::memcpy1d(b_col, reinterpret_cast<uint8_t *>(w_data) + ni * row_stride_b,
-                                                nb_real * row_stride_b);
+                                                per_nb_cols_wsize);
             }
 
             for (; ni < gemm_n; ni += NB_COLS * nth) {
@@ -487,7 +498,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> class tensor_
                 if (next_ni < gemm_n) {
                     nb_real = std::min(gemm_n - next_ni, NB_COLS);
                     spacemit_kernels::rvv::memcpy1d(b_col, reinterpret_cast<uint8_t *>(w_data) + next_ni * row_stride_b,
-                                                    nb_real * row_stride_b);
+                                                    per_nb_cols_wsize);
                 }
             }
         } else {
@@ -574,7 +585,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> class tensor_
             quantize_a_row_i8 = spacemit_kernels::rvv::quantize_a_row_i8;
             block_stride_a    = spacemit_kernels::q8_blk_size(QK4_0, true);
 
-            if constexpr (std::is_same_v<BLOC_TYPE, block_q6_K> || std::is_same_v<BLOC_TYPE, block_q8_0>) {
+            if constexpr (std::is_same_v<BLOC_TYPE, block_q6_K> || std::is_same_v<BLOC_TYPE, block_q8_0> ||
+                          std::is_same_v<BLOC_TYPE, anet_fp8_e4m3_t>) {
                 gemm_kernel     = spacemit_kernels::ime2::gemm_kernel_i8i8;
                 set_kernel_impl = true;
             } else if constexpr (std::is_same_v<BLOC_TYPE, block_q4_0> || std::is_same_v<BLOC_TYPE, block_q4_1> ||
@@ -622,6 +634,9 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> class tensor_
                           std::is_same_v<BLOC_TYPE, block_q4_K>) {
                 gemm_kernel     = spacemit_kernels::ime1::gemm_kernel_i8i4;
                 set_kernel_impl = true;
+            } else if constexpr (std::is_same_v<BLOC_TYPE, block_q8_0>) {
+                gemm_kernel     = spacemit_kernels::ime1::gemm_kernel_i8i8;
+                set_kernel_impl = true;
             }
         }
 #endif
@@ -641,7 +656,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> class tensor_
         auto *          quant_a_buffer = reinterpret_cast<uint8_t *>(ws_ptr);
 
         if (ne11 == 1) {
-            for (int64_t ii = ith; ii < ne12 * a_k_blks; ii += nth) {
+            for (int64_t ii = ith; ii < ne12 * static_cast<int64_t>(a_k_blks); ii += nth) {
                 int64_t i12       = ii / a_k_blks;
                 int64_t ak_blk_id = ii % a_k_blks;
                 quantize_a_row_i8(a_blk_len, (float *) ((char *) src1->data + i12 * nb12) + ak_blk_id * a_blk_len,
@@ -674,7 +689,12 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> class tensor_
                     const int32_t i02 =
                         *(const int32_t *) ((const char *) ids->data + iid1 * ids->nb[1] + id * ids->nb[0]);
 
-                    ANET_ASSERT(i02 >= 0 && i02 < n_as);
+                    ANET_ASSERT(i02 == -1 || (i02 >= 0 && i02 < n_as));
+
+                    if (i02 == -1) {
+                        memset((char *) dst->data + id * nb1 + iid1 * nb2, 0, ne0 * sizeof(float));
+                        continue;
+                    }
 
                     MMID_MATRIX_ROW(i02, matrix_row_counts[i02]) = { id, iid1 };
                     matrix_row_counts[i02] += 1;
@@ -696,7 +716,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS> class tensor_
             valid_act_count[0] = valid_act_count_t;
         }
 
-        const int64_t barrier_idx = static_cast<int64_t>(ith / 2);
+        const size_t barrier_idx = static_cast<size_t>(ith / 2);
 
         ANET_ASSERT(global_spine_env_info.init_barrier != nullptr);
         ANET_ASSERT(barrier_idx < spine_init_barrier_count);
@@ -946,10 +966,10 @@ class tensor_traits_common : public tensor_traits_base {
                     const int64_t DV      = op->src[2]->ne[0];  // DV
 
                     // Tiled flash attention scratch (tile sizes defined in common.h)
-                    // Per-thread: Q_q + KQ + mask + VKQ32 + V32 + K_f32 + padding
+                    // Per-thread: Q_q + KQ + mask + VKQ32 + V32 + K_f32 + k_tmp + padding
                     size_t prefill = sizeof(float) *
                                      (ANET_FA_TILE_Q * DK + 2 * ANET_FA_TILE_Q * ANET_FA_TILE_KV + ANET_FA_TILE_Q * DV +
-                                      ANET_FA_TILE_KV * DV + ANET_FA_TILE_KV * DK) *
+                                      ANET_FA_TILE_KV * DV + ANET_FA_TILE_KV * DK + DK) *
                                      n_tasks;
 
                     // Decode path: n_kv_chunks = n_tasks (one chunk per thread)
@@ -982,7 +1002,8 @@ class tensor_traits_common : public tensor_traits_base {
                         spacemit_kernels::rvv::forward_rms_norm_f32(params, op);
                         return true;
                     default:
-                        ANET_ABORT("fatal error");
+                        anet_compute_forward_rms_norm(params, op);
+                        return true;
                 }
             case ANET_OP_ADD:
                 switch (op->src[0]->type) {
@@ -1033,6 +1054,10 @@ class tensor_traits_common : public tensor_traits_base {
                         return true;
                 }
             case ANET_OP_FLASH_ATTN_EXT:
+                // K/V row lists and bias are handled by the generic CPU path
+                if (op->src[5] != nullptr || anet_flash_attn_ext_has_bias(op)) {
+                    return false;
+                }
                 forward_flash_attn_ext_f16(params, op);
                 return true;
             case ANET_OP_CONT:
@@ -1137,9 +1162,18 @@ class tensor_traits_common : public tensor_traits_base {
                     anet_compute_forward_concat(params, op);
                 }
                 return true;
-            // TODO For ANET_OP_GATED_DELTA_NET
-            // case ANET_OP_GATED_DELTA_NET:
-            //     return true;
+            case ANET_OP_GATED_DELTA_NET:
+                // the generic kernel does the replay of pending tokens (op param 1)
+                if (params->use_ref || anet_get_op_params_i32(op, 1) != 0) {
+                    return false;
+                }
+                switch (op->src[0]->type) {
+                    case ANET_TYPE_F32:
+                        spacemit_kernels::rvv::forward_gated_delta_net_f32(params, op);
+                        return true;
+                    default:
+                        return false;
+                }
             default:
                 break;
         }
@@ -1163,7 +1197,7 @@ class tensor_traits_common : public tensor_traits_base {
         const int64_t DK = nek0;
         const int64_t DV = nev0;
 
-        const bool supported_prec  = (dst->op_params[3] == ANET_PREC_F32 || dst->op_params[3] == ANET_PREC_DEFAULT);
+        const bool supported_prec  = (anet_prec_get_acc(dst) == ANET_PREC_F32 || anet_prec_get_acc(dst) == ANET_PREC_BF16 || anet_prec_get_acc(dst) == ANET_PREC_UNDEFINED);
         const bool supported_types = (q->type == ANET_TYPE_F32 && k->type == ANET_TYPE_F16 && v->type == ANET_TYPE_F16);
         const bool supported_shape = (DK > 0 && DK <= 128 && DV > 0 && DV <= 128);
         const bool supported_vlen  = (__riscv_vlenb() == 128);
@@ -1235,6 +1269,7 @@ class tensor_traits_common : public tensor_traits_base {
 static const tensor_traits<block_q4_0, 32, 16>  q4_0_16x32_q8_0;
 static const tensor_traits<block_q4_1, 32, 16>  q4_1_16x32_q8_0;
 static const tensor_traits<block_q4_K, 32, 16>  q4_k_16x32_q8_0;
+static const tensor_traits<block_q8_0, 32, 16>  q8_0_16x32_q8_0;
 // Impl By IME2
 static const tensor_traits<block_q2_K, 256, 32> q2_k_32x256_q8_0;
 static const tensor_traits<block_q3_K, 256, 32> q3_k_32x256_q8_0;
@@ -1245,6 +1280,7 @@ static const tensor_traits<block_q4_1, 256, 32> q4_1_32x256_q8_0;
 static const tensor_traits<block_q4_K, 32, 32>  q4_k_32x32_q8_0;
 static const tensor_traits<block_q6_K, 32, 32>  q6_k_32x32_q8_0;
 static const tensor_traits<block_q8_0, 32, 32>  q8_0_32x32_q8_0;
+static const tensor_traits<anet_fp8_e4m3_t, 32, 32> f8_e4m3_32x32_q8_0;
 static const tensor_traits<block_mxfp4, 32, 32> mxfp4_32x32_q8_0;
 static const tensor_traits<block_q5_K, 32, 32>  q5_k_32x32_q8_0;
 static const tensor_traits<block_q5_1, 32, 32>  q5_1_32x32_q8_0;
@@ -1297,11 +1333,10 @@ static const anet::cpu::tensor_traits * anet_riscv64_spacemit_get_optimal_repack
         case ANET_TYPE_Q4_1:
             {
 #if defined(RISCV64_SPACEMIT_IME2)
-                // TODO
-                // if (cur->ne[1] % 32 == 0 && cur->ne[0] % 256 == 0 &&
-                //     (anet::cpu::riscv64_spacemit::global_spine_env_info.use_ime2)) {
-                //     return &anet::cpu::riscv64_spacemit::q4_1_32x256_q8_0;
-                // }
+                if (cur->ne[1] % 32 == 0 && cur->ne[0] % 256 == 0 &&
+                    (anet::cpu::riscv64_spacemit::global_spine_env_info.use_ime2)) {
+                    return &anet::cpu::riscv64_spacemit::q4_1_32x256_q8_0;
+                }
 
                 if (cur->ne[1] % 32 == 0 && (anet::cpu::riscv64_spacemit::global_spine_env_info.use_ime2)) {
                     return &anet::cpu::riscv64_spacemit::q4_1_32x32_q8_0;
@@ -1346,15 +1381,32 @@ static const anet::cpu::tensor_traits * anet_riscv64_spacemit_get_optimal_repack
                     return &anet::cpu::riscv64_spacemit::q8_0_32x32_q8_0;
                 }
 #endif
+
+#if defined(RISCV64_SPACEMIT_IME1)
+                if (cur->ne[1] % 16 == 0 && (anet::cpu::riscv64_spacemit::global_spine_env_info.use_ime1)) {
+                    return &anet::cpu::riscv64_spacemit::q8_0_16x32_q8_0;
+                }
+#endif
+            }
+            break;
+        case ANET_TYPE_F8_E4M3:
+            {
+#if defined(RISCV64_SPACEMIT_IME2)
+                if (anet::cpu::riscv64_spacemit::global_spine_env_info.use_ime2 && anet_is_contiguous(cur) &&
+                    cur->ne[0] % QK8_0 == 0 &&
+                    (anet_n_dims(cur) == 2 || (anet_n_dims(cur) == 3 && cur->ne[1] % 32 == 0))) {
+                    return &anet::cpu::riscv64_spacemit::f8_e4m3_32x32_q8_0;
+                }
+#endif
             }
             break;
         case ANET_TYPE_MXFP4:
             {
 #if defined(RISCV64_SPACEMIT_IME2)
-                // TODO
-                // if (cur->ne[1] % 32 == 0 && (anet::cpu::riscv64_spacemit::global_spine_env_info.use_ime2)) {
-                //     return &anet::cpu::riscv64_spacemit::mxfp4_32x32_q8_0;
-                // }
+                if (anet_n_dims(cur) == 2 && cur->ne[0] % 32 == 0 && cur->ne[1] % 32 == 0 &&
+                    (anet::cpu::riscv64_spacemit::global_spine_env_info.use_ime2)) {
+                    return &anet::cpu::riscv64_spacemit::mxfp4_32x32_q8_0;
+                }
 #endif
             }
             break;
@@ -1469,6 +1521,9 @@ static const anet_backend_buffer_i anet_backend_riscv64_spacemit_buffer_i = {
     /* .cpy_tensor      = */ nullptr,
     /* .clear           = */ anet_backend_riscv64_spacemit_buffer_clear,
     /* .reset           = */ nullptr,
+    /* .set_tensor_n    = */ NULL,
+    /* .get_tensor_n    = */ NULL,
+    /* .cpy_tensor_n    = */ NULL,
 };
 
 static const char * anet_backend_cpu_riscv64_spacemit_buffer_type_get_name(anet_backend_buffer_type_t buft) {
@@ -1512,6 +1567,22 @@ static size_t anet_backend_cpu_riscv64_spacemit_nbytes(anet_backend_buffer_type_
 
     const size_t blck_size = anet_blck_size(tensor->type);
     if (blck_size == 1) {
+        if (tensor->type == ANET_TYPE_F8_E4M3 && anet_riscv64_spacemit_get_optimal_repack_type(tensor) != nullptr) {
+            const size_t nblocks = static_cast<size_t>(tensor->ne[0]) / QK8_0;
+            const size_t ne1     = static_cast<size_t>(tensor->ne[1]);
+            const size_t ne2     = static_cast<size_t>(tensor->ne[2]);
+            const size_t ne3     = static_cast<size_t>(tensor->ne[3]);
+            ANET_ASSERT(ne1 <= std::numeric_limits<size_t>::max() - 31);
+            const size_t padded_ne1 = ANET_PAD(ne1, 32);
+            ANET_ASSERT(nblocks == 0 || padded_ne1 <= std::numeric_limits<size_t>::max() / nblocks);
+            size_t total_blocks = padded_ne1 * nblocks;
+            ANET_ASSERT(ne2 == 0 || total_blocks <= std::numeric_limits<size_t>::max() / ne2);
+            total_blocks *= ne2;
+            ANET_ASSERT(ne3 == 0 || total_blocks <= std::numeric_limits<size_t>::max() / ne3);
+            total_blocks *= ne3;
+            ANET_ASSERT(total_blocks <= std::numeric_limits<size_t>::max() / sizeof(block_q8_0));
+            return total_blocks * sizeof(block_q8_0);
+        }
         return plain_nbytes();
     }
 
@@ -1586,7 +1657,18 @@ class extra_buffer_type : anet::cpu::extra_buffer_type {
                     if (op->src[1]->buffer && !anet_backend_buft_is_host(op->src[1]->buffer->buft)) {
                         return false;
                     }
-                    if (op->src[1]->type == ANET_TYPE_F32) {
+                    if (op->src[0]->type == ANET_TYPE_MXFP4 && !anet_is_contiguous(op->src[1])) {
+                        return false;
+                    }
+                    if (op->src[0]->type == ANET_TYPE_F8_E4M3) {
+                        if (op->src[0]->view_src != nullptr || !anet_is_contiguous(op->src[1])) {
+                            return false;
+                        }
+                        if (op->src[2] && op->src[2]->buffer && !anet_backend_buft_is_host(op->src[2]->buffer->buft)) {
+                            return false;
+                        }
+                    }
+                    if (op->src[1]->type == ANET_TYPE_F32 && op->type == ANET_TYPE_F32) {
                         return true;
                     }
                 }
@@ -1598,7 +1680,15 @@ class extra_buffer_type : anet::cpu::extra_buffer_type {
                     if (op->src[1]->buffer && !anet_backend_buft_is_host(op->src[1]->buffer->buft)) {
                         return false;
                     }
-                    if (op->src[1]->type == ANET_TYPE_F32) {
+                    if (op->src[0]->type == ANET_TYPE_F8_E4M3) {
+                        if (op->src[0]->view_src != nullptr || !anet_is_contiguous_rows(op->src[1])) {
+                            return false;
+                        }
+                        if (op->src[3] && op->src[3]->buffer && !anet_backend_buft_is_host(op->src[3]->buffer->buft)) {
+                            return false;
+                        }
+                    }
+                    if (op->src[1]->type == ANET_TYPE_F32 && op->type == ANET_TYPE_F32) {
                         return true;
                     }
                 }
@@ -1631,7 +1721,7 @@ class extra_buffer_type : anet::cpu::extra_buffer_type {
             case ANET_OP_SUM_ROWS:
             case ANET_OP_GET_ROWS:
             case ANET_OP_CONCAT:
-                // case ANET_OP_GATED_DELTA_NET:
+            case ANET_OP_GATED_DELTA_NET:
                 return (anet::cpu::tensor_traits *) (&anet::cpu::riscv64_spacemit::rvv_impl);
             default:
                 // ANET_ABORT("fatal error");
@@ -1648,12 +1738,14 @@ anet_backend_buffer_type_t anet_backend_cpu_riscv64_spacemit_buffer_type(void) {
     static anet_backend_buffer_type anet_backend_cpu_buffer_type_riscv64_spacemit = {
   /* .iface    = */
         {
-         /* .get_name         = */ anet_backend_cpu_riscv64_spacemit_buffer_type_get_name,
-         /* .alloc_buffer     = */ anet_backend_cpu_riscv64_spacemit_buffer_type_alloc_buffer,
-         /* .get_alignment    = */ anet_backend_cpu_riscv64_spacemit_buffer_type_get_alignment,
-         /* .get_max_size     = */ nullptr,
-         /* .get_alloc_size   = */ anet_backend_cpu_riscv64_spacemit_nbytes,
-         /* .is_host          = */ nullptr,
+         /* .get_name           = */ anet_backend_cpu_riscv64_spacemit_buffer_type_get_name,
+         /* .alloc_buffer       = */ anet_backend_cpu_riscv64_spacemit_buffer_type_alloc_buffer,
+         /* .alloc_buffer_n     = */ NULL,
+         /* .get_alignment      = */ anet_backend_cpu_riscv64_spacemit_buffer_type_get_alignment,
+         /* .get_max_size       = */ nullptr,
+         /* .get_alloc_size     = */ anet_backend_cpu_riscv64_spacemit_nbytes,
+         /* .get_alloc_size_n   = */ NULL,
+         /* .is_host            = */ nullptr,
          },
  /* .device  = */
         anet_backend_reg_dev_get(anet_backend_cpu_reg(), 0),

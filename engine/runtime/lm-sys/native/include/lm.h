@@ -43,10 +43,10 @@
 #define LM_FILE_MAGIC_GGSQ 0x67677371u // 'ggsq'
 
 #define LM_SESSION_MAGIC   LM_FILE_MAGIC_GGSN
-#define LM_SESSION_VERSION 9
+#define LM_SESSION_VERSION 11
 
 #define LM_STATE_SEQ_MAGIC   LM_FILE_MAGIC_GGSQ
-#define LM_STATE_SEQ_VERSION 2
+#define LM_STATE_SEQ_VERSION 4
 
 #ifdef __cplusplus
 extern "C" {
@@ -77,6 +77,8 @@ extern "C" {
         LM_VOCAB_TYPE_UGM    = 4, // T5 tokenizer based on Unigram
         LM_VOCAB_TYPE_RWKV   = 5, // RWKV tokenizer based on greedy tokenization
         LM_VOCAB_TYPE_PLAMO2 = 6, // PLaMo-2 tokenizer based on Aho-Corasick with dynamic programming
+        LM_VOCAB_TYPE_TEST   = 7, // Dummy tokenizer for testing: rolling hash of fixed-size chunks -> tokens, tokens -> hex
+        LM_VOCAB_TYPE_PLAMO3 = 8, // PLaMo-3 tokenizer with pre-segmentation and dynamic programming
     };
 
     enum lm_rope_type {
@@ -156,6 +158,8 @@ extern "C" {
         LM_FTYPE_MOSTLY_NVFP4         = 39, // except 1d tensors
         LM_FTYPE_MOSTLY_Q1_0          = 40, // except 1d tensors
         LM_FTYPE_MOSTLY_Q2_0          = 41, // except 1d tensors
+        LM_FTYPE_MOSTLY_F8_E4M3       = 42, // except 1d tensors
+        LM_FTYPE_MOSTLY_PTQ1_0        = 143, // except 1d tensors
 
         LM_FTYPE_GUESSED = 1024, // not specified in the model file
     };
@@ -203,19 +207,35 @@ extern "C" {
     };
 
     enum lm_load_mode {
-        LM_LOAD_MODE_NONE       = 0, // no special loading mode
-        LM_LOAD_MODE_MMAP       = 1, // memory map the model
-        LM_LOAD_MODE_MLOCK      = 2, // force system to keep model in RAM rather than swapping or compressing
-        LM_LOAD_MODE_MMAP_MLOCK = 3, // mmap + force system to keep model in RAM rather than swapping or compressing
-        LM_LOAD_MODE_DIRECT_IO  = 4, // use direct I/O if available
+        LM_LOAD_MODE_AUTO       = -1, // auto-detect based on device capabilities
+        LM_LOAD_MODE_NONE       =  0, // no special loading mode
+        LM_LOAD_MODE_MMAP       =  1, // memory map the model
+        LM_LOAD_MODE_MLOCK      =  2, // force system to keep model in RAM rather than swapping or compressing
+        LM_LOAD_MODE_MMAP_MLOCK =  3, // mmap + force system to keep model in RAM rather than swapping or compressing
+        LM_LOAD_MODE_DIRECT_IO  =  4, // use direct I/O if available
     };
 
     LM_API const char * lm_load_mode_name(enum lm_load_mode load_mode);
     LM_API enum lm_load_mode lm_load_mode_from_str(const char * str);
 
+    enum lm_lazy_mode {
+        LM_LAZY_MODE_OFF  = 0, // always read the whole tensor up front
+        LM_LAZY_MODE_AUTO = 1, // lazy only for marked tensors larger than 4 GiB (requires mmap)
+        LM_LAZY_MODE_ON   = 2, // read the rows of tensors marked by the arch on demand (requires mmap)
+    };
+
     enum lm_context_type {
         LM_CONTEXT_TYPE_DEFAULT = 0,
         LM_CONTEXT_TYPE_MTP     = 1,
+    };
+
+    // the head on the block of a DFlash draft model
+    enum lm_dflash_variant {
+        LM_DFLASH_VARIANT_NONE     = -1, // not a DFlash draft model
+        LM_DFLASH_VARIANT_DFLASH   = 0,
+        LM_DFLASH_VARIANT_DFLASH2  = 1,
+        LM_DFLASH_VARIANT_DSPARK   = 2,
+        LM_DFLASH_VARIANT_LILICORR = 3,
     };
 
     // TODO: simplify
@@ -252,6 +272,7 @@ extern "C" {
     //               - if not:        only the last token is output
     //            )
     //
+    // [DEPRECATED] use lm_batch_ext instead
     typedef struct lm_batch {
         int32_t n_tokens;
 
@@ -260,7 +281,7 @@ extern "C" {
         lm_pos    *  pos;
         int32_t      *  n_seq_id;
         lm_seq_id ** seq_id;
-        int8_t       *  logits;   // TODO: rename this to "output"
+        int8_t       *  logits;
     } lm_batch;
 
     enum lm_model_kv_override_type {
@@ -283,6 +304,11 @@ extern "C" {
         LM_MODEL_META_KEY_SAMPLING_MIROSTAT,
         LM_MODEL_META_KEY_SAMPLING_MIROSTAT_TAU,
         LM_MODEL_META_KEY_SAMPLING_MIROSTAT_ETA,
+    };
+
+    enum lm_process_type {
+        LM_PROCESS_TYPE_ENCODE,
+        LM_PROCESS_TYPE_DECODE,
     };
 
     struct lm_model_kv_override {
@@ -314,6 +340,8 @@ extern "C" {
         enum lm_split_mode split_mode; // how to split the model across multiple GPUs
         enum lm_load_mode  load_mode;  // how to load the model
 
+        enum lm_lazy_mode lazy_mode; // on-demand reading of tensors marked by the arch
+
         // the GPU that is used for the entire model when split_mode is LM_SPLIT_MODE_NONE
         int32_t main_gpu;
 
@@ -337,6 +365,7 @@ extern "C" {
         bool use_extra_bufts; // use extra buffer types (used for weight repacking)
         bool no_host;         // bypass host buffer allowing extra buffers to be used
         bool no_alloc;        // only load metadata and simulate memory allocations
+        bool load_mtp;        // whether to load MTP layers
     };
 
     struct lm_sampler_seq_config {
@@ -346,14 +375,15 @@ extern "C" {
 
     // NOTE: changing the default values of parameters marked as [EXPERIMENTAL] may cause crashes or incorrect results in certain configurations
     struct lm_context_params {
-        uint32_t n_ctx;             // text context, 0 = from model
-        uint32_t n_batch;           // logical maximum batch size that can be submitted to lm_decode
-        uint32_t n_ubatch;          // physical maximum batch size
-        uint32_t n_seq_max;         // max number of sequences (i.e. distinct states for recurrent models)
-        uint32_t n_rs_seq;          // number of recurrent-state snapshots per seq for rollback (0 = no rollback) [EXPERIMENTAL]
-        uint32_t n_outputs_max;     // max outputs in a ubatch (0 = n_batch)
-        int32_t  n_threads;         // number of threads to use for generation
-        int32_t  n_threads_batch;   // number of threads to use for batch processing
+        uint32_t n_ctx;                 // text context, 0 = from model
+        uint32_t n_batch;               // logical maximum batch size that can be submitted to lm_decode
+        uint32_t n_ubatch;              // physical maximum batch size
+        uint32_t n_seq_max;             // max number of sequences (i.e. distinct states for recurrent models)
+        uint32_t n_rs_seq;              // number of recurrent-state snapshots per seq for rollback (0 = no rollback) [EXPERIMENTAL]
+        uint32_t n_outputs_max;         // max outputs in a ubatch (0 = n_batch)
+        uint32_t n_outputs_max_per_seq; // max outputs per sequence (0 = n_outputs_max)
+        int32_t  n_threads;             // number of threads to use for generation
+        int32_t  n_threads_batch;       // number of threads to use for batch processing
 
         enum lm_context_type      ctx_type;          // set the context type (e.g. MTP)
         enum lm_rope_scaling_type rope_scaling_type; // RoPE scaling type, from `enum lm_rope_scaling_type`
@@ -368,13 +398,21 @@ extern "C" {
         float    yarn_beta_fast;   // YaRN low correction dim
         float    yarn_beta_slow;   // YaRN high correction dim
         uint32_t yarn_orig_ctx;    // YaRN original context size
-        float    defrag_thold;     // [DEPRECATED] defragment the KV cache if holes/size > thold, <= 0 disabled (default)
 
         anet_backend_sched_eval_callback cb_eval;
         void * cb_eval_user_data;
 
-        enum anet_type type_k; // data type for K cache [EXPERIMENTAL]
-        enum anet_type type_v; // data type for V cache [EXPERIMENTAL]
+        enum anet_type type_k;   // data type for K cache [EXPERIMENTAL]
+        enum anet_type type_v;   // data type for V cache [EXPERIMENTAL]
+        enum anet_type type_act; // data type for activations: ANET_TYPE_F32, or ANET_TYPE_BF16 where the model and the devices support it (else F32) [EXPERIMENTAL]
+
+        size_t moe_cache_size;      // device cache in bytes for the experts kept in host memory, split among the devices like the layers, 0 = disabled [EXPERIMENTAL]
+        float  moe_cache_cpu_share; // share of the MoE cache misses computed on the CPU instead of uploaded, 0 = all uploaded [EXPERIMENTAL]
+        size_t moe_cache_host_size; // host RAM tier in bytes between the device cache and the model files, 0 = disabled [EXPERIMENTAL]
+
+        // directory for a file that holds the K/V of the sparse attention layers, mapped to host memory, nullptr = off
+        // Linux and macOS only [EXPERIMENTAL]
+        const char * kv_offload_dir;
 
         // Abort callback
         // if it returns true, execution of lm_decode() will be aborted
@@ -383,7 +421,7 @@ extern "C" {
         void *              abort_callback_data;
 
         // Keep the booleans together and at the end of the struct to avoid misalignment during copy-by-value.
-        bool embeddings;  // if true, extract embeddings (together with logits)
+        bool embeddings;  // if true, extract embeddings (together with logits, except for a pooling type other than NONE)
         bool offload_kqv; // offload the KQV ops (including the KV cache) to GPU
         bool no_perf;     // measure performance timings
         bool op_offload;  // offload host tensor operations to device
@@ -414,6 +452,12 @@ extern "C" {
         size_t size;
     };
 
+    struct lm_model_probe_data {
+        const char *   name;
+        enum anet_type type;
+        double         dkl;
+    };
+
     // model quantization parameters
     typedef struct lm_model_quantize_params {
         int32_t nthread;                                            // number of threads to use for quantizing, if <=0 will use std::thread::hardware_concurrency()
@@ -430,6 +474,17 @@ extern "C" {
         const struct lm_model_kv_override * kv_overrides;        // pointer to kv overrides
         const struct lm_model_tensor_override * tt_overrides;    // pointer to tensor overrides
         const int32_t * prune_layers;                               // pointer to layer indices to prune
+        size_t max_buf_size;                                        // max bytes of tensor rows kept in memory at once, 0 = default (8 GiB)
+        const struct lm_model_imatrix_data * activations;        // pointer to activations data
+        const struct lm_model_imatrix_data * statistics;         // pointer to statistics data
+        const char * const * stats_schema;                          // pointer to statistics schema names
+        float target_bpw;                                           // target bits per weight (bpw)
+        int64_t target_size;                                        // target file size in bytes
+        const char * state_file;                                    // pointer to bpw state file
+        const enum anet_type * target_exclude;                      // pointer to excluded ANET_TYPEs
+        anet_abort_callback abort_callback;                         // callback to abort quantization
+        void * abort_callback_data;                                 // pointer to user data for abort_callback
+        const struct lm_model_probe_data * dkl_probes;           // pointer to delta-KL
     } lm_model_quantize_params;
 
     typedef struct lm_logit_bias {
@@ -450,6 +505,8 @@ extern "C" {
     // lora adapter
     struct lm_adapter_lora;
 
+    LM_API const char * lm_version(void);
+
     // Helpers for getting default parameters
     // TODO: update API to start accepting pointers to params structs
     LM_API struct lm_model_params          lm_model_default_params(void);
@@ -458,14 +515,14 @@ extern "C" {
     LM_API struct lm_model_quantize_params lm_model_quantize_default_params(void);
 
     // Initialize the llama + anet backend
-    // If numa is true, use NUMA optimizations
     // Call once at the start of the program
     LM_API void lm_backend_init(void);
 
     // Call once at the end of the program - currently only used for MPI
     LM_API void lm_backend_free(void);
 
-    //optional:
+    // Optional: enable numa optimizations
+    // TODO: deprecate and make part of lm_backend_init()
     LM_API void lm_numa_init(enum anet_numa_strategy numa);
 
     // Optional: an auto threadpool gets created in anet if not passed explicitly
@@ -487,11 +544,6 @@ extern "C" {
                                    void * set_tensor_data_ud, // userdata for function
               struct lm_model_params   params);
 
-    DEPRECATED(LM_API struct lm_model * lm_load_model_from_file(
-                             const char * path_model,
-              struct lm_model_params   params),
-            "use lm_model_load_from_file instead");
-
     // Load a model from a file
     // If the file is split into multiple parts, the file name must follow this pattern: <name>-%05d-of-%05d.gguf
     // If the split file name does not follow this pattern, use lm_model_load_from_splits
@@ -500,6 +552,8 @@ extern "C" {
               struct lm_model_params   params);
 
     // Load a model from an open FILE pointer
+    // The GGUF is read from the current position, so it can be embedded in a larger file
+    // mmap needs the GGUF data section at a file offset to be aligned to the CPU tensor alignment (32 bytes)
     LM_API struct lm_model * lm_model_load_from_file_ptr(
                                    FILE * file,
               struct lm_model_params   params);
@@ -523,19 +577,11 @@ extern "C" {
             const struct lm_model * model,
                         const char * path_model);
 
-    DEPRECATED(LM_API void lm_free_model(struct lm_model * model),
-            "use lm_model_free instead");
-
     LM_API void lm_model_free(struct lm_model * model);
 
     LM_API struct lm_context * lm_init_from_model(
                      struct lm_model * model,
             struct lm_context_params   params);
-
-    DEPRECATED(LM_API struct lm_context * lm_new_context_with_model(
-                     struct lm_model * model,
-            struct lm_context_params   params),
-            "use lm_init_from_model instead");
 
     // Frees all allocated memory
     LM_API void lm_free(struct lm_context * ctx);
@@ -560,13 +606,6 @@ extern "C" {
     LM_API uint32_t lm_n_seq_max  (const struct lm_context * ctx);
     LM_API uint32_t lm_n_rs_seq   (const struct lm_context * ctx);
 
-    DEPRECATED(LM_API int32_t lm_n_ctx_train(const struct lm_model * model), "use lm_model_n_ctx_train instead");
-    DEPRECATED(LM_API int32_t lm_n_embd     (const struct lm_model * model), "use lm_model_n_embd instead");
-    DEPRECATED(LM_API int32_t lm_n_layer    (const struct lm_model * model), "use lm_model_n_layer instead");
-    DEPRECATED(LM_API int32_t lm_n_head     (const struct lm_model * model), "use lm_model_n_head instead");
-
-    DEPRECATED(LM_API int32_t lm_n_vocab    (const struct lm_vocab * vocab), "use lm_vocab_n_tokens instead");
-
     LM_API const struct lm_model * lm_get_model   (const struct lm_context * ctx);
     LM_API           lm_memory_t   lm_get_memory  (const struct lm_context * ctx);
     LM_API  enum lm_pooling_type   lm_pooling_type(const struct lm_context * ctx); // TODO: rename to lm_get_pooling_type
@@ -578,8 +617,11 @@ extern "C" {
     LM_API int32_t lm_model_n_embd       (const struct lm_model * model);
     LM_API int32_t lm_model_n_embd_inp   (const struct lm_model * model);
     LM_API int32_t lm_model_n_embd_out   (const struct lm_model * model);
+    // row width of the NextN/MTP hidden state, see lm_get_embeddings_nextn()
+    LM_API int32_t lm_model_n_embd_nextn (const struct lm_model * model);
     LM_API int32_t lm_model_n_layer      (const struct lm_model * model);
     LM_API int32_t lm_model_n_layer_nextn(const struct lm_model * model);
+    LM_API int32_t lm_model_n_layer_swa  (const struct lm_model * model);
     LM_API int32_t lm_model_n_head       (const struct lm_model * model);
     LM_API int32_t lm_model_n_head_kv    (const struct lm_model * model);
     LM_API int32_t lm_model_n_swa        (const struct lm_model * model);
@@ -618,6 +660,17 @@ extern "C" {
 
     // Get metadata value as a string by index
     LM_API int32_t lm_model_meta_val_str_by_index(const struct lm_model * model, int32_t i, char * buf, size_t buf_size);
+
+    // GGUF metadata arrays of strings
+    // currently, only these keys are support:
+    // - tokenizer.tts_dicts
+    // - tokenizer.tts_dict.*
+
+    // Get the number of elements, or -1 if there is no such array
+    LM_API int32_t lm_model_meta_arr_n(const struct lm_model * model, const char * key);
+
+    // Get element i, owned by the model; nullptr if not found
+    LM_API const char * lm_model_meta_arr_str(const struct lm_model * model, const char * key, int32_t i);
 
     // Get a string describing the model type
     LM_API int32_t lm_model_desc(const struct lm_model * model, char * buf, size_t buf_size);
@@ -661,6 +714,22 @@ extern "C" {
             const lm_model_quantize_params * params);
 
     //
+    // NextN / speculative draft model queries
+    //
+
+    // the DFlash variant the model loader picked from the head of the draft
+    LM_API enum lm_dflash_variant lm_model_dflash_variant(const struct lm_model * model);
+
+    // DFlash2 selector: number of candidate tokens the draft keeps per block position from its logits
+    // (the packed lattice also holds the top_k x top_k pairwise transition scores); 0 if the model has no selector head
+    LM_API int32_t lm_model_dflash_selector_top_k(const struct lm_model * model);
+
+    // returns pointer to the target-model layer indices
+    LM_API const int32_t * lm_model_target_layer_ids  (const struct lm_model * model);
+    // returns the number of extracted layers from target model
+    LM_API uint32_t        lm_model_target_layer_ids_n(const struct lm_model * model);
+
+    //
     // Adapters
     //
 
@@ -669,6 +738,11 @@ extern "C" {
     LM_API struct lm_adapter_lora * lm_adapter_lora_init(
             struct lm_model * model,
             const char * path_lora);
+
+    // Load a LoRA adapter from an open FILE pointer, reading from its current position
+    LM_API struct lm_adapter_lora * lm_adapter_lora_init_from_file_ptr(
+            struct lm_model * model,
+            FILE * file);
 
     // Functions to access the adapter's GGUF metadata scalar values
     // - The functions return the length of the string on success, or -1 on failure
@@ -731,7 +805,7 @@ extern "C" {
 
     // Removes all tokens that belong to the specified sequence and have positions in [p0, p1)
     // Returns false if a partial sequence cannot be removed. Removing a whole sequence never fails
-    // seq_id < 0 : match any sequence
+    // seq_id < 0 : match any sequence [TAG_LM_SEQ_ID_NEG]
     // p0 < 0     : [0,  p1]
     // p1 < 0     : [p0, inf)
     LM_API bool lm_memory_seq_rm(
@@ -801,8 +875,6 @@ extern "C" {
     // (logits, embedding and memory)
     // Only use when saving the state, not when restoring it, otherwise the size may be too small.
     LM_API size_t lm_state_get_size(struct lm_context * ctx);
-    LM_API DEPRECATED(size_t lm_get_state_size(struct lm_context * ctx),
-        "use lm_state_get_size instead");
 
     // Copies the state to the specified destination address.
     // Destination needs to have allocated enough memory.
@@ -811,10 +883,6 @@ extern "C" {
             struct lm_context * ctx,
                          uint8_t * dst,
                           size_t   size);
-    LM_API DEPRECATED(size_t lm_copy_state_data(
-            struct lm_context * ctx,
-                         uint8_t * dst),
-        "use lm_state_get_data instead");
 
     // Set the state reading from the specified address
     // Returns the number of bytes read
@@ -822,10 +890,6 @@ extern "C" {
             struct lm_context * ctx,
                    const uint8_t * src,
                           size_t   size);
-    LM_API DEPRECATED(size_t lm_set_state_data(
-            struct lm_context * ctx,
-                   const uint8_t * src),
-        "use lm_state_set_data instead");
 
     // Save/load session file
     LM_API bool lm_state_load_file(
@@ -834,25 +898,12 @@ extern "C" {
                      lm_token * tokens_out,
                           size_t   n_token_capacity,
                           size_t * n_token_count_out);
-    LM_API DEPRECATED(bool lm_load_session_file(
-            struct lm_context * ctx,
-                      const char * path_session,
-                     lm_token * tokens_out,
-                          size_t   n_token_capacity,
-                          size_t * n_token_count_out),
-        "use lm_state_load_file instead");
 
     LM_API bool lm_state_save_file(
             struct lm_context * ctx,
                       const char * path_session,
                const lm_token * tokens,
                           size_t   n_token_count);
-    LM_API DEPRECATED(bool lm_save_session_file(
-            struct lm_context * ctx,
-                      const char * path_session,
-               const lm_token * tokens,
-                          size_t   n_token_count),
-        "use lm_state_save_file instead");
 
     // Get the exact size needed to copy the state of a single sequence
     LM_API size_t lm_state_seq_get_size(
@@ -883,6 +934,7 @@ extern "C" {
                const lm_token * tokens,
                           size_t   n_token_count);
 
+    // If tokens_out is NULL, only the token count is reported through n_token_count_out and no state is loaded
     LM_API size_t lm_state_seq_load_file(
             struct lm_context * ctx,
                       const char * filepath,
@@ -934,9 +986,10 @@ extern "C" {
     //
     // NOTE: this is a helper function to facilitate transition to the new batch API - avoid using it
     //
-    LM_API struct lm_batch lm_batch_get_one(
+    DEPRECATED(LM_API struct lm_batch lm_batch_get_one(
                   lm_token * tokens,
-                      int32_t   n_tokens);
+                      int32_t   n_tokens),
+            "use lm_batch_ext_init and lm_batch_ext_add_token instead");
 
     // Allocates a batch of tokens on the heap that can hold a maximum of n_tokens
     // Each token can be assigned up to n_seq_max sequence ids
@@ -945,13 +998,15 @@ extern "C" {
     // Otherwise, lm_batch.token will be allocated to store n_tokens lm_token
     // The rest of the lm_batch members are allocated with size n_tokens
     // All members are left uninitialized
-    LM_API struct lm_batch lm_batch_init(
+    DEPRECATED(LM_API struct lm_batch lm_batch_init(
             int32_t n_tokens,
             int32_t embd,
-            int32_t n_seq_max);
+            int32_t n_seq_max),
+            "use lm_batch_ext_init instead");
 
     // Frees a batch of tokens allocated with lm_batch_init()
-    LM_API void lm_batch_free(struct lm_batch batch);
+    DEPRECATED(LM_API void lm_batch_free(struct lm_batch batch),
+            "use lm_batch_ext_free instead");
 
     // Process a batch of tokens.
     // In contrast to lm_decode() - this call does not use KV cache.
@@ -959,9 +1014,10 @@ extern "C" {
     // Can store the encoder output internally for later use by the decoder's cross-attention layers.
     //   0 - success
     // < 0 - error. the memory state is restored to the state before this call
-    LM_API int32_t lm_encode(
+    DEPRECATED(LM_API int32_t lm_encode(
             struct lm_context * ctx,
-              struct lm_batch   batch);
+              struct lm_batch   batch),
+            "use lm_process with LM_PROCESS_TYPE_ENCODE instead");
 
     // Process a batch of tokens.
     // Requires the context to have a memory.
@@ -975,9 +1031,106 @@ extern "C" {
     //    2 - aborted     (processed ubatches will remain in the context's memory)
     //   -1 - invalid input batch
     // < -1 - fatal error (processed ubatches will remain in the context's memory)
-    LM_API int32_t lm_decode(
+    DEPRECATED(LM_API int32_t lm_decode(
             struct lm_context * ctx,
-              struct lm_batch   batch);
+              struct lm_batch   batch),
+            "use lm_process with LM_PROCESS_TYPE_DECODE instead");
+
+    //
+    // Extended batch API
+    //
+
+    struct lm_batch_ext;
+
+    struct lm_embd {
+        const float * data;
+        size_t n_rows; // number of embedding rows in data
+        size_t n_embd; // size of one row
+    };
+
+    LM_API struct lm_batch_ext * lm_batch_ext_init (struct lm_context * ctx);
+    LM_API void                     lm_batch_ext_free (struct lm_batch_ext * batch);
+    LM_API void                     lm_batch_ext_clear(struct lm_batch_ext * batch);
+
+    // Add an input token to the batch, with default values:
+    //     id = LM_TOKEN_NULL
+    //     embd = nullptr
+    //     pos = not set, the caller must set it with lm_batch_ext_set_pos()
+    // Returns the batch index (>= 0)
+    // On error:
+    //     -1: batch is full
+    //     -2: token is invalid (id == LM_TOKEN_NULL or invalid embd)
+    //     -3: invalid sequence id
+    LM_API int32_t lm_batch_ext_add      (struct lm_batch_ext * batch, lm_seq_id seq_id);
+
+    // Add an input token to the batch, with a specified token ID or token embedding
+    LM_API int32_t lm_batch_ext_add_token(struct lm_batch_ext * batch, lm_seq_id seq_id, lm_token id);
+    LM_API int32_t lm_batch_ext_add_embd (struct lm_batch_ext * batch, lm_seq_id seq_id, struct lm_embd embd);
+
+    // Add the token at index idx in the batch to another sequence id. The position will stays the same.
+    // Note: this should be called before other _set() functions
+    LM_API bool lm_batch_ext_add_seq(
+                                struct lm_batch_ext * batch,
+                                               int32_t   idx,
+                                          lm_seq_id   seq_id);
+
+    // Set the token embedding for the token at index idx in the batch
+    // use it after lm_batch_ext_add_token() to have an entry with both a token id and an embedding
+    LM_API bool lm_batch_ext_set_embd_token(
+                                struct lm_batch_ext * batch,
+                                               int32_t   idx,
+                                     struct lm_embd   embd);
+
+    // Set the "state" embedding for the token at index idx in the batch
+    // "state" here means extra hidden state carried over from a previous stage, e.g.:
+    //   - MTP: state from N layers of the target model
+    //   - Qwen3 VL (deepstack): state from N layers of the vision encoder
+    //   - LiliCorr: context embeddings for the transformers
+    // Returns false if the context does not take a state embedding (MTP and LiliCorr contexts do)
+    LM_API bool lm_batch_ext_set_embd_state(
+                                struct lm_batch_ext * batch,
+                                               int32_t   idx,
+                                     struct lm_embd   embd);
+
+    // Add an entry whose embedding is row `row` of the layer input device buffer of ctx_other.
+    // All entries of the batch must be of this kind. Positions are set with lm_batch_ext_set_pos(), n_pos_per_embd of them.
+    // Returns the batch index (>= 0), or the lm_batch_ext_add() error codes.
+    LM_API int32_t lm_batch_ext_add_embd_row(struct lm_batch_ext * batch, lm_seq_id seq_id, int32_t row);
+
+    // The state of entry idx is row `row` of the h_nextn device buffer of the context set with lm_set_ctx_state_src().
+    // All entries of a batch have a state row, or none.
+    LM_API bool lm_batch_ext_set_embd_state_row(struct lm_batch_ext * batch, int32_t idx, int32_t row);
+
+    // Set if output embeddings should be available for the token at index idx in the batch
+    // Note: for now, this is equivalent to setting the output logits
+    LM_API bool lm_batch_ext_set_output_embd(
+                                struct lm_batch_ext * batch,
+                                               int32_t  idx,
+                                                  bool  value);
+
+    // Set output logits for the token at index idx in the batch
+    // Note: for now, this is equivalent to setting the output embd
+    LM_API bool lm_batch_ext_set_output_logits(
+                                struct lm_batch_ext * batch,
+                                               int32_t  idx,
+                                                  bool  value);
+
+    // Set custom position for the token at index idx in the batch
+    // For M-RoPE models:
+    //     - Embedding tokens must have n_pos_per_embd positions per token, in order [t, y, x, z]; t is also the KV cache position
+    //     - Text token only requires one single position per token
+    LM_API bool lm_batch_ext_set_pos(
+                                struct lm_batch_ext * batch,
+                                               int32_t   idx,
+                                       const lm_pos * pos);
+
+    // TODO: implement get_embeddings() and get_logits() for lm_batch_ext
+
+    // Return values are the same as lm_decode()
+    LM_API int32_t lm_process(
+                                struct lm_context * ctx,
+                             enum lm_process_type   type,
+                              struct lm_batch_ext * batch);
 
     // Set the number of threads used for decoding
     // n_threads is the number of threads used for generation (single token)
@@ -998,13 +1151,8 @@ extern "C" {
     // If set to true, the model will only attend to the past tokens
     LM_API void lm_set_causal_attn(struct lm_context * ctx, bool causal_attn);
 
-    // Set whether the model is in warmup mode or not
-    // If true, all model tensors are activated during lm_decode() to load and cache their weights.
-    //
-    // note: using this can cause extra graph reallocations because it changes the graph topology with MoE models,
-    //       so it is generally not recommended to use in practice. will be removed in the future
-    DEPRECATED(LM_API void lm_set_warmup(struct lm_context * ctx, bool warmup),
-            "user code should do warmup runs manually [TAG_LM_GRAPH_NO_WARMUP]");
+    // Returns whether the context is currently using causal attention
+    LM_API bool lm_get_causal_attn(const struct lm_context * ctx);
 
     // Set abort callback
     LM_API void lm_set_abort_callback(struct lm_context * ctx, anet_abort_callback abort_callback, void * abort_callback_data);
@@ -1051,11 +1199,65 @@ extern "C" {
     LM_API float * lm_get_embeddings_seq(struct lm_context * ctx, lm_seq_id seq_id);
 
     //
+    // NextN / speculative decoding API
+    //
+
+    // Set whether the context outputs nextn embeddings or not
+    // If masked == true,  output the embeddings only for the tokens with batch.logits != 0
+    // If masked == false, output the embeddings for all tokens in the batch regardless of batch.logits
+    LM_API void lm_set_embeddings_nextn(struct lm_context * ctx, bool value, bool masked);
+
+    // Select which appended NextN block the DECODER_MTP graph runs (offset past
+    // the trunk: il = n_layer() + offset). Used by the speculative NextN driver to
+    // chain multiple trained NextN heads. Default 0 (first head).
+    LM_API void lm_set_nextn_layer_offset(struct lm_context * ctx, int32_t offset);
+
+    // Get all nextn embeddings, mirroring lm_get_embeddings()
+    LM_API float * lm_get_embeddings_nextn(struct lm_context * ctx);
+
+    // Get the nextn embeddings for the ith token, mirroring lm_get_embeddings_ith()
+    LM_API float * lm_get_embeddings_nextn_ith(struct lm_context * ctx, int32_t i);
+
+    // Set whether the context outputs the input embeddings of a specific layer
+    LM_API void lm_set_embeddings_layer_inp(struct lm_context * ctx, uint32_t lid, bool value);
+
+    // Get the input embeddings of a specific layer, mirroring lm_get_embeddings()
+    LM_API float * lm_get_embeddings_layer_inp(struct lm_context * ctx, uint32_t lid);
+
+    // Write the enabled layer inputs to a device buffer [n_layer_inp*n_embd, n_batch] instead of host memory.
+    // Row r holds the token at batch index r, layers in ascending layer id order.
+    LM_API void lm_set_embeddings_layer_inp_dev(struct lm_context * ctx, bool value);
+
+    // Whether decode accepts entries added with lm_batch_ext_add_embd_row()
+    // (needs a DFlash/DSpark decoder context whose ctx_other has a layer input device buffer).
+    LM_API bool lm_supports_embd_row(const struct lm_context * ctx);
+
+    // Write the unmasked h_nextn rows (see lm_set_embeddings_nextn) of each decode to a device buffer
+    // [n_embd_nextn, n_batch + n_seq_max] instead of host memory: row r < n_batch is the token at batch index r of the last decode,
+    // row n_batch + s is free for the caller, e.g. for seq s (see lm_set_embeddings_nextn_rows()).
+    // Returns false if the buffer cannot be used, the rows are then extracted to host memory.
+    LM_API bool lm_set_embeddings_nextn_dev(struct lm_context * ctx, bool value);
+
+    // Copy rows of the h_nextn device buffer to or from host memory, ordered after the last decode and its readers
+    LM_API bool lm_get_embeddings_nextn_rows(struct lm_context * ctx, int64_t row0, int64_t n_rows, float * out);
+    LM_API bool lm_set_embeddings_nextn_rows(struct lm_context * ctx, int64_t row0, int64_t n_rows, const float * data);
+
+    // Read the state rows of batches (see lm_batch_ext_set_embd_state_row()) from the h_nextn device buffer of ctx_src.
+    // Returns whether decode accepts batches with state rows.
+    LM_API bool lm_set_ctx_state_src(struct lm_context * ctx, struct lm_context * ctx_src);
+
+    // The paired context (lm_context_params::ctx_other), e.g. the target context of a draft context; may be nullptr
+    LM_API struct lm_context * lm_get_ctx_other(struct lm_context * ctx);
+
+    //
     // backend sampling API [EXPERIMENTAL]
     // note: use only if the lm_context was created with at least one lm_sampler_seq_config
     //
 
     // Get the backend sampled token for the ith token.
+    // With multiple outputs, sampler state advances when the token is accepted,
+    // not when it is read through this function.
+    // When accepting multiple outputs, accept a contiguous prefix in output order.
     // Returns LM_TOKEN_NULL if no token was sampled.
     LM_API lm_token lm_get_sampled_token_ith(struct lm_context * ctx, int32_t i);
 
@@ -1115,31 +1317,6 @@ extern "C" {
     LM_API lm_token lm_vocab_fim_rep(const struct lm_vocab * vocab);
     LM_API lm_token lm_vocab_fim_sep(const struct lm_vocab * vocab);
 
-    DEPRECATED(LM_API const char * lm_token_get_text(const struct lm_vocab * vocab, lm_token token), "use lm_vocab_get_text instead");
-    DEPRECATED(LM_API float lm_token_get_score(const struct lm_vocab * vocab, lm_token token), "use lm_vocab_get_score instead");
-    DEPRECATED(LM_API enum lm_token_attr lm_token_get_attr(const struct lm_vocab * vocab, lm_token token), "use lm_vocab_get_attr instead");
-    DEPRECATED(LM_API bool lm_token_is_eog(const struct lm_vocab * vocab, lm_token token), "use lm_vocab_is_eog instead");
-    DEPRECATED(LM_API bool lm_token_is_control(const struct lm_vocab * vocab, lm_token token), "use lm_vocab_is_control instead");
-    DEPRECATED(LM_API lm_token lm_token_bos(const struct lm_vocab * vocab), "use lm_vocab_bos instead");
-    DEPRECATED(LM_API lm_token lm_token_eos(const struct lm_vocab * vocab), "use lm_vocab_eos instead");
-    DEPRECATED(LM_API lm_token lm_token_eot(const struct lm_vocab * vocab), "use lm_vocab_eot instead");
-    DEPRECATED(LM_API lm_token lm_token_cls(const struct lm_vocab * vocab), "use lm_vocab_cls instead");
-    DEPRECATED(LM_API lm_token lm_token_sep(const struct lm_vocab * vocab), "use lm_vocab_sep instead");
-    DEPRECATED(LM_API lm_token lm_token_nl (const struct lm_vocab * vocab), "use lm_vocab_nl instead");
-    DEPRECATED(LM_API lm_token lm_token_pad(const struct lm_vocab * vocab), "use lm_vocab_pad instead");
-    DEPRECATED(LM_API bool lm_add_bos_token(const struct lm_vocab * vocab), "use lm_vocab_get_add_bos instead");
-    DEPRECATED(LM_API bool lm_add_eos_token(const struct lm_vocab * vocab), "use lm_vocab_get_add_eos instead");
-    DEPRECATED(LM_API lm_token lm_token_fim_pre(const struct lm_vocab * vocab), "use lm_vocab_fim_pre instead");
-    DEPRECATED(LM_API lm_token lm_token_fim_suf(const struct lm_vocab * vocab), "use lm_vocab_fim_suf instead");
-    DEPRECATED(LM_API lm_token lm_token_fim_mid(const struct lm_vocab * vocab), "use lm_vocab_fim_mid instead");
-    DEPRECATED(LM_API lm_token lm_token_fim_pad(const struct lm_vocab * vocab), "use lm_vocab_fim_pad instead");
-    DEPRECATED(LM_API lm_token lm_token_fim_rep(const struct lm_vocab * vocab), "use lm_vocab_fim_rep instead");
-    DEPRECATED(LM_API lm_token lm_token_fim_sep(const struct lm_vocab * vocab), "use lm_vocab_fim_sep instead");
-
-    // CLS is equivalent to BOS
-    DEPRECATED(LM_API lm_token lm_vocab_cls(const struct lm_vocab * vocab), // classification
-            "use lm_vocab_bos instead");
-
     //
     // Tokenization
     //
@@ -1180,6 +1357,7 @@ extern "C" {
     /// @param text The char pointer must be large enough to hold the resulting text.
     /// @return Returns the number of chars/bytes on success, no more than text_len_max.
     /// @return Returns a negative number on failure - the number of chars/bytes that would have been returned.
+    /// @return Returns INT32_MIN on overflow (e.g., detokenization result size exceeds int32_t limit)
     /// @param remove_special Allow to remove BOS and EOS tokens if model is configured to do so.
     /// @param unparse_special If true, special tokens are rendered in the output.
     LM_API int32_t lm_detokenize(
@@ -1195,9 +1373,9 @@ extern "C" {
     // Chat templates
     //
 
-    /// Apply chat template. It works as apply_chat_template() does in Python tokenizers.
+    /// Apply chat template. 
     ///
-    /// NOTE: This function does not use a jinja parser. It only supports the templates listed in lm-chat.cpp.
+    /// NOTE: This function does not use a jinja parser. It only support a pre-defined list of template. See more:
     /// @param tmpl A Jinja template to use for this chat.
     /// @param chat Pointer to a list of multiple lm_chat_message
     /// @param n_msg Number of lm_chat_message in this chat
@@ -1272,9 +1450,12 @@ extern "C" {
         // [EXPERIMENTAL]
         // backend sampling interface:
 
-        // return true if the backend supports all ops needed by the sampler
+        // return true if the backend supports all ops needed by the sampler and can handle up to n_outputs_max_per_seq outputs per sequence
         // note: call once per sampler
-        bool (*backend_init)(struct lm_sampler * smpl, anet_backend_buffer_type_t buft);
+        bool (*backend_init)(
+                struct lm_sampler       * smpl,
+                anet_backend_buffer_type_t   buft,
+                uint32_t                     n_outputs_max_per_seq);
 
         // call after .backend_apply()
         void (*backend_accept)(
@@ -1292,6 +1473,13 @@ extern "C" {
 
         // called before graph execution to set inputs for the current ubatch
         void (*backend_set_input)(struct lm_sampler * smpl);
+
+        // called before rebuilding a sampling graph to clear any internal sampler state
+        void (*backend_reset)(struct lm_sampler * smpl);
+
+        // copy mutable state from src into dst while keeping dst's references to the current sampling graph
+        // src and dst must have the same type and configuration
+        void (*copy_state)(const struct lm_sampler * src, struct lm_sampler * dst);
     };
 
     struct lm_sampler {
@@ -1312,6 +1500,7 @@ extern "C" {
     LM_API void                   lm_sampler_apply (      struct lm_sampler * smpl, lm_token_data_array * cur_p);
     LM_API void                   lm_sampler_reset (      struct lm_sampler * smpl);
     LM_API struct lm_sampler * lm_sampler_clone (const struct lm_sampler * smpl);
+    LM_API void                   lm_sampler_copy  (const struct lm_sampler * src, struct lm_sampler * dst);
     // important: do not free if the sampler has been added to a lm_sampler_chain (via lm_sampler_chain_add)
     LM_API void                   lm_sampler_free  (      struct lm_sampler * smpl);
 
@@ -1331,7 +1520,7 @@ extern "C" {
     LM_API struct lm_sampler * lm_sampler_chain_get(      struct lm_sampler * chain, int32_t i);
 
     // the total number of samplers in the chain
-    LM_API int                    lm_sampler_chain_n  (const struct lm_sampler * chain);
+    LM_API int32_t                lm_sampler_chain_n  (const struct lm_sampler * chain);
 
     // after removing a sampler, the chain will no longer own it, and it will not be freed when the chain is freed
     LM_API struct lm_sampler * lm_sampler_chain_remove(   struct lm_sampler * chain, int32_t i);
@@ -1350,7 +1539,7 @@ extern "C" {
     /// @details Nucleus sampling described in academic paper "The Curious Case of Neural Text Degeneration" https://arxiv.org/abs/1904.09751
     LM_API struct lm_sampler * lm_sampler_init_top_p      (float   p, size_t min_keep);
 
-    /// @details Minimum P sampling.
+    /// @details Minimum P sampling as described in
     LM_API struct lm_sampler * lm_sampler_init_min_p      (float   p, size_t min_keep);
 
     /// @details Locally Typical Sampling implementation described in the paper https://arxiv.org/abs/2202.00666.
@@ -1362,7 +1551,7 @@ extern "C" {
     /// @details Dynamic temperature implementation (a.k.a. entropy) described in the paper https://arxiv.org/abs/2309.02772.
     LM_API struct lm_sampler * lm_sampler_init_temp_ext   (float   t, float   delta, float exponent);
 
-    /// @details XTC sampler.
+    /// @details XTC sampler as described in
     LM_API struct lm_sampler * lm_sampler_init_xtc        (float   p, float   t,     size_t min_keep, uint32_t seed);
 
     /// @details Top n sigma sampling as described in academic paper "Top-nσ: Not All Logits Are You Need" https://arxiv.org/pdf/2411.07641
@@ -1400,18 +1589,7 @@ extern "C" {
                           const char * grammar_str,
                           const char * grammar_root);
 
-    DEPRECATED(LM_API struct lm_sampler * lm_sampler_init_grammar_lazy(
-            const struct lm_vocab * vocab,
-                          const char * grammar_str,
-                          const char * grammar_root,
-                         const char ** trigger_words,
-                                size_t num_trigger_words,
-                   const lm_token * trigger_tokens,
-                                size_t num_trigger_tokens),
-        "use lm_sampler_init_grammar_lazy_patterns instead");
-
-
-    /// @details Lazy grammar sampler.
+    /// @details Lazy grammar sampler, introduced in
     /// @param trigger_patterns A list of patterns that will trigger the grammar sampler. Pattern will be matched from the start of the generation output, and grammar sampler will be fed content starting from its first match group.
     /// @param trigger_tokens A list of tokens that will trigger the grammar sampler. Grammar sampler will be fed content starting from the trigger token included.
     LM_API struct lm_sampler * lm_sampler_init_grammar_lazy_patterns(
@@ -1426,19 +1604,23 @@ extern "C" {
 
     /// NOTE: Avoid using on the full vocabulary as searching for repeated tokens can become slow. For example, apply top-k or top-p sampling first.
     LM_API struct lm_sampler * lm_sampler_init_penalties(
-                             int32_t   penalty_last_n,   // last n tokens to penalize (0 = disable penalty, -1 = context size)
-                               float   penalty_repeat,   // 1.0 = disabled
-                               float   penalty_freq,     // 0.0 = disabled
-                               float   penalty_present); // 0.0 = disabled
+                             int32_t   n_vocab,
+                             int32_t   penalty_last_n,   // last n tokens to penalize (0 = disable penalty)
+                               float   penalty_repeat,   // must be > 0.0, 1.0 = disabled
+                               float   penalty_freq,     // must be finite, 0.0 = disabled
+                               float   penalty_present); // must be finite, 0.0 = disabled
 
-    ///  @details DRY (do not repeat yourself) sampler.
+    /// maximum number of distinct DRY sequence breakers, duplicates not counted
+    /// processing each breaker scans the entire vocabulary, so the init cost is O(num_breakers x n_vocab)
+    #define LM_DRY_MAX_SEQ_BREAKERS 64
+
+    ///  @details DRY sampler, designed by p-e-w, as described in: porting Koboldcpp implementation authored by pi6am:
     LM_API struct lm_sampler * lm_sampler_init_dry(
             const struct lm_vocab *  vocab,
-                             int32_t    n_ctx_train,
                                float    dry_multiplier,
                                float    dry_base,
                              int32_t    dry_allowed_length,
-                             int32_t    dry_penalty_last_n,
+                             int32_t    dry_penalty_last_n, // last n tokens to penalize (0 = disable penalty)
                           const char ** seq_breakers,
                               size_t    num_breakers);
 
@@ -1500,6 +1682,7 @@ extern "C" {
     LM_API uint32_t lm_sampler_get_seed(const struct lm_sampler * smpl);
 
     /// @details Sample and accept a token from the idx-th output of the last evaluation
+    // For multiple outputs from one sampler, call this function in output order without gaps.
     //
     // Shorthand for:
     //    const auto * logits = lm_get_logits_ith(ctx, idx);
@@ -1540,7 +1723,7 @@ extern "C" {
     //
     // Performance utils
     //
-    // NOTE: Used by the runtime examples/tools, avoid using in other applications. Instead, do your own performance measurements.
+    // NOTE: Used by the runtime examples/tools, avoid using in other apps. Instead, do your own performance measurements.
     //
 
     struct lm_perf_context_data {
@@ -1553,6 +1736,8 @@ extern "C" {
         int32_t n_p_eval;   // number of prompt tokens
         int32_t n_eval;     // number of generated tokens
         int32_t n_reused;   // number of times a anet compute graph had been reused
+        int32_t n_reallocs_same; // number of graph reallocations during inference with an unchanged graph size
+        int32_t n_reallocs_diff; // number of graph reallocations during inference with a changed graph size
     };
 
     struct lm_perf_sampler_data {

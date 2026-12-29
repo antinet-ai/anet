@@ -331,14 +331,14 @@ impl SmallModel {
     }
 
     /// Every layer attends to the whole context although the header names a
-    /// window, since the runtime gives this architecture one only at 64
-    /// layers.
+    /// window, since its pattern makes each layer a full one.
     fn with_an_unused_window() -> Self {
         const HEADS: u64 = 1;
         let mut model = Self::new("exaone4");
         for (name, value) in [
             ("attention.head_count", HEADS as u32),
             ("attention.head_count_kv", HEADS as u32),
+            ("attention.sliding_window_pattern", 1),
         ] {
             model
                 .values

@@ -1,6 +1,6 @@
 #include "models.h"
 
-anet_cgraph * clip_graph_nemotron_v2_vl::build() {
+anet_cgraph * mtmd_graph_nemotron_v2_vl::build() {
     ANET_ASSERT(model.class_embedding != nullptr);
     ANET_ASSERT(model.position_embeddings != nullptr);
 

@@ -28,9 +28,8 @@ impl LmSampler {
     /// Sample and accept a token from the idx-th output of the last evaluation
     #[must_use]
     pub fn sample(&mut self, ctx: &LmContext, idx: i32) -> LmToken {
-        let token = unsafe {
-            anet_lm_sys::lm_sampler_sample(self.sampler, ctx.context.as_ptr(), idx)
-        };
+        let token =
+            unsafe { anet_lm_sys::lm_sampler_sample(self.sampler, ctx.context.as_ptr(), idx) };
 
         LmToken(token)
     }
@@ -64,10 +63,7 @@ impl LmSampler {
     /// Accepts several tokens from the sampler or context, possibly updating the internal state of
     /// certain samplers (e.g. grammar, repetition, etc.)
     #[must_use]
-    pub fn with_tokens(
-        mut self,
-        tokens: impl IntoIterator<Item = impl Borrow<LmToken>>,
-    ) -> Self {
+    pub fn with_tokens(mut self, tokens: impl IntoIterator<Item = impl Borrow<LmToken>>) -> Self {
         self.accept_many(tokens);
         self
     }
@@ -75,8 +71,7 @@ impl LmSampler {
     /// Try accepting a token from the sampler. Returns an error if the sampler throws.
     #[cfg(feature = "common")]
     pub fn try_accept(&mut self, token: LmToken) -> Result<(), SamplerAcceptError> {
-        let sampler_result =
-            unsafe { anet_lm_sys::lm_ext_sampler_accept(self.sampler, token.0) };
+        let sampler_result = unsafe { anet_lm_sys::lm_ext_sampler_accept(self.sampler, token.0) };
         if status_is_ok(sampler_result) {
             Ok(())
         } else {
@@ -123,9 +118,9 @@ impl LmSampler {
     #[must_use]
     pub fn chain(samplers: impl IntoIterator<Item = Self>, no_perf: bool) -> Self {
         unsafe {
-            let chain = anet_lm_sys::lm_sampler_chain_init(
-                anet_lm_sys::lm_sampler_chain_params { no_perf },
-            );
+            let chain = anet_lm_sys::lm_sampler_chain_init(anet_lm_sys::lm_sampler_chain_params {
+                no_perf,
+            });
 
             for sampler in samplers {
                 anet_lm_sys::lm_sampler_chain_add(chain, sampler.sampler);
@@ -520,13 +515,19 @@ impl LmSampler {
         let mut seq_breaker_pointers: Vec<*const c_char> =
             seq_breakers.iter().map(|s| s.as_ptr()).collect();
 
+        // The runtime reads a negative count as off; here -1 is the whole context.
+        let penalty_last_n = if penalty_last_n == -1 {
+            model
+                .n_ctx_train()
+                .try_into()
+                .expect("n_ctx_train exceeds i32::MAX")
+        } else {
+            penalty_last_n
+        };
+
         let sampler = unsafe {
             anet_lm_sys::lm_sampler_init_dry(
                 model.vocab_ptr(),
-                model
-                    .n_ctx_train()
-                    .try_into()
-                    .expect("n_ctx_train exceeds i32::MAX"),
                 multiplier,
                 base,
                 allowed_length,
@@ -548,6 +549,7 @@ impl LmSampler {
     #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub fn penalties(
+        model: &LmModel,
         penalty_last_n: i32,
         penalty_repeat: f32,
         penalty_freq: f32,
@@ -555,6 +557,7 @@ impl LmSampler {
     ) -> Self {
         let sampler = unsafe {
             anet_lm_sys::lm_sampler_init_penalties(
+                model.n_vocab(),
                 penalty_last_n,
                 penalty_repeat,
                 penalty_freq,
@@ -581,8 +584,7 @@ impl LmSampler {
     ///   it affects the performance of the algorithm.
     #[must_use]
     pub fn mirostat(n_vocab: i32, seed: u32, tau: f32, eta: f32, m: i32) -> Self {
-        let sampler =
-            unsafe { anet_lm_sys::lm_sampler_init_mirostat(n_vocab, seed, tau, eta, m) };
+        let sampler = unsafe { anet_lm_sys::lm_sampler_init_mirostat(n_vocab, seed, tau, eta, m) };
         Self { sampler }
     }
 
@@ -659,9 +661,8 @@ impl LmSampler {
     pub fn logit_bias(n_vocab: i32, biases: &[LmLogitBias]) -> Self {
         let data = biases.as_ptr().cast::<anet_lm_sys::lm_logit_bias>();
 
-        let sampler = unsafe {
-            anet_lm_sys::lm_sampler_init_logit_bias(n_vocab, biases.len() as i32, data)
-        };
+        let sampler =
+            unsafe { anet_lm_sys::lm_sampler_init_logit_bias(n_vocab, biases.len() as i32, data) };
 
         Self { sampler }
     }

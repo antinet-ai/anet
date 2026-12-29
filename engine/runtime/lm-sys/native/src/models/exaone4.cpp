@@ -1,23 +1,24 @@
 #include "models.h"
 
 void lm_model_exaone4::load_arch_hparams(lm_model_loader & ml) {
-    if (hparams.n_layer() == 64) {    // 32B
+    const bool found_swa = ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW, hparams.n_swa, false);
+    if (found_swa && hparams.n_swa > 0) {
+        load_swa_pattern(ml, 4);
+    }
+
+    if (hparams.is_swa_any()) {
         hparams.swa_type = LM_SWA_TYPE_STANDARD;
-        hparams.n_swa = 4096;
-        uint32_t swa_period = 4;
-        ml.get_key_or_arr(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN, swa_period, false);
-        hparams.set_swa_pattern(swa_period);
+        // the full attention layers do not use RoPE
+        hparams.rope_pattern = hparams.is_swa_impl;
 
         hparams.rope_freq_base_train_swa  = hparams.rope_freq_base_train;
         hparams.rope_freq_scale_train_swa = hparams.rope_freq_scale_train;
         ml.get_key(LLM_KV_ROPE_FREQ_BASE_SWA, hparams.rope_freq_base_train_swa, false);
+    } else {
+        hparams.swa_type = LM_SWA_TYPE_NONE;
     }
 
-    ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW,    hparams.n_swa, false);
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
-    ml.get_key(LLM_KV_NEXTN_PREDICT_LAYERS,        hparams.n_layer_nextn, false);
-
-    ANET_ASSERT(hparams.n_layer_nextn < hparams.n_layer_all && "n_layer_nextn must be < n_layer");
 
     switch (hparams.n_layer()) {
         case 30: type = LLM_TYPE_1_2B; break;
@@ -75,16 +76,26 @@ void lm_model_exaone4::load_arch_tensors(lm_model_loader &) {
     }
 }
 
+lm_rope_params lm_model_exaone4::get_rope_params(const lm_cparams & cparams, int il) const {
+    auto res = lm_model::get_rope_params(cparams, il);
+
+    // the SWA layers use the global base and scale
+    res.freq_base  = cparams.rope_freq_base;
+    res.freq_scale = cparams.rope_freq_scale;
+
+    return res;
+}
+
 std::unique_ptr<llm_graph_context> lm_model_exaone4::build_arch_graph(const llm_graph_params & params) const {
     if (hparams.swa_type == LM_SWA_TYPE_STANDARD) {
-        return std::make_unique<graph<true>>(*this, params);
+        return std::make_unique<graph<true>>(params);
     } else {
-        return std::make_unique<graph<false>>(*this, params);
+        return std::make_unique<graph<false>>(params);
     }
 }
 
 template <bool iswa>
-lm_model_exaone4::graph<iswa>::graph(const lm_model & model, const llm_graph_params & params) :
+lm_model_exaone4::graph<iswa>::graph(const llm_graph_params & params) :
     llm_graph_context(params) {
     const int64_t n_embd_head = hparams.n_embd_head_k();
 
@@ -113,13 +124,11 @@ lm_model_exaone4::graph<iswa>::graph(const lm_model & model, const llm_graph_par
         anet_tensor * inpSA = inpL;
 
         // use RoPE for SWA layers or non-SWA models
-        const bool use_rope = hparams.is_swa(il) || hparams.swa_type == LM_SWA_TYPE_NONE;
 
         cur = inpL;
 
         // self-attention
         {
-            anet_tensor * rope_factors = model.get_rope_factors(cparams, il);
 
             auto [Qcur, Kcur, Vcur] = build_qkv(model.layers[il], cur,
                     n_embd_head, n_head, n_head_kv, il);
@@ -129,19 +138,14 @@ lm_model_exaone4::graph<iswa>::graph(const lm_model & model, const llm_graph_par
             cb(Qcur, "Qcur_normed", il);
             cb(Kcur, "Kcur_normed", il);
 
-            if (use_rope) {
-                Qcur = anet_rope_ext(ctx0, Qcur, inp_pos, rope_factors, n_rot, rope_type, n_ctx_orig, freq_base,
-                                     freq_scale, ext_factor, attn_factor, beta_fast, beta_slow);
-
-                Kcur = anet_rope_ext(ctx0, Kcur, inp_pos, rope_factors, n_rot, rope_type, n_ctx_orig, freq_base,
-                                     freq_scale, ext_factor, attn_factor, beta_fast, beta_slow);
-            }
+            Qcur = build_rope(Qcur, inp_pos, il);
+            Kcur = build_rope(Kcur, inp_pos, il);
             cb(Qcur, "Qcur", il);
             cb(Kcur, "Kcur", il);
             cb(Vcur, "Vcur", il);
 
             cur = build_attn(inp_attn,
-                    model.layers[il].wo, NULL, model.layers[il].wo_s,
+                    model.layers[il].wo, NULL,
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f / sqrtf(float(n_embd_head)), il);
             cb(cur, "attn_out", il);
         }
@@ -157,9 +161,9 @@ lm_model_exaone4::graph<iswa>::graph(const lm_model & model, const llm_graph_par
 
         // feed-forward network
         cur = build_ffn(ffn_inp,
-                model.layers[il].ffn_up, NULL, NULL,
-                model.layers[il].ffn_gate, NULL, NULL,
-                model.layers[il].ffn_down, NULL, NULL, NULL,
+                model.layers[il].ffn_up, NULL,
+                model.layers[il].ffn_gate, NULL,
+                model.layers[il].ffn_down, NULL, NULL,
                 LLM_FFN_SILU, LLM_FFN_PAR, il);
         cb(cur, "ffn_out", il);
 
@@ -182,12 +186,10 @@ lm_model_exaone4::graph<iswa>::graph(const lm_model & model, const llm_graph_par
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
-
-    anet_build_forward_expand(gf, cur);
 }
 
 // Explicit template instantiations

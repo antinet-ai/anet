@@ -40,12 +40,14 @@ static anet_backend_buffer_t anet_backend_cpu_hbm_buffer_type_alloc_buffer(anet_
 anet_backend_buffer_type_t anet_backend_cpu_hbm_buffer_type(void) {
     static struct anet_backend_buffer_type anet_backend_cpu_buffer_type_hbm = {
         /* .iface    = */ {
-                           /* .get_name         = */ anet_backend_cpu_hbm_buffer_type_get_name,
-                           /* .alloc_buffer     = */ anet_backend_cpu_hbm_buffer_type_alloc_buffer,
-                           /* .get_alignment    = */ anet_backend_cpu_buffer_type_get_alignment,
-                           /* .get_max_size     = */ nullptr,  // defaults to SIZE_MAX
-                           /* .get_alloc_size   = */ nullptr,  // defaults to anet_nbytes
-                           /* .is_host          = */ anet_backend_cpu_buffer_type_is_host,
+                           /* .get_name             = */ anet_backend_cpu_hbm_buffer_type_get_name,
+                           /* .alloc_buffer         = */ anet_backend_cpu_hbm_buffer_type_alloc_buffer,
+                           /* .alloc_buffer_n       = */ nullptr,
+                           /* .get_alignment        = */ anet_backend_cpu_buffer_type_get_alignment,
+                           /* .get_max_size         = */ nullptr,  // defaults to SIZE_MAX
+                           /* .get_alloc_size       = */ nullptr,  // defaults to anet_nbytes
+                           /* .get_alloc_size_n     = */ NULL,
+                           /* .is_host              = */ anet_backend_cpu_buffer_type_is_host,
                            },
         /* .context  = */ nullptr,
     };
