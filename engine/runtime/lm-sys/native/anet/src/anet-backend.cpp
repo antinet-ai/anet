@@ -2642,13 +2642,14 @@ void anet_backend_sched_reserve_size(anet_backend_sched_t sched, struct anet_cgr
     ANET_ASSERT(sizes);
     anet_backend_sched_fit_graph(sched, measure_graph);
 
-    anet_backend_sched_reset(sched);
-
     anet_backend_sched_synchronize(sched);
 
+    // a reset before this would forget the backends that were set while the graph was built, and measure another split than the one that is reserved
     anet_backend_sched_split_graph(sched, measure_graph);
 
     anet_gallocr_reserve_n_size(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids, sizes);
+
+    anet_backend_sched_reset(sched);
 }
 
 bool anet_backend_sched_reserve(anet_backend_sched_t sched, struct anet_cgraph * measure_graph) {
