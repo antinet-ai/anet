@@ -111,6 +111,10 @@ uint32_t lm_kv_cache_dsa::n_layers_in_file() const {
     return get_mla()->n_layers_in_file();
 }
 
+size_t lm_kv_cache_dsa::host_size() const {
+    return kv_mla->host_size() + kv_lid->host_size();
+}
+
 std::map<anet_backend_buffer_type_t, size_t> lm_kv_cache_dsa::memory_breakdown() const {
     std::map<anet_backend_buffer_type_t, size_t> mb = kv_mla->memory_breakdown();
     for (const auto & buft_size : kv_lid->memory_breakdown()) {

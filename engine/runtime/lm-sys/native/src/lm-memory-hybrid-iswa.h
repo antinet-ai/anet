@@ -71,6 +71,8 @@ public:
 
     std::map<anet_backend_buffer_type_t, size_t> memory_breakdown() const override;
 
+    size_t host_size() const override;
+
     // state write/load
 
     void state_write(lm_io_write_i & io, lm_seq_id seq_id = -1, lm_state_seq_flags flags = 0) const override;

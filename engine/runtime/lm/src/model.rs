@@ -902,6 +902,14 @@ impl LmModel {
         Ok(LmModel { model })
     }
 
+    /// What the model holds in host memory beside its buffers: its
+    /// vocabulary above all (specs/0191).
+    #[must_use]
+    pub fn host_bytes(&self) -> u64 {
+        // SAFETY: the model is alive, and the call only reads it.
+        unsafe { anet_lm_sys::lm_ext_model_host_bytes(self.model.as_ptr()) }
+    }
+
     /// Sets a model up from the headers of its files, one per split part in
     /// order, to tell what it takes (specs/0191). It holds no weights, so
     /// `params` must be set to allocate nothing, and its contexts compute

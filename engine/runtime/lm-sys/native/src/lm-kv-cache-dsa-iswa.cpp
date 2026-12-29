@@ -123,6 +123,10 @@ uint32_t lm_kv_cache_dsa_iswa::n_layers_in_file() const {
     return kv_dsa->n_layers_in_file() + kv_swa->n_layers_in_file();
 }
 
+size_t lm_kv_cache_dsa_iswa::host_size() const {
+    return kv_dsa->host_size() + kv_swa->host_size();
+}
+
 std::map<anet_backend_buffer_type_t, size_t> lm_kv_cache_dsa_iswa::memory_breakdown() const {
     std::map<anet_backend_buffer_type_t, size_t> mb = kv_dsa->memory_breakdown();
     for (const auto & buft_size : kv_swa->memory_breakdown()) {

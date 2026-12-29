@@ -4,6 +4,8 @@
 #include "lm-cparams.h"
 
 #include <algorithm>
+#include "lm-host-size.h"
+
 #include <bitset>
 #include <cassert>
 #include <cstdint>
@@ -646,6 +648,14 @@ public:
         seq_pos_add(i);
 
         has_shift = true;
+    }
+
+    // what the cells hold beside the cache once all of them are used, each by one sequence
+    size_t host_size() const {
+        const size_t n = pos.size();
+        return lm_heap_size(pos) + lm_heap_size(ext) + lm_heap_size(shift) + lm_heap_size(seq) +
+            n*lm_heap_tree_node_size<uint32_t>() +
+            n*lm_heap_tree_node_size<std::pair<lm_pos, uint32_t>>();
     }
 
 private:

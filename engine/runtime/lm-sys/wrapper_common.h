@@ -175,6 +175,10 @@ size_t lm_ext_context_memory_parts(
 uint64_t lm_ext_context_output_bytes(struct lm_context * ctx, int32_t n_outputs);
 uint64_t lm_ext_context_work_bytes(const struct lm_context * ctx);
 
+// See lm_model_host_size and lm_context_host_size in native/src/lm-ext.h.
+uint64_t lm_ext_model_host_bytes(const struct lm_model * model);
+uint64_t lm_ext_context_host_bytes(const struct lm_context * ctx);
+
 // See lm_context_attn_pos_min in native/src/lm-ext.h.
 lm_pos lm_ext_attn_pos_min(const struct lm_context * ctx, lm_seq_id seq_id);
 

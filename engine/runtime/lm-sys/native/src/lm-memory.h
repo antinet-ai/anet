@@ -150,6 +150,9 @@ struct lm_memory_i {
 
     virtual std::map<anet_backend_buffer_type_t, size_t> memory_breakdown() const = 0;
 
+    // what the memory holds in host memory beside its buffers once all of its cells are used
+    virtual size_t host_size() const = 0;
+
     // number of layers whose K/V are in the --kv-offload-dir file
     virtual uint32_t n_layers_in_file() const { return 0; }
 

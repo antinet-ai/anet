@@ -2812,6 +2812,26 @@ size_t anet_backend_sched_get_measured_size(anet_backend_sched_t sched, anet_bac
     return anet_gallocr_get_measured_size(sched->galloc, backend_index);
 }
 
+size_t anet_backend_sched_get_host_size(anet_backend_sched_t sched) {
+    ANET_ASSERT(sched);
+
+    const size_t n_copies  = (size_t) sched->n_backends * sched->n_copies;
+    const size_t node_size = sizeof(struct anet_tensor *) + sizeof(int) + sizeof(bool) + n_copies*sizeof(struct anet_tensor *);
+
+    size_t size = sizeof(struct anet_backend_sched);
+    size += sched->hash_set.size * node_size;
+    size += anet_bitset_size(sched->hash_set.size) * sizeof(anet_bitset_t);
+    size += sched->nodes_capacity * 4 * sizeof(int);
+    size += sched->graph.size * 2 * sizeof(struct anet_tensor *);
+    size += sched->splits_capacity * sizeof(struct anet_backend_sched_split);
+    for (int i = 0; i < sched->splits_capacity; i++) {
+        size += sched->splits[i].inputs_capacity * sizeof(struct anet_backend_sched_split_input);
+    }
+    size += sched->graph_inputs_capacity * sizeof(struct anet_tensor *);
+    size += sched->context_buffer_size;
+    return size + anet_gallocr_get_host_size(sched->galloc);
+}
+
 size_t anet_backend_sched_get_work_size(anet_backend_sched_t sched, anet_backend_t backend) {
     ANET_ASSERT(sched);
     int backend_index = anet_backend_sched_backend_id(sched, backend);

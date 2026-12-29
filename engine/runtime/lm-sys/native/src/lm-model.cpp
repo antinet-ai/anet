@@ -3,6 +3,7 @@
 #include "lm-arch.h"
 #include "lm-ext.h"
 #include "lm-hparams.h"
+#include "lm-host-size.h"
 #include "lm-impl.h"
 #include "lm-mmap.h"
 #include "lm-cparams.h"
@@ -2715,6 +2716,20 @@ std::map<anet_backend_buffer_type_t, size_t> lm_model::memory_breakdown() const 
         }
     }
     return ret;
+}
+
+size_t lm_model::host_size() const {
+    size_t size = vocab.host_size() + lm_heap_table_size(gguf_kv) + lm_heap_table_size(gguf_kv_arr);
+    for (const auto & [key, value] : gguf_kv) {
+        size += lm_heap_size(key) + lm_heap_size(value);
+    }
+    for (const auto & [key, values] : gguf_kv_arr) {
+        size += lm_heap_size(key) + lm_heap_size(values);
+    }
+    for (const auto & [ctx, _] : pimpl->ctxs_bufs) {
+        size += anet_get_mem_size(ctx.get());
+    }
+    return size;
 }
 
 size_t lm_model::lazy_size() const {

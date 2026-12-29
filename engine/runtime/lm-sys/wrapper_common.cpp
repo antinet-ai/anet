@@ -591,6 +591,14 @@ extern "C" uint64_t lm_ext_context_work_bytes(const struct lm_context * ctx) {
     return lm_context_work_size(ctx);
 }
 
+extern "C" uint64_t lm_ext_model_host_bytes(const struct lm_model * model) {
+    return lm_model_host_size(model);
+}
+
+extern "C" uint64_t lm_ext_context_host_bytes(const struct lm_context * ctx) {
+    return lm_context_host_size(ctx);
+}
+
 extern "C" lm_pos lm_ext_attn_pos_min(const struct lm_context * ctx, lm_seq_id seq_id) {
     return lm_context_attn_pos_min(ctx, seq_id);
 }

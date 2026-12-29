@@ -1099,6 +1099,8 @@ public:
 
     anet_context_ptr ctx_compute;
 
+    size_t host_size() const { return buf_compute_meta_size; }
+
     // memory buffers used to evaluate the model
     std::unique_ptr<uint8_t[]> buf_compute_meta;
     size_t buf_compute_meta_size = 0;

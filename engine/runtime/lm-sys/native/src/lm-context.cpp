@@ -3,6 +3,7 @@
 #include "anet.h"
 #include "lm-arch.h"
 #include "lm-graph.h"
+#include "lm-host-size.h"
 #include "lm-impl.h"
 #include "lm-batch.h"
 #include "lm-io.h"
@@ -3212,6 +3213,17 @@ size_t lm_context::output_size(int32_t n_outputs) {
     return buf_output ? anet_backend_buffer_get_size(buf_output.get()) : 0;
 }
 
+size_t lm_context::host_size() const {
+    size_t size = gf_res_reserve->host_size() + anet_backend_sched_get_host_size(sched.get());
+    for (const auto & res : gf_res_prev) {
+        size += res->host_size();
+    }
+    if (memory) {
+        size += memory->host_size();
+    }
+    return size + lm_heap_size(output_ids) + lm_heap_size(sampling.token_ids_full_vocab);
+}
+
 size_t lm_context::work_size() const {
     size_t size = 0;
     for (size_t i = 0; i < backend_ptrs.size(); ++i) {
@@ -3280,7 +3292,8 @@ uint32_t lm_context::output_reserve(int32_t n_outputs) {
         (                                                                         backend_token_count) * sizeof(lm_token);
 
     if (model.no_alloc()) {
-        output_exp_size = new_size;
+        // a real buffer never shrinks
+        output_exp_size = std::max(output_exp_size, new_size);
         return n_outputs_max;
     }
 
@@ -5972,6 +5985,14 @@ std::vector<lm_context_memory_part> lm_context_get_memory_parts(const lm_context
 
 size_t lm_context_output_size(lm_context * ctx, int32_t n_outputs) {
     return ctx->output_size(n_outputs);
+}
+
+size_t lm_context_host_size(const lm_context * ctx) {
+    return ctx->host_size();
+}
+
+size_t lm_model_host_size(const lm_model * model) {
+    return model->host_size();
 }
 
 size_t lm_context_work_size(const lm_context * ctx) {

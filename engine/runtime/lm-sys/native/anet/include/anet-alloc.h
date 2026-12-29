@@ -76,6 +76,9 @@ ANET_API size_t anet_gallocr_get_buffer_size(anet_gallocr_t galloc, int buffer_i
 // the size the buffer would have for all graphs measured with anet_gallocr_reserve_n_size, those of allocators that share it included
 ANET_API size_t anet_gallocr_get_measured_size(anet_gallocr_t galloc, int buffer_id);
 
+// what the allocator itself holds in host memory to plan a graph
+ANET_API size_t anet_gallocr_get_host_size(anet_gallocr_t galloc);
+
 // create an allocator that allocates its graphs in the buffers of parent, the buffers grow to fit the graphs of the parent and of all its children
 // and are freed with the last of these allocators
 // graphs of allocators that share buffers must not be computed at the same time, the caller orders them

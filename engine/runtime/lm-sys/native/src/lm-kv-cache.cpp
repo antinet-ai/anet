@@ -849,6 +849,18 @@ lm_pos lm_kv_cache::seq_pos_max(lm_seq_id seq_id) const {
     return cells.seq_pos_max(seq_id);
 }
 
+size_t lm_kv_cache::host_size() const {
+    // a cache that mirrors another one uses the cells of that one
+    if (other) {
+        return 0;
+    }
+    size_t size = 0;
+    for (const auto & cells : v_cells) {
+        size += cells.host_size();
+    }
+    return size;
+}
+
 std::map<anet_backend_buffer_type_t, size_t> lm_kv_cache::memory_breakdown() const {
     auto ret = ctxs_bufs.memory_breakdown();
 

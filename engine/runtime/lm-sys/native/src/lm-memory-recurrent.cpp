@@ -1,6 +1,7 @@
 #include "lm-memory-recurrent.h"
 
 #include "anet-backend.h"
+#include "lm-host-size.h"
 #include "lm-impl.h"
 #include "lm-io.h"
 #include "lm-batch.h"
@@ -476,6 +477,10 @@ void lm_memory_recurrent::set_rs_idx(lm_seq_id seq_id, uint32_t idx) {
     ANET_ASSERT(idx <= n_rs_seq);
 
     rs_idx[seq_id] = idx;
+}
+
+size_t lm_memory_recurrent::host_size() const {
+    return lm_heap_size(cells) + cells.size()*n_seq_max*lm_heap_tree_node_size<lm_seq_id>();
 }
 
 std::map<anet_backend_buffer_type_t, size_t> lm_memory_recurrent::memory_breakdown() const {

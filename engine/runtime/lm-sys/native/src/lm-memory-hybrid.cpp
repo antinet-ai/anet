@@ -192,6 +192,10 @@ uint32_t lm_memory_hybrid::n_layers_in_file() const {
     return mem_attn->n_layers_in_file();
 }
 
+size_t lm_memory_hybrid::host_size() const {
+    return mem_attn->host_size() + mem_recr->host_size();
+}
+
 std::map<anet_backend_buffer_type_t, size_t> lm_memory_hybrid::memory_breakdown() const {
     std::map<anet_backend_buffer_type_t, size_t> mb = mem_attn->memory_breakdown();
     for (const auto & buft_size : mem_recr->memory_breakdown()) {

@@ -384,6 +384,8 @@ extern "C" {
 
     // The buffer size that all graphs given to anet_backend_sched_reserve_size need, those of schedulers that share the buffers included
     ANET_API size_t                     anet_backend_sched_get_measured_size(anet_backend_sched_t sched, anet_backend_t backend);
+    // What the scheduler itself holds in host memory to plan a graph
+    ANET_API size_t                     anet_backend_sched_get_host_size(anet_backend_sched_t sched);
     // What the backend allocates beside its buffers to compute the last graph, 0 if it does not tell
     ANET_API size_t                     anet_backend_sched_get_work_size(anet_backend_sched_t sched, anet_backend_t backend);
 

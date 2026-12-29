@@ -246,6 +246,10 @@ void lm_memory_hybrid_idx::seq_div(lm_seq_id seq_id, lm_pos p0, lm_pos p1, int d
     }
 }
 
+size_t lm_memory_hybrid_idx::host_size() const {
+    return lm_memory_hybrid::host_size() + (mem_idx ? mem_idx->host_size() : 0);
+}
+
 std::map<anet_backend_buffer_type_t, size_t> lm_memory_hybrid_idx::memory_breakdown() const {
     std::map<anet_backend_buffer_type_t, size_t> mb = lm_memory_hybrid::memory_breakdown();
 

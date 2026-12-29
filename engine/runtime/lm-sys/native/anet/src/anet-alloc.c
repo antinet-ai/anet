@@ -1063,6 +1063,20 @@ void anet_gallocr_reserve_n_size(
     }
 }
 
+size_t anet_gallocr_get_host_size(anet_gallocr_t galloc) {
+    size_t size = sizeof(struct anet_gallocr);
+    size += galloc->hash_set.size * (sizeof(struct anet_tensor *) + sizeof(struct hash_node));
+    size += anet_bitset_size(galloc->hash_set.size) * sizeof(anet_bitset_t);
+    size += galloc->n_nodes * sizeof(struct node_alloc);
+    size += galloc->n_leafs * sizeof(struct leaf_alloc);
+    for (int i = 0; i < galloc->n_buffers; i++) {
+        if (!anet_gallocr_is_repeated_buffer(galloc, i)) {
+            size += sizeof(struct anet_dyn_tallocr) + galloc->buf_tallocs[i]->n_chunks * sizeof(struct tallocr_chunk);
+        }
+    }
+    return size;
+}
+
 size_t anet_gallocr_get_measured_size(anet_gallocr_t galloc, int buffer_id) {
     ANET_ASSERT(buffer_id >= 0 && buffer_id < galloc->n_buffers);
 

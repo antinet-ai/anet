@@ -147,6 +147,10 @@ lm_pos lm_kv_cache_iswa::seq_pos_max(lm_seq_id seq_id) const {
     return kv_swa->seq_pos_max(seq_id);
 }
 
+size_t lm_kv_cache_iswa::host_size() const {
+    return kv_base->host_size() + kv_swa->host_size();
+}
+
 std::map<anet_backend_buffer_type_t, size_t> lm_kv_cache_iswa::memory_breakdown() const {
     std::map<anet_backend_buffer_type_t, size_t> mb = kv_base->memory_breakdown();
     for (const auto & buft_size : kv_swa->memory_breakdown()) {

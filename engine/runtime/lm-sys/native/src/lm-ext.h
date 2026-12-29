@@ -297,6 +297,11 @@ LM_API std::vector<lm_context_memory_part> lm_context_get_memory_parts(const lm_
 // the one a batch of n_outputs outputs needs.
 LM_API size_t lm_context_output_size(lm_context * ctx, int32_t n_outputs);
 
+// What a model and a context hold in host memory beside their buffers: the vocabulary, the plans
+// of the graphs, and the account of the cells once all of them are used.
+LM_API size_t lm_model_host_size  (const lm_model   * model);
+LM_API size_t lm_context_host_size(const lm_context * ctx);
+
 // What the backends keep beside their buffers to compute the last graph of a context. For a
 // model loaded without allocations it is the most that any graph the context planned needs.
 LM_API size_t lm_context_work_size(const lm_context * ctx);

@@ -125,6 +125,9 @@ struct lm_vocab {
     enum lm_vocab_type     get_type()     const;
     enum lm_vocab_pre_type get_pre_type() const;
 
+    // what the vocabulary and the tables of its tokenizer hold
+    size_t host_size() const;
+
     uint32_t n_tokens() const;
     uint32_t n_token_types() const;
 

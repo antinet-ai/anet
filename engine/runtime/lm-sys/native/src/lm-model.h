@@ -1056,6 +1056,9 @@ struct lm_model {
 
     std::map<anet_backend_buffer_type_t, size_t> memory_breakdown() const;
 
+    // what the model holds in host memory beside its buffers, the vocabulary above all
+    size_t host_size() const;
+
     // part of the host memory in memory_breakdown that is read on demand from the mapped file, whatever the load mode
     size_t lazy_size() const;
 

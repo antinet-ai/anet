@@ -1690,6 +1690,10 @@ lm_pos lm_kv_cache_dsv4::seq_pos_max(lm_seq_id seq_id) const {
     return kv_raw->seq_pos_max(seq_id);
 }
 
+size_t lm_kv_cache_dsv4::host_size() const {
+    return kv_raw->host_size() + kv_csa->host_size() + kv_hca->host_size() + kv_lid->host_size();
+}
+
 std::map<anet_backend_buffer_type_t, size_t> lm_kv_cache_dsv4::memory_breakdown() const {
     std::map<anet_backend_buffer_type_t, size_t> mb = kv_raw->memory_breakdown();
     for (const auto & buft_size : kv_csa->memory_breakdown()) {

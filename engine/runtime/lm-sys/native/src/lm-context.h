@@ -220,6 +220,9 @@ struct lm_context {
     // The size of the output buffer, without allocations the one it would have for this many outputs in a batch.
     size_t output_size(int32_t n_outputs);
 
+    // What the context holds in host memory beside its buffers: its plans of the graphs and the account of its cells.
+    size_t host_size() const;
+
     // What the backends keep beside their buffers to compute the last graph, without allocations the most of all planned graphs.
     size_t work_size() const;
 

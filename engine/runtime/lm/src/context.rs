@@ -142,6 +142,14 @@ impl<'model> LmContext<'model> {
         unsafe { anet_lm_sys::lm_ext_context_output_bytes(self.context.as_ptr(), rows) }
     }
 
+    /// What the context holds in host memory beside its buffers: its plans of
+    /// the graphs, and the account of its cells once all of them are used.
+    #[must_use]
+    pub fn host_bytes(&self) -> u64 {
+        // SAFETY: the context is alive, and the call only reads it.
+        unsafe { anet_lm_sys::lm_ext_context_host_bytes(self.context.as_ptr()) }
+    }
+
     /// What the runtime keeps beside its buffers to compute its last graph,
     /// or, without allocations, the most that any graph it planned needs.
     #[must_use]

@@ -56,6 +56,8 @@ public:
 
     std::map<anet_backend_buffer_type_t, size_t> memory_breakdown() const override;
 
+    size_t host_size() const override;
+
     bool prepare(const std::vector<lm_ubatch> & ubatches);
 
     // find a contiguous slot of memory cells and emplace the ubatch there

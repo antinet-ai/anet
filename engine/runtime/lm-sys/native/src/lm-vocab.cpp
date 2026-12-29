@@ -2,6 +2,7 @@
 
 #include "anet.h"
 #include "gguf.h"
+#include "lm-host-size.h"
 #include "lm-impl.h"
 #include "lm-model-loader.h"
 
@@ -64,6 +65,19 @@ struct naive_trie {
 
         return NULL;
     }
+    size_t host_size() const {
+        size_t size = 0;
+        std::vector<const naive_trie *> todo = { this };
+        while (!todo.empty()) {
+            const naive_trie * node = todo.back();
+            todo.pop_back();
+            size += node->children.size()*lm_heap_tree_node_size<std::pair<const char, naive_trie>>();
+            for (const auto & [_, child] : node->children) {
+                todo.push_back(&child);
+            }
+        }
+        return size;
+    }
     std::map<char, struct naive_trie> children;
     bool has_value;
     lm_token value;
@@ -76,6 +90,9 @@ struct naive_trie {
 struct llm_tokenizer {
     llm_tokenizer() {}
     virtual ~llm_tokenizer() = default;
+
+    // what its tables hold
+    virtual size_t host_size() const { return 0; }
 };
 
 struct llm_symbol {
@@ -1378,6 +1395,10 @@ struct llm_tokenizer_ugm : llm_tokenizer {
     bool has_byte_fallback = false;
 
     struct naive_trie token_matcher;
+
+    size_t host_size() const override {
+        return user_defined_token_matcher.host_size() + token_matcher.host_size();
+    }
 };
 
 struct llm_tokenizer_ugm_session {
@@ -1758,6 +1779,8 @@ struct llm_tokenizer_rwkv : llm_tokenizer {
         }
     }
 
+    size_t host_size() const override { return token_matcher.host_size(); }
+
     struct naive_trie token_matcher;
 };
 
@@ -2129,6 +2152,14 @@ private:
     // Score constants
     static constexpr int32_t INVALID_SCORE = -20000000;
     static constexpr int32_t UNKNOWN_SCORE = -10000000;
+
+    size_t host_size() const override {
+        size_t size = lm_heap_size(tokens_) + lm_heap_size(bytes_) + lm_heap_table_size(to_suffix_id_) + lm_heap_size(table_);
+        for (const auto & row : table_) {
+            size += lm_heap_size(row);
+        }
+        return size;
+    }
 
     // List of tokens in the vocabulary
     std::vector<std::string> tokens_;
@@ -2511,6 +2542,8 @@ struct lm_vocab::impl {
     ~impl() = default;
 
     void load(lm_model_loader & ml, const LLM_KV & kv);
+
+    size_t host_size() const;
 
     enum lm_vocab_type get_type() const;
 
@@ -4720,6 +4753,24 @@ enum lm_vocab_type lm_vocab::get_type() const {
 
 enum lm_vocab_pre_type lm_vocab::get_pre_type() const {
     return pimpl->pre_type;
+}
+
+size_t lm_vocab::impl::host_size() const {
+    size_t size = lm_heap_table_size(token_to_id) + lm_heap_size(id_to_token) + lm_heap_size(cache_token_to_piece) + lm_heap_size(cache_special_tokens);
+    for (const auto & token : id_to_token) {
+        // the text of a token is held twice, as the key of the reverse table as well
+        size += 2*lm_heap_size(token.text);
+    }
+    size += lm_heap_table_size(bpe_ranks) + bpe_rank_strs.size()*sizeof(std::string);
+    for (const auto & str : bpe_rank_strs) {
+        size += lm_heap_size(str);
+    }
+    size += lm_heap_size(precompiled_charsmap);
+    return size + (tokenizer ? tokenizer->host_size() : 0);
+}
+
+size_t lm_vocab::host_size() const {
+    return pimpl->host_size();
 }
 
 uint32_t lm_vocab::n_tokens() const {
