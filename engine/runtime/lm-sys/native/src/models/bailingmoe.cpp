@@ -32,6 +32,10 @@ void lm_model_bailingmoe::load_arch_tensors(lm_model_loader &) {
 
         layer.attn_norm = create_tensor(tn(LLM_TENSOR_ATTN_NORM, "weight", i), {n_embd}, 0);
 
+        // the weights are sized by n_rot, and the cache by the size of a head
+        LM_FILE_CHECK(n_head_kv * n_rot == hparams.n_embd_k_gqa(i));
+        LM_FILE_CHECK(n_head_kv * n_rot == hparams.n_embd_v_gqa(i));
+        LM_FILE_CHECK(n_head == hparams.n_head(i));
         create_tensor_qkv(layer, i, n_embd, n_head * n_rot, n_head_kv * n_rot, n_head_kv * n_rot, 0);
         layer.wo = create_tensor(tn(LLM_TENSOR_ATTN_OUT, "weight", i), {n_head * n_rot, n_embd}, 0);
         layer.ffn_norm = create_tensor(tn(LLM_TENSOR_FFN_NORM, "weight", i), {n_embd}, 0);
