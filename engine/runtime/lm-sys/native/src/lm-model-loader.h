@@ -27,6 +27,17 @@ enum lm_fver {
 
 const char * lm_file_version_name(lm_fver version);
 
+// one file of a model: open, or for a load without allocations its header and size alone
+struct lm_model_part {
+    FILE *       file        = nullptr;
+    const void * header      = nullptr;
+    size_t       header_size = 0;
+    size_t       file_size   = 0;
+
+    struct gguf_context * init_gguf(struct gguf_init_params params) const;
+    std::unique_ptr<lm_file> open() const;
+};
+
 struct lm_model_loader {
     // Holds information on a model weight
     struct lm_tensor_weight {
@@ -189,7 +200,7 @@ struct lm_model_loader {
         void * set_tensor_data_ud,
         const std::string & fname,
         std::vector<std::string> & splits, // optional, only need if the split does not follow naming scheme
-        const std::vector<FILE *> & file_parts, // the model's open files in order: one, or every split part
+        const std::vector<lm_model_part> & file_parts, // the model's files in order: one, or every split part
         lm_load_mode load_mode,
         bool check_tensors,
         bool no_alloc,

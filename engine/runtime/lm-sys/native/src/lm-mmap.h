@@ -18,8 +18,14 @@ using lm_mmaps  = std::vector<std::unique_ptr<lm_mmap>>;
 using lm_mlocks = std::vector<std::unique_ptr<lm_mlock>>;
 
 struct lm_file {
+    // a file of which only the size is known, reading it throws
+    struct size_only {
+        size_t size;
+    };
+
     lm_file(const char * fname, const char * mode, bool use_direct_io = false);
     lm_file(FILE * file);
+    lm_file(size_only file);
     ~lm_file();
 
     size_t tell() const;

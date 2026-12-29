@@ -566,6 +566,20 @@ extern "C" {
                                   size_t   n_files,
               struct lm_model_params   params);
 
+    // The start of a model file, up to its weights at least, and the size of the whole file
+    struct lm_model_header {
+        const void * data;
+        size_t       size;
+        uint64_t     file_size;
+    };
+
+    // Set a model up from the headers of its files, one per split part in order, to
+    // tell what it takes. Needs lm_model_params.no_alloc: the model holds no weights.
+    LM_API struct lm_model * lm_model_load_from_headers(
+        const struct lm_model_header * headers,
+                              size_t   n_headers,
+              struct lm_model_params   params);
+
     // Load a model from multiple splits (support custom naming scheme)
     // The paths must be in the correct order
     LM_API struct lm_model * lm_model_load_from_splits(

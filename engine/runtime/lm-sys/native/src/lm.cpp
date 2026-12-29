@@ -312,7 +312,7 @@ static bool lm_prepare_model_devices(const lm_model_params & params, lm_model * 
 
 // Returns 0 on success, -1 on error, and -2 on cancellation via lm_progress_callback
 static std::pair<int, lm_model *> lm_model_load(struct gguf_context * metadata, lm_model_set_tensor_data_t set_tensor_data, void * set_tensor_data_ud,
-        const std::string & fname, std::vector<std::string> & splits, const std::vector<FILE *> & file_parts, lm_model_params & params) {
+        const std::string & fname, std::vector<std::string> & splits, const std::vector<lm_model_part> & file_parts, lm_model_params & params) {
     try {
         lm_model_loader ml(metadata, set_tensor_data, set_tensor_data_ud, fname, splits, file_parts, params.load_mode,
             params.check_tensors, params.no_alloc, params.load_mtp, params.kv_overrides, params.tensor_buft_overrides);
@@ -380,7 +380,7 @@ static struct lm_model * lm_model_load_from_file_impl(
         void * set_tensor_data_ud,
         const std::string & path_model,
         std::vector<std::string> & splits,
-        const std::vector<FILE *> & file_parts,
+        const std::vector<lm_model_part> & file_parts,
         struct lm_model_params params) {
     {
         int n_sources_defined = 0;
@@ -484,7 +484,9 @@ struct lm_model * lm_model_load_from_file_ptr(FILE * file, struct lm_model_param
     }
     std::string path_model;
     std::vector<std::string> splits = {};
-    const std::vector<FILE *> file_parts = { file };
+    lm_model_part part;
+    part.file = file;
+    const std::vector<lm_model_part> file_parts = { part };
     return lm_model_load_from_file_impl(nullptr, nullptr, nullptr, path_model, splits, file_parts, params);
 }
 
@@ -493,12 +495,41 @@ struct lm_model * lm_model_load_from_file_ptrs(FILE ** files, size_t n_files, st
         LM_LOG_ERROR("%s: list of files is empty\n", __func__);
         return nullptr;
     }
-    std::vector<FILE *> file_parts(files, files + n_files);
+    std::vector<lm_model_part> file_parts(n_files);
     for (size_t i = 0; i < n_files; ++i) {
-        if (file_parts[i] == nullptr) {
+        if (files[i] == nullptr) {
             LM_LOG_ERROR("%s: file %zu of %zu is NULL\n", __func__, i + 1, n_files);
             return nullptr;
         }
+        file_parts[i].file = files[i];
+    }
+    std::string path_model;
+    std::vector<std::string> splits = {};
+    return lm_model_load_from_file_impl(nullptr, nullptr, nullptr, path_model, splits, file_parts, params);
+}
+
+struct lm_model * lm_model_load_from_headers(const struct lm_model_header * headers, size_t n_headers, struct lm_model_params params) {
+    if (headers == nullptr || n_headers == 0) {
+        LM_LOG_ERROR("%s: list of headers is empty\n", __func__);
+        return nullptr;
+    }
+    if (!params.no_alloc) {
+        LM_LOG_ERROR("%s: a header holds no weights, so it loads only without allocations\n", __func__);
+        return nullptr;
+    }
+    // neither maps a file nor reads from it
+    params.load_mode = LM_LOAD_MODE_NONE;
+    params.lazy_mode = LM_LAZY_MODE_OFF;
+
+    std::vector<lm_model_part> file_parts(n_headers);
+    for (size_t i = 0; i < n_headers; ++i) {
+        if (headers[i].data == nullptr || headers[i].size > headers[i].file_size || headers[i].file_size > SIZE_MAX) {
+            LM_LOG_ERROR("%s: header %zu of %zu is missing or larger than its file\n", __func__, i + 1, n_headers);
+            return nullptr;
+        }
+        file_parts[i].header      = headers[i].data;
+        file_parts[i].header_size = headers[i].size;
+        file_parts[i].file_size   = (size_t) headers[i].file_size;
     }
     std::string path_model;
     std::vector<std::string> splits = {};

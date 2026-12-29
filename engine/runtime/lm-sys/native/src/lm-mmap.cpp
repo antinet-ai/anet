@@ -638,16 +638,26 @@ struct lm_file::impl {
     FILE * fp{};
     size_t size{};
     bool owns_fp = true;
+    bool has_data = true;
+
+    impl(size_only file) : fname("(header)"), size(file.size), has_data(false) {}
+
+    void require_data() const {
+        if (!has_data) {
+            throw std::runtime_error("only the header of this model file was given, it cannot be read");
+        }
+    }
 };
 
 lm_file::lm_file(const char * fname, const char * mode, const bool use_direct_io) :
     pimpl(std::make_unique<impl>(fname, mode, use_direct_io)) {}
 
 lm_file::lm_file(FILE * file) : pimpl(std::make_unique<impl>(file)) {}
+lm_file::lm_file(size_only file) : pimpl(std::make_unique<impl>(file)) {}
 
 lm_file::~lm_file() = default;
 
-size_t lm_file::tell() const { return pimpl->tell(); }
+size_t lm_file::tell() const { pimpl->require_data(); return pimpl->tell(); }
 size_t lm_file::size() const { return pimpl->size; }
 
 size_t lm_file::read_alignment() const { return pimpl->read_alignment(); }
@@ -656,6 +666,7 @@ bool lm_file::has_direct_io() const { return pimpl->has_direct_io(); }
 const char * lm_file::path() const { return pimpl->fname.c_str(); }
 
 int lm_file::file_id() const {
+    pimpl->require_data();
 #ifdef _WIN32
     return _fileno(pimpl->fp);
 #else
@@ -670,9 +681,9 @@ int lm_file::file_id() const {
 #endif
 }
 
-void lm_file::seek(size_t offset, int whence) const { pimpl->seek(offset, whence); }
-void lm_file::read_raw(void * ptr, size_t len) { pimpl->read_raw(ptr, len); }
-void lm_file::read_raw_unsafe(void * ptr, size_t len) { pimpl->read_raw_unsafe(ptr, len); }
+void lm_file::seek(size_t offset, int whence) const { pimpl->require_data(); pimpl->seek(offset, whence); }
+void lm_file::read_raw(void * ptr, size_t len) { pimpl->require_data(); pimpl->read_raw(ptr, len); }
+void lm_file::read_raw_unsafe(void * ptr, size_t len) { pimpl->require_data(); pimpl->read_raw_unsafe(ptr, len); }
 
 uint32_t lm_file::read_u32() { return pimpl->read_u32(); }
 

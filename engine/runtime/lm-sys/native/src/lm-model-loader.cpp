@@ -540,13 +540,21 @@ namespace GGUFMeta {
     template bool lm_model_loader::get_key_or_arr<std::array<float,    512>>(enum llm_kv kid, std::array<float,    512> & result, uint32_t n, bool required);
 
 
+struct gguf_context * lm_model_part::init_gguf(struct gguf_init_params params) const {
+    return file ? gguf_init_from_file_ptr(file, params) : gguf_init_from_buffer(header, header_size, params);
+}
+
+std::unique_ptr<lm_file> lm_model_part::open() const {
+    return file ? std::make_unique<lm_file>(file) : std::make_unique<lm_file>(lm_file::size_only { file_size });
+}
+
 lm_model_loader::lm_model_loader(
         struct gguf_context * meta,
         lm_model_set_tensor_data_t set_tensor_data,
         void * set_tensor_data_ud,
         const std::string & fname,
         std::vector<std::string> & splits,
-        const std::vector<FILE *> & file_parts,
+        const std::vector<lm_model_part> & file_parts,
         lm_load_mode load_mode,
         bool check_tensors,
         bool no_alloc,
@@ -771,10 +779,10 @@ lm_model_loader::lm_model_loader(
             /*.ctx      = */ &ctx,
         };
 
-        metadata_ptr.reset(gguf_init_from_file_ptr(file_parts.front(), params));
+        metadata_ptr.reset(file_parts.front().init_gguf(params));
         metadata = metadata_ptr.get();
         if (metadata == nullptr) {
-            throw std::runtime_error(format("%s: failed to load model from file pointer", __func__));
+            throw std::runtime_error(format("%s: failed to load model from %s", __func__, file_parts.front().file ? "file pointer" : "its header"));
         }
 
         // mmap places tensors at their file offsets, so an embedded GGUF must be aligned in the file too
@@ -787,7 +795,7 @@ lm_model_loader::lm_model_loader(
         get_key(llm_kv(LLM_KV_GENERAL_ARCHITECTURE), arch_name, false);
         llm_kv = LLM_KV(llm_arch_from_string(arch_name));
 
-        files.emplace_back(new lm_file(file_parts.front()));
+        files.emplace_back(file_parts.front().open());
         contexts.emplace_back(ctx);
 
         // Save tensors data offset info of the main file.
@@ -827,7 +835,7 @@ lm_model_loader::lm_model_loader(
                     /*.no_alloc = */ true,
                     /*.ctx      = */ &ctx,
                 };
-                gguf_context_ptr ctx_gguf { gguf_init_from_file_ptr(file_parts[idx], split_params) };
+                gguf_context_ptr ctx_gguf { file_parts[idx].init_gguf(split_params) };
                 if (!ctx_gguf) {
                     throw std::runtime_error(format("%s: failed to read split part %d of %d", __func__, idx + 1, n_split));
                 }
@@ -843,7 +851,7 @@ lm_model_loader::lm_model_loader(
                     }
                 }
 
-                files.emplace_back(new lm_file(file_parts[idx]));
+                files.emplace_back(file_parts[idx].open());
                 contexts.emplace_back(ctx);
 
                 for (anet_tensor * cur = anet_get_first_tensor(ctx); cur; cur = anet_get_next_tensor(ctx, cur)) {
