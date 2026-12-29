@@ -7,7 +7,8 @@ use crate::completions::OpenCompletions;
 use crate::errors::BudgetError;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 /// The scheduling class the engine computes in (specs/0065, PRI-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -35,10 +36,30 @@ pub trait SpareMemory: Send + Sync {
 pub struct EngineBudget {
     memory_bytes: u64,
     threads: NonZeroU32,
-    reserved_bytes: Mutex<u64>,
+    reserved: Mutex<Reserved>,
+    /// Told whenever something of the budget comes back.
+    has_more_room: Condvar,
     computes_at_normal_priority: AtomicBool,
     open_completions: OpenCompletions,
     spare: SpareHolders,
+}
+
+/// The guarded values are only ever added to and subtracted from, so a
+/// thread that panicked while holding the lock left them consistent.
+#[derive(Debug, Default)]
+struct Reserved {
+    lasting: u64,
+    /// For work of a moment, which whoever needs the room waits out.
+    passing: u64,
+    /// The lasting reservations that wait for passing ones to end. No new
+    /// passing one starts before them.
+    waiting: u32,
+}
+
+impl Reserved {
+    fn with(&self, bytes: u64) -> Option<u64> {
+        self.lasting.checked_add(self.passing)?.checked_add(bytes)
+    }
 }
 
 /// Who holds memory they can do without, longest first.
@@ -70,7 +91,8 @@ impl EngineBudget {
         Ok(Arc::new(Self {
             memory_bytes,
             threads,
-            reserved_bytes: Mutex::new(0),
+            reserved: Mutex::default(),
+            has_more_room: Condvar::new(),
             computes_at_normal_priority: AtomicBool::new(false),
             open_completions: OpenCompletions::default(),
             spare: SpareHolders::default(),
@@ -113,14 +135,17 @@ impl EngineBudget {
         self.threads
     }
 
-    pub fn reserved_bytes(&self) -> u64 {
-        *self
-            .reserved_bytes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn lock_reserved(&self) -> MutexGuard<'_, Reserved> {
+        self.reserved.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What of the budget no reservation holds.
+    /// What is reserved to last. What is held in passing is not counted,
+    /// since it is back before anyone could act on the figure.
+    pub fn reserved_bytes(&self) -> u64 {
+        self.lock_reserved().lasting
+    }
+
+    /// What of the budget no lasting reservation holds.
     pub fn free_bytes(&self) -> u64 {
         self.memory_bytes - self.reserved_bytes()
     }
@@ -207,40 +232,129 @@ impl EngineBudget {
         }
     }
 
-    /// The only way to take memory from the budget. The bytes come back
-    /// when the returned guard is dropped.
+    /// The only way to take memory from the budget to keep it. The bytes
+    /// come back when the returned guard is dropped. Where only memory held
+    /// in passing is in the way, this waits until it is back.
     pub fn reserve(
         self: &Arc<Self>,
         bytes: u64,
         purpose: &'static str,
     ) -> Result<MemoryReservation, BudgetError> {
-        // The guarded value is only ever added to and subtracted from, so a
-        // thread that panicked while holding the lock left it consistent.
-        let mut reserved = self
-            .reserved_bytes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let after = reserved
-            .checked_add(bytes)
-            .ok_or(BudgetError::MemoryExceeded {
+        let mut reserved = self.lock_reserved();
+        loop {
+            let refusal = BudgetError::MemoryExceeded {
                 purpose,
                 requested: bytes,
-                reserved: *reserved,
+                reserved: reserved.lasting,
                 limit: self.memory_bytes,
-            })?;
-        if after > self.memory_bytes {
-            return Err(BudgetError::MemoryExceeded {
-                purpose,
-                requested: bytes,
-                reserved: *reserved,
-                limit: self.memory_bytes,
-            });
+            };
+            if reserved
+                .lasting
+                .checked_add(bytes)
+                .is_none_or(|after| after > self.memory_bytes)
+            {
+                return Err(refusal);
+            }
+            if reserved
+                .with(bytes)
+                .is_some_and(|after| after <= self.memory_bytes)
+            {
+                reserved.lasting += bytes;
+                return Ok(MemoryReservation {
+                    budget: Arc::clone(self),
+                    bytes,
+                });
+            }
+            reserved.waiting += 1;
+            reserved = self
+                .has_more_room
+                .wait(reserved)
+                .unwrap_or_else(PoisonError::into_inner);
+            reserved.waiting -= 1;
+            // Whoever asks in passing lets a waiting one go first, and may
+            // have woken before this one.
+            if reserved.waiting == 0 {
+                self.has_more_room.notify_all();
+            }
         }
-        *reserved = after;
-        Ok(MemoryReservation {
-            budget: Arc::clone(self),
-            bytes,
-        })
+    }
+
+    /// Takes memory for work that ends by itself within a moment, such as
+    /// measuring a model (specs/0191, MSR-9). It waits up to `patience` for
+    /// others that hold some in passing. Where memory held to last is in the
+    /// way it is refused at once and has nobody give up theirs. Whoever holds
+    /// it must not reserve anything to last meanwhile.
+    pub fn reserve_in_passing(
+        self: &Arc<Self>,
+        bytes: u64,
+        purpose: &'static str,
+        patience: Duration,
+    ) -> Result<PassingReservation, BudgetError> {
+        let until = Instant::now() + patience;
+        let mut reserved = self.lock_reserved();
+        loop {
+            let has_room = reserved
+                .with(bytes)
+                .is_some_and(|after| after <= self.memory_bytes);
+            if has_room && reserved.waiting == 0 {
+                reserved.passing += bytes;
+                return Ok(PassingReservation {
+                    budget: Arc::clone(self),
+                    bytes,
+                });
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            let is_beside_what_lasts = reserved
+                .lasting
+                .checked_add(bytes)
+                .is_some_and(|after| after <= self.memory_bytes);
+            if left.is_zero() || !is_beside_what_lasts {
+                return Err(BudgetError::MemoryExceeded {
+                    purpose,
+                    requested: bytes,
+                    reserved: reserved.lasting,
+                    limit: self.memory_bytes,
+                });
+            }
+            reserved = self
+                .has_more_room
+                .wait_timeout(reserved, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+impl EngineBudget {
+    /// Waits until what is reserved to last leaves `bytes`, at most for
+    /// `longest`, and answers whether it does.
+    pub fn wait_for_room(&self, bytes: u64, longest: Duration) -> bool {
+        let lacks_room = |reserved: &mut Reserved| {
+            reserved
+                .lasting
+                .checked_add(bytes)
+                .is_none_or(|after| after > self.memory_bytes)
+        };
+        let (reserved, waited) = self
+            .has_more_room
+            .wait_timeout_while(self.lock_reserved(), longest, lacks_room)
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(reserved);
+        !waited.timed_out()
+    }
+}
+
+/// Memory held for work of a moment.
+#[derive(Debug)]
+pub struct PassingReservation {
+    budget: Arc<EngineBudget>,
+    bytes: u64,
+}
+
+impl Drop for PassingReservation {
+    fn drop(&mut self) {
+        self.budget.lock_reserved().passing -= self.bytes;
+        self.budget.has_more_room.notify_all();
     }
 }
 
@@ -265,12 +379,8 @@ impl MemoryReservation {
                 asked: bytes,
             });
         }
-        let mut reserved = self
-            .budget
-            .reserved_bytes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *reserved -= self.bytes - bytes;
+        self.budget.lock_reserved().lasting -= self.bytes - bytes;
+        self.budget.has_more_room.notify_all();
         self.bytes = bytes;
         Ok(())
     }
@@ -278,12 +388,8 @@ impl MemoryReservation {
 
 impl Drop for MemoryReservation {
     fn drop(&mut self) {
-        let mut reserved = self
-            .budget
-            .reserved_bytes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *reserved -= self.bytes;
+        self.budget.lock_reserved().lasting -= self.bytes;
+        self.budget.has_more_room.notify_all();
     }
 }
 
@@ -419,6 +525,59 @@ mod tests {
         let holder: Arc<dyn SpareMemory> = Arc::new(FreedByAnother(Spare(Mutex::new(Some(held)))));
         budget.add_spare(&holder);
         assert!(budget.reserve_making_room(50, "the second load").is_ok());
+    }
+
+    /// specs/0191, MSR-9: work of a moment is refused at once where memory
+    /// held to last is in the way, and a lasting reservation waits for it to
+    /// end instead of being refused.
+    #[test]
+    fn memory_held_in_passing_is_waited_for_on_both_sides() {
+        const MOMENT: Duration = Duration::from_millis(50);
+        const LONG: Duration = Duration::from_secs(20);
+        let budget = EngineBudget::new(100, threads(1)).unwrap();
+        let model = budget.reserve(60, "a model").unwrap();
+        let asked = Instant::now();
+        assert!(
+            budget.reserve_in_passing(50, "measuring", LONG).is_err(),
+            "nobody gives up memory for it"
+        );
+        assert!(asked.elapsed() < LONG);
+        assert!(!budget.wait_for_room(50, MOMENT));
+        let waiting = {
+            let budget = Arc::clone(&budget);
+            std::thread::spawn(move || budget.wait_for_room(50, LONG))
+        };
+        drop(model);
+        assert!(waiting.join().unwrap());
+        let measuring = budget.reserve_in_passing(50, "measuring", LONG).unwrap();
+        assert_eq!(budget.reserved_bytes(), 0);
+        assert_eq!(budget.free_bytes(), 100);
+        assert!(budget.reserve(101, "too large").is_err(), "nothing helps");
+
+        let load = {
+            let budget = Arc::clone(&budget);
+            std::thread::spawn(move || budget.reserve(80, "a load"))
+        };
+        while budget.lock_reserved().waiting == 0 {
+            std::thread::yield_now();
+        }
+        assert!(
+            budget.reserve_in_passing(10, "measuring", MOMENT).is_err(),
+            "a waiting load comes first"
+        );
+        // It has room beside the load, and is told once nobody waits.
+        let next = {
+            let budget = Arc::clone(&budget);
+            std::thread::spawn(move || budget.reserve_in_passing(10, "measuring", LONG))
+        };
+        let asked = Instant::now();
+        drop(measuring);
+        let load = load.join().unwrap().unwrap();
+        assert_eq!(budget.reserved_bytes(), 80);
+        drop(next.join().unwrap().unwrap());
+        assert!(asked.elapsed() < LONG);
+        drop(load);
+        assert_eq!(budget.reserved_bytes(), 0);
     }
 
     fn cores() -> u32 {

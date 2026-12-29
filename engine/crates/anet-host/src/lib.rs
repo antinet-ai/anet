@@ -15,7 +15,10 @@ pub mod installed;
 pub mod memory;
 pub mod process;
 
-pub use budget::{ComputePriority, EngineBudget, MemoryReservation, SpareMemory, enter_idle_class};
+pub use budget::{
+    ComputePriority, EngineBudget, MemoryReservation, PassingReservation, SpareMemory,
+    enter_idle_class,
+};
 pub use completions::CompletionShare;
 pub use cores::{cpu_inference_thread_cap, physical_cores};
 pub use cpu::ensure_supported_cpu;
@@ -24,5 +27,5 @@ pub use errors::{BudgetError, CoreCountError, UnsupportedCpuError};
 pub use installed::installed_memory_bytes;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub use memory::private_memory_bytes_of;
-pub use memory::{heap_in_use_bytes, private_memory_bytes, resident_memory_bytes};
+pub use memory::{private_memory_bytes, resident_memory_bytes};
 pub use process::{ProcessIdentity, ProcessWatch, ProcessWatchError};
