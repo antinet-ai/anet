@@ -514,6 +514,25 @@ impl SmallModel {
     }
 }
 
+/// Whole files of small models, each with the name of how its layers read.
+pub fn whole_files() -> Vec<(&'static str, Vec<u8>)> {
+    [
+        ("full", SmallModel::with_full_layers()),
+        ("window", SmallModel::with_window_and_full_layers()),
+        ("recurrent", SmallModel::with_window_and_recurrent_layers()),
+        ("experts", SmallModel::with_window_and_experts()),
+    ]
+    .into_iter()
+    .map(|(name, model)| (name, small_model_file::bytes(&model.values, &model.tensors)))
+    .collect()
+}
+
+/// The files of a small model and of the block drafter beside it.
+pub fn files_of_a_block_drafter_and_its_target() -> [Vec<u8>; 2] {
+    [SmallModel::with_full_layers(), SmallModel::block_drafter()]
+        .map(|model| small_model_file::bytes(&model.values, &model.tensors))
+}
+
 /// The headers of a small model with full layers only, one with a sliding
 /// window, one with recurrent layers beside its window, and one with experts.
 pub struct SmallHeaders {

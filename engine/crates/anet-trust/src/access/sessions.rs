@@ -248,7 +248,7 @@ pub enum ServePriority {
 
 /// How the attention cells of a chat model's cache are stored (specs/0173,
 /// KVC-7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CachePrecision {
     Full,

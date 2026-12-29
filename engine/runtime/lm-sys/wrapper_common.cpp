@@ -552,6 +552,45 @@ extern "C" struct lm_ext_context_facts lm_ext_context_get_facts(const struct lm_
     return res;
 }
 
+static bool lm_ext_buft_in_host_memory(anet_backend_buffer_type_t buft) {
+    if (anet_backend_buft_is_host(buft)) {
+        return true;
+    }
+    anet_backend_dev_t dev = anet_backend_buft_get_device(buft);
+    if (!dev) {
+        return true;
+    }
+    const auto type = anet_backend_dev_type(dev);
+    return type == ANET_BACKEND_DEVICE_TYPE_CPU || type == ANET_BACKEND_DEVICE_TYPE_ACCEL;
+}
+
+extern "C" size_t lm_ext_context_memory_parts(
+    const struct lm_context * ctx,
+    struct lm_ext_memory_part * out_parts,
+    size_t capacity) {
+    const auto parts = lm_context_get_memory_parts(ctx);
+    for (size_t i = 0; i < std::min(parts.size(), capacity); ++i) {
+        const auto & part = parts[i];
+        out_parts[i] = {
+            anet_backend_buft_name(part.buft),
+            lm_ext_buft_in_host_memory(part.buft),
+            part.model,
+            part.cache,
+            part.state,
+            part.compute,
+        };
+    }
+    return parts.size();
+}
+
+extern "C" uint64_t lm_ext_context_output_bytes(struct lm_context * ctx, int32_t n_outputs) {
+    return lm_context_output_size(ctx, n_outputs);
+}
+
+extern "C" uint64_t lm_ext_context_work_bytes(const struct lm_context * ctx) {
+    return lm_context_work_size(ctx);
+}
+
 extern "C" lm_pos lm_ext_attn_pos_min(const struct lm_context * ctx, lm_seq_id seq_id) {
     return lm_context_attn_pos_min(ctx, seq_id);
 }

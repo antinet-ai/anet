@@ -20,6 +20,10 @@ pub struct Tensor {
 }
 
 pub fn write(path: &Path, values: &[(String, Value)], tensors: &[Tensor]) {
+    std::fs::write(path, bytes(values, tensors)).expect("the small model is written");
+}
+
+pub fn bytes(values: &[(String, Value)], tensors: &[Tensor]) -> Vec<u8> {
     const ALIGNMENT: usize = 32;
     let mut out = b"GGUF".to_vec();
     out.extend_from_slice(&3u32.to_le_bytes());
@@ -47,7 +51,7 @@ pub fn write(path: &Path, values: &[(String, Value)], tensors: &[Tensor]) {
         }
     }
     out.resize(out.len().next_multiple_of(ALIGNMENT), 0);
-    std::fs::write(path, out).expect("the small model is written");
+    out
 }
 
 fn write_text(out: &mut Vec<u8>, text: &str) {

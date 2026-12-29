@@ -102,6 +102,59 @@ pub fn private_memory_bytes() -> io::Result<u64> {
     ))
 }
 
+/// The bytes this process has allocated and not freed (specs/0191). Unlike
+/// its private memory, it falls at once when something is freed, so what
+/// one call adds can be read from it at any time.
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+pub fn heap_in_use_bytes() -> io::Result<u64> {
+    #[cfg(target_os = "macos")]
+    let bytes = {
+        let mut statistics = std::mem::MaybeUninit::<libc::malloc_statistics_t>::zeroed();
+        // SAFETY: a null zone asks for the sum of all of them, and the call
+        // fills the structure it is given.
+        unsafe {
+            libc::malloc_zone_statistics(std::ptr::null_mut(), statistics.as_mut_ptr());
+            statistics.assume_init()
+        }
+        .size_in_use
+    };
+    #[cfg(target_os = "linux")]
+    let bytes = {
+        // SAFETY: the call takes nothing and only reads the allocator's
+        // counters.
+        let counters = unsafe { libc::mallinfo2() };
+        counters.uordblks.saturating_add(counters.hblkhd)
+    };
+    u64::try_from(bytes).map_err(|_| io::Error::other("the heap's size does not fit a u64"))
+}
+
+#[cfg(windows)]
+pub fn heap_in_use_bytes() -> io::Result<u64> {
+    use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapSummary, HEAP_SUMMARY};
+    let mut summary = HEAP_SUMMARY {
+        cb: u32::try_from(std::mem::size_of::<HEAP_SUMMARY>())
+            .map_err(|_| io::Error::other("the summary structure does not fit a u32"))?,
+        ..Default::default()
+    };
+    // SAFETY: the process's heap is always there, and the call fills the
+    // structure whose size it was told.
+    let ok = unsafe { HeapSummary(GetProcessHeap(), 0, &mut summary) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    u64::try_from(summary.cbAllocated)
+        .map_err(|_| io::Error::other("the heap's size does not fit a u64"))
+}
+
+#[cfg(not(any(
+    all(target_os = "linux", target_env = "gnu"),
+    target_os = "macos",
+    windows
+)))]
+pub fn heap_in_use_bytes() -> io::Result<u64> {
+    private_memory_bytes()
+}
+
 /// Every page of the process in RAM: private, shared and file-backed
 /// alike (`VmRSS`, `ri_resident_size`, `WorkingSetSize`). The mapped
 /// weights of a model count here and not in `private_memory_bytes`.
@@ -210,5 +263,18 @@ mod tests {
             touched.iter().map(|byte| u64::from(*byte)).sum::<u64>(),
             TOUCHED_BYTES as u64
         );
+    }
+
+    /// specs/0191: what a call allocates and keeps is seen, touched or not,
+    /// and what is freed is gone at once.
+    #[test]
+    fn the_heap_in_use_follows_what_is_kept_and_freed() {
+        let before = heap_in_use_bytes().expect("the heap is read");
+        let kept: Vec<u8> = Vec::with_capacity(TOUCHED_BYTES);
+        let with_it = heap_in_use_bytes().expect("the heap is read");
+        assert!(with_it >= before + TOUCHED_BYTES as u64 * 3 / 4);
+        drop(kept);
+        let without_it = heap_in_use_bytes().expect("the heap is read");
+        assert!(without_it < with_it - TOUCHED_BYTES as u64 * 3 / 4);
     }
 }

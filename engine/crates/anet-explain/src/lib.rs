@@ -33,6 +33,7 @@ pub mod fuzzing;
 pub mod grammar_engine;
 pub mod infill;
 pub mod llm;
+pub mod measure;
 pub mod memory;
 mod ordinary_drafter;
 mod owed_text;

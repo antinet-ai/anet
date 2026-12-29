@@ -24,5 +24,5 @@ pub use errors::{BudgetError, CoreCountError, UnsupportedCpuError};
 pub use installed::installed_memory_bytes;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub use memory::private_memory_bytes_of;
-pub use memory::{private_memory_bytes, resident_memory_bytes};
+pub use memory::{heap_in_use_bytes, private_memory_bytes, resident_memory_bytes};
 pub use process::{ProcessIdentity, ProcessWatch, ProcessWatchError};

@@ -75,7 +75,7 @@ pub(crate) enum Placement {
 /// It is switched on for the CPU, where the benchmark at the pinned
 /// The runtime measured it faster. For a GPU no run of ours has compared the
 /// two, so the runtime keeps choosing by what the device's backend supports.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum FlashAttention {
     On,
     ChosenByRuntime,

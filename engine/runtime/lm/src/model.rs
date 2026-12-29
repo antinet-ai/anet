@@ -21,6 +21,14 @@ use crate::{
 
 pub mod params;
 
+/// The start of a model file, up to its weights at least.
+#[derive(Clone, Copy, Debug)]
+pub struct ModelHeader<'a> {
+    pub bytes: &'a [u8],
+    /// The size of the whole file.
+    pub file_bytes: u64,
+}
+
 /// A safe wrapper around `lm_model`.
 #[derive(Debug)]
 #[repr(transparent)]
@@ -891,6 +899,40 @@ impl LmModel {
         };
         let model = NonNull::new(lm_model).ok_or(LmModelLoadError::NullResult)?;
         tracing::debug!(parts = files.len(), "Loaded model from open files");
+        Ok(LmModel { model })
+    }
+
+    /// Sets a model up from the headers of its files, one per split part in
+    /// order, to tell what it takes (specs/0191). It holds no weights, so
+    /// `params` must be set to allocate nothing, and its contexts compute
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// See [`LmModelLoadError`]. A header the runtime refuses is reported as
+    /// [`LmModelLoadError::NullResult`].
+    pub fn load_from_headers(
+        _: &LmBackend,
+        headers: &[ModelHeader<'_>],
+        params: &LmModelParams,
+    ) -> Result<Self, LmModelLoadError> {
+        if headers.is_empty() {
+            return Err(LmModelLoadError::NoFiles);
+        }
+        let headers: Vec<anet_lm_sys::lm_model_header> = headers
+            .iter()
+            .map(|header| anet_lm_sys::lm_model_header {
+                data: header.bytes.as_ptr().cast(),
+                size: header.bytes.len(),
+                file_size: header.file_bytes,
+            })
+            .collect();
+        // SAFETY: each pointer is to a live slice of the length beside it,
+        // and the runtime copies what it keeps before it returns.
+        let lm_model = unsafe {
+            anet_lm_sys::lm_model_load_from_headers(headers.as_ptr(), headers.len(), params.params)
+        };
+        let model = NonNull::new(lm_model).ok_or(LmModelLoadError::NullResult)?;
         Ok(LmModel { model })
     }
 

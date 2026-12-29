@@ -153,6 +153,28 @@ struct lm_ext_context_facts {
 
 struct lm_ext_context_facts lm_ext_context_get_facts(const struct lm_context * ctx);
 
+// What a context and its model hold in one type of buffer (see lm_context_memory_part in
+// native/src/lm-ext.h). The name lives as long as the program.
+struct lm_ext_memory_part {
+    const char * buffer_type;
+    // False for the memory of a card, also where the card shares it with the processor.
+    bool in_host_memory;
+    uint64_t model_bytes;
+    uint64_t cache_bytes;
+    uint64_t state_bytes;
+    uint64_t compute_bytes;
+};
+
+// Returns how many parts there are and copies at most capacity of them.
+size_t lm_ext_context_memory_parts(
+    const struct lm_context * ctx,
+    struct lm_ext_memory_part * out_parts,
+    size_t capacity);
+
+// See lm_context_output_size and lm_context_work_size in native/src/lm-ext.h.
+uint64_t lm_ext_context_output_bytes(struct lm_context * ctx, int32_t n_outputs);
+uint64_t lm_ext_context_work_bytes(const struct lm_context * ctx);
+
 // See lm_context_attn_pos_min in native/src/lm-ext.h.
 lm_pos lm_ext_attn_pos_min(const struct lm_context * ctx, lm_seq_id seq_id);
 

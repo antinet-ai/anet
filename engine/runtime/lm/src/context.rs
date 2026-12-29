@@ -20,6 +20,38 @@ pub mod kv_cache;
 pub mod params;
 pub mod session;
 
+/// What a context and its model hold in one type of buffer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryPart {
+    /// As the runtime names it.
+    pub buffer_type: String,
+    /// False for the memory of a card, also where the card shares it with
+    /// the processor.
+    pub in_host_memory: bool,
+    pub model_bytes: u64,
+    /// Everything kept for the sequences but the recurrent states.
+    pub cache_bytes: u64,
+    /// The recurrent states, those kept to take tokens back included.
+    pub state_bytes: u64,
+    pub compute_bytes: u64,
+}
+
+impl MemoryPart {
+    fn of(part: &anet_lm_sys::lm_ext_memory_part) -> Self {
+        // SAFETY: the runtime names every buffer type with a string that
+        // lives as long as the program.
+        let buffer_type = unsafe { std::ffi::CStr::from_ptr(part.buffer_type) };
+        Self {
+            buffer_type: buffer_type.to_string_lossy().into_owned(),
+            in_host_memory: part.in_host_memory,
+            model_bytes: part.model_bytes,
+            cache_bytes: part.cache_bytes,
+            state_bytes: part.state_bytes,
+            compute_bytes: part.compute_bytes,
+        }
+    }
+}
+
 /// Safe wrapper around `lm_context`.
 #[allow(clippy::module_name_repetitions)]
 pub struct LmContext<'a> {
@@ -80,6 +112,42 @@ impl<'model> LmContext<'model> {
     #[must_use]
     pub fn as_ptr(&self) -> *mut anet_lm_sys::lm_context {
         self.context.as_ptr()
+    }
+
+    /// What the context and its model hold in each type of buffer, or would
+    /// hold where the model was loaded without allocations. A drafter's
+    /// context that computes in the buffers of its target reports none of
+    /// its own (specs/0191).
+    #[must_use]
+    pub fn memory_parts(&self) -> Vec<MemoryPart> {
+        let context = self.context.as_ptr();
+        // SAFETY: the context is alive, and a capacity of 0 writes nothing.
+        let count =
+            unsafe { anet_lm_sys::lm_ext_context_memory_parts(context, std::ptr::null_mut(), 0) };
+        let mut parts = Vec::with_capacity(count);
+        // SAFETY: there is room for `count` parts, the runtime wrote each of
+        // them, and nothing changed the context since it was asked.
+        unsafe {
+            anet_lm_sys::lm_ext_context_memory_parts(context, parts.as_mut_ptr(), count);
+            parts.set_len(count);
+        }
+        parts.iter().map(MemoryPart::of).collect()
+    }
+
+    /// The output buffer, which lies in host memory. Without allocations it
+    /// is the one a batch of `rows` outputs needs.
+    #[must_use]
+    pub fn output_bytes(&mut self, rows: i32) -> u64 {
+        // SAFETY: the context is alive and borrowed for this call alone.
+        unsafe { anet_lm_sys::lm_ext_context_output_bytes(self.context.as_ptr(), rows) }
+    }
+
+    /// What the runtime keeps beside its buffers to compute its last graph,
+    /// or, without allocations, the most that any graph it planned needs.
+    #[must_use]
+    pub fn work_bytes(&self) -> u64 {
+        // SAFETY: the context is alive, and the call only reads it.
+        unsafe { anet_lm_sys::lm_ext_context_work_bytes(self.context.as_ptr()) }
     }
 
     /// Gets the max number of physical tokens (hardware level) to decode in batch. Must be less than or equal to [`Self::n_batch`].
