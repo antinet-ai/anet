@@ -587,8 +587,8 @@ lm_context::lm_context(
             }
 
             LM_LOG_INFO("%s: %10s  output buffer size = %8.2f MiB\n", __func__,
-                    anet_backend_buffer_name    (buf_output.get()),
-                    anet_backend_buffer_get_size(buf_output.get()) / 1024.0 / 1024.0);
+                    anet_backend_buft_name(output_buft()),
+                    (model.no_alloc() ? output_exp_size : anet_backend_buffer_get_size(buf_output.get())) / 1024.0 / 1024.0);
         }
     }
 
@@ -3195,6 +3195,31 @@ int lm_context::decode(const lm_batch_ext & batch_inp) {
 // output
 //
 
+anet_backend_buffer_type_t lm_context::output_buft() const {
+    // try to use the host buffer of the device where the output tensor is allocated for faster transfer to system memory
+    auto * output_dev = model.dev_output();
+    auto * output_dev_host_buft = output_dev ? anet_backend_dev_host_buffer_type(output_dev) : nullptr;
+    return output_dev_host_buft ? output_dev_host_buft : anet_backend_cpu_buffer_type();
+}
+
+size_t lm_context::output_size(int32_t n_outputs) {
+    if (model.no_alloc()) {
+        // a batch plans the graphs again where a setting changed since
+        sched_reserve();
+        output_reserve(n_outputs);
+        return output_exp_size;
+    }
+    return buf_output ? anet_backend_buffer_get_size(buf_output.get()) : 0;
+}
+
+size_t lm_context::work_size() const {
+    size_t size = 0;
+    for (size_t i = 0; i < backend_ptrs.size(); ++i) {
+        size += model.no_alloc() ? backend_work_exp_size[i] : anet_backend_sched_get_work_size(sched.get(), backend_ptrs[i]);
+    }
+    return size;
+}
+
 uint32_t lm_context::output_reserve(int32_t n_outputs) {
     const auto & hparams = model.hparams;
     const auto & vocab   = model.vocab;
@@ -3254,6 +3279,11 @@ uint32_t lm_context::output_reserve(int32_t n_outputs) {
         (logits.size + embd.size + embd_nextn.size + embd_layer_inp_float_count + backend_float_count) * sizeof(float) +
         (                                                                         backend_token_count) * sizeof(lm_token);
 
+    if (model.no_alloc()) {
+        output_exp_size = new_size;
+        return n_outputs_max;
+    }
+
     // alloc only when more than the current capacity is required
     // TODO: also consider shrinking the buffer
     if (!buf_output || prev_size < new_size) {
@@ -3274,14 +3304,7 @@ uint32_t lm_context::output_reserve(int32_t n_outputs) {
             }
         }
 
-        auto * buft = anet_backend_cpu_buffer_type();
-        // try to use the host buffer of the device where the output tensor is allocated for faster transfer to system memory
-        auto * output_dev = model.dev_output();
-        auto * output_dev_host_buft = output_dev ? anet_backend_dev_host_buffer_type(output_dev) : nullptr;
-        if (output_dev_host_buft) {
-            buft = output_dev_host_buft;
-        }
-        buf_output.reset(anet_backend_buft_alloc_buffer(buft, new_size));
+        buf_output.reset(anet_backend_buft_alloc_buffer(output_buft(), new_size));
         if (buf_output == nullptr) {
             LM_LOG_ERROR("%s: failed to allocate output buffer of size %.2f MiB\n", __func__, new_size / (1024.0 * 1024.0));
             return 0;
@@ -5914,6 +5937,45 @@ bool lm_get_compute_shareable(const struct lm_context * ctx) {
 
 lm_context * lm_get_ctx_other(struct lm_context * ctx) {
     return ctx->get_cparams().ctx_other;
+}
+
+static const lm_memory_recurrent * lm_memory_get_recurrent(const lm_memory_i * memory) {
+    if (const auto * hybrid = dynamic_cast<const lm_memory_hybrid *>(memory)) {
+        return hybrid->get_mem_recr();
+    }
+    if (const auto * hybrid_iswa = dynamic_cast<const lm_memory_hybrid_iswa *>(memory)) {
+        return hybrid_iswa->get_mem_recr();
+    }
+    return dynamic_cast<const lm_memory_recurrent *>(memory);
+}
+
+std::vector<lm_context_memory_part> lm_context_get_memory_parts(const lm_context * ctx) {
+    std::map<anet_backend_buffer_type_t, size_t> states;
+    if (const auto * recurrent = lm_memory_get_recurrent(ctx->get_memory())) {
+        states = recurrent->memory_breakdown();
+    }
+
+    std::vector<lm_context_memory_part> parts;
+    for (const auto & [buft, size] : ctx->memory_breakdown()) {
+        const auto   it    = states.find(buft);
+        const size_t state = it == states.end() ? 0 : it->second;
+        parts.push_back({
+            /*.buft    =*/ buft,
+            /*.model   =*/ size.model,
+            /*.cache   =*/ size.context - state,
+            /*.state   =*/ state,
+            /*.compute =*/ size.compute,
+        });
+    }
+    return parts;
+}
+
+size_t lm_context_output_size(lm_context * ctx, int32_t n_outputs) {
+    return ctx->output_size(n_outputs);
+}
+
+size_t lm_context_work_size(const lm_context * ctx) {
+    return ctx->work_size();
 }
 
 lm_context_facts lm_context_get_facts(const lm_context * ctx) {

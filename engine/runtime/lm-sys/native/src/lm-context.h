@@ -217,6 +217,12 @@ struct lm_context {
 
     lm_memory_breakdown memory_breakdown() const;
 
+    // The size of the output buffer, without allocations the one it would have for this many outputs in a batch.
+    size_t output_size(int32_t n_outputs);
+
+    // What the backends keep beside their buffers to compute the last graph, without allocations the most of all planned graphs.
+    size_t work_size() const;
+
     lm_test_moe_cache_borrow_info moe_cache_borrow_info(anet_backend_dev_t dev) const;
     lm_test_moe_cache_host_info   moe_cache_host_info() const;
 
@@ -505,6 +511,11 @@ private:
     llm_graph_result * gf_res_prev_active = nullptr;
 
     // host buffer for the model output (logits and embeddings)
+    anet_backend_buffer_type_t output_buft() const;
+
+    // without allocations, the size buf_output would have
+    size_t output_exp_size = 0;
+
     anet_backend_buffer_ptr buf_output;
 
     // device buffer with enabled layer inputs, [n_layer_inp*n_embd, n_batch], row = batch index

@@ -281,6 +281,26 @@ struct lm_context_facts {
 
 LM_API lm_context_facts lm_context_get_facts(const lm_context * ctx);
 
+// What a context and its model hold in one type of buffer, in bytes.
+struct lm_context_memory_part {
+    anet_backend_buffer_type_t buft;
+
+    size_t model;
+    size_t cache;   // everything kept for the sequences but the recurrent states
+    size_t state;   // the recurrent states, those kept to take tokens back included
+    size_t compute;
+};
+
+LM_API std::vector<lm_context_memory_part> lm_context_get_memory_parts(const lm_context * ctx);
+
+// The output buffer of a context, in host memory. For a model loaded without allocations it is
+// the one a batch of n_outputs outputs needs.
+LM_API size_t lm_context_output_size(lm_context * ctx, int32_t n_outputs);
+
+// What the backends keep beside their buffers to compute the last graph of a context. For a
+// model loaded without allocations it is the most that any graph the context planned needs.
+LM_API size_t lm_context_work_size(const lm_context * ctx);
+
 // The first position whose attention cells the sequence still holds, in the
 // sliding-window layers where the model has them, and -1 for an empty
 // sequence. lm_memory_seq_pos_min answers for a hybrid model with the one
