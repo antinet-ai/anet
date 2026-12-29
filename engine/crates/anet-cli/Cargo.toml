@@ -59,6 +59,7 @@ base64 = "0.22.1"
 serde_json = "1.0.140"
 
 [dev-dependencies]
+anet-explain = { path = "../anet-explain" }
 anet-test-support = { path = "../anet-test-support" }
 tempfile = "3.23.0"
 

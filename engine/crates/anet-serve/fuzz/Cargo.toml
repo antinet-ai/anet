@@ -9,6 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 anet-explain = { path = "../../anet-explain" }
+anet-gguf = { path = "../../anet-gguf" }
 anet-lm = { path = "../../../runtime/lm" }
 anet-serve = { path = ".." }
 libfuzzer-sys = "0.4.10"

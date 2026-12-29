@@ -315,7 +315,7 @@ async fn a_joined_model_is_checked_piece_by_piece() {
     let status = engineer(&site).await.status().await.unwrap();
     assert_eq!(
         status["pull_takes"],
-        serde_json::json!(["projector", "pieces"])
+        serde_json::json!(["projector", "pieces", "headers"])
     );
     let right = || joined(&site.model_path, &[1, 70_001, 5 << 20]);
     let changed = |change: fn(&mut ModelSource)| {

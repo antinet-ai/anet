@@ -168,6 +168,11 @@ fn main() -> ExitCode {
     {
         return anet_connections::run_program_keeper();
     }
+    if let [command] = arguments.as_slice()
+        && command == anet_serve::measuring::MEASURE_COMMAND
+    {
+        return anet_serve::measuring::run_measuring_process();
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -848,6 +853,10 @@ async fn serve_until(
             TaskRegistration::of::<anet_objects::DetectionTask>(),
         ],
         worker,
+        measuring: Some(
+            anet_serve::MeasuringProgram::this_one()
+                .map_err(io_error("find", Path::new("the anet executable")))?,
+        ),
         network: network_config(&options)?,
         // A personal site answers the apps that expect a local model
         // service on loopback, where the kernel can name each caller's

@@ -3,6 +3,7 @@
 //! anchor, hosts the engine the site chose under one budget, listens on the
 //! local socket or pipe, and unloads idle models on the keep-alive timer.
 
+use crate::measuring::MeasuringProcess;
 use crate::api::{AppState, router};
 use crate::config::ServeConfig;
 use crate::decisions::Tasks;
@@ -73,6 +74,16 @@ pub struct EngineParts {
     pub boards: crate::board::Boards,
 }
 
+/// Measures what the stored models take while nobody waits for it, so that
+/// the first listing or load finds the figures (specs/0191, MSR-11).
+pub(crate) fn measure_in_background(engine: Arc<dyn Engine>) {
+    std::thread::spawn(move || {
+        if let Err(error) = engine.measure_stored_models() {
+            tracing::warn!(%error, "the stored models could not be measured ahead");
+        }
+    });
+}
+
 impl Service {
     pub fn open(mut config: ServeConfig) -> Result<Self, ServeError> {
         match config.worker.take() {
@@ -137,6 +148,12 @@ impl Service {
         )?);
         let budget = EngineBudget::new(config.memory_bytes, config.threads)
             .map_err(|error| ServeError::Engine(error.to_string()))?;
+        let measures_by_itself = config.measuring.is_some();
+        if let Some(program) = config.measuring {
+            let process =
+                MeasuringProcess::new(program.executable, program.arguments, Arc::clone(&budget));
+            anet_explain::measure::measure_with(Arc::new(process), budget.threads().get());
+        }
         let card_workers = match config.npu_card {
             Some(npu_card) => Some(CardWorkers::new(npu_card)?),
             None => None,
@@ -215,6 +232,9 @@ impl Service {
             Arc::clone(&log),
             Arc::clone(&budget),
         ));
+        if measures_by_itself {
+            measure_in_background(Arc::clone(&engine));
+        }
         let state = AppState::new(
             engine,
             Arc::new(ModelQueues::default()),

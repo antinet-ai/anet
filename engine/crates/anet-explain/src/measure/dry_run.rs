@@ -4,19 +4,23 @@
 
 use std::ptr::NonNull;
 
+use anet_lm::context::params::LmContextParams;
 use anet_lm::context::LmContext;
 use anet_lm::model::params::LmModelParams;
 use anet_lm::model::{LmModel, ModelHeader};
 use anet_lm_sys as runtime;
 
 use super::{
-    CellStorage, ContextPair, ContextSettings, MeasureError, MeasuredContext, MeasuredModel,
-    MeasuredPair, Measurement, Purpose, Question, WeightsMemory, WeightsPlace, Which,
+    CellStorage, ContextPair, MeasureError, MeasuredContext, MeasuredModel,
+    MeasuredPair, Measurement, Question, WeightsMemory, WeightsPlace, Which,
 };
 use crate::context_facts::{CellFacts, ContextFacts};
 use crate::llm::LM_BACKEND;
 use crate::memory::placement::host_expert_pattern;
-use crate::memory::ALL_LAYERS_ON_GPU;
+use crate::memory::{ContextLayout, Purpose, ALL_LAYERS_ON_GPU};
+
+/// The runtime tells why only in its log.
+const NOT_SET_UP: &str = "it could not be set up from its header";
 
 /// The buffer type of weights the processor's kernels have rearranged.
 const REPACKED_BUFFER: &str = "CPU_REPACK";
@@ -27,48 +31,28 @@ pub fn measure(question: &Question) -> Result<Measurement, MeasureError> {
     if question.contexts.is_empty() {
         return Err(MeasureError::NoContext);
     }
-    let (model, beside_model) = growth(|| without_weights(&question.model, Which::Model))?;
-    let (drafter, beside_drafter) = match &question.drafter {
-        Some(drafter) => {
-            let (drafter, beside) = growth(|| without_weights(drafter, Which::Drafter))?;
-            (Some(drafter), beside)
-        }
-        None => (None, 0),
-    };
+    let model = without_weights(&question.model, Which::Model)?;
+    let drafter = question
+        .drafter
+        .as_ref()
+        .map(|drafter| without_weights(drafter, Which::Drafter))
+        .transpose()?;
     let pairs = question
         .contexts
         .iter()
-        .map(|pair| measure_pair(&model, drafter.as_ref(), pair))
+        .map(|pair| {
+            Computing {
+                threads: i32::try_from(question.threads).unwrap_or(i32::MAX),
+                on_gpu: matches!(question.model.place, WeightsPlace::Gpu { .. }),
+            }
+            .measure_pair(&model, drafter.as_ref(), pair)
+        })
         .collect::<Result<Vec<_>, _>>()?;
-    let largest = |of: fn(&PairInUse) -> u64| pairs.iter().map(of).max().unwrap_or(0);
-    let weights = WeightsMemory {
-        beside_buffers: beside_model.saturating_add(largest(|pair| pair.beside_target)),
-        ..pairs[0].weights
-    };
-    let drafter_weights = pairs
-        .iter()
-        .find_map(|pair| pair.drafter_weights)
-        .map(|weights| WeightsMemory {
-            beside_buffers: beside_drafter.saturating_add(largest(|pair| pair.beside_drafter)),
-            ..weights
-        });
     Ok(Measurement {
-        weights,
-        drafter_weights,
+        weights: pairs[0].weights,
+        drafter_weights: pairs.iter().find_map(|pair| pair.drafter_weights),
         contexts: pairs.iter().map(|pair| pair.measured).collect(),
     })
-}
-
-/// What `make` returns, and by how much it added to what the process
-/// has allocated.
-fn growth<T>(make: impl FnOnce() -> Result<T, MeasureError>) -> Result<(T, u64), MeasureError> {
-    let before = heap_bytes()?;
-    let made = make()?;
-    Ok((made, heap_bytes()?.saturating_sub(before)))
-}
-
-fn heap_bytes() -> Result<u64, MeasureError> {
-    anet_host::heap_in_use_bytes().map_err(|error| MeasureError::Process(error.to_string()))
 }
 
 fn refused(which: Which) -> impl Fn(String) -> MeasureError {
@@ -78,11 +62,11 @@ fn refused(which: Which) -> impl Fn(String) -> MeasureError {
 fn without_weights(model: &MeasuredModel, which: Which) -> Result<LmModel, MeasureError> {
     let refused = refused(which);
     let headers: Vec<ModelHeader<'_>> = model
-        .parts
+        .files
         .iter()
-        .map(|part| ModelHeader {
-            bytes: &part.bytes,
-            file_bytes: part.file_bytes,
+        .map(|file| ModelHeader {
+            bytes: file.bytes(),
+            file_bytes: file.file_bytes(),
         })
         .collect();
     let parameters = LmModelParams::default().with_no_alloc(true);
@@ -111,7 +95,7 @@ fn without_weights(model: &MeasuredModel, which: Which) -> Result<LmModel, Measu
             LmModel::load_from_headers(&LM_BACKEND, &headers, &parameters)
         }
     };
-    loaded.map_err(|error| refused(error.to_string()))
+    loaded.map_err(|_| refused(NOT_SET_UP.to_string()))
 }
 
 /// One pair as it stood while both contexts were open.
@@ -119,48 +103,51 @@ struct PairInUse {
     measured: MeasuredPair,
     weights: WeightsMemory,
     drafter_weights: Option<WeightsMemory>,
-    beside_target: u64,
-    beside_drafter: u64,
 }
 
-fn measure_pair(
-    model: &LmModel,
-    drafter: Option<&LmModel>,
-    pair: &ContextPair,
-) -> Result<PairInUse, MeasureError> {
-    let (mut target, beside_target) = growth(|| {
-        model
-            .new_context(&LM_BACKEND, pair.target.parameters())
-            .map_err(|error| refused(Which::Context)(error.to_string()))
-    })?;
-    let Some(drafter_settings) = &pair.drafter else {
+/// What a context's parameters need besides its layout.
+#[derive(Clone, Copy)]
+struct Computing {
+    threads: i32,
+    on_gpu: bool,
+}
+
+impl Computing {
+    fn parameters(self, layout: &ContextLayout) -> LmContextParams {
+        layout.parameters(self.threads, self.on_gpu)
+    }
+
+    fn measure_pair(
+        self,
+        model: &LmModel,
+        drafter: Option<&LmModel>,
+        pair: &ContextPair,
+    ) -> Result<PairInUse, MeasureError> {
+        let mut target = model
+            .new_context(&LM_BACKEND, self.parameters(&pair.target))
+            .map_err(|_| refused(Which::Context)(NOT_SET_UP.to_string()))?;
+        let beside = match &pair.drafter {
+            None => None,
+            Some(layout) => {
+                let drafter = drafter.ok_or(MeasureError::NoDrafter)?;
+                let mut beside =
+                    ContextBeside::new(self, drafter, &target, &pair.target, layout)?;
+                let account = account_of(&mut beside.context, layout);
+                Some((beside, account))
+            }
+        };
+        // After the drafter's, which may change what the target hands over.
         let (context, weights) = account_of(&mut target, &pair.target);
-        return Ok(PairInUse {
+        let of_drafter = beside.as_ref().map(|(_, account)| *account);
+        Ok(PairInUse {
             measured: MeasuredPair {
                 target: context,
-                drafter: None,
+                drafter: of_drafter.map(|(context, _)| context),
             },
             weights,
-            drafter_weights: None,
-            beside_target,
-            beside_drafter: 0,
-        });
-    };
-    let drafter = drafter.ok_or(MeasureError::NoDrafter)?;
-    let (mut beside, beside_drafter) =
-        growth(|| ContextBeside::new(drafter, &target, &pair.target, drafter_settings))?;
-    let (drafter_context, drafter_weights) = account_of(&mut beside.context, drafter_settings);
-    let (context, weights) = account_of(&mut target, &pair.target);
-    Ok(PairInUse {
-        measured: MeasuredPair {
-            target: context,
-            drafter: Some(drafter_context),
-        },
-        weights,
-        drafter_weights: Some(drafter_weights),
-        beside_target,
-        beside_drafter,
-    })
+            drafter_weights: of_drafter.map(|(_, weights)| weights),
+        })
+    }
 }
 
 /// A drafter's context beside its target's, and for a block drafter what
@@ -172,10 +159,11 @@ struct ContextBeside<'model> {
 
 impl<'model> ContextBeside<'model> {
     fn new(
+        computing: Computing,
         drafter: &'model LmModel,
         target: &LmContext<'_>,
-        target_settings: &ContextSettings,
-        settings: &ContextSettings,
+        target_settings: &ContextLayout,
+        settings: &ContextLayout,
     ) -> Result<Self, MeasureError> {
         let refused = refused(Which::DrafterContext);
         let Purpose::BlockDrafts {
@@ -184,8 +172,8 @@ impl<'model> ContextBeside<'model> {
         } = settings.purpose
         else {
             let context = drafter
-                .new_context(&LM_BACKEND, settings.parameters())
-                .map_err(|error| refused(error.to_string()))?;
+                .new_context(&LM_BACKEND, computing.parameters(settings))
+                .map_err(|_| refused(NOT_SET_UP.to_string()))?;
             return Ok(Self {
                 driver: None,
                 context,
@@ -194,10 +182,10 @@ impl<'model> ContextBeside<'model> {
         let block_size = i32::try_from(block_size)
             .map_err(|_| refused("its block size is out of range".to_string()))?;
         // SAFETY: the caller drops this value before the target's context.
-        let parameters = unsafe { settings.parameters().with_ctx_other(target.as_ptr()) };
+        let parameters = unsafe { computing.parameters(settings).with_ctx_other(target.as_ptr()) };
         let context = drafter
             .new_context(&LM_BACKEND, parameters)
-            .map_err(|error| refused(error.to_string()))?;
+            .map_err(|_| refused(NOT_SET_UP.to_string()))?;
         // SAFETY: both contexts are alive, and `drop` frees the driver
         // before either.
         let driver = unsafe {
@@ -227,13 +215,13 @@ impl Drop for ContextBeside<'_> {
     }
 }
 
-fn account_of(
+pub(crate) fn account_of(
     context: &mut LmContext<'_>,
-    settings: &ContextSettings,
+    layout: &ContextLayout,
 ) -> (MeasuredContext, WeightsMemory) {
     // First, because it plans the graphs again where a drafter changed what
     // the context hands over.
-    let output = context.output_bytes(i32::try_from(settings.output_rows).unwrap_or(i32::MAX));
+    let output = context.output_bytes(i32::try_from(layout.output_rows).unwrap_or(i32::MAX));
     let facts = ContextFacts::of(context);
     let mut measured = MeasuredContext {
         cache: Default::default(),
@@ -241,11 +229,15 @@ fn account_of(
         compute: Default::default(),
         output,
         work: context.work_bytes(),
+        beside_buffers: context.host_bytes(),
         window_tokens: facts.window_tokens,
         cells: storage_of(facts.cells),
         flash_attention: facts.flash_attention,
     };
-    let mut weights = WeightsMemory::default();
+    let mut weights = WeightsMemory {
+        beside_buffers: context.model.host_bytes(),
+        ..WeightsMemory::default()
+    };
     for part in context.memory_parts() {
         measured.cache.add(part.in_host_memory, part.cache_bytes);
         measured.state.add(part.in_host_memory, part.state_bytes);

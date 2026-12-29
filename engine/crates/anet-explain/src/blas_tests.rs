@@ -1,9 +1,11 @@
 //! specs/0155: large matrix multiplies through Accelerate on macOS, held to
 //! the engine's threads, counted in the memory estimate and recorded.
 
+use super::FlashAttention;
 use super::{cpu_blas_registered, cpu_matrix_library, get_model, ComputeDevice};
 use crate::embed::EmbeddingHandle;
-use crate::memory::{model_memory, RepackCpu};
+use crate::measure::{measure, ContextPair, MeasuredModel, Question, WeightsPlace};
+use crate::memory::{runtime_ubatch, ContextLayout};
 use crate::rank::RankRequest;
 use crate::test_utils::{signed_store_of, signed_test_store, test_budget, test_thread_count};
 use std::num::NonZeroU32;
@@ -55,39 +57,46 @@ fn the_blas_device_is_registered_and_its_use_recorded() {
     );
 }
 
-/// ACC-3: an F16 model's estimate holds the BLAS work buffer, the largest
-/// F16 multiply weight as F32, and a quantized model's holds none.
+/// ACC-3 and specs/0191, MSR-4: an F16 model is measured with the buffer
+/// Accelerate's back end turns its largest weight to F32 in, and a
+/// quantized model with less than that.
 #[test]
-fn the_estimate_holds_the_blas_work_buffer() {
-    let cpu = RepackCpu::of_build();
-    assert!(cpu.blas);
-    let header = anet_gguf::read(&rerank_model_path()).expect("the reranker's header reads");
-    let largest = header
+fn the_measurement_holds_the_blas_work_buffer() {
+    assert!(cpu_blas_registered());
+    let work_of = |path: &std::path::Path| {
+        let header = anet_gguf::read(path).expect("the header reads");
+        let layout = ContextLayout::chat(2_048, NonZeroU32::MIN, FlashAttention::On);
+        assert_eq!(layout.micro_batch, runtime_ubatch(2_048));
+        let measured = measure(&Question {
+            model: MeasuredModel {
+                files: header.files.clone(),
+                place: WeightsPlace::Cpu { repack: true },
+            },
+            drafter: None,
+            contexts: vec![ContextPair::alone(layout)],
+            threads: 2,
+        })
+        .expect("the model is measured");
+        (header, measured.contexts[0].target.work)
+    };
+    let (header, work) = work_of(&rerank_model_path());
+    let largest_layer_weight = header
         .tensors
         .iter()
         .filter(|tensor| {
             tensor.anet_type == anet_gguf::TensorType::F16
+                && tensor.name.starts_with("blk.")
                 && tensor.rank() == 2
-                && anet_gguf::TensorInfo::ne(tensor, 1) >= 256
-                && crate::memory::matmul_rank(&tensor.name) == Some(2)
         })
         .map(|tensor| tensor.ne(0) * tensor.ne(1) * 4)
         .max()
-        .expect("the reranker has F16 multiply weights");
-    let estimate = model_memory(&header, &cpu, true).expect("the reranker is estimated");
-    assert_eq!(estimate.matrix_work, largest);
-    let without = model_memory(&header, &RepackCpu { blas: false, ..cpu }, true)
-        .expect("the reranker is estimated");
-    assert_eq!(estimate.total(), without.total() + largest);
-
-    let quantized = anet_gguf::read(std::path::Path::new(&crate::test_utils::test_model_path()))
-        .expect("the test model's header reads");
-    assert_eq!(
-        model_memory(&quantized, &cpu, true)
-            .expect("the test model is estimated")
-            .matrix_work,
-        0
+        .expect("the reranker has F16 weights");
+    assert!(
+        work >= largest_layer_weight,
+        "{work} {largest_layer_weight}"
     );
+    let (_, work) = work_of(std::path::Path::new(&crate::test_utils::test_model_path()));
+    assert!(work < largest_layer_weight, "{work}");
 }
 
 /// ACC-2: with one engine thread, scoring keeps the process to about one

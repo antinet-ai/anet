@@ -1,21 +1,36 @@
 //! Whether a chat context keeps its attention cells in full precision or
 //! in eight bits (specs/0173, KVC-6 to KVC-9 and KVC-14).
 
-use anet_gguf::TensorType;
 use anet_lm::context::params::KvCacheType;
 pub use anet_trust::CachePrecision;
 use anet_trust::CachePrecisionSetting;
 use serde::{Deserialize, Serialize};
 
-use super::layout::stores_no_attention_scores;
-use super::{ModelShape, CUDA_BACKEND};
+use super::{ContextLayout, ModelShape, CUDA_BACKEND};
+use crate::errors::MemoryError;
+use crate::measure::{CellStorage, MeasureError, Which};
 
-pub(crate) fn tensor_type(precision: CachePrecision) -> TensorType {
-    match precision {
-        CachePrecision::Full => TensorType::F16,
-        CachePrecision::EightBit => TensorType::Q8_0,
-    }
-}
+/// The architectures for which eight-bit cells were compared with full
+/// ones (specs/0173, KVC-7). A comparison is what counts here, and nothing
+/// the runtime could state.
+const CHECKED_WITH_EIGHT_BITS: &[&str] = &[
+    "gemma3",
+    "gpt-oss",
+    "granite",
+    "granitemoe",
+    "lfm2",
+    "lfm2moe",
+    "llama",
+    "phi3",
+    "qwen2",
+    "qwen3",
+    "qwen35",
+    "qwen3vl",
+];
+
+/// A short context, by which the runtime is asked whether it rotates the
+/// heads of a model before it stores them in eight bits.
+const PROBE_TOKENS: u32 = 512;
 
 pub(crate) fn cell_type(precision: CachePrecision) -> KvCacheType {
     match precision {
@@ -172,28 +187,43 @@ pub(crate) fn passes_on_faults(backend: &str) -> bool {
 pub fn need_for_full_precision(
     shape: &ModelShape,
     backend: Option<&str>,
-) -> Option<PrecisionReason> {
-    let mut cell_layers = (0..shape.n_layer)
-        .filter(|layer| shape.kv_layer(*layer))
-        .peekable();
-    if cell_layers.peek().is_none() {
-        return Some(PrecisionReason::NoAttentionCells);
-    }
-    if shape.mla {
-        return Some(PrecisionReason::LatentAttention);
-    }
-    if !stores_no_attention_scores(&shape.architecture) {
-        return Some(PrecisionReason::Architecture);
-    }
-    // The runtime rotates blocks of 64 values.
-    let is_rotated = |size: u32| size > 0 && size.is_multiple_of(64);
-    if !cell_layers.all(|layer| is_rotated(shape.head_k(layer)) && is_rotated(shape.head_v(layer)))
-    {
-        return Some(PrecisionReason::HeadSize);
-    }
-    match backend {
-        Some(name) if !passes_on_faults(name) => Some(PrecisionReason::Backend),
-        _ => None,
+) -> Result<Option<PrecisionReason>, MemoryError> {
+    let reason = match shape.cells() {
+        CellStorage::None => Some(PrecisionReason::NoAttentionCells),
+        CellStorage::KeysOnly => Some(PrecisionReason::LatentAttention),
+        CellStorage::Undescribed => Some(PrecisionReason::Architecture),
+        CellStorage::KeysAndValues { .. }
+            if !CHECKED_WITH_EIGHT_BITS.contains(&shape.architecture.as_str()) =>
+        {
+            Some(PrecisionReason::Architecture)
+        }
+        CellStorage::KeysAndValues { .. } if !rotates_eight_bits(shape)? => {
+            Some(PrecisionReason::HeadSize)
+        }
+        CellStorage::KeysAndValues { .. } => backend
+            .filter(|name| !passes_on_faults(name))
+            .map(|_| PrecisionReason::Backend),
+    };
+    Ok(reason)
+}
+
+/// Whether the runtime rotates every key and value before it stores them in
+/// eight bits. It does so for heads of some sizes only, and makes no such
+/// context for the others.
+fn rotates_eight_bits(shape: &ModelShape) -> Result<bool, MemoryError> {
+    let layout = ContextLayout::chat(
+        PROBE_TOKENS,
+        std::num::NonZeroU32::MIN,
+        shape.place().flash_attention(),
+    )
+    .with_precision(CachePrecision::EightBit);
+    match shape.cells_of(&layout) {
+        Ok(cells) => Ok(cells == CellStorage::KeysAndValues { rotated: true }),
+        Err(MemoryError::NotMeasured(MeasureError::Refused {
+            which: Which::Context,
+            ..
+        })) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

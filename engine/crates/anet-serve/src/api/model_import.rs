@@ -505,6 +505,7 @@ pub(super) async fn import(
     }
     let (digest, role, version) = outcome.map_err(|error| state.settle(&connection, error))?;
     removed?;
+    crate::service::measure_in_background(Arc::clone(&state.engine));
     Ok(Json(ImportResponse {
         name: description.name,
         version,

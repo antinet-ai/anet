@@ -7,21 +7,27 @@ use std::num::NonZeroU32;
 use anet_gguf::GgufHeader;
 use anet_trust::VerifiedDrafter;
 
-use crate::drafter_fit::{drafter_kind, kind_of_file, DrafterKind};
+use crate::drafter_fit::{drafter_kind_on, kind_of_file, DrafterKind};
 use crate::engine_loop::EngineSettings;
 use crate::errors::{BudgetError, InitWorkerError, LoadModelError, MemoryError};
 use crate::llm::{self, FlashAttention, Placement, PlannedDevice};
+use crate::measure::{measured, ContextPair, MeasuredPair, WeightsMemory, WeightsPlace};
 use crate::memory::{
-    self, CachePrecision, ContextLayout, ContextMemory, ModelShape, RepackCpu, WeightFiles,
-    WindowCells,
+    self, with_margin, CachePrecision, ContextLayout, ContextMemory, ModelShape, Purpose,
+    ServingContext, WeightFiles, WindowCells,
 };
-use crate::shared_steps::recurrent_snapshot_bytes;
 
 /// The runtime gives a context a multiple of this many cells.
 pub(crate) const CONTEXT_CELLS_STEP: u32 = 256;
 
 /// Small, so an ordinary drafter's buffers stay small beside the target's.
 const ORDINARY_MICRO_BATCH: u32 = 128;
+
+/// The most tokens an ordinary drafter is handed in one call.
+pub(crate) const ORDINARY_BATCH: u32 = 512;
+
+/// A context just long enough to measure a drafter's weights beside it.
+const PROBE_TOKENS: u32 = 512;
 
 /// Why a drafter in the bundle was not loaded.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -72,9 +78,7 @@ impl DrafterLeftOut {
 impl From<InitWorkerError> for DrafterLeftOut {
     fn from(error: InitWorkerError) -> Self {
         match error {
-            InitWorkerError::Budget(refusal) | InitWorkerError::FlashAttentionOff(refusal) => {
-                Self::for_budget(&refusal)
-            }
+            InitWorkerError::Budget(refusal) => Self::for_budget(&refusal),
             InitWorkerError::Memory(refusal) => refusal.into(),
             other => Self::NotStarted(other.to_string()),
         }
@@ -106,7 +110,8 @@ impl From<MemoryError> for DrafterLeftOut {
     }
 }
 
-/// What a drafter depends on of the model it drafts for.
+/// What a drafter depends on of the model it drafts for, as the listing
+/// states it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DraftedModel {
     pub sequences: NonZeroU32,
@@ -117,28 +122,31 @@ pub struct DraftedModel {
 }
 
 impl DraftedModel {
-    /// A model served with `sequences` ordinary sequences.
-    pub fn of(shape: &ModelShape, sequences: NonZeroU32, cache_precision: CachePrecision) -> Self {
-        let sequences = shape.context_sequences(sequences);
+    /// A model of `shape` in the context `serving` asks for.
+    pub fn of(shape: &ModelShape, serving: ServingContext) -> Result<Self, MemoryError> {
+        let layout = serving.layout(shape);
         let snapshot_token_bytes = if shape.recurrent_rollback_is_exact() {
-            recurrent_snapshot_bytes(shape, sequences.get(), 1)
+            // One state for each sequence, and one more for each token.
+            let states = memory::context_memory(shape, &layout)?.recurrent;
+            states / (u64::from(layout.rollback_tokens) + 1)
         } else {
             0
         };
-        Self {
-            sequences,
+        Ok(Self {
+            sequences: layout.sequences,
             takes_drafts_back: shape.takes_drafts_back(),
             snapshot_token_bytes,
-            cache_precision,
-        }
+            cache_precision: layout.precision,
+        })
     }
 }
 
 /// The target's context and what the site wants of a drafter beside it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct DrafterSetting {
-    pub(crate) target: DraftedModel,
-    pub(crate) target_cells: u32,
+    target: ModelShape,
+    /// The target's context as it is made where no drafter is loaded.
+    target_layout: ContextLayout,
     /// The most tokens drafted ahead; 0 where the site drafts none.
     pub(crate) longest_draft: u32,
     pub(crate) placement: Placement,
@@ -146,10 +154,19 @@ pub(crate) struct DrafterSetting {
 
 impl DrafterSetting {
     pub(crate) fn of(target: &ModelShape, settings: &EngineSettings, placement: Placement) -> Self {
-        let precision = settings.cache.precision;
+        let layout = ContextLayout::chat(
+            settings.context_cells,
+            target.context_sequences(settings.sequence_count),
+            FlashAttention::for_placement(placement),
+        )
+        .with_precision(settings.cache.precision)
+        .with_drafts(
+            settings.max_draft_tokens,
+            target.rollback_tokens(settings.max_draft_tokens),
+        );
         Self {
-            target: DraftedModel::of(target, settings.sequence_count, precision),
-            target_cells: settings.context_cells,
+            target: target.clone(),
+            target_layout: layout,
             longest_draft: settings.max_draft_tokens,
             placement,
         }
@@ -158,51 +175,157 @@ impl DrafterSetting {
     /// Why no drafter of any size is loaded, if there is a reason (DRM-4,
     /// DRM-27 and DRM-39).
     pub(crate) fn rules_out_a_drafter(&self) -> Option<DrafterLeftOut> {
-        if self.longest_draft == 0 {
-            Some(DrafterLeftOut::DraftingIsOff)
-        } else if self.target.cache_precision == CachePrecision::EightBit {
-            Some(DrafterLeftOut::EightBitCells)
-        } else if !self.target.takes_drafts_back {
-            Some(DrafterLeftOut::DraftsCannotBeTakenBack)
-        } else {
-            None
-        }
+        rules_out_a_drafter(
+            self.longest_draft,
+            self.target_layout.precision,
+            self.target.takes_drafts_back(),
+        )
+    }
+
+    /// The target's context beside a drafter whose blocks hold `block_size`
+    /// tokens: it has to check a whole block in one step and take it back.
+    pub(crate) fn target_layout(&self, block_size: Option<u32>) -> ContextLayout {
+        let drafts = self.longest_draft.max(block_size.unwrap_or(0));
+        self.target_layout
+            .with_drafts(drafts, self.target.rollback_tokens(drafts))
     }
 
     /// The layout of the drafter's context. Its window layers keep every
     /// cell, so refused drafts can be cut without losing any that is still
     /// attended to. The drafts lie behind what the target holds, so a full
-    /// target still leaves room for them. The runtime rounds the cells of
-    /// both contexts up, and what it takes has to be reserved.
+    /// target still leaves room for them.
     pub(crate) fn layout(&self, kind: &DrafterKind) -> Result<ContextLayout, InitWorkerError> {
         let out_of_range =
             || InitWorkerError::Drafter("its context would be out of range".to_string());
-        let longest_draft = match kind {
-            DrafterKind::Block(blocks) => blocks.block_size,
-            DrafterKind::Ordinary(_) => self.longest_draft,
-        };
+        let target = &self.target_layout;
+        let longest_draft = kind.block_size().unwrap_or(self.longest_draft);
         let drafts = longest_draft
-            .checked_mul(self.target.sequences.get())
+            .checked_mul(target.sequences.get())
             .ok_or_else(out_of_range)?;
-        let cells = self
-            .target_cells
+        let cells = target
+            .tokens
             .checked_next_multiple_of(CONTEXT_CELLS_STEP)
             .and_then(|cells| cells.checked_add(drafts))
             .and_then(|cells| cells.checked_next_multiple_of(CONTEXT_CELLS_STEP))
             .ok_or_else(out_of_range)?;
-        let micro_batch = match kind {
-            DrafterKind::Block(_) => memory::runtime_ubatch(self.target_cells).max(drafts),
-            DrafterKind::Ordinary(_) => ORDINARY_MICRO_BATCH,
-        };
-        Ok(ContextLayout {
-            micro_batch,
+        let context = ContextLayout {
             window_cells: WindowCells::WholeContext,
             ..ContextLayout::chat(
                 cells,
-                self.target.sequences,
+                target.sequences,
                 FlashAttention::for_placement(self.placement),
             )
+        };
+        Ok(match kind {
+            DrafterKind::Block(blocks) => ContextLayout {
+                purpose: Purpose::BlockDrafts {
+                    block_size: blocks.block_size,
+                    anchor_first: blocks.anchor_first,
+                },
+                micro_batch: memory::runtime_ubatch(target.tokens).max(drafts),
+                output_rows: drafts.saturating_add(target.sequences.get()),
+                ..context
+            },
+            DrafterKind::Ordinary(_) => ContextLayout {
+                batch: ORDINARY_BATCH,
+                micro_batch: ORDINARY_MICRO_BATCH,
+                ..context
+            },
         })
+    }
+
+    /// The two contexts as they stand beside each other.
+    fn contexts(&self, kind: &DrafterKind) -> Result<ContextPair, InitWorkerError> {
+        Ok(ContextPair {
+            target: self.target_layout(kind.block_size()),
+            drafter: Some(self.layout(kind)?),
+        })
+    }
+
+    /// What the drafter's context adds to the target's as it stands beside
+    /// it. The two compute in the same buffers, and a target hands a block
+    /// drafter whole layers, so both are measured together (specs/0191,
+    /// MSR-7).
+    pub(crate) fn context_beside_the_target(
+        &self,
+        kind: &DrafterKind,
+    ) -> Result<ContextMemory, InitWorkerError> {
+        let contexts = self.contexts(kind)?;
+        let alone = memory::context_memory(&self.target, &contexts.target)?;
+        let pair = self.measured_pair(kind, contexts)?;
+        let target = ContextMemory::from(&pair.target);
+        let drafter = pair
+            .drafter
+            .as_ref()
+            .map(ContextMemory::from)
+            .ok_or(MemoryError::from(crate::measure::MeasureError::NoDrafter))?;
+        let further = |of: fn(&ContextMemory) -> u64| of(&target).saturating_sub(of(&alone));
+        Ok(ContextMemory {
+            kv: drafter.kv,
+            recurrent: drafter.recurrent,
+            compute: drafter
+                .compute
+                .saturating_add(further(|memory| memory.compute)),
+            output: drafter
+                .output
+                .saturating_add(further(|memory| memory.output)),
+            beside_buffers: drafter
+                .beside_buffers
+                .saturating_add(further(|memory| memory.beside_buffers)),
+            on_card: drafter
+                .on_card
+                .saturating_add(further(|memory| memory.on_card)),
+        })
+    }
+
+    fn measured_pair(
+        &self,
+        kind: &DrafterKind,
+        contexts: ContextPair,
+    ) -> Result<MeasuredPair, MemoryError> {
+        let answer = measured(
+            self.target.measured_model(),
+            Some(kind.measured_model()),
+            &[contexts],
+        )?;
+        Ok(answer.contexts[0])
+    }
+
+    /// The target's context and what was measured for it beside the drafter.
+    pub(crate) fn target_beside(
+        &self,
+        kind: &DrafterKind,
+    ) -> Result<(ContextLayout, ContextMemory), InitWorkerError> {
+        let contexts = self.contexts(kind)?;
+        let pair = self.measured_pair(kind, contexts)?;
+        Ok((contexts.target, ContextMemory::from(&pair.target)))
+    }
+
+    /// What the target keeps to check a whole block and take it back, beyond
+    /// what it keeps for the site's own drafts. It counts as the drafter's.
+    fn further_target_bytes(&self, kind: &DrafterKind) -> Result<u64, DrafterLeftOut> {
+        let with_block =
+            memory::context_memory(&self.target, &self.target_layout(kind.block_size()))?;
+        let without = memory::context_memory(&self.target, &self.target_layout)?;
+        Ok(with_block
+            .reservation()
+            .saturating_sub(without.reservation()))
+    }
+}
+
+fn rules_out_a_drafter(
+    longest_draft: u32,
+    precision: CachePrecision,
+    takes_drafts_back: bool,
+) -> Option<DrafterLeftOut> {
+    if longest_draft == 0 {
+        Some(DrafterLeftOut::DraftingIsOff)
+    } else if precision == CachePrecision::EightBit {
+        Some(DrafterLeftOut::EightBitCells)
+    } else if !takes_drafts_back {
+        Some(DrafterLeftOut::DraftsCannotBeTakenBack)
+    } else {
+        None
     }
 }
 
@@ -231,11 +354,16 @@ impl DrafterDevice {
     }
 }
 
-/// The machine a drafter's weights are planned for.
-#[derive(Debug, Clone, Copy)]
-pub enum WeightsOn<'cpu> {
-    Cpu { cpu: &'cpu RepackCpu, repack: bool },
-    Gpu { shares_host_memory: bool },
+impl DrafterDevice {
+    fn weights_place(self) -> WeightsPlace {
+        match self {
+            Self::Cpu { repack } => WeightsPlace::Cpu { repack },
+            Self::Gpu { device_index } => WeightsPlace::Gpu {
+                device_index,
+                host_expert_layers: 0,
+            },
+        }
+    }
 }
 
 /// What the weights of a drafter take.
@@ -245,58 +373,78 @@ pub(crate) struct DrafterWeights {
     pub(crate) loading_bytes: u64,
     /// Once its file is let go.
     pub(crate) held_bytes: u64,
-    /// The tensors themselves, which a GPU holds.
-    tensor_bytes: u64,
+    /// The part a card holds.
+    card_bytes: u64,
 }
 
 impl DrafterWeights {
-    /// An ordinary drafter is a whole model and is planned as the target
-    /// is. A block drafter works with the target's own token tables and
-    /// holds no more than its file. Both are read into memory and never
-    /// mapped, so the file, where it is a copy in memory, or what checks it
-    /// is held beside the weights only while they load.
+    /// A drafter is read into memory and never mapped, so its file, where it
+    /// is a copy in memory, or what checks it is held beside the weights
+    /// only while they load, and so is the tensor that is being read.
     fn of(
-        kind: &DrafterKind,
+        weights: WeightsMemory,
         header: &GgufHeader,
         file_bytes: u64,
         reading: WeightFiles,
-        weights_on: WeightsOn<'_>,
-    ) -> Result<Self, MemoryError> {
+        shares_host_memory: Option<bool>,
+    ) -> Self {
         let beside_the_weights = match reading {
             WeightFiles::VerifiedChunks { stream_bytes } => stream_bytes,
             WeightFiles::SealedCopies { bytes } => bytes,
             WeightFiles::InPlace => 0,
         };
         let largest_tensor = header.tensors.iter().map(|tensor| tensor.bytes).max();
-        let (held_bytes, largest_being_repacked) = match (kind, weights_on) {
-            (DrafterKind::Block(_), WeightsOn::Cpu { repack, .. }) => {
-                let largest = if repack {
-                    largest_tensor.unwrap_or(0)
-                } else {
-                    0
-                };
-                (file_bytes, largest)
-            }
-            (DrafterKind::Ordinary(_), WeightsOn::Cpu { cpu, repack }) => {
-                let estimate = memory::model_memory(header, cpu, repack)?;
-                (estimate.kept_reservation(), estimate.largest_repacked)
-            }
-            (_, WeightsOn::Gpu { shares_host_memory }) => {
+        let (held_bytes, being_read) = match shares_host_memory {
+            None => (
+                with_margin(weights.sides.host.saturating_add(weights.beside_buffers)),
+                largest_tensor.unwrap_or(0),
+            ),
+            Some(shares_host_memory) => {
                 let bytes = memory::gpu_model_reservation(file_bytes, shares_host_memory);
                 (bytes, 0)
             }
         };
-        Ok(Self {
+        Self {
             loading_bytes: held_bytes
-                .saturating_add(largest_being_repacked)
+                .saturating_add(being_read)
                 .saturating_add(beside_the_weights),
             held_bytes,
-            tensor_bytes: header
-                .tensors
-                .iter()
-                .fold(0, |total, tensor| total.saturating_add(tensor.bytes)),
-        })
+            card_bytes: weights.sides.card,
+        }
     }
+}
+
+/// The weights of a drafter, measured beside its target in short contexts:
+/// a block drafter has none without one.
+fn measured_weights(
+    target: &ModelShape,
+    kind: &DrafterKind,
+) -> Result<WeightsMemory, LoadModelError> {
+    if let DrafterKind::Ordinary(shape) = kind {
+        return Ok(shape.weights());
+    }
+    let flash_attention = target.place().flash_attention();
+    let block_size = kind.block_size().unwrap_or(1);
+    let setting = DrafterSetting {
+        target: target.clone(),
+        target_layout: ContextLayout::chat(PROBE_TOKENS, NonZeroU32::MIN, flash_attention),
+        longest_draft: block_size,
+        placement: Placement::from(target.place()),
+    };
+    let not_planned = |error: InitWorkerError| match error {
+        InitWorkerError::Memory(error) => LoadModelError::Memory(error),
+        other => LoadModelError::Memory(MemoryError::InvalidArchitecture(other.to_string())),
+    };
+    let contexts = setting.contexts(kind).map_err(not_planned)?;
+    let answer = measured(
+        target.measured_model(),
+        Some(kind.measured_model()),
+        &[contexts],
+    )
+    .map_err(MemoryError::from)?;
+    answer
+        .drafter_weights
+        .ok_or_else(|| MemoryError::from(crate::measure::MeasureError::NoDrafter).into())
 }
 
 /// A drafter as its header describes it beside its target's.
@@ -308,15 +456,16 @@ pub(crate) struct DrafterPlan {
 }
 
 impl DrafterPlan {
-    /// Refuses a file that cannot draft for the model with the header
-    /// `target` (DRM-10 to DRM-12, DRM-32).
+    /// Refuses a file that cannot draft for the model of `target` with the
+    /// header `target_header` (DRM-10 to DRM-12, DRM-32).
     pub(crate) fn of(
-        target: &GgufHeader,
+        target_header: &GgufHeader,
+        target: &ModelShape,
         file: &VerifiedDrafter,
         device: DrafterDevice,
     ) -> Result<Self, LoadModelError> {
         let header = llm::read_drafter_header(file)?;
-        let kind = drafter_kind(target, &header)?;
+        let kind = drafter_kind_on(target_header, &header, device.weights_place())?;
         let reading = match llm::verified_chunk_stream_bytes_of(file) {
             Some(stream_bytes) => WeightFiles::VerifiedChunks { stream_bytes },
             None if file.is_sealed_in_memory() => WeightFiles::SealedCopies {
@@ -324,17 +473,20 @@ impl DrafterPlan {
             },
             None => WeightFiles::InPlace,
         };
-        let cpu = RepackCpu::of_build();
-        let weights_on = match device {
-            DrafterDevice::Cpu { repack } => WeightsOn::Cpu { cpu: &cpu, repack },
-            DrafterDevice::Gpu { .. } => WeightsOn::Gpu {
-                shares_host_memory: memory::gpu_card()?.facts.shares_host_memory,
-            },
+        let shares_host_memory = match device {
+            DrafterDevice::Cpu { .. } => None,
+            DrafterDevice::Gpu { .. } => Some(memory::gpu_card()?.facts.shares_host_memory),
         };
-        let weights = DrafterWeights::of(&kind, &header, file.bytes(), reading, weights_on)?;
+        let weights = measured_weights(target, &kind)?;
         Ok(Self {
+            weights: DrafterWeights::of(
+                weights,
+                &header,
+                file.bytes(),
+                reading,
+                shares_host_memory,
+            ),
             kind,
-            weights,
             device,
         })
     }
@@ -367,22 +519,12 @@ impl DrafterPlan {
         if placement == Placement::Cpu {
             return Ok(());
         }
-        let context_bytes = context_memory(&self.kind, setting)?.reservation();
+        let context = setting.context_beside_the_target(&self.kind)?;
         room_for(
-            self.weights.tensor_bytes.saturating_add(context_bytes),
+            with_margin(self.weights.card_bytes.saturating_add(context.on_card)),
             memory::free_on(placement)?,
         )
     }
-}
-
-fn context_memory(
-    kind: &DrafterKind,
-    setting: &DrafterSetting,
-) -> Result<ContextMemory, DrafterLeftOut> {
-    Ok(memory::context_memory(
-        kind.shape(),
-        &setting.layout(kind)?,
-    )?)
 }
 
 fn needed_bytes(
@@ -393,35 +535,25 @@ fn needed_bytes(
     if let Some(reason) = setting.rules_out_a_drafter() {
         return Err(reason);
     }
-    let held = weights
+    let context_bytes = setting.context_beside_the_target(kind)?.reservation();
+    Ok(weights
         .held_bytes
-        .saturating_add(context_memory(kind, setting)?.reservation())
-        .saturating_add(further_snapshot_bytes(kind, setting));
-    Ok(held.max(weights.loading_bytes))
+        .saturating_add(context_bytes)
+        .max(weights.loading_bytes)
+        .saturating_add(setting.further_target_bytes(kind)?))
 }
 
-/// What a recurrent target keeps to take back a whole block, beyond what it
-/// keeps for the site's own drafts.
-fn further_snapshot_bytes(kind: &DrafterKind, setting: &DrafterSetting) -> u64 {
-    let further_tokens = kind
-        .block_size()
-        .unwrap_or(0)
-        .saturating_sub(setting.longest_draft);
-    setting
-        .target
-        .snapshot_token_bytes
-        .saturating_mul(u64::from(further_tokens))
-}
-
-/// Where a drafter that has not been fetched yet would be loaded (DRM-20,
+/// Where a drafter that has not been stored yet would be loaded (DRM-20,
 /// DRM-22 and DRM-24).
-#[derive(Debug, Clone, Copy)]
-pub struct DrafterPlace<'cpu> {
-    pub target: DraftedModel,
-    pub context_tokens: u32,
-    /// The most tokens drafted ahead; 0 where the site drafts none.
+#[derive(Debug, Clone)]
+pub struct DrafterPlace<'model> {
+    pub target: &'model ModelShape,
+    /// The target's context, with the drafts the site wants.
+    pub serving: ServingContext,
     pub longest_draft: u32,
-    pub weights_on: WeightsOn<'cpu>,
+    /// Whether a card that holds the weights shares the host's memory; none
+    /// where they stay with the processor.
+    pub shares_host_memory: Option<bool>,
     /// What the target with its prefix store leaves of the budget.
     pub free_bytes: u64,
 }
@@ -429,20 +561,27 @@ pub struct DrafterPlace<'cpu> {
 impl DrafterPlace<'_> {
     fn setting(&self) -> DrafterSetting {
         DrafterSetting {
-            target: self.target,
-            target_cells: self.context_tokens,
+            target: self.target.clone(),
+            target_layout: self.serving.layout(self.target),
             longest_draft: self.longest_draft,
-            placement: match self.weights_on {
-                WeightsOn::Cpu { .. } => Placement::Cpu,
-                // Which card it is changes none of the figures.
-                WeightsOn::Gpu { .. } => Placement::Gpu { device_index: 0 },
-            },
+            placement: Placement::from(self.target.place()),
         }
     }
 
-    /// Why no drafter would be loaded, whichever it is.
-    pub fn rules_out_a_drafter(&self) -> Option<DrafterLeftOut> {
-        self.setting().rules_out_a_drafter()
+    /// Has the pair measured, so that [`Self::check`] and a load find the
+    /// figures.
+    pub fn measure(&self, header: &GgufHeader) -> Result<(), LoadModelError> {
+        let kind = kind_of_file(header, self.target.place().without_split())?;
+        measured_weights(self.target, &kind)?;
+        let setting = self.setting();
+        if setting.rules_out_a_drafter().is_some() {
+            return Ok(());
+        }
+        match setting.context_beside_the_target(&kind) {
+            Err(InitWorkerError::Memory(error)) => Err(error.into()),
+            // What else keeps a drafter out, `check` names.
+            _ => Ok(()),
+        }
     }
 
     /// Whether the drafter with `header`, whose file has `file_bytes` and is
@@ -454,12 +593,27 @@ impl DrafterPlace<'_> {
         file_bytes: u64,
         reading: WeightFiles,
     ) -> Result<(), DrafterLeftOut> {
-        let kind = kind_of_file(header)
+        let kind = kind_of_file(header, self.target.place().without_split())
             .map_err(|mismatch| DrafterLeftOut::NotStarted(mismatch.to_string()))?;
-        let weights = DrafterWeights::of(&kind, header, file_bytes, reading, self.weights_on)?;
+        let weights = DrafterWeights::of(
+            measured_weights(self.target, &kind)?,
+            header,
+            file_bytes,
+            reading,
+            self.shares_host_memory,
+        );
         let needed_bytes = needed_bytes(&kind, &weights, &self.setting())?;
         room_for(needed_bytes, self.free_bytes)
     }
+}
+
+/// Why no drafter would be loaded beside `target`, whichever it is.
+pub fn no_drafter_beside(target: &DraftedModel, longest_draft: u32) -> Option<DrafterLeftOut> {
+    rules_out_a_drafter(
+        longest_draft,
+        target.cache_precision,
+        target.takes_drafts_back,
+    )
 }
 
 fn room_for(needed_bytes: u64, free_bytes: u64) -> Result<(), DrafterLeftOut> {

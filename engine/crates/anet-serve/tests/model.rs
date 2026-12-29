@@ -31,6 +31,7 @@ fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
         threads: NonZeroU32::new(2).unwrap(),
         tasks: Vec::new(),
         worker: common::engine_under_test(),
+        measuring: None,
         network: None,
         local_api: None,
         console: None,
@@ -855,14 +856,16 @@ async fn the_listing_estimates_what_a_load_reserves() {
     let site = Site::prepare(|_| {});
     let running = Running::start(&site, 16 << 30).await;
     let mut connection = Connection::open(&site.socket_path).await;
-    let (status, listed) = connection.get("/v1/models").await;
-    assert_eq!(status, 200, "{listed}");
-    let model = listed["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|model| model["id"] == MODEL_NAME)
-        .unwrap_or_else(|| panic!("{listed}"));
+    // The first listings may come before the figures (specs/0191, MSR-12).
+    let listed = loop {
+        let (status, listed) = connection.get("/v1/models").await;
+        assert_eq!(status, 200, "{listed}");
+        if listed["data"][0]["estimated_bytes"].is_u64() {
+            break listed;
+        }
+    };
+    let model = &listed["data"][0];
+    assert_eq!(model["id"], MODEL_NAME);
     let estimated = model["estimated_bytes"].as_u64().unwrap();
     assert!(estimated > model["bytes"].as_u64().unwrap(), "{model}");
     assert_eq!(model["loaded"], false);
@@ -873,39 +876,45 @@ async fn the_listing_estimates_what_a_load_reserves() {
     // stored prefixes, in whole megabytes.
     let settings = anet_trust::access::ServeSettings::default();
     assert_eq!(settings.prefix_store_megabytes, None);
-    let load = anet_explain::memory::LoadEstimate::for_file(
-        Path::new(&std::env::var("TEST_MODEL").unwrap()),
-        settings.repack,
+    let header = anet_gguf::read(Path::new(&std::env::var("TEST_MODEL").unwrap())).unwrap();
+    let place = anet_explain::measure::WeightsPlace::Cpu {
+        repack: settings.repack,
+    };
+    let shape = anet_explain::memory::ModelShape::of(&header, place).unwrap();
+    let weights = shape.model_memory();
+    let context = anet_explain::memory::plan_serving_context(
+        &shape,
         anet_explain::memory::ServingContext {
             tokens: u32::try_from(model["limits"]["context_tokens"].as_u64().unwrap()).unwrap(),
             context_use: anet_explain::memory::ContextUse::Chat {
                 sequences: NonZeroU32::new(settings.sequences_per_model).unwrap(),
                 precision: anet_explain::memory::CachePrecision::Full,
+                draft_tokens: settings.draft_tokens,
             },
         },
-        anet_explain::llm::FlashAttention::On,
     )
-    .unwrap();
-    let one_context_state = load.context.kv >> 20 << 20;
+    .unwrap()
+    .memory;
+    let one_context_state = context.kv >> 20 << 20;
     assert!(one_context_state > 0);
     // specs/0134 FLR-1, specs/0137 CVL-5 and specs/0173 KVC-9: the listing
     // is the load's peak: the weights with what they are read and repacked
     // through, or, once those files are let go, the weights with the
     // context and the stored prefixes.
-    let kept = load.kept_reservation();
+    let kept = weights.kept_reservation() + context.reservation();
     let file_bytes = std::fs::metadata(std::env::var("TEST_MODEL").unwrap())
         .unwrap()
         .len();
     let read_beside_kept = if common::engine_under_test().is_none() {
         anet_explain::llm::verified_chunk_stream_bytes_for(file_bytes)
-    } else if anet_trust::MODEL_FILES_ARE_SEALED_COPIES && load.model.repack > 0 {
+    } else if anet_trust::MODEL_FILES_ARE_SEALED_COPIES && weights.reads_the_files() {
         file_bytes
     } else {
         0
     };
     assert_eq!(
         estimated,
-        (load.model.kept_reservation() + load.model.largest_repacked + read_beside_kept)
+        (weights.kept_reservation() + weights.largest_tensor + read_beside_kept)
             .max(kept + one_context_state),
         "{model}"
     );

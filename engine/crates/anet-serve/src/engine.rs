@@ -6,6 +6,9 @@
 //! embedding worker (specs/0023, VEN-20, VEN-24; specs/0149, RRK-10), or a
 //! worker process (specs/0028).
 
+mod figures;
+mod listing;
+
 use crate::cache_owners::CacheOwners;
 use crate::errors::ServeError;
 use crate::fit::{
@@ -43,7 +46,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use figures::FiguresQueue;
+use listing::{ListedBundle, Lister};
+
 const SOURCE: &str = env!("CARGO_PKG_NAME");
+
+/// How long a listing waits for models that are not measured yet (specs/0191,
+/// MSR-12).
+const LISTING_PATIENCE: Duration = Duration::from_secs(3);
 
 /// One model as the API lists it (SRV-14): named by the entry file's stem,
 /// with the highest imported version winning a shared name.
@@ -57,9 +67,9 @@ pub struct ModelInfo {
     pub version: u64,
     pub signer: String,
     pub bytes: u64,
-    /// What a load at the site's context size reserves from the budget,
-    /// estimated from the file's header (specs/0022, MEM-10).
-    pub estimated_bytes: u64,
+    /// What a load at the site's context size reserves from the budget;
+    /// `None` while the model is not measured yet (specs/0191, MSR-12).
+    pub estimated_bytes: Option<u64>,
     pub loaded: bool,
     /// What the bundle's projector reads, from its header: `vision`,
     /// `audio`, or nothing for a text-only model (specs/0026, VIS-8).
@@ -417,6 +427,13 @@ pub trait Engine: Send + Sync {
     fn weight_reading(&self) -> WeightReading {
         WeightReading::default()
     }
+
+    /// Begins to measure what the stored models take, so that a listing or a
+    /// load finds the figures (specs/0191, MSR-11). It does not wait.
+    fn measure_stored_models(&self) -> Result<(), ServeError> {
+        Ok(())
+    }
+
     /// The drafters of the loaded chat models and how drafting goes for the
     /// caller, by the models' names (specs/0174, DRM-26).
     fn drafting(&self, _session: &Session) -> BTreeMap<String, ModelDrafting> {
@@ -981,6 +998,7 @@ pub struct ManagedEngine<R: ModelRuntime> {
     /// model load it once and `loaded` is never locked across a load.
     loading: Mutex<()>,
     cache_owners: Arc<CacheOwners>,
+    figures: Arc<FiguresQueue>,
     /// What the service's metrics page counts (specs/0150).
     metrics: Arc<crate::metrics::Metrics>,
 }
@@ -1056,6 +1074,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             loaded: Mutex::new(HashMap::new()),
             loading: Mutex::new(()),
             cache_owners: Arc::new(CacheOwners::default()),
+            figures: Arc::default(),
             metrics: Arc::new(crate::metrics::Metrics::default()),
         }
     }
@@ -1078,8 +1097,14 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         name: &str,
         settings: &ServeSettings,
     ) -> Result<ModelInfo, ServeError> {
-        let summary = self.served_bundle(session, name)?;
-        self.info_of(name, summary, false, None, settings, settings)
+        self.lister().info(&ListedBundle {
+            name: name.to_string(),
+            summary: self.served_bundle(session, name)?,
+            is_loaded: false,
+            report: None,
+            settings: settings.clone(),
+            when_loaded_again: settings.clone(),
+        })
     }
 
     fn served_bundle(&self, session: &Session, name: &str) -> Result<BundleSummary, ServeError> {
@@ -1090,158 +1115,47 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             .ok_or_else(|| ServeError::UnknownModel(name.to_string()))
     }
 
-    /// The listing's view of one bundle, with the estimate of what loading
-    /// it at `settings`, the model's own, reserves (MEM-10). A drafter is
-    /// loaded with the next load, so its room follows from
-    /// `when_loaded_again`.
-    fn info_of(
+    /// How the engine holds each stored model now, for the listing. Nothing
+    /// is locked once this returns, however long a measurement takes.
+    fn listed_bundles(
         &self,
-        name: &str,
-        summary: BundleSummary,
-        loaded: bool,
-        report: Option<CacheReport>,
-        settings: &ServeSettings,
-        when_loaded_again: &ServeSettings,
-    ) -> Result<ModelInfo, ServeError> {
-        let differing = |now: ModelLimits, again: ModelLimits| (now != again).then_some(again);
-        if summary.role.is_micro_chat() {
-            return Ok(board_model_info(name, summary, loaded));
-        }
-        if runs_on_card(&summary.entry) {
-            let mut info = card_model_info(name, summary, loaded)?;
-            info.limits = Some(settings.limits());
-            info.limits_when_loaded_again =
-                differing(settings.limits(), when_loaded_again.limits());
-            return Ok(info);
-        }
-        if let Some(runtime) = crate::lm_worker::LanguageRuntime::of_entry(&summary.entry) {
-            let mut info = language_model_info(name, summary, loaded, runtime, settings.limits())?;
-            info.limits_when_loaded_again =
-                differing(settings.limits(), when_loaded_again.limits());
-            return Ok(info);
-        }
-        // A chat model's context has a sequence for every request it
-        // computes at once (specs/0063), and its load reserves the store
-        // of its finished prompts beside it (specs/0065, HPS-8); an
-        // embedding model's or a reranker's context has its own count and
-        // no store.
-        let pooled = summary.role.is_pooled();
-        let unreadable = |error: anet_explain::errors::MemoryError| ServeError::Estimate {
-            model: name.to_string(),
-            error,
-        };
-        let header = merged_header(&summary.part_paths).map_err(unreadable)?;
-        let description = anet_gguf::ModelDescription::of_header(&header)
-            .map_err(|error| unreadable(anet_explain::errors::MemoryError::from(error)))?;
-        let has_own_tool_format = if pooled {
-            None
-        } else {
-            let answer = anet_explain::has_own_tool_format(&header)
-                .map_err(|error| unreadable(anet_explain::errors::MemoryError::from(error)))?;
-            Some(answer)
-        };
-        let text_completion = if pooled {
-            None
-        } else {
-            let digests = &summary.part_digests;
-            Some(TextCompletionFacts::of(&header, name, digests, settings)?)
-        };
-        let companions = if pooled {
-            Companions::default()
-        } else {
-            companions_of(&summary).map_err(unreadable)?
-        };
-        let served_as = match text_completion {
-            None => ServedAs::Pooled,
-            Some(facts) if facts.is_completion_only => ServedAs::CompletionOnly,
-            Some(_) => ServedAs::Chat,
-        };
-        let context_follows_the_machine = when_loaded_again.context_follows_the_machine();
-        let sized = |settings: &ServeSettings| {
-            self.sized_settings(settings, &header, companions, served_as)
-                .map_err(unreadable)
-        };
-        let (settings, when_loaded_again) = (&sized(settings)?, &sized(when_loaded_again)?);
-        let load_settings = LoadSettings::of(settings, self.weight_reading());
-        let (estimated_bytes, prefix_store_megabytes, cache, drafter) = if pooled {
-            let bytes = pooled_estimate(&load_settings, &header).map_err(unreadable)?;
-            (bytes, 0, None, None)
-        } else {
-            let mut cache = load_settings
-                .outlook(&header, companions, self.runtime.budget_bytes())
-                .map_err(unreadable)?;
-            cache.loaded = report;
-            let load_at = |precision| {
-                let reservation = load_settings.chat_reservation(&header, companions, precision)?;
-                let megabytes = prefix_store_megabytes_for(
-                    settings.prefix_store_megabytes,
-                    reservation.state_bytes,
-                    self.runtime.budget_bytes(),
-                    reservation.kept(),
+        catalogue: Vec<(String, BundleSummary)>,
+        site: &ServeSettings,
+    ) -> Vec<ListedBundle> {
+        let loaded = self.lock_loaded();
+        catalogue
+            .into_iter()
+            .map(|(name, summary)| {
+                let digest = summary.digest;
+                let is_loaded = listed_as_loaded(
+                    bundle_is_loaded(&loaded, &name, digest),
+                    &summary.role,
+                    || self.runtime.board_serves(digest),
                 );
-                let store_bytes = WireEngineSettings::of(settings, megabytes, CacheChoice::FULL)
-                    .prefix_store_bytes();
-                Ok((reservation.peak(store_bytes), megabytes))
-            };
-            if cache.needs.eight_bit_bytes.is_some() {
-                let (bytes, _) = load_at(CachePrecision::EightBit).map_err(unreadable)?;
-                cache.eight_bit_load_bytes = Some(bytes);
-            }
-            let precision = cache.listed_precision();
-            let (bytes, megabytes) = load_at(precision).map_err(unreadable)?;
-            let budget_bytes = self.runtime.budget_bytes();
-            let drafter = StoredDrafter {
-                digest: summary.drafter_digest,
-                room: LoadSettings::of(when_loaded_again, self.weight_reading())
-                    .room_in_the_next_load(&header, companions, budget_bytes)
-                    .map_err(unreadable)?,
-            };
-            (bytes, megabytes, Some(cache), Some(drafter))
-        };
-        let media = match &summary.projector_path {
-            Some(path) => projector_media(path).map_err(|error| ServeError::Estimate {
-                model: name.to_string(),
-                error: anet_explain::errors::MemoryError::from(error),
-            })?,
-            None => Vec::new(),
-        };
-        Ok(ModelInfo {
-            name: name.to_string(),
-            role: summary.role,
-            digest: summary.digest,
-            file_digests: summary.part_digests,
-            version: summary.version,
-            signer: summary.signer,
-            bytes: summary.bytes,
-            estimated_bytes,
-            loaded,
-            media,
-            prefix_store_megabytes,
-            host: ModelHost::Engine,
-            description: Some(description),
-            has_own_tool_format,
-            text_completion,
-            limits: Some(settings.limits()),
-            limits_when_loaded_again: differing(settings.limits(), when_loaded_again.limits()),
-            context_follows_the_machine,
-            cache,
-            drafter,
-        })
+                let held = loaded.get(&name).filter(|_| is_loaded);
+                let when_loaded_again = site.clone().for_model(&name);
+                let settings = match held.and_then(|model| model.info.limits) {
+                    Some(limits) => site.clone().with_limits(limits),
+                    None => when_loaded_again.clone(),
+                };
+                ListedBundle {
+                    report: held.and_then(|model| model.runtime_model.cache()),
+                    name,
+                    summary,
+                    is_loaded,
+                    settings,
+                    when_loaded_again,
+                }
+            })
+            .collect()
     }
 
-    /// `settings` with the context and the answer limit a model is served
-    /// with where the site left them open (specs/0182, RFW-1 and RFW-4).
-    fn sized_settings(
-        &self,
-        settings: &ServeSettings,
-        header: &anet_gguf::GgufHeader,
-        companions: Companions,
-        served_as: ServedAs,
-    ) -> Result<ServeSettings, anet_explain::errors::MemoryError> {
-        let context_tokens = LoadSettings::of(settings, self.weight_reading())
-            .sized_for(header, companions, served_as, self.runtime.budget_bytes())?
-            .context_tokens;
-        Ok(with_context_of(settings, context_tokens))
+    fn lister(&self) -> Lister {
+        Lister {
+            weight_reading: self.weight_reading(),
+            budget_bytes: self.runtime.budget_bytes(),
+            loads_drafters: !self.runtime.runs_in_workers(),
+        }
     }
 
     /// Loads `info` with the limits it is listed with. Where the site left
@@ -1261,8 +1175,12 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             Ok(runtime_model) => return Ok((info, runtime_model)),
             Err(refusal) => refusal,
         };
-        let Some(shortened) = self.settings_beside_others(session, &info, settings, &refusal)?
-        else {
+        let shortened = match self.settings_beside_others(session, &info, settings, &refusal) {
+            // A shorter one cannot be measured beside the others either.
+            Err(error) if error.lacks_room_to_measure().is_some() => None,
+            shortened => shortened?,
+        };
+        let Some(shortened) = shortened else {
             return Err(refusal);
         };
         tracing::warn!(
@@ -1397,6 +1315,19 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         Ok(())
     }
 
+    /// Frees some of what others hold for a load that lacks it.
+    fn free_one(
+        &self,
+        session: &Session,
+        lacking: crate::room::Lacking,
+    ) -> Result<bool, ServeError> {
+        let others = OtherModels {
+            engine: self,
+            session,
+        };
+        crate::room::free_one(lacking, &others)
+    }
+
     fn free_bytes(&self) -> u64 {
         self.runtime
             .budget_bytes()
@@ -1416,15 +1347,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
     ) -> Result<RuntimeModel<R>, ServeError> {
         let outcome = crate::room::load_making_room(
             || self.runtime.load(session, info, settings),
-            |lacking| {
-                crate::room::free_one(
-                    lacking,
-                    &OtherModels {
-                        engine: self,
-                        session,
-                    },
-                )
-            },
+            |lacking| self.free_one(session, lacking),
         );
         match (outcome, &info.cache) {
             (Err(refusal @ ServeError::Budget(_)), Some(cache)) => {
@@ -1643,23 +1566,12 @@ pub(crate) fn tensor_bytes_of(path: &Path) -> Result<u64, anet_gguf::GgufError> 
         .fold(0, |total, tensor| total.saturating_add(tensor.bytes)))
 }
 
-/// What the load of an embedding model or a reranker reserves at its peak:
-/// what it keeps, and the sealed copy it is read from while its tensors are
-/// repacked.
+/// What the load of an embedding model or a reranker reserves at its peak.
 fn pooled_estimate(
     settings: &LoadSettings,
     header: &anet_gguf::GgufHeader,
 ) -> Result<u64, anet_explain::errors::MemoryError> {
-    let estimate = settings.estimate_pooled(header)?;
-    let reads_a_copy = matches!(settings.device, ServeDevice::Cpu)
-        && anet_trust::MODEL_FILES_ARE_SEALED_COPIES
-        && estimate.model.repack > 0;
-    let copy_bytes = if reads_a_copy {
-        header.data_offset.saturating_add(header.data_size)
-    } else {
-        0
-    };
-    Ok(estimate.kept_reservation().saturating_add(copy_bytes))
+    Ok(settings.pooled_reservation(header)?.peak(0))
 }
 
 /// The listing of a bundle whose entry runs on the card, reserving twice the entry.
@@ -1674,7 +1586,7 @@ fn board_model_info(name: &str, summary: BundleSummary, loaded: bool) -> ModelIn
         version: summary.version,
         signer: summary.signer,
         bytes: summary.bytes,
-        estimated_bytes: 0,
+        estimated_bytes: Some(0),
         loaded,
         media: Vec::new(),
         prefix_store_megabytes: 0,
@@ -1704,7 +1616,7 @@ pub(crate) fn card_listing(
         version: summary.version,
         signer: summary.signer,
         bytes: summary.bytes,
-        estimated_bytes: summary.bytes.saturating_mul(2),
+        estimated_bytes: Some(summary.bytes.saturating_mul(2)),
         loaded,
         media,
         prefix_store_megabytes: 0,
@@ -1744,7 +1656,7 @@ fn language_model_info(
         version: summary.version,
         signer: summary.signer,
         bytes: summary.bytes,
-        estimated_bytes,
+        estimated_bytes: Some(estimated_bytes),
         loaded,
         media: Vec::new(),
         prefix_store_megabytes: 0,
@@ -1834,36 +1746,12 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             // request that needs the table is to wait for.
             anet_explain::memory::gpu_traits();
         }
-        let loaded = self.lock_loaded();
-        let mut models = Vec::new();
-        for (name, summary) in self.catalogue(session)? {
-            let digest = summary.digest;
-            let is_loaded = listed_as_loaded(
-                bundle_is_loaded(&loaded, &name, digest),
-                &summary.role,
-                || self.runtime.board_serves(digest),
-            );
-            let loaded_limits = loaded
-                .get(&name)
-                .filter(|_| is_loaded)
-                .and_then(|model| model.info.limits);
-            let report = loaded
-                .get(&name)
-                .filter(|_| is_loaded)
-                .and_then(|model| model.runtime_model.cache());
-            let when_loaded_again = site.clone().for_model(&name);
-            let settings = match loaded_limits {
-                Some(limits) => site.clone().with_limits(limits),
-                None => when_loaded_again.clone(),
-            };
-            let info = self.info_of(
-                &name,
-                summary,
-                is_loaded,
-                report,
-                &settings,
-                &when_loaded_again,
-            );
+        let entries = self.listed_bundles(self.catalogue(session)?, &site);
+        let mut models = Vec::with_capacity(entries.len());
+        for (entry, info) in self
+            .lister()
+            .infos(&self.figures, entries, LISTING_PATIENCE)
+        {
             match info {
                 Ok(info) => models.push(info),
                 Err(
@@ -1871,7 +1759,12 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
                     | ServeError::CompiledModel { .. }
                     | ServeError::WorkerModel { .. }),
                 ) => {
-                    tracing::warn!(model = %name, bundle = %digest, %error, "model left out of the list");
+                    tracing::warn!(
+                        model = %entry.name,
+                        bundle = %entry.summary.digest,
+                        %error,
+                        "model left out of the list"
+                    );
                 }
                 Err(error) => return Err(error),
             }
@@ -1890,7 +1783,12 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             return Ok(info);
         }
         let settings = self.access.settings().serve.for_model(name);
-        let info = self.resolve(session, name, &settings)?;
+        // Where the memory is full, measuring the model needs room as its
+        // load does.
+        let info = crate::room::load_making_room(
+            || self.resolve(session, name, &settings),
+            |lacking| self.free_one(session, lacking),
+        )?;
         let loaded = self
             .unload_down_to_room_for_one_more(session, &settings)
             .and_then(|()| self.load_as_listed_or_shorter(session, info, &settings));
@@ -1939,6 +1837,17 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
 
     fn weight_reading(&self) -> WeightReading {
         WeightReading::of_runtime(self.runtime.reads_verified_chunks())
+    }
+
+    fn measure_stored_models(&self) -> Result<(), ServeError> {
+        let site = self.access.settings().serve;
+        let mut catalogue: Vec<_> = served_versions(self.store.stored_bundles()?)
+            .into_iter()
+            .collect();
+        catalogue.sort_by(|a, b| a.0.cmp(&b.0));
+        let entries = self.listed_bundles(catalogue, &site);
+        self.figures.ask(self.lister(), entries);
+        Ok(())
     }
 
     fn drafting(&self, session: &Session) -> BTreeMap<String, ModelDrafting> {
@@ -2331,7 +2240,7 @@ mod tests {
             version,
             signer: "test".to_string(),
             bytes: 0,
-            estimated_bytes: 0,
+            estimated_bytes: Some(0),
             loaded: true,
             media: Vec::new(),
             prefix_store_megabytes: 0,

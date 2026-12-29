@@ -2,7 +2,7 @@
 //! that is published in raw pieces is checked piece by piece (specs/0161;
 //! specs/0178, WPM-10, WPM-11).
 
-use crate::fetch::{HeaderLook, RangeSource, is_interruption};
+use crate::fetch::{RangeSource, is_interruption};
 use crate::https::IDLE_TIMEOUT;
 use crate::{PinnedFile, Progress, PullError};
 use anet_gguf::GgufHeader;
@@ -228,12 +228,10 @@ impl<'files> Unfinished<'files> {
     pub(crate) async fn complete<Source: RangeSource>(
         &mut self,
         source: &Source,
-        mut look: HeaderLook<'_>,
         progress: &mut dyn Progress,
     ) -> Result<GgufHeader, PullError> {
         progress.advanced(self.received, self.target.size);
-        look.when_due(self, self.target.size).await?;
-        self.receive_all(source, &mut look, progress).await?;
+        self.receive_all(source, progress).await?;
         self.file
             .sync_all()
             .await
@@ -244,9 +242,7 @@ impl<'files> Unfinished<'files> {
                 actual: self.digest(),
             });
         }
-        let header = self.read_header(self.target.size).await?;
-        look.ask(&header)?;
-        Ok(header)
+        self.read_header(self.target.size).await
     }
 
     /// Receives until the file has its size, opening the connection again
@@ -256,14 +252,13 @@ impl<'files> Unfinished<'files> {
     async fn receive_all<Source: RangeSource>(
         &mut self,
         source: &Source,
-        look: &mut HeaderLook<'_>,
         progress: &mut dyn Progress,
     ) -> Result<(), PullError> {
         let mut idle_attempts = 0;
         let mut brought_bytes = false;
         while self.received < self.target.size {
             let before = self.received;
-            let received = self.receive_piece(source, look, progress).await;
+            let received = self.receive_piece(source, progress).await;
             if self.received != before {
                 brought_bytes = true;
                 idle_attempts = 0;
@@ -288,10 +283,9 @@ impl<'files> Unfinished<'files> {
     async fn receive_piece<Source: RangeSource>(
         &mut self,
         source: &Source,
-        look: &mut HeaderLook<'_>,
         progress: &mut dyn Progress,
     ) -> Result<(), PullError> {
-        let received = match self.receive(source, look, progress).await {
+        let received = match self.receive(source, progress).await {
             Ok(()) if self.received == self.piece_ends_at() => self.finish_piece(),
             Ok(()) => Err(PullError::Size {
                 expected: self.pinned().size,
@@ -318,7 +312,6 @@ impl<'files> Unfinished<'files> {
     async fn receive<Source: RangeSource>(
         &mut self,
         source: &Source,
-        look: &mut HeaderLook<'_>,
         progress: &mut dyn Progress,
     ) -> Result<(), PullError> {
         let pinned = self.pinned();
@@ -363,13 +356,8 @@ impl<'files> Unfinished<'files> {
                 .map_err(|source| self.io_error(source))?;
             self.count(data);
             progress.advanced(self.received, self.target.size);
-            look.when_due(self, self.target.size).await?;
         }
         self.flush().await
-    }
-
-    pub(crate) fn is_in_the_first_of_several(&self) -> bool {
-        self.target.pieces.len() > 1 && self.piece.starts_at == 0
     }
 
     /// Reads the header from the start of the file and returns to its end.

@@ -3,15 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::ContextSettings;
+use anet_gguf::HeaderFile;
 
-/// The start of one of a model's files, up to its weights at least.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct HeaderPart {
-    pub bytes: Vec<u8>,
-    /// The size of the whole file.
-    pub file_bytes: u64,
-}
+use crate::memory::ContextLayout;
 
 /// Where a model's weights go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -27,25 +21,36 @@ pub enum WeightsPlace {
 }
 
 /// A model by the headers of its files, one per split part in order.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MeasuredModel {
-    pub parts: Vec<HeaderPart>,
+    pub files: Vec<HeaderFile>,
     pub place: WeightsPlace,
 }
 
 /// A context, and the one a drafter has beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ContextPair {
-    pub target: ContextSettings,
+    pub target: ContextLayout,
     /// Only where the question names a drafter.
-    pub drafter: Option<ContextSettings>,
+    pub drafter: Option<ContextLayout>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+impl ContextPair {
+    pub fn alone(target: ContextLayout) -> Self {
+        Self {
+            target,
+            drafter: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Question {
     pub model: MeasuredModel,
     pub drafter: Option<MeasuredModel>,
     pub contexts: Vec<ContextPair>,
+    /// The most threads a step is computed with.
+    pub threads: u32,
 }
 
 /// Bytes by where they lie.
@@ -106,8 +111,11 @@ pub struct MeasuredContext {
     pub compute: Sides,
     /// In host memory, for the rows a step may ask for.
     pub output: u64,
-    /// What the processor's back ends keep beside the buffers.
+    /// What the processor's back ends keep to compute in.
     pub work: u64,
+    /// What the runtime holds for the context beside these: its plan of the
+    /// graphs above all.
+    pub beside_buffers: u64,
     /// The window of the layers that keep only its cells, and 0 where no
     /// layer does.
     pub window_tokens: u32,
@@ -116,11 +124,22 @@ pub struct MeasuredContext {
 }
 
 impl MeasuredContext {
+    /// Every cache, recurrent states included.
+    pub fn all_caches(&self) -> u64 {
+        self.cache.total().saturating_add(self.state.total())
+    }
+
     pub fn total(&self) -> u64 {
         [self.cache, self.state, self.compute]
             .iter()
             .map(Sides::total)
-            .fold(self.output.saturating_add(self.work), u64::saturating_add)
+            .fold(self.in_host_beside_the_sides(), u64::saturating_add)
+    }
+
+    fn in_host_beside_the_sides(&self) -> u64 {
+        self.output
+            .saturating_add(self.work)
+            .saturating_add(self.beside_buffers)
     }
 
     /// What lies in the memory of a card.
@@ -157,6 +176,11 @@ pub enum MeasureError {
     NoContext,
     #[error("a drafter's context was asked for without a drafter")]
     NoDrafter,
+    #[error("the engine's memory has no room to measure it now: {reason}")]
+    NoRoom { needed_bytes: u64, reason: String },
+    /// Only for a caller that asked for what is known.
+    #[error("it is not measured yet")]
+    NotYet,
     #[error("the measuring process could not be used: {0}")]
     Process(String),
     #[error("the measuring process ended without an answer: {0}")]

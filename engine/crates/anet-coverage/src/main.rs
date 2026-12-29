@@ -104,7 +104,6 @@ struct MemoryRecord {
     /// The CPU features the pinned the runtime was built with, which choose
     /// the repack set.
     repack_cpu: String,
-    repacked_tensors: u32,
     estimated_weights_bytes: u64,
     estimated_repack_bytes: u64,
     estimated_kv_bytes: u64,
@@ -125,18 +124,16 @@ struct MemoryRecord {
 
 /// The mixture-of-experts facts of a file, read from its header
 /// (specs/0126, MOE-1). Expert bytes count each expert weight with its bias
-/// and scale tensors; the repacked bytes are the CPU copies of the expert
-/// weights under the record's repack setting.
+/// and scale tensors.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ExpertRecord {
     expert_count: u32,
     experts_used: u32,
     expert_weight_bytes: u64,
     other_weight_bytes: u64,
-    expert_repack_bytes: u64,
 }
 
-fn expert_record(file: &Path, repack: bool) -> Result<Option<ExpertRecord>, String> {
+fn expert_record(file: &Path) -> Result<Option<ExpertRecord>, String> {
     let header = anet_gguf::read(file).map_err(|error| error.to_string())?;
     let Some(layout) =
         anet_gguf::experts::expert_layout(&header).map_err(|error| error.to_string())?
@@ -151,20 +148,11 @@ fn expert_record(file: &Path, repack: bool) -> Result<Option<ExpertRecord>, Stri
     let total = |tensors: &[anet_gguf::TensorInfo]| tensors.iter().map(|tensor| tensor.bytes).sum();
     let expert_weight_bytes = total(&expert_tensors);
     let other_weight_bytes = total(&other_tensors);
-    let experts_only = anet_gguf::GgufHeader {
-        tensors: expert_tensors,
-        ..header
-    };
-    let expert_repack_bytes =
-        anet_explain::memory::model_memory(&experts_only, &RepackCpu::of_build(), repack)
-            .map_err(|error| error.to_string())?
-            .repack;
     Ok(Some(ExpertRecord {
         expert_count: layout.count,
         experts_used: layout.used,
         expert_weight_bytes,
         other_weight_bytes,
-        expert_repack_bytes,
     }))
 }
 
@@ -172,12 +160,11 @@ fn experts_cell(record: &Record) -> String {
     match &record.experts {
         None => "none".to_string(),
         Some(experts) => format!(
-            "{} of {}; experts {} MiB, rest {} MiB, repacked {} MiB",
+            "{} of {}; experts {} MiB, rest {} MiB",
             experts.experts_used,
             experts.expert_count,
             experts.expert_weight_bytes >> 20,
-            experts.other_weight_bytes >> 20,
-            experts.expert_repack_bytes >> 20
+            experts.other_weight_bytes >> 20
         ),
     }
 }
@@ -487,7 +474,7 @@ fn cover(file: &Path, options: &Options) -> Record {
         audio: None,
         checks: Vec::new(),
     };
-    match expert_record(file, options.repack) {
+    match expert_record(file) {
         Ok(experts) => record.experts = experts,
         Err(error) => record.checks.push(Check {
             name: "expert facts read".to_string(),
@@ -727,19 +714,18 @@ fn check_memory_estimate(
     let context = model
         .context_memory(n_ctx)
         .map_err(|error| format!("estimate: {error}"))?;
-    let reservation = model_memory.reservation() + context.reservation();
+    let reservation = model_memory.kept_reservation() + context.reservation();
     let lm_total = logged.mapped + logged.repack + logged.kv + logged.compute;
     record.memory = Some(MemoryRecord {
         repack_enabled: options.repack,
         repack_cpu: format!("{:?}", RepackCpu::of_build()),
-        repacked_tensors: model_memory.repacked_tensors,
         estimated_weights_bytes: model_memory.weights,
-        estimated_repack_bytes: model_memory.repack,
+        estimated_repack_bytes: model_memory.repacked,
         estimated_kv_bytes: context.kv,
         estimated_recurrent_bytes: context.recurrent,
         estimated_compute_bytes: context.compute,
         estimated_output_bytes: context.output,
-        model_reservation_bytes: model_memory.reservation(),
+        model_reservation_bytes: model_memory.kept_reservation(),
         context_reservation_bytes: context.reservation(),
         lm_model_size_bytes: model.tensor_bytes(),
         lm_mapped_bytes: logged.mapped,
@@ -770,10 +756,10 @@ fn check_memory_estimate(
     );
     check(
         "repack matches the runtime",
-        within_rounding(model_memory.repack, logged.repack),
+        within_rounding(model_memory.repacked, logged.repack),
         format!(
-            "estimated {} bytes over {} tensors, the runtime logged {}",
-            model_memory.repack, model_memory.repacked_tensors, logged.repack
+            "measured {} bytes, the runtime logged {}",
+            model_memory.repacked, logged.repack
         ),
     );
     check(

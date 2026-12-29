@@ -110,6 +110,7 @@ impl Site {
             threads: NonZeroU32::new(1).unwrap(),
             tasks: Vec::new(),
             worker: None,
+            measuring: None,
             network: None,
             local_api,
             console: None,

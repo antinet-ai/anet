@@ -50,7 +50,6 @@ async fn a_real_model_is_pulled_and_checked() {
         &client,
         &pinned,
         staging.path(),
-        &|_, _| Ok(()),
         &mut progress,
     )
     .await
@@ -79,7 +78,6 @@ async fn a_real_model_is_pulled_and_checked() {
         &client,
         &wrong,
         staging.path(),
-        &|_, _| Ok(()),
         &mut progress,
     )
     .await

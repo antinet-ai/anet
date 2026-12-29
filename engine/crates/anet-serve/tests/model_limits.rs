@@ -38,15 +38,7 @@ async fn as_person(running: &Running, name: &str) -> Connection {
 }
 
 async fn details(connection: &mut Connection, model: &str) -> Value {
-    let (status, listed) = connection.request("GET", "/v1/models", None).await;
-    assert_eq!(status, 200, "{listed}");
-    listed["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|listed| listed["id"] == model)
-        .cloned()
-        .unwrap_or_else(|| panic!("{model} is listed in {listed}"))
+    connection.listed_with_figures(model).await
 }
 
 fn limits(context: u32, output: u32, messages: u32, tools: u32) -> Value {

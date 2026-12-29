@@ -152,6 +152,7 @@ pub fn merge_split_parts(mut headers: Vec<GgufHeader>) -> Result<GgufHeader, Spl
         }
         merged.data_size += part.data_size;
         merged.tensors.extend(part.tensors);
+        merged.files.extend(part.files);
     }
     let found = merged.tensors.len() as u64;
     if found != tensor_count {
@@ -232,6 +233,7 @@ mod tests {
                 .collect(),
             data_offset: 64,
             data_size: 16 * tensors.len() as u64,
+            files: Vec::new(),
         }
     }
 

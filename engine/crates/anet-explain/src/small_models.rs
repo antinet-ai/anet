@@ -170,19 +170,23 @@ impl SmallModel {
     }
 
     fn attention(&mut self, layer: u32, heads: u64) {
+        self.attention_with_heads_of(layer, heads, HEAD);
+    }
+
+    fn attention_with_heads_of(&mut self, layer: u32, heads: u64, head: u64) {
         for part in ["attn_q", "attn_k", "attn_v"] {
             let heads = if part == "attn_q" { heads } else { 1 };
             self.matrix(
                 &format!("blk.{layer}.{part}.weight"),
-                &[EMBEDDING, HEAD * heads],
+                &[EMBEDDING, head * heads],
             );
         }
         self.matrix(
             &format!("blk.{layer}.attn_output.weight"),
-            &[HEAD * heads, EMBEDDING],
+            &[head * heads, EMBEDDING],
         );
-        self.norm(&format!("blk.{layer}.attn_q_norm.weight"), HEAD);
-        self.norm(&format!("blk.{layer}.attn_k_norm.weight"), HEAD);
+        self.norm(&format!("blk.{layer}.attn_q_norm.weight"), head);
+        self.norm(&format!("blk.{layer}.attn_k_norm.weight"), head);
     }
 
     fn feed_forward(&mut self, layer: u32) {
@@ -394,13 +398,17 @@ impl SmallModel {
     }
 
     fn with_full_layers_and_tokens(further: &[(&str, i32)]) -> Self {
+        Self::with_full_layers_and_heads_of(HEAD, further)
+    }
+
+    fn with_full_layers_and_heads_of(head: u64, further: &[(&str, i32)]) -> Self {
         const HEADS: u64 = 2;
         let mut model = Self::with_further_tokens("qwen3", further);
         for (name, value) in [
             ("attention.head_count", HEADS as u32),
             ("attention.head_count_kv", 1),
-            ("attention.key_length", HEAD as u32),
-            ("attention.value_length", HEAD as u32),
+            ("attention.key_length", head as u32),
+            ("attention.value_length", head as u32),
         ] {
             model
                 .values
@@ -408,7 +416,7 @@ impl SmallModel {
         }
         for layer in 0..LAYERS {
             model.norm(&format!("blk.{layer}.attn_norm.weight"), EMBEDDING);
-            model.attention(layer, HEADS);
+            model.attention_with_heads_of(layer, HEADS, head);
             model.feed_forward(layer);
         }
         model.norm("output_norm.weight", EMBEDDING);
@@ -668,6 +676,11 @@ pub fn header_with_tokenizer(tokenizer: &str) -> GgufHeader {
         }
     }
     model.header()
+}
+
+/// The header of a model with full layers whose heads hold `head` values.
+pub fn header_with_heads_of(head: u64) -> GgufHeader {
+    SmallModel::with_full_layers_and_heads_of(head, &[]).header()
 }
 
 pub fn header_of_architecture(architecture: &str) -> GgufHeader {

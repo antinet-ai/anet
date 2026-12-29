@@ -1,6 +1,7 @@
 //! The ordinary drafter by itself, on a small model with random weights
 //! (specs/0174, DRM-7, DRM-11 and DRM-41).
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use super::*;
@@ -13,9 +14,14 @@ const LONGEST_DRAFT: u32 = 4;
 const NEAR_TIE: f32 = 0.01;
 
 fn drafter_for(model: &Arc<Model>, sequences: u32, target_vocabulary: i32) -> OrdinaryDrafter<'_> {
-    let shape = ModelShape::from_header(&headers().dense).expect("its shape");
+    let shape = ModelShape::of(
+        &headers().dense,
+        crate::measure::WeightsPlace::Cpu { repack: true },
+    )
+    .expect("its shape");
     let settings = OrdinaryDrafterSettings {
         layout: crate::memory::ContextLayout {
+            batch: ORDINARY_BATCH,
             micro_batch: 128,
             window_cells: crate::memory::WindowCells::WholeContext,
             ..crate::memory::ContextLayout::chat(

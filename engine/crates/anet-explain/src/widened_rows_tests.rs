@@ -4,8 +4,8 @@
 
 use super::expert_rows_tests::{
     expert_multiply, largest_difference_of, logits_in_one_step_and_token_by_token, most_likely,
-    CpuBackend, NumberSource, RepackedExperts, EXPERTS, EXPERTS_USED, INPUT_WIDTH, OUTPUT_WIDTH,
-    STEP_MEMORY_BYTES, WEIGHT_TYPES,
+    name_of, CpuBackend, NumberSource, RepackedExperts, EXPERTS, EXPERTS_USED, INPUT_WIDTH,
+    OUTPUT_WIDTH, STEP_MEMORY_BYTES, WEIGHT_TYPES,
 };
 use anet_lm_sys as runtime;
 
@@ -79,10 +79,11 @@ fn dense_rows_side_by_side_equal_rows_multiplied_alone() {
         return;
     };
     let mut types_checked = 0;
-    for (weight_type, estimator_type) in WEIGHT_TYPES {
+    for weight_type in WEIGHT_TYPES {
+        let name = name_of(weight_type);
         let weights = RepackedExperts::of_type(buffer_type, weight_type, 1, &mut numbers);
         let Some(weights) = weights else {
-            println!("{estimator_type:?}: this build has no kernel for it");
+            println!("{name}: this build has no kernel for it");
             continue;
         };
         for rows in [2, 3, 4, 5, 7, 8, 13] {
@@ -98,11 +99,11 @@ fn dense_rows_side_by_side_equal_rows_multiplied_alone() {
                 let distance = relative_distance(&alone, side_by_side);
                 assert!(
                     distance <= LARGEST_RELATIVE_DISTANCE_EXACT,
-                    "{estimator_type:?}, row {row} of {rows} is {distance} of its length away"
+                    "{name}, row {row} of {rows} is {distance} of its length away"
                 );
                 largest = largest.max(distance);
             }
-            println!("{estimator_type:?}, {rows} rows: at most {largest:e} of its length away");
+            println!("{name}, {rows} rows: at most {largest:e} of its length away");
         }
         types_checked += 1;
     }

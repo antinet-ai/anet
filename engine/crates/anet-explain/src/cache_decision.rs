@@ -7,12 +7,12 @@ use std::num::NonZeroU32;
 use anet_trust::CachePrecisionSetting;
 
 use crate::errors::{LoadModelError, MemoryError};
-use crate::llm::{self, ComputeDevice, FlashAttention, ModelFiles};
+use crate::llm::{self, ComputeDevice, ModelFiles};
 use crate::memory::precision::{
     choose_among, need_for_full_precision, MeasuredKind, CPU_BACKEND, MEASURED_KINDS,
 };
 use crate::memory::{
-    self, CacheChoice, CachePrecision, ContextUse, CpuLoad, LoadReservation, PrecisionReason,
+    CacheChoice, CachePrecision, ContextUse, CpuLoad, LoadReservation, PrecisionReason,
     ServingContext,
 };
 
@@ -37,14 +37,13 @@ impl CacheRequest {
             context_use: ContextUse::Chat {
                 sequences: self.sequences,
                 precision,
+                draft_tokens: self.draft_tokens,
             },
         }
     }
 
     pub fn peak(&self, reservation: LoadReservation) -> u64 {
-        reservation
-            .with_drafts(self.draft_tokens)
-            .peak(self.site_prefix_store_bytes)
+        reservation.peak(self.site_prefix_store_bytes)
     }
 
     fn fits_the_budget(&self, reservation: LoadReservation) -> bool {
@@ -76,15 +75,22 @@ impl CacheNeeds {
 }
 
 pub fn needs_on_cpu(load: &CpuLoad, request: &CacheRequest) -> Result<CacheNeeds, MemoryError> {
-    let peak = |precision| -> Result<u64, MemoryError> {
-        Ok(request.peak(load.reservation(request.serving_context(precision))?))
-    };
+    let mut precisions = vec![CachePrecision::Full];
+    if need_for_full_on_cpu(load)?.is_none() {
+        precisions.push(CachePrecision::EightBit);
+    }
+    let servings: Vec<ServingContext> = precisions
+        .into_iter()
+        .map(|precision| request.serving_context(precision))
+        .collect();
+    let peaks: Vec<u64> = load
+        .reservations(&servings)?
+        .into_iter()
+        .map(|reservation| request.peak(reservation))
+        .collect();
     Ok(CacheNeeds {
-        full_bytes: peak(CachePrecision::Full)?,
-        eight_bit_bytes: match need_for_full_on_cpu(load) {
-            Some(_) => None,
-            None => Some(peak(CachePrecision::EightBit)?),
-        },
+        full_bytes: peaks[0],
+        eight_bit_bytes: peaks.get(1).copied(),
     })
 }
 
@@ -116,7 +122,7 @@ pub fn fits_in_eight_bits(
 }
 
 /// What keeps a chat model in full precision on the CPU, if anything does.
-pub fn need_for_full_on_cpu(load: &CpuLoad) -> Option<PrecisionReason> {
+pub fn need_for_full_on_cpu(load: &CpuLoad) -> Result<Option<PrecisionReason>, MemoryError> {
     need_for_full_precision(&load.shape, Some(CPU_BACKEND))
 }
 
@@ -133,7 +139,7 @@ fn decide_on_cpu_among(
         measured,
         request.setting,
         load.kind(),
-        need_for_full_on_cpu(load),
+        need_for_full_on_cpu(load)?,
         |precision| {
             let reservation = load.reservation(request.serving_context(precision))?;
             Ok(request.fits_the_budget(reservation))
@@ -156,64 +162,20 @@ pub fn decide_cache(
     }
 }
 
-/// Refuses a load whose weights and cache together are more than the card
-/// has free, before a weight is read (KVC-8).
-pub fn check_card(
-    files: &dyn ModelFiles,
-    request: &CacheRequest,
-    precision: CachePrecision,
-) -> Result<(), LoadModelError> {
-    let serving = request.serving_context(precision);
-    match card_shortfall(&llm::plan_on_card(files, serving)?, serving)? {
-        Some(shortfall) => Err(shortfall.into()),
-        None => Ok(()),
-    }
-}
-
-fn card_shortfall(
-    plan: &llm::GpuPlan,
-    serving: ServingContext,
-) -> Result<Option<MemoryError>, MemoryError> {
-    let context =
-        memory::plan_serving_context(&plan.shape, serving, FlashAttention::ChosenByRuntime)?;
-    let needed = plan
-        .card_weight_bytes
-        .saturating_add(context.memory.cache());
-    Ok(
-        (needed > plan.card_free_bytes).then_some(MemoryError::InsufficientGpuMemory {
-            required_gb: needed as f64 / 1e9,
-            available_gb: plan.card_free_bytes as f64 / 1e9,
-        }),
-    )
-}
-
-/// Whether a load that would be planned as `planned` passes the checks of
-/// the card and the budget.
+/// Whether a load that would hold `planned` passes the checks of the card
+/// and the budget.
 pub(crate) fn fits_on_gpu(
-    planned: Result<llm::GpuPlan, LoadModelError>,
+    planned: Result<LoadReservation, LoadModelError>,
     request: &CacheRequest,
-    precision: CachePrecision,
 ) -> Result<bool, LoadModelError> {
-    let plan = match planned {
-        Ok(plan) => plan,
+    match planned {
+        Ok(reservation) => Ok(request.fits_the_budget(reservation)),
         Err(LoadModelError::Memory(
             MemoryError::InsufficientGpuMemory { .. }
             | MemoryError::CardTooSmallForNonExperts { .. },
-        )) => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    let serving = request.serving_context(precision);
-    if card_shortfall(&plan, serving)?.is_some() {
-        return Ok(false);
+        )) => Ok(false),
+        Err(error) => Err(error),
     }
-    let reservation = LoadReservation::of(
-        &plan.shape,
-        plan.model_bytes,
-        plan.kept_model_bytes,
-        serving,
-        FlashAttention::ChosenByRuntime,
-    )?;
-    Ok(request.fits_the_budget(reservation))
 }
 
 #[cfg(test)]

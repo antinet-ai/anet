@@ -241,8 +241,7 @@ fn check_file(
             let companions = Companions {
                 projector_tensor_bytes: Some(projector.tensor_bytes),
             };
-            load.check_fit(&header, 0, companions, false, budget_bytes)
-                .map_err(refused)
+            pull_check::check_fits(load, &header, companions, false, budget_bytes)
         }
     }
 }

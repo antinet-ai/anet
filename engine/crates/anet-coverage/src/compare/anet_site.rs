@@ -146,6 +146,7 @@ pub fn serve(options: &AnetSiteOptions) -> Result<(), CompareError> {
         threads: options.threads,
         tasks: TaskRegistry::new(),
         worker: None,
+        measuring: None,
         network: None,
         local_api: None,
         console: None,

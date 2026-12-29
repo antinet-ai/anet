@@ -1,17 +1,24 @@
 use super::*;
-use crate::memory::{model_memory, CpuWeights, ModelShape, RepackCpu, WeightFiles, WindowCells};
+use crate::measure::WeightsPlace;
+use crate::memory::{
+    context_memory, plan_serving_context, ContextLayout, CpuWeights, ModelShape, WeightFiles,
+    WindowCells,
+};
+use crate::llm::FlashAttention;
 use crate::small_models;
+
+const ON_THE_PROCESSOR: WeightsPlace = WeightsPlace::Cpu { repack: true };
 
 const CONTEXT: u32 = 16_384;
 const PROJECTOR_BYTES: u64 = 30 << 20;
 
 fn cpu_load(header: &anet_gguf::GgufHeader, projector: Option<u64>) -> CpuLoad {
-    let estimate = model_memory(header, &RepackCpu::of_build(), true).unwrap();
+    let shape = ModelShape::of(header, ON_THE_PROCESSOR).unwrap();
     CpuLoad {
-        shape: ModelShape::from_header(header).unwrap(),
         has_experts: anet_gguf::experts::expert_layout(header).unwrap().is_some(),
-        weights: CpuWeights::of(&estimate, WeightFiles::InPlace),
+        weights: CpuWeights::of(&shape.model_memory(), WeightFiles::InPlace),
         projector_tensor_bytes: projector,
+        shape,
     }
 }
 
@@ -58,6 +65,16 @@ fn a_cpu_load_changes_precision_at_the_edge_of_the_budget() {
             let full = peak(&load, CachePrecision::Full);
             let eight_bit = peak(&load, CachePrecision::EightBit);
             let case = format!("{} {projector:?}", load.shape.architecture);
+            // The hybrid's cache is so small that the tables which rotate its
+            // cells and the longer graphs take more than eight bits save.
+            if load.kind().attention == crate::memory::precision::AttentionKind::Hybrid {
+                assert_eq!(
+                    decided(full - 1),
+                    CacheChoice::full(PrecisionReason::FitsInNeither),
+                    "{case}"
+                );
+                continue;
+            }
             assert!(eight_bit < full, "{case}: {eight_bit} {full}");
             for (budget, expected) in [
                 (full, CacheChoice::full(PrecisionReason::FitsInFull)),
@@ -86,60 +103,39 @@ fn a_cpu_load_changes_precision_at_the_edge_of_the_budget() {
     }
 }
 
-/// KVC-8 (b): the cache has to fit what the card has free beside the
-/// weights, and a placement the card has no room for counts as not fitting.
+/// KVC-8 (b): a load the card has no room for does not fit, and neither
+/// does one the budget has no room for.
 #[test]
-fn a_card_one_byte_too_small_does_not_fit() {
-    let shape = ModelShape::from_header(&small_models::headers().dense).unwrap();
-    let request = request(CachePrecisionSetting::Automatic, u64::MAX);
-    let cache = |precision| {
-        memory::plan_serving_context(
-            &shape,
-            request.serving_context(precision),
-            FlashAttention::ChosenByRuntime,
-        )
-        .unwrap()
-        .memory
-        .cache()
+fn a_load_the_card_or_the_budget_refuses_does_not_fit() {
+    let shape = ModelShape::of(&small_models::headers().dense, ON_THE_PROCESSOR).unwrap();
+    let asked = |budget_bytes| request(CachePrecisionSetting::Automatic, budget_bytes);
+    let context =
+        plan_serving_context(&shape, asked(0).serving_context(CachePrecision::Full)).unwrap();
+    let planned = LoadReservation::of(1 << 20, 1 << 20, &context);
+    let needed = asked(0).peak(planned);
+    assert!(fits_on_gpu(Ok(planned), &asked(needed)).unwrap());
+    assert!(!fits_on_gpu(Ok(planned), &asked(needed - 1)).unwrap());
+    let refused = MemoryError::InsufficientGpuMemory {
+        required_gb: 2.0,
+        available_gb: 1.0,
     };
-    const WEIGHTS: u64 = 1 << 20;
-    let fits = |card_free_bytes, precision| {
-        let plan = llm::GpuPlan {
-            shape: shape.clone(),
-            model_bytes: WEIGHTS,
-            kept_model_bytes: WEIGHTS,
-            card_weight_bytes: WEIGHTS,
-            card_free_bytes,
-        };
-        fits_on_gpu(Ok(plan), &request, precision).unwrap()
-    };
-    for precision in [CachePrecision::Full, CachePrecision::EightBit] {
-        let needed = WEIGHTS + cache(precision);
-        assert!(fits(needed, precision));
-        assert!(!fits(needed - 1, precision));
-    }
-    assert!(fits(
-        WEIGHTS + cache(CachePrecision::Full) - 1,
-        CachePrecision::EightBit
-    ));
+    assert!(!fits_on_gpu(Err(refused.into()), &asked(u64::MAX)).unwrap());
+    assert!(fits_on_gpu(Err(MemoryError::NoGpuDevice.into()), &asked(u64::MAX)).is_err());
 }
 
 /// The layout the decision is made for is the one the context is made with.
 #[test]
 fn the_decision_plans_the_window_layers_for_their_window() {
-    let shape = ModelShape::from_header(&small_models::headers().window).unwrap();
+    let shape = ModelShape::of(&small_models::headers().window, ON_THE_PROCESSOR).unwrap();
     let request = request(CachePrecisionSetting::Automatic, u64::MAX);
-    let planned = memory::plan_serving_context(
-        &shape,
-        request.serving_context(CachePrecision::EightBit),
-        FlashAttention::On,
-    )
-    .unwrap();
-    let layout = memory::ContextLayout::chat(CONTEXT, NonZeroU32::MIN, FlashAttention::On)
-        .with_precision(CachePrecision::EightBit);
+    let planned =
+        plan_serving_context(&shape, request.serving_context(CachePrecision::EightBit)).unwrap();
+    let layout = ContextLayout::chat(CONTEXT, NonZeroU32::MIN, FlashAttention::On)
+        .with_precision(CachePrecision::EightBit)
+        .with_drafts(request.draft_tokens, 0);
     assert_eq!(layout.window_cells, WindowCells::WindowOnly);
     assert_eq!(
         planned.memory,
-        memory::context_memory(&shape, &layout).unwrap()
+        context_memory(&shape, &layout).unwrap()
     );
 }

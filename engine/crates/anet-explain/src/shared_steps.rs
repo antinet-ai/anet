@@ -5,10 +5,9 @@
 use std::num::NonZeroU32;
 use std::time::Instant;
 
-use anet_lm::context::params::LmContextParams;
+use anet_lm::batch::LmBatch;
 use anet_lm::context::session::{LmStateSeqFlags, SeqState};
 use anet_lm::context::LmContext;
-use anet_lm::batch::LmBatch;
 use anet_lm::model::AddBos;
 use anet_lm::token::LmToken;
 
@@ -19,7 +18,8 @@ use crate::drafter_plan::DrafterSetting;
 use crate::drafter_slot::DrafterFreed;
 use crate::errors::{InitWorkerError, SharedStepError, TokenSelectionError};
 use crate::llm::{FlashAttention, Model, Placement, GLOBAL_INFERENCE_LOCK, LM_BACKEND};
-use crate::memory::{self, ContextLayout, WindowCells};
+use crate::memory::precision::cell_type;
+use crate::memory::{self, ContextLayout};
 use crate::prompt_tokens::MediaChunk;
 use crate::token_selection::{LogitsAt, SelectedToken, TokenSelector};
 
@@ -81,8 +81,6 @@ pub struct SharedStepContext<'model> {
     facts: ContextFacts,
     // Returned to the budget when the context ends (specs/0004, CAP-4).
     _memory: MemoryReservation,
-    /// The attention scores of a context that turned out to store them.
-    _scores_memory: Option<MemoryReservation>,
     last_step: StepSeconds,
     #[cfg(test)]
     fixed_step_seconds: Option<f64>,
@@ -97,33 +95,30 @@ impl<'model> SharedStepContext<'model> {
         Self::with_rollback(model, context_cells, sequence_count, 0)
     }
 
-    /// A context that keeps the recurrent state of the last
-    /// `rollback_tokens` tokens of each step, or of the drafter's block if
-    /// the model carries a drafter and it is longer, so drafts can be cut
-    /// back (specs/0146, BDS-1). The runtime keeps none for an
-    /// architecture that cannot roll back; [`Self::rollback_tokens`] says
-    /// what it kept.
+    /// A context with room to check `draft_tokens` drafted tokens of every
+    /// sequence in a step, or a block of the drafter the model carries if
+    /// that is longer. It keeps the recurrent states to take them back
+    /// (specs/0146, BDS-1), but none for an architecture that cannot roll
+    /// back; [`Self::rollback_tokens`] says what it kept.
     pub fn with_rollback(
         model: &'model Model,
         context_cells: u32,
         sequence_count: NonZeroU32,
-        rollback_tokens: u32,
+        draft_tokens: u32,
     ) -> Result<Self, InitWorkerError> {
         let flash_attention = FlashAttention::for_placement(model.placement);
-        let layout = ContextLayout::chat(context_cells, sequence_count, flash_attention);
-        Self::with_layout(model, &layout, rollback_tokens, flash_attention)
+        let drafts = draft_tokens.max(model.drafter_slot().block_size().unwrap_or(0));
+        let layout = ContextLayout::chat(context_cells, sequence_count, flash_attention)
+            .with_drafts(drafts, model.shape().rollback_tokens(drafts));
+        Self::with_layout(model, &layout)
     }
 
-    /// A context planned as `layout` says. The runtime is asked for
-    /// `flash_attention`, which a test makes differ from the plan.
+    /// A context made as `layout` says.
     pub(crate) fn with_layout(
         model: &'model Model,
         layout: &ContextLayout,
-        rollback_tokens: u32,
-        flash_attention: FlashAttention,
     ) -> Result<Self, InitWorkerError> {
-        let cells = crate::memory::precision::cell_type(layout.precision);
-        Self::with_cells(model, layout, cells, rollback_tokens, flash_attention)
+        Self::with_cells(model, layout, cell_type(layout.precision))
     }
 
     /// The context a chat gets, with one sequence, cells of any type and any
@@ -140,7 +135,7 @@ impl<'model> SharedStepContext<'model> {
             micro_batch,
             ..ContextLayout::chat(context_cells, NonZeroU32::MIN, flash_attention)
         };
-        Self::with_cells(model, &layout, cells, 0, flash_attention)
+        Self::with_cells(model, &layout, cells)
     }
 
     /// The memory is reserved for the cells of `layout`, which are never
@@ -149,11 +144,8 @@ impl<'model> SharedStepContext<'model> {
         model: &'model Model,
         layout: &ContextLayout,
         cells: KvCacheType,
-        rollback_tokens: u32,
-        flash_attention: FlashAttention,
     ) -> Result<Self, InitWorkerError> {
         let context_cells = layout.tokens;
-        let sequence_count = layout.sequences;
         // First, so that neither the context nor any step runs outside
         // the budget's scheduling class (specs/0065, PRI-2).
         model
@@ -172,33 +164,14 @@ impl<'model> SharedStepContext<'model> {
         }
         let context_memory = memory::context_memory(model.shape(), layout)?;
         memory::check_cache_fits(&context_memory, context_cells, model.placement)?;
-        let rollback_tokens = if model.shape().recurrent_rollback_is_exact() {
-            let block_size = model.drafter_slot().block_size();
-            rollback_tokens.max(block_size.unwrap_or(0))
-        } else {
-            0
-        };
-        let snapshot_bytes =
-            recurrent_snapshot_bytes(model.shape(), sequence_count.get(), rollback_tokens);
-        let memory = model.budget.reserve(
-            context_memory.reservation() + snapshot_bytes,
-            "shared-step context",
-        )?;
-        let parameters = LmContextParams::default()
-            .with_n_ctx(NonZeroU32::new(layout.tokens))
-            .with_n_batch(layout.tokens)
-            .with_n_ubatch(layout.micro_batch)
-            .with_n_seq_max(sequence_count.get())
-            .with_kv_unified(true)
-            .with_swa_full(layout.window_cells == WindowCells::WholeContext)
-            .with_flash_attention_policy(flash_attention.policy())
+        let memory = model
+            .budget
+            .reserve(context_memory.reservation(), "shared-step context")?;
+        let parameters = layout
+            .parameters(model.n_threads, model.placement != Placement::Cpu)
             .with_type_k(cells)
-            .with_type_v(cells)
-            .with_n_threads(model.n_threads)
-            .with_n_threads_batch(model.n_threads)
-            .with_op_offload(matches!(model.placement, Placement::Gpu { .. }))
-            .with_n_rs_seq(rollback_tokens);
-        let ctx = model.language_model.new_context(&LM_BACKEND, parameters)?;
+            .with_type_v(cells);
+        let mut ctx = model.language_model.new_context(&LM_BACKEND, parameters)?;
         let facts = ContextFacts::of(&ctx);
         if !facts.cells_are(cells) {
             return Err(InitWorkerError::CellsNotAsPlanned {
@@ -208,7 +181,7 @@ impl<'model> SharedStepContext<'model> {
         }
         let planned = PlannedCache {
             window_tokens: model.shape().window_tokens(),
-            bytes: context_memory.cache() + snapshot_bytes,
+            bytes: context_memory.cache(),
         };
         if !facts.cache_is(planned) {
             return Err(InitWorkerError::CacheNotAsPlanned {
@@ -216,21 +189,16 @@ impl<'model> SharedStepContext<'model> {
                 found: facts,
             });
         }
-        let scores_memory = if facts.flash_attention {
-            None
-        } else {
-            reserve_attention_scores(model.shape(), &model.budget, layout, context_memory.compute)?
-        };
+        memory::check_as_measured(&mut ctx, layout, &context_memory)?;
         let batch = LmBatch::new(ctx.n_ctx() as usize, 1);
         Ok(Self {
             drafter: None,
             ctx,
             batch,
             model,
-            sequence_count: sequence_count.get(),
+            sequence_count: layout.sequences.get(),
             facts,
             _memory: memory,
-            _scores_memory: scores_memory,
             last_step: StepSeconds::default(),
             #[cfg(test)]
             fixed_step_seconds: None,
@@ -446,9 +414,15 @@ impl<'model> SharedStepContext<'model> {
         setting: &DrafterSetting,
     ) -> Result<(), InitWorkerError> {
         let slot = self.model.drafter_slot();
-        self.drafter = slot
-            .start(self.model, &self.ctx, setting)?
-            .map(|drafter| GuardedDrafter::new(drafter, slot.clone(), self.sequence_count));
+        let started = slot.start(self.model, &self.ctx, setting)?;
+        if let Some(kind) = started.as_ref().and_then(|drafter| drafter.kind()) {
+            // Beside a drafter the context hands over more and plans its
+            // graphs again (specs/0191, MSR-6 and MSR-7).
+            let (layout, measured) = setting.target_beside(kind)?;
+            memory::check_as_measured(&mut self.ctx, &layout, &measured)?;
+        }
+        self.drafter =
+            started.map(|drafter| GuardedDrafter::new(drafter, slot.clone(), self.sequence_count));
         Ok(())
     }
 
@@ -656,9 +630,7 @@ impl<'model> SharedStepContext<'model> {
     /// HPS-1).
     pub fn save_sequence(&self, sequence: u32) -> Result<SeqState, SharedStepError> {
         let sequence = i32::try_from(sequence).map_err(|_| SharedStepError::PositionOutOfRange)?;
-        Ok(self
-            .ctx
-            .state_seq_get(sequence, LmStateSeqFlags::empty())?)
+        Ok(self.ctx.state_seq_get(sequence, LmStateSeqFlags::empty())?)
     }
 
     /// As [`Self::save_sequence`], into `state`'s buffer, which keeps its
@@ -735,7 +707,7 @@ impl<'model> SharedStepContext<'model> {
             return Ok(false);
         };
         // The token at `position` is itself the last of its window.
-        let earlier_in_window = self.model.shape().n_swa.saturating_sub(1);
+        let earlier_in_window = self.model.shape().window_tokens().saturating_sub(1);
         Ok(first_position_held <= position.saturating_sub(earlier_in_window))
     }
 
@@ -760,65 +732,6 @@ impl<'model> SharedStepContext<'model> {
             })
         }
     }
-}
-
-/// Reserves what a context without flash attention stores beyond the
-/// `planned_compute` bytes it was planned with, before its first step
-/// (specs/0173, KVC-2). None where it was planned with the scores.
-pub(crate) fn reserve_attention_scores(
-    shape: &memory::ModelShape,
-    budget: &std::sync::Arc<crate::budget::EngineBudget>,
-    layout: &ContextLayout,
-    planned_compute: u64,
-) -> Result<Option<MemoryReservation>, InitWorkerError> {
-    let with_scores = ContextLayout {
-        flash_attention: FlashAttention::Off,
-        ..*layout
-    };
-    let further_bytes = memory::context_memory(shape, &with_scores)?
-        .compute
-        .saturating_sub(planned_compute);
-    if further_bytes == 0 {
-        return Ok(None);
-    }
-    budget
-        .reserve(
-            memory::with_margin(further_bytes),
-            "the attention scores of the context",
-        )
-        .map(Some)
-        .map_err(InitWorkerError::FlashAttentionOff)
-}
-
-/// What a context made as `layout` says reserves of the budget with
-/// `rollback_tokens` tokens that can be taken back (specs/0146, BDS-1).
-pub(crate) fn context_reservation(
-    shape: &memory::ModelShape,
-    layout: &ContextLayout,
-    rollback_tokens: u32,
-) -> Result<u64, crate::errors::MemoryError> {
-    let snapshot_bytes = if shape.recurrent_rollback_is_exact() {
-        recurrent_snapshot_bytes(shape, layout.sequences.get(), rollback_tokens)
-    } else {
-        0
-    };
-    Ok(memory::context_memory(shape, layout)?
-        .reservation()
-        .saturating_add(snapshot_bytes))
-}
-
-/// The bytes the runtime keeps beside each recurrent layer's state for
-/// `rollback_tokens` snapshots of every sequence (specs/0146, BDS-1).
-pub(crate) fn recurrent_snapshot_bytes(
-    shape: &memory::ModelShape,
-    sequence_count: u32,
-    rollback_tokens: u32,
-) -> u64 {
-    let recurrent_layers = (0..shape.n_layer)
-        .filter(|layer| shape.is_recurrent(*layer))
-        .count() as u64;
-    let state_floats = shape.n_embd_r + shape.n_embd_s;
-    recurrent_layers * state_floats * 4 * u64::from(sequence_count) * u64::from(rollback_tokens)
 }
 
 #[cfg(test)]

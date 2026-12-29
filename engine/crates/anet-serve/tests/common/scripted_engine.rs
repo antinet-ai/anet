@@ -138,7 +138,7 @@ impl ScriptedEngine {
             version: 1,
             signer: "vendor".to_string(),
             bytes: 1,
-            estimated_bytes: 1,
+            estimated_bytes: Some(1),
             loaded: true,
             media: Vec::new(),
             prefix_store_megabytes: 0,

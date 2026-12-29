@@ -297,9 +297,7 @@ impl From<StoreError> for ServeError {
 impl From<InitWorkerError> for ServeError {
     fn from(error: InitWorkerError) -> Self {
         match error {
-            InitWorkerError::Budget(refusal) | InitWorkerError::FlashAttentionOff(refusal) => {
-                Self::Load(LoadModelError::Budget(refusal))
-            }
+            InitWorkerError::Budget(refusal) => Self::Load(LoadModelError::Budget(refusal)),
             other => Self::Worker(other),
         }
     }
@@ -612,6 +610,19 @@ impl ServeError {
             ServeError::TypedRunnerFailed { .. } => "typed_runner_failed",
             ServeError::TypedRuntimeMissing => "typed_runtime_missing",
             ServeError::TypedRunnerOverBudget { .. } => "typed_runner_over_budget",
+        }
+    }
+}
+
+impl ServeError {
+    /// What a measurement lacks of the engine's memory, where this is a
+    /// refusal for that (specs/0191, MSR-9).
+    pub(crate) fn lacks_room_to_measure(&self) -> Option<u64> {
+        match self {
+            Self::Estimate { error, .. } | Self::Load(LoadModelError::Memory(error)) => {
+                error.lacks_room_to_measure()
+            }
+            _ => None,
         }
     }
 }

@@ -5,7 +5,7 @@
 //! (specs/0178, WPM-22) enters the store.
 
 use crate::errors::ServeError;
-use anet_explain::drafter_fit::drafter_kind;
+use anet_explain::drafter_fit::{DrafterMismatch, drafter_kind};
 pub use anet_explain::projector_header::ProjectorHeader;
 use anet_explain::rank::RankHead;
 use anet_gguf::GgufHeader;
@@ -61,13 +61,6 @@ pub fn role_of_header(header: &GgufHeader) -> Result<ModelRole, ServeError> {
     }
 }
 
-/// Whether a model answers with one vector or score for each input, told
-/// from the first part of a split model, whose scoring head may stand in a
-/// part that is not there yet.
-pub fn first_part_is_pooled(header: &GgufHeader) -> Result<bool, ServeError> {
-    Ok(rank_head(header)?.is_reranker() || names_pooling(header)?)
-}
-
 fn names_pooling(header: &GgufHeader) -> Result<bool, ServeError> {
     let architecture = header
         .string("general.architecture")
@@ -93,9 +86,15 @@ pub fn check_drafter(model: &GgufHeader, drafter: &Path) -> Result<(), ServeErro
 
 /// As [`check_drafter`], for a drafter of which only the header arrived.
 pub fn check_drafter_header(model: &GgufHeader, drafter: &GgufHeader) -> Result<(), ServeError> {
-    drafter_kind(model, drafter)
-        .map(drop)
-        .map_err(|error| refused(format!("the drafter cannot draft for the model: {error}")))
+    match drafter_kind(model, drafter) {
+        Ok(_) => Ok(()),
+        // All else was checked before, and a load leaves out a drafter that
+        // cannot be measured.
+        Err(DrafterMismatch::Memory(error)) if error.lacks_room_to_measure().is_some() => Ok(()),
+        Err(error) => Err(refused(format!(
+            "the drafter cannot draft for the model: {error}"
+        ))),
+    }
 }
 
 /// WPM-22: whether this release's runtime can open the projector `file`.

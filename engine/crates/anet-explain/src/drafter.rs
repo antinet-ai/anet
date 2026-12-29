@@ -4,13 +4,11 @@
 //! answering sequence in one pass. An ordinary one (specs/0174, DRM-7) is a
 //! small language model, see [`crate::ordinary_drafter`].
 
-use std::num::NonZeroU32;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
 use anet_engine::DrafterFacts;
 use anet_lm::batch::LmBatch;
-use anet_lm::context::params::LmContextParams;
 use anet_lm::context::LmContext;
 use anet_lm::model::params::LmModelParams;
 use anet_lm::model::LmModel;
@@ -21,7 +19,7 @@ use crate::drafter_fit::{BlockDrafterShape, DrafterKind};
 use crate::drafter_guard::{DraftRequest, Drafter};
 use crate::drafter_plan::{DrafterDevice, DrafterSetting, PlannedDrafter};
 use crate::errors::{InitWorkerError, LoadModelError, SharedStepError};
-use crate::llm::{self, Model, LM_BACKEND};
+use crate::llm::{self, Model, Placement, LM_BACKEND};
 use crate::memory::{self, ALL_LAYERS_ON_GPU};
 use crate::ordinary_drafter::{OrdinaryDrafter, OrdinaryDrafterSettings};
 
@@ -66,6 +64,10 @@ impl DrafterModel {
 
     pub(crate) fn block_size(&self) -> Option<u32> {
         self.kind.block_size()
+    }
+
+    pub(crate) fn kind(&self) -> &DrafterKind {
+        &self.kind
     }
 
     /// The drafter's context beside `target`'s, which must outlive it.
@@ -124,6 +126,11 @@ pub(crate) struct RunningDrafter {
 }
 
 impl RunningDrafter {
+    /// None for one that a test made without weights.
+    pub(crate) fn kind(&self) -> Option<&DrafterKind> {
+        self.weights.as_deref().map(DrafterModel::kind)
+    }
+
     /// What the budget gets back once it is freed with its weights.
     pub(crate) fn held_bytes(&self) -> u64 {
         let weights_bytes = self
@@ -178,7 +185,7 @@ impl<'model> BlockDrafter<'model> {
         let sequence_count = layout.sequences.get();
         let block = i32::try_from(blocks.block_size)
             .map_err(|_| InitWorkerError::Drafter("its block size is out of range".to_string()))?;
-        let context_memory = memory::context_memory(&blocks.shape, &layout)?;
+        let context_memory = setting.context_beside_the_target(&drafter.kind)?;
         memory::check_cache_fits(&context_memory, layout.tokens, setting.placement)?;
         let memory = target
             .budget()
@@ -186,18 +193,11 @@ impl<'model> BlockDrafter<'model> {
         // SAFETY: the target context outlives the drafter context, and the
         // engine thread uses both from one thread.
         let parameters = unsafe {
-            LmContextParams::default()
-                .with_n_ctx(NonZeroU32::new(layout.tokens))
-                .with_n_batch(layout.tokens)
-                .with_n_ubatch(layout.micro_batch)
-                .with_n_seq_max(sequence_count)
-                .with_kv_unified(true)
-                .with_n_threads(target.n_threads)
-                .with_n_threads_batch(target.n_threads)
-                .with_n_outputs_max_per_seq(block.unsigned_abs() + 1)
+            layout
+                .parameters(target.n_threads, setting.placement != Placement::Cpu)
                 .with_ctx_other(target_context.as_ptr())
         };
-        let context = drafter.model.new_context(&LM_BACKEND, parameters)?;
+        let mut context = drafter.model.new_context(&LM_BACKEND, parameters)?;
         // SAFETY: both contexts are alive and outlive the driver, which is
         // freed first in `Drop`.
         let driver = unsafe {
@@ -212,12 +212,14 @@ impl<'model> BlockDrafter<'model> {
         let driver = NonNull::new(driver).ok_or(InitWorkerError::Drafter(
             "the runtime refused to start the block drafter".to_string(),
         ))?;
-        Ok(Self {
+        let checked = memory::check_as_measured(&mut context, &layout, &context_memory);
+        let started = Self {
             driver,
             context,
             block_size: blocks.block_size,
             memory,
-        })
+        };
+        checked.map(|()| started)
     }
 }
 

@@ -39,6 +39,7 @@ pub fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
         threads: NonZeroU32::new(2).unwrap(),
         tasks: TaskRegistry::new(),
         worker: engine_under_test(),
+        measuring: None,
         network: None,
         local_api: None,
         console: None,
@@ -295,6 +296,26 @@ impl Connection {
         };
         (status, value)
     }
+
+    /// `model` in the listing, once it is measured: a listing does not wait
+    /// for that any longer than a few seconds (specs/0191, MSR-12).
+    pub async fn listed_with_figures(&mut self, model: &str) -> serde_json::Value {
+        for _ in 0..30 {
+            let (status, listed) = self.request("GET", "/v1/models", None).await;
+            assert_eq!(status, 200, "{listed}");
+            let model = listed["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|listed| listed["id"] == model)
+                .unwrap_or_else(|| panic!("{model} is listed in {listed}"));
+            if model["estimated_bytes"].is_u64() {
+                return model.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{model} was not measured");
+    }
 }
 
 /// The `data:` objects of an OpenAI stream, without the final `[DONE]`.
@@ -358,9 +379,9 @@ pub fn site_directory(site: &Site, name: &str) -> PathBuf {
 pub fn build_repacks_the_test_model() -> bool {
     let path = std::env::var("TEST_MODEL").expect("TEST_MODEL is not set");
     let header = anet_gguf::read(Path::new(&path)).expect("the test model's header");
-    let repack_cpu = anet_explain::memory::RepackCpu::of_build();
-    anet_explain::memory::model_memory(&header, &repack_cpu, true)
-        .expect("the test model's estimate")
-        .repack
-        > 0
+    let place = anet_explain::measure::WeightsPlace::Cpu { repack: true };
+    anet_explain::memory::ModelShape::of(&header, place)
+        .expect("the test model is measured")
+        .model_memory()
+        .reads_the_files()
 }

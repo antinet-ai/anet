@@ -16,14 +16,7 @@ async fn embeddings_load_within_the_estimate() {
     let site = site_with_embedding_model();
     let running = Running::start(config(&site, 16 << 30)).await;
     let mut client = running.connect().await;
-    let (status, models) = client.request("GET", "/v1/models", None).await;
-    assert_eq!(status, 200, "{models}");
-    let estimated = models["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|model| model["id"] == EMBEDDING_MODEL)
-        .unwrap()["estimated_bytes"]
+    let estimated = client.listed_with_figures(EMBEDDING_MODEL).await["estimated_bytes"]
         .as_u64()
         .unwrap();
     let before = anet_host::private_memory_bytes().unwrap();

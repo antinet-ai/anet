@@ -6,14 +6,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anet_lm::context::LmContext;
-use anet_trust::Sha256Digest;
+use anet_trust::{Sha256Digest, VerifiedDrafter};
 use tracing::{info, warn};
 
 use crate::drafter::{DrafterModel, RunningDrafter};
-use crate::drafter_fit::{drafter_kind, DrafterKind};
+use crate::drafter_fit::{drafter_kind, kind_by_name, DrafterKind};
 use crate::drafter_plan::{DrafterLeftOut, DrafterSetting, PlannedDrafter};
 use crate::errors::{InitWorkerError, LoadModelError};
 use crate::llm::{self, Model, ModelFiles};
+use crate::measure::MeasureError;
 
 /// Why a drafter that was loaded is there no longer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -77,6 +78,18 @@ impl DrafterReport {
         }
     }
 
+    /// Of a drafter that could not be measured, as its header names it.
+    fn of_unmeasured(file: &VerifiedDrafter, state: DrafterState) -> Result<Self, LoadModelError> {
+        let header = llm::read_drafter_header(file)?;
+        let (kind, block_size) = kind_by_name(&header)?;
+        Ok(Self {
+            digest: file.digest(),
+            kind,
+            block_size,
+            state,
+        })
+    }
+
     /// The report for a model whose drafter is never read here, for
     /// `reason`; `None` for a bundle without one. A drafter that cannot
     /// draft for the model is refused all the same.
@@ -87,9 +100,16 @@ impl DrafterReport {
         let Some(file) = files.drafter() else {
             return Ok(None);
         };
-        let kind = drafter_kind(&llm::read_header(files)?, &llm::read_drafter_header(file)?)?;
         let state = DrafterState::LeftOut(reason);
-        Ok(Some(Self::of(file.digest(), &kind, state)))
+        let kind = drafter_kind(&llm::read_header(files)?, &llm::read_drafter_header(file)?)
+            .map_err(LoadModelError::from);
+        match kind {
+            Ok(kind) => Ok(Some(Self::of(file.digest(), &kind, state))),
+            Err(error) if error.not_measured().is_some() => {
+                Self::of_unmeasured(file, state).map(Some)
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -135,10 +155,25 @@ struct SharedSlot {
 pub(crate) struct DrafterSlot(Arc<SharedSlot>);
 
 impl DrafterSlot {
-    pub(crate) fn holding(drafter: Option<PlannedDrafter>) -> Self {
-        let Some(drafter) = drafter else {
-            return Self::default();
-        };
+    /// For the drafter in `file`, which could not be measured for `error`.
+    /// The model goes on without it.
+    pub(crate) fn without_measurement(
+        file: &VerifiedDrafter,
+        error: &MeasureError,
+    ) -> Result<Self, LoadModelError> {
+        info!("The model goes on without its drafter: {error}");
+        let reason = DrafterLeftOut::NotStarted(error.to_string());
+        let report = DrafterReport::of_unmeasured(file, DrafterState::LeftOut(reason))?;
+        Ok(Self(Arc::new(SharedSlot {
+            slot: Mutex::new(Slot {
+                held: Held::Nothing,
+                report: Some(report),
+            }),
+            held_bytes: AtomicU64::new(0),
+        })))
+    }
+
+    pub(crate) fn holding(drafter: PlannedDrafter) -> Self {
         let digest = drafter.file.digest();
         let report = DrafterReport::of(digest, &drafter.plan.kind, DrafterState::Waiting);
         Self(Arc::new(SharedSlot {

@@ -1,7 +1,7 @@
 //! Downloads with a progress line on stderr (specs/0153, TCH-25).
 
 use crate::{CliError, io_error};
-use anet_pull::{Admission, HttpsClient, JoinedModel, PinnedFile, Progress, PullError};
+use anet_pull::{HttpsClient, JoinedModel, PinnedFile, Progress, PullError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -52,10 +52,9 @@ pub(super) async fn files(
     files: &[PinnedFile],
     staging: &Path,
     label: &str,
-    admission: &Admission<'_>,
 ) -> Result<Vec<PathBuf>, CliError> {
     let mut bar = Bar::new(label);
-    let downloaded = anet_pull::download(https, files, staging, admission, &mut bar).await;
+    let downloaded = anet_pull::download(https, files, staging, &mut bar).await;
     bar.end(downloaded)
 }
 
@@ -65,9 +64,8 @@ pub(super) async fn joined(
     pieces: &[PinnedFile],
     staging: &Path,
     label: &str,
-    admission: &Admission<'_>,
 ) -> Result<JoinedModel, CliError> {
     let mut bar = Bar::new(label);
-    let downloaded = anet_pull::download_joined(https, pieces, staging, admission, &mut bar).await;
+    let downloaded = anet_pull::download_joined(https, pieces, staging, &mut bar).await;
     bar.end(downloaded)
 }

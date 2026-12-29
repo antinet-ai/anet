@@ -124,7 +124,7 @@ fn a_recurrent_model_continues_exactly_from_a_rewind_point() {
     let model = test_utils::load_test_recurrent_model();
     let shape = model.shape();
     assert!(
-        (0..shape.n_layer).any(|layer| shape.is_recurrent(layer)),
+        shape.has_recurrent_layers(),
         "the model has no recurrent layer"
     );
     a_stored_state_continues_exactly_from_its_rewind_point(&model);

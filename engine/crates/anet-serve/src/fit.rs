@@ -1,23 +1,23 @@
 //! What a language model needs of the engine's memory on this site, judged
-//! from its header in one place for the listing, the load, the check of a
-//! pulled model and `anet pull` itself (specs/0160, POL-6; specs/0161,
-//! PFR-3).
+//! from its header in one place for the listing, the load and the check of a
+//! model that is pulled or was (specs/0160, POL-6; specs/0191, MSR-13).
 
 use anet_catalog::MachineKind;
 use anet_explain::CacheReport;
 use anet_explain::cache_decision::{CacheNeeds, CacheRequest, decide_on_cpu, needs_on_cpu};
 pub use anet_explain::drafter_plan::DrafterLeftOut;
-use anet_explain::drafter_plan::{DraftedModel, DrafterPlace, WeightsOn};
-use anet_explain::errors::MemoryError;
-use anet_explain::llm::{FlashAttention, verified_chunk_stream_bytes_for};
+use anet_explain::drafter_plan::{DraftedModel, DrafterPlace, no_drafter_beside};
+use anet_explain::errors::{LoadModelError, MemoryError};
+use anet_explain::llm::verified_chunk_stream_bytes_for;
+use anet_explain::measure::WeightsPlace;
 use anet_explain::memory::precision::{
     CPU_BACKEND, CachePrecision, ModelKind, may_be_eight_bit, need_for_full_precision,
 };
 pub use anet_explain::memory::projector_reservation;
 use anet_explain::memory::{
-    CacheChoice, ContextUse, CpuLoad, CpuWeights, GpuTraits, LoadEstimate, LoadReservation,
+    CacheChoice, ContextUse, CpuLoad, CpuWeights, GpuTraits, HeaderFacts, LoadReservation,
     ModelShape, PrecisionReason, RepackCpu, ServingContext, WeightFiles, gpu_model_reservation,
-    gpu_traits, model_memory, with_margin,
+    gpu_traits, plan_serving_contexts, whole_card,
 };
 use anet_gguf::GgufHeader;
 use anet_trust::{CachePrecisionSetting, ServeDevice, ServeSettings};
@@ -74,8 +74,8 @@ pub struct LoadSettings {
     pub sequences_per_model: u32,
     pub device: ServeDevice,
     pub repack: bool,
-    /// What the service's build and machine make of the weights, so a
-    /// caller judges for the service's machine and starts no runtime.
+    /// What the service's runtime was built for, by which a command of an
+    /// earlier release judges a model itself.
     pub cpu: RepackCpu,
     #[serde(default)]
     pub cache_precision: CachePrecisionSetting,
@@ -233,6 +233,7 @@ impl LoadSettings {
                 ContextUse::Chat {
                     sequences: self.sequences(),
                     precision: CachePrecision::Full,
+                    draft_tokens: self.draft_tokens,
                 }
             },
         }
@@ -254,43 +255,69 @@ impl LoadSettings {
         matches!(self.device, ServeDevice::Cpu)
     }
 
-    fn estimate_for(
-        &self,
-        header: &GgufHeader,
-        serving: ServingContext,
-    ) -> Result<LoadEstimate, MemoryError> {
-        LoadEstimate::for_header(
-            header,
-            &self.cpu,
-            self.is_on_cpu() && self.repack,
-            serving,
-            if self.is_on_cpu() {
-                FlashAttention::On
-            } else {
-                FlashAttention::ChosenByRuntime
-            },
-        )
+    /// Where the site's models go. A site whose card was not found lists
+    /// its models with the processor's figures; a load there is refused.
+    fn place(&self) -> WeightsPlace {
+        let on_a_card = match self.device {
+            ServeDevice::Gpu => whole_card().ok(),
+            ServeDevice::Cpu | ServeDevice::Npu => None,
+        };
+        on_a_card.unwrap_or(WeightsPlace::Cpu {
+            repack: self.is_on_cpu() && self.repack,
+        })
     }
 
-    pub fn estimate_pooled(&self, header: &GgufHeader) -> Result<LoadEstimate, MemoryError> {
-        self.estimate_for(header, self.serving_context(true))
+    fn shape(&self, header: &GgufHeader) -> Result<ModelShape, MemoryError> {
+        ModelShape::of(header, self.place())
     }
 
-    /// The load of a chat model on the CPU, as the load itself plans it
-    /// from the verified files.
+    /// The load of a model on the CPU, as the load itself plans it from the
+    /// verified files.
     fn cpu_load(
         &self,
         header: &GgufHeader,
         companions: Companions,
     ) -> Result<CpuLoad, MemoryError> {
-        let model = model_memory(header, &self.cpu, self.repack)?;
-        let file_bytes = header.data_offset.saturating_add(header.data_size);
+        let shape = self.shape(header)?;
+        let file_bytes = file_bytes_of(header);
         Ok(CpuLoad {
-            shape: ModelShape::from_header(header)?,
             has_experts: anet_gguf::experts::expert_layout(header)?.is_some(),
-            weights: CpuWeights::of(&model, self.weight_reading.of_files(file_bytes)),
+            weights: CpuWeights::of(
+                &shape.model_memory(),
+                self.weight_reading.of_files(file_bytes),
+            ),
+            shape,
             projector_tensor_bytes: companions.projector_tensor_bytes,
         })
+    }
+
+    /// What loads of the model with these contexts reserve, measured
+    /// together.
+    fn reservations(
+        &self,
+        header: &GgufHeader,
+        companions: Companions,
+        servings: &[ServingContext],
+    ) -> Result<Vec<LoadReservation>, MemoryError> {
+        if self.is_on_cpu() {
+            return self.cpu_load(header, companions)?.reservations(servings);
+        }
+        let shares_host_memory = self.gpu.as_ref().is_some_and(|gpu| gpu.shares_host_memory);
+        let projector_bytes = companions
+            .projector_tensor_bytes
+            .map_or(0, projector_reservation);
+        let model_bytes = gpu_model_reservation(file_bytes_of(header), shares_host_memory)
+            .saturating_add(projector_bytes);
+        Ok(plan_serving_contexts(&self.shape(header)?, servings)?
+            .iter()
+            .map(|context| LoadReservation::of(model_bytes, model_bytes, context))
+            .collect())
+    }
+
+    /// What the load of an embedding model or a reranker reserves.
+    pub fn pooled_reservation(&self, header: &GgufHeader) -> Result<LoadReservation, MemoryError> {
+        let serving = self.serving_context(true);
+        Ok(self.reservations(header, Companions::default(), &[serving])?[0])
     }
 
     /// What a chat model needs at each precision, and which one its load is
@@ -332,28 +359,7 @@ impl LoadSettings {
         precision: CachePrecision,
     ) -> Result<LoadReservation, MemoryError> {
         let serving = self.cache_request(0).serving_context(precision);
-        let reservation = if self.is_on_cpu() {
-            self.cpu_load(header, companions)?.reservation(serving)?
-        } else {
-            let shares_host_memory = self.gpu.as_ref().is_some_and(|gpu| gpu.shares_host_memory);
-            let weight_bytes = gpu_model_reservation(
-                header.data_offset.saturating_add(header.data_size),
-                shares_host_memory,
-            );
-            let model_bytes = weight_bytes.saturating_add(
-                companions
-                    .projector_tensor_bytes
-                    .map_or(0, projector_reservation),
-            );
-            LoadReservation::of(
-                &ModelShape::from_header(header)?,
-                model_bytes,
-                model_bytes,
-                serving,
-                FlashAttention::ChosenByRuntime,
-            )?
-        };
-        Ok(reservation.with_drafts(self.draft_tokens))
+        Ok(self.reservations(header, companions, &[serving])?[0])
     }
 
     /// What a drafter would find beside the model once its cache is kept at
@@ -377,9 +383,9 @@ impl LoadSettings {
         } else {
             self.site_prefix_store_bytes
         };
-        let shape = ModelShape::from_header(header)?;
+        let serving = self.cache_request(0).serving_context(precision);
         Ok(RoomForDrafter {
-            model: DraftedModel::of(&shape, self.sequences(), precision),
+            model: DraftedModel::of(&self.shape(header)?, serving)?,
             free_bytes: budget_bytes
                 .saturating_sub(reservation.kept())
                 .saturating_sub(store_bytes),
@@ -400,41 +406,63 @@ impl LoadSettings {
         self.room_for_drafter(header, companions, precision, budget_bytes)
     }
 
-    fn drafter_place(&self, room: &RoomForDrafter) -> DrafterPlace<'_> {
-        DrafterPlace {
-            target: room.model,
-            context_tokens: self.context_tokens,
-            longest_draft: self.draft_tokens,
-            weights_on: if self.is_on_cpu() {
-                WeightsOn::Cpu {
-                    cpu: &self.cpu,
-                    repack: self.repack,
-                }
-            } else {
-                WeightsOn::Gpu {
-                    shares_host_memory: self.gpu.as_ref().is_some_and(|gpu| gpu.shares_host_memory),
-                }
-            },
-            free_bytes: room.free_bytes,
-        }
-    }
-
     /// Why the site would load no drafter for the model, whichever it is
     /// (specs/0174, DRM-46).
     pub fn rules_out_a_drafter(&self, room: &RoomForDrafter) -> Option<DrafterLeftOut> {
-        self.drafter_place(room).rules_out_a_drafter()
+        no_drafter_beside(&room.model, self.draft_tokens)
     }
 
     /// Whether the drafter with `header` and a file of `file_bytes` would be
-    /// loaded in `room` (specs/0174, DRM-24).
+    /// loaded in `room` beside the model with `target` (specs/0174, DRM-24;
+    /// specs/0191, MSR-7).
     pub fn check_drafter(
         &self,
+        target: &GgufHeader,
         room: &RoomForDrafter,
         header: &GgufHeader,
         file_bytes: u64,
     ) -> Result<(), DrafterLeftOut> {
-        let reading = self.weight_reading.of_files(file_bytes);
-        self.drafter_place(room).check(header, file_bytes, reading)
+        if let Some(reason) = self.rules_out_a_drafter(room) {
+            return Err(reason);
+        }
+        let shape = self
+            .shape(target)
+            .map_err(|error| DrafterLeftOut::NotStarted(error.to_string()))?;
+        self.drafter_place(&shape, room).check(
+            header,
+            file_bytes,
+            self.weight_reading.of_files(file_bytes),
+        )
+    }
+
+    /// Has what [`Self::check_drafter`] and a load need measured.
+    pub fn measure_drafter(
+        &self,
+        target: &GgufHeader,
+        room: &RoomForDrafter,
+        header: &GgufHeader,
+    ) -> Result<(), LoadModelError> {
+        if self.rules_out_a_drafter(room).is_some() {
+            return Ok(());
+        }
+        let shape = self.shape(target)?;
+        self.drafter_place(&shape, room).measure(header)
+    }
+
+    fn drafter_place<'model>(
+        &self,
+        target: &'model ModelShape,
+        room: &RoomForDrafter,
+    ) -> DrafterPlace<'model> {
+        DrafterPlace {
+            target,
+            serving: self
+                .cache_request(0)
+                .serving_context(room.model.cache_precision),
+            longest_draft: self.draft_tokens,
+            shares_host_memory: self.gpu.as_ref().map(|gpu| gpu.shares_host_memory),
+            free_bytes: room.free_bytes,
+        }
     }
 
     fn needs_on_gpu(
@@ -443,139 +471,122 @@ impl LoadSettings {
         companions: Companions,
         request: &CacheRequest,
     ) -> Result<CacheNeeds, MemoryError> {
-        let peak = |precision| -> Result<u64, MemoryError> {
-            Ok(self
-                .chat_reservation(header, companions, precision)?
-                .peak(request.site_prefix_store_bytes))
-        };
-        let shape = ModelShape::from_header(header)?;
+        let need_for_full = need_for_full_precision(&self.shape(header)?, self.backend())?;
+        let mut servings = vec![request.serving_context(CachePrecision::Full)];
+        if need_for_full.is_none() {
+            servings.push(request.serving_context(CachePrecision::EightBit));
+        }
+        let peaks: Vec<u64> = self
+            .reservations(header, companions, &servings)?
+            .into_iter()
+            .map(|reservation| request.peak(reservation))
+            .collect();
         Ok(CacheNeeds {
-            full_bytes: peak(CachePrecision::Full)?,
-            eight_bit_bytes: match need_for_full_precision(&shape, self.backend()) {
-                Some(_) => None,
-                None => Some(peak(CachePrecision::EightBit)?),
-            },
+            full_bytes: peaks[0],
+            eight_bit_bytes: peaks.get(1).copied(),
         })
     }
 
-    /// Refuses a model that needs more than `budget_bytes`, naming both
-    /// figures. `further_bytes` are the files of a split model whose headers
-    /// are not in `header` yet; their weights are held at least once, and
-    /// the output's own weight may be among them, so no copy of a tied
-    /// output is counted (specs/0163, WHO-4).
+    /// Refuses a model the engine cannot serve, or that needs more than
+    /// `budget_bytes`, naming both figures. `header` is the whole model's,
+    /// every part of a split one included.
     pub fn check_fit(
         &self,
         header: &GgufHeader,
-        further_bytes: u64,
         companions: Companions,
         pooled: bool,
         budget_bytes: u64,
-    ) -> Result<(), String> {
-        let unreadable =
-            |error: MemoryError| format!("the model's memory cannot be estimated: {error}");
-        if !pooled && further_bytes == 0 {
-            let outlook = self
-                .outlook(header, companions, budget_bytes)
-                .map_err(unreadable)?;
-            let needed = match outlook.choice {
-                Some(choice) => outlook.needs.at(choice.precision),
-                // The load decides, so only what fits in no precision it
-                // may choose is refused here.
-                None if self
-                    .may_be_eight_bit(self.cache_precision, header)
-                    .map_err(unreadable)? =>
-                {
-                    Some(outlook.needs.least())
-                }
-                None => Some(outlook.needs.full_bytes),
+    ) -> Result<(), Unfit> {
+        let unreadable = |error: MemoryError| {
+            if error.lacks_room_to_measure().is_none() {
+                return Unfit::Refused(error.to_string());
             }
-            .unwrap_or(outlook.needs.full_bytes);
+            // The weights alone tell of a model that is far too large.
+            let weights_bytes = file_bytes_of(header);
+            if weights_bytes > budget_bytes {
+                return Unfit::Refused(format!(
+                    "the engine's memory budget is {} MiB, and the model's weights alone take {} MiB",
+                    budget_bytes >> 20,
+                    weights_bytes.div_ceil(1 << 20)
+                ));
+            }
+            Unfit::NotJudgedNow(error.to_string())
+        };
+        HeaderFacts::of(header)
+            .and_then(|facts| facts.check_served())
+            .map_err(unreadable)?;
+        if pooled {
+            let needed = self.pooled_reservation(header).map_err(unreadable)?.peak(0);
             if needed <= budget_bytes {
                 return Ok(());
             }
-            let eight_bit_would_load = !outlook.asks_for_eight_bits()
-                && outlook
-                    .needs
-                    .eight_bit_bytes
-                    .is_some_and(|bytes| bytes <= budget_bytes);
-            return Err(format!(
-                "the model does not fit the engine's memory budget of {} MiB. {}",
+            return Err(Unfit::Refused(format!(
+                "the engine's memory budget is {} MiB. At a {}-token context the model needs {} MiB",
                 budget_bytes >> 20,
-                outlook.needs_sentence(eight_bit_would_load)
-            ));
+                self.context_tokens,
+                needed >> 20
+            )));
         }
-        let uncertain_copy = |estimate: &LoadEstimate| {
-            if further_bytes > 0 {
-                with_margin(estimate.model.tied_output_copy)
-            } else {
-                0
+        let outlook = self
+            .outlook(header, companions, budget_bytes)
+            .map_err(unreadable)?;
+        let needed = match outlook.choice {
+            Some(choice) => outlook.needs.at(choice.precision),
+            // The load decides, so only what fits in no precision it may
+            // choose is refused here.
+            None if self
+                .may_be_eight_bit(self.cache_precision, header)
+                .map_err(unreadable)? =>
+            {
+                Some(outlook.needs.least())
             }
-        };
-        let least_bytes = |precision| -> Result<u64, MemoryError> {
-            let mut serving = self.serving_context(pooled);
-            if !pooled {
-                serving = serving.with_precision(precision);
-            }
-            let estimate = self.estimate_for(header, serving)?;
-            Ok(estimate
-                .kept_reservation()
-                .saturating_sub(uncertain_copy(&estimate))
-                .saturating_add(further_bytes))
-        };
-        let may_be_eight_bit = |setting| -> Result<bool, MemoryError> {
-            Ok(!pooled && self.may_be_eight_bit(setting, header)?)
-        };
-        let full = least_bytes(CachePrecision::Full).map_err(unreadable)?;
-        let eight_bit = if may_be_eight_bit(CachePrecisionSetting::EightBit).map_err(unreadable)? {
-            Some(least_bytes(CachePrecision::EightBit).map_err(unreadable)?)
-        } else {
-            None
-        };
-        let is_given_eight_bits = may_be_eight_bit(self.cache_precision).map_err(unreadable)?;
-        let needed = eight_bit.filter(|_| is_given_eight_bits).unwrap_or(full);
+            None => Some(outlook.needs.full_bytes),
+        }
+        .unwrap_or(outlook.needs.full_bytes);
         if needed <= budget_bytes {
             return Ok(());
         }
-        let mut refusal = format!(
-            "the engine's memory budget is {} MiB. At a {}-token context the model needs at least {} MiB",
+        let eight_bit_would_load = !outlook.asks_for_eight_bits()
+            && outlook
+                .needs
+                .eight_bit_bytes
+                .is_some_and(|bytes| bytes <= budget_bytes);
+        Err(Unfit::Refused(format!(
+            "the model does not fit the engine's memory budget of {} MiB. {}",
             budget_bytes >> 20,
-            self.context_tokens,
-            full >> 20
-        );
-        if let Some(bytes) = eight_bit {
-            refusal.push_str(&format!(
-                " with its cache in full precision and {} MiB in eight bits",
-                bytes >> 20
-            ));
-            if !is_given_eight_bits && bytes <= budget_bytes {
-                refusal.push_str(
-                    "; the setting serve.cache_precision = eight_bit may let it load, with \
-                     answers that may differ slightly",
-                );
-            }
-        }
-        Err(refusal)
+            outlook.needs_sentence(eight_bit_would_load)
+        )))
     }
 
-    /// Whether a load under `setting` could be given eight-bit cells. The
-    /// header may be the first of several, so its experts are read from
-    /// what it declares and not from its weights.
+    /// Whether a load under `setting` could be given eight-bit cells.
     fn may_be_eight_bit(
         &self,
         setting: CachePrecisionSetting,
         header: &GgufHeader,
     ) -> Result<bool, MemoryError> {
-        let shape = ModelShape::from_header(header)?;
-        let has_experts = header
-            .u32(&format!("{}.expert_count", shape.architecture))?
-            .is_some_and(|count| count > 0);
-        let need_for_full = need_for_full_precision(&shape, self.backend());
+        let shape = self.shape(header)?;
+        let has_experts = anet_gguf::experts::expert_layout(header)?.is_some();
+        let need_for_full = need_for_full_precision(&shape, self.backend())?;
         Ok(may_be_eight_bit(
             setting,
             ModelKind::of(&shape, has_experts),
             need_for_full,
         ))
     }
+}
+
+/// Why a model is not known to fit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unfit {
+    Refused(String),
+    /// The models that are loaded leave no room to measure it. Its load makes
+    /// that room and judges it then.
+    NotJudgedNow(String),
+}
+
+/// The size of the model's weight files as its headers give it.
+fn file_bytes_of(header: &GgufHeader) -> u64 {
+    header.data_offset.saturating_add(header.data_size)
 }
 
 fn machine_of(device: ServeDevice, gpu: Option<&GpuTraits>) -> Option<MachineKind> {

@@ -3,17 +3,16 @@
 //! answer faster, where the catalog names one for this kind of machine.
 //! A pull never fails for want of it; it goes on without.
 
-use super::Fit;
 use super::companion::{self, FetchedCompanion, Kind, Wanted};
 use super::model_files::ModelFiles;
 use super::room::StoreNeeds;
+use super::{Fit, sent_headers};
 use crate::{CliError, Options};
 use anet_catalog::MachineKind;
 use anet_client::{AnetError, Client};
-use anet_gguf::GgufHeader;
 use anet_pull::{HttpsClient, ModelReference, PinnedFile};
 use anet_serve::api::model_kind;
-use anet_serve::fit::{Companions, DrafterLeftOut, RoomForDrafter, ServedAs};
+use anet_serve::fit::RoomForDrafter;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -57,7 +56,7 @@ enum HeldModel {
     UpToDate,
     /// It has a drafter this pull would not bring, and keeps it.
     KeepsItsDrafter,
-    Lacks(PinnedFile, RoomForDrafter),
+    Lacks(PinnedFile),
 }
 
 fn judge_held(
@@ -79,7 +78,7 @@ fn judge_held(
     Ok(match (held, wanted) {
         (Some(held), Some(wanted)) if held == wanted.sha256 => HeldModel::UpToDate,
         (Some(_), _) => HeldModel::KeepsItsDrafter,
-        (None, Some(wanted)) => HeldModel::Lacks(wanted, room),
+        (None, Some(wanted)) => HeldModel::Lacks(wanted),
         (None, None) => HeldModel::UpToDate,
     })
 }
@@ -100,7 +99,7 @@ pub(super) async fn update_held(
         eprintln!("anet: {name} is up to date");
         return Ok(());
     }
-    let (drafter, room) = match judge_held(model, wanted, status, fit)? {
+    let drafter = match judge_held(model, wanted, status, fit)? {
         HeldModel::UpToDate => {
             eprintln!("anet: {name} is up to date");
             return Ok(());
@@ -111,18 +110,14 @@ pub(super) async fn update_held(
             );
             return Ok(());
         }
-        HeldModel::Lacks(drafter, room) => (drafter, room),
+        HeldModel::Lacks(drafter) => drafter,
     };
     let size = drafter.size;
-    let judged = |header: &GgufHeader| {
-        fit.load
-            .check_drafter(&room, header, size)
-            .map_err(|reason| in_mebibytes(&reason))
-    };
     let wanted = Wanted {
         kind: Kind::Drafter,
         pinned: drafter,
-        judged: &judged,
+        judged: &|_| Ok(()),
+        model_headers: Vec::new(),
         needs: StoreNeeds::of_held(companion::listed_bytes(model)?, size),
         model_name: name,
         staging,
@@ -141,7 +136,6 @@ pub(super) async fn update_held(
 pub(super) async fn fetch_for_new(
     client: &mut Client,
     https: &HttpsClient,
-    fit: &Fit,
     drafter: PinnedFile,
     (files, paths): (&ModelFiles<'_>, &[PathBuf]),
     (name, staging): (&str, &Path),
@@ -149,50 +143,17 @@ pub(super) async fn fetch_for_new(
     let parts: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     let header = model_kind::read_model_header(&parts)
         .map_err(|error| CliError::Failed(error.to_string()))?;
-    let load = fit
-        .load
-        .sized_for(
-            &header,
-            Companions::default(),
-            ServedAs::Chat,
-            fit.budget_bytes,
-        )
-        .map_err(|error| CliError::Failed(error.to_string()))?;
-    let room = load
-        .room_in_the_next_load(&header, Companions::default(), fit.budget_bytes)
-        .map_err(|error| CliError::Failed(error.to_string()))?;
-    if load.rules_out_a_drafter(&room).is_some() {
-        return Ok(None);
-    }
     let size = drafter.size;
-    let judged = |drafter: &GgufHeader| {
-        model_kind::check_drafter_header(&header, drafter).map_err(|error| error.to_string())?;
-        load.check_drafter(&room, drafter, size)
-            .map_err(|reason| in_mebibytes(&reason))
-    };
     let wanted = Wanted {
         kind: Kind::Drafter,
         pinned: drafter,
-        judged: &judged,
+        judged: &|_| Ok(()),
+        model_headers: sent_headers(&header),
         needs: StoreNeeds::of_new(files.bytes(), size),
         model_name: name,
         staging,
     };
     wanted.fetch(client, https).await
-}
-
-fn in_mebibytes(reason: &DrafterLeftOut) -> String {
-    match reason {
-        DrafterLeftOut::NoRoom {
-            needed_bytes,
-            free_bytes,
-        } => format!(
-            "it needs {} MiB of memory, and the model leaves {} MiB of the engine's",
-            needed_bytes.div_ceil(1 << 20),
-            free_bytes >> 20
-        ),
-        other => other.to_string(),
-    }
 }
 
 #[cfg(test)]

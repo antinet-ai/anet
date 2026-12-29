@@ -251,9 +251,10 @@ pub struct ModelObject {
     pub files: Vec<String>,
     pub version: u64,
     pub bytes: u64,
-    /// What loading the model at the site's context size reserves
-    /// (specs/0022, MEM-10).
-    pub estimated_bytes: u64,
+    /// What loading the model at the site's context size reserves; absent
+    /// while the model is not measured yet (specs/0191, MSR-12).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_bytes: Option<u64>,
     /// `vision` and `audio` as the model's projector reads them; empty
     /// for a text-only model (specs/0026, VIS-8).
     pub media: Vec<&'static str>,
@@ -526,7 +527,7 @@ pub struct StatusResponse {
     pub model_max_import_bytes: u64,
     /// What a pull may bring beside or instead of whole model files
     /// (specs/0178, WPM-25); a service from before it names nothing.
-    pub pull_takes: [&'static str; 2],
+    pub pull_takes: [&'static str; 3],
     /// The signed release the service runs from; `None` for a development
     /// build (specs/0156, CMD-15).
     pub release: Option<u64>,

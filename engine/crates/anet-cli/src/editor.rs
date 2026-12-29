@@ -39,7 +39,10 @@ pub async fn editor(arguments: &[String]) -> Result<(), CliError> {
             "the address for editors was not open"
         });
     }
-    let model = choose_model(&service.models().await?, asked_for.as_deref())?;
+    let models = service
+        .models_with_figures(|model| model["text_completion"]["infill_format"].is_string())
+        .await?;
+    let model = choose_model(&models, asked_for.as_deref())?;
     let opened = service
         .open_editor_address(options.port, options.new_key)
         .await?;

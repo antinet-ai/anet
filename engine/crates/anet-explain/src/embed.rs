@@ -261,7 +261,7 @@ impl<'a> EmbeddingWorker<'a> {
         };
         Ok(Self {
             worker,
-            has_memory: model.shape().has_memory,
+            has_memory: model.shape().has_memory(),
             dimensions,
             pairs,
         })
@@ -561,8 +561,12 @@ mod tests {
         let path = std::env::var_os("ANET_TEST_EMBEDDING_MODEL")
             .expect("Set ANET_TEST_EMBEDDING_MODEL to an embedding model's GGUF file");
         let header = anet_gguf::read(std::path::Path::new(&path)).unwrap();
-        let shape = crate::memory::ModelShape::from_header(&header).unwrap();
-        assert!(!shape.has_memory, "{shape:?}");
+        let shape = crate::memory::ModelShape::of(
+            &header,
+            crate::measure::WeightsPlace::Cpu { repack: true },
+        )
+        .unwrap();
+        assert!(!shape.has_memory(), "{shape:?}");
         let layout = crate::memory::ContextLayout::chat(
             512,
             std::num::NonZeroU32::MIN,
@@ -572,6 +576,9 @@ mod tests {
         assert_eq!(memory.kv, 0);
         assert_eq!(memory.recurrent, 0);
         assert!(memory.compute > 0 && memory.output > 0);
-        assert_eq!(memory.total(), memory.compute + memory.output);
+        assert_eq!(
+            memory.total(),
+            memory.compute + memory.output + memory.beside_buffers
+        );
     }
 }

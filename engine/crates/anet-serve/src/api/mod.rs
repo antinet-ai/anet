@@ -30,6 +30,7 @@ mod long_conversation;
 mod media_room;
 pub use local::store_model_name;
 pub mod messages;
+mod model_fit;
 mod model_import;
 pub mod model_kind;
 mod model_limits;
@@ -115,6 +116,8 @@ pub struct AppState {
     pub(crate) editor: Arc<crate::editor::EditorPort>,
     /// One language or embedding model import at a time (specs/0067, TMF-8).
     model_import: Arc<tokio::sync::Mutex<()>>,
+    /// One question at a time whether a model would fit (specs/0191).
+    fit_question: Arc<tokio::sync::Mutex<()>>,
     in_flight: InFlight,
     media_room: MediaRoom,
 }
@@ -139,6 +142,18 @@ async fn import_blocking<T: Send + 'static>(
 }
 
 impl AppState {
+    /// The listing, which may wait some seconds for models that are being
+    /// measured, off the threads that serve the connections.
+    pub(super) async fn list_models(
+        &self,
+        session: &Session,
+    ) -> Result<Vec<crate::engine::ModelInfo>, ServeError> {
+        let (engine, session) = (Arc::clone(&self.engine), session.clone());
+        tokio::task::spawn_blocking(move || engine.models(&session))
+            .await
+            .map_err(|error| ServeError::Engine(format!("the listing task failed: {error}")))?
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         engine: Arc<dyn Engine>,
@@ -183,6 +198,7 @@ impl AppState {
             process: Arc::default(),
             editor: Arc::default(),
             model_import: Arc::new(tokio::sync::Mutex::new(())),
+            fit_question: Arc::new(tokio::sync::Mutex::new(())),
             in_flight: InFlight::default(),
             media_room: MediaRoom::default(),
         }
@@ -474,6 +490,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/models/import/projector",
             post(companion_import::import_projector).layer(DefaultBodyLimit::disable()),
         )
+        .route(
+            "/v1/models/fit",
+            post(model_fit::judge).layer(DefaultBodyLimit::disable()),
+        )
         .route("/v1/models/{name}", delete(model_removal::remove))
         .route(
             "/v1/models/{name}/limits",
@@ -740,8 +760,8 @@ async fn models(
 ) -> Result<Json<ModelList>, ApiError> {
     let session = state.authenticate(&connection, &headers)?;
     let mut models = state
-        .engine
-        .models(&session)
+        .list_models(&session)
+        .await
         .map_err(|error| state.settle(&connection, error))?;
     models.extend(
         state
@@ -769,10 +789,9 @@ async fn load_model(
         .map_err(|error| state.settle(&connection, error))?;
     // A model that was loaded already may be given other limits next time,
     // which only the listing works out.
-    let engine = Arc::clone(&state.engine);
-    let listed = tokio::task::spawn_blocking(move || engine.models(&session))
+    let listed = state
+        .list_models(&session)
         .await
-        .map_err(|error| ServeError::Engine(format!("the listing task failed: {error}")))?
         .map_err(|error| state.settle(&connection, error))?;
     info.limits_when_loaded_again = listed
         .into_iter()
@@ -1041,10 +1060,9 @@ async fn prepare_chat(
     )?;
     let connected = match sources {
         Some(sources) => {
-            let offered =
-                offer_sources(state, session, sources, &model, &bounded, &settings)
-                    .await
-                    .map_err(|error| state.settle(connection, error))?;
+            let offered = offer_sources(state, session, sources, &model, &bounded, &settings)
+                .await
+                .map_err(|error| state.settle(connection, error))?;
             match offered.as_ref().and_then(ConnectedAnswer::conversation) {
                 Some(conversation) => bounded.conversation = conversation,
                 None if !holds_calls => bounded.conversation.tools = None,
@@ -1193,7 +1211,10 @@ async fn start_chat(
         && let Some(answer) = &mut connected
         && let Some(conversation) = answer.let_go_of_the_first_call()?
     {
-        tracing::warn!(error, "an answer held to a call did not start, so it is asked for without that");
+        tracing::warn!(
+            error,
+            "an answer held to a call did not start, so it is asked for without that"
+        );
         generation = start(conversation).await;
     }
     let generation = generation?

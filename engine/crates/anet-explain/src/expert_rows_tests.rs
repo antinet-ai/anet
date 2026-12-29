@@ -2,10 +2,8 @@
 //! rows routed to one expert are multiplied four at a time, and every row
 //! must come out as it does when it is multiplied alone.
 
-use crate::memory::RepackCpu;
 use crate::shared_steps::{LogitsWanted, SharedStepContext, StepEntry};
 use crate::test_utils;
-use anet_gguf::TensorType;
 use anet_lm_sys as runtime;
 use std::ffi::{c_void, CStr};
 use std::num::NonZeroU32;
@@ -22,15 +20,15 @@ const LARGEST_RELATIVE_DIFFERENCE: f32 = 1e-4;
 const REPACK_BUFFER_TYPE_NAME: &str = "CPU_REPACK";
 pub(super) const STEP_MEMORY_BYTES: usize = 16 << 20;
 
-pub(super) const WEIGHT_TYPES: [(runtime::anet_type, TensorType); 8] = [
-    (runtime::ANET_TYPE_Q4_0, TensorType::Q4_0),
-    (runtime::ANET_TYPE_Q8_0, TensorType::Q8_0),
-    (runtime::ANET_TYPE_Q2_K, TensorType::Q2K),
-    (runtime::ANET_TYPE_Q4_K, TensorType::Q4K),
-    (runtime::ANET_TYPE_Q5_K, TensorType::Q5K),
-    (runtime::ANET_TYPE_Q6_K, TensorType::Q6K),
-    (runtime::ANET_TYPE_IQ4_NL, TensorType::Iq4Nl),
-    (runtime::ANET_TYPE_MXFP4, TensorType::Mxfp4),
+pub(super) const WEIGHT_TYPES: [runtime::anet_type; 8] = [
+    runtime::ANET_TYPE_Q4_0,
+    runtime::ANET_TYPE_Q8_0,
+    runtime::ANET_TYPE_Q2_K,
+    runtime::ANET_TYPE_Q4_K,
+    runtime::ANET_TYPE_Q5_K,
+    runtime::ANET_TYPE_Q6_K,
+    runtime::ANET_TYPE_IQ4_NL,
+    runtime::ANET_TYPE_MXFP4,
 ];
 
 /// A fixed sequence of numbers between -1 and 1, so a failure repeats.
@@ -276,26 +274,25 @@ fn rows_in_a_routed_step_equal_rows_alone(
     }
 }
 
+pub(super) fn name_of(weight_type: runtime::anet_type) -> String {
+    // SAFETY: the runtime names every type with a string that lives as long
+    // as the program.
+    unsafe { CStr::from_ptr(runtime::anet_type_name(weight_type)) }
+        .to_string_lossy()
+        .into_owned()
+}
+
 #[test]
 fn grouped_expert_rows_equal_rows_multiplied_alone() {
     let backend = CpuBackend::with_threads(THREADS);
-    let build = RepackCpu::of_build();
-    let rows = u64::try_from(OUTPUT_WIDTH).expect("a count");
     let mut numbers = NumberSource(0x9E37_79B9_7F4A_7C15);
     let mut types_checked = 0;
 
-    for (weight_type, estimator_type) in WEIGHT_TYPES {
-        let name = unsafe { CStr::from_ptr(runtime::anet_type_name(weight_type)) }
-            .to_string_lossy()
-            .into_owned();
+    for weight_type in WEIGHT_TYPES {
+        let name = name_of(weight_type);
         let experts = backend.repack_buffer_type().and_then(|buffer_type| {
             RepackedExperts::of_type(buffer_type, weight_type, EXPERTS, &mut numbers)
         });
-        assert_eq!(
-            experts.is_some(),
-            build.repacks(estimator_type, rows),
-            "{name}: the estimator and the runtime disagree on whether this build repacks it"
-        );
         let Some(experts) = experts else {
             println!("{name}: this build has no kernel for it");
             continue;

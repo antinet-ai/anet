@@ -8,9 +8,9 @@ use crate::errors::ServeError;
 use crate::fit::LoadSettings;
 use crate::worker::protocol::{WireEngineSettings, prefix_store_megabytes_for};
 use anet_explain::EngineBudget;
-use anet_explain::cache_decision::{CacheRequest, check_card, decide_cache, fits_in_eight_bits};
+use anet_explain::cache_decision::{CacheRequest, decide_cache, fits_in_eight_bits};
 use anet_explain::errors::{LoadModelError, MemoryError};
-use anet_explain::llm::{ComputeDevice, ContextUse, LoadReservation, ModelFiles, load_reservation};
+use anet_explain::llm::{ComputeDevice, LoadReservation, ModelFiles, load_reservation};
 use anet_trust::ServeSettings;
 
 pub(crate) struct ChatLoadPlan {
@@ -49,14 +49,8 @@ pub(crate) fn plan_chat_load(
         ComputeDevice::Cpu { repack } => ComputeDevice::Cpu { repack },
         ComputeDevice::Gpu { .. } => ComputeDevice::Gpu { serving },
     };
-    let fits_the_card = match device {
-        ComputeDevice::Cpu { .. } => Ok(()),
-        ComputeDevice::Gpu { .. } => check_card(files, &request, choice.precision),
-    };
-    let reservation = fits_the_card
-        .and_then(|()| load_reservation(files, device, serving.tokens, serving.context_use))
-        .map_err(|refusal| card_refusal(refusal, files, info, device, &request))?
-        .with_drafts(request.draft_tokens);
+    let reservation = load_reservation(files, device, serving)
+        .map_err(|refusal| card_refusal(refusal, files, info, device, &request))?;
     let prefix_store_megabytes = prefix_store_megabytes_for(
         settings.prefix_store_megabytes,
         reservation.state_bytes,
@@ -81,12 +75,8 @@ pub(crate) fn plan_pooled_load(
     settings: &ServeSettings,
 ) -> Result<(ComputeDevice, LoadReservation), ServeError> {
     let device = crate::engine::compute_device(settings, true)?;
-    let reservation = load_reservation(
-        files,
-        device,
-        settings.context_tokens,
-        ContextUse::Embedding,
-    )?;
+    let serving = LoadSettings::of(settings, Default::default()).serving_context(true);
+    let reservation = load_reservation(files, device, serving)?;
     Ok((device, reservation))
 }
 

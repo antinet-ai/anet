@@ -204,7 +204,7 @@ pub(crate) fn assert_the_saved_cells_come_back(model: &Model, end: u32) {
     let saved = saved(model, 1, 0, end);
     assert!(holds_every_position_once(
         &saved.state,
-        model.shape().n_swa,
+        model.shape().window_tokens(),
         end
     ));
     for beside_a_neighbour in [false, true] {

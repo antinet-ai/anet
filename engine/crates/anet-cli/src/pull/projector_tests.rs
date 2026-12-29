@@ -115,6 +115,7 @@ fn header(projector_type: &str, width: Option<u32>) -> GgufHeader {
         tensors: Vec::new(),
         data_offset: 0,
         data_size: 0,
+        files: Vec::new(),
     }
 }
 
@@ -135,20 +136,6 @@ fn a_projector_is_judged_by_its_header() {
     assert!(Judge::new(true, None).read(&width(Some(2560))).is_err());
     let unknown = own.read(&header("a-later-type", None)).unwrap_err();
     assert!(unknown.contains("a-later-type"), "{unknown}");
-}
-
-/// WPM-21 is the service's; this only spares a download that cannot fit.
-#[test]
-fn a_stored_model_that_leaves_no_room_gets_no_projector() {
-    let mut projector = ProjectorHeader::of(&header("gemma3", None)).unwrap();
-    projector.tensor_bytes = 1 << 30;
-    let model = listed("explanation", &[]);
-    assert_eq!(check_held_memory(&model, &projector, 8 << 30), Ok(()));
-    let refused = check_held_memory(&model, &projector, 4 << 30).unwrap_err();
-    assert!(refused.contains("leaves 1024 MiB"), "{refused}");
-    let mut changing = model;
-    changing["limits_when_loaded_again"] = json!({ "context_tokens": 4096 });
-    assert_eq!(check_held_memory(&changing, &projector, 4 << 30), Ok(()));
 }
 
 /// WPM-24: two models that share a projector fetch it apart, and a folder

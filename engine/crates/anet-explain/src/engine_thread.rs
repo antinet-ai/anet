@@ -28,8 +28,8 @@ use crate::errors::{
     EngineRequestError, InitWorkerError, Refusal, SelectTemplateError, SharedStepError,
     ToolCallError,
 };
-use crate::llm::{FlashAttention, Model};
-use crate::memory::ContextLayout;
+use crate::llm::Model;
+use crate::memory;
 use crate::own_tool_format::OwnToolFormat;
 use crate::prefix_store::PrefixStore;
 use crate::prompt_tokens::PromptTokens;
@@ -37,7 +37,7 @@ use crate::reasoning_split::{
     split_earlier_answer, AnswerContent, ReasoningFormat, ReasoningReader,
 };
 use crate::refused_calls::{CallStarts, RefusedCalls};
-use crate::shared_steps::{context_reservation, SharedStepContext};
+use crate::shared_steps::SharedStepContext;
 use crate::template::{select_template, ChatTemplate, TemplateSettings};
 use crate::template_clock::TemplateClock;
 use crate::text_prompt::VocabularyMarks;
@@ -194,13 +194,6 @@ impl<'model> EngineThread<'model> {
         let shape = model.shape();
         let has_recurrent_layers = shape.has_recurrent_layers();
         let running_sequences = settings.sequence_count.get();
-        let flash_attention = FlashAttention::for_placement(model.placement);
-        let layout = ContextLayout::chat(
-            settings.context_cells,
-            shape.context_sequences(settings.sequence_count),
-            flash_attention,
-        )
-        .with_precision(settings.cache.precision);
         let drafter_setting = DrafterSetting::of(shape, settings, model.placement);
         let store_bytes = match &parked {
             Some(_) => 0,
@@ -208,18 +201,15 @@ impl<'model> EngineThread<'model> {
                 PrefixStore::reserved_for(settings.prefix_store_bytes, settings.stored_prefixes)
             }
         };
-        let target_bytes = context_reservation(shape, &layout, settings.max_draft_tokens)?;
+        let target_bytes =
+            memory::context_memory(shape, &drafter_setting.target_layout(None))?.reservation();
         model.drafter_slot().decide(
             &drafter_setting,
             model.budget.free_bytes(),
             target_bytes.saturating_add(store_bytes),
         );
-        let mut context = SharedStepContext::with_layout(
-            model,
-            &layout,
-            settings.max_draft_tokens,
-            flash_attention,
-        )?;
+        let layout = drafter_setting.target_layout(model.drafter_slot().block_size());
+        let mut context = SharedStepContext::with_layout(model, &layout)?;
         let window_layers = shape.has_window_layers().then(|| WindowLayers {
             micro_batch: context.micro_batch_tokens(),
             beside_recurrent_layers: has_recurrent_layers,

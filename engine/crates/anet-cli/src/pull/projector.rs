@@ -5,14 +5,13 @@
 use super::companion::{self, FetchedCompanion, Kind, Wanted};
 use super::model_files::ModelFiles;
 use super::room::StoreNeeds;
-use super::{Fit, service_takes};
+use super::{sent_headers, service_takes};
 use crate::screen::printable;
 use crate::{CliError, Options, io_error};
 use anet_client::Client;
 use anet_gguf::GgufHeader;
 use anet_pull::{HttpsClient, PinnedFile, PublishedProjector};
 use anet_serve::api::model_kind::{self, ProjectorHeader};
-use anet_serve::fit::{Companions, projector_reservation};
 use anet_trust::ModelRole;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -90,7 +89,6 @@ impl Judge {
 pub(super) async fn fetch_for_new(
     client: &mut Client,
     https: &HttpsClient,
-    fit: &Fit,
     choice: Choice,
     (files, paths): (&ModelFiles<'_>, &[PathBuf]),
     (name, staging): (&str, &Path),
@@ -128,21 +126,14 @@ pub(super) async fn fetch_for_new(
             return Ok(None);
         }
     };
-    let judged = |projector: &GgufHeader| {
-        let projector = judge.read(projector)?;
-        let companions = Companions {
-            projector_tensor_bytes: Some(projector.tensor_bytes),
-        };
-        fit.load
-            .check_fit(&header, 0, companions, false, fit.budget_bytes)
-            .map_err(|reason| format!("with it {reason}"))
-    };
+    let judged = |projector: &GgufHeader| judge.read(projector).map(drop);
     let folder = own_folder(files, staging)?;
     let wanted = Wanted {
         kind: Kind::Projector,
         needs: StoreNeeds::of_new(files.bytes(), file.size),
         pinned: file,
         judged: &judged,
+        model_headers: sent_headers(&header),
         model_name: name,
         staging: &folder,
     };
@@ -201,7 +192,6 @@ pub(super) async fn update_held(
     (model, name): (&Value, &str),
     files: &ModelFiles<'_>,
     choice: Choice,
-    fit: &Fit,
     staging: &Path,
 ) -> Result<bool, CliError> {
     let (file, has_another_name) = match judge_held(model, choice) {
@@ -223,16 +213,14 @@ pub(super) async fn update_held(
         .as_u64()
         .and_then(|length| u32::try_from(length).ok());
     let judge = Judge::new(has_another_name, embedding_length);
-    let judged = |projector: &GgufHeader| {
-        let projector = judge.read(projector)?;
-        check_held_memory(model, &projector, fit.budget_bytes)
-    };
+    let judged = |projector: &GgufHeader| judge.read(projector).map(drop);
     let folder = own_folder(files, staging)?;
     let wanted = Wanted {
         kind: Kind::Projector,
         needs: StoreNeeds::of_held(companion::listed_bytes(model)?, file.size),
         pinned: file,
         judged: &judged,
+        model_headers: Vec::new(),
         model_name: name,
         staging: &folder,
     };
@@ -245,38 +233,6 @@ pub(super) async fn update_held(
     added?;
     removed?;
     Ok(true)
-}
-
-/// Whether the least the stored model needs leaves room for the projector.
-/// The service judges the whole of it once more, at the limits the model is
-/// loaded with next (WPM-21); while those are not the listed ones, only it
-/// can tell.
-fn check_held_memory(
-    model: &Value,
-    projector: &ProjectorHeader,
-    budget_bytes: u64,
-) -> Result<(), String> {
-    let may_be_given_less = model["context_follows_the_machine"] == true;
-    if may_be_given_less || !model["limits_when_loaded_again"].is_null() {
-        return Ok(());
-    }
-    let cache = &model["cache"];
-    let in_full = cache["needed_bytes_in_full"]
-        .as_u64()
-        .ok_or("the service does not say what the model needs")?;
-    let least = cache["needed_bytes_in_eight_bits"]
-        .as_u64()
-        .map_or(in_full, |bytes| bytes.min(in_full));
-    let needed = projector_reservation(projector.tensor_bytes);
-    let left = budget_bytes.saturating_sub(least);
-    if needed <= left {
-        return Ok(());
-    }
-    Err(format!(
-        "it needs {} MiB of memory, and the model leaves {} MiB of the engine's",
-        needed.div_ceil(1 << 20),
-        left >> 20
-    ))
 }
 
 fn say_none_is_brought(name: &str, reason: &str) {

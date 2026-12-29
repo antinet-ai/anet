@@ -459,6 +459,7 @@ fn load_model(options: &Options) -> Result<Loaded, CoverageError> {
                 context_use: anet_explain::memory::ContextUse::Chat {
                     sequences: NonZeroU32::MIN,
                     precision: CachePrecision::Full,
+                    draft_tokens: 0,
                 },
             },
         }

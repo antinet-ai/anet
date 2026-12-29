@@ -2,10 +2,10 @@
 //! the load itself and for a listing that opens no model (specs/0028,
 //! WRK-4; specs/0173, KVC-9).
 
-use super::{plan_serving_context, ContextUse, ModelKind, ModelMemory, ModelShape, ServingContext};
+use super::{
+    plan_serving_contexts, ModelKind, ModelMemory, ModelShape, PlannedContext, ServingContext,
+};
 use crate::errors::MemoryError;
-use crate::llm::FlashAttention;
-use crate::shared_steps::recurrent_snapshot_bytes;
 
 /// Reserved for the projector's encoder buffers beside its weights, until
 /// the specs/0026 records set a per-family figure.
@@ -52,8 +52,8 @@ impl CpuWeights {
             // nothing of the files stays but one chunk and the digest list
             // while they load.
             WeightFiles::VerifiedChunks { stream_bytes } => stream_bytes,
-            WeightFiles::SealedCopies { bytes } if estimate.repack > 0 => bytes,
-            WeightFiles::InPlace if estimate.repack > 0 => 0,
+            WeightFiles::SealedCopies { bytes } if estimate.reads_the_files() => bytes,
+            WeightFiles::InPlace if estimate.reads_the_files() => 0,
             WeightFiles::SealedCopies { .. } | WeightFiles::InPlace => {
                 return Self {
                     use_mmap: true,
@@ -65,7 +65,7 @@ impl CpuWeights {
         Self {
             use_mmap: false,
             loading_bytes: held_bytes
-                .saturating_add(estimate.largest_repacked)
+                .saturating_add(estimate.largest_tensor)
                 .saturating_add(beside_reading),
             held_bytes,
         }
@@ -84,42 +84,16 @@ pub struct LoadReservation {
     pub context_bytes: u64,
     /// The key-value state of one whole context.
     pub state_bytes: u64,
-    /// What the context keeps for each token a draft may take back.
-    pub rollback_token_bytes: u64,
 }
 
 impl LoadReservation {
-    pub fn of(
-        shape: &ModelShape,
-        model_bytes: u64,
-        kept_model_bytes: u64,
-        serving: ServingContext,
-        flash_attention: FlashAttention,
-    ) -> Result<Self, MemoryError> {
-        let rollback_token_bytes = match serving.context_use {
-            ContextUse::Chat { sequences, .. } if shape.recurrent_rollback_is_exact() => {
-                recurrent_snapshot_bytes(shape, shape.context_sequences(sequences).get(), 1)
-            }
-            _ => 0,
-        };
-        let context = plan_serving_context(shape, serving, flash_attention)?;
-        Ok(Self {
+    pub fn of(model_bytes: u64, kept_model_bytes: u64, context: &PlannedContext) -> Self {
+        Self {
             model_bytes,
             kept_model_bytes,
             context_bytes: context.memory.reservation(),
             state_bytes: context.memory.kv,
-            rollback_token_bytes,
-        })
-    }
-
-    /// With a context whose drafts take back up to `draft_tokens` tokens
-    /// (specs/0146, BDS-1).
-    pub fn with_drafts(mut self, draft_tokens: u32) -> Self {
-        let kept = self
-            .rollback_token_bytes
-            .saturating_mul(u64::from(draft_tokens));
-        self.context_bytes = self.context_bytes.saturating_add(kept);
-        self
+        }
     }
 
     pub fn total(&self) -> u64 {
@@ -158,13 +132,21 @@ impl CpuLoad {
     }
 
     pub fn reservation(&self, serving: ServingContext) -> Result<LoadReservation, MemoryError> {
+        let reservations = self.reservations(&[serving])?;
+        Ok(reservations[0])
+    }
+
+    /// The same for several contexts, measured together.
+    pub fn reservations(
+        &self,
+        servings: &[ServingContext],
+    ) -> Result<Vec<LoadReservation>, MemoryError> {
         let projector = self.projector_tensor_bytes.map_or(0, projector_reservation);
-        LoadReservation::of(
-            &self.shape,
-            self.weights.loading_bytes.saturating_add(projector),
-            self.weights.held_bytes.saturating_add(projector),
-            serving,
-            FlashAttention::On,
-        )
+        let loading_bytes = self.weights.loading_bytes.saturating_add(projector);
+        let held_bytes = self.weights.held_bytes.saturating_add(projector);
+        Ok(plan_serving_contexts(&self.shape, servings)?
+            .iter()
+            .map(|context| LoadReservation::of(loading_bytes, held_bytes, context))
+            .collect())
     }
 }

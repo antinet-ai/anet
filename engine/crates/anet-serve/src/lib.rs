@@ -25,6 +25,7 @@ pub mod listener;
 pub mod lm_worker;
 mod load_plan;
 pub mod loopback;
+pub mod measuring;
 pub mod metrics;
 pub mod npu_card;
 pub mod peer;
@@ -45,7 +46,7 @@ pub mod typed;
 pub mod worker;
 
 pub use certificate_reload::{CERTIFICATE_CHECK_INTERVAL, CertificateFiles};
-pub use config::{NetworkConfig, RunningRelease, ServeConfig};
+pub use config::{MeasuringProgram, NetworkConfig, RunningRelease, ServeConfig};
 pub use connections::ConnectionsConfig;
 pub use decisions::{TaskRegistration, TaskRegistry};
 pub use engine::{

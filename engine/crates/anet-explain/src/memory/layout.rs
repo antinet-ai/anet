@@ -1,42 +1,18 @@
-//! What about a context decides its memory, and what one step computes in
-//! it (specs/0022, MEM-4 and MEM-5; specs/0173, KVC-1).
+//! How a context is made, in the terms its memory depends on (specs/0191,
+//! MSR-1). The runtime's parameters come from here for a real context and
+//! for a measured one, so that both are the same.
 
 use std::num::NonZeroU32;
 
-use super::{CachePrecision, ModelShape};
-use crate::errors::MemoryError;
+use anet_lm::context::params::{LmContextParams, LmPoolingType};
+use serde::{Deserialize, Serialize};
+
+use super::precision::cell_type;
+use super::CachePrecision;
 use crate::llm::FlashAttention;
 
-/// Architectures whose every attention the runtime computes in one
-/// operation where flash attention is on, so a step stores no score for
-/// each head and cell. Each was read in the runtime's source and its
-/// compute buffer compared with [`compute_bound`] (specs/0173, KVC-1); one
-/// that is not named here keeps the room for its scores. T5 adds a position
-/// bias to the scores, Grok's flash attention is off, and DeepSeek 4 has a
-/// softmax of its own, so none of them belongs here.
-const STORES_NO_ATTENTION_SCORES: &[&str] = &[
-    "gemma3",
-    "gpt-oss",
-    "granite",
-    "granitemoe",
-    "lfm2",
-    "lfm2moe",
-    "llama",
-    "phi3",
-    "qwen2",
-    "qwen3",
-    "qwen35",
-    "qwen3vl",
-];
-
-/// Whether every attention of the architecture goes through the runtime's
-/// flash attention where that is on.
-pub(super) fn stores_no_attention_scores(architecture: &str) -> bool {
-    STORES_NO_ATTENTION_SCORES.contains(&architecture)
-}
-
 /// The cells a sliding-window layer of a context holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WindowCells {
     /// As many as every other layer.
     WholeContext,
@@ -44,10 +20,30 @@ pub enum WindowCells {
     WindowOnly,
 }
 
+/// What a context is made for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Purpose {
+    Chat,
+    /// One vector for each input, pooled as the model says.
+    Embedding,
+    /// One score for each input, from the model's classification head.
+    Ranking,
+    /// Drafts for the context it is made beside, a block of this many
+    /// tokens at a time.
+    BlockDrafts {
+        block_size: u32,
+        /// Whether a block starts with the last token that was kept.
+        anchor_first: bool,
+    },
+}
+
 /// How a context is made, as far as its memory depends on it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ContextLayout {
+    pub purpose: Purpose,
     pub tokens: u32,
+    /// The most tokens one step is given.
+    pub batch: u32,
     pub micro_batch: u32,
     /// The sequences that share the cells of the context.
     pub sequences: NonZeroU32,
@@ -55,57 +51,76 @@ pub struct ContextLayout {
     pub flash_attention: FlashAttention,
     /// How the attention cells are stored.
     pub precision: CachePrecision,
+    /// The tokens whose recurrent state is kept so that they can be taken
+    /// back (specs/0146, BDS-1).
+    pub rollback_tokens: u32,
+    /// The most rows of scores one step asks for.
+    pub output_rows: u32,
 }
 
 impl ContextLayout {
     /// A chat context of `tokens` cells shared by `sequences` sequences, in
-    /// full precision.
+    /// full precision and without drafts.
     pub fn chat(tokens: u32, sequences: NonZeroU32, flash_attention: FlashAttention) -> Self {
         Self {
+            purpose: Purpose::Chat,
             tokens,
+            batch: tokens,
             micro_batch: super::runtime_ubatch(tokens),
             sequences,
             window_cells: WindowCells::WindowOnly,
             flash_attention,
             precision: CachePrecision::Full,
+            rollback_tokens: 0,
+            output_rows: sequences.get(),
         }
     }
 
     pub fn with_precision(self, precision: CachePrecision) -> Self {
         Self { precision, ..self }
     }
-}
 
-/// A bound on the runtime's compute buffer in bytes: for each token of a
-/// micro-batch the scores of the vocabulary, the intermediate values of the
-/// layers, and what attention needs for each cell.
-pub(super) fn compute_bound(
-    shape: &ModelShape,
-    layout: &ContextLayout,
-) -> Result<u64, MemoryError> {
-    let floats_per_token = u64::from(shape.n_vocab)
-        + 32 * u64::from(shape.n_embd)
-        + u64::from(layout.tokens) * attention_floats_per_cell(shape, layout.flash_attention);
-    u64::from(layout.micro_batch)
-        .checked_mul(4 * floats_per_token)
-        .ok_or(MemoryError::SizeOverflow)
-}
+    /// With room to check up to `draft_tokens` drafted tokens of every
+    /// sequence in one step, of which `rollback_tokens` can be taken back
+    /// where the model keeps a state for that.
+    pub fn with_drafts(self, draft_tokens: u32, rollback_tokens: u32) -> Self {
+        Self {
+            rollback_tokens,
+            output_rows: self
+                .sequences
+                .get()
+                .saturating_mul(draft_tokens.saturating_add(1)),
+            ..self
+        }
+    }
 
-/// The attention masks, and the score of each head where the runtime stores
-/// them. A model with sliding-window layers has two masks, of two bytes for
-/// each cell with flash attention and of four without. On a GPU, where the
-/// runtime alone chooses flash attention, it fills them in host memory and
-/// copies them to the device.
-fn attention_floats_per_cell(shape: &ModelShape, flash_attention: FlashAttention) -> u64 {
-    let heads = u64::from(shape.n_head_max());
-    let masks = match flash_attention {
-        FlashAttention::On => 1,
-        FlashAttention::ChosenByRuntime => 2,
-        FlashAttention::Off => return heads + 4,
-    };
-    if stores_no_attention_scores(&shape.architecture) {
-        masks
-    } else {
-        heads.max(masks)
+    pub(crate) fn parameters(&self, threads: i32, on_gpu: bool) -> LmContextParams {
+        let cells = cell_type(self.precision);
+        let parameters = LmContextParams::default()
+            .with_n_ctx(NonZeroU32::new(self.tokens))
+            .with_n_batch(self.batch)
+            .with_n_ubatch(self.micro_batch)
+            .with_n_seq_max(self.sequences.get())
+            .with_kv_unified(self.sequences.get() > 1)
+            .with_swa_full(self.window_cells == WindowCells::WholeContext)
+            .with_flash_attention_policy(self.flash_attention.policy())
+            .with_type_k(cells)
+            .with_type_v(cells)
+            .with_n_rs_seq(self.rollback_tokens)
+            .with_n_threads(threads)
+            .with_n_threads_batch(threads)
+            .with_op_offload(on_gpu);
+        match self.purpose {
+            Purpose::Chat => parameters.with_kv_unified(true),
+            Purpose::Embedding => parameters
+                .with_embeddings(true)
+                .with_pooling_type(LmPoolingType::Unspecified),
+            Purpose::Ranking => parameters
+                .with_embeddings(true)
+                .with_pooling_type(LmPoolingType::Rank),
+            Purpose::BlockDrafts { block_size, .. } => parameters
+                .with_kv_unified(true)
+                .with_n_outputs_max_per_seq(block_size.saturating_add(1)),
+        }
     }
 }

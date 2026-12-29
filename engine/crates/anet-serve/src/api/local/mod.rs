@@ -191,8 +191,8 @@ pub(super) async fn tags(
 ) -> Result<Json<Value>, LocalError> {
     let session = state.authenticate(&connection, &headers)?;
     let models = state
-        .engine
-        .models(&session)
+        .list_models(&session)
+        .await
         .map_err(|error| state.settle(&connection, error))?;
     let listed: Vec<Value> = models
         .iter()
@@ -260,8 +260,8 @@ pub(super) async fn show(
     let requested = request.requested();
     let name = store_model_name(&requested);
     let models = state
-        .engine
-        .models(&session)
+        .list_models(&session)
+        .await
         .map_err(|error| state.settle(&connection, error))?;
     let info = models
         .iter()
@@ -286,8 +286,8 @@ async fn running_models(
         .authorize(&session, Action::ReadModels, Resource::Engine)
         .map_err(|error| state.settle(&connection, error.into()))?;
     let models = state
-        .engine
-        .models(&session)
+        .list_models(&session)
+        .await
         .map_err(|error| state.settle(&connection, error))?;
     let default_keep_alive = state.settings().keep_alive_seconds;
     let listed: Vec<Value> = state

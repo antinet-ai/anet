@@ -5,40 +5,43 @@ use std::num::NonZeroU32;
 
 use super::*;
 use crate::llm::FlashAttention;
-use crate::measure::HeaderPart;
-use crate::memory::CachePrecision;
+use crate::memory::{CachePrecision, WindowCells};
 use crate::small_models::{files_of_a_block_drafter_and_its_target, whole_files};
 
-fn chat(tokens: u32, sequences: u32, precision: CachePrecision) -> ContextSettings {
-    ContextSettings {
-        purpose: Purpose::Chat,
-        tokens,
-        batch: tokens,
-        micro_batch: tokens.min(512),
-        sequences: NonZeroU32::new(sequences).expect("a sequence"),
-        keeps_whole_context: false,
-        flash_attention: FlashAttention::On,
-        precision,
-        rollback_tokens: 0,
-        output_rows: sequences,
-        threads: 2,
-        on_gpu: false,
+const COMPUTING: Computing = Computing {
+    threads: 2,
+    on_gpu: false,
+};
+
+fn chat(tokens: u32, sequences: u32, precision: CachePrecision) -> ContextLayout {
+    let sequences = NonZeroU32::new(sequences).expect("a sequence");
+    ContextLayout::chat(tokens, sequences, FlashAttention::On).with_precision(precision)
+}
+
+fn pooled(tokens: u32) -> ContextLayout {
+    ContextLayout {
+        purpose: Purpose::Embedding,
+        micro_batch: tokens,
+        window_cells: WindowCells::WholeContext,
+        output_rows: tokens,
+        ..chat(tokens, 8, CachePrecision::Full)
     }
 }
 
 /// The file without a byte of its weights.
-fn header_of(file: &[u8]) -> HeaderPart {
-    let header = anet_gguf::parse(file).expect("a header");
-    HeaderPart {
-        bytes: file[..usize::try_from(header.data_offset).expect("an offset")].to_vec(),
-        file_bytes: file.len() as u64,
+fn model_of(file: &[u8]) -> MeasuredModel {
+    MeasuredModel {
+        files: anet_gguf::parse(file).expect("a header").files,
+        place: WeightsPlace::Cpu { repack: true },
     }
 }
 
-fn model_of(file: &[u8]) -> MeasuredModel {
-    MeasuredModel {
-        parts: vec![header_of(file)],
-        place: WeightsPlace::Cpu { repack: true },
+fn question(model: &[u8], contexts: Vec<ContextPair>, threads: i32) -> Question {
+    Question {
+        model: model_of(model),
+        drafter: None,
+        contexts,
+        threads: threads.unsigned_abs(),
     }
 }
 
@@ -57,10 +60,25 @@ fn really_loaded(file: &[u8]) -> LmModel {
     LmModel::load_from_file(&LM_BACKEND, &path, &parameters).expect("the model loads")
 }
 
-/// Everything but the work buffers, which a real context tells of its last
-/// graph alone.
-fn without_work(context: MeasuredContext) -> MeasuredContext {
-    MeasuredContext { work: 0, ..context }
+/// The runtime's buffers: a real context tells of the work of its last
+/// graph alone, and nobody asked what it holds beside them.
+fn buffers(context: MeasuredContext) -> MeasuredContext {
+    MeasuredContext {
+        work: 0,
+        beside_buffers: 0,
+        ..context
+    }
+}
+
+/// A real context makes the rows of its output when a step first asks for
+/// them, so before that it may hold fewer than were measured.
+fn assert_as_measured(measured: MeasuredContext, real: MeasuredContext, case: &str) {
+    assert!(real.output <= measured.output, "{case}: {measured:?} {real:?}");
+    let measured = MeasuredContext {
+        output: real.output,
+        ..measured
+    };
+    assert_eq!(buffers(measured), buffers(real), "{case}");
 }
 
 #[test]
@@ -72,34 +90,29 @@ fn a_dry_run_gives_the_figures_of_a_real_load() {
         }
     }
     settings.push(chat(4_096, 2, CachePrecision::EightBit));
-    settings.push(ContextSettings {
+    settings.push(ContextLayout {
         rollback_tokens: 8,
         ..chat(4_096, 2, CachePrecision::Full)
     });
+    settings.push(pooled(2_048));
     for (name, file) in whole_files() {
-        let question = Question {
-            model: model_of(&file),
-            drafter: None,
-            contexts: settings
-                .iter()
-                .map(|settings| ContextPair {
-                    target: *settings,
-                    drafter: None,
-                })
-                .collect(),
-        };
-        let measured = measure(&question).expect("a measurement");
+        let pairs = settings.iter().copied().map(ContextPair::alone).collect();
+        let measured =
+            measure(&question(&file, pairs, COMPUTING.threads)).expect("a measurement");
         let loaded = really_loaded(&file);
         for (settings, measured_pair) in settings.iter().zip(&measured.contexts) {
             let mut context = loaded
-                .new_context(&LM_BACKEND, settings.parameters())
+                .new_context(&LM_BACKEND, COMPUTING.parameters(settings))
                 .expect("a context");
             let (real, weights) = account_of(&mut context, settings);
-            assert_eq!(
-                without_work(measured_pair.target),
+            assert_as_measured(
+                measured_pair.target,
                 real,
-                "{name} with {settings:?}"
+                &format!("{name} with {settings:?}"),
             );
+            if settings.purpose == Purpose::Chat {
+                assert_eq!(measured_pair.target.output, real.output, "{name}");
+            }
             assert_eq!(measured.weights.sides, weights.sides, "{name}");
         }
     }
@@ -111,14 +124,14 @@ fn a_dry_run_gives_the_figures_of_a_real_load() {
 fn a_drafter_is_measured_with_its_target() {
     let [target_file, drafter_file] = files_of_a_block_drafter_and_its_target();
     let target_settings = chat(2_048, 2, CachePrecision::Full);
-    let drafter_settings = ContextSettings {
+    let drafter_settings = ContextLayout {
         purpose: Purpose::BlockDrafts {
             block_size: crate::small_models::SMALL_BLOCK,
             anchor_first: false,
         },
         tokens: 2_304,
         batch: 2_304,
-        keeps_whole_context: true,
+        window_cells: WindowCells::WholeContext,
         flash_attention: FlashAttention::ChosenByRuntime,
         ..target_settings
     };
@@ -130,15 +143,17 @@ fn a_drafter_is_measured_with_its_target() {
         model: model_of(&target_file),
         drafter: Some(model_of(&drafter_file)),
         contexts: vec![pair(None), pair(Some(drafter_settings))],
+        threads: 2,
     })
     .expect("a measurement");
 
     let target = really_loaded(&target_file);
     let drafter = really_loaded(&drafter_file);
     let mut target_context = target
-        .new_context(&LM_BACKEND, target_settings.parameters())
+        .new_context(&LM_BACKEND, COMPUTING.parameters(&target_settings))
         .expect("the target's context");
     let mut beside = ContextBeside::new(
+        COMPUTING,
         &drafter,
         &target_context,
         &target_settings,
@@ -175,32 +190,31 @@ fn a_dry_run_gives_the_figures_of_a_real_model() {
     let file = std::fs::read(&path).expect("the test model");
     let all_threads = std::thread::available_parallelism()
         .expect("a number of threads")
-        .get() as u32;
+        .get() as i32;
     let loaded = really_loaded(&file);
-    for settings in [
-        chat(512, 1, CachePrecision::Full),
-        chat(8_192, 4, CachePrecision::Full),
-        chat(8_192, 2, CachePrecision::EightBit),
-        ContextSettings {
-            threads: all_threads,
-            ..chat(2_048, 1, CachePrecision::Full)
-        },
+    for (settings, threads) in [
+        (chat(512, 1, CachePrecision::Full), 2),
+        (chat(8_192, 4, CachePrecision::Full), 2),
+        (chat(8_192, 2, CachePrecision::EightBit), 2),
+        (chat(2_048, 1, CachePrecision::Full), all_threads),
+        (pooled(512), 2),
     ] {
-        let measured = measure(&Question {
-            model: model_of(&file),
-            drafter: None,
-            contexts: vec![ContextPair {
-                target: settings,
-                drafter: None,
-            }],
-        })
+        let computing = Computing {
+            threads,
+            ..COMPUTING
+        };
+        let measured = measure(&question(
+            &file,
+            vec![ContextPair::alone(settings)],
+            threads,
+        ))
         .expect("a measurement");
         let mut context = loaded
-            .new_context(&LM_BACKEND, settings.parameters())
+            .new_context(&LM_BACKEND, computing.parameters(&settings))
             .expect("a context");
         let (real, weights) = account_of(&mut context, &settings);
         let planned = measured.contexts[0].target;
-        assert_eq!(without_work(planned), without_work(real), "{settings:?}");
+        assert_as_measured(planned, real, &format!("{settings:?}"));
         assert_eq!(measured.weights.sides, weights.sides);
         assert_eq!(measured.weights.repacked, weights.repacked);
 
@@ -219,14 +233,61 @@ fn a_dry_run_gives_the_figures_of_a_real_model() {
             computed.work,
             planned.work
         );
-        assert_eq!(
-            without_work(planned),
-            without_work(computed),
-            "{settings:?}"
-        );
+        assert_as_measured(planned, computed, &format!("{settings:?}"));
         println!(
             "{settings:?}\n  {planned:?}\n  {:?}, work {}",
             measured.weights, computed.work
         );
     }
+}
+
+/// MSR-5: once a context has been read to its end, the process holds no more
+/// than what was reserved for the model and the context.
+fn assert_stays_within_its_reservation(precision: CachePrecision) {
+    use crate::shared_steps::{LogitsWanted, SharedStepContext, StepEntry};
+    const TOKENS: u32 = 4_096;
+    const STEPS: u32 = 4;
+    std::sync::LazyLock::force(&LM_BACKEND);
+    let before = anet_host::private_memory_bytes().expect("the process's memory");
+    let model = crate::test_utils::load_model_on(
+        crate::llm::ComputeDevice::Cpu { repack: true },
+        std::path::Path::new(&crate::test_utils::test_model_path()),
+        "the test model",
+    );
+    let layout = chat(TOKENS, 1, precision);
+    let mut context = SharedStepContext::with_layout(&model, &layout).expect("a context");
+    let text = vec![100; (TOKENS / STEPS) as usize];
+    for step in 0..STEPS {
+        context
+            .run_step(&[StepEntry {
+                sequence: 0,
+                first_position: step * TOKENS / STEPS,
+                tokens: &text,
+                logits: LogitsWanted::AfterLastToken,
+            }])
+            .expect("the text is read");
+    }
+    let held = anet_host::private_memory_bytes().expect("the process's memory") - before;
+    let reserved = model.budget().reserved_bytes();
+    let memory = crate::memory::context_memory(model.shape(), &layout).expect("its memory");
+    println!(
+        "{precision:?}: {} KiB held, {} KiB reserved; beside the buffers {} KiB and {} KiB",
+        held >> 10,
+        reserved >> 10,
+        model.shape().weights().beside_buffers >> 10,
+        memory.beside_buffers >> 10,
+    );
+    assert!(held <= reserved, "{held} bytes held, {reserved} reserved");
+}
+
+#[test]
+#[ignore = "reads the whole process's memory: needs TEST_MODEL and to run alone"]
+fn a_full_context_stays_within_its_reservation() {
+    assert_stays_within_its_reservation(CachePrecision::Full);
+}
+
+#[test]
+#[ignore = "reads the whole process's memory: needs TEST_MODEL and to run alone"]
+fn an_eight_bit_context_stays_within_its_reservation() {
+    assert_stays_within_its_reservation(CachePrecision::EightBit);
 }

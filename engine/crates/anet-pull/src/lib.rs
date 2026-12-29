@@ -7,6 +7,7 @@
 
 mod download;
 mod fetch;
+mod header;
 mod https;
 mod hub;
 mod listing;
@@ -20,7 +21,8 @@ mod test_files;
 mod unfinished;
 
 pub use download::{JoinedModel, Progress, already_here, download, download_joined};
-pub use fetch::{Admission, discard};
+pub use fetch::discard;
+pub use header::{read_headers, read_joined_header};
 pub use https::HttpsClient;
 pub use hub::resolve_hub;
 pub use published_name::model_name;

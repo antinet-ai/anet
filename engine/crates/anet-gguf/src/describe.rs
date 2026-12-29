@@ -159,6 +159,7 @@ mod tests {
                 .collect(),
             data_offset: 0,
             data_size: 0,
+            files: Vec::new(),
         }
     }
 

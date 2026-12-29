@@ -1,4 +1,4 @@
-use crate::fetch::{Admission, RangeSource, fetch_file, is_about_the_file};
+use crate::fetch::{RangeSource, fetch_file, is_about_the_file};
 use crate::https::HttpsClient;
 use crate::unfinished::Target;
 use crate::{PinnedFile, PullError, ResolvedModel};
@@ -21,37 +21,31 @@ pub trait Progress {
 /// call already checked are removed, so nothing of the model is handed on;
 /// when the line, the disk or the hub fails, they stay for the next pull
 /// (specs/0161, PFR-6).
-/// `admission` decides on the first file's header, which names the model,
-/// whether the rest is downloaded (specs/0161, PFR-2).
 pub async fn download(
     client: &HttpsClient,
     files: &[PinnedFile],
     staging: &Path,
-    admission: &Admission<'_>,
     progress: &mut dyn Progress,
 ) -> Result<Vec<PathBuf>, PullError> {
-    download_from(client, files, staging, admission, progress).await
+    download_from(client, files, staging, progress).await
 }
 
 async fn download_from<Source: RangeSource>(
     source: &Source,
     files: &[PinnedFile],
     staging: &Path,
-    admission: &Admission<'_>,
     progress: &mut dyn Progress,
 ) -> Result<Vec<PathBuf>, PullError> {
     let total = total_size(files)?;
     let mut downloaded: Vec<(PathBuf, GgufHeader)> = Vec::with_capacity(files.len());
     let mut before: u64 = 0;
-    for (index, pinned) in files.iter().enumerate() {
-        let further_bytes = total - before - pinned.size;
-        let asks = (index == 0).then_some((admission, further_bytes));
+    for pinned in files {
         let mut across = AcrossFiles {
             whole: &mut *progress,
             before,
             total,
         };
-        match fetch_file(source, &Target::whole(pinned), staging, asks, &mut across).await {
+        match fetch_file(source, &Target::whole(pinned), staging, &mut across).await {
             Ok(file) => downloaded.push((file.path, file.header)),
             Err(error) if is_about_the_file(&error) => {
                 let checked = downloaded.into_iter().map(|(path, _)| path).collect();
@@ -75,26 +69,24 @@ pub struct JoinedModel {
 /// Downloads the raw pieces of one GGUF file in order into one file in
 /// `staging` (specs/0178, WPM-10). Each piece is checked against its own
 /// digest when its last byte arrives, and the file's header as a whole
-/// model's. `admission` and `progress` are as for `download`.
+/// model's. `progress` is as for `download`.
 pub async fn download_joined(
     client: &HttpsClient,
     pieces: &[PinnedFile],
     staging: &Path,
-    admission: &Admission<'_>,
     progress: &mut dyn Progress,
 ) -> Result<JoinedModel, PullError> {
-    join_from(client, pieces, staging, admission, progress).await
+    join_from(client, pieces, staging, progress).await
 }
 
 async fn join_from<Source: RangeSource>(
     source: &Source,
     pieces: &[PinnedFile],
     staging: &Path,
-    admission: &Admission<'_>,
     progress: &mut dyn Progress,
 ) -> Result<JoinedModel, PullError> {
     let target = Target::joined(pieces)?;
-    let joined = fetch_file(source, &target, staging, Some((admission, 0)), progress).await?;
+    let joined = fetch_file(source, &target, staging, progress).await?;
     check_set(vec![(joined.path.clone(), joined.header)]).await?;
     Ok(JoinedModel {
         path: joined.path,
@@ -446,7 +438,7 @@ mod tests {
         let staging = tempfile::tempdir().unwrap();
         let pull = || async {
             let mut told = Recorded(Vec::new());
-            download_from(&hub, &files, staging.path(), &|_, _| Ok(()), &mut told).await
+            download_from(&hub, &files, staging.path(), &mut told).await
         };
         let finished = || std::fs::read_dir(staging.path()).unwrap().count();
         let harmless: [fn() -> PullError; 3] = [

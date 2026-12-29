@@ -122,10 +122,11 @@ fn listing(models: &[Value]) -> String {
                 printable(model["id"].as_str().unwrap_or("?")).into_owned(),
                 kind(model).to_string(),
                 file_size(bytes(model, "bytes")),
-                match bytes(model, "estimated_bytes") {
+                match model["estimated_bytes"].as_u64() {
+                    None => "measuring".to_string(),
                     // A model on a board takes none of this machine's memory.
-                    0 => "-".to_string(),
-                    reserved => memory_size(reserved),
+                    Some(0) => "-".to_string(),
+                    Some(reserved) => memory_size(reserved),
                 },
                 if model["loaded"] == true {
                     "loaded".to_string()
@@ -142,7 +143,10 @@ pub async fn show(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
     let name = one_model(&options, "show")?;
     ensure_own_service(&options).await?;
-    let models = connect(&options).await?.models().await?;
+    let models = connect(&options)
+        .await?
+        .models_with_figures(|model| model["id"] == name)
+        .await?;
     print_line(description(find(&models, &name)?))
 }
 
@@ -456,6 +460,18 @@ mod tests {
              qwen3-4b   chat         2.4 GB   3.6 GB   loaded\n\
              codon      board chat   14 MB    -"
         );
+    }
+
+    /// specs/0191, MSR-12: a model that is not measured yet is listed.
+    #[test]
+    fn a_model_without_figures_is_shown_as_being_measured() {
+        let mut unmeasured = model();
+        for figure in ["estimated_bytes", "limits", "cache"] {
+            unmeasured.as_object_mut().unwrap().remove(figure);
+        }
+        unmeasured["loaded"] = json!(false);
+        assert!(listing(&[unmeasured.clone()]).ends_with("2.4 GB   measuring"));
+        assert!(!description(&unmeasured).contains("memory"));
     }
 
     #[test]

@@ -2,23 +2,16 @@
 //! It reads the text itself, so it follows an answer only once it has read
 //! all of it.
 
-use std::num::NonZeroU32;
-
 use anet_lm::batch::LmBatch;
-use anet_lm::context::params::{KvCacheType, LmContextParams};
 use anet_lm::context::LmContext;
 use anet_lm::token::LmToken;
 
 use crate::budget::{EngineBudget, MemoryReservation};
-use crate::context_facts::ContextFacts;
+use crate::drafter_plan::ORDINARY_BATCH;
 use crate::drafter_guard::{DraftRequest, Drafter, ReadPart};
 use crate::errors::{InitWorkerError, SharedStepError};
 use crate::llm::{Placement, LM_BACKEND};
 use crate::memory::{self, ContextLayout, ModelShape};
-use crate::shared_steps::reserve_attention_scores;
-
-/// The most tokens handed to the runtime in one call.
-const BATCH: u32 = 512;
 
 /// What a context for an ordinary drafter is made for.
 pub(crate) struct OrdinaryDrafterSettings {
@@ -40,7 +33,6 @@ pub(crate) struct OrdinaryDrafter<'model> {
     longest_draft: u32,
     trained_length: u32,
     memory: MemoryReservation,
-    scores_memory: Option<MemoryReservation>,
 }
 
 /// A row to draw the next token from.
@@ -60,35 +52,19 @@ impl<'model> OrdinaryDrafter<'model> {
         let context_memory = memory::context_memory(shape, layout)?;
         memory::check_cache_fits(&context_memory, layout.tokens, settings.placement)?;
         let memory = budget.reserve(context_memory.reservation(), "The drafter's context")?;
-        let parameters = LmContextParams::default()
-            .with_n_ctx(NonZeroU32::new(layout.tokens))
-            .with_n_batch(BATCH)
-            .with_n_ubatch(layout.micro_batch)
-            .with_n_seq_max(layout.sequences.get())
-            .with_kv_unified(true)
-            .with_swa_full(true)
-            .with_flash_attention_policy(layout.flash_attention.policy())
-            .with_type_k(KvCacheType::F16)
-            .with_type_v(KvCacheType::F16)
-            .with_n_threads(settings.n_threads)
-            .with_n_threads_batch(settings.n_threads)
-            .with_op_offload(matches!(settings.placement, Placement::Gpu { .. }));
-        let context = model.new_context(&LM_BACKEND, parameters)?;
-        let scores_memory = if ContextFacts::of(&context).flash_attention {
-            None
-        } else {
-            reserve_attention_scores(shape, budget, layout, context_memory.compute)?
-        };
+        let parameters =
+            layout.parameters(settings.n_threads, settings.placement != Placement::Cpu);
+        let mut context = model.new_context(&LM_BACKEND, parameters)?;
+        memory::check_as_measured(&mut context, layout, &context_memory)?;
         Ok(Self {
             context,
-            batch: LmBatch::new(BATCH as usize, 1),
+            batch: LmBatch::new(layout.batch as usize, 1),
             held: vec![Vec::new(); layout.sequences.get() as usize],
             own_vocabulary: model.n_vocab(),
             target_vocabulary: settings.target_vocabulary,
             longest_draft: settings.longest_draft,
             trained_length: shape.context_length,
             memory,
-            scores_memory,
         })
     }
 
@@ -140,7 +116,7 @@ impl<'model> OrdinaryDrafter<'model> {
     /// Adds `tokens` to what `sequence` holds and computes every full batch.
     fn read(&mut self, sequence: u32, tokens: &[i32]) -> Result<(), SharedStepError> {
         for token in tokens {
-            if self.batch.n_tokens().unsigned_abs() == BATCH {
+            if self.batch.n_tokens().unsigned_abs() == ORDINARY_BATCH {
                 self.compute()?;
                 self.batch.clear();
             }
@@ -196,10 +172,6 @@ impl Drafter for OrdinaryDrafter<'_> {
 
     fn reserved_bytes(&self) -> u64 {
         self.memory.bytes()
-            + self
-                .scores_memory
-                .as_ref()
-                .map_or(0, MemoryReservation::bytes)
     }
 
     fn longest_draft(&self) -> u32 {
@@ -260,7 +232,7 @@ impl Drafter for OrdinaryDrafter<'_> {
             self.read(request.sequence, &before[shared..])?;
             newest.push(*last);
         }
-        if self.batch.n_tokens().unsigned_abs() as usize + requests.len() > BATCH as usize {
+        if self.batch.n_tokens().unsigned_abs() as usize + requests.len() > ORDINARY_BATCH as usize {
             self.compute()?;
             self.batch.clear();
         }

@@ -62,7 +62,7 @@ impl Hub {
 
     async fn join(&self, staging: &Path) -> Result<JoinedModel, PullError> {
         let mut told = Told::default();
-        let joined = join_from(self, &self.pinned(), staging, &|_, _| Ok(()), &mut told).await?;
+        let joined = join_from(self, &self.pinned(), staging, &mut told).await?;
         assert_eq!(told.last, self.whole().len() as u64);
         Ok(joined)
     }
@@ -174,7 +174,6 @@ async fn a_damaged_header_is_told_as_the_wrong_piece() {
         &hub,
         &hub.pinned(),
         staging.path(),
-        &|_, _| Ok(()),
         &mut told,
     )
     .await
@@ -197,22 +196,6 @@ async fn a_damaged_piece_of_an_earlier_pull_is_fetched_again() {
     std::fs::write(&partial, &left).unwrap();
     hub.is_joined(staging.path()).await;
     assert_eq!(hub.asked(), [(1, 0), (2, 0)]);
-}
-
-#[tokio::test]
-async fn a_joined_model_that_does_not_fit_leaves_nothing() {
-    let staging = tempfile::tempdir().unwrap();
-    let hub = Hub::new([]);
-    let refuses = |header: &GgufHeader, further: u64| {
-        assert_eq!((header.tensors.len(), further), (2, 0));
-        Err("too large".to_string())
-    };
-    let mut told = Told::default();
-    let error = join_from(&hub, &hub.pinned(), staging.path(), &refuses, &mut told)
-        .await
-        .unwrap_err();
-    assert_eq!(error.to_string(), "too large");
-    assert_eq!(std::fs::read_dir(staging.path()).unwrap().count(), 0);
 }
 
 /// WPM-11: two models that begin with the same piece are two files.

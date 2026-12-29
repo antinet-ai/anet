@@ -7,11 +7,10 @@
 use crate::output::print_line;
 use crate::service_control::ensure_site;
 use crate::{CliError, Options, connect, io_error};
-use anet_client::{AnetError, Client, ModelImport, ModelSource};
+use anet_client::{AnetError, Client, FileHeader, ModelImport, ModelQuestion, ModelSource};
 use anet_gguf::GgufHeader;
-use anet_pull::{HttpsClient, ModelReference, PinnedFile};
-use anet_serve::api::model_kind;
-use anet_serve::fit::{Companions, LoadSettings};
+use anet_pull::{HttpsClient, ModelReference, PinnedFile, PullError};
+use anet_serve::fit::LoadSettings;
 use std::path::{Path, PathBuf};
 
 mod companion;
@@ -46,8 +45,8 @@ pub fn store_name(reference: &ModelReference, pinned: &[PinnedFile]) -> Result<S
     }
 }
 
-/// The room the service has for a model, and the settings it loads one by
-/// (specs/0161).
+/// The room the service has for a model, and the settings it loads one by.
+/// What a model needs of it the service says (specs/0191, MSR-13).
 struct Fit {
     budget_bytes: u64,
     load: LoadSettings,
@@ -69,36 +68,6 @@ impl Fit {
         })
     }
 
-    /// A build that replaces a model takes over the limits that model has
-    /// of its own (specs/0171, CDA-14). One whose context follows the machine
-    /// is given what fits, so it is judged by the least it can have
-    /// (specs/0182, RFW-7).
-    fn replace(&mut self, held: Option<&serde_json::Value>) -> Result<(), CliError> {
-        match held {
-            Some(model) if model["context_follows_the_machine"] != true => {
-                self.serve_as_listed(model)
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// The context the next load of a stored model gives it.
-    fn serve_as_listed(&mut self, model: &serde_json::Value) -> Result<(), CliError> {
-        let limits = [&model["limits_when_loaded_again"], &model["limits"]]
-            .into_iter()
-            .find(|limits| limits.is_object());
-        if let Some(limits) = limits {
-            self.load.context_tokens = limits["context_tokens"]
-                .as_u64()
-                .and_then(|tokens| u32::try_from(tokens).ok())
-                .ok_or_else(|| {
-                    AnetError::Answer("a model is listed without its context".to_string())
-                })?;
-            self.load.context_follows_the_machine = false;
-        }
-        Ok(())
-    }
-
     /// PFR-1: weights that alone are over the budget need no header.
     fn check_files(&self, pinned: &[PinnedFile]) -> Result<(), CliError> {
         let bytes = pinned
@@ -112,23 +81,6 @@ impl Fit {
             bytes >> 20,
             self.budget_bytes >> 20
         )))
-    }
-
-    /// PFR-2.
-    fn check_header(&self, header: &GgufHeader, further_bytes: u64) -> Result<(), String> {
-        let pooled = if further_bytes == 0 {
-            model_kind::role_of_header(header).map(|role| role.is_pooled())
-        } else {
-            model_kind::first_part_is_pooled(header)
-        }
-        .map_err(|error| error.to_string())?;
-        self.load.check_fit(
-            header,
-            further_bytes,
-            Companions::default(),
-            pooled,
-            self.budget_bytes,
-        )
     }
 }
 
@@ -185,13 +137,14 @@ async fn pull_model_with(
     let projector = projector::choice(options, &published.projector, &status);
     let staging = staging_folder(options)?;
     let mut files = ModelFiles::of(&published, &staging)?;
-    let stored = client.models().await?;
-    let mut fit = Fit::of_service(&status)?;
+    let stored = client
+        .models_with_figures(|model| files.are_of(model, &name))
+        .await?;
+    let fit = Fit::of_service(&status)?;
     if let Some(model) = stored.iter().find(|model| files.are_of(model, &name)) {
-        fit.serve_as_listed(model)?;
         let held = (model, name.as_str());
         let is_told =
-            projector::update_held(client, &https, held, &files, projector, &fit, &staging).await?;
+            projector::update_held(client, &https, held, &files, projector, &staging).await?;
         if !is_told {
             let site = (&status, &fit);
             drafter::update_held(client, &https, held, &files, wanted_drafter, site, &staging)
@@ -199,8 +152,6 @@ async fn pull_model_with(
         }
         return Ok(name);
     }
-    let held = stored.iter().find(|model| model["id"] == name.as_str());
-    fit.replace(held)?;
     fit.check_files(&published.files)?;
     room::ModelRoom {
         model_bytes: files.bytes(),
@@ -211,16 +162,17 @@ async fn pull_model_with(
         store_is_here: options.personal_home()?.is_some(),
     }
     .check(&status)?;
-    let admission =
-        |header: &GgufHeader, further_bytes: u64| fit.check_header(header, further_bytes);
-    let paths = files.fetch(&https, &staging, &name, &admission).await?;
+    if service_takes(&status, "headers") {
+        ask_before_the_download(client, &https, &files, &name).await?;
+    }
+    let paths = files.fetch(&https, &staging, &name).await?;
     let place = (name.as_str(), staging.as_path());
     let model = (&files, paths.as_slice());
     // The catalog names drafters and the hub's repositories hold
     // projectors, so a model never gets both.
     let companion = match wanted_drafter {
-        Some(wanted) => drafter::fetch_for_new(client, &https, &fit, wanted, model, place).await?,
-        None => projector::fetch_for_new(client, &https, &fit, projector, model, place).await?,
+        Some(wanted) => drafter::fetch_for_new(client, &https, wanted, model, place).await?,
+        None => projector::fetch_for_new(client, &https, projector, model, place).await?,
     };
     let (imported, companion) = import_pulled(client, model, &name, companion).await?;
     files.note_stored(&staging)?;
@@ -235,6 +187,66 @@ async fn pull_model_with(
         files.first()?.repository
     );
     Ok(name)
+}
+
+/// Has the service judge the model by the headers of its files, before any
+/// weight is fetched.
+async fn ask_before_the_download(
+    client: &mut Client,
+    https: &HttpsClient,
+    files: &ModelFiles<'_>,
+    name: &str,
+) -> Result<(), CliError> {
+    // The digests say later what is wrong with pieces that show no header.
+    let Some(headers) = files.headers(https).await? else {
+        return Ok(());
+    };
+    let question = ModelQuestion {
+        name: name.to_string(),
+        files: headers.iter().flat_map(sent_headers).collect(),
+        ..ModelQuestion::default()
+    };
+    let answer = client.judge_model(&question).await?;
+    match judgement_in(&answer["model"])? {
+        Verdict::Fits => Ok(()),
+        Verdict::DoesNotFit(reason) => Err(PullError::DoesNotFit(reason).into()),
+        Verdict::NotNow => {
+            eprintln!(
+                "anet: the models in use leave no room to check now whether {name} fits this machine; that is checked when it is loaded"
+            );
+            Ok(())
+        }
+    }
+}
+
+/// What is sent of a header: the bytes it was read from.
+fn sent_headers(header: &GgufHeader) -> Vec<FileHeader> {
+    header
+        .files
+        .iter()
+        .map(|file| FileHeader {
+            bytes: file.bytes().to_vec(),
+            file_bytes: file.file_bytes(),
+        })
+        .collect()
+}
+
+/// The service's judgement of a model or of what goes with it.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Fits,
+    DoesNotFit(String),
+    /// The models in use leave no room to measure it.
+    NotNow,
+}
+
+fn judgement_in(judgement: &serde_json::Value) -> Result<Verdict, CliError> {
+    match (judgement["fits"].as_bool(), judgement["reason"].as_str()) {
+        (Some(true), _) => Ok(Verdict::Fits),
+        (Some(false), Some(reason)) => Ok(Verdict::DoesNotFit(reason.to_string())),
+        (None, Some(_)) => Ok(Verdict::NotNow),
+        _ => Err(AnetError::Answer("a model was judged without a verdict".to_string()).into()),
+    }
 }
 
 /// Imports the downloaded files as one model, with the second file where the
@@ -504,7 +516,7 @@ pub async fn import_local_store(options: &Options) -> Result<(), CliError> {
 /// the store.
 fn readable_projector(model: &crate::local_store::LocalModel) -> Option<PathBuf> {
     let projector = model.projector.as_ref()?;
-    match model_kind::check_projector(projector) {
+    match anet_serve::api::model_kind::check_projector(projector) {
         Ok(_) => Some(projector.clone()),
         Err(error) => {
             eprintln!(
@@ -581,46 +593,20 @@ mod tests {
         );
     }
 
-    /// PFR-2: needs `TEST_MODEL`. The bytes of the parts to come are held
-    /// at least once.
     #[test]
-    fn a_header_decides_the_fit() {
-        let path = std::env::var("TEST_MODEL").expect("Set TEST_MODEL to a chat model's GGUF");
-        let header = anet_gguf::read(Path::new(&path)).unwrap();
-        assert!(fit(8 << 30).check_header(&header, 0).is_ok());
-        let error = fit(400 << 20).check_header(&header, 0).unwrap_err();
-        for stated in [
-            "At a 4096-token context",
-            "in full precision",
-            "in eight bits",
-        ] {
-            assert!(error.contains(stated), "{error}");
-        }
-        assert!(fit(8 << 30).check_header(&header, 8 << 30).is_err());
-    }
-
-    /// specs/0171 CDA-14: a new build is judged with the limits the model has.
-    #[test]
-    fn a_replacement_is_judged_with_the_models_own_limits() {
-        let judged_at = |held: serde_json::Value| {
-            let mut fit = fit(8 << 30);
-            fit.replace(Some(&held)).unwrap();
-            fit.load.context_tokens
-        };
-        let (now, next) = (
-            serde_json::json!({ "context_tokens": 8192 }),
-            serde_json::json!({ "context_tokens": 65536 }),
-        );
-        assert_eq!(judged_at(serde_json::json!({ "limits": now })), 8192);
+    fn a_judgement_without_a_verdict_is_no_yes() {
+        let judged = |judgement| judgement_in(&judgement);
+        let fits = serde_json::json!({ "fits": true, "reason": null });
+        assert_eq!(judged(fits).unwrap(), Verdict::Fits);
+        let refused = serde_json::json!({ "fits": false, "reason": "too large" });
         assert_eq!(
-            judged_at(serde_json::json!({ "limits": now, "limits_when_loaded_again": next })),
-            65536
+            judged(refused).unwrap(),
+            Verdict::DoesNotFit("too large".to_string())
         );
-        assert_eq!(judged_at(serde_json::json!({ "limits": null })), 4096);
-        assert_eq!(
-            judged_at(serde_json::json!({ "limits": now, "context_follows_the_machine": true })),
-            4096
-        );
+        let not_now = serde_json::json!({ "fits": null, "reason": "no room" });
+        assert_eq!(judged(not_now).unwrap(), Verdict::NotNow);
+        assert!(judged(serde_json::json!({ "fits": false })).is_err());
+        assert!(judged(serde_json::Value::Null).is_err());
     }
 
     /// WPM-22: the copy goes on without a projector this release cannot read.

@@ -4,9 +4,12 @@
 use anet_gguf::{GgufError, GgufHeader, MetadataArray, MetadataValue};
 
 use crate::errors::MemoryError;
+use crate::measure::{MeasuredModel, WeightsPlace};
 use crate::memory::shape::BLOCK_DRAFTER;
-use crate::memory::ModelShape;
+use crate::memory::{HeaderFacts, ModelShape};
 
+const BLOCK: &str = "block";
+const ORDINARY: &str = "ordinary";
 const ARCHITECTURE_KEY: &str = "general.architecture";
 const TOKENIZER_KEY: &str = "tokenizer.ggml.model";
 const TOKENS_KEY: &str = "tokenizer.ggml.tokens";
@@ -27,8 +30,8 @@ pub enum DrafterKind {
 impl DrafterKind {
     pub fn as_str(&self) -> &'static str {
         match self {
-            Self::Block(_) => "block",
-            Self::Ordinary(_) => "ordinary",
+            Self::Block(_) => BLOCK,
+            Self::Ordinary(_) => ORDINARY,
         }
     }
 
@@ -41,17 +44,19 @@ impl DrafterKind {
         }
     }
 
-    pub(crate) fn shape(&self) -> &ModelShape {
+    pub(crate) fn measured_model(&self) -> &MeasuredModel {
         match self {
-            Self::Block(blocks) => &blocks.shape,
-            Self::Ordinary(shape) => shape,
+            Self::Block(blocks) => &blocks.model,
+            Self::Ordinary(shape) => shape.measured_model(),
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlockDrafterShape {
-    pub shape: ModelShape,
+    pub facts: HeaderFacts,
+    /// It can only be measured beside the model it drafts for.
+    pub(crate) model: MeasuredModel,
     /// The most tokens the drafter proposes in one pass.
     pub block_size: u32,
     /// Whether the drafter predicts from the committed token at position 0
@@ -94,28 +99,68 @@ pub enum DrafterMismatch {
 }
 
 /// The kind of the drafter with the header `drafter`, or why it cannot
-/// draft for the model with the header `target`.
+/// draft for the model with the header `target`, wherever either is loaded.
 pub fn drafter_kind(
     target: &GgufHeader,
     drafter: &GgufHeader,
 ) -> Result<DrafterKind, DrafterMismatch> {
-    let kind = kind_of_file(drafter)?;
-    match &kind {
-        DrafterKind::Block(blocks) => check_block_target(target, drafter, &blocks.shape)?,
-        DrafterKind::Ordinary(_) => check_vocabularies(target, drafter)?,
+    drafter_kind_on(target, drafter, WeightsPlace::Cpu { repack: true })
+}
+
+/// The same for a drafter whose weights go to `place`.
+pub(crate) fn drafter_kind_on(
+    target: &GgufHeader,
+    drafter: &GgufHeader,
+    place: WeightsPlace,
+) -> Result<DrafterKind, DrafterMismatch> {
+    if is_block_drafter(drafter)? {
+        let blocks = block_drafter(drafter, place)?;
+        check_block_target(target, drafter, &blocks.facts)?;
+        return Ok(DrafterKind::Block(Box::new(blocks)));
     }
-    Ok(kind)
+    check_generates_text(drafter)?;
+    check_vocabularies(target, drafter)?;
+    ordinary_drafter(drafter, place)
 }
 
 /// The kind of a drafter as its own header tells it, or why it drafts for no
 /// model.
-pub(crate) fn kind_of_file(drafter: &GgufHeader) -> Result<DrafterKind, DrafterMismatch> {
-    let architecture = drafter
-        .string(ARCHITECTURE_KEY)?
-        .ok_or(DrafterMismatch::Missing("drafter's", ARCHITECTURE_KEY))?;
-    if architecture == BLOCK_DRAFTER {
-        return block_drafter(drafter).map(|blocks| DrafterKind::Block(Box::new(blocks)));
+pub(crate) fn kind_of_file(
+    drafter: &GgufHeader,
+    place: WeightsPlace,
+) -> Result<DrafterKind, DrafterMismatch> {
+    if is_block_drafter(drafter)? {
+        return block_drafter(drafter, place).map(|blocks| DrafterKind::Block(Box::new(blocks)));
     }
+    check_generates_text(drafter)?;
+    ordinary_drafter(drafter, place)
+}
+
+/// What a drafter's header alone says of its kind, and the tokens of a
+/// block.
+pub(crate) fn kind_by_name(
+    drafter: &GgufHeader,
+) -> Result<(&'static str, Option<u32>), DrafterMismatch> {
+    Ok(if is_block_drafter(drafter)? {
+        (BLOCK, drafter.u32("dflash.block_size")?)
+    } else {
+        (ORDINARY, None)
+    })
+}
+
+fn architecture_of(drafter: &GgufHeader) -> Result<&str, DrafterMismatch> {
+    drafter
+        .string(ARCHITECTURE_KEY)?
+        .ok_or(DrafterMismatch::Missing("drafter's", ARCHITECTURE_KEY))
+}
+
+fn is_block_drafter(drafter: &GgufHeader) -> Result<bool, DrafterMismatch> {
+    Ok(architecture_of(drafter)? == BLOCK_DRAFTER)
+}
+
+/// Refuses by the header alone a file that reads no text or writes none.
+fn check_generates_text(drafter: &GgufHeader) -> Result<(), DrafterMismatch> {
+    let architecture = architecture_of(drafter)?;
     if PREDICTION_HEADS.contains(&architecture) {
         return Err(DrafterMismatch::PredictionHead(architecture.to_string()));
     }
@@ -125,23 +170,38 @@ pub(crate) fn kind_of_file(drafter: &GgufHeader) -> Result<DrafterKind, DrafterM
     if is_pooled || ENCODER_DECODERS.contains(&architecture) {
         return Err(DrafterMismatch::GeneratesNoText(architecture.to_string()));
     }
-    let shape = ModelShape::from_header(drafter)?;
-    if !shape.has_memory {
-        return Err(DrafterMismatch::GeneratesNoText(architecture.to_string()));
+    Ok(())
+}
+
+/// A small language model, by what the runtime makes of it.
+fn ordinary_drafter(
+    drafter: &GgufHeader,
+    place: WeightsPlace,
+) -> Result<DrafterKind, DrafterMismatch> {
+    let shape = ModelShape::of(drafter, place)?;
+    if !shape.has_memory() {
+        return Err(DrafterMismatch::GeneratesNoText(shape.facts.architecture));
     }
     if shape.has_recurrent_layers() {
-        return Err(DrafterMismatch::Recurrent(architecture.to_string()));
+        return Err(DrafterMismatch::Recurrent(shape.facts.architecture));
     }
     Ok(DrafterKind::Ordinary(Box::new(shape)))
 }
 
-fn block_drafter(drafter: &GgufHeader) -> Result<BlockDrafterShape, DrafterMismatch> {
+fn block_drafter(
+    drafter: &GgufHeader,
+    place: WeightsPlace,
+) -> Result<BlockDrafterShape, DrafterMismatch> {
     let block_size = drafter
         .u32("dflash.block_size")?
         .filter(|block_size| *block_size > 0)
         .ok_or(DrafterMismatch::BlockSize)?;
     Ok(BlockDrafterShape {
-        shape: ModelShape::of_block_drafter(drafter)?,
+        facts: HeaderFacts::of(drafter)?,
+        model: MeasuredModel {
+            files: drafter.files.clone(),
+            place,
+        },
         block_size,
         anchor_first: drafter.bool("dflash.sample_from_anchor")?.unwrap_or(false),
     })
@@ -152,9 +212,9 @@ fn block_drafter(drafter: &GgufHeader) -> Result<BlockDrafterShape, DrafterMisma
 fn check_block_target(
     target: &GgufHeader,
     drafter: &GgufHeader,
-    shape: &ModelShape,
+    shape: &HeaderFacts,
 ) -> Result<(), DrafterMismatch> {
-    let target_shape = ModelShape::from_header(target)?;
+    let target_shape = HeaderFacts::of(target)?;
     if shape.n_embd != target_shape.n_embd {
         return Err(DrafterMismatch::FeatureWidth {
             target: target_shape.n_embd,

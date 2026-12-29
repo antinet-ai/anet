@@ -32,6 +32,7 @@ fn header(architecture: &str, pooling: Option<u32>, tensors: &[(&str, &[u64])]) 
             .collect(),
         data_offset: 0,
         data_size: 0,
+        files: Vec::new(),
     }
 }
 

@@ -16,14 +16,7 @@ async fn a_reranker_loads_within_its_reservation() {
     let site = site_with_reranker();
     let running = Running::start(config(&site, 16 << 30)).await;
     let mut client = running.connect().await;
-    let (status, models) = client.request("GET", "/v1/models", None).await;
-    assert_eq!(status, 200, "{models}");
-    let listed = models["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|model| model["id"] == RERANK_MODEL)
-        .unwrap();
+    let listed = client.listed_with_figures(RERANK_MODEL).await;
     assert_eq!(listed["role"], "reranking", "{listed}");
     let estimated = listed["estimated_bytes"].as_u64().unwrap();
     let before = anet_host::private_memory_bytes().unwrap();

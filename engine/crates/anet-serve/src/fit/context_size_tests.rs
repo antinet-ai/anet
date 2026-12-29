@@ -72,7 +72,7 @@ fn the_context_grows_with_the_budget_and_leaves_room_for_others() {
             assert!(settings.peak_with_its_store(&load) <= three_quarters(budget));
         }
     }
-    let trained_for = ModelShape::from_header(&header).unwrap().context_length;
+    let trained_for = HeaderFacts::of(&header).unwrap().context_length;
     assert_eq!(last, trained_for.min(65_536));
     assert_eq!(chosen(&settings, 0), 4096);
 }

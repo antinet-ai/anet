@@ -47,7 +47,7 @@ fn assert_faults_reach_the_scores(device: ComputeDevice) {
             let layout = ContextLayout::chat(CONTEXT, NonZeroU32::MIN, flash_attention)
                 .with_precision(precision);
             let make = || {
-                SharedStepContext::with_layout(&model, &layout, 0, flash_attention)
+                SharedStepContext::with_layout(&model, &layout)
                     .expect("the context is made")
             };
             // The scores of the faulty token itself come from its embedding
@@ -103,6 +103,7 @@ fn a_faulty_value_reaches_the_scores_and_ends_the_request_on_a_gpu() {
             context_use: ContextUse::Chat {
                 sequences: NonZeroU32::MIN,
                 precision: CachePrecision::Full,
+                draft_tokens: 0,
             },
         },
     });

@@ -124,6 +124,12 @@ pub(crate) fn load_making_room<T>(
                     return Err(ServeError::Budget(refusal.to_string()));
                 }
             }
+            Err(refusal) if refusal.lacks_room_to_measure().is_some() => {
+                let bytes = refusal.lacks_room_to_measure().unwrap_or(0);
+                if !free_one(Lacking::Budget { bytes })? {
+                    return Err(ServeError::Budget(refusal.to_string()));
+                }
+            }
             Err(refusal) if is_for_a_full_card(&refusal) => {
                 if !free_one(Lacking::Card)? {
                     return Err(refusal);

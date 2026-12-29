@@ -1,6 +1,9 @@
 pub use anet_host::{BudgetError, UnsupportedCpuError};
 use anet_lm::TokenToStringError;
 
+use crate::drafter_fit::DrafterMismatch;
+use crate::measure::MeasureError;
+
 // Memory errors
 
 #[derive(Debug, thiserror::Error)]
@@ -64,8 +67,14 @@ pub enum MemoryError {
     #[error("The model's metadata has no {0}")]
     MissingMetadata(String),
 
-    #[error("The memory of a {0} model cannot be estimated: its cache rules are not transcribed (specs/0022)")]
-    UnsupportedArchitecture(String),
+    #[error("The runtime cannot tell what this model takes: {0}")]
+    NotMeasured(#[from] MeasureError),
+
+    #[error("anet cannot serve {0} models yet: it cannot continue their conversations")]
+    NotServedYet(String),
+
+    #[error("a {0} file works beside a model and is none of its own")]
+    NotAModelOfItsOwn(String),
 
     #[error("A memory size overflows 64 bits")]
     SizeOverflow,
@@ -78,7 +87,7 @@ pub enum LoadModelError {
     #[error("The runtime could not load the drafter: {0}")]
     DrafterWeights(#[source] anet_lm::LmModelLoadError),
     #[error("The bundle's drafter cannot draft for its model: {0}")]
-    DrafterDoesNotFit(#[from] crate::drafter_fit::DrafterMismatch),
+    DrafterDoesNotFit(#[from] DrafterMismatch),
     #[error(transparent)]
     Access(#[from] anet_trust::errors::AccessError),
     #[error("The bundle's projector was refused: {0}")]
@@ -177,9 +186,12 @@ pub enum InitWorkerError {
     #[error("The engine budget refused the context: {0}")]
     Budget(#[from] BudgetError),
 
-    /// KVC-2: the context was planned for flash attention.
-    #[error("The device's backend has no flash attention for this model, so the context stores its attention scores, and the engine budget refused them: {0}")]
-    FlashAttentionOff(#[source] BudgetError),
+    /// specs/0191, MSR-6.
+    #[error("The context was measured at {measured_bytes} bytes and takes {found_bytes}, more than was reserved for it, so it was closed again")]
+    NotAsMeasured {
+        measured_bytes: u64,
+        found_bytes: u64,
+    },
 
     /// KVC-10.
     #[error("The context's cache was planned with {planned:?} cells, and the runtime made it as {found:?}")]
@@ -695,4 +707,37 @@ pub enum ProjectorError {
     PathNotUtf8,
     #[error("the runtime refused the projector beside this model: {0}")]
     Init(#[from] anet_lm::mtmd::MtmdInitError),
+}
+
+impl MemoryError {
+    /// Why there is no measurement, where that says nothing about the model:
+    /// the runtime did not refuse it.
+    pub fn not_measured(&self) -> Option<&MeasureError> {
+        match self {
+            Self::NotMeasured(MeasureError::Refused { .. }) => None,
+            Self::NotMeasured(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    /// What a measurement lacks of the engine's memory, where it was refused
+    /// for that.
+    pub fn lacks_room_to_measure(&self) -> Option<u64> {
+        match self {
+            Self::NotMeasured(MeasureError::NoRoom { needed_bytes, .. }) => Some(*needed_bytes),
+            _ => None,
+        }
+    }
+}
+
+impl LoadModelError {
+    /// As [`MemoryError::not_measured`], for the model or its drafter.
+    pub fn not_measured(&self) -> Option<&MeasureError> {
+        match self {
+            Self::Memory(error) | Self::DrafterDoesNotFit(DrafterMismatch::Memory(error)) => {
+                error.not_measured()
+            }
+            _ => None,
+        }
+    }
 }

@@ -1,7 +1,14 @@
 use anet_trust::CachePrecisionSetting;
 
 use super::*;
+use crate::measure::WeightsPlace;
 use crate::small_models;
+
+const ON_THE_PROCESSOR: WeightsPlace = WeightsPlace::Cpu { repack: true };
+
+fn shape_of(header: &anet_gguf::GgufHeader) -> ModelShape {
+    ModelShape::of(header, ON_THE_PROCESSOR).unwrap()
+}
 
 const DENSE: ModelKind = ModelKind {
     attention: AttentionKind::Dense,
@@ -94,7 +101,7 @@ fn a_model_is_of_the_kind_its_layers_make_it() {
         (&headers.hybrid, false, AttentionKind::Hybrid),
         (&headers.experts, true, AttentionKind::SlidingWindow),
     ] {
-        let shape = ModelShape::from_header(header).unwrap();
+        let shape = shape_of(header);
         assert_eq!(
             ModelKind::of(&shape, has_experts),
             ModelKind {
@@ -108,50 +115,28 @@ fn a_model_is_of_the_kind_its_layers_make_it() {
 #[test]
 fn each_exclusion_keeps_the_model_in_full_precision() {
     let headers = small_models::headers();
-    let sound = ModelShape::from_header(&headers.window).unwrap();
-    let need = |shape: &ModelShape| need_for_full_precision(shape, Some(CPU_BACKEND));
+    let need = |shape: &ModelShape, backend| need_for_full_precision(shape, backend).unwrap();
     for header in [
         &headers.dense,
         &headers.window,
         &headers.hybrid,
         &headers.experts,
     ] {
-        assert_eq!(need(&ModelShape::from_header(header).unwrap()), None);
+        assert_eq!(need(&shape_of(header), Some(CPU_BACKEND)), None);
     }
-    let changed = |change: fn(&mut ModelShape)| {
-        let mut shape = sound.clone();
-        change(&mut shape);
-        need(&shape)
-    };
+    let mut unchecked = shape_of(&headers.window);
+    unchecked.facts.architecture = "unknown".to_string();
     assert_eq!(
-        changed(|shape| shape.head_k_full = 80),
-        Some(PrecisionReason::HeadSize)
-    );
-    assert_eq!(
-        changed(|shape| shape.head_v_swa = 96),
-        Some(PrecisionReason::HeadSize)
-    );
-    assert_eq!(
-        changed(|shape| shape.head_k_swa = 128),
-        None,
-        "window layers have a cache of their own, with heads of one size"
-    );
-    assert_eq!(
-        changed(|shape| shape.mla = true),
-        Some(PrecisionReason::LatentAttention)
-    );
-    assert_eq!(
-        changed(|shape| shape.architecture = "unknown".to_string()),
+        need(&unchecked, Some(CPU_BACKEND)),
         Some(PrecisionReason::Architecture)
     );
+    let odd_heads = small_models::header_with_heads_of(80);
     assert_eq!(
-        changed(|shape| shape.has_memory = false),
-        Some(PrecisionReason::NoAttentionCells)
+        need(&shape_of(&odd_heads), Some(CPU_BACKEND)),
+        Some(PrecisionReason::HeadSize)
     );
-    assert_eq!(
-        need_for_full_precision(&sound, Some("Vulkan")),
-        Some(PrecisionReason::Backend)
-    );
-    assert_eq!(need_for_full_precision(&sound, Some(CUDA_BACKEND)), None);
-    assert_eq!(need_for_full_precision(&sound, None), None);
+    let sound = shape_of(&headers.window);
+    assert_eq!(need(&sound, Some("Vulkan")), Some(PrecisionReason::Backend));
+    assert_eq!(need(&sound, Some(CUDA_BACKEND)), None);
+    assert_eq!(need(&sound, None), None);
 }

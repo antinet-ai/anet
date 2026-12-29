@@ -2,7 +2,6 @@
 //! platform. Needs `TEST_MODEL`.
 
 use super::{load_planned, plan_model, validated_thread_count, ComputeDevice, Model};
-use crate::memory;
 use crate::test_utils::{
     greedy_answer, signed_test_store, single_request_engine_settings, test_thread_count, TestStore,
 };
@@ -16,7 +15,7 @@ fn load(test_store: &TestStore, keep_the_file_mapped: bool, budget: &Arc<EngineB
         .expect("the test model verifies");
     let mut plan = plan_model(&bundle, ComputeDevice::Cpu { repack: true }).expect("a plan");
     assert!(
-        plan.model_memory.repack > 0,
+        plan.shape.model_memory().reads_the_files(),
         "the test needs a model whose weights this build repacks"
     );
     assert!(!plan.use_mmap, "a load that repacks reads the file");
@@ -53,7 +52,7 @@ fn a_repacked_model_is_charged_once_and_answers_the_same() {
     assert!(model.loaded_facts().files_released);
     assert_eq!(
         budget.reserved_bytes(),
-        memory::with_margin(model.model_memory().held_once())
+        model.model_memory().kept_reservation()
     );
     let read = answer_of(model);
     let mapped = answer_of(load(&test_store, true, &budget));

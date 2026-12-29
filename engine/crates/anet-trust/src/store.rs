@@ -272,6 +272,13 @@ impl ModelStore {
     pub fn list(&self, session: &Session) -> Result<Vec<BundleSummary>, StoreError> {
         self.access
             .authorize(session, Action::ReadModels, Resource::Engine)?;
+        self.stored_bundles()
+    }
+
+    /// The same for the engine's own upkeep, such as measuring what the
+    /// stored models take (specs/0191, MSR-11). What it returns is shown to
+    /// nobody.
+    pub fn stored_bundles(&self) -> Result<Vec<BundleSummary>, StoreError> {
         let bundles_directory = self.root.join(BUNDLES_DIRECTORY);
         let entries = match fs::read_dir(&bundles_directory) {
             Ok(entries) => entries,

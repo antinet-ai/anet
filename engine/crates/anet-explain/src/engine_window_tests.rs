@@ -49,7 +49,7 @@ fn a_model_with_recurrent_layers_too_starts_from_a_cached_prefix() {
 
 fn starts_from_a_cached_prefix_longer_than_its_window(model: Arc<Model>) {
     let shape = model.shape();
-    let window = shape.n_swa;
+    let window = shape.window_tokens();
     assert!(window > 0 && shape.has_window_layers());
 
     // The state the runtime gives for a finished sequence holds, for the
@@ -117,7 +117,7 @@ fn logits_after_reading(
 fn a_sliding_window_model_continues_exactly_from_a_cut() {
     const READER: u32 = 0;
     let model = window_model();
-    assert!(CUT_POSITION > model.shape().n_swa as usize);
+    assert!(CUT_POSITION > model.shape().window_tokens() as usize);
     let tokens = window_context(&model)
         .tokens_of_text(&long_system_prompt())
         .expect("the text is tokenized");

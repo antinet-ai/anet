@@ -6,7 +6,8 @@
 //! check reads nothing again (TWI-5). The service itself never downloads anything.
 
 use crate::errors::ServeError;
-use crate::fit::{Companions, LoadSettings};
+use crate::fit::{Companions, LoadSettings, Unfit};
+use anet_gguf::GgufHeader;
 use anet_trust::{
     DRAFTER_FILE_NAME, FileEntry, MAX_MODEL_PARTS, ModelRole, PROJECTOR_FILE_NAME, ServeSettings,
     Sha256Digest,
@@ -52,8 +53,9 @@ pub struct PulledPiece {
 }
 
 /// What this service takes from a pull beside whole model files, as its
-/// status names it (WPM-25).
-pub const PULL_TAKES: [&str; 2] = ["projector", "pieces"];
+/// status names it (WPM-25). It judges a model by its `headers` before the
+/// files are fetched (specs/0191, MSR-13).
+pub const PULL_TAKES: [&str; 3] = ["projector", "pieces", "headers"];
 
 /// A second file that a pull brings with a chat model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,10 +269,33 @@ pub fn check_staged(
     let paths = parts.iter().map(|(path, _)| *path).collect::<Vec<_>>();
     let header = super::model_kind::read_model_header(&paths)?;
     let role = super::model_kind::role_of_header(&header)?;
-    settings
-        .check_fit(&header, 0, companions, role.is_pooled(), budget_bytes)
-        .map_err(refused)?;
+    check_fits(
+        settings,
+        &header,
+        companions,
+        role.is_pooled(),
+        budget_bytes,
+    )?;
     Ok(role)
+}
+
+/// Refuses a model to be stored that does not fit. One that cannot be judged
+/// beside the models in use is stored, and its load judges it.
+pub fn check_fits(
+    settings: &LoadSettings,
+    header: &GgufHeader,
+    companions: Companions,
+    pooled: bool,
+    budget_bytes: u64,
+) -> Result<(), ServeError> {
+    match settings.check_fit(header, companions, pooled, budget_bytes) {
+        Ok(()) => Ok(()),
+        Err(Unfit::Refused(reason)) => Err(refused(reason)),
+        Err(Unfit::NotJudgedNow(reason)) => {
+            tracing::info!(reason, "a model is stored before it is measured");
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]

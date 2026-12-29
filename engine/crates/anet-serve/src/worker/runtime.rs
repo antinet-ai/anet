@@ -22,7 +22,7 @@ use anet_explain::embed::Embedding;
 use anet_explain::errors::LoadModelError;
 use anet_explain::llm::{
     ComputeDevice, ContextUse, LoadRecord, LoadedFacts, ModelFiles, ProjectorInfo, authorize_load,
-    load_reservation,
+    ServingContext, load_reservation,
 };
 use anet_explain::memory::{CacheChoice, CachePrecision};
 use anet_explain::rank::{RankRequest, RankedDocument};
@@ -242,6 +242,7 @@ impl WorkerModel {
                 ContextUse::Chat {
                     sequences: parameters.engine.sequences,
                     precision: parameters.engine.cache.precision,
+                    draft_tokens: parameters.engine.draft_tokens,
                 },
                 parameters.engine.prefix_store_bytes(),
             )
@@ -249,10 +250,11 @@ impl WorkerModel {
         let planned = load_reservation(
             &bundle,
             parameters.device,
-            parameters.context_tokens,
-            context_use,
-        )?
-        .with_drafts(parameters.engine.draft_tokens);
+            ServingContext {
+                tokens: parameters.context_tokens,
+                context_use,
+            },
+        )?;
         let planned_bytes = planned.peak(prefix_store_bytes);
         let mut reservation = self
             .budget

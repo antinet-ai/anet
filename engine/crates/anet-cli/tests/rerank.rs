@@ -118,6 +118,7 @@ async fn rerank_uses_the_one_reranker_and_names_them_otherwise() {
         threads: NonZeroU32::new(2).unwrap(),
         tasks: Vec::new(),
         worker: None,
+        measuring: None,
         network: None,
         local_api: None,
         console: None,

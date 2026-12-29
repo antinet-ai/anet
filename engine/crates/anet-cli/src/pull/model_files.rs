@@ -7,7 +7,8 @@ use super::fetch;
 use crate::pull::companion::Kind;
 use crate::{CliError, io_error};
 use anet_client::{ModelSource, ModelSourcePart, ModelSourcePiece};
-use anet_pull::{Admission, DigestSource, HttpsClient, PinnedFile, ResolvedModel};
+use anet_gguf::GgufHeader;
+use anet_pull::{DigestSource, HttpsClient, PinnedFile, ResolvedModel};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -72,19 +73,32 @@ impl<'a> ModelFiles<'a> {
             })
     }
 
+    /// The headers of the model's files in order, read without the rest;
+    /// none where the first raw piece shows none.
+    pub(super) async fn headers(
+        &self,
+        https: &HttpsClient,
+    ) -> Result<Option<Vec<GgufHeader>>, CliError> {
+        let files = &self.published.files;
+        if self.published.are_pieces {
+            let header = anet_pull::read_joined_header(https, files).await?;
+            return Ok(header.map(|header| vec![header]));
+        }
+        Ok(Some(anet_pull::read_headers(https, files).await?))
+    }
+
     /// Downloads the model and answers with its files in order.
     pub(super) async fn fetch(
         &mut self,
         https: &HttpsClient,
         staging: &Path,
         label: &str,
-        admission: &Admission<'_>,
     ) -> Result<Vec<PathBuf>, CliError> {
         let files = &self.published.files;
         if !self.published.are_pieces {
-            return fetch::files(https, files, staging, label, admission).await;
+            return fetch::files(https, files, staging, label).await;
         }
-        let joined = fetch::joined(https, files, staging, label, admission).await?;
+        let joined = fetch::joined(https, files, staging, label).await?;
         self.joined_sha256 = Some(joined.sha256);
         Ok(vec![joined.path])
     }

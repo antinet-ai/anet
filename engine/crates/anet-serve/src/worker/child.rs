@@ -190,6 +190,8 @@ fn serve() -> Result<(), WorkerError> {
         service.creation_stamp,
     )?)?;
     let budget = EngineBudget::new(memory_bytes, threads)?;
+    // As the service did, whose plan the load is held against.
+    anet_explain::measure::measure_here(threads.get());
     let identity = ProcessIdentity::current()?;
     let ready = Packet::message(
         hello.packet.request,
@@ -464,6 +466,7 @@ impl Worker {
                         ContextUse::Chat {
                             sequences: request.engine.sequences,
                             precision: request.engine.cache.precision,
+                            draft_tokens: request.engine.draft_tokens,
                         }
                     },
                 },
@@ -479,7 +482,7 @@ impl Worker {
         let context_refused = |error: InitWorkerError| {
             let budget = matches!(
                 error,
-                InitWorkerError::Budget(_) | InitWorkerError::FlashAttentionOff(_)
+                InitWorkerError::Budget(_)
             );
             refused(error.to_string(), budget)
         };

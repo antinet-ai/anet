@@ -104,7 +104,7 @@ fn a_split_load_moves_exactly_the_planned_experts_and_answers() {
         .sum();
     let forced = memory::placement::GpuPlacement {
         host_expert_layers,
-        card_bytes: plan.model_memory.weights - host_bytes,
+        card_bytes: plan.shape.model_memory().weights - host_bytes,
         host_bytes,
     };
     plan.device = PlannedDevice::Gpu {
@@ -189,7 +189,8 @@ fn a_sealed_cpu_load_reads_the_copy_and_lets_it_go() {
         .to_string();
     let file_bytes = std::fs::metadata(&path).expect("the model's size").len();
     let mut plan = plan_model(&bundle, ComputeDevice::Cpu { repack: true }).expect("a plan");
-    if plan.model_memory.repack == 0 {
+    let weights = plan.shape.model_memory();
+    if !weights.reads_the_files() {
         // This build has no repack kernel for the model's types, so the
         // rule maps the copy, the only hold of the weights (MOE-17). The
         // read path is then shown with a read plan forced on the same
@@ -201,20 +202,22 @@ fn a_sealed_cpu_load_reads_the_copy_and_lets_it_go() {
         assert_eq!(plan.reserved_bytes, plan.held_bytes);
         println!("this build repacks none of the model's weights; forcing the read plan");
         plan.use_mmap = false;
-        plan.held_bytes = memory::with_margin(plan.model_memory.held_once());
+        plan.held_bytes = weights.kept_reservation();
         plan.reserved_bytes = file_bytes + plan.held_bytes;
     }
     assert!(
         !plan.use_mmap,
         "a sealed copy with repacked weights is read"
     );
-    assert_eq!(
-        plan.held_bytes,
-        memory::with_margin(plan.model_memory.held_once())
-    );
+    assert_eq!(plan.held_bytes, weights.kept_reservation());
+    let largest_tensor = if weights.reads_the_files() {
+        weights.largest_tensor
+    } else {
+        0
+    };
     assert_eq!(
         plan.reserved_bytes,
-        file_bytes + plan.held_bytes + plan.model_memory.largest_repacked
+        file_bytes + plan.held_bytes + largest_tensor
     );
     let held_bytes = plan.held_bytes;
 

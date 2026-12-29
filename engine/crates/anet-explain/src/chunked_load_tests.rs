@@ -2,7 +2,8 @@
 //! CVL-4 and CVL-7), on Linux, where the store otherwise hands sealed copies.
 
 use crate::errors::LoadModelError;
-use crate::llm::{get_model, load_reservation, ComputeDevice, ContextUse, Model};
+use crate::llm::{get_model, load_reservation, ComputeDevice, Model};
+use crate::memory::{ContextUse, ServingContext};
 use crate::shared_steps::{LogitsWanted, SharedStepContext, StepEntry};
 use crate::test_utils::{
     signed_store_of, test_budget, test_model_path, test_thread_count, TestStore,
@@ -88,9 +89,13 @@ fn a_chunk_verified_load_answers_as_the_sealed_copy_does() {
 #[test]
 fn a_chunk_verified_load_reserves_no_copy_of_the_file() {
     let test_store = test_store();
-    let context = ContextUse::Chat {
-        sequences: NonZeroU32::MIN,
-        precision: crate::memory::CachePrecision::Full,
+    let serving = ServingContext {
+        tokens: 512,
+        context_use: ContextUse::Chat {
+            sequences: NonZeroU32::MIN,
+            precision: crate::memory::CachePrecision::Full,
+            draft_tokens: 0,
+        },
     };
     let sealed = test_store.store.verified_bundle(test_store.digest).unwrap();
     let chunked = test_store
@@ -101,8 +106,8 @@ fn a_chunk_verified_load_reserves_no_copy_of_the_file() {
         .entry_chunks()
         .expect("the entry is chunk-verified")
         .size();
-    let through_copy = load_reservation(&sealed, CPU, 512, context).unwrap();
-    let through_chunks = load_reservation(&chunked, CPU, 512, context).unwrap();
+    let through_copy = load_reservation(&sealed, CPU, serving).unwrap();
+    let through_chunks = load_reservation(&chunked, CPU, serving).unwrap();
 
     assert_eq!(
         through_copy.model_bytes - through_chunks.model_bytes,

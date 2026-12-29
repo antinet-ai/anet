@@ -191,7 +191,7 @@ fn described(limits: &ModelLimits) -> String {
 
 async fn listed_model(client: &mut Client, name: &str) -> Result<Value, CliError> {
     client
-        .models()
+        .models_with_figures(|model| model["id"] == name)
         .await
         .map_err(unknown_account)?
         .into_iter()
@@ -360,7 +360,10 @@ async fn largest_model(
     need: &Need<'_>,
     agent: &Agent,
 ) -> Result<(Value, ModelLimits), CliError> {
-    let mut models = client.models().await.map_err(unknown_account)?;
+    let mut models = client
+        .models_with_figures(writes_own_tool_calls)
+        .await
+        .map_err(unknown_account)?;
     models.retain(writes_own_tool_calls);
     models.sort_by_key(|model| std::cmp::Reverse(model["parameters"].as_u64()));
     let holds_the_proven = agent.proven_with.is_some_and(|proven| {

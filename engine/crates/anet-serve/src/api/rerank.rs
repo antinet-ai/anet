@@ -191,7 +191,7 @@ fn bound_rerank(body: RerankBody) -> Result<BoundedRerank, ServeError> {
 }
 
 /// RRK-19: the named model, or the site's one reranker when none is named.
-fn resolve_model(
+async fn resolve_model(
     state: &AppState,
     session: &Session,
     named: Option<String>,
@@ -200,8 +200,8 @@ fn resolve_model(
         return Ok(model);
     }
     let mut rerankers: Vec<String> = state
-        .engine
-        .models(session)?
+        .list_models(session)
+        .await?
         .into_iter()
         .filter(|model| model.role.is_reranking())
         .map(|model| model.name)
@@ -275,7 +275,10 @@ pub async fn rerank(
     let body: RerankBody = state.refuse_recorded(&session, parse_body(&body, &settings))?;
     let bounded = state.refuse_recorded(&session, bound_rerank(body))?;
     let _slot = state.take_slot(&connection, &session, settings.max_requests_per_session)?;
-    let model = state.refuse_recorded(&session, resolve_model(&state, &session, bounded.model))?;
+    let model = state.refuse_recorded(
+        &session,
+        resolve_model(&state, &session, bounded.model).await,
+    )?;
     state
         .access
         .authorize(&session, Action::Embed, Resource::Model(&model))

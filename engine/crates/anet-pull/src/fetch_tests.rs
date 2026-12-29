@@ -10,7 +10,7 @@ use std::time::Duration;
 const CHUNK_BYTES: usize = 64 << 10;
 
 /// What one opened connection does.
-enum Connection {
+pub(crate) enum Connection {
     /// Gives the asked range, and fails after this many bytes of it.
     BreaksAfter(usize),
     /// Gives the whole file whatever was asked for.
@@ -41,14 +41,14 @@ impl Body for Chunks {
 }
 
 /// Serves `file` over the listed connections in turn.
-struct Line {
+pub(crate) struct Line {
     file: Vec<u8>,
     connections: Mutex<VecDeque<Connection>>,
     asked_from: Mutex<Vec<u64>>,
 }
 
 impl Line {
-    fn new(file: Vec<u8>, connections: impl IntoIterator<Item = Connection>) -> Self {
+    pub(crate) fn new(file: Vec<u8>, connections: impl IntoIterator<Item = Connection>) -> Self {
         Self {
             file,
             connections: Mutex::new(connections.into_iter().collect()),
@@ -56,7 +56,7 @@ impl Line {
         }
     }
 
-    fn asked_from(&self) -> Vec<u64> {
+    pub(crate) fn asked_from(&self) -> Vec<u64> {
         self.asked_from.lock().unwrap().clone()
     }
 }
@@ -119,7 +119,7 @@ fn model_file() -> Vec<u8> {
 
 async fn fetch(line: &Line, staging: &Path, told: &mut Told) -> Result<PathBuf, PullError> {
     let pinned = pinned_as(&line.file);
-    fetch_file(line, &Target::whole(&pinned), staging, None, told)
+    fetch_file(line, &Target::whole(&pinned), staging, told)
         .await
         .map(|fetched| fetched.path)
 }
@@ -255,33 +255,6 @@ async fn an_unfinished_file_is_its_owners_alone() {
         assert_eq!(mode().mode() & 0o777, 0o600);
         std::fs::set_permissions(&unfinished.path, PermissionsExt::from_mode(0o664)).unwrap();
     }
-}
-
-/// PFR-2: a model that does not fit stops after its header, and nothing of
-/// it stays.
-#[tokio::test]
-async fn a_model_that_does_not_fit_stops_after_its_header() {
-    let staging = tempfile::tempdir().unwrap();
-    let mut file = model_file();
-    file.resize(8 << 20, 1);
-    let line = Line::new(file, [Connection::Whole]);
-    let mut told = Told::default();
-    let admits = |header: &GgufHeader, further: u64| {
-        assert_eq!((header.tensors.len(), further), (2, 5));
-        Err("too large".to_string())
-    };
-    let error = fetch_file(
-        &line,
-        &Target::whole(&pinned_as(&line.file)),
-        staging.path(),
-        Some((&admits, 5)),
-        &mut told,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.to_string(), "too large");
-    assert!(told.last < 2 << 20, "{} bytes were fetched", told.last);
-    assert!(!partial_of(&line, staging.path()).exists());
 }
 
 /// PFR-6: a finished file that was not handed on is used as it is, and one

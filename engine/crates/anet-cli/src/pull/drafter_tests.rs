@@ -38,10 +38,7 @@ fn a_held_model_gets_the_drafter_it_lacks_and_keeps_the_one_it_has() {
     let site = json!({});
     let lacks = listed(None, "full");
     match verdict(&lacks, Some(drafter()), &site) {
-        HeldModel::Lacks(wanted, room) => {
-            assert_eq!(wanted, drafter());
-            assert_eq!(room.free_bytes, 1 << 30);
-        }
+        HeldModel::Lacks(wanted) => assert_eq!(wanted, drafter()),
         other => panic!("{other:?}"),
     }
     assert_eq!(verdict(&lacks, None, &site), HeldModel::UpToDate);
@@ -122,17 +119,4 @@ fn a_service_from_before_drafters_is_sent_none() {
         serde_json::from_value(stated).unwrap()
     };
     assert_eq!(settings.machine, None);
-}
-
-/// DRM-24: a person reads how much is needed and how much there is.
-#[test]
-fn what_is_left_out_is_told_with_both_sizes() {
-    let no_room = DrafterLeftOut::NoRoom {
-        needed_bytes: (1000 << 20) + 1,
-        free_bytes: (800 << 20) + 1,
-    };
-    assert_eq!(
-        in_mebibytes(&no_room),
-        "it needs 1001 MiB of memory, and the model leaves 800 MiB of the engine's"
-    );
 }

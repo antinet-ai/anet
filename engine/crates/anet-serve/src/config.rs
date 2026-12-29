@@ -30,6 +30,10 @@ pub struct ServeConfig {
     /// worker process started from the named executable otherwise
     /// (specs/0028, WRK-1).
     pub worker: Option<WorkerConfig>,
+    /// The program that measures what a model takes, in a process of its
+    /// own (specs/0191, MSR-8). Without one the service measures by itself,
+    /// and a header the runtime does not survive ends it.
+    pub measuring: Option<MeasuringProgram>,
     /// The tasks the product registers (VEN-1), which the service never
     /// names itself (VEN-10).
     pub tasks: TaskRegistry,
@@ -62,6 +66,30 @@ pub struct ServeConfig {
     /// The signed release this executable was installed from (specs/0054,
     /// REL-9); `None` for a development build.
     pub release: Option<RunningRelease>,
+}
+
+/// A program and the arguments by which it measures one model and ends.
+#[derive(Clone, Debug)]
+pub struct MeasuringProgram {
+    pub executable: PathBuf,
+    pub arguments: Vec<std::ffi::OsString>,
+}
+
+impl MeasuringProgram {
+    /// The program of this process, whose `main` hands the command to
+    /// [`crate::measuring::run_measuring_process`].
+    pub fn this_one() -> std::io::Result<Self> {
+        // An update may put another release under the program's path while
+        // this one runs, and Linux still finds the one that runs here.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let executable = PathBuf::from("/proc/self/exe");
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let executable = std::env::current_exe()?;
+        Ok(Self {
+            executable,
+            arguments: vec![crate::measuring::MEASURE_COMMAND.into()],
+        })
+    }
 }
 
 /// A release's number and bundle digest, as `serve_started` records them.

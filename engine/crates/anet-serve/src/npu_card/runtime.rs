@@ -345,6 +345,9 @@ impl<R: ModelRuntime> WithCard<R> {
         use super::chat::{CardChatModel, CardModelSource};
         use anet_explain::errors::LoadModelError;
         use anet_explain::llm::authorize_load;
+        let memory_bytes = info.estimated_bytes.ok_or_else(|| {
+            ServeError::Engine(format!("what {:?} takes is not known", info.name))
+        })?;
         let bundle = self.store.verified_bundle(info.digest)?;
         authorize_load(session, &bundle)?;
         let security_log = Arc::clone(bundle.security_log());
@@ -352,7 +355,7 @@ impl<R: ModelRuntime> WithCard<R> {
         // A refusal of the budget is the engine's to answer by making room (SRV-16).
         let reservation = self
             .budget
-            .reserve(info.estimated_bytes, "A language model in a worker")
+            .reserve(memory_bytes, "A language model in a worker")
             .map_err(LoadModelError::from)?;
         let runtime_digest = match &launcher {
             super::chat::LanguageLauncher::Card(workers) => workers.digest,
@@ -363,7 +366,7 @@ impl<R: ModelRuntime> WithCard<R> {
             launcher,
             store: Arc::clone(&self.store),
             digest: info.digest,
-            memory_bytes: info.estimated_bytes,
+            memory_bytes,
         };
         let loaded = CardChatModel::load(source, reservation);
         super::record_worker_load(

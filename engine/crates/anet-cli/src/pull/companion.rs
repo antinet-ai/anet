@@ -1,13 +1,13 @@
 //! The second file a pull brings with a model: a drafter (specs/0174) or a
-//! projector (specs/0178). It is judged by its header while it arrives. A
+//! projector (specs/0178). It is judged by its header before it is fetched. A
 //! pull never fails for want of it; it goes on without.
 
 use super::model_files::ModelFiles;
 use super::room::{KEPT_FREE_BYTES, StoreNeeds, free_here, no_disk};
-use super::{Imported, fetch, stored_as};
+use super::{Imported, Verdict, fetch, judgement_in, sent_headers, service_takes, stored_as};
 use crate::screen::printable;
 use crate::{CliError, io_error};
-use anet_client::{AnetError, Client, CompanionImport};
+use anet_client::{AnetError, Client, CompanionImport, FileHeader, ModelQuestion};
 use anet_gguf::GgufHeader;
 use anet_pull::{HttpsClient, PinnedFile, PullError};
 use serde_json::Value;
@@ -51,8 +51,11 @@ pub(super) struct FetchedCompanion {
 pub(super) struct Wanted<'a> {
     pub(super) kind: Kind,
     pub(super) pinned: PinnedFile,
-    /// Judges the file by its header.
+    /// What this command can tell from the file's header. Whether there is
+    /// memory for it the service says.
     pub(super) judged: &'a Judged<'a>,
+    /// The headers of the model it goes with; none for a stored one.
+    pub(super) model_headers: Vec<FileHeader>,
     pub(super) needs: StoreNeeds,
     /// The model's name, for the progress line.
     pub(super) model_name: &'a str,
@@ -102,10 +105,14 @@ impl Wanted<'_> {
         if let Err(reason) = room {
             return self.leave_out(&reason);
         }
-        let admission = |header: &GgufHeader, _further_bytes: u64| (self.judged)(header);
         let label = format!("{}, its {}", self.model_name, self.kind.word());
         let files = std::slice::from_ref(&self.pinned);
-        let path = match fetch::files(https, files, self.staging, &label, &admission).await {
+        let fetched = match self.is_wanted(client, https).await {
+            Ok(true) => fetch::files(https, files, self.staging, &label).await,
+            Ok(false) => return Ok(None),
+            Err(error) => Err(error),
+        };
+        let path = match fetched {
             Ok(mut paths) => paths.remove(0),
             Err(CliError::Pull(PullError::DoesNotFit(reason))) => {
                 return self.leave_out(&reason);
@@ -132,6 +139,43 @@ impl Wanted<'_> {
             pinned: self.pinned,
             path,
         }))
+    }
+
+    /// Refuses the file by its header, before the rest is fetched: what this
+    /// command can tell of it, and what the service says of its memory.
+    /// Answers whether the site would use one at all.
+    async fn is_wanted(&self, client: &mut Client, https: &HttpsClient) -> Result<bool, CliError> {
+        let files = std::slice::from_ref(&self.pinned);
+        let header = anet_pull::read_headers(https, files).await?.remove(0);
+        (self.judged)(&header).map_err(PullError::DoesNotFit)?;
+        if !service_takes(&client.status().await?, "headers") {
+            return Ok(true);
+        }
+        let sent = sent_headers(&header).pop();
+        let (drafter, projector) = match self.kind {
+            Kind::Drafter => (sent, None),
+            Kind::Projector => (None, sent),
+        };
+        let question = ModelQuestion {
+            name: self.model_name.to_string(),
+            files: self.model_headers.clone(),
+            drafter,
+            projector,
+        };
+        let answer = client.judge_model(&question).await?;
+        // A model that does not fit by itself is told of where it is judged.
+        let judgement = match &answer["companion"] {
+            serde_json::Value::Null => &answer["model"],
+            companion => companion,
+        };
+        if judgement["fits"] == false && judgement["reason"].is_null() {
+            return Ok(false);
+        }
+        match judgement_in(judgement)? {
+            Verdict::DoesNotFit(reason) => Err(PullError::DoesNotFit(reason).into()),
+            // A load leaves out what it finds no room for.
+            Verdict::Fits | Verdict::NotNow => Ok(true),
+        }
     }
 
     /// Goes on without the file and keeps nothing of it on the disk.

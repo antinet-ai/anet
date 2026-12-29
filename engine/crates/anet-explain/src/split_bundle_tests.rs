@@ -1,12 +1,10 @@
 //! specs/0154: a split model signed as one bundle loads through the verified
 //! path, plans its memory and answers as the same model in one file does.
 
-use super::{
-    get_model, load_reservation, ComputeDevice, ContextUse, FlashAttention, LoadReservation, Model,
-    ServingContext,
-};
+use super::{get_model, load_reservation, ComputeDevice, ContextUse, Model, ServingContext};
 use crate::engine_loop::ModelEngine;
-use crate::memory::LoadEstimate;
+use crate::measure::WeightsPlace;
+use crate::memory::{plan_serving_context, ModelShape};
 use crate::test_utils::{
     greedy_answer, signed_store_of_parts, signed_test_store, single_request_engine_settings,
     test_budget, test_model_path, test_split_model_parts, test_thread_count, TestStore,
@@ -38,19 +36,6 @@ fn load(test_store: &TestStore) -> Model {
     .expect("the test model loads")
 }
 
-#[test]
-fn a_load_with_drafts_plans_what_the_context_keeps_to_take_them_back() {
-    let planned = LoadReservation {
-        model_bytes: 500,
-        kept_model_bytes: 400,
-        context_bytes: 200,
-        state_bytes: 150,
-        rollback_token_bytes: 10,
-    };
-    assert_eq!(planned.with_drafts(0).peak(0), 600);
-    assert_eq!(planned.with_drafts(8).peak(5), 685);
-}
-
 /// SPL-4: the split model answers as the one-file model, token for token.
 #[test]
 fn a_split_bundle_answers_as_the_whole_model_does() {
@@ -80,36 +65,44 @@ fn a_split_model_plans_the_memory_of_the_whole_model() {
         context_use: ContextUse::Chat {
             sequences: NonZeroU32::MIN,
             precision: crate::memory::CachePrecision::Full,
+            draft_tokens: 0,
         },
     };
-    let whole = LoadEstimate::for_file(
-        Path::new(&test_model_path()),
-        true,
-        serving,
-        FlashAttention::On,
-    )
-    .expect("the whole model is estimated");
-    let split = LoadEstimate::for_files(&part_paths, true, serving, FlashAttention::On)
-        .expect("the split model is estimated");
-    assert_eq!(split.model, whole.model);
-    assert_eq!(split.context, whole.context);
-
-    let context = ContextUse::Chat {
-        sequences: NonZeroU32::MIN,
-        precision: crate::memory::CachePrecision::Full,
+    let shape_of = |paths: &[&Path]| {
+        let headers = paths
+            .iter()
+            .map(|path| anet_gguf::read(path).expect("a header"))
+            .collect();
+        let header = anet_gguf::split::merge_split_parts(headers).expect("one model");
+        ModelShape::of(&header, WeightsPlace::Cpu { repack: true }).expect("it is measured")
     };
+    let whole = shape_of(&[Path::new(&test_model_path())]);
+    let split = shape_of(&part_paths);
+    assert_eq!(split.weights().sides, whole.weights().sides);
+    let buffers = |shape: &ModelShape| {
+        let memory = plan_serving_context(shape, serving)
+            .expect("the context is measured")
+            .memory;
+        memory.total() - memory.beside_buffers
+    };
+    assert_eq!(buffers(&split), buffers(&whole));
+
     let reservation = |test_store: &TestStore| {
         let bundle = test_store
             .store
             .verified_bundle(test_store.digest)
             .expect("the test bundle verifies");
-        load_reservation(&bundle, CPU, 512, context).expect("the load is planned")
+        load_reservation(&bundle, CPU, serving).expect("the load is planned")
     };
     let whole_reservation = reservation(&signed_test_store());
     let split_reservation = reservation(&split_store());
-    assert_eq!(
-        split_reservation.context_bytes,
-        whole_reservation.context_bytes
+    // Each part has metadata of its own, which the runtime keeps.
+    const APART_AT_MOST: u64 = 1 << 20;
+    assert!(
+        split_reservation
+            .context_bytes
+            .abs_diff(whole_reservation.context_bytes)
+            <= APART_AT_MOST
     );
     // A load that reads sealed copies holds the files while it repacks, and
     // the parts hold a GGUF header each, so it holds those headers' bytes
@@ -122,15 +115,18 @@ fn a_split_model_plans_the_memory_of_the_whole_model() {
     };
     let headers_beyond_whole =
         file_bytes(&part_paths) - file_bytes(&[Path::new(&test_model_path())]);
-    let holds_the_files = anet_trust::MODEL_FILES_ARE_SEALED_COPIES && whole.model.repack > 0;
+    let holds_the_files =
+        anet_trust::MODEL_FILES_ARE_SEALED_COPIES && whole.model_memory().reads_the_files();
     let expected_extra = if holds_the_files {
         headers_beyond_whole
     } else {
         0
     };
-    assert_eq!(
-        split_reservation.model_bytes - whole_reservation.model_bytes,
-        expected_extra
+    assert!(
+        split_reservation
+            .model_bytes
+            .abs_diff(whole_reservation.model_bytes + expected_extra)
+            <= APART_AT_MOST
     );
 }
 

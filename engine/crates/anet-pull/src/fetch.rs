@@ -4,21 +4,12 @@
 use crate::https::{HttpsClient, RangeAnswer};
 use crate::unfinished::{Target, Unfinished};
 use crate::{PinnedFile, Progress, PullError};
-use anet_gguf::{GgufError, GgufHeader};
+use anet_gguf::GgufHeader;
 use bytes::Bytes;
 use hyper::body::Body;
 use std::fmt::Display;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-
-/// The header is first looked for once this much of a file is there, and
-/// again each time that amount has doubled.
-const FIRST_HEADER_LOOK_BYTES: u64 = 1 << 20;
-
-/// Decides from a model's header, and the bytes of the files that follow
-/// the one it stands in, whether the rest is worth downloading (PFR-2). The
-/// refusal says why.
-pub type Admission<'a> = dyn Fn(&GgufHeader, u64) -> Result<(), String> + Sync + 'a;
 
 /// Where a file's bytes come from.
 pub(crate) trait RangeSource {
@@ -61,31 +52,19 @@ pub(crate) struct Fetched {
 
 /// Fetches `target` into `staging`. The bytes are hashed as they arrive, so
 /// the file is read again only where an earlier pull left a part of it.
-/// `admission` is asked as soon as the header is complete, with the bytes of
-/// the files to come.
 pub(crate) async fn fetch_file<Source: RangeSource>(
     source: &Source,
     target: &Target<'_>,
     staging: &Path,
-    admission: Option<(&Admission<'_>, u64)>,
     progress: &mut dyn Progress,
 ) -> Result<Fetched, PullError> {
     let checked = staging.join(format!("{}.gguf", target.key));
     if let Some(finished) = finished_earlier(&checked, target).await? {
         progress.advanced(target.size, target.size);
-        if let Some((admits, further_bytes)) = admission
-            && let Err(reason) = admits(&finished.header, further_bytes)
-        {
-            return Err(remove_file(PullError::DoesNotFit(reason), checked).await);
-        }
         return Ok(finished);
     }
     let mut unfinished = Unfinished::open(staging, target).await?;
-    let look = HeaderLook {
-        admission,
-        at_bytes: FIRST_HEADER_LOOK_BYTES,
-    };
-    match unfinished.complete(source, look, progress).await {
+    match unfinished.complete(source, progress).await {
         Ok(header) => {
             let partial = unfinished.path.clone();
             let sha256 = unfinished.digest();
@@ -191,7 +170,6 @@ pub(crate) fn is_about_the_file(error: &PullError) -> bool {
         PullError::Size { .. }
             | PullError::Digest { .. }
             | PullError::Header(_)
-            | PullError::DoesNotFit(_)
     )
 }
 
@@ -201,49 +179,6 @@ pub(crate) fn is_interruption(error: &PullError) -> bool {
         PullError::Connection { .. } | PullError::Stalled { .. } => true,
         PullError::Status { status, .. } => *status == 429 || *status >= 500,
         _ => false,
-    }
-}
-
-/// The one look at a model's header while its file still arrives (PFR-2).
-pub(crate) struct HeaderLook<'a> {
-    /// `None` once the admission was asked, or for a file that needs none.
-    admission: Option<(&'a Admission<'a>, u64)>,
-    at_bytes: u64,
-}
-
-impl HeaderLook<'_> {
-    pub(crate) async fn when_due(
-        &mut self,
-        unfinished: &mut Unfinished<'_>,
-        file_bytes: u64,
-    ) -> Result<(), PullError> {
-        if self.admission.is_none() || unfinished.received < self.at_bytes {
-            return Ok(());
-        }
-        while self.at_bytes <= unfinished.received {
-            self.at_bytes = self.at_bytes.saturating_mul(2);
-        }
-        match unfinished.read_header(file_bytes).await {
-            Ok(header) => self.ask(&header),
-            Err(PullError::Header(GgufError::Io(error)))
-                if error.kind() == ErrorKind::UnexpectedEof =>
-            {
-                Ok(())
-            }
-            // The first of several pieces is not checked yet, and its digest
-            // says whether these are the published bytes (WPM-10).
-            Err(PullError::Header(_)) if unfinished.is_in_the_first_of_several() => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
-
-    pub(crate) fn ask(&mut self, header: &GgufHeader) -> Result<(), PullError> {
-        match self.admission.take() {
-            Some((admits, further_bytes)) => {
-                admits(header, further_bytes).map_err(PullError::DoesNotFit)
-            }
-            None => Ok(()),
-        }
     }
 }
 

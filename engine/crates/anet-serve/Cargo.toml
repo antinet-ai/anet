@@ -69,6 +69,10 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Netwo
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_System_Diagnostics_ToolHelp"] }
 
+[[test]]
+name = "full_memory"
+harness = false
+
 [dev-dependencies]
 anet-npu-card = { path = "../anet-npu-card", features = ["test-support"] }
 anet-client = { path = "../anet-client" }

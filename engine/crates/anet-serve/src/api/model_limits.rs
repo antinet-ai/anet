@@ -20,7 +20,7 @@ use std::sync::Arc;
 pub(super) struct Judged {
     model: String,
     context_tokens: u32,
-    estimated_bytes: u64,
+    estimated_bytes: Option<u64>,
     budget_bytes: u64,
 }
 
@@ -64,8 +64,8 @@ pub(super) async fn set(
     let session = state.authorized_session(&connection, &headers, Action::ChangeSettings)?;
     let limits: ModelLimits = parse_body(&body, &state.settings())?;
     let listed = state
-        .engine
-        .models(&session)
+        .list_models(&session)
+        .await
         .map_err(|error| state.settle(&connection, error))?;
     if !listed.iter().any(|model| model.name == name) {
         return Err(ServeError::UnknownModel(name).into());

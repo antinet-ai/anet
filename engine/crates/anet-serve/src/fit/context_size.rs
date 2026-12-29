@@ -4,7 +4,7 @@
 use super::{Companions, LoadSettings};
 use anet_explain::errors::MemoryError;
 use anet_explain::memory::precision::CachePrecision;
-use anet_explain::memory::{LoadReservation, ModelShape};
+use anet_explain::memory::{HeaderFacts, LoadReservation};
 use anet_gguf::GgufHeader;
 use anet_trust::{CachePrecisionSetting, ServeDevice, ServeSettings};
 
@@ -88,7 +88,7 @@ impl LoadSettings {
         if !self.context_follows_the_machine {
             return Ok(self.clone());
         }
-        let shape = ModelShape::from_header(header)?;
+        let shape = HeaderFacts::of(header)?;
         let context = match served_as {
             ServedAs::Chat => {
                 let room = ContextRoom::Budget(budget_bytes);
@@ -108,7 +108,7 @@ impl LoadSettings {
         companions: Companions,
         room: ContextRoom,
     ) -> Result<u32, MemoryError> {
-        let shape = ModelShape::from_header(header)?;
+        let shape = HeaderFacts::of(header)?;
         self.chat_context(header, &shape, companions, room)
     }
 
@@ -145,13 +145,13 @@ impl LoadSettings {
 
     /// The context a chat model always has, however little room there is.
     pub fn least_chat_context(header: &GgufHeader) -> Result<u32, MemoryError> {
-        Ok(least_context(&ModelShape::from_header(header)?))
+        Ok(least_context(&HeaderFacts::of(header)?))
     }
 
     fn chat_context(
         &self,
         header: &GgufHeader,
-        shape: &ModelShape,
+        shape: &HeaderFacts,
         companions: Companions,
         room: ContextRoom,
     ) -> Result<u32, MemoryError> {
@@ -165,33 +165,35 @@ impl LoadSettings {
             return Ok(least);
         }
         let precision = self.chosen_precision(header)?;
-        for context in contexts(shape.context_length, !self.is_on_cpu()) {
-            if self.holds(header, companions, precision, context, room)? {
-                return Ok(context);
-            }
-        }
-        Ok(least)
+        // Measured together, so that the whole search is one question.
+        let contexts = contexts(shape.context_length, !self.is_on_cpu());
+        // The least one too, which a load beside others may come down to
+        // when there is no room left to measure it.
+        let servings: Vec<_> = contexts
+            .iter()
+            .chain(std::iter::once(&least))
+            .map(|context| {
+                self.at(*context)
+                    .cache_request(0)
+                    .serving_context(precision)
+            })
+            .collect();
+        let loads = self.reservations(header, companions, &servings)?;
+        let longest = contexts
+            .iter()
+            .zip(&loads)
+            .find(|(context, load)| self.holds(load, **context, room));
+        Ok(longest.map_or(least, |(context, _)| *context))
     }
 
-    fn holds(
-        &self,
-        header: &GgufHeader,
-        companions: Companions,
-        precision: CachePrecision,
-        context: u32,
-        room: ContextRoom,
-    ) -> Result<bool, MemoryError> {
-        let load = self
-            .at(context)
-            .chat_reservation(header, companions, precision)?;
+    fn holds(&self, load: &LoadReservation, context: u32, room: ContextRoom) -> bool {
         if !self.card_holds(load.total()) {
-            return Ok(false);
+            return false;
         }
         let alone = load.peak(self.site_prefix_store_bytes);
-        let with_its_store = self.peak_with_its_store(&load);
+        let with_its_store = self.peak_with_its_store(load);
         let (most_alone, most_with_its_store) = room.shares();
-        Ok(with_its_store <= most_with_its_store
-            || (context <= SHORT_CONTEXT && alone <= most_alone))
+        with_its_store <= most_with_its_store || (context <= SHORT_CONTEXT && alone <= most_alone)
     }
 
     /// With a store that holds one whole conversation, or the one the site
@@ -218,7 +220,7 @@ impl LoadSettings {
     fn context_beside_a_chat_model(
         &self,
         header: &GgufHeader,
-        shape: &ModelShape,
+        shape: &HeaderFacts,
         served_as: ServedAs,
         budget_bytes: u64,
     ) -> Result<u32, MemoryError> {
@@ -229,7 +231,7 @@ impl LoadSettings {
         }
         let longer = self.at(SHORT_CONTEXT);
         let needed = if served_as == ServedAs::Pooled {
-            longer.estimate_pooled(header)?.kept_reservation()
+            longer.pooled_reservation(header)?.kept()
         } else {
             let companions = Companions::default();
             let load = longer.chat_reservation(header, companions, CachePrecision::Full)?;
@@ -240,7 +242,7 @@ impl LoadSettings {
     }
 }
 
-fn least_context(shape: &ModelShape) -> u32 {
+fn least_context(shape: &HeaderFacts) -> u32 {
     ServeSettings::DEFAULT_CONTEXT_TOKENS.min(shape.context_length)
 }
 

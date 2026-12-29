@@ -1,6 +1,7 @@
 //! Where a model runs and what it takes there: the device placement of
-//! specs/0004 and the estimate of specs/0022.
+//! specs/0004, and the figures the runtime states for it (specs/0191).
 
+mod build_facts;
 pub mod estimate;
 pub mod layout;
 pub mod placement;
@@ -9,18 +10,21 @@ pub mod reservation;
 pub mod serving;
 pub mod shape;
 
+pub use build_facts::RepackCpu;
 pub use estimate::{
-    context_memory, matmul_rank, model_memory, runtime_ubatch, with_margin, ContextMemory,
-    LoadEstimate, ModelMemory, RepackCpu, MARGIN_PERCENT,
+    context_memory, runtime_ubatch, with_margin, ContextMemory, ModelMemory, MARGIN_PERCENT,
 };
-pub use layout::{ContextLayout, WindowCells};
+pub use layout::{ContextLayout, Purpose, WindowCells};
 pub use precision::{CacheChoice, CachePrecision, ModelKind, PrecisionReason};
 pub use reservation::{projector_reservation, CpuLoad, CpuWeights, LoadReservation, WeightFiles};
-pub use serving::{plan_serving_context, ContextUse, PlannedContext, ServingContext};
-pub use shape::ModelShape;
+pub use serving::{
+    plan_serving_context, plan_serving_contexts, ContextUse, PlannedContext, ServingContext,
+};
+pub use shape::{HeaderFacts, ModelShape};
 
-use crate::errors::MemoryError;
+use crate::errors::{InitWorkerError, MemoryError};
 use crate::llm::Placement;
+use crate::measure::{account_of, between_measurements, WeightsPlace};
 use tracing::warn;
 
 /// `n_gpu_layers` for every layer on the GPU; expert weights kept on the
@@ -45,8 +49,7 @@ pub(crate) fn select_best_gpu() -> Option<anet_lm::LmBackendDevice> {
         .filter(|d| {
             matches!(
                 d.device_type,
-                anet_lm::LmBackendDeviceType::Gpu
-                    | anet_lm::LmBackendDeviceType::IntegratedGpu
+                anet_lm::LmBackendDeviceType::Gpu | anet_lm::LmBackendDeviceType::IntegratedGpu
             )
         })
         .max_by_key(gpu_preference)
@@ -67,10 +70,7 @@ fn gpu_preference(d: &anet_lm::LmBackendDevice) -> (bool, bool, u64) {
 /// Whether a GPU's memory is the host's own RAM (an integrated GPU such as
 /// a Jetson's). Metal reports Apple GPUs as discrete.
 pub(crate) fn shares_host_memory(d: &anet_lm::LmBackendDevice) -> bool {
-    matches!(
-        d.device_type,
-        anet_lm::LmBackendDeviceType::IntegratedGpu
-    )
+    matches!(d.device_type, anet_lm::LmBackendDeviceType::IntegratedGpu)
 }
 
 /// What a language model load on a GPU reserves of the engine's budget
@@ -156,6 +156,15 @@ fn check_driver_for(gpu: &anet_lm::LmBackendDevice) -> Result<(), MemoryError> {
     }
 }
 
+/// Where a load on a card puts a model that fits there whole.
+pub fn whole_card() -> Result<WeightsPlace, MemoryError> {
+    let gpu = select_best_gpu().ok_or(MemoryError::NoGpuDevice)?;
+    Ok(WeightsPlace::Gpu {
+        device_index: gpu.index,
+        host_expert_layers: 0,
+    })
+}
+
 /// What the figures of a load on a GPU depend on besides its free memory.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GpuTraits {
@@ -184,7 +193,7 @@ pub fn gpu_traits() -> Option<&'static GpuTraits> {
 /// The GPU a load goes to, after its driver is checked, with what the
 /// placement needs to know about it.
 pub(crate) fn gpu_card() -> Result<GpuCard, MemoryError> {
-    let gpu = select_best_gpu().ok_or(MemoryError::NoGpuDevice)?;
+    let gpu = between_measurements(select_best_gpu).ok_or(MemoryError::NoGpuDevice)?;
     check_driver_for(&gpu)?;
     Ok(GpuCard {
         device_index: gpu.index,
@@ -234,10 +243,30 @@ pub(crate) fn free_on(placement: Placement) -> Result<u64, MemoryError> {
         Placement::Cpu => find_cpu_device()
             .map(|d| device_free(&d))
             .ok_or(MemoryError::NoCpuDevice),
-        Placement::Gpu { device_index } => find_device(device_index)
+        Placement::Gpu { device_index } => between_measurements(|| find_device(device_index))
             .map(|d| device_free(&d))
             .ok_or(MemoryError::GpuDeviceMissing(device_index)),
     }
+}
+
+/// Refuses a context for which the runtime allocated more than was measured
+/// and so reserved for it (specs/0191, MSR-6). Letting go of the context
+/// gives back what it took.
+pub(crate) fn check_as_measured(
+    context: &mut anet_lm::context::LmContext<'_>,
+    layout: &ContextLayout,
+    measured: &ContextMemory,
+) -> Result<(), InitWorkerError> {
+    let (found, _) = account_of(context, layout);
+    let found = ContextMemory::from(&found);
+    let buffers = |memory: &ContextMemory| memory.total().saturating_sub(memory.beside_buffers);
+    if buffers(&found) > buffers(measured) {
+        return Err(InitWorkerError::NotAsMeasured {
+            measured_bytes: buffers(measured),
+            found_bytes: buffers(&found),
+        });
+    }
+    Ok(())
 }
 
 /// Refuses a context of `n_ctx` tokens whose cache is larger than what the

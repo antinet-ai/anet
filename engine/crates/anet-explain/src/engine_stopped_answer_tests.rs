@@ -272,7 +272,7 @@ fn a_stopped_answer_of_a_trained_window_model_is_kept_whole() {
     assert_eq!(left[0], left[1]);
     let (cached, prompt) = left[0].same_prompt;
     assert!(
-        cached > model.shape().n_swa && cached + 16 > prompt,
+        cached > model.shape().window_tokens() && cached + 16 > prompt,
         "{cached} of {prompt} tokens were kept"
     );
 }

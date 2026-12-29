@@ -337,7 +337,7 @@ mod tests {
             version: 1,
             signer: "test".to_string(),
             bytes: 0,
-            estimated_bytes: 0,
+            estimated_bytes: Some(0),
             loaded: true,
             media: Vec::new(),
             prefix_store_megabytes: 0,

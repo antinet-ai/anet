@@ -192,39 +192,35 @@ pub mod test_utils {
         parts
     }
 
-    fn test_model_estimate(repack: bool) -> crate::memory::ModelMemory {
+    fn test_model_memory(repack: bool) -> crate::memory::ModelMemory {
         let header = anet_gguf::read(std::path::Path::new(&test_model_path()))
             .expect("Failed to read the test model's header");
-        crate::memory::model_memory(&header, &crate::memory::RepackCpu::of_build(), repack)
-            .expect("Failed to estimate the test model")
-    }
-
-    /// Whether a CPU load reads the test model instead of mapping it: on
-    /// Linux the verified model is a sealed copy, read when weights are
-    /// repacked (specs/0126, MOE-17).
-    fn reads_sealed_copy(estimate: &crate::memory::ModelMemory) -> bool {
-        anet_trust::MODEL_FILES_ARE_SEALED_COPIES && estimate.repack > 0
+        crate::memory::ModelShape::of(&header, crate::measure::WeightsPlace::Cpu { repack })
+            .expect("Failed to measure the test model")
+            .model_memory()
     }
 
     /// What a CPU load of the test model keeps reserved once loaded
-    /// (specs/0022, MEM-6; specs/0126, MOE-19).
+    /// (specs/0191, MSR-5).
     pub fn test_model_reservation(repack: bool) -> u64 {
-        test_model_estimate(repack).kept_reservation()
+        test_model_memory(repack).kept_reservation()
     }
 
     /// What a CPU load of the test model reserves while it loads: the
     /// sealed copy as well where it reads one (specs/0126, MOE-19).
     pub fn test_model_load_peak(repack: bool) -> u64 {
-        let estimate = test_model_estimate(repack);
-        if reads_sealed_copy(&estimate) {
+        let memory = test_model_memory(repack);
+        if !memory.reads_the_files() {
+            return memory.kept_reservation();
+        }
+        let sealed_copy = if anet_trust::MODEL_FILES_ARE_SEALED_COPIES {
             std::fs::metadata(test_model_path())
                 .expect("Failed to read the test model's size")
                 .len()
-                + estimate.kept_reservation()
-                + estimate.largest_repacked
         } else {
-            estimate.kept_reservation() + estimate.largest_repacked
-        }
+            0
+        };
+        sealed_copy + memory.kept_reservation() + memory.largest_tensor
     }
 
     /// A throwaway store next to the test model that holds it as a signed

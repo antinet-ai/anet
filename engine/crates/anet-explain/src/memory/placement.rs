@@ -139,6 +139,29 @@ pub(crate) fn plan_gpu_placement(
     })
 }
 
+/// The placement with the experts of one layer more in host memory, for a
+/// split whose measured figures do not fit the card after all (specs/0191,
+/// MSR-14); none where no split is allowed or every expert is there already.
+pub(crate) fn next_split(
+    tensors: &[TensorInfo],
+    has_experts: bool,
+    card: CardFacts,
+    placement: GpuPlacement,
+) -> Result<Option<GpuPlacement>, MemoryError> {
+    if !has_experts || card.shares_host_memory {
+        return Ok(None);
+    }
+    let sides = weight_sides(tensors)?;
+    let moved = sides
+        .experts_by_layer
+        .get(placement.host_expert_layers as usize);
+    Ok(moved.map(|bytes| GpuPlacement {
+        host_expert_layers: placement.host_expert_layers + 1,
+        card_bytes: placement.card_bytes.saturating_sub(*bytes),
+        host_bytes: placement.host_bytes.saturating_add(*bytes),
+    }))
+}
+
 /// The runtime's tensor placement pattern for the expert tensors of layers
 /// `0..host_expert_layers` (MOE-13): anchored at both ends, so it selects
 /// exactly the tensors `expert_tensor_layer` gives one of those layers.

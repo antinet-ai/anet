@@ -120,6 +120,7 @@ dependencies = [
  "anet-catalog",
  "anet-client",
  "anet-connections",
+ "anet-explain",
  "anet-gguf",
  "anet-host",
  "anet-host-helper",

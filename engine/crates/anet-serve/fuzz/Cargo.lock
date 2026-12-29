@@ -321,6 +321,7 @@ name = "anet-serve-fuzz"
 version = "0.0.0"
 dependencies = [
  "anet-explain",
+ "anet-gguf",
  "anet-lm",
  "anet-serve",
  "libfuzzer-sys",

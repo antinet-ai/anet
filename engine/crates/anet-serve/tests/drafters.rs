@@ -20,6 +20,9 @@ fn site_with(change: impl Fn(&mut ServeSettings)) -> Site {
     Site::prepare(|fixture| {
         let mut settings = fixture.control.settings();
         settings.serve.allow_pull = true;
+        // The budget is larger than a small machine's memory, and a context
+        // that followed it would fill it.
+        settings.serve.exact_limits = true;
         change(&mut settings.serve);
         fixture
             .control
@@ -91,13 +94,20 @@ async fn import(
         .await
 }
 
+/// The model as it is listed once it is measured (specs/0191, MSR-12).
 async fn listed(client: &mut Client) -> Value {
-    let models = client.models().await.unwrap();
-    models
-        .iter()
-        .find(|model| model["id"] == NAME)
-        .unwrap_or_else(|| panic!("{models:?}"))
-        .clone()
+    for _ in 0..30 {
+        let models = client.models().await.unwrap();
+        let model = models
+            .iter()
+            .find(|model| model["id"] == NAME)
+            .unwrap_or_else(|| panic!("{models:?}"));
+        if model["estimated_bytes"].is_u64() {
+            return model.clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the model was not measured");
 }
 
 fn chat(prompt: &str, max_tokens: u32) -> Value {

@@ -8,18 +8,26 @@
 
 pub mod describe;
 pub mod experts;
+mod header_file;
 pub mod split;
 pub mod types;
 
 pub use describe::ModelDescription;
+pub use header_file::HeaderFile;
 pub use types::{ALL_TYPES, TensorType};
 
+use header_file::KeepingReader;
 use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::path::Path;
 
 pub const MAGIC: [u8; 4] = *b"GGUF";
 pub const DEFAULT_ALIGNMENT: u64 = 32;
+/// Larger than any page a file is mapped in. The padding before the weights
+/// is kept with the header.
+const MAX_ALIGNMENT: u64 = 1 << 20;
+/// Room made for a text or an array before any of it was read.
+const TRUSTED_LENGTH: u64 = 4_096;
 /// `ANET_MAX_DIMS`.
 pub const MAX_DIMENSIONS: u32 = 4;
 /// `ANET_MAX_NAME`: a tensor name must be shorter than this.
@@ -85,7 +93,7 @@ pub enum GgufError {
     },
     #[error("The tensor data needs {needed} bytes but the file has {file_length}")]
     DataBeyondFile { needed: u64, file_length: u64 },
-    #[error("general.alignment is {0}; it must be a power of two")]
+    #[error("general.alignment is {0}; it must be a power of two of at most 1 MiB")]
     BadAlignment(u64),
     #[error("Metadata key {key:?} is {found}, not {expected}")]
     WrongKeyType {
@@ -95,14 +103,6 @@ pub enum GgufError {
     },
     #[error("Metadata key {0:?} is missing")]
     MissingKey(String),
-    #[error("Metadata key {key:?} holds {value}, where a count cannot be negative")]
-    NegativeValue { key: String, value: i64 },
-    #[error("Metadata key {key:?} is an array of {found} values, not {expected}")]
-    WrongArrayLength {
-        key: String,
-        expected: u64,
-        found: u64,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -239,6 +239,9 @@ pub struct GgufHeader {
     pub data_offset: u64,
     /// The bytes of the data section.
     pub data_size: u64,
+    /// The files the header was read from, in order: one, or every part of
+    /// a split model. Empty for a header that was put together in memory.
+    pub files: Vec<HeaderFile>,
 }
 
 impl GgufHeader {
@@ -271,78 +274,6 @@ impl GgufHeader {
             None => Ok(None),
             Some(MetadataValue::Bool(value)) => Ok(Some(*value)),
             Some(other) => Err(wrong_type(key, "bool", other)),
-        }
-    }
-
-    /// A key the runtime reads with `get_key_or_arr`: one u32 for every
-    /// layer, or an array of exactly `count` u32 or i32 values, both of
-    /// which its loader takes (`get_arr`). A negative i32, which the loader
-    /// would read as a count above two billion, is refused.
-    pub fn u32_per_layer(&self, key: &str, count: u32) -> Result<Option<Vec<u32>>, GgufError> {
-        let check_length = |found: usize| {
-            if found as u64 != u64::from(count) {
-                return Err(GgufError::WrongArrayLength {
-                    key: key.to_string(),
-                    expected: u64::from(count),
-                    found: found as u64,
-                });
-            }
-            Ok(())
-        };
-        match self.metadata.get(key) {
-            None => Ok(None),
-            Some(MetadataValue::U32(value)) => Ok(Some(vec![*value; count as usize])),
-            Some(MetadataValue::Array(MetadataArray::U32(values))) => {
-                check_length(values.len())?;
-                Ok(Some(values.clone()))
-            }
-            Some(MetadataValue::Array(MetadataArray::I32(values))) => {
-                check_length(values.len())?;
-                values
-                    .iter()
-                    .map(|value| {
-                        u32::try_from(*value).map_err(|_| GgufError::NegativeValue {
-                            key: key.to_string(),
-                            value: i64::from(*value),
-                        })
-                    })
-                    .collect::<Result<Vec<u32>, GgufError>>()
-                    .map(Some)
-            }
-            Some(other) => Err(wrong_type(key, "u32 or an array of u32", other)),
-        }
-    }
-
-    /// The same rule for a per-layer boolean, for which the loader takes
-    /// numbers too: every one but 0 is true.
-    pub fn bool_per_layer(&self, key: &str, count: u32) -> Result<Option<Vec<bool>>, GgufError> {
-        match self.metadata.get(key) {
-            None => Ok(None),
-            Some(MetadataValue::Bool(value)) => Ok(Some(vec![*value; count as usize])),
-            Some(MetadataValue::U32(value)) => Ok(Some(vec![*value != 0; count as usize])),
-            Some(MetadataValue::Array(array)) => {
-                let values: Vec<bool> = match array {
-                    MetadataArray::Bool(values) => values.clone(),
-                    MetadataArray::U32(values) => values.iter().map(|value| *value != 0).collect(),
-                    MetadataArray::I32(values) => values.iter().map(|value| *value != 0).collect(),
-                    _ => {
-                        return Err(GgufError::WrongKeyType {
-                            key: key.to_string(),
-                            expected: "an array of bool, u32 or i32",
-                            found: "an array of another type",
-                        });
-                    }
-                };
-                if values.len() as u64 != u64::from(count) {
-                    return Err(GgufError::WrongArrayLength {
-                        key: key.to_string(),
-                        expected: u64::from(count),
-                        found: values.len() as u64,
-                    });
-                }
-                Ok(Some(values))
-            }
-            Some(other) => Err(wrong_type(key, "bool, u32 or an array of them", other)),
         }
     }
 
@@ -396,7 +327,7 @@ pub fn parse(bytes: &[u8]) -> Result<GgufHeader, GgufError> {
 }
 
 struct Parser<R: Read> {
-    reader: R,
+    reader: KeepingReader<R>,
     remaining: u64,
     consumed: u64,
 }
@@ -404,7 +335,7 @@ struct Parser<R: Read> {
 impl<R: Read> Parser<R> {
     fn new(reader: R, length: u64) -> Self {
         Parser {
-            reader,
+            reader: KeepingReader::new(reader),
             remaining: length,
             consumed: 0,
         }
@@ -451,8 +382,13 @@ impl<R: Read> Parser<R> {
     fn string(&mut self, what: &'static str) -> Result<String, GgufError> {
         let length = self.u64(what)?;
         self.require(what, length)?;
-        let mut buffer = vec![0u8; length as usize];
-        self.reader.read_exact(&mut buffer)?;
+        // The size of the file is what a caller says it is, so the text takes
+        // only as much memory as there are bytes to read.
+        let mut buffer = Vec::with_capacity(length.min(TRUSTED_LENGTH) as usize);
+        let read = (&mut self.reader).take(length).read_to_end(&mut buffer)?;
+        if read as u64 != length {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+        }
         self.remaining -= length;
         self.consumed += length;
         String::from_utf8(buffer).map_err(|_| GgufError::InvalidUtf8 { what })
@@ -540,7 +476,7 @@ impl<R: Read> Parser<R> {
         mut read: impl FnMut(&mut Self) -> Result<T, GgufError>,
     ) -> Result<Vec<T>, GgufError> {
         let length = self.count(what, length, element_bytes)?;
-        let mut values = Vec::with_capacity(length);
+        let mut values = Vec::with_capacity(length.min(TRUSTED_LENGTH as usize));
         for _ in 0..length {
             values.push(read(self)?);
         }
@@ -576,11 +512,12 @@ impl<R: Read> Parser<R> {
             Some(MetadataValue::U32(value)) => u64::from(*value),
             Some(other) => return Err(wrong_type("general.alignment", "u32", other)),
         };
-        if alignment == 0 || !alignment.is_power_of_two() {
+        if !alignment.is_power_of_two() || alignment > MAX_ALIGNMENT {
             return Err(GgufError::BadAlignment(alignment));
         }
 
-        let mut tensors: Vec<TensorInfo> = Vec::with_capacity(tensor_count);
+        let mut tensors: Vec<TensorInfo> =
+            Vec::with_capacity(tensor_count.min(TRUSTED_LENGTH as usize));
         let mut expected_offset = 0u64;
         for _ in 0..tensor_count {
             let name = self.tensor_name()?;
@@ -651,6 +588,13 @@ impl<R: Read> Parser<R> {
                 file_length,
             });
         }
+        let mut bytes = self.reader.take_kept();
+        // Up to the weights, so that a reader of these bytes finds the
+        // padding before them too.
+        bytes.resize(
+            usize::try_from(data_offset).map_err(|_| GgufError::SizeOverflow)?,
+            0,
+        );
         Ok(GgufHeader {
             version,
             alignment,
@@ -658,6 +602,7 @@ impl<R: Read> Parser<R> {
             tensors,
             data_offset,
             data_size,
+            files: vec![HeaderFile::new(bytes, file_length)],
         })
     }
 
@@ -779,45 +724,6 @@ mod tests {
     use super::test_support::{self, Tensor};
     use super::*;
 
-    /// An i32 per-layer array, as LFM2-8B-A1B stores its key-value head
-    /// counts, is read as the runtime reads it; a negative entry is refused.
-    #[test]
-    fn signed_per_layer_arrays_are_read_and_negatives_refused() {
-        let header_with = |values: &[i32]| {
-            let mut metadata = BTreeMap::new();
-            metadata.insert(
-                "lfm2moe.attention.head_count_kv".to_string(),
-                MetadataValue::Array(MetadataArray::I32(values.to_vec())),
-            );
-            GgufHeader {
-                version: 3,
-                alignment: DEFAULT_ALIGNMENT,
-                metadata,
-                tensors: Vec::new(),
-                data_offset: 0,
-                data_size: 0,
-            }
-        };
-        assert_eq!(
-            header_with(&[0, 8, 0])
-                .u32_per_layer("lfm2moe.attention.head_count_kv", 3)
-                .unwrap(),
-            Some(vec![0, 8, 0])
-        );
-        assert!(matches!(
-            header_with(&[0, -1, 0]).u32_per_layer("lfm2moe.attention.head_count_kv", 3),
-            Err(GgufError::NegativeValue { value: -1, .. })
-        ));
-        assert!(matches!(
-            header_with(&[0, 8]).u32_per_layer("lfm2moe.attention.head_count_kv", 3),
-            Err(GgufError::WrongArrayLength {
-                expected: 3,
-                found: 2,
-                ..
-            })
-        ));
-    }
-
     fn small_model() -> Vec<u8> {
         let mut key_values = Vec::new();
         test_support::key_string(&mut key_values, "general.architecture", "llama");
@@ -854,16 +760,6 @@ mod tests {
             Some("llama")
         );
         assert_eq!(header.u32("llama.block_count").unwrap(), Some(2));
-        assert_eq!(
-            header
-                .u32_per_layer("llama.attention.head_count_kv", 2)
-                .unwrap(),
-            Some(vec![4, 2])
-        );
-        assert_eq!(
-            header.u32_per_layer("llama.block_count", 2).unwrap(),
-            Some(vec![2, 2])
-        );
         assert_eq!(header.array_len("tokenizer.ggml.tokens").unwrap(), Some(3));
         assert_eq!(header.tensors.len(), 2);
         let embedding = header.tensor("token_embd.weight").unwrap();
@@ -875,14 +771,6 @@ mod tests {
         assert_eq!(norm.bytes, 28);
         assert_eq!(header.data_size, 448 + 28);
         assert_eq!(header.data_offset % 32, 0);
-        assert!(matches!(
-            header.u32_per_layer("llama.attention.head_count_kv", 3),
-            Err(GgufError::WrongArrayLength {
-                expected: 3,
-                found: 2,
-                ..
-            })
-        ));
         assert!(matches!(
             header.u32("general.architecture"),
             Err(GgufError::WrongKeyType {
@@ -1022,6 +910,12 @@ mod tests {
             parse(&test_support::file(&bad_alignment, 1, &[])),
             Err(GgufError::BadAlignment(24))
         ));
+        let mut padding_of_gigabytes = Vec::new();
+        test_support::key_u32(&mut padding_of_gigabytes, "general.alignment", 1 << 31);
+        assert!(matches!(
+            parse(&test_support::file(&padding_of_gigabytes, 1, &[])),
+            Err(GgufError::BadAlignment(_))
+        ));
 
         assert!(matches!(
             parse(&[]),
@@ -1030,6 +924,33 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// specs/0191, MSR-8: whoever sends a header says how large its file is,
+    /// so a length that this allows still costs no memory by itself.
+    #[test]
+    fn a_length_costs_no_more_memory_than_there_are_bytes() {
+        const CLAIMED: u64 = 1 << 50;
+        let start = |tensors: u64, keys: u64| {
+            let mut bytes = b"GGUF".to_vec();
+            bytes.extend(3u32.to_le_bytes());
+            bytes.extend(tensors.to_le_bytes());
+            bytes.extend(keys.to_le_bytes());
+            bytes
+        };
+        let mut long_key = start(0, 1);
+        long_key.extend((1u64 << 49).to_le_bytes());
+        let mut long_array = start(0, 1);
+        long_array.extend(1u64.to_le_bytes());
+        long_array.push(b'k');
+        for number in [9u32, 4] {
+            long_array.extend(number.to_le_bytes());
+        }
+        long_array.extend((1u64 << 47).to_le_bytes());
+        for bytes in [start(1 << 44, 0), long_key, long_array] {
+            let refused = read_reader(bytes.as_slice(), CLAIMED).unwrap_err();
+            assert!(matches!(refused, GgufError::Io(_)), "{refused:?}");
+        }
     }
 
     /// MEM-1: an offset that is not where the previous tensors end is

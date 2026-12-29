@@ -42,15 +42,7 @@ fn config(site: &Site, in_worker: bool, memory_bytes: u64) -> ServeConfig {
 }
 
 async fn listed(connection: &mut Connection) -> Value {
-    let (status, models) = connection.request("GET", "/v1/models", None).await;
-    assert_eq!(status, 200, "{models}");
-    models["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|model| model["id"] == MODEL_NAME)
-        .unwrap_or_else(|| panic!("{models}"))
-        .clone()
+    connection.listed_with_figures(MODEL_NAME).await
 }
 
 async fn load(connection: &mut Connection) -> (u16, Value) {

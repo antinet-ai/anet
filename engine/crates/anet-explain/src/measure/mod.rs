@@ -2,12 +2,15 @@
 //! out from the name of its architecture (specs/0191).
 
 mod dry_run;
+mod known;
 mod question;
-mod settings;
+pub mod wire;
 
+pub(crate) use dry_run::account_of;
 pub use dry_run::measure;
+pub(crate) use known::between_measurements;
+pub use known::{measure_here, measure_with, measured, only_what_is_known, wait_for_room, Measurer};
 pub use question::{
-    CellStorage, ContextPair, HeaderPart, MeasureError, MeasuredContext, MeasuredModel,
+    CellStorage, ContextPair, MeasureError, MeasuredContext, MeasuredModel,
     MeasuredPair, Measurement, Question, Sides, WeightsMemory, WeightsPlace, Which,
 };
-pub use settings::{ContextSettings, Purpose};
