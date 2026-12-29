@@ -20,11 +20,12 @@ fn sequences(count: u32) -> NonZeroU32 {
     NonZeroU32::new(count).expect("at least one sequence")
 }
 
-/// Compares the estimate with the runtime's figures for each model, at a
-/// short and a long context, with one sequence and with four.
-fn assert_measurements_hold(models: &[Arc<Model>]) {
+/// Compares what was measured with the runtime's figures for each model, at a
+/// short context and at one of `longest` tokens, with one sequence and with
+/// four.
+fn assert_measurements_hold(models: &[Arc<Model>], longest: u32) {
     for model in models {
-        for tokens in [2_048, model.max_ctx().min(32_768)] {
+        for tokens in [2_048, model.max_ctx().min(longest)] {
             for (sequence_count, precision) in [
                 (1, CachePrecision::Full),
                 (4, CachePrecision::Full),
@@ -65,12 +66,13 @@ fn assert_measurements_hold(models: &[Arc<Model>]) {
 
 #[test]
 fn a_context_on_the_cpu_takes_what_was_measured() {
-    assert_measurements_hold(&[
+    let models = [
         window_model(),
         window_and_recurrent_model(),
         window_and_expert_model(),
         crate::test_utils::load_test_model(),
-    ]);
+    ];
+    assert_measurements_hold(&models, 32_768);
 }
 
 /// Whether a layer has a window is the runtime's rule for each architecture,
@@ -124,7 +126,8 @@ fn a_context_on_a_gpu_takes_what_was_measured() {
         std::path::Path::new(&crate::test_utils::test_model_path()),
         "the test model",
     ));
-    assert_measurements_hold(&models);
+    // Fits a card of 4 GB.
+    assert_measurements_hold(&models, 8_192);
 }
 
 /// KVC-2: a context without flash attention is measured, and reserved for,
