@@ -129,7 +129,7 @@ The runtime is built for Armv8.2 with the dot-product and half-precision instruc
 
 ### On Windows
 
-Build from a shell where the Visual Studio 2022 Build Tools environment is loaded (`vcvars64.bat`), with CMake, NASM, LLVM and the Vulkan SDK installed and `VULKAN_SDK` set. Two settings are needed for the runtime's Vulkan build:
+Build from a shell where the Visual Studio 2022 Build Tools environment is loaded (`vcvars64.bat`), with CMake, NASM, LLVM, Python 3 and the Vulkan SDK installed and `VULKAN_SDK` set. Python prepares the sources of the shader compiler, which come with the runtime, and `python` has to be on the path. Two settings are needed for the runtime's Vulkan build:
 
 - A short target directory, such as `set CARGO_TARGET_DIR=C:\at`. Under a longer path the Vulkan shader build passes the 260-character path limit.
 - `set CMAKE_GENERATOR=Ninja`. The Visual Studio generator runs the steps of the `vulkan-shaders-gen` sub-project out of order and stops with `not a CMake build directory`. The Build Tools' "C++ CMake tools for Windows" component ships Ninja and puts it on the path of the `vcvars64.bat` shell.
