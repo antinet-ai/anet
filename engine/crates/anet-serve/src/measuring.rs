@@ -168,10 +168,13 @@ impl Measurer for MeasuringProcess {
                 reason: refusal.to_string(),
             })?;
         self.run(question, most_bytes).map_err(|error| match error {
-            MeasureError::HeldTooMuch(_) if most_bytes < wanted_bytes => MeasureError::NoRoom {
-                needed_bytes: wanted_bytes,
-                reason: format!("{most_bytes} bytes were not enough"),
-            },
+            // It may also have ended itself for want of memory.
+            MeasureError::HeldTooMuch(_) | MeasureError::Ended(_) if most_bytes < wanted_bytes => {
+                MeasureError::NoRoom {
+                    needed_bytes: wanted_bytes,
+                    reason: format!("{most_bytes} bytes were not enough"),
+                }
+            }
             error => error,
         })
     }
@@ -215,6 +218,11 @@ impl MeasuringProcess {
                 }));
             }
             wire::read_answer(&answer).map_err(|error| match (error, cause) {
+                // Where the system holds the process to its limit, the
+                // runtime takes that for a fault of the model.
+                (MeasureError::Refused { .. }, Some(reason)) if reason.contains("bad_alloc") => {
+                    MeasureError::HeldTooMuch(most_bytes)
+                }
                 (MeasureError::Refused { which, .. }, Some(reason)) => {
                     MeasureError::Refused { which, reason }
                 }

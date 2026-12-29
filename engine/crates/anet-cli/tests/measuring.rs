@@ -90,7 +90,13 @@ fn a_process_that_holds_or_takes_too_much_is_ended() {
     #[cfg(not(windows))]
     assert_eq!(small, Err(MeasureError::HeldTooMuch(16 << 20)));
     #[cfg(windows)]
-    assert!(matches!(small, Err(MeasureError::Ended(_))), "{small:?}");
+    assert!(
+        matches!(
+            small,
+            Err(MeasureError::HeldTooMuch(_) | MeasureError::Ended(_))
+        ),
+        "{small:?}"
+    );
     let short = limited(MeasuringLimits {
         longest_run: Duration::from_millis(1),
         ..MeasuringLimits::default()
