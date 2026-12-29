@@ -38,7 +38,10 @@ pub use connection::{ConnectOptions, DEFAULT_SOCKET, ServiceStream, open_service
 pub use decisions::{Action, Decision, Explanation};
 pub use errors::AnetError;
 pub use evidence::{Evidence, EvidenceOfChange, EvidenceSource};
-pub use import::{CompanionImport, ModelImport, ModelSource, ModelSourcePart, ModelSourcePiece};
+pub use import::{
+    CompanionImport, FileHeader, ModelImport, ModelQuestion, ModelSource, ModelSourcePart,
+    ModelSourcePiece,
+};
 pub use rerank::{RerankDocument, RerankRequest, RerankResult, RerankUsage, Reranked};
 pub use site_home::{default_pulls_folder, default_site_home};
 pub use typed::{Question, TypedAnswer, TypedDecision, TypedValue};
@@ -52,6 +55,9 @@ pub struct Client {
     connection: Connection,
     token: Option<String>,
 }
+
+const LONGEST_WAIT_FOR_FIGURES: std::time::Duration = std::time::Duration::from_secs(60);
+const BETWEEN_LISTINGS: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The service's code for a request whose session has ended.
 const SESSION_ENDED_CODE: &str = "session_ended";
@@ -278,6 +284,27 @@ impl Client {
 
     pub async fn models(&mut self) -> Result<Vec<serde_json::Value>, AnetError> {
         self.listed("/v1/models").await
+    }
+
+    /// The models, once every one that `matters` is listed with what it
+    /// takes of the site's memory. The service lists a model it has not
+    /// measured yet without that and without what follows from it, such as a
+    /// context the machine has room for (specs/0191, MSR-12). A model that
+    /// is not measured within a minute is returned as it is listed then.
+    pub async fn models_with_figures(
+        &mut self,
+        matters: impl Fn(&serde_json::Value) -> bool,
+    ) -> Result<Vec<serde_json::Value>, AnetError> {
+        let until = std::time::Instant::now() + LONGEST_WAIT_FOR_FIGURES;
+        loop {
+            let models = self.models().await?;
+            let is_waited_for =
+                |model: &serde_json::Value| matters(model) && model["estimated_bytes"].is_null();
+            if !models.iter().any(is_waited_for) || std::time::Instant::now() >= until {
+                return Ok(models);
+            }
+            tokio::time::sleep(BETWEEN_LISTINGS).await;
+        }
     }
 
     pub async fn load_model(&mut self, name: &str) -> Result<serde_json::Value, AnetError> {

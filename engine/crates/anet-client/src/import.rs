@@ -15,6 +15,7 @@ use std::task::{Context, Poll};
 use tokio::sync::mpsc;
 
 const IMPORT_PATH: &str = "/v1/models/import";
+const MODEL_FIT_PATH: &str = "/v1/models/fit";
 const DRAFTER_IMPORT_PATH: &str = "/v1/models/import/drafter";
 const PROJECTOR_IMPORT_PATH: &str = "/v1/models/import/projector";
 const DESCRIPTION_LENGTH_HEADER: &str = "x-anet-model-header-bytes";
@@ -29,6 +30,25 @@ const PIECE_BYTES: usize = 1 << 20;
 /// Pieces read ahead of the connection, so reading and sending overlap
 /// without holding more than a few megabytes.
 const PIECES_AHEAD: usize = 4;
+
+/// The start of a model file, up to its weights, and the size of all of it.
+#[derive(Clone, Debug)]
+pub struct FileHeader {
+    pub bytes: Vec<u8>,
+    pub file_bytes: u64,
+}
+
+/// What `Client::judge_model` asks.
+#[derive(Clone, Debug, Default)]
+pub struct ModelQuestion {
+    /// The name the model is or would be stored under.
+    pub name: String,
+    /// The model's files in order; none for a model the store holds.
+    pub files: Vec<FileHeader>,
+    /// At most one of the two that would go with the model.
+    pub drafter: Option<FileHeader>,
+    pub projector: Option<FileHeader>,
+}
 
 /// What `Client::import_model` sends: a GGUF model, its name, version and
 /// role, and an optional projector and drafter.
@@ -335,6 +355,56 @@ impl Client {
     ) -> Result<serde_json::Value, AnetError> {
         self.import_companion(PROJECTOR_IMPORT_PATH, PROJECTOR_FILE, import)
             .await
+    }
+
+    /// Asks whether a model would load on this site before its files are
+    /// fetched, by the headers of the files (specs/0191, MSR-13).
+    pub async fn judge_model(
+        &mut self,
+        question: &ModelQuestion,
+    ) -> Result<serde_json::Value, AnetError> {
+        let described = |header: &FileHeader| {
+            serde_json::json!({
+                "header_bytes": header.bytes.len(),
+                "file_bytes": header.file_bytes,
+            })
+        };
+        let description = serde_json::to_vec(&serde_json::json!({
+            "name": question.name,
+            "files": question.files.iter().map(described).collect::<Vec<_>>(),
+            "drafter": question.drafter.as_ref().map(described),
+            "projector": question.projector.as_ref().map(described),
+        }))
+        .map_err(|error| AnetError::Request(error.to_string()))?;
+        let description_length = description.len().to_string();
+        let headers = question
+            .files
+            .iter()
+            .chain(&question.drafter)
+            .chain(&question.projector)
+            .map(|header| Bytes::from(header.bytes.clone()));
+        let pieces: Vec<Bytes> = std::iter::once(Bytes::from(description))
+            .chain(headers)
+            .collect();
+        let (sender, receiver) = mpsc::channel(pieces.len());
+        for piece in pieces {
+            sender
+                .try_send(Ok(piece))
+                .map_err(|error| AnetError::Request(error.to_string()))?;
+        }
+        drop(sender);
+        let body: RequestBody = ChannelBody { pieces: receiver }.boxed_unsync();
+        let request = self.build_with_body(
+            "POST",
+            MODEL_FIT_PATH,
+            &[
+                ("content-type", "application/octet-stream"),
+                (DESCRIPTION_LENGTH_HEADER, &description_length),
+            ],
+            body,
+        )?;
+        let answer = self.connection.exchange(request).await;
+        read(&answer?, MODEL_FIT_PATH)
     }
 
     async fn import_companion(
