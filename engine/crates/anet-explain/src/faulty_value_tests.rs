@@ -46,10 +46,8 @@ fn assert_faults_reach_the_scores(device: ComputeDevice) {
             let flash_attention = FlashAttention::for_placement(model.placement);
             let layout = ContextLayout::chat(CONTEXT, NonZeroU32::MIN, flash_attention)
                 .with_precision(precision);
-            let make = || {
-                SharedStepContext::with_layout(&model, &layout)
-                    .expect("the context is made")
-            };
+            let make =
+                || SharedStepContext::with_layout(&model, &layout).expect("the context is made");
             // The scores of the faulty token itself come from its embedding
             // where the output shares it, so they say nothing.
             let others = |scores: &[f32]| {

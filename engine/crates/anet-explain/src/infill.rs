@@ -133,11 +133,7 @@ static FAMILIES: [Family; 10] = [
         prefix: ANGLE_PREFIX,
         suffix: ANGLE_SUFFIX,
         middle: Some(ANGLE_MIDDLE),
-        further: &[
-            mark("<fim_pad>"),
-            mark("<repo_name>"),
-            mark("<file_sep>"),
-        ],
+        further: &[mark("<fim_pad>"), mark("<repo_name>"), mark("<file_sep>")],
     },
     Family {
         name: "granite-3.3",
@@ -285,7 +281,9 @@ pub(crate) fn every_mark() -> Vec<Mark> {
 pub enum CannotFillIn {
     #[error("its vocabulary does not hold the marks that go around the text before and after the cursor")]
     MarksMissing,
-    #[error("its vocabulary holds the marks, but nothing states that the model was trained to use them")]
+    #[error(
+        "its vocabulary holds the marks, but nothing states that the model was trained to use them"
+    )]
     NotStated,
     #[error("the format it is said to use is none that this release has")]
     UnknownFormat,

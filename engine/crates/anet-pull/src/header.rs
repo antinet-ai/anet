@@ -75,10 +75,14 @@ async fn header_in_one_go<Source: RangeSource>(
     let mut start = Vec::new();
     let mut look_at = FIRST_LOOK_BYTES;
     loop {
-        let frame = body.frame().await.transpose().map_err(|error| PullError::Connection {
-            host: file.repository.clone(),
-            reason: error.to_string(),
-        })?;
+        let frame = body
+            .frame()
+            .await
+            .transpose()
+            .map_err(|error| PullError::Connection {
+                host: file.repository.clone(),
+                reason: error.to_string(),
+            })?;
         let is_at_its_end = frame.is_none();
         if let Some(data) = frame.and_then(|frame| frame.into_data().ok()) {
             start.extend_from_slice(&data);

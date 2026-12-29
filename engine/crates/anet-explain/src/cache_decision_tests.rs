@@ -1,10 +1,10 @@
 use super::*;
+use crate::llm::FlashAttention;
 use crate::measure::WeightsPlace;
 use crate::memory::{
     context_memory, plan_serving_context, ContextLayout, CpuWeights, ModelShape, WeightFiles,
     WindowCells,
 };
-use crate::llm::FlashAttention;
 use crate::small_models;
 
 const ON_THE_PROCESSOR: WeightsPlace = WeightsPlace::Cpu { repack: true };
@@ -134,8 +134,5 @@ fn the_decision_plans_the_window_layers_for_their_window() {
         .with_precision(CachePrecision::EightBit)
         .with_drafts(request.draft_tokens, 0);
     assert_eq!(layout.window_cells, WindowCells::WindowOnly);
-    assert_eq!(
-        planned.memory,
-        context_memory(&shape, &layout).unwrap()
-    );
+    assert_eq!(planned.memory, context_memory(&shape, &layout).unwrap());
 }

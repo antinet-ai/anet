@@ -52,10 +52,7 @@ fn a_file_names_its_family_in_any_of_its_names_and_tags() {
             ("general.tags".to_string(), tags),
         ],
     ] {
-        assert_eq!(
-            format_name(facts_of(&BARS, values, None)),
-            Ok("qwen-coder")
-        );
+        assert_eq!(format_name(facts_of(&BARS, values, None)), Ok("qwen-coder"));
     }
 }
 
@@ -95,10 +92,7 @@ fn what_the_site_or_the_catalog_states_goes_before_the_files_names() {
     let header = header_with(&marks, vec![text("general.name", "StarCoder2 3B")]);
     let stated = InfillFormat::named("qwen-coder");
     assert_eq!(infill_facts(&header, stated).format.ok(), stated);
-    assert_eq!(
-        format_name(infill_facts(&header, None)),
-        Ok("starcoder2")
-    );
+    assert_eq!(format_name(infill_facts(&header, None)), Ok("starcoder2"));
 }
 
 #[test]
@@ -106,7 +100,10 @@ fn a_format_travels_by_its_name_and_only_known_ones_arrive() {
     let format = InfillFormat::named("code-llama").unwrap();
     let written = serde_json::to_string(&format).unwrap();
     assert_eq!(written, "\"code-llama\"");
-    assert_eq!(serde_json::from_str::<InfillFormat>(&written).unwrap(), format);
+    assert_eq!(
+        serde_json::from_str::<InfillFormat>(&written).unwrap(),
+        format
+    );
     for refused in ["\"mellum\"", "\"codestral\"", "\"\"", "3"] {
         assert!(serde_json::from_str::<InfillFormat>(refused).is_err());
     }

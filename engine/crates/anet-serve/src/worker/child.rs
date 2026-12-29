@@ -480,10 +480,7 @@ impl Worker {
         let model = Arc::new(model);
         let mut facts = model.loaded_facts();
         let context_refused = |error: InitWorkerError| {
-            let budget = matches!(
-                error,
-                InitWorkerError::Budget(_)
-            );
+            let budget = matches!(error, InitWorkerError::Budget(_));
             refused(error.to_string(), budget)
         };
         // An input or a pair is at most the model's context, within the

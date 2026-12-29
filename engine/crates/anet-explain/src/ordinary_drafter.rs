@@ -7,8 +7,8 @@ use anet_lm::context::LmContext;
 use anet_lm::token::LmToken;
 
 use crate::budget::{EngineBudget, MemoryReservation};
-use crate::drafter_plan::ORDINARY_BATCH;
 use crate::drafter_guard::{DraftRequest, Drafter, ReadPart};
+use crate::drafter_plan::ORDINARY_BATCH;
 use crate::errors::{InitWorkerError, SharedStepError};
 use crate::llm::{Placement, LM_BACKEND};
 use crate::memory::{self, ContextLayout, ModelShape};
@@ -232,7 +232,8 @@ impl Drafter for OrdinaryDrafter<'_> {
             self.read(request.sequence, &before[shared..])?;
             newest.push(*last);
         }
-        if self.batch.n_tokens().unsigned_abs() as usize + requests.len() > ORDINARY_BATCH as usize {
+        if self.batch.n_tokens().unsigned_abs() as usize + requests.len() > ORDINARY_BATCH as usize
+        {
             self.compute()?;
             self.batch.clear();
         }

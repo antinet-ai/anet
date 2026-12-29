@@ -46,14 +46,9 @@ async fn a_real_model_is_pulled_and_checked() {
     let staging = tempfile::tempdir().unwrap();
     let mut progress = Counted { calls: 0, last: 0 };
     let started = std::time::Instant::now();
-    let paths = download(
-        &client,
-        &pinned,
-        staging.path(),
-        &mut progress,
-    )
-    .await
-    .unwrap();
+    let paths = download(&client, &pinned, staging.path(), &mut progress)
+        .await
+        .unwrap();
     eprintln!(
         "pulled {} file(s) from {} ({total} bytes) in {:?}",
         pinned.len(),
@@ -74,14 +69,9 @@ async fn a_real_model_is_pulled_and_checked() {
     let mut wrong = pinned.clone();
     let last = wrong.len() - 1;
     wrong[last].sha256 = "0".repeat(64);
-    let error = download(
-        &client,
-        &wrong,
-        staging.path(),
-        &mut progress,
-    )
-    .await
-    .unwrap_err();
+    let error = download(&client, &wrong, staging.path(), &mut progress)
+        .await
+        .unwrap_err();
     assert!(
         matches!(error, anet_pull::PullError::Digest { .. }),
         "{error}"

@@ -170,14 +170,9 @@ async fn a_damaged_header_is_told_as_the_wrong_piece() {
     let staging = tempfile::tempdir().unwrap();
     let hub = Hub::new([(0, Answer::WrongFromTheStart)]);
     let mut told = Told::default();
-    let error = join_from(
-        &hub,
-        &hub.pinned(),
-        staging.path(),
-        &mut told,
-    )
-    .await
-    .unwrap_err();
+    let error = join_from(&hub, &hub.pinned(), staging.path(), &mut told)
+        .await
+        .unwrap_err();
     assert!(matches!(error, PullError::WrongPiece { .. }), "{error}");
     hub.is_joined(staging.path()).await;
 }

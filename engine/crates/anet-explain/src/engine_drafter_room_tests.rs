@@ -216,7 +216,10 @@ fn a_drafter_the_runtime_cannot_load_is_left_out() {
         let rows_of_a_block =
             u64::from(SMALL_BLOCK) * u64::from(model.language_model.n_vocab().unsigned_abs()) * 4;
         let held = model.budget().reserved_bytes() - alone.budget().reserved_bytes();
-        assert!(held <= crate::memory::with_margin(rows_of_a_block), "{held}");
+        assert!(
+            held <= crate::memory::with_margin(rows_of_a_block),
+            "{held}"
+        );
         assert_eq!(engine.answer("a question"), plain.answer("a question"));
     }
 }

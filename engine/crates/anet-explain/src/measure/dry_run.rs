@@ -11,8 +11,8 @@ use anet_lm::model::{LmModel, ModelHeader};
 use anet_lm_sys as runtime;
 
 use super::{
-    CellStorage, ContextPair, MeasureError, MeasuredContext, MeasuredModel,
-    MeasuredPair, Measurement, Question, WeightsMemory, WeightsPlace, Which,
+    CellStorage, ContextPair, MeasureError, MeasuredContext, MeasuredModel, MeasuredPair,
+    Measurement, Question, WeightsMemory, WeightsPlace, Which,
 };
 use crate::context_facts::{CellFacts, ContextFacts};
 use crate::llm::LM_BACKEND;
@@ -130,8 +130,7 @@ impl Computing {
             None => None,
             Some(layout) => {
                 let drafter = drafter.ok_or(MeasureError::NoDrafter)?;
-                let mut beside =
-                    ContextBeside::new(self, drafter, &target, &pair.target, layout)?;
+                let mut beside = ContextBeside::new(self, drafter, &target, &pair.target, layout)?;
                 let account = account_of(&mut beside.context, layout);
                 Some((beside, account))
             }
@@ -182,7 +181,11 @@ impl<'model> ContextBeside<'model> {
         let block_size = i32::try_from(block_size)
             .map_err(|_| refused("its block size is out of range".to_string()))?;
         // SAFETY: the caller drops this value before the target's context.
-        let parameters = unsafe { computing.parameters(settings).with_ctx_other(target.as_ptr()) };
+        let parameters = unsafe {
+            computing
+                .parameters(settings)
+                .with_ctx_other(target.as_ptr())
+        };
         let context = drafter
             .new_context(&LM_BACKEND, parameters)
             .map_err(|_| refused(NOT_SET_UP.to_string()))?;

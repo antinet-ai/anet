@@ -53,8 +53,7 @@ fn expected_logits(model: &Model, sequence: u32, step_tokens: u32) -> Vec<Vec<f3
         window_cells: WindowCells::WholeContext,
         ..ContextLayout::chat(CONVERSATION_TOKENS, NonZeroU32::MIN, FlashAttention::On)
     };
-    let alone = SharedStepContext::with_layout(model, &layout)
-        .expect("the context is made");
+    let alone = SharedStepContext::with_layout(model, &layout).expect("the context is made");
     logits_of_conversation(alone, sequence, step_tokens)
 }
 

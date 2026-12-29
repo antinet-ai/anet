@@ -73,7 +73,10 @@ fn buffers(context: MeasuredContext) -> MeasuredContext {
 /// A real context makes the rows of its output when a step first asks for
 /// them, so before that it may hold fewer than were measured.
 fn assert_as_measured(measured: MeasuredContext, real: MeasuredContext, case: &str) {
-    assert!(real.output <= measured.output, "{case}: {measured:?} {real:?}");
+    assert!(
+        real.output <= measured.output,
+        "{case}: {measured:?} {real:?}"
+    );
     let measured = MeasuredContext {
         output: real.output,
         ..measured
@@ -97,8 +100,7 @@ fn a_dry_run_gives_the_figures_of_a_real_load() {
     settings.push(pooled(2_048));
     for (name, file) in whole_files() {
         let pairs = settings.iter().copied().map(ContextPair::alone).collect();
-        let measured =
-            measure(&question(&file, pairs, COMPUTING.threads)).expect("a measurement");
+        let measured = measure(&question(&file, pairs, COMPUTING.threads)).expect("a measurement");
         let loaded = really_loaded(&file);
         for (settings, measured_pair) in settings.iter().zip(&measured.contexts) {
             let mut context = loaded

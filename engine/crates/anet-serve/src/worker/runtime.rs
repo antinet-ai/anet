@@ -21,8 +21,8 @@ use anet_explain::drafter_slot::DrafterReport;
 use anet_explain::embed::Embedding;
 use anet_explain::errors::LoadModelError;
 use anet_explain::llm::{
-    ComputeDevice, ContextUse, LoadRecord, LoadedFacts, ModelFiles, ProjectorInfo, authorize_load,
-    ServingContext, load_reservation,
+    ComputeDevice, ContextUse, LoadRecord, LoadedFacts, ModelFiles, ProjectorInfo, ServingContext,
+    authorize_load, load_reservation,
 };
 use anet_explain::memory::{CacheChoice, CachePrecision};
 use anet_explain::rank::{RankRequest, RankedDocument};

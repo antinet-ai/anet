@@ -167,9 +167,7 @@ pub(crate) async fn remove_file(cause: PullError, path: PathBuf) -> PullError {
 pub(crate) fn is_about_the_file(error: &PullError) -> bool {
     matches!(
         error,
-        PullError::Size { .. }
-            | PullError::Digest { .. }
-            | PullError::Header(_)
+        PullError::Size { .. } | PullError::Digest { .. } | PullError::Header(_)
     )
 }
 
