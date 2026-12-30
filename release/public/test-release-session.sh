@@ -44,7 +44,9 @@ release_key="$("$home/peek/$name/anet" version | sed -n 's/^release key //p')"
 "$here/stamp-install.sh" "$here/install.sh" "$release_key" "$(cut -d' ' -f1,2 "$home/installer-key.pub")" "$home/install.sh"
 install_release() {
     in_home SHELL=/bin/bash bash "$home/install.sh" --archive "$home/carried/$(basename "$1")"
-    in_home "$anet" version | grep -q "^release $(number_of "$1") " || fail "release $(number_of "$1") is not the one installed"
+    local printed
+    printed="$(in_home "$anet" version)"
+    grep -q "^release $(number_of "$1") " <<<"$printed" || fail "release $(number_of "$1") is not the one installed: $printed"
 }
 
 step "install release $(number_of "$first")"

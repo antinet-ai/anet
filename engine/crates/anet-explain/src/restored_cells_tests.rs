@@ -13,6 +13,7 @@ use crate::small_models::{
     window_and_expert_model, window_and_recurrent_model, window_model, SMALL_WINDOW,
 };
 use crate::stored_state_layout::{hold_the_same, layout_of, u32_at, CellTable};
+use crate::test_utils::test_thread_count;
 
 const SEQUENCE: u32 = 0;
 const NEIGHBOUR: u32 = 1;
@@ -254,12 +255,19 @@ struct Rounding {
     in_one_step: BTreeMap<i32, Scores>,
 }
 
+/// The most threads these tests compute with. More threads than cores wait
+/// for each other so long that a test takes hours.
+fn most_threads() -> i32 {
+    i32::try_from(test_thread_count().get()).expect("a small number of threads")
+}
+
 fn rounding_of(model: &Model, text: u32, end: u32) -> Rounding {
-    let in_one_step: BTreeMap<i32, Scores> = [1, 2, 4]
-        .into_iter()
-        .map(|threads| (threads, straight(model, threads, text, end, false)))
-        .collect();
-    let one_by_one = [1, 4].map(|threads| straight(model, threads, text, end, true));
+    let in_one_step: BTreeMap<i32, Scores> =
+        BTreeSet::from([1, most_threads().min(2), most_threads()])
+            .into_iter()
+            .map(|threads| (threads, straight(model, threads, text, end, false)))
+            .collect();
+    let one_by_one = [1, most_threads()].map(|threads| straight(model, threads, text, end, true));
     let reads: Vec<&Scores> = in_one_step.values().chain(&one_by_one).collect();
     let bound = reads
         .iter()
@@ -418,7 +426,10 @@ fn each_condition_notices_a_fault_made_on_purpose() {
             "{name}: one bit changes no score"
         );
 
-        let cleared = largest_difference(&after(Fault::CellCleared, 4), &rounding.in_one_step[&4]);
+        let cleared = largest_difference(
+            &after(Fault::CellCleared, most_threads()),
+            &rounding.in_one_step[&most_threads()],
+        );
         assert!(
             cleared > rounding.bound,
             "{name}: a cleared cell moves the scores by {cleared} only, within {}",
