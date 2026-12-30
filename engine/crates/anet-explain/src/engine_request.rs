@@ -10,6 +10,7 @@ use crate::chat::{generated_token_bytes, CompletionStart};
 use crate::drafting_report::DraftedTokens;
 use crate::errors::{EmitError, GenerationFailure, RequestError};
 use crate::llm::WriteOutput;
+use crate::mark::is_special;
 use crate::prompt_tokens::{PositionKey, PromptPiece, PromptTokens};
 use crate::reasoning_split::{ReasoningReader, TokenPlace};
 use crate::stops_on_the_way::StopsOnTheWay;
@@ -110,6 +111,8 @@ pub(crate) struct ActiveRequest {
     /// Reads the tool calls out of the answer, where tools are in effect
     /// and the model has a format of its own for them (specs/0170, TCL-5).
     calls: Option<CallReader>,
+    /// The tokens of the answer's thinking, where `calls` read it.
+    thinking_tokens: Option<u32>,
     /// The tokens the answer may have in all, and those it has so far.
     answer_token_limit: u32,
     answer_tokens: u32,
@@ -171,6 +174,7 @@ impl ActiveRequest {
             response: String::new(),
             reasoning: readers.reasoning,
             calls: readers.calls,
+            thinking_tokens: None,
             answer_token_limit,
             answer_tokens: 0,
             drafter_failed: false,
@@ -294,7 +298,7 @@ impl ActiveRequest {
             let _ = started_tx.send(Ok(CompletionStart {
                 prompt_tokens: self.prompt_positions(),
                 cached_tokens,
-                reads_tool_calls: self.calls.is_some(),
+                reads_tool_calls: self.calls.as_ref().is_some_and(CallReader::reads_calls),
             }));
         }
     }
@@ -318,6 +322,12 @@ impl ActiveRequest {
         let (_result, _bytes_read, _had_errors) =
             self.text_decoder
                 .decode_to_string(&token_bytes, &mut text, false);
+        if let Some(earlier_tokens) = selected.starts_a_call_in_thinking {
+            let block = self.reasoning.end_block_at_a_call(earlier_tokens);
+            if let (Some(reader), Some(block)) = (&mut self.calls, block) {
+                reader.begin_call_in_thinking(block, earlier_tokens);
+            }
+        }
         let kind = self.reasoning.kind_of(selected.token);
         let place = if selected.closes_a_refused_call {
             self.reasoning.read_closing_token(kind)
@@ -328,30 +338,54 @@ impl ActiveRequest {
         };
         self.last_token_place = Some(place);
         self.answer_tokens = self.answer_tokens.saturating_add(1);
-        let NewlyRead { text, calls } = match &mut self.calls {
+        let NewlyRead {
+            reasoning,
+            text,
+            calls,
+        } = match &mut self.calls {
             Some(reader) => {
-                let written = if is_control_token(model, selected.token) {
+                let is_control = is_control_token(model, selected.token);
+                let is_special = is_special(model, selected.token);
+                let written = if is_control {
                     control_token_text(model, selected.token)?
                 } else {
                     text.clone()
                 };
-                read_with_calls(reader, place, selected.token, &written, text)?
+                if is_special {
+                    reader.note_special_token(&written, is_control);
+                }
+                let token = WrittenToken {
+                    token: selected.token,
+                    written: &written,
+                    is_special,
+                };
+                read_with_calls(reader, place, token, text)?
             }
             None => NewlyRead {
                 text: match place {
                     TokenPlace::Answer | TokenPlace::Reasoning => text,
                     TokenPlace::Hidden | TokenPlace::Call => String::new(),
                 },
-                calls: Vec::new(),
+                ..NewlyRead::default()
             },
         };
-        let output = if place == TokenPlace::Reasoning {
-            WriteOutput::Reasoning(text)
+        let mut caller_listens = true;
+        if place == TokenPlace::Reasoning {
+            caller_listens &= self.output_tx.send(WriteOutput::Reasoning(text)).is_ok();
         } else {
             self.response.push_str(&text);
-            WriteOutput::Token(text)
-        };
-        let mut caller_listens = self.output_tx.send(output).is_ok();
+            if reasoning.is_empty() {
+                caller_listens &= self.output_tx.send(WriteOutput::Token(text)).is_ok();
+            } else {
+                caller_listens &= self
+                    .output_tx
+                    .send(WriteOutput::Reasoning(reasoning))
+                    .is_ok();
+                if !text.is_empty() {
+                    caller_listens &= self.output_tx.send(WriteOutput::HeldText(text)).is_ok();
+                }
+            }
+        }
         for call in calls {
             caller_listens &= self.output_tx.send(WriteOutput::ToolCall(call)).is_ok();
         }
@@ -370,9 +404,14 @@ impl ActiveRequest {
         let text = match &mut self.calls {
             Some(reader) => {
                 reader.push_written(&text, None);
+                // It is read with the rest of the answer, just after this.
+                if reader.reads_thinking() {
+                    return None;
+                }
                 match place {
                     TokenPlace::Answer => reader.push_answer_text(&text, &text),
-                    _ => text,
+                    TokenPlace::Reasoning => reader.push_thinking(&text, &text, false),
+                    TokenPlace::Hidden | TokenPlace::Call => text,
                 }
             }
             None => text,
@@ -396,7 +435,16 @@ impl ActiveRequest {
         };
         let was_cut =
             close != AnswerClose::AtItsEnd || self.answer_tokens >= self.answer_token_limit;
-        let NewlyRead { text, calls } = reader.finish(was_cut)?;
+        self.thinking_tokens = reader.thinking_tokens();
+        let NewlyRead {
+            reasoning,
+            text,
+            calls,
+        } = reader.finish(was_cut)?;
+        if !reasoning.is_empty() {
+            // The caller may have stopped listening.
+            let _ = self.output_tx.send(WriteOutput::HeldReasoning(reasoning));
+        }
         if !text.is_empty() {
             self.response.push_str(&text);
             // The caller may have stopped listening.
@@ -420,7 +468,8 @@ impl ActiveRequest {
         }
         // The caller may have stopped listening.
         let _ = self.output_tx.send(WriteOutput::ReasoningTokens(
-            self.reasoning.reasoning_tokens(),
+            self.thinking_tokens
+                .unwrap_or_else(|| self.reasoning.reasoning_tokens()),
         ));
         let output = if close == AnswerClose::AtFullContext {
             WriteOutput::DoneAtContextLimit(self.response)
@@ -453,21 +502,35 @@ fn control_token_text(model: &LmModel, token: LmToken) -> Result<String, EmitErr
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// A token of the answer as the model wrote it.
+#[derive(Clone, Copy)]
+pub(crate) struct WrittenToken<'text> {
+    pub(crate) token: LmToken,
+    /// Its text, a control token's included.
+    pub(crate) written: &'text str,
+    /// Whether its vocabulary keeps it apart from ordinary text.
+    pub(crate) is_special: bool,
+}
+
 /// Gives one token to the call reader and returns what became certain with
-/// it. Reasoning goes out as it comes.
+/// it. Reasoning goes out as it comes, unless it may lead to a call.
 pub(crate) fn read_with_calls(
     reader: &mut CallReader,
     place: TokenPlace,
-    token: LmToken,
-    written: &str,
+    token: WrittenToken<'_>,
     text: String,
 ) -> Result<NewlyRead, EmitError> {
+    let WrittenToken {
+        token,
+        written,
+        is_special,
+    } = token;
     reader.push_written(written, Some(token));
     let certain_text = match place {
         TokenPlace::Reasoning => {
             return Ok(NewlyRead {
-                text,
-                calls: Vec::new(),
+                text: reader.push_thinking(written, &text, is_special),
+                ..NewlyRead::default()
             })
         }
         TokenPlace::Answer => reader.push_answer_text(written, &text),
@@ -477,10 +540,12 @@ pub(crate) fn read_with_calls(
             String::new()
         }
     };
-    let NewlyRead { text, calls } = reader.newly_read().map_err(EmitError::ToolCall)?;
+    let rest_of_thinking = reader.rest_of_thinking();
+    let newly_read = reader.newly_read().map_err(EmitError::ToolCall)?;
     Ok(NewlyRead {
-        text: certain_text + &text,
-        calls,
+        reasoning: rest_of_thinking + &newly_read.reasoning,
+        text: certain_text + &newly_read.text,
+        ..newly_read
     })
 }
 

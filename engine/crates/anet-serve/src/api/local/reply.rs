@@ -209,7 +209,9 @@ async fn stream_answer(
             AnswerPiece::Answer(text) | AnswerPiece::HeldAnswer(text) => {
                 piece(shape, model, &text, None, None)
             }
-            AnswerPiece::Reasoning(text) => piece(shape, model, "", Some(&text), None),
+            AnswerPiece::Reasoning(text) | AnswerPiece::HeldReasoning(text) => {
+                piece(shape, model, "", Some(&text), None)
+            }
             // Only a request with tools in effect gets calls.
             AnswerPiece::ToolCall(_) => continue,
         };

@@ -170,6 +170,8 @@ pub enum AnswerPiece {
     /// Answer text of tokens already sent, held back until it was certain
     /// that it is no call (specs/0170, TCL-5).
     HeldAnswer(String),
+    /// Reasoning of tokens already sent (specs/0190, THK-3).
+    HeldReasoning(String),
 }
 
 /// The tokens of one answer as the engine sends them.
@@ -213,6 +215,10 @@ impl TokenStreamAsync {
             }
             Some(llm::WriteOutput::ToolCall(call)) => return Some(AnswerPiece::ToolCall(call)),
             Some(llm::WriteOutput::HeldText(text)) => return Some(AnswerPiece::HeldAnswer(text)),
+            Some(llm::WriteOutput::HeldReasoning(text)) => {
+                self.reasoning.push_str(&text);
+                return Some(AnswerPiece::HeldReasoning(text));
+            }
             Some(llm::WriteOutput::Done(completed_response)) => {
                 self.completed_response = Some(completed_response);
             }

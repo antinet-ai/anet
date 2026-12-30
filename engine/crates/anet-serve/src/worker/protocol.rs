@@ -41,7 +41,7 @@ pub use anet_worker_channel::framing::{
 /// with (specs/0015, SRV-25); version 20 the sampling settings as one struct
 /// (specs/0183, CCO-9); version 21 whether an answer keeps room after its
 /// thinking (specs/0184, RTA-1).
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 22;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -513,6 +513,10 @@ pub enum WorkerMessage {
     /// Answer text that was held back as a possible tool call and is none;
     /// its tokens were sent already (specs/0170, TCL-5).
     HeldText {
+        text: String,
+    },
+    /// Reasoning whose tokens were sent already (specs/0190, THK-3).
+    HeldReasoning {
         text: String,
     },
     /// One whole tool call, beside the tokens that wrote it.

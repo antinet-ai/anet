@@ -55,11 +55,7 @@ fn a_request_without_a_chosen_token_refuses_a_decode() {
     let (output_tx, _output_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut request = request_on(&model.language_model, output_tx);
     assert!(request.take_chosen_token().is_err());
-    let chosen = SelectedToken {
-        token: LmToken(0),
-        withheld: false,
-        closes_a_refused_call: false,
-    };
+    let chosen = SelectedToken::plain(LmToken(0));
     request.chosen_token = Some(chosen);
     assert_eq!(request.take_chosen_token().unwrap(), chosen);
     assert!(request.take_chosen_token().is_err());
@@ -76,14 +72,7 @@ fn an_unfinished_character_is_flushed_when_the_answer_ends() {
     let mut request = request_on(language_model, output_tx);
     let token = token_of_an_unfinished_character(language_model);
     assert!(request
-        .emit(
-            language_model,
-            SelectedToken {
-                token,
-                withheld: false,
-                closes_a_refused_call: false,
-            },
-        )
+        .emit(language_model, SelectedToken::plain(token),)
         .unwrap());
     request.finish(AnswerClose::AtItsEnd);
 

@@ -267,6 +267,27 @@ impl TokenConstraint for CallConstraint {
         }
     }
 
+    /// The token that completes the start of a call can hold text that no call
+    /// goes on with. A grammar that waits for the start says so only when it
+    /// is given the token, so a copy of it reads them all.
+    fn takes_all(&mut self, tokens: &[LmToken]) -> Result<bool, TokenSelectionError> {
+        let CallRule::Grammar(grammar) = &mut self.rule else {
+            return Ok(true);
+        };
+        let mut copy = grammar
+            .try_clone()
+            .ok_or(TokenSelectionError::ToolCalls(ToolCallError::Grammar))?;
+        for token in tokens {
+            let mut candidate = only(*token);
+            copy.try_apply(&mut candidate).map_err(grammar_failed)?;
+            if !is_allowed(&candidate) || copy.try_accept(*token).is_err() {
+                return Ok(false);
+            }
+        }
+        *grammar = copy;
+        Ok(true)
+    }
+
     fn required_start(&self) -> &[LmToken] {
         &self.call_start
     }

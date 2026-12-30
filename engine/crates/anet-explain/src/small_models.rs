@@ -3,11 +3,14 @@
 //! answers mean nothing; what one step computes from another can still be
 //! compared number by number.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use anet_gguf::GgufHeader;
+use anet_lm::model::params::LmModelParams;
+use anet_lm::model::LmModel;
 
-use crate::llm::{ComputeDevice, Model};
+use crate::llm::{ComputeDevice, Model, LM_BACKEND};
 use crate::small_model_file::{self, Tensor, Value};
 use crate::test_utils::{self, ModelBesideDrafter};
 
@@ -588,6 +591,22 @@ pub fn all_loaded_on(device: ComputeDevice) -> Vec<Arc<Model>> {
 /// A model with full layers whose vocabulary ends with `further` tokens.
 pub fn model_with_tokens(further: &[(&str, i32)]) -> Arc<Model> {
     SmallModel::with_full_layers_and_tokens(further).load()
+}
+
+/// The vocabulary of [`model_with_tokens`] without its weights.
+pub fn vocabulary_with(further: &[(&str, i32)]) -> LmModel {
+    let model = SmallModel::with_full_layers_and_tokens(further);
+    static WRITTEN: AtomicU32 = AtomicU32::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "anet-vocabulary-{}-{}.gguf",
+        std::process::id(),
+        WRITTEN.fetch_add(1, Ordering::Relaxed)
+    ));
+    small_model_file::write(&path, &model.values, &model.tensors);
+    let parameters = LmModelParams::default().with_vocab_only(true);
+    let vocabulary = LmModel::load_from_file(&LM_BACKEND, &path, &parameters);
+    std::fs::remove_file(&path).expect("the vocabulary's file is removed");
+    vocabulary.expect("the vocabulary loads")
 }
 
 /// As [`model_with_tokens`], with `template` as its chat template.

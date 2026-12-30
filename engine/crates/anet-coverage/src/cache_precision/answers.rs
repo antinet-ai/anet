@@ -280,7 +280,8 @@ fn readable(answer: Result<String, CompletionError>) -> Result<Option<String>, C
         Ok(text) => Ok(Some(text)),
         Err(CompletionError::Failed(
             GenerationFailure::UnreadableChannelHeader { .. }
-            | GenerationFailure::UnreadableToolCall,
+            | GenerationFailure::UnreadableToolCall
+            | GenerationFailure::UnreadableAnswer,
         )) => Ok(None),
         Err(error) => Err(site_error("completion", error)),
     }

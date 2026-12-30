@@ -43,7 +43,9 @@ impl Pieces {
             Self::Plain(generation) => generation,
         };
         match generation.next_piece().await {
-            Some(AnswerPiece::Reasoning(text)) => Ok(Some(ToolAnswerPiece::Reasoning(text))),
+            Some(AnswerPiece::Reasoning(text) | AnswerPiece::HeldReasoning(text)) => {
+                Ok(Some(ToolAnswerPiece::Reasoning(text)))
+            }
             Some(AnswerPiece::Answer(text) | AnswerPiece::HeldAnswer(text)) => {
                 Ok(Some(ToolAnswerPiece::Text(text)))
             }

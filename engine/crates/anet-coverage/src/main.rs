@@ -1178,6 +1178,7 @@ async fn check_answer(chat: &ModelEngine, system_prompt: Option<&str>, record: &
         match piece {
             AnswerPiece::Answer(piece_text)
             | AnswerPiece::HeldAnswer(piece_text)
+            | AnswerPiece::HeldReasoning(piece_text)
             | AnswerPiece::Reasoning(piece_text) => text.push_str(&piece_text),
             AnswerPiece::ToolCall(_) => {}
         }

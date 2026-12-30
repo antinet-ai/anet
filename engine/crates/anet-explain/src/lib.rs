@@ -2,6 +2,8 @@ pub mod budget;
 pub mod cache_decision;
 mod call_constraint;
 mod call_reader;
+mod call_trial;
+mod calls_in_thinking;
 #[cfg(test)]
 mod captured_log;
 pub mod chat;
@@ -27,12 +29,15 @@ mod engine_thread;
 pub mod errors;
 #[cfg(test)]
 mod faulty_value_tests;
+mod framed_gate;
+mod framed_thinking;
 #[cfg(fuzzing)]
 #[doc(hidden)]
 pub mod fuzzing;
 pub mod grammar_engine;
 pub mod infill;
 pub mod llm;
+mod mark;
 pub mod measure;
 pub mod memory;
 mod ordinary_drafter;
@@ -67,6 +72,7 @@ pub mod template_clock;
 mod template_environment;
 mod template_markers;
 pub mod text_prompt;
+mod thinking_marks;
 mod token_selection;
 pub mod tokenizer;
 pub mod tool_conversation;

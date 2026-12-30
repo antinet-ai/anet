@@ -135,6 +135,7 @@ fn answer(engine: &ModelEngine, request: CompletionRequest) -> Result<ReadAnswer
                 read.reasoning.push_str(&text);
             }
             AnswerPiece::HeldAnswer(text) => read.text.push_str(&text),
+            AnswerPiece::HeldReasoning(text) => read.reasoning.push_str(&text),
             AnswerPiece::ToolCall(call) => read.calls.push(call),
         }
     }

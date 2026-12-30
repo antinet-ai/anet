@@ -815,7 +815,9 @@ impl<'sender> StreamedBlocks<'sender> {
     fn deliver(&mut self, piece: AnswerPiece) -> bool {
         match piece {
             AnswerPiece::Answer(text) | AnswerPiece::HeldAnswer(text) => self.deliver_text(text),
-            AnswerPiece::Reasoning(thinking) => self.deliver_thinking(thinking),
+            AnswerPiece::Reasoning(thinking) | AnswerPiece::HeldReasoning(thinking) => {
+                self.deliver_thinking(thinking)
+            }
             // Only a request with tools in effect gets calls.
             AnswerPiece::ToolCall(_) => true,
         }

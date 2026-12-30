@@ -584,6 +584,18 @@ mod draft_equality_tests;
 mod draft_rules_tests;
 
 #[cfg(test)]
+#[path = "engine_calls_in_thinking_tests.rs"]
+mod calls_in_thinking_tests;
+
+#[cfg(test)]
+#[path = "engine_framed_thinking_tests.rs"]
+mod framed_thinking_tests;
+
+#[cfg(test)]
+#[path = "engine_written_answers.rs"]
+mod written_answers;
+
+#[cfg(test)]
 #[path = "engine_refused_call_tests.rs"]
 mod refused_call_tests;
 

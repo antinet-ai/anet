@@ -28,9 +28,11 @@ lm_ext_status lm_ext_chat_format_init(
 void lm_ext_chat_format_free(struct lm_ext_chat_format * format);
 
 // Renders a conversation with its tools. request_json holds messages, tools, tool_choice,
-// parallel_tool_calls, enable_thinking, template_variables and time, the seconds since 1970 that
-// the template takes for the present; the result holds the prompt, the formats it reads the time
-// in, and the grammar of the calls with its triggers. A grammar that is not lazy holds from the
+// parallel_tool_calls, enable_thinking, template_variables, time, the seconds since 1970 that the
+// template takes for the present. With continue_last_message, false when left out, the generation
+// prompt holds the last message, an assistant's, as the model would have written it. The result holds
+// the prompt, the formats it reads the time in, whether the model thinks and what starts and ends
+// its thinking, and the grammar of the calls with its triggers. A grammar that is not lazy holds from the
 // answer's first token; where it scans, it takes any text until a trigger. out_reader reads the
 // answers to the conversation.
 lm_ext_status lm_ext_chat_format_render(

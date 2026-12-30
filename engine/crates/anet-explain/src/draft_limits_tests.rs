@@ -1,6 +1,7 @@
 //! Drafts cut by an answer's rules (specs/0174, DRM-2 and DRM-3), without
 //! a model.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use anet_lm::sampling::LmSampler;
@@ -8,6 +9,8 @@ use anet_lm::token::data_array::LmTokenDataArray;
 
 use super::super::GrammarOrder;
 use super::*;
+use crate::calls_in_thinking::{CallWords, CallsInThinking};
+use crate::framed_gate::tests::{gate, token, vocabulary};
 use crate::grammar_engine::TokenConstraint;
 use crate::refused_calls::CallStarts;
 
@@ -170,4 +173,39 @@ fn without_a_grammar_only_the_thinking_budget_cuts() {
     assert_eq!(stands(&mut thinking(2), &[WORD, WORD, WORD]), 2);
     assert_eq!(stands(&mut thinking(2), &[WORD, CLOSE, WORD, WORD]), 4);
     assert!(thinking(0).sets_the_next_token());
+}
+
+/// specs/0190, THK-23: the grammar holds from the start of a call on.
+#[test]
+fn a_draft_ends_at_the_start_of_a_call_inside_the_thinking() {
+    let gate = ThinkingGate::Open(markers());
+    let words = Rc::new(CallWords::of_one_token(CALL));
+    let mut selector = constrained(GrammarScope::CallsAfterThinking, gate, None, &[])
+        .with_calls_in_thinking(CallsInThinking::EndIt(words));
+    assert_eq!(stands(&mut selector, &[WORD, CALL, WORD, WORD]), 2);
+    assert_eq!(stands(&mut selector, &[WORD, WORD]), 2);
+}
+
+/// specs/0190, THK-23: thinking between marks of the model's own.
+#[test]
+fn a_draft_beside_framed_thinking_keeps_to_its_rules() {
+    let model = vocabulary();
+    let with_gate = |opened: bool, budget: Option<u32>| {
+        constrained(
+            GrammarScope::TurnWithCalls,
+            ThinkingGate::Closed,
+            budget,
+            &[CALL],
+        )
+        .thinking_before_its_call(Some(gate(&model, opened, false)))
+    };
+    let mut before = with_gate(false, None);
+    assert!(!before.sets_the_next_token());
+    assert_eq!(stands(&mut before, &[token(&model, "<in>"), WORD]), 0);
+
+    let mut thinking = with_gate(true, None);
+    assert!(!thinking.sets_the_next_token());
+    assert_eq!(stands(&mut thinking, &[WORD, WORD, REFUSED, WORD]), 2);
+    assert_eq!(stands(&mut with_gate(true, Some(1)), &[WORD, WORD]), 1);
+    assert!(with_gate(true, Some(0)).sets_the_next_token());
 }

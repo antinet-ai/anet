@@ -619,6 +619,7 @@ impl Worker {
                 AnswerPiece::Answer(text) => WorkerMessage::Token { text },
                 AnswerPiece::Reasoning(text) => WorkerMessage::Reasoning { text },
                 AnswerPiece::HeldAnswer(text) => WorkerMessage::HeldText { text },
+                AnswerPiece::HeldReasoning(text) => WorkerMessage::HeldReasoning { text },
                 AnswerPiece::ToolCall(call) => WorkerMessage::ToolCall { call },
             };
             self.reply(request, &message, Vec::new());

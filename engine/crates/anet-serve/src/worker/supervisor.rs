@@ -661,6 +661,12 @@ impl Connection {
                     }
                     _ => return Err(unexpected("held-back text")),
                 },
+                WorkerMessage::HeldReasoning { text } => match pending.get_mut(&request) {
+                    Some(Pending::Completion(route)) if route.started.is_none() => {
+                        abandoned = route.tokens.send(WriteOutput::HeldReasoning(text)).is_err();
+                    }
+                    _ => return Err(unexpected("held-back reasoning")),
+                },
                 WorkerMessage::ToolCall { call } => match pending.get_mut(&request) {
                     Some(Pending::Completion(route)) if route.started.is_none() => {
                         abandoned = route.tokens.send(WriteOutput::ToolCall(call)).is_err();

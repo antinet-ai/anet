@@ -110,7 +110,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(piece) = completion.stream.blocking_next_token() {
         match piece {
             AnswerPiece::Answer(text) | AnswerPiece::HeldAnswer(text) => print!("{text}"),
-            AnswerPiece::Reasoning(_) | AnswerPiece::ToolCall(_) => {}
+            AnswerPiece::Reasoning(_)
+            | AnswerPiece::HeldReasoning(_)
+            | AnswerPiece::ToolCall(_) => {}
         }
         std::io::stdout().flush()?;
     }

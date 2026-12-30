@@ -3,6 +3,7 @@
 //! GRD-13).
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use anet_lm::context::LmContext;
 use anet_lm::model::{AddBos, LmModel};
@@ -10,7 +11,9 @@ use anet_lm::sampling::LmSampler;
 use anet_lm::token::data_array::LmTokenDataArray;
 use anet_lm::token::LmToken;
 
+use crate::calls_in_thinking::{CallStartWatch, CallsInThinking};
 use crate::errors::{GenerationFailure, TokenSelectionError, ToolCallError};
+use crate::framed_gate::{FramedGate, FramedPlace, FramedStep};
 use crate::grammar_engine::TokenConstraint;
 use crate::owed_text::TextOwedAfterThinking;
 use crate::refused_calls::{RefusedCalls, Verdict};
@@ -243,6 +246,21 @@ pub(crate) struct SelectedToken {
     /// in and to open the final one, so the caller is shown nothing of it
     /// (specs/0170, TCL-18).
     pub(crate) closes_a_refused_call: bool,
+    /// Where it completes the start of a call inside a thinking block, which
+    /// ends there: how many tokens before it belong to that start
+    /// (specs/0190, THK-7).
+    pub(crate) starts_a_call_in_thinking: Option<u32>,
+}
+
+impl SelectedToken {
+    pub(crate) fn plain(token: LmToken) -> Self {
+        Self {
+            token,
+            withheld: false,
+            closes_a_refused_call: false,
+            starts_a_call_in_thinking: None,
+        }
+    }
 }
 
 impl SelectedToken {
@@ -267,20 +285,20 @@ pub(crate) struct SelectionCounts {
 }
 
 pub(crate) enum TokenSelector {
-    Unconstrained(UnconstrainedSelector),
-    Constrained(ConstrainedSelector),
+    Unconstrained(Box<UnconstrainedSelector>),
+    Constrained(Box<ConstrainedSelector>),
 }
 
 impl TokenSelector {
     pub(crate) fn unconstrained(chain: LmSampler, thinking: Option<BudgetedThinking>) -> Self {
-        Self::Unconstrained(UnconstrainedSelector {
+        Self::Unconstrained(Box::new(UnconstrainedSelector {
             chain,
             counts: SelectionCounts::default(),
             thinking,
             refused_calls: None,
             owed_text: None,
             candidates: LmTokenDataArray::new(Vec::new(), false),
-        })
+        }))
     }
 
     /// Adds the rule against calls to an answer without a grammar; one with
@@ -328,7 +346,7 @@ impl TokenSelector {
         gate: ThinkingGate,
         budget: Option<ThinkingBudget>,
     ) -> Self {
-        Self::Constrained(ConstrainedSelector {
+        Self::Constrained(Box::new(ConstrainedSelector {
             chain,
             grammar,
             scope,
@@ -340,9 +358,36 @@ impl TokenSelector {
             budget,
             banned_token: None,
             owed_text: None,
+            calls_in_thinking: CallsInThinking::AreThoughts,
+            call_start: None,
+            framed: None,
             candidates: LmTokenDataArray::new(Vec::new(), false),
             counts: SelectionCounts::default(),
-        })
+        }))
+    }
+
+    /// Says what the start of a call means inside the answer's thinking block
+    /// (specs/0190, THK-7 and THK-26).
+    pub(crate) fn with_calls_in_thinking(mut self, calls: CallsInThinking) -> Self {
+        if let Self::Constrained(selector) = &mut self {
+            selector.call_start = match &calls {
+                CallsInThinking::EndIt(words) => Some(CallStartWatch::new(Rc::clone(words))),
+                CallsInThinking::AreThoughts | CallsInThinking::AreBarred => None,
+            };
+            selector.calls_in_thinking = calls;
+        }
+        self
+    }
+
+    /// Lets an answer that must hold a call think first between marks of the
+    /// model's own (specs/0190, THK-8).
+    pub(crate) fn thinking_before_its_call(mut self, gate: Option<FramedGate>) -> Self {
+        if let Self::Constrained(selector) = &mut self {
+            if selector.scope == GrammarScope::TurnWithCalls {
+                selector.framed = gate;
+            }
+        }
+        self
     }
 
     /// Lets a test decide what the model prefers for the next token.
@@ -621,9 +666,8 @@ impl UnconstrainedSelector {
         }
         self.counts.kept_tokens += 1;
         SelectedToken {
-            token,
-            withheld: false,
             closes_a_refused_call,
+            ..SelectedToken::plain(token)
         }
     }
 }
@@ -645,6 +689,11 @@ pub(crate) struct ConstrainedSelector {
     /// As in [`UnconstrainedSelector`]. A turn that must hold a call owes
     /// more than text and does not need it.
     owed_text: Option<TextOwedAfterThinking>,
+    calls_in_thinking: CallsInThinking,
+    /// Looks for the start of a call while the thinking block is open.
+    call_start: Option<CallStartWatch>,
+    /// Follows thinking between marks of the model's own.
+    framed: Option<FramedGate>,
     candidates: LmTokenDataArray,
     counts: SelectionCounts,
 }
@@ -665,13 +714,21 @@ impl ConstrainedSelector {
                 let mut token = if budget_spent {
                     markers.close
                 } else {
-                    self.chain_choice(ctx, logits_at)?
+                    self.choice_in_thinking(ctx, logits_at)?
                 };
                 let owes_text_after_its_block = self.budget.is_some();
                 if owes_text_after_its_block && !withheld && ctx.model.is_eog_token(token) {
                     token = markers.close;
                 }
                 self.chain.accept(token);
+                if let Some(earlier_tokens) = self.call_started_with(ctx.model, token)? {
+                    self.close_block(markers);
+                    self.counts.kept_tokens += 1;
+                    return Ok(SelectedToken {
+                        starts_a_call_in_thinking: Some(earlier_tokens),
+                        ..SelectedToken::plain(token)
+                    });
+                }
                 if token == markers.close {
                     self.close_block(markers);
                     self.owed_text =
@@ -681,9 +738,8 @@ impl ConstrainedSelector {
                 }
                 self.counts.kept_tokens += 1;
                 Ok(SelectedToken {
-                    token,
                     withheld,
-                    closes_a_refused_call: false,
+                    ..SelectedToken::plain(token)
                 })
             }
             ThinkingGate::MayOpen(markers) => {
@@ -693,9 +749,8 @@ impl ConstrainedSelector {
                     self.gate = ThinkingGate::Open(markers);
                     self.counts.kept_tokens += 1;
                     return Ok(SelectedToken {
-                        token: chain_choice,
                         withheld,
-                        closes_a_refused_call: false,
+                        ..SelectedToken::plain(chain_choice)
                     });
                 }
                 self.close_block(markers);
@@ -715,6 +770,46 @@ impl ConstrainedSelector {
         }
     }
 
+    /// The chain's choice inside the thinking block, or another where that
+    /// would start a call the answer may not hold.
+    fn choice_in_thinking(
+        &mut self,
+        ctx: &LmContext,
+        logits_at: LogitsAt,
+    ) -> Result<LmToken, TokenSelectionError> {
+        let choice = self.chain_choice(ctx, logits_at)?;
+        let is_barred = matches!(self.calls_in_thinking, CallsInThinking::AreBarred)
+            && !self.grammar.accepts(choice)?;
+        if is_barred {
+            self.masked_choice(ctx, logits_at)
+        } else {
+            Ok(choice)
+        }
+    }
+
+    /// Where `token` completes the start of a call inside the thinking block:
+    /// gives the grammar, which has read nothing of the block, the tokens of
+    /// that start, and returns how many came before `token`. A start the
+    /// grammar does not take is thinking like the rest.
+    fn call_started_with(
+        &mut self,
+        model: &LmModel,
+        token: LmToken,
+    ) -> Result<Option<u32>, TokenSelectionError> {
+        let Some(tokens) = self
+            .call_start
+            .as_mut()
+            .and_then(|watch| watch.note(model, token))
+        else {
+            return Ok(None);
+        };
+        if !self.grammar.takes_all(&tokens)? {
+            return Ok(None);
+        }
+        self.counts.grammar_advances += tokens.len() as u64;
+        Ok(Some(tokens.len() as u32 - 1))
+    }
+
     /// The next token of a turn the grammar covers from its first token: the
     /// thinking block is under the grammar like the rest, and its budget
     /// closes it as it does without a grammar.
@@ -726,6 +821,9 @@ impl ConstrainedSelector {
         if let Some(token) = self.settled.pop_front() {
             return self.keep_under_grammar(token);
         }
+        if let Some(gate) = self.framed.take() {
+            return self.select_beside_framed_thinking(ctx, logits_at, gate);
+        }
         match self.gate {
             ThinkingGate::Open(markers) if self.budget.is_some_and(|budget| budget.is_spent()) => {
                 self.gate = ThinkingGate::Closed;
@@ -735,7 +833,21 @@ impl ConstrainedSelector {
                 let selected = self.select_under_grammar(ctx, logits_at, None)?;
                 if selected.token == markers.close {
                     self.gate = ThinkingGate::Closed;
-                } else if let Some(budget) = self.budget.as_mut() {
+                    return Ok(selected);
+                }
+                let started_with = self
+                    .call_start
+                    .as_mut()
+                    .and_then(|watch| watch.note(ctx.model, selected.token));
+                if let Some(tokens) = started_with {
+                    self.gate = ThinkingGate::Closed;
+                    self.call_started = true;
+                    return Ok(SelectedToken {
+                        starts_a_call_in_thinking: Some(tokens.len() as u32 - 1),
+                        ..selected
+                    });
+                }
+                if let Some(budget) = self.budget.as_mut() {
                     budget.count_thinking_token();
                 }
                 Ok(selected)
@@ -751,6 +863,44 @@ impl ConstrainedSelector {
             }
             ThinkingGate::Closed => self.select_owed_call(ctx, logits_at, None),
         }
+    }
+
+    /// As [`Self::select_in_turn`], for a model that thinks between marks of
+    /// its own. `gate` is put back as long as the thinking is not over.
+    fn select_beside_framed_thinking(
+        &mut self,
+        ctx: &LmContext,
+        logits_at: LogitsAt,
+        mut gate: FramedGate,
+    ) -> Result<SelectedToken, TokenSelectionError> {
+        let selected = match gate.place() {
+            FramedPlace::AfterThinking => return self.select_owed_call(ctx, logits_at, None),
+            FramedPlace::BeforeThinking => {
+                let choice = self.chain_choice(ctx, logits_at)?;
+                if !gate.may_open_with(ctx.model, choice) || !self.grammar.accepts(choice)? {
+                    return self.select_owed_call(ctx, logits_at, Some(choice));
+                }
+                self.keep_under_grammar(choice)?
+            }
+            FramedPlace::Thinking => {
+                let budget_is_spent = self.budget.is_some_and(|budget| budget.is_spent());
+                let closing = gate.closing_tokens();
+                if budget_is_spent && self.grammar.accepted_run(closing)? == closing.len() {
+                    self.settled.extend(closing.iter().copied());
+                    return self.select_in_turn(ctx, logits_at);
+                }
+                let selected = self.select_under_grammar(ctx, logits_at, None)?;
+                if let Some(budget) = self.budget.as_mut() {
+                    budget.count_thinking_token();
+                }
+                selected
+            }
+        };
+        if gate.note(ctx.model, selected.token) == FramedStep::StartsACall {
+            self.call_started = true;
+        }
+        self.framed = Some(gate);
+        Ok(selected)
     }
 
     fn chain_choice(
@@ -874,11 +1024,7 @@ impl ConstrainedSelector {
         self.counts.grammar_advances += 1;
         self.chain.accept(token);
         self.counts.kept_tokens += 1;
-        Ok(SelectedToken {
-            token,
-            withheld: false,
-            closes_a_refused_call: false,
-        })
+        Ok(SelectedToken::plain(token))
     }
 
     /// The chain's choice among the tokens the grammar accepts.

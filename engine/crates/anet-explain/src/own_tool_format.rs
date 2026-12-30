@@ -21,14 +21,14 @@ use crate::tool_conversation::{
 use crate::tool_schema::{with_any_arguments, with_loosened_parameters, without_unsafe_patterns};
 
 const CHAT_TEMPLATE_KEY: &str = "tokenizer.chat_template";
-const TRIAL_TOOL: &str = "anet_trial_tool";
-const THINKING_VARIABLE: &str = "enable_thinking";
+pub(crate) const TRIAL_TOOL: &str = "anet_trial_tool";
+pub(crate) const THINKING_VARIABLE: &str = "enable_thinking";
 const REASONING_EFFORT_VARIABLE: &str = "reasoning_effort";
 
 /// What the library returns for one rendered conversation.
 #[derive(Debug, Deserialize)]
-struct RenderedConversation {
-    prompt: String,
+pub(crate) struct RenderedConversation {
+    pub(crate) prompt: String,
     /// The formats the template read the time in.
     time_formats: Vec<String>,
     grammar: String,
@@ -37,8 +37,26 @@ struct RenderedConversation {
     grammar_scans: bool,
     triggers: Vec<CallTrigger>,
     /// Whether a tool's name stands before what starts its call.
-    call_name_first: bool,
-    generation_prompt: String,
+    pub(crate) call_name_first: bool,
+    /// The end of the prompt that opens the answer.
+    pub(crate) generation_prompt: String,
+    /// Whether the model thinks, and what starts and ends its thinking
+    /// (specs/0190, THK-1).
+    pub(crate) thinks: bool,
+    pub(crate) thinking_start: String,
+    pub(crate) thinking_ends: Vec<String>,
+}
+
+impl RenderedConversation {
+    /// The words that start a call.
+    pub(crate) fn call_words(&self) -> Vec<String> {
+        self.triggers
+            .iter()
+            .filter_map(|trigger| trigger.word.as_deref())
+            .map(|word| word.trim().to_string())
+            .filter(|word| !word.is_empty())
+            .collect()
+    }
 }
 
 /// What starts a call: a word, or a pattern where the format has no fixed word.
@@ -143,7 +161,7 @@ impl OwnToolFormat {
             .map(|(rendered, _)| rendered)
     }
 
-    fn rendered_with_reader(
+    pub(crate) fn rendered_with_reader(
         &self,
         messages: &[Value],
         tools: &[Value],
@@ -151,36 +169,14 @@ impl OwnToolFormat {
         several_calls: bool,
         settings: &TemplateSettings<'_>,
     ) -> Result<(RenderedConversation, ToolAnswerReader), ToolCallError> {
-        let mut variables = serde_json::Map::new();
-        for (name, value) in settings.variables.into_iter().flatten() {
-            variables.insert(name.clone(), Value::Bool(*value));
-        }
-        if let Some(effort) = settings.reasoning_effort {
-            variables.insert(
-                REASONING_EFFORT_VARIABLE.to_string(),
-                Value::from(effort.template_value()),
-            );
-        }
-        let thinks = variables.get(THINKING_VARIABLE) != Some(&Value::Bool(false));
-        let request = json!({
-            "messages": messages,
-            "tools": tools,
-            "tool_choice": choice.name(),
-            "parallel_tool_calls": several_calls,
-            "enable_thinking": thinks,
-            "template_variables": variables,
-            "time": settings.clock.time().seconds(),
-        });
-        let RenderedTools { json, reader } = self
-            .format
-            .render(&request.to_string())
-            .map_err(ToolCallError::from)?;
-        let rendered: RenderedConversation =
-            serde_json::from_str(&json).map_err(|_| ToolCallError::Render)?;
-        for format in &rendered.time_formats {
-            settings.clock.note_read(format.clone());
-        }
-        Ok((rendered, reader))
+        let asked = Asked {
+            messages,
+            tools,
+            choice,
+            several_calls,
+            continues_the_last_message: false,
+        };
+        render_by_the_library(&self.format, &asked, settings)
     }
 
     /// The prompt of `messages` with the conversation's tools.
@@ -381,8 +377,56 @@ fn is_whitespace(model: &LmModel, token: LmToken) -> Result<bool, ToolCallError>
     Ok(text.iter().all(u8::is_ascii_whitespace))
 }
 
+/// What the library is asked to render.
+pub(crate) struct Asked<'request> {
+    pub(crate) messages: &'request [Value],
+    pub(crate) tools: &'request [Value],
+    pub(crate) choice: Choice,
+    pub(crate) several_calls: bool,
+    /// Whether the generation prompt holds the last message, an
+    /// assistant's, as the model would have written it.
+    pub(crate) continues_the_last_message: bool,
+}
+
+pub(crate) fn render_by_the_library(
+    format: &ToolFormat,
+    asked: &Asked<'_>,
+    settings: &TemplateSettings<'_>,
+) -> Result<(RenderedConversation, ToolAnswerReader), ToolCallError> {
+    let mut variables = serde_json::Map::new();
+    for (name, value) in settings.variables.into_iter().flatten() {
+        variables.insert(name.clone(), Value::Bool(*value));
+    }
+    if let Some(effort) = settings.reasoning_effort {
+        variables.insert(
+            REASONING_EFFORT_VARIABLE.to_string(),
+            Value::from(effort.template_value()),
+        );
+    }
+    let thinks = variables.get(THINKING_VARIABLE) != Some(&Value::Bool(false));
+    let request = json!({
+        "messages": asked.messages,
+        "tools": asked.tools,
+        "tool_choice": asked.choice.name(),
+        "parallel_tool_calls": asked.several_calls,
+        "enable_thinking": thinks,
+        "template_variables": variables,
+        "time": settings.clock.time().seconds(),
+        "continue_last_message": asked.continues_the_last_message,
+    });
+    let RenderedTools { json, reader } = format
+        .render(&request.to_string())
+        .map_err(ToolCallError::from)?;
+    let rendered: RenderedConversation =
+        serde_json::from_str(&json).map_err(|_| ToolCallError::Render)?;
+    for format in &rendered.time_formats {
+        settings.clock.note_read(format.clone());
+    }
+    Ok((rendered, reader))
+}
+
 #[derive(Debug, Clone, Copy)]
-enum Choice {
+pub(crate) enum Choice {
     NoCall,
     Free,
     Required,
@@ -398,11 +442,11 @@ impl Choice {
     }
 }
 
-fn trial_messages() -> Vec<Value> {
+pub(crate) fn trial_messages() -> Vec<Value> {
     vec![json!({ "role": "user", "content": "trial" })]
 }
 
-fn trial_tools() -> Vec<Value> {
+pub(crate) fn trial_tools() -> Vec<Value> {
     vec![json!({
         "type": "function",
         "function": {

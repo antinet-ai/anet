@@ -12,9 +12,10 @@ use anet_engine::RequestClass;
 use anet_lm::batch::LmBatch;
 
 use super::*;
-use crate::chat::CompletionRequest;
+use crate::chat::{CompletionRequest, CompletionStart};
 use crate::drafter_guard::{DraftRequest, Drafter};
 use crate::engine_loop::{Command, EngineSettings};
+use crate::errors::RequestError;
 use crate::llm::{Model, WriteOutput};
 use crate::sampler_config::SamplerConfig;
 
@@ -228,6 +229,27 @@ impl<'model> Stepped<'model> {
 
     pub(super) fn submit_request(&mut self, id: RequestId, request: CompletionRequest) -> Output {
         self.submit_request_and(id, request, |_| {})
+    }
+
+    /// As [`Self::submit_request`], with what the caller hears when the
+    /// prompt is read or the request refused.
+    pub(super) fn submit_and_hear_the_start(
+        &mut self,
+        id: RequestId,
+        request: CompletionRequest,
+    ) -> (Output, Result<CompletionStart, RequestError>) {
+        let (started_tx, started) = tokio::sync::oneshot::channel();
+        let (output_tx, output) = tokio::sync::mpsc::unbounded_channel();
+        self.thread.handle(Command::Complete {
+            id,
+            request: Box::new(request),
+            class: RequestClass::Standard,
+            grammar_is_ready: false,
+            started_tx,
+            output_tx,
+        });
+        while self.thread.step() {}
+        (output, started.blocking_recv().expect("the start is told"))
     }
 
     /// Submits `request` and calls `meanwhile` while its grammar, if it has

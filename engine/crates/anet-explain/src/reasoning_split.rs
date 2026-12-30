@@ -8,6 +8,7 @@
 use anet_lm::model::{AddBos, LmModel};
 use anet_lm::token::LmToken;
 
+use crate::call_reader::EmptyBlock;
 use crate::errors::{GenerationFailure, TokenSelectionError};
 use crate::token_selection::{ThinkingGate, ThinkingMarkers};
 
@@ -202,6 +203,24 @@ impl ReasoningReader {
             reasoning_tokens: 0,
             reads_calls: false,
         }
+    }
+
+    /// Ends the `<think>` block where a call was started inside it, with
+    /// `earlier_tokens` of the block's last tokens (specs/0190, THK-7), and
+    /// returns the block's marks. `None` where no block is open.
+    pub(crate) fn end_block_at_a_call(&mut self, earlier_tokens: u32) -> Option<EmptyBlock> {
+        let Some(ReasoningFormat::Think(markers)) = self.format else {
+            return None;
+        };
+        if self.state != ReaderState::ThinkBlock {
+            return None;
+        }
+        self.state = ReaderState::ThinkAnswer;
+        self.reasoning_tokens = self.reasoning_tokens.saturating_sub(earlier_tokens);
+        Some(EmptyBlock {
+            open: (markers.open(), THINK_OPEN_TEXT),
+            close: (markers.close(), THINK_CLOSE_TEXT),
+        })
     }
 
     /// Whether the next token stands in a `<think>` block.

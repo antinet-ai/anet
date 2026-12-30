@@ -273,6 +273,18 @@ pub(crate) trait TokenConstraint {
     fn advance(&mut self, token: LmToken) -> Result<(), TokenSelectionError>;
     /// The tokens that start what the answer must hold; empty where it must
     /// hold nothing in particular, or there is no one way to start it.
+    /// Takes `tokens` one after the other where all of them fit, and stays
+    /// where it was otherwise.
+    fn takes_all(&mut self, tokens: &[LmToken]) -> Result<bool, TokenSelectionError> {
+        if self.accepted_run(tokens)? < tokens.len() {
+            return Ok(false);
+        }
+        for token in tokens {
+            self.advance(*token)?;
+        }
+        Ok(true)
+    }
+
     fn required_start(&self) -> &[LmToken] {
         &[]
     }

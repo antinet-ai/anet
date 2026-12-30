@@ -59,7 +59,7 @@ impl EarlierRounds {
         match piece {
             AnswerPiece::Answer(text) => AnswerPiece::Answer(self.text_after_them(text)),
             AnswerPiece::HeldAnswer(text) => AnswerPiece::HeldAnswer(self.text_after_them(text)),
-            AnswerPiece::Reasoning(text) => {
+            AnswerPiece::Reasoning(text) | AnswerPiece::HeldReasoning(text) => {
                 let is_first = !std::mem::replace(&mut self.this_gave_reasoning, true);
                 AnswerPiece::Reasoning(if is_first && !self.reasoning.is_empty() {
                     format!("{BETWEEN_ROUNDS}{text}")

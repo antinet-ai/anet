@@ -87,6 +87,7 @@ An app sends the tools it offers with a request, and the model answers in text o
 A model that was trained to call tools is given them, and is read, in its own format, which its file carries in the chat template. `anet show <model>` says so on the line `tool calls`, and `GET /v1/models` in `has_own_tool_format`. Any other language model is given the tools in one format the engine supplies.
 
 - While `tool_choice` is `auto`, the model writes freely until it starts a call, and from there it can only write a call to one of the offered tools. With `required` (`any` on `/v1/messages`) or a named tool, the call is started for it as soon as its thinking ends.
+- Some models, such as Qwen3.8, Nemotron 3, DeepSeek V4 and Gemma 4, may start a call before they finish thinking. The call ends the thinking there and reaches the app like any other.
 - Every call is checked against the request's tools and the tool's own schema before it is sent. A call that does not pass ends the request with an error and is never passed on. References inside a tool's schema (`"$ref": "#/$defs/..."`) are followed.
 - In a stream, text and reasoning arrive as they are written and each call arrives whole. An answer that reaches `max_tokens` inside a call ends with `length` and carries the text before it, without the unfinished call.
 - An app that does not say how many calls it allows gets up to `serve.max_tool_calls` (4 on a new site) from a model with its own format, and one from any other. The answer ends in `tool_calls` with the last call the app allows; a further one is left out.
@@ -293,7 +294,7 @@ A budget is at most the request's `max_tokens`, and any other value is refused w
 
 ## Reasoning apart from the answer
 
-A model's reasoning comes back apart from its answer, both for models that think in `<think>` blocks and for models that write channel messages, whose `analysis` channel is reasoning and whose `final` channel is the answer. No marker reaches either part.
+A model's reasoning comes back apart from its answer, whatever family the model is of. `anet` reads from the model's own chat template how it marks its thinking: in `<think>` blocks, in channel messages, whose `analysis` channel is reasoning and whose `final` channel is the answer, or between marks of its own, as Gemma 4, MiniMax M3, Kimi K3, K2 Horizon, Ministral 3 Reasoning and Seed-OSS do. No marker reaches either part. Where a template marks thinking in a way `anet` cannot read, the thinking stays in the answer's text, and the log says so when the model loads.
 
 | API | Reasoning | Answer |
 |---|---|---|

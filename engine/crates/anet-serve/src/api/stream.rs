@@ -314,6 +314,9 @@ impl Generation {
                         return Some(piece);
                     }
                 }
+                Some(AnswerPiece::HeldReasoning(text)) => {
+                    return Some(AnswerPiece::Reasoning(text));
+                }
                 Some(AnswerPiece::ToolCall(call)) => {
                     let text_before_it = self.stops.flush();
                     if text_before_it.is_empty() {
@@ -803,7 +806,7 @@ pub fn sse_response(mut generation: Generation, model: String) -> Result<Respons
                 },
                 // Only a request with tools in effect gets calls.
                 AnswerPiece::ToolCall(_) => continue,
-                AnswerPiece::Reasoning(text) => Delta {
+                AnswerPiece::Reasoning(text) | AnswerPiece::HeldReasoning(text) => Delta {
                     reasoning_content: Some(text),
                     ..Delta::default()
                 },

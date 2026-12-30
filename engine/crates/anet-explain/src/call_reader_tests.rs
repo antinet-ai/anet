@@ -5,7 +5,7 @@ use anet_lm::tool_format::{RenderedTools, ToolFormat};
 use serde_json::json;
 
 use super::*;
-use crate::engine_request::read_with_calls;
+use crate::engine_request::{read_with_calls, WrittenToken};
 use crate::reasoning_split::TokenPlace;
 use crate::tool_templates::{MARKED_TEMPLATE, PYTHON_STYLE_TEMPLATE, UNMARKED_TEMPLATE};
 
@@ -163,8 +163,11 @@ fn read_with_control_markers(answer: &str, was_cut: bool) -> (String, Vec<ToolCa
         let newly = read_with_calls(
             &mut reader,
             TokenPlace::Answer,
-            anet_lm::token::LmToken(0),
-            written,
+            WrittenToken {
+                token: anet_lm::token::LmToken(0),
+                written,
+                is_special: marker.is_some(),
+            },
             as_text.to_string(),
         )
         .expect("the answer so far is read");
@@ -350,4 +353,18 @@ fn an_integer_is_read_whole_or_not_at_all() {
     assert!(!has_an_integer_beyond_64_bits(
         r#"{"text": "99999999999999999999 \" 99999999999999999999", "share": 99999999999999999999.5}"#
     ));
+}
+
+/// specs/0190, THK-6.
+#[test]
+fn text_the_reader_takes_back_fails_the_answer() {
+    let mut sent = String::new();
+    assert_eq!(super::take_new("It", &mut sent).unwrap(), "It");
+    assert_eq!(super::take_new("It is", &mut sent).unwrap(), " is");
+    assert_eq!(super::take_new("It is", &mut sent).unwrap(), "");
+    assert_eq!(
+        super::take_new("It was", &mut sent),
+        Err(GenerationFailure::UnreadableAnswer)
+    );
+    assert_eq!(sent, "It is");
 }

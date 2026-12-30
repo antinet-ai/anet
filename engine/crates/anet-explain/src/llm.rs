@@ -1629,6 +1629,9 @@ pub enum WriteOutput {
     /// Text that was held back until the answer ended, which belongs to
     /// tokens already sent (specs/0170, TCL-5).
     HeldText(String),
+    /// Reasoning of tokens already sent, read when the answer ended or
+    /// beside its first text (specs/0190, THK-3).
+    HeldReasoning(String),
     Done(String),
     /// The answer so far, ended because no context cell was left for its
     /// next token (specs/0063, SCH-10).

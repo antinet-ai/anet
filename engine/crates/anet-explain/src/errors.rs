@@ -373,6 +373,12 @@ pub enum GenerationFailure {
     #[error("the model wrote a tool call the engine cannot read")]
     UnreadableToolCall,
 
+    /// The library's reader could not take the thinking of an answer apart
+    /// from its text, or took back what was sent already (specs/0190,
+    /// THK-6).
+    #[error("the engine cannot tell the model's thinking and its answer apart")]
+    UnreadableAnswer,
+
     /// Any other error after the prompt was read, with its cause, so the
     /// caller never takes a failed answer for a finished one (specs/0077,
     /// EFM-1).
@@ -543,6 +549,11 @@ pub(crate) enum EngineRequestError {
 
     #[error("The scheduler refused the request: {0}")]
     Scheduler(String),
+
+    /// The prompt opens the answer in a way the runtime's library does not
+    /// know, so the answer could not be read (specs/0190, THK-6).
+    #[error("The engine cannot tell where the model's thinking would begin after this prompt")]
+    UnknownOpeningOfTheAnswer,
 }
 
 impl EngineRequestError {

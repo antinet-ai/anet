@@ -147,6 +147,10 @@ extern "C" lm_ext_status lm_ext_chat_format_render(
         inputs.reasoning_format    = COMMON_REASONING_FORMAT_DEEPSEEK;
         inputs.now                 = std::chrono::system_clock::from_time_t(static_cast<std::time_t>(request.at("time").get<int64_t>()));
         inputs.time_formats        = std::make_shared<std::set<std::string>>();
+        if (request.value("continue_last_message", false)) {
+            inputs.add_generation_prompt  = false;
+            inputs.continue_final_message = COMMON_CHAT_CONTINUATION_CONTENT;
+        }
         for (const auto & variable : request.at("template_variables").items()) {
             inputs.chat_template_kwargs[variable.key()] = variable.value().dump();
         }
@@ -177,6 +181,11 @@ extern "C" lm_ext_status lm_ext_chat_format_render(
             triggers.push_back({ { "word", start }, { "pattern", regex_escape(start) } });
         }
 
+        auto thinking_ends = json::array();
+        for (const auto & end : params.thinking_end_tags) {
+            thinking_ends.push_back(end);
+        }
+
         auto reader = std::make_unique<lm_ext_chat_reader>();
         reader->params                   = common_chat_parser_params(params);
         reader->params.parser            = params.parser;
@@ -194,6 +203,9 @@ extern "C" lm_ext_status lm_ext_chat_format_render(
                 { "call_name_first",    params.call_name_first },
                 { "generation_prompt",  params.generation_prompt },
                 { "stops",              params.additional_stops },
+                { "thinks",             params.supports_thinking },
+                { "thinking_start",     params.thinking_start_tag },
+                { "thinking_ends",      thinking_ends },
             },
             out_rendered_json);
         if (status == LM_EXT_STATUS_OK) {

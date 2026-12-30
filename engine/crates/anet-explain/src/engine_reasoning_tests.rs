@@ -92,7 +92,9 @@ fn read_pieces(mut completion: Completion) -> ReadAnswer {
                 }
                 AnswerPiece::Answer(text) if text.is_empty() => read.hidden_pieces += 1,
                 AnswerPiece::Answer(text) => read.answer.push_str(&text),
-                AnswerPiece::HeldAnswer(_) | AnswerPiece::ToolCall(_) => {
+                AnswerPiece::HeldAnswer(_)
+                | AnswerPiece::HeldReasoning(_)
+                | AnswerPiece::ToolCall(_) => {
                     panic!("a request without tools got {piece:?}")
                 }
             }

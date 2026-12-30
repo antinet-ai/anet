@@ -8,6 +8,7 @@ use super::{
     ThinkingMarkers, TokenSelector,
 };
 use crate::errors::TokenSelectionError;
+use crate::framed_gate::{FramedGate, FramedPlace};
 use crate::refused_calls::RefusedCalls;
 
 /// The start of a draft that stays inside a thinking block or closes it.
@@ -91,27 +92,47 @@ impl BudgetedThinking {
 
 impl ConstrainedSelector {
     fn sets_the_next_token(&self) -> bool {
+        let budget_is_spent = self.budget.is_some_and(|budget| budget.is_spent());
+        let is_thinking = match self.framed.as_ref().map(FramedGate::place) {
+            Some(FramedPlace::BeforeThinking) => return false,
+            Some(FramedPlace::Thinking) => true,
+            Some(FramedPlace::AfterThinking) | None => matches!(self.gate, ThinkingGate::Open(_)),
+        };
         let owes_a_call = self.scope == GrammarScope::TurnWithCalls
+            && !is_thinking
             && self.gate == ThinkingGate::Closed
             && !self.call_started
             && !self.grammar.required_start().is_empty();
-        let budget_is_spent = matches!(self.gate, ThinkingGate::Open(_))
-            && self.budget.is_some_and(|budget| budget.is_spent());
-        !self.settled.is_empty() || owes_a_call || budget_is_spent
+        !self.settled.is_empty() || owes_a_call || (is_thinking && budget_is_spent)
     }
 
     fn drafts_that_stand(&mut self, draft: &[LmToken]) -> Result<usize, TokenSelectionError> {
         if self.sets_the_next_token() {
             return Ok(0);
         }
+        match self.framed.as_ref().map(FramedGate::place) {
+            // The next tokens decide whether the answer thinks.
+            Some(FramedPlace::BeforeThinking) => return Ok(0),
+            Some(FramedPlace::Thinking) => {
+                let within_the_budget = self.budget.map_or(draft.len(), |budget| {
+                    draft.len().min(budget.tokens_left() as usize)
+                });
+                return self.grammar.accepted_run(&draft[..within_the_budget]);
+            }
+            Some(FramedPlace::AfterThinking) | None => {}
+        }
         match self.gate {
             ThinkingGate::Open(markers) => {
                 let thinking = thinking_part(draft, markers, self.budget);
                 if self.scope == GrammarScope::TurnWithCalls {
-                    self.grammar.accepted_run(&draft[..thinking.tokens])
-                } else {
-                    Ok(thinking.tokens)
+                    return self.grammar.accepted_run(&draft[..thinking.tokens]);
                 }
+                // The grammar holds from the start of a call on. A start of
+                // several tokens is not looked for: what is drafted past it
+                // is wasted, and every token is still chosen by the rules.
+                Ok(self.call_start.as_ref().map_or(thinking.tokens, |watch| {
+                    watch.up_to_a_start(&draft[..thinking.tokens])
+                }))
             }
             // Only the first token of an answer is chosen here, before
             // anything is drafted.

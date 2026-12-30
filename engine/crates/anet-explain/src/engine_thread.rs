@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
+use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Instant;
@@ -12,11 +13,13 @@ use anet_engine::{
     SubmitError, WindowLayers,
 };
 use anet_host::CompletionShare;
+use anet_lm::model::LmModel;
 use anet_lm::token::LmToken;
 use serde_json::Value;
-use tracing::error;
+use tracing::{error, info};
 
 use crate::call_reader::{CallReader, CallStart};
+use crate::calls_in_thinking::{CallWords, CallsInThinking};
 use crate::chat::{request_messages, CompletionRequest, Message, Role};
 use crate::context_facts::ContextFacts;
 use crate::context_shift::shifted_messages;
@@ -28,9 +31,11 @@ use crate::errors::{
     EngineRequestError, InitWorkerError, Refusal, SelectTemplateError, SharedStepError,
     ToolCallError,
 };
+use crate::framed_gate::FramedGate;
+use crate::framed_thinking::{ThinkingFormat, ThinkingKind};
 use crate::llm::Model;
 use crate::memory;
-use crate::own_tool_format::OwnToolFormat;
+use crate::own_tool_format::{CallReading, OwnToolFormat};
 use crate::prefix_store::PrefixStore;
 use crate::prompt_tokens::PromptTokens;
 use crate::reasoning_split::{
@@ -44,7 +49,7 @@ use crate::text_prompt::VocabularyMarks;
 use crate::token_selection::{ThinkingGate, ThinkingMarkers};
 use crate::tokenizer::{Tokenizer, ToolConversationTokens};
 use crate::tool_conversation::{
-    role_of, MessageRole, ToolConversation, CONTENT_KEY, REASONING_KEY,
+    role_of, MessageRole, ToolChoice, ToolConversation, CONTENT_KEY, REASONING_KEY,
 };
 
 const THINKING_TEMPLATE_VARIABLE: &str = "enable_thinking";
@@ -87,6 +92,9 @@ struct AcceptedRequest {
 /// write (specs/0170, TCL-1 and TCL-7).
 struct LoadedToolFormat {
     format: OwnToolFormat,
+    /// Whether the start of a call ends the model's thinking (specs/0190,
+    /// THK-7).
+    finds_calls_in_thinking: bool,
     marker_tokens: HashSet<LmToken>,
 }
 
@@ -116,9 +124,28 @@ impl LoadedToolFormat {
             .unwrap_or_default();
         let marker_tokens = format.marker_tokens(&model.language_model, &reasoning_markers)?;
         Ok(Some(Self {
+            finds_calls_in_thinking: format.finds_a_call_in_thinking(&model.language_model),
             format,
             marker_tokens,
         }))
+    }
+
+    /// The words that start a call and end the thinking there, `None` where
+    /// they are thinking like the rest.
+    fn call_words_in_thinking(
+        &self,
+        model: &LmModel,
+        reading: &CallReading,
+    ) -> Result<Option<Rc<CallWords>>, ToolCallError> {
+        if !self.finds_calls_in_thinking {
+            return Ok(None);
+        }
+        let words: Vec<String> = reading
+            .text_ends_at
+            .iter()
+            .filter_map(|trigger| trigger.word.clone())
+            .collect();
+        Ok(CallWords::of(model, &words)?.map(Rc::new))
     }
 }
 
@@ -148,6 +175,9 @@ pub(crate) struct EngineThread<'model> {
     completion_share: CompletionShare,
     thinking_markers: Option<ThinkingMarkers>,
     reasoning_format: Option<ReasoningFormat>,
+    /// How the model marks its thinking, where that is a way of its own
+    /// (specs/0190, THK-1).
+    thinking_format: Option<ThinkingFormat>,
     tool_format: Option<LoadedToolFormat>,
     /// What starts a call in the model's format, which an answer without
     /// tools may not hold (specs/0170, TCL-16).
@@ -251,6 +281,22 @@ impl<'model> EngineThread<'model> {
             ),
             None => (None, None),
         };
+        let (thinking_format, thinking_kind) = match &chat_template {
+            Some(chat_template) => ThinkingFormat::of(
+                &model.language_model,
+                chat_template.source(),
+                chat_template.bos_token(),
+                chat_template.eos_token(),
+                reasoning_format,
+            ),
+            None => (None, ThinkingKind::None),
+        };
+        info!(
+            thinking = thinking_kind.description(),
+            "How the model thinks"
+        );
+        let reasoning_format = reasoning_format.filter(|_| thinking_format.is_none());
+        let thinking_markers = thinking_markers.filter(|_| thinking_format.is_none());
         let call_starts = CallStarts::of(
             &model.language_model,
             reasoning_format,
@@ -270,6 +316,7 @@ impl<'model> EngineThread<'model> {
             completion_share: CompletionShare::of(&model.budget),
             thinking_markers,
             reasoning_format,
+            thinking_format,
             tool_format,
             call_starts: call_starts.map(Arc::new),
             started_at: Instant::now(),
@@ -583,13 +630,50 @@ impl<'model> EngineThread<'model> {
                 &prompt_tail,
             )
         };
+        let settings = template_settings(&request, &clock);
+        // The library writes the prompt of a conversation with tools itself, so
+        // it knows how that opens the answer, also after a tool's result.
+        let written_by_the_library = self.tool_conversation(&request).is_some();
+        let thinking_format = self
+            .thinking_format
+            .as_ref()
+            .filter(|format| format.reads_answers(language_model, &settings));
+        let framed_thinking = thinking_format.map(|format| {
+            format
+                .for_prompt(language_model, &settings, &prompt_tail)
+                .or_else(|| {
+                    written_by_the_library
+                        .then(|| format.first_opening(language_model, &settings))
+                        .flatten()
+                })
+        });
         let (token_selector, reasoning, calls) = match self.offered_tools(&request) {
             Some((format, tools)) => {
-                let reading = format.format.call_reading(
-                    language_model,
-                    tools,
-                    &template_settings(&request, &clock),
-                )?;
+                let reading = format
+                    .format
+                    .call_reading(language_model, tools, &settings)?;
+                let call_words = format.call_words_in_thinking(language_model, &reading)?;
+                let calls_in_thinking = match &call_words {
+                    _ if tools.choice == ToolChoice::NoCall => CallsInThinking::AreBarred,
+                    Some(words) => CallsInThinking::EndIt(Rc::clone(words)),
+                    None => CallsInThinking::AreThoughts,
+                };
+                let framed_thinking = framed_thinking.flatten();
+                let starts_in_thinking = match &calls_in_thinking {
+                    CallsInThinking::EndIt(words) => Some(words.of_several_tokens()),
+                    CallsInThinking::AreBarred | CallsInThinking::AreThoughts => None,
+                };
+                let framed_gate = framed_thinking
+                    .as_ref()
+                    .map(|framed| {
+                        FramedGate::new(
+                            language_model,
+                            &framed.marks,
+                            call_words,
+                            thinking_disabled,
+                        )
+                    })
+                    .transpose()?;
                 let selector = request.sampler_config.to_tool_call_selector(
                     language_model,
                     reading.constraint,
@@ -597,9 +681,18 @@ impl<'model> EngineThread<'model> {
                     thinking_gate(reading.covers_the_turn),
                     answer_room,
                 );
+                let selector = selector
+                    .with_calls_in_thinking(calls_in_thinking)
+                    .thinking_before_its_call(framed_gate);
                 let reasoning = read_answer_as(AnswerContent::TextAndCalls);
                 let start = CallStart::of(&reading.text_ends_at, reasoning.calls_are_messages());
-                let calls = CallReader::new(reading.reader, start);
+                let mut calls = CallReader::new(reading.reader, start);
+                if let Some(starts) = starts_in_thinking {
+                    calls = calls.with_calls_in_thinking(starts);
+                }
+                if let Some(framed) = framed_thinking {
+                    calls = calls.reading_thinking(framed.marks);
+                }
                 (selector, reasoning, Some(calls))
             }
             None => {
@@ -613,7 +706,14 @@ impl<'model> EngineThread<'model> {
                 } else {
                     let reasoning = read_answer_as(AnswerContent::Text);
                     let refused_calls = self.refused_calls(&request, &reasoning);
-                    (selector.refusing_calls(refused_calls), reasoning, None)
+                    let calls = match framed_thinking {
+                        Some(Some(framed)) => {
+                            Some(CallReader::of_thinking(framed.reader, framed.marks))
+                        }
+                        Some(None) => return Err(EngineRequestError::UnknownOpeningOfTheAnswer),
+                        None => None,
+                    };
+                    (selector.refusing_calls(refused_calls), reasoning, calls)
                 }
             }
         };
@@ -758,7 +858,7 @@ impl<'model> EngineThread<'model> {
         };
         let messages = request_messages(
             request.system_prompt.clone(),
-            self.history_with_reasoning_apart(&request.history)?,
+            self.history_with_reasoning_apart(&request.history, &settings)?,
             request.user_message.clone(),
         );
         let with_message_end = |prompt: PromptTokens, messages: &[Message]| {
@@ -808,7 +908,7 @@ impl<'model> EngineThread<'model> {
             .messages
             .iter()
             .enumerate()
-            .map(|(index, message)| self.with_reasoning_apart(index, message))
+            .map(|(index, message)| self.with_reasoning_apart(index, message, &settings))
             .collect::<Result<Vec<Value>, EngineRequestError>>()?;
         let with_message_end = |conversation: ToolConversationTokens| {
             let ToolConversationTokens {
@@ -840,6 +940,7 @@ impl<'model> EngineThread<'model> {
         &self,
         index: usize,
         message: &Value,
+        settings: &TemplateSettings<'_>,
     ) -> Result<Value, EngineRequestError> {
         let mut message = message.clone();
         if role_of(&message) != MessageRole::Assistant || message.get(REASONING_KEY).is_some() {
@@ -848,7 +949,7 @@ impl<'model> EngineThread<'model> {
         let Some(content) = message.get(CONTENT_KEY).and_then(Value::as_str) else {
             return Ok(message);
         };
-        if let Some((reasoning, content)) = self.split_earlier_answer(index, content)? {
+        if let Some((reasoning, content)) = self.split_earlier_answer(index, content, settings)? {
             message[CONTENT_KEY] = Value::String(content);
             if !reasoning.is_empty() {
                 message[REASONING_KEY] = Value::String(reasoning);
@@ -861,7 +962,12 @@ impl<'model> EngineThread<'model> {
         &self,
         index: usize,
         content: &str,
+        settings: &TemplateSettings<'_>,
     ) -> Result<Option<(String, String)>, EngineRequestError> {
+        if let Some(format) = &self.thinking_format {
+            let model = &self.context.model().language_model;
+            return Ok(format.split_earlier_answer(model, settings, content));
+        }
         split_earlier_answer(self.reasoning_format, content).map_err(|_| {
             EngineRequestError::Refused(Refusal::UnreadableReasoningInHistory {
                 message: u32::try_from(index).unwrap_or(u32::MAX),
@@ -875,6 +981,7 @@ impl<'model> EngineThread<'model> {
     fn history_with_reasoning_apart(
         &self,
         history: &[Message],
+        settings: &TemplateSettings<'_>,
     ) -> Result<Vec<Message>, EngineRequestError> {
         let mut apart = Vec::with_capacity(history.len());
         for (index, message) in history.iter().enumerate() {
@@ -882,13 +989,15 @@ impl<'model> EngineThread<'model> {
                 apart.push(message.clone());
                 continue;
             }
-            apart.push(match self.split_earlier_answer(index, message.content())? {
-                Some((reasoning, content)) => Message::new_assistant_with_reasoning(
-                    content,
-                    (!reasoning.is_empty()).then_some(reasoning),
-                ),
-                None => message.clone(),
-            });
+            apart.push(
+                match self.split_earlier_answer(index, message.content(), settings)? {
+                    Some((reasoning, content)) => Message::new_assistant_with_reasoning(
+                        content,
+                        (!reasoning.is_empty()).then_some(reasoning),
+                    ),
+                    None => message.clone(),
+                },
+            );
         }
         Ok(apart)
     }

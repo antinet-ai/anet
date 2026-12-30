@@ -335,9 +335,21 @@ struct StubEngine {
     queue_is_full: bool,
     /// Whether the model has a tool format of its own (specs/0170), whose
     /// calls stand among the tokens as `call:<name>:<arguments>`.
+    /// Reasoning stands there as `reasoning:<text>`, and as `late:<text>`
+    /// where its tokens were sent before.
     writes_calls: bool,
     ending: StubEnding,
     metrics: Arc<anet_serve::metrics::Metrics>,
+}
+
+fn stub_output(token: &str) -> WriteOutput {
+    if let Some(reasoning) = token.strip_prefix("reasoning:") {
+        WriteOutput::Reasoning(reasoning.to_string())
+    } else if let Some(reasoning) = token.strip_prefix("late:") {
+        WriteOutput::HeldReasoning(reasoning.to_string())
+    } else {
+        WriteOutput::Token(token.to_string())
+    }
 }
 
 /// How the stub's answers end after their tokens.
@@ -535,10 +547,7 @@ impl Engine for StubEngine {
                     continue;
                 }
                 answer.push_str(token);
-                if output_tx
-                    .send(WriteOutput::Token(token.to_string()))
-                    .is_err()
-                {
+                if output_tx.send(stub_output(token)).is_err() {
                     return;
                 }
             }
@@ -2029,6 +2038,47 @@ const TOOL_ROUTES: [&str; 4] = [
     "/v1/responses",
     "/api/chat",
 ];
+
+/// specs/0190, THK-2: reasoning comes apart from the text on every route,
+/// also the part read after its tokens were counted, and a stop string ends
+/// the text alone.
+#[tokio::test]
+async fn reasoning_read_late_reaches_every_route_apart_from_the_text() {
+    let site = Site::prepare(true, |_| {});
+    let answer = vec!["reasoning:two}", "", "late: and two", "It is", " 4."];
+    let engine = StubEngine::writing_calls(answer, StubEnding::Done);
+    let running = Running::start(&site, engine).await;
+    for route in [
+        "/v1/chat/completions",
+        "/v1/messages",
+        "/api/chat",
+        "/api/generate",
+    ] {
+        let mut body = tool_body(route, false);
+        let fields = body.as_object_mut().unwrap();
+        fields.remove("tools");
+        if route == "/api/generate" {
+            fields.remove("messages");
+            fields.insert("prompt".to_string(), serde_json::json!("Two and two?"));
+        }
+        let mut client = running.connect().await;
+        let (status, whole) = client.json("POST", route, None, Some(body.clone())).await;
+        assert_eq!(status, 200, "{route}: {whole}");
+        let reasoning = texts_under(&whole, &["reasoning_content", "thinking"]);
+        assert_eq!(reasoning, "two} and two", "{route}: {whole}");
+        let text = texts_under(&whole, &["content", "text", "response"]);
+        assert_eq!(text, "It is 4.", "{route}: {whole}");
+
+        body["stream"] = serde_json::json!(true);
+        let (status, _, bytes) = client.send("POST", route, None, Some(body)).await;
+        assert_eq!(status, 200, "{route}");
+        let objects = serde_json::Value::Array(streamed_objects(&bytes));
+        let reasoning = texts_under(&objects, &["reasoning_content", "thinking"]);
+        assert_eq!(reasoning, "two} and two", "{route}: {objects}");
+        let text = texts_under(&objects, &["content", "text", "response"]);
+        assert_eq!(text, "It is 4.", "{route}: {objects}");
+    }
+}
 
 /// specs/0170 TCL-4 and TCL-5: a model that writes calls in its own format
 /// has its text sent as it comes and its call whole, on every route, with a
