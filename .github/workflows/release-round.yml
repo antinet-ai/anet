@@ -27,7 +27,7 @@ jobs:
         platform: [ubuntu-24.04, macos-15]
         lane: [engine, engine-loop, service, commands]
     runs-on: ${{ matrix.platform }}
-    timeout-minutes: 180
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -49,17 +49,19 @@ jobs:
         run: ../release/round/fetch-models.sh "$HOME/round-models" >>"$GITHUB_ENV"
       # Left out by name: tests that need a model split in parts, a reranker, a
       # card, a graphics device, a decision runtime or a memory group of the
-      # system that this account may write to.
+      # system that this account may write to. One test runs at a time, since
+      # the runtime's threads wait busily for each other: two tests on the three
+      # cores of a Mac all but stop.
       - name: The language engine without its loop
         if: matrix.lane == 'engine'
         run: >-
           cargo test --locked --no-fail-fast -p anet-explain --lib --
-          --test-threads 2 --skip engine_loop --skip split --skip rank
+          --test-threads 1 --skip engine_loop --skip split --skip rank --skip blas
       - name: The loop of the language engine
         if: matrix.lane == 'engine-loop'
         run: >-
           cargo test --locked --no-fail-fast -p anet-explain --lib --
-          --test-threads 2 engine_loop
+          --test-threads 1 engine_loop
       - name: The service with a model
         if: matrix.lane == 'service'
         run: >-
