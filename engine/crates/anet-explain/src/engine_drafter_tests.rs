@@ -221,6 +221,9 @@ fn a_cut_the_model_refuses_ends_that_answer_and_no_other() {
         0,
     )
     .expect("a context without snapshots");
+    // The new context measures its steps, and on a slow machine the engine
+    // would find drafting not worth its time and never draft.
+    engine.thread.context.take_steps_to_last(1.0);
     let mut engine = engine.with_drafter(&script);
     let (first, second) = two_answers(&mut engine);
 
