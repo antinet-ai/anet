@@ -6,7 +6,11 @@ rust-version = "1.95"
 license = "Apache-2.0"
 repository = "https://github.com/antinet-ai/anet"
 readme = "README.md"
-description = "The Rust SDK of the local anet service: chat, embeddings, the decision loop and typed decisions over its socket or pipe"
+description = "Rust SDK for local AI agents: chat, tool calls, embeddings, reranking and answers from your files, on open weight LLMs"
+homepage = "https://antinet.co"
+documentation = "https://docs.rs/antinet"
+keywords = ["llm", "ai", "agents", "inference", "local-llm"]
+categories = ["artificial-intelligence", "api-bindings", "asynchronous"]
 
 [dependencies]
 bytes = "1.10.1"

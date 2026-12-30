@@ -1,11 +1,36 @@
 [project]
 name = "antinet"
 version = "0.1.0"
-description = "The local Antinet service from Python: the OpenAI SDK and LangChain over its socket or pipe, the decision loop and typed decisions"
+description = "Python SDK for local AI agents: chat, tool calls, embeddings, reranking and answers from your files, on open weight LLMs. Works with the OpenAI SDK and LangChain."
+readme = "README.md"
+keywords = ["llm", "local-llm", "local-ai", "ai", "ai-agents", "agents", "inference", "inference-engine", "openai", "openai-compatible", "langchain", "tool-calling", "embeddings", "rerank", "rag", "gguf", "open-weights", "self-hosted", "ollama-alternative", "chatbot"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = ["httpx>=0.28.1,<0.29"]
+
+[project.urls]
+Homepage = "https://antinet.co"
+Documentation = "https://antinet.co/docs"
+Repository = "https://github.com/antinet-ai/anet"
+Issues = "https://github.com/antinet-ai/anet/issues"
 
 [project.optional-dependencies]
 openai = ["openai>=3.51,<4"]

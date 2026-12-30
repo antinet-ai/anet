@@ -1,7 +1,34 @@
 {
   "name": "antinet",
   "version": "0.1.0",
-  "description": "The local Antinet service from Node: the OpenAI client and LangChain.js over its socket or pipe, the decision loop and typed decisions",
+  "description": "Node.js and TypeScript SDK for local AI agents: chat, tool calls, embeddings, reranking and answers from your files, on open weight LLMs. Works with the OpenAI client and LangChain.js.",
+  "keywords": [
+    "llm",
+    "local-llm",
+    "local-ai",
+    "ai",
+    "ai-agents",
+    "agents",
+    "inference",
+    "inference-engine",
+    "openai",
+    "openai-compatible",
+    "langchain",
+    "tool-calling",
+    "embeddings",
+    "rerank",
+    "rag",
+    "gguf",
+    "open-weights",
+    "self-hosted",
+    "ollama-alternative",
+    "chatbot",
+    "typescript"
+  ],
+  "homepage": "https://antinet.co/docs",
+  "bugs": {
+    "url": "https://github.com/antinet-ai/anet/issues"
+  },
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
