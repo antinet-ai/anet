@@ -134,6 +134,21 @@ cp "$work/carried/evil.tar.gz" "$archive"
 sign "$archive"
 refused "an archive with a second top-level entry" "$work/install.sh" --archive "$archive"
 grep -q "does not hold only" "$work/out" || { cat "$work/out" >&2; fail "the layout refusal does not say why"; }
+
+# So is one whose path leaves its folder by "..", however long the list after
+# it: a check that stops reading at the first match must not count as passed.
+python3 - "$name" "$archive" <<'ARCHIVE'
+import sys, tarfile
+folder, archive = sys.argv[1:]
+with tarfile.open(archive, "w:gz") as made:
+    made.addfile(tarfile.TarInfo(f"{folder}/../../escape"))
+    for number in range(20000):
+        made.addfile(tarfile.TarInfo(f"{folder}/a-file-with-a-long-name-{number}"))
+ARCHIVE
+(cd "$work/carried" && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi >"$name.tar.gz.sha256")
+sign "$archive"
+refused "an archive with a path that leaves its folder" "$work/install.sh" --archive "$archive"
+grep -q "holds a path outside its folder" "$work/out" || fail "the refusal of a path outside the folder does not say why"
 cp "$source_archive" "$archive"
 cp "$source_archive.sha256" "$archive.sha256"
 sign "$archive"

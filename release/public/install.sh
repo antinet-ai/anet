@@ -209,7 +209,9 @@ sha256_of() {
 # The engine loads these at start; a missing one would only show as a
 # service that does not start.
 library_is_installed() {
-    if command -v ldconfig >/dev/null && ldconfig -p 2>/dev/null | grep -q "$1"; then return 0; fi
+    local known=""
+    if command -v ldconfig >/dev/null; then known="$(ldconfig -p 2>/dev/null)" || known=""; fi
+    [[ "$known" != *"$1"* ]] || return 0
     for folder in /lib /lib64 /usr/lib /usr/lib64 /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu; do
         [ -e "$folder/$1" ] && return 0
     done
@@ -314,9 +316,12 @@ elif [ "$check_provenance" = no ]; then
 fi
 
 # The archive must hold exactly one folder of plain relative paths.
-top_level="$(tar -tzf "$work/$file_name" | cut -d/ -f1 | sort -u)"
+# The list is read whole first: `grep -q` stops at the first match, which ends
+# tar with an error, and with pipefail the match would then count as none.
+paths="$(tar -tzf "$work/$file_name")" || fail "$file_name cannot be read"
+top_level="$(cut -d/ -f1 <<<"$paths" | sort -u)"
 [ "$top_level" = "anet-$release-$name_tail" ] || fail "$file_name does not hold only anet-$release-$name_tail/"
-tar -tzf "$work/$file_name" | grep -qE '(^/|(^|/)\.\.(/|$))' && fail "$file_name holds a path outside its folder"
+if grep -qE '(^/|(^|/)\.\.(/|$))' <<<"$paths"; then fail "$file_name holds a path outside its folder"; fi
 tar -C "$work" -xzf "$work/$file_name"
 folder="$work/anet-$release-$name_tail"
 
