@@ -14,13 +14,11 @@
   <p> Run &amp; serve open weight and ML models safely on CPUs, GPUs, NPUs, accelerator cards and microcontrollers.</p>
 </div>
 
-<h2 align="center">get started on Linux and Mac</h2>
+<h2 align="center">get started on linux and mac</h2>
 
 ```bash
 curl -fsSL https://antinet.co/install.sh | bash
 ```
-
-For Linux on x86-64 with glibc 2.34 or later (Ubuntu 22.04, Debian 12, RHEL 9) and for Macs with Apple chips and macOS 15 or later.
 
 ```bash
 anet pull qwen3:4b
