@@ -48,7 +48,8 @@ jobs:
       - name: Fetch the test models
         run: ../release/round/fetch-models.sh "$HOME/round-models" >>"$GITHUB_ENV"
       # Left out by name: tests that need a model split in parts, a reranker, a
-      # card, a graphics device or a decision runtime.
+      # card, a graphics device, a decision runtime or a memory group of the
+      # system that this account may write to.
       - name: The language engine without its loop
         if: matrix.lane == 'engine'
         run: >-
@@ -67,7 +68,7 @@ jobs:
           --test connected_answers --test connected_limits --test embeddings
           --test leaving_callers --test local_api --test model --test reasoning
           --test service --test worker
-          -- --test-threads 1 --skip split --skip parts
+          -- --test-threads 1 --skip split --skip parts --skip under_the_cgroup
       - name: The commands and the crates that need no model
         if: matrix.lane == 'commands'
         run: |

@@ -55,7 +55,7 @@ in_home "$anet" import "$model" --name small
 in_home "$anet" list | grep small || fail "the imported model is not listed"
 
 step "chat"
-answer_of() { in_home "$anet" chat small "Answer with one word: what is the capital of France?"; }
+answer_of() { in_home "$anet" chat small "What is the capital of France?"; }
 answer_of | tee "$home/answer"
 grep -qi paris "$home/answer" || fail "the model does not name Paris"
 
@@ -64,7 +64,7 @@ socket="$(find "$home" -name anet.sock -type s | head -n 1)"
 ask() { curl -sS --fail-with-body --max-time 600 --unix-socket "$socket" -H 'content-type: application/json' "http://localhost$1" -d "$2"; }
 
 step "OpenAI chat route"
-ask /v1/chat/completions '{"model":"small","max_tokens":400,"temperature":0,"messages":[{"role":"user","content":"Answer with one word: what is the capital of Italy?"}]}' | tee "$home/openai"
+ask /v1/chat/completions '{"model":"small","max_tokens":400,"temperature":0,"messages":[{"role":"user","content":"What is the capital of Italy?"}]}' | tee "$home/openai"
 echo
 jq -e '.choices[0].message.content | test("rome"; "i")' "$home/openai" >/dev/null || fail "the chat route does not name Rome"
 

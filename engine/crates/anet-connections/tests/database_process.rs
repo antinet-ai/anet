@@ -312,8 +312,11 @@ fn the_process_that_reads_a_table_opens_no_file() {
         assert_eq!(call.join().unwrap(), Err(CallError::Stopped));
         assert!(!open.is_empty());
         for file in &open {
+            // GitHub's Macs hand their programs open control channels of the
+            // kernel, which are no files; the reader opens none itself.
             let is_expected = file == "/dev/null"
                 || file.starts_with("pipe:")
+                || file.starts_with("[ctl com.apple.")
                 || file.starts_with("->0x")
                 || file.is_empty();
             assert!(is_expected, "{open:?}");
