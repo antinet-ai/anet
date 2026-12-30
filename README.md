@@ -14,7 +14,7 @@
   <p> Run &amp; serve open weight and ML models safely on CPUs, GPUs, NPUs, accelerator cards and microcontrollers.</p>
 </div>
 
-<h2 align="center">get started on Linux</h2>
+<h2 align="center">get started on Linux and Mac</h2>
 
 ```bash
 curl -fsSL https://antinet.co/install.sh | bash

@@ -73,6 +73,9 @@ jobs:
           - platform: linux-x86_64
             runner: ubuntu-24.04
             build_image_base: quay.io/pypa/manylinux_2_34_x86_64@sha256:eaf34dc7cfdff5db7109a92c87b4f797b8bbd1f9ed8da48c02c4025b6ea76650
+          # The oldest macOS the releases are for (specs/0181 OPR-14).
+          - platform: macos-aarch64
+            runner: macos-15
     runs-on: ${{ matrix.runner }}
     env:
       NUMBER: ${{ needs.prepare.outputs.number }}
@@ -81,7 +84,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        if: runner.os == 'macOS'
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Build the Linux build image (glibc 2.34)
+        if: runner.os == 'Linux'
         run: |
           docker build --build-arg BASE="${{ matrix.build_image_base }}" --build-arg RUST_TOOLCHAIN="$RUST_TOOLCHAIN" \
             -t anet-release-build release/linux-build
@@ -93,7 +101,13 @@ jobs:
           key_directory="$RUNNER_TEMP/release-key"
           (umask 077 && mkdir "$key_directory" && printf '%s' "$RELEASE_SIGNING_KEY" >"$key_directory/signing-key.json")
           cp release/public-key.json "$key_directory/public-key.json"
+      - name: Build and sign the release on macOS
+        if: runner.os == 'macOS'
+        run: |
+          engine/scripts/release.sh --version "$NUMBER" --key "$RUNNER_TEMP/release-key" \
+            --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --out "$RUNNER_TEMP/out/$NAME"
       - name: Build and sign the release in the Linux build image
+        if: runner.os == 'Linux'
         run: |
           mkdir -p "$RUNNER_TEMP/out"
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
@@ -102,6 +116,7 @@ jobs:
             engine/scripts/release.sh --version "$NUMBER" --key /release-key \
               --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --out "/out/$NAME"
       - name: The Linux release needs glibc 2.34 at most and starts there
+        if: runner.os == 'Linux'
         run: |
           docker run --rm -v "$RUNNER_TEMP/out:/out:ro" -v "$GITHUB_WORKSPACE/release/linux-build:/check:ro" \
             anet-release-build /check/check-glibc.sh "/out/$NAME" 2.34
@@ -111,9 +126,13 @@ jobs:
       - id: check
         name: The release verifies against the key compiled into it
         run: |
-          # The release runs in the build image, which has the libraries it
-          # needs (libgomp, libvulkan); the runner may not.
-          printed="$(docker run --rm -v "$RUNNER_TEMP/out:/out:ro" anet-release-build "/out/$NAME/anet" version)"
+          # On Linux the release runs in the build image, which has the
+          # libraries it needs (libgomp, libvulkan); the runner may not.
+          if [ "$RUNNER_OS" = Linux ]; then
+            printed="$(docker run --rm -v "$RUNNER_TEMP/out:/out:ro" anet-release-build "/out/$NAME/anet" version)"
+          else
+            printed="$("$RUNNER_TEMP/out/$NAME/anet" version)"
+          fi
           echo "$printed"
           echo "$printed" | grep -qx "release $NUMBER (.*)" || { echo "::error::the release does not verify as release $NUMBER"; exit 1; }
           release_key="$(echo "$printed" | sed -n 's/^release key //p')"
@@ -253,7 +272,7 @@ jobs:
               -s "$archive.sig" <"$archive" >/dev/null
           done
           rm "$installer_key_file"
-          for platform in linux-x86_64; do
+          for platform in linux-x86_64 macos-aarch64; do
             name="anet-$NUMBER-$platform.tar.gz"
             for archive in "$name" "anet-sign-$NUMBER-$platform.tar.gz"; do
               for file in "$archive" "$archive.sha256" "$archive.sigstore.json"; do

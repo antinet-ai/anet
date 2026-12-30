@@ -2,23 +2,23 @@
 
 ## Install for yourself
 
-Releases are previews, for Linux on x86-64 with glibc 2.34 or later (RHEL 9, Debian 12, Ubuntu 22.04 and later). One command installs anet for your account, with no administrator rights:
+Releases are previews, for Linux on x86-64 with glibc 2.34 or later (RHEL 9, Debian 12, Ubuntu 22.04 and later) and for Macs with Apple chips and macOS 15 or later. One command installs anet for your account, with no administrator rights:
 
 ```bash
 curl -fsSL https://antinet.co/install.sh | bash
 ```
 
-The address leads to `install.sh` on the newest release page of https://github.com/antinet-ai/anet, `https://github.com/antinet-ai/anet/releases/latest/download/install.sh`, which works in its place. It needs `libgomp.so.1` and `libvulkan.so.1` (Debian and Ubuntu: `libgomp1 libvulkan1`), and names them when they are missing. It checks the release's SHA-256 and its Ed25519 signature by Antinet's release workflow, with the `ssh-keygen` the system already has, before anything is installed.
+The address leads to `install.sh` on the newest release page of https://github.com/antinet-ai/anet, `https://github.com/antinet-ai/anet/releases/latest/download/install.sh`, which works in its place. On Linux it needs `libgomp.so.1` and `libvulkan.so.1` (Debian and Ubuntu: `libgomp1 libvulkan1`), and names them when they are missing; a Mac needs nothing more. It checks the release's SHA-256 and its Ed25519 signature by Antinet's release workflow, with the `ssh-keygen` the system already has, before anything is installed.
 
 So that your shell finds `anet`, which is linked into `~/.local/bin`, the installer adds one line to the shell's start-up file and says which file it was:
 
 | Shell | File |
 |---|---|
-| bash | `~/.bashrc` |
+| bash | `~/.bashrc`; on a Mac the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists |
 | zsh | `.zshrc` in `$ZDOTDIR`, or in your home folder |
 | fish | `fish/conf.d/anet.fish` in `$XDG_CONFIG_HOME`, or in `~/.config` |
 
-To take it out again, delete the line that names `.local/bin` (for fish, delete `anet.fish`). When you type the install in a terminal, it ends by opening a new shell in the same window, where `anet` works at once; `exit` goes back to the old one. A script that runs the installer gets no new shell, and the installer prints the line that makes `anet` found there. When `~/.local/bin` is already on your `PATH`, neither happens. To have no file changed and no shell opened:
+To take it out again, delete the line that names `.local/bin` (for fish, delete `anet.fish`). When you type the install in a terminal on Linux, it ends by opening a new shell in the same window, where `anet` works at once; `exit` goes back to the old one. On a Mac, and in a script that runs the installer, no new shell opens, and the installer prints the line that makes `anet` found there. When `~/.local/bin` is already on your `PATH`, neither happens. To have no file changed and no shell opened:
 
 ```bash
 curl -fsSL https://antinet.co/install.sh | bash -s -- --no-shell-changes
@@ -82,17 +82,17 @@ cosign verify-blob anet-<n>-linux-x86_64.tar.gz --bundle anet-<n>-linux-x86_64.t
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-The notes of each release give its source commit and its release key. An installed engine accepts updates signed with that key only, and never an older release. Every release folder holds `LICENSES.txt`, with the licence of all the code in it, and `sbom.cdx.json`, its signed bill of materials.
+On a Mac write `macos-aarch64` in place of `linux-x86_64`, and `shasum -a 256 -c` in place of `sha256sum -c`. The notes of each release give its source commit and its release key. An installed engine accepts updates signed with that key only, and never an older release. Every release folder holds `LICENSES.txt`, with the licence of all the code in it, and `sbom.cdx.json`, its signed bill of materials.
 
 ## Install with no network
 
 On a connected machine, download the archive, its `.sha256`, `.sig` and `.sigstore.json` files and `install.sh` from the release page. Carry them in, then:
 
 ```bash
-bash install.sh --archive anet-<n>-linux-x86_64.tar.gz
+bash install.sh --archive anet-<n>-<linux-x86_64|macos-aarch64>.tar.gz
 ```
 
-An enterprise install also checks the Sigstore signature, which needs `cosign` on the machine and Sigstore's trusted root carried in. Save the root on the connected machine:
+An enterprise install, which exists on Linux only, also checks the Sigstore signature, which needs `cosign` on the machine and Sigstore's trusted root carried in. Save the root on the connected machine:
 
 ```bash
 cosign initialize && cp ~/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json .
@@ -104,6 +104,8 @@ bash install.sh --enterprise --archive anet-<n>-linux-x86_64.tar.gz --bundle ane
 
 ## Signed models on the release page
 
+These are for Linux on x86-64.
+
 `anet-models-<n>-inference-runtime-linux-x86_64.tar.gz` is the OpenVINO runtime decision models run on, which needs glibc 2.35 or later, and `anet-models-<n>-sensor-pattern.tar.gz` is a scorer for sensor patterns. Both are signed with the models key, `antinet-models-key.json` on the same page, and are checked by hand as an archive is. A site trusts them only when it names the key; then an engineer imports each one into the running service:
 
 ```bash
@@ -114,7 +116,7 @@ anet serve --vendor-keys antinet-models-key.json=inference-runtime,sensor-patter
 tar -xzf anet-models-<n>-sensor-pattern.tar.gz && anet import anet-models-<n>-sensor-pattern --as <engineer>
 ```
 
-`anet-sign-<n>-linux-x86_64.tar.gz` holds `anet-sign`, for signing your own models.
+`anet-sign-<n>-<platform>.tar.gz` holds `anet-sign`, for signing your own models.
 
 ## Build
 

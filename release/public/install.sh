@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Installs a signed anet preview release on Linux x86-64 (specs/0079 PUB-7,
-# PUB-12, PUB-17; specs/0147 TWI-9; specs/0181 OPR-8; specs/0187).
+# Installs a signed anet preview release on Linux x86-64 or on a Mac with an
+# Apple chip (specs/0079 PUB-7, PUB-12, PUB-17; specs/0147 TWI-9; specs/0181
+# OPR-13, OPR-14; specs/0187).
 #
 #   install.sh [--release <n>] [--enterprise] [--no-provenance] [--no-shell-changes]
-#   install.sh --archive <anet-<n>-linux-x86_64.tar.gz> [--bundle <its .sigstore.json> --trusted-root <file>]
+#   install.sh --archive <anet-<n>-<linux-x86_64|macos-aarch64>.tar.gz> [--bundle <its .sigstore.json> --trusted-root <file>]
 #
 # By default anet is installed for this account, with no administrator
 # rights: `anet pull <model>` then sets up a personal site and starts it. So
@@ -62,7 +63,18 @@ find_start_up_file() {
     path_line="$posix_path_line" start_up_line="$posix_start_up_line" start_up_file="$HOME/.profile"
     [[ "${SHELL:-}" = /* ]] && [ -f "$SHELL" ] && [ -x "$SHELL" ] || return 1
     case "${SHELL##*/}" in
-        bash) start_up_file="$HOME/.bashrc" ;;
+        bash)
+            start_up_file="$HOME/.bashrc"
+            if [ "$platform" = macos-aarch64 ]; then
+                # Terminal on a Mac opens login shells, and bash reads only
+                # the first of these files there.
+                start_up_file="$HOME/.bash_profile"
+                local file
+                for file in .bash_profile .bash_login .profile; do
+                    if [ -e "$HOME/$file" ]; then start_up_file="$HOME/$file"; break; fi
+                done
+            fi
+            ;;
         zsh)
             # ZDOTDIR is often set in ~/.zshenv without being exported, so
             # only zsh knows it. What ~/.zshenv prints comes before the answer.
@@ -149,9 +161,14 @@ within_memory_limits() {
 # engine takes of 16 GiB (specs/0161), and a machine sold with 24 GB reports
 # a little less.
 suggested_model() {
-    local pages page_bytes
-    pages="$(getconf _PHYS_PAGES)" page_bytes="$(getconf PAGE_SIZE)"
-    if [ "$(within_memory_limits $((pages * page_bytes)))" -ge $((22 * 1024 * 1024 * 1024)) ]; then echo gpt-oss:20b; else echo qwen3:4b; fi
+    local memory pages page_bytes
+    if [ "$platform" = macos-aarch64 ]; then
+        memory="$(sysctl -n hw.memsize)"
+    else
+        pages="$(getconf _PHYS_PAGES)" page_bytes="$(getconf PAGE_SIZE)"
+        memory="$(within_memory_limits $((pages * page_bytes)))"
+    fi
+    if [ "$memory" -ge $((22 * 1024 * 1024 * 1024)) ]; then echo gpt-oss:20b; else echo qwen3:4b; fi
 }
 
 release="" archive="" bundle="" trusted_root="" check_provenance=yes variant="" enterprise=no shell_changes=yes opens_shell=no
@@ -175,12 +192,13 @@ done
 
 case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) platform=linux-x86_64 ;;
-    *) fail "there is no anet release for $(uname -s) $(uname -m); there is one for Linux x86-64" ;;
+    Darwin-arm64) platform=macos-aarch64 ;;
+    *) fail "there is no anet release for $(uname -s) $(uname -m); there is one for Linux x86-64 and one for Macs with Apple chips" ;;
 esac
 
 case "$platform:$variant" in
     *:) variant_suffix="" ;;
-    *) fail "there is no $variant release; there is one for Linux x86-64, without variants" ;;
+    *) fail "there is no $variant release; there is one for Linux x86-64 and one for Macs with Apple chips, without variants" ;;
 esac
 name_tail="$platform$variant_suffix"
 
@@ -209,6 +227,12 @@ if [ "${platform%%-*}" = linux ]; then
         library_is_installed libcuda.so.1 || missing="$missing libcuda.so.1 (NVIDIA's driver, or JetPack on a Jetson)"
     fi
     [ -z "$missing" ] || fail "install these libraries first:$missing"
+fi
+
+if [ "$platform" = macos-aarch64 ]; then
+    [ "$enterprise" = no ] || fail "--enterprise installs the system service, which exists on Linux only"
+    macos="$(sw_vers -productVersion)"
+    [ "${macos%%.*}" -ge 15 ] || fail "this Mac has macOS $macos; the releases need macOS 15 or later"
 fi
 
 work="$(mktemp -d)"
@@ -303,8 +327,7 @@ printf '%s\n' "$printed" | grep -qx "release $release (.*)" || fail "the folder 
 printf '%s\n' "$printed" | grep -qxF "release key $pinned_release_key" ||
     fail "the release carries another release key than the one this script pins: $printed"
 
-if [ "$platform" = macos-aarch64 ] || [ "$enterprise" = no ]; then
-    [ "$enterprise" = no ] || fail "--enterprise installs the system service, which exists on Linux only"
+if [ "$enterprise" = no ]; then
     releases="$HOME/.local/share/anet/releases"
     mkdir -p "$releases" "$HOME/.local/bin"
     if [ -e "$releases/$release" ]; then

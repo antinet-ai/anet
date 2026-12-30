@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Checks install.sh (specs/0079 PUB-7, PUB-12, PUB-17; specs/0147 TWI-9; specs/0181 OPR-8;
-# specs/0187)
+# Checks install.sh (specs/0079 PUB-7, PUB-12, PUB-17; specs/0147 TWI-9; specs/0181 OPR-13,
+# OPR-14; specs/0187)
 # against a real signed release archive for this machine, in a throwaway
 # home folder, with a throwaway installer signing key:
 #
@@ -18,6 +18,12 @@ here="$(cd "$(dirname "$0")" && pwd)"
 source_archive="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 name="$(basename "$source_archive" .tar.gz)"
 number="$(printf '%s' "$name" | cut -d- -f2)"
+
+case "$(uname -s)" in
+    # The file bash reads in a new terminal.
+    Darwin) is_mac=yes start_up_name=.bash_profile ;;
+    *) is_mac=no start_up_name=.bashrc ;;
+esac
 
 work="$(mktemp -d)"
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
@@ -51,7 +57,7 @@ refused() {
         fail "$reason was installed"
     fi
     [ ! -e "$work/home-refused/.local/share/anet" ] || fail "$reason left an install behind"
-    [ ! -e "$work/home-refused/.bashrc" ] || fail "$reason changed a start-up file"
+    [ ! -e "$work/home-refused/$start_up_name" ] || fail "$reason changed a start-up file"
 }
 mkdir "$work/home-refused"
 
@@ -59,28 +65,35 @@ mkdir "$work/home-refused"
 refused "an install from an unstamped script" "$here/install.sh" --archive "$archive" --no-provenance
 grep -q "carries no release keys" "$work/out" || fail "the unstamped refusal does not say why"
 
-# Another platform and a variant are refused before any download, naming the
-# platform there is a release for.
+# Another platform, a variant, an older macOS and an enterprise install on a
+# Mac are refused before any download, saying what there is.
 mkdir "$work/bin"
 printf '#!/bin/sh\ntouch "%s"\nexit 1\n' "$work/downloaded" >"$work/bin/curl"
 printf '#!/bin/sh\n[ "$1" = -s ] && echo "$TEST_SYSTEM" || echo "$TEST_MACHINE"\n' >"$work/bin/uname"
-chmod 755 "$work/bin/curl" "$work/bin/uname"
+printf '#!/bin/sh\necho "$TEST_MACOS"\n' >"$work/bin/sw_vers"
+chmod 755 "$work/bin/curl" "$work/bin/uname" "$work/bin/sw_vers"
 refused_before_download() {
-    local system="$1" machine="$2"
-    shift 2
-    TEST_SYSTEM="$system" TEST_MACHINE="$machine" PATH="$work/bin:$PATH" \
+    local reason="$1" system="$2" machine="$3"
+    shift 3
+    TEST_MACOS="${test_macos-15.6}" TEST_SYSTEM="$system" TEST_MACHINE="$machine" PATH="$work/bin:$PATH" \
         refused "an install for $system $machine $*" "$work/install.sh" "$@"
     [ ! -e "$work/downloaded" ] || fail "the install for $system $machine $* tried a download"
-    grep -q "there is one for Linux x86-64" "$work/out" || fail "the refusal for $system $machine $* names no platform"
+    grep -q "$reason" "$work/out" || fail "the refusal for $system $machine $* does not say why"
 }
-refused_before_download Linux aarch64
-refused_before_download Darwin arm64
-refused_before_download Linux x86_64 --variant cuda
-refused_before_download Linux aarch64 --variant cuda-jetpack6
+platforms="there is one for Linux x86-64 and one for Macs with Apple chips"
+refused_before_download "$platforms" Linux aarch64
+refused_before_download "$platforms" Darwin x86_64
+refused_before_download "$platforms" Linux x86_64 --variant cuda
+refused_before_download "$platforms" Darwin arm64 --variant cuda
+refused_before_download "$platforms" Linux aarch64 --variant cuda-jetpack6
+test_macos=14.8.1 refused_before_download "need macOS 15 or later" Darwin arm64
+refused_before_download "exists on Linux only" Darwin arm64 --enterprise
 
 # An enterprise install offline needs the Sigstore bundle and the root.
-refused "an offline enterprise install without its bundle" "$work/install.sh" --archive "$archive" --enterprise
-grep -q -- "--bundle\|cosign" "$work/out" || fail "the missing bundle is not named"
+if [ "$is_mac" = no ]; then
+    refused "an offline enterprise install without its bundle" "$work/install.sh" --archive "$archive" --enterprise
+    grep -q -- "--bundle\|cosign" "$work/out" || fail "the missing bundle is not named"
+fi
 
 # An archive that is not the one the release workflow signed is refused,
 # whatever its checksum says.
@@ -183,21 +196,24 @@ begin_case() {
     { run "$work/case-$case_name" "$work/install.sh" --archive "$archive" "$@" >"$work/case-$case_name.out" 2>&1 &&
         touch "$work/case-$case_name.passed"; } &
 }
-for case_name in content no-newline link read-only empty-shell dash missing-shell option memory-16 memory-24 limit-own limit-parent; do
+limit_cases="limit-own limit-parent"
+[ "$is_mac" = no ] || limit_cases=""
+for case_name in content no-newline link read-only empty-shell dash missing-shell option memory-16 memory-24 $limit_cases; do
     mkdir "$work/case-$case_name"
 done
-printf 'alias ll="ls -l"\n' >"$work/case-content/.bashrc"
-printf 'alias ll="ls -l"' >"$work/case-no-newline/.bashrc"
+printf 'alias ll="ls -l"\n' >"$work/case-content/$start_up_name"
+printf 'alias ll="ls -l"' >"$work/case-no-newline/$start_up_name"
 printf 'alias ll="ls -l"\n' >"$work/case-link/kept-elsewhere"
-ln -s kept-elsewhere "$work/case-link/.bashrc"
-printf 'alias ll="ls -l"\n' >"$work/case-read-only/.bashrc"
-chmod 444 "$work/case-read-only/.bashrc"
+ln -s kept-elsewhere "$work/case-link/$start_up_name"
+printf 'alias ll="ls -l"\n' >"$work/case-read-only/$start_up_name"
+chmod 444 "$work/case-read-only/$start_up_name"
 
 # Reports the memory of a machine sold with 16 or 24 GB, less what its
 # firmware keeps.
 mkdir "$work/bin-memory"
 printf '#!/bin/sh\n[ "$1" = _PHYS_PAGES ] && echo "$TEST_PAGES" || exec "%s" "$@"\n' "$(command -v getconf)" >"$work/bin-memory/getconf"
-chmod 755 "$work/bin-memory/getconf"
+printf '#!/bin/sh\n[ "$2" = hw.memsize ] && echo $((TEST_PAGES * TEST_PAGE_BYTES)) || exec "%s" "$@"\n' "$(command -v sysctl || echo false)" >"$work/bin-memory/sysctl"
+chmod 755 "$work/bin-memory/getconf" "$work/bin-memory/sysctl"
 # Reports the limits of a made-up cgroup, never those of the machine that
 # runs this test: $TEST_OWN_LIMIT on the installer's own group, and
 # $TEST_PARENT_LIMIT on the group above it.
@@ -213,6 +229,7 @@ esac
 EOF
 chmod 755 "$work/bin-memory/cat"
 page_bytes="$(getconf PAGE_SIZE)"
+export TEST_PAGE_BYTES="$page_bytes"
 
 begin_case content
 begin_case no-newline
@@ -224,8 +241,10 @@ test_shell=/no/such/bash begin_case missing-shell
 begin_case option --no-shell-changes
 TEST_PAGES=$((15600 * 1048576 / page_bytes)) PATH="$work/bin-memory:$PATH" begin_case memory-16
 TEST_PAGES=$((23600 * 1048576 / page_bytes)) PATH="$work/bin-memory:$PATH" begin_case memory-24
-TEST_OWN_LIMIT=$((9 << 30)) TEST_PAGES=$((23600 * 1048576 / page_bytes)) PATH="$work/bin-memory:$PATH" begin_case limit-own
-TEST_PARENT_LIMIT=$((9 << 30)) TEST_PAGES=$((23600 * 1048576 / page_bytes)) PATH="$work/bin-memory:$PATH" begin_case limit-parent
+if [ "$is_mac" = no ]; then
+    TEST_OWN_LIMIT=$((9 << 30)) TEST_PAGES=$((23600 * 1048576 / page_bytes)) PATH="$work/bin-memory:$PATH" begin_case limit-own
+    TEST_PARENT_LIMIT=$((9 << 30)) TEST_PAGES=$((23600 * 1048576 / page_bytes)) PATH="$work/bin-memory:$PATH" begin_case limit-parent
+fi
 wait
 for case_folder in "$work"/case-*/; do
     case_name="$(basename "$case_folder")"
@@ -237,10 +256,10 @@ done
 # The line comes after every byte that was in the file, and a link stays one.
 printf 'alias ll="ls -l"\n%s\n' "$start_up_line" >"$work/expected"
 for case_name in content no-newline link; do
-    cmp "$work/expected" "$work/case-$case_name/.bashrc" || fail "$case_name: the start-up file is not the old one and the line"
-    grep -qF "added one line to $work/case-$case_name/.bashrc" "$work/case-$case_name.out" || fail "$case_name: the changed file is not named"
+    cmp "$work/expected" "$work/case-$case_name/$start_up_name" || fail "$case_name: the start-up file is not the old one and the line"
+    grep -qF "added one line to $work/case-$case_name/$start_up_name" "$work/case-$case_name.out" || fail "$case_name: the changed file is not named"
 done
-[ -L "$work/case-link/.bashrc" ] || fail "a start-up file that was a link is one no longer"
+[ -L "$work/case-link/$start_up_name" ] || fail "a start-up file that was a link is one no longer"
 
 # Where no file may or can be changed, none is, and both lines are printed.
 unchanged() {
@@ -248,17 +267,17 @@ unchanged() {
     grep -qF "add this line to $work/case-$case_name/$named_file: $start_up_line" "$work/case-$case_name.out" ||
         fail "$case_name: the line for new terminals is not printed"
     # An emulated x86-64 machine keeps a cache of its own in .cache.
-    [ -z "$(find "$work/case-$case_name" -mindepth 1 -maxdepth 1 ! -name .local ! -name .bashrc ! -name .cache)" ] ||
+    [ -z "$(find "$work/case-$case_name" -mindepth 1 -maxdepth 1 ! -name .local ! -name "$start_up_name" ! -name .cache)" ] ||
         fail "$case_name: the install made another file in the home folder"
 }
-unchanged read-only .bashrc
-[ "$(cat "$work/case-read-only/.bashrc")" = 'alias ll="ls -l"' ] || fail "a read-only start-up file was changed"
+unchanged read-only "$start_up_name"
+[ "$(cat "$work/case-read-only/$start_up_name")" = 'alias ll="ls -l"' ] || fail "a read-only start-up file was changed"
 unchanged empty-shell .profile
 unchanged dash .profile
 unchanged missing-shell .profile
-unchanged option .bashrc
+unchanged option "$start_up_name"
 for case_name in empty-shell dash missing-shell option; do
-    [ ! -e "$work/case-$case_name/.bashrc" ] || fail "$case_name: a start-up file was made"
+    [ ! -e "$work/case-$case_name/$start_up_name" ] || fail "$case_name: a start-up file was made"
 done
 
 # The last message names a model that fits the machine.
@@ -266,7 +285,7 @@ done
     fail "a machine with 16 GB is not pointed to qwen3:4b"
 [ "$(tail -n 1 "$work/case-memory-24.out" | grep -c "anet pull gpt-oss:20b, then anet chat gpt-oss:20b")" = 1 ] ||
     fail "a machine with 24 GB is not pointed to gpt-oss:20b"
-for case_name in limit-own limit-parent; do
+for case_name in $limit_cases; do
     [ "$(tail -n 1 "$work/case-$case_name.out" | grep -c "anet pull qwen3:4b, then anet chat qwen3:4b")" = 1 ] ||
         fail "$case_name: 24 GB under a limit of 9 GB is not pointed to qwen3:4b"
 done

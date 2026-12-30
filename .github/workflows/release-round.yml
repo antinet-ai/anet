@@ -1,0 +1,137 @@
+# The test round before a release (specs/0181 OPR-15), started by hand: the
+# engine's suites with small models, and a release built with a throwaway key,
+# installed and used as a new person does, on each platform a release is for.
+# It holds no release key and publishes nothing.
+name: release-round
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-round
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: "1.98.0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  suites:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu-24.04, macos-15]
+        lane: [engine, engine-loop, service, commands]
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the build tools on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends libclang-dev libvulkan-dev glslc spirv-headers
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Fetch the test models
+        run: ../release/round/fetch-models.sh "$HOME/round-models" >>"$GITHUB_ENV"
+      # Left out by name: tests that need a model split in parts, a reranker, a
+      # card, a graphics device or a decision runtime.
+      - name: The language engine without its loop
+        if: matrix.lane == 'engine'
+        run: >-
+          cargo test --locked --no-fail-fast -p anet-explain --lib --
+          --test-threads 2 --skip engine_loop --skip split --skip rank
+      - name: The loop of the language engine
+        if: matrix.lane == 'engine-loop'
+        run: >-
+          cargo test --locked --no-fail-fast -p anet-explain --lib --
+          --test-threads 2 engine_loop
+      - name: The service with a model
+        if: matrix.lane == 'service'
+        run: >-
+          cargo test --locked --no-fail-fast -p anet-serve
+          --lib --test agent_messages --test agent_responses --test completions_model
+          --test connected_answers --test connected_limits --test embeddings
+          --test leaving_callers --test local_api --test model --test reasoning
+          --test service --test worker
+          -- --test-threads 1 --skip split --skip parts
+      - name: The commands and the crates that need no model
+        if: matrix.lane == 'commands'
+        run: |
+          status=0
+          cargo test --locked --no-fail-fast -p anet-cli --bins --test cli --test everyday --test quiet \
+            --test service --test setup --test connections --test editor -- --test-threads 1 || status=1
+          cargo test --locked --no-fail-fast --workspace --exclude anet-explain --exclude anet-serve \
+            --exclude anet-cli --exclude anet-convert --exclude anet-decide --exclude anet-pipeline \
+            --exclude anet-sensors || status=1
+          exit "$status"
+
+  session:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+          - platform: macos-aarch64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Make a throwaway release key
+        run: cargo run --release --locked --manifest-path engine/Cargo.toml -p anet-sign -- keygen "$RUNNER_TEMP/round-key"
+      - name: Build two releases on macOS
+        if: runner.os == 'macOS'
+        run: |
+          for number in 901 902; do
+            engine/scripts/release.sh --version "$number" --key "$RUNNER_TEMP/round-key" \
+              --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --out "$RUNNER_TEMP/out/anet-$number-${{ matrix.platform }}"
+          done
+      - name: Build two releases in the Linux build image
+        if: runner.os == 'Linux'
+        run: |
+          base="$(sed -n 's/^ *build_image_base: //p' .github/workflows/release.yml)"
+          docker build --build-arg BASE="$base" --build-arg RUST_TOOLCHAIN="$RUST_TOOLCHAIN" -t anet-release-build release/linux-build
+          mkdir -p "$RUNNER_TEMP/out"
+          for number in 901 902; do
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_TARGET_DIR=/out/target \
+              -v "$GITHUB_WORKSPACE:/source" -v "$RUNNER_TEMP/round-key:/round-key:ro" -v "$RUNNER_TEMP/out:/out" \
+              -w /source anet-release-build \
+              engine/scripts/release.sh --version "$number" --key /round-key \
+                --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --out "/out/anet-$number-${{ matrix.platform }}"
+          done
+      - name: Install what a release needs on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libgomp1 libvulkan1
+      - name: The installer
+        run: |
+          release/public/test-install.sh "$RUNNER_TEMP/out/anet-901-${{ matrix.platform }}.tar.gz" \
+            "$RUNNER_TEMP/out/anet-902-${{ matrix.platform }}.tar.gz"
+      - name: Fetch the test models
+        run: release/round/fetch-models.sh "$HOME/round-models" >>"$GITHUB_ENV"
+      - name: A new person's first session
+        run: |
+          release/public/test-release-session.sh "$RUNNER_TEMP/out/anet-901-${{ matrix.platform }}.tar.gz" \
+            "$RUNNER_TEMP/out/anet-902-${{ matrix.platform }}.tar.gz" "$TEST_MODEL"
