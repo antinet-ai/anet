@@ -20,6 +20,8 @@
 curl -fsSL https://antinet.co/install.sh | bash
 ```
 
+For Linux on x86-64 with glibc 2.34 or later (Ubuntu 22.04, Debian 12, RHEL 9) and for Macs with Apple chips and macOS 15 or later.
+
 ```bash
 anet pull qwen3:4b
 anet chat qwen3:4b
