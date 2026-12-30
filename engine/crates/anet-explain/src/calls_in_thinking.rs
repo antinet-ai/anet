@@ -10,6 +10,7 @@ use anet_lm::model::{AddBos, LmModel};
 use anet_lm::token::LmToken;
 
 use crate::errors::ToolCallError;
+use crate::mark::tokens_as_written;
 
 /// Room for the text of any token.
 const TOKEN_BYTES: usize = 256;
@@ -84,6 +85,24 @@ impl CallWords {
             .collect()
     }
 
+    /// The first tokens of `bridge` that every start of a call has as well.
+    pub(crate) fn common_beginning(
+        &self,
+        model: &LmModel,
+        mut bridge: Vec<LmToken>,
+    ) -> Result<Vec<LmToken>, ToolCallError> {
+        for start in &self.starts {
+            let word = String::from_utf8_lossy(&start.text);
+            let shared = tokens_as_written(model, &word)?
+                .iter()
+                .zip(&bridge)
+                .take_while(|(left, right)| left == right)
+                .count();
+            bridge.truncate(shared);
+        }
+        Ok(bridge)
+    }
+
     fn longest(&self) -> usize {
         self.starts
             .iter()
@@ -109,6 +128,12 @@ impl CallStartWatch {
             recent: VecDeque::new(),
             recent_bytes: 0,
         }
+    }
+
+    /// Starts anew, where what was written before leads to no call.
+    pub(crate) fn forget(&mut self) {
+        self.recent.clear();
+        self.recent_bytes = 0;
     }
 
     /// Takes the next token of the block. Returns the tokens a call is started
@@ -138,8 +163,7 @@ impl CallStartWatch {
             });
         if let Some(started_at) = started_at {
             let tokens = self.tokens_from(started_at);
-            self.recent.clear();
-            self.recent_bytes = 0;
+            self.forget();
             return Some(tokens);
         }
         self.forget_what_no_start_can_reach();

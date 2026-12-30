@@ -21,6 +21,7 @@ mod drafter_guard;
 pub mod drafter_plan;
 pub mod drafter_slot;
 pub mod drafting_report;
+mod effort_words;
 pub mod embed;
 mod engine_keeper;
 pub mod engine_loop;
@@ -29,7 +30,6 @@ mod engine_thread;
 pub mod errors;
 #[cfg(test)]
 mod faulty_value_tests;
-mod framed_gate;
 mod framed_thinking;
 #[cfg(fuzzing)]
 #[doc(hidden)]
@@ -38,6 +38,7 @@ pub mod grammar_engine;
 pub mod infill;
 pub mod llm;
 mod mark;
+mod marked_thinking;
 pub mod measure;
 pub mod memory;
 mod ordinary_drafter;
@@ -58,12 +59,12 @@ mod restored_cells_model_tests;
 mod restored_cells_tests;
 pub mod sampler_config;
 pub mod shared_steps;
-#[cfg(test)]
-mod step_division_tests;
 #[cfg(any(test, fuzzing))]
 mod small_model_file;
 #[cfg(test)]
 mod small_models;
+#[cfg(test)]
+mod step_division_tests;
 mod stops_on_the_way;
 #[cfg(test)]
 mod stored_state_layout;

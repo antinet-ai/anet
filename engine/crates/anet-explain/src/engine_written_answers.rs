@@ -137,7 +137,9 @@ pub(super) fn received_tokens(
             WriteOutput::HeldReasoning(text) => received.reasoning += &text,
             WriteOutput::ToolCall(call) => received.calls.push(call),
             WriteOutput::ReasoningTokens(count) => received.reasoning_tokens = count,
-            WriteOutput::Done(text) => received.end = Some(Ok(text)),
+            WriteOutput::Done(text) | WriteOutput::DoneAtContextLimit(text) => {
+                received.end = Some(Ok(text));
+            }
             WriteOutput::Failed(failure) => received.end = Some(Err(failure.to_string())),
             other => panic!("unexpected {other:?}"),
         }

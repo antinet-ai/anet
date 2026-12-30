@@ -87,6 +87,19 @@ impl ToolFormat {
             .ok_or(ToolFormatError::Template)
     }
 
+    /// The efforts the template tells apart and those it refuses, as JSON with
+    /// `levels` and `refused`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the library cannot try the template.
+    pub fn efforts(&self) -> Result<String, ToolFormatError> {
+        let mut efforts = std::ptr::null_mut();
+        let status =
+            unsafe { anet_lm_sys::lm_ext_chat_format_efforts(self.raw.as_ptr(), &mut efforts) };
+        library_text(status, efforts, ToolFormatError::Template)
+    }
+
     /// Renders the conversation of `request_json`.
     ///
     /// # Errors

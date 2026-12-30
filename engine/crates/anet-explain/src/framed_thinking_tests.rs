@@ -8,6 +8,7 @@ use anet_lm::model::AddBos;
 
 use super::*;
 use crate::chat::Message;
+use crate::sampler_config::ReasoningEffort;
 use crate::small_models::{vocabulary_with, USER_DEFINED_TOKEN};
 use crate::template::ChatTemplate;
 use crate::token_selection::ThinkingMarkers;
@@ -36,6 +37,12 @@ pub(crate) fn marks_in(template: &str) -> BTreeSet<String> {
     // Hy3 names its model in each mark.
     for word in ["<think:opensource>", "</think:opensource>"] {
         if template.contains("think:opensource") || template.contains(":opensource") {
+            marks.insert(word.to_string());
+        }
+    }
+    // K2 Horizon writes the closing from the name of its opening.
+    if template.contains("<ifm|think>") {
+        for word in ["</ifm|think>", "</ifm|think_fast>", "</ifm|think_faster>"] {
             marks.insert(word.to_string());
         }
     }
@@ -136,7 +143,7 @@ fn opening_after_our_prompt(
     let variables = thinks.map(|on| HashMap::from([(THINKING_VARIABLE.to_string(), on)]));
     let settings = TemplateSettings {
         variables: variables.as_ref(),
-        reasoning_effort: effort,
+        reasoning_effort: effort.map(ReasoningEffort::word),
         ..TemplateSettings::none()
     };
     let prompt = ChatTemplate::new(template, "<s>", "</s>")

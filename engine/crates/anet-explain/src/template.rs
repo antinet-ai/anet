@@ -10,14 +10,13 @@ use minijinja::{Error, ErrorKind};
 
 use crate::chat::{Message, Role};
 use crate::errors::SelectTemplateError;
-use crate::sampler_config::ReasoningEffort;
 use crate::template_clock::{RenderingTime, TemplateClock};
 use crate::template_environment::CompiledTemplate;
 pub use crate::template_environment::TemplateRefusal;
 use crate::template_markers::prepare_template_text;
 
-/// The variable a template reads the request's reasoning effort from.
-const REASONING_EFFORT_VARIABLE: &str = "reasoning_effort";
+/// The variables templates read the request's reasoning effort from.
+const REASONING_EFFORT_VARIABLES: [&str; 2] = ["reasoning_effort", "reasoning_strength"];
 
 /// A content no template writes by itself, looked for in the probe render.
 const PROBE_CONTENT: &str = "anet-probe-\u{E001}";
@@ -25,8 +24,9 @@ const PROBE_CONTENT: &str = "anet-probe-\u{E001}";
 /// The settings of a request that its template reads.
 pub struct TemplateSettings<'request> {
     pub variables: Option<&'request HashMap<String, bool>>,
-    /// Given only to a template that reads it (specs/0139, RSN-9).
-    pub reasoning_effort: Option<ReasoningEffort>,
+    /// The word given to a template that reads one, under each name it reads
+    /// (specs/0190, THK-21).
+    pub reasoning_effort: Option<&'request str>,
     /// What the template takes for the present (specs/0176, RDO-6).
     pub clock: TemplateClock,
 }
@@ -56,7 +56,7 @@ pub struct ChatTemplate {
     bos_token: String,
     eos_token: String,
     content_shape: ContentShape,
-    reads_reasoning_effort: bool,
+    effort_variables: Vec<&'static str>,
 }
 
 impl ChatTemplate {
@@ -66,7 +66,10 @@ impl ChatTemplate {
         let source = prepare_template_text(template).into_owned();
         let mut loaded = Self {
             compiled: CompiledTemplate::new(source.clone())?,
-            reads_reasoning_effort: source.contains(REASONING_EFFORT_VARIABLE),
+            effort_variables: REASONING_EFFORT_VARIABLES
+                .into_iter()
+                .filter(|variable| source.contains(variable))
+                .collect(),
             source,
             bos_token: bos_token.to_string(),
             eos_token: eos_token.to_string(),
@@ -102,6 +105,10 @@ impl ChatTemplate {
     /// The template's text as it is compiled.
     pub fn source(&self) -> &str {
         &self.source
+    }
+
+    pub(crate) fn reads_an_effort(&self) -> bool {
+        !self.effort_variables.is_empty()
     }
 
     /// Whether contents reach the template as typed parts.
@@ -153,15 +160,11 @@ impl ChatTemplate {
             .into_iter()
             .flatten()
             .map(|(name, value)| (name.as_str(), Value::from(*value)));
-        let effort = settings
-            .reasoning_effort
-            .filter(|_| self.reads_reasoning_effort)
-            .map(|effort| {
-                (
-                    REASONING_EFFORT_VARIABLE,
-                    Value::from(effort.template_value()),
-                )
-            });
+        let effort = settings.reasoning_effort.into_iter().flat_map(|word| {
+            self.effort_variables
+                .iter()
+                .map(move |variable| (*variable, Value::from(word)))
+        });
         let variables = own.into_iter().chain(from_the_request).chain(effort);
         self.compiled.render(Value::from_iter(variables))
     }

@@ -70,24 +70,46 @@ pub struct XtcExclusion {
     pub threshold: f32,
 }
 
-/// How hard a model whose chat template reads `reasoning_effort` reasons
-/// before it answers (specs/0139, RSN-9).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// How hard a request asks the model to think before it answers, from the
+/// least to the most (specs/0190, THK-21).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReasoningEffort {
+    None,
+    Minimal,
     Low,
     Medium,
     High,
+    Xhigh,
+    Max,
 }
 
 impl ReasoningEffort {
-    /// The value the chat template reads.
-    pub fn template_value(self) -> &'static str {
+    pub const ALL: [Self; 7] = [
+        Self::None,
+        Self::Minimal,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Xhigh,
+        Self::Max,
+    ];
+
+    /// The word a request and a chat template name it by.
+    pub fn word(self) -> &'static str {
         match self {
+            Self::None => "none",
+            Self::Minimal => "minimal",
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
         }
+    }
+
+    pub fn of_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|effort| effort.word() == word)
     }
 }
 
@@ -127,8 +149,8 @@ pub struct SamplerConfig {
     /// for the answer (specs/0184, RTA-1). A runtime that cannot answers as
     /// without it.
     pub keeps_room_to_answer: bool,
-    /// The effort given to a chat template that reads `reasoning_effort`
-    /// (specs/0139, RSN-9); `None` gives it none.
+    /// The effort the request asks for. The chat template is given the word it
+    /// has for it (specs/0190, THK-21); `None` gives it none.
     pub reasoning_effort: Option<ReasoningEffort>,
 }
 
@@ -219,6 +241,27 @@ impl SamplerConfig {
             (Some(budget), None) => Some(ThinkingBudget::new(budget)),
             (None, Some(bound)) => Some(ThinkingBudget::keeping_room_to_answer(bound)),
             (None, None) => None,
+        }
+    }
+
+    /// The most tokens an answer with room for `answer_room` tokens may think
+    /// between marks of its model's own or in channel messages (specs/0190,
+    /// THK-10). `follows_its_effort` says that the template tells the model the
+    /// effort, whose number then sets no limit.
+    pub(crate) fn marked_thinking_limit(
+        &self,
+        answer_room: u32,
+        follows_its_effort: bool,
+    ) -> Option<u32> {
+        let bound = self
+            .keeps_room_to_answer
+            .then(|| most_thinking_tokens(answer_room));
+        match (self.thinking_budget, bound) {
+            (Some(0), _) => Some(0),
+            (Some(_), Some(bound)) if follows_its_effort => Some(bound),
+            (Some(named), Some(bound)) => Some(named.min(bound)),
+            (Some(named), None) => Some(named),
+            (None, bound) => bound,
         }
     }
 

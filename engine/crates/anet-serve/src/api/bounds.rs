@@ -7,8 +7,8 @@
 use super::long_conversation::AnswerRoom;
 use super::media_room;
 use super::thinking_budget::{
-    AnswerLimit, ThinkingRequest, bound_thinking_budget, from_chat_fields,
-    names_its_thinking_tokens, template_effort,
+    AnswerLimit, ThinkingRequest, asked_effort, bound_thinking_budget, from_chat_fields,
+    names_its_thinking_tokens,
 };
 use super::tools::{self, ToolPlan, ToolResponse};
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
@@ -195,7 +195,7 @@ pub fn bound_request_for(
         Some(thinking) => Some(ThinkingRequest::Messages(thinking)),
         None => from_chat_fields(request.thinking_budget_tokens, request.reasoning_effort)?,
     };
-    let reasoning_effort = thinking_request.as_ref().and_then(template_effort);
+    let reasoning_effort = thinking_request.as_ref().and_then(asked_effort);
     let thinking_budget = bound_thinking_budget(thinking_request.clone(), answer_limit)?;
     if thinking_budget == Some(0) && !names_thinking_itself {
         template_variables

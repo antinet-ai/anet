@@ -43,7 +43,7 @@ fn channel_template() -> ChatTemplate {
 
 fn context(effort: Option<ReasoningEffort>) -> TemplateSettings<'static> {
     TemplateSettings {
-        reasoning_effort: effort,
+        reasoning_effort: effort.map(ReasoningEffort::word),
         ..TemplateSettings::none()
     }
 }

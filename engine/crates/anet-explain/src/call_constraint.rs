@@ -8,6 +8,7 @@ use anet_lm::token::LmToken;
 
 use crate::errors::{TokenSelectionError, ToolCallError};
 use crate::grammar_engine::TokenConstraint;
+use crate::mark::tokens_as_written;
 use crate::own_tool_format::{CallTrigger, RenderedCalls};
 
 const GRAMMAR_ROOT: &str = "root";
@@ -116,9 +117,7 @@ impl CallConstraint {
         let call_start = match call_starts {
             [CallTrigger {
                 word: Some(word), ..
-            }] => model
-                .str_to_token(word, AddBos::Never)
-                .map_err(|_| ToolCallError::Tokens)?,
+            }] => tokens_as_written(model, word)?,
             _ => Vec::new(),
         };
         Ok(Self {
@@ -135,7 +134,7 @@ impl CallConstraint {
     ) -> Result<Self, ToolCallError> {
         let mut grammar = LmSampler::grammar(model, &rendered.grammar, GRAMMAR_ROOT)
             .map_err(|_| ToolCallError::Grammar)?;
-        for token in prompt_tokens_of_the_turn(model, &rendered.generation_prompt)? {
+        for token in tokens_as_written(model, &rendered.generation_prompt)? {
             grammar
                 .try_accept(token)
                 .map_err(|_| ToolCallError::Grammar)?;
@@ -155,31 +154,6 @@ fn single_token(model: &LmModel, text: &str) -> Result<Option<LmToken>, ToolCall
         [token] => Some(*token),
         _ => None,
     })
-}
-
-fn prompt_tokens_of_the_turn(
-    model: &LmModel,
-    generation_prompt: &str,
-) -> Result<Vec<LmToken>, ToolCallError> {
-    let tokens = model
-        .str_to_token(generation_prompt, AddBos::Never)
-        .map_err(|_| ToolCallError::Tokens)?;
-    // Some vocabularies put a space before the text they are given and after each control token,
-    // which the grammar does not know of.
-    let mut rest = generation_prompt.as_bytes();
-    let mut written = Vec::with_capacity(tokens.len());
-    for token in tokens {
-        let text = model
-            .token_to_piece_bytes(token, 64, true, None)
-            .map_err(|_| ToolCallError::Tokens)?;
-        match rest.strip_prefix(text.as_slice()) {
-            Some(after) => rest = after,
-            None if text == b" " => continue,
-            None => {}
-        }
-        written.push(token);
-    }
-    Ok(written)
 }
 
 fn grammar_failed(_: impl std::error::Error) -> TokenSelectionError {

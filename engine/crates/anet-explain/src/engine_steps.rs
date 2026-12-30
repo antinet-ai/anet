@@ -592,6 +592,14 @@ mod calls_in_thinking_tests;
 mod framed_thinking_tests;
 
 #[cfg(test)]
+#[path = "engine_thinking_limit_tests.rs"]
+mod thinking_limit_tests;
+
+#[cfg(test)]
+#[path = "engine_thinking_form_tests.rs"]
+mod thinking_form_tests;
+
+#[cfg(test)]
 #[path = "engine_written_answers.rs"]
 mod written_answers;
 

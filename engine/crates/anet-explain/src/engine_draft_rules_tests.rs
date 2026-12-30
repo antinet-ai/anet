@@ -13,6 +13,7 @@ use anet_lm::token::data_array::LmTokenDataArray;
 use anet_lm::token::LmToken;
 
 use super::drafter_harness::*;
+use super::thinking_limit_tests::{every_kind, model_of};
 use crate::chat::CompletionRequest;
 use crate::engine_loop::EngineSettings;
 use crate::errors::TokenSelectionError;
@@ -293,4 +294,34 @@ fn drafts_that_stand_under_a_schema_are_what_is_then_chosen() {
         ..long_request()
     };
     assert!(assert_drafts_agree(&model, &as_json, || None, "JSON"));
+}
+
+/// specs/0190, THK-23: thinking that a limit ends, in channel messages and
+/// between marks of the model's own, before text and before a form.
+#[test]
+fn drafts_agree_beside_thinking_that_the_engine_ends() {
+    let form = GrammarSource::JsonSchema(serde_json::json!({
+        "type": "object",
+        "properties": { "text": { "type": "string", "minLength": 30 } },
+        "required": ["text"]
+    }));
+    let mut long_answers = 0;
+    for kind in every_kind() {
+        let model = model_of(kind.template);
+        for limit in [0, END_OF_THINKING as u32, 1_000] {
+            for grammar in [None, Some(form.clone())] {
+                let has_a_form = grammar.is_some();
+                let mut request = long_request();
+                request.max_response_tokens = NonZeroU32::new(2 * TOKENS);
+                request.sampler_config = SamplerConfig {
+                    thinking_budget: Some(limit),
+                    grammar,
+                    ..SamplerConfig::greedy()
+                };
+                let case = format!("{}, {limit}, form {has_a_form}", kind.name);
+                long_answers += u32::from(assert_drafts_agree(&model, &request, || None, &case));
+            }
+        }
+    }
+    assert!(long_answers > 10, "{long_answers}");
 }

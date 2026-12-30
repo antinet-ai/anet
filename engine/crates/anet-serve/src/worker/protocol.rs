@@ -40,8 +40,10 @@ pub use anet_worker_channel::framing::{
 /// (specs/0173, KVC-9 and KVC-11); version 19 the seed an answer is drawn
 /// with (specs/0015, SRV-25); version 20 the sampling settings as one struct
 /// (specs/0183, CCO-9); version 21 whether an answer keeps room after its
-/// thinking (specs/0184, RTA-1).
-pub const PROTOCOL_VERSION: u32 = 22;
+/// thinking (specs/0184, RTA-1); version 22 reasoning that is read late
+/// (specs/0190, THK-3); version 23 every effort by its own word (specs/0190,
+/// THK-21).
+pub const PROTOCOL_VERSION: u32 = 23;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();

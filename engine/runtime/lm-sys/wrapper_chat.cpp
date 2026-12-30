@@ -123,6 +123,24 @@ extern "C" void lm_ext_chat_format_free(struct lm_ext_chat_format * format) {
     delete format;
 }
 
+extern "C" lm_ext_status lm_ext_chat_format_efforts(
+    const struct lm_ext_chat_format * format,
+    char ** out_efforts_json) {
+    if (!format || !out_efforts_json) {
+        return LM_EXT_STATUS_INVALID_ARGUMENT;
+    }
+    *out_efforts_json = nullptr;
+    return without_exceptions([&] {
+        const auto caps = common_chat_templates_get_caps(format->templates.get());
+        return give_json(
+            json{
+                { "levels",  caps.at("reasoning_effort_levels") },
+                { "refused", caps.at("reasoning_effort_rejected") },
+            },
+            out_efforts_json);
+    });
+}
+
 extern "C" lm_ext_status lm_ext_chat_format_render(
     const struct lm_ext_chat_format * format,
     const char * request_json,

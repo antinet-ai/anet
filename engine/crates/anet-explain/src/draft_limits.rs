@@ -8,7 +8,7 @@ use super::{
     ThinkingMarkers, TokenSelector,
 };
 use crate::errors::TokenSelectionError;
-use crate::framed_gate::{FramedGate, FramedPlace};
+use crate::marked_thinking::{MarkedPlace, MarkedThinking};
 use crate::refused_calls::RefusedCalls;
 
 /// The start of a draft that stays inside a thinking block or closes it.
@@ -51,6 +51,10 @@ impl TokenSelector {
                         .refused_calls
                         .as_ref()
                         .is_some_and(RefusedCalls::is_closing_a_message)
+                    || selector
+                        .marked
+                        .as_ref()
+                        .is_some_and(MarkedThinking::sets_the_next_token)
             }
             Self::Constrained(selector) => selector.sets_the_next_token(),
         }
@@ -63,10 +67,15 @@ impl TokenSelector {
         draft: &[LmToken],
     ) -> Result<usize, TokenSelectionError> {
         match self {
-            Self::Unconstrained(selector) => Ok(selector
-                .thinking
-                .as_ref()
-                .map_or(draft.len(), |thinking| thinking.drafts_that_stand(draft))),
+            Self::Unconstrained(selector) => {
+                let in_a_block = selector
+                    .thinking
+                    .as_ref()
+                    .map_or(draft.len(), |thinking| thinking.drafts_that_stand(draft));
+                Ok(selector.marked.as_ref().map_or(in_a_block, |marked| {
+                    marked.drafts_that_stand(&draft[..in_a_block])
+                }))
+            }
             Self::Constrained(selector) => selector.drafts_that_stand(draft),
         }
     }
@@ -92,14 +101,18 @@ impl BudgetedThinking {
 
 impl ConstrainedSelector {
     fn sets_the_next_token(&self) -> bool {
+        if let Some(marked) = &self.marked {
+            match marked.place() {
+                _ if marked.sets_the_next_token() => return true,
+                MarkedPlace::BeforeThinking | MarkedPlace::Thinking => {
+                    return !self.settled.is_empty();
+                }
+                MarkedPlace::AfterThinking | MarkedPlace::PastAllThinking => {}
+            }
+        }
         let budget_is_spent = self.budget.is_some_and(|budget| budget.is_spent());
-        let is_thinking = match self.framed.as_ref().map(FramedGate::place) {
-            Some(FramedPlace::BeforeThinking) => return false,
-            Some(FramedPlace::Thinking) => true,
-            Some(FramedPlace::AfterThinking) | None => matches!(self.gate, ThinkingGate::Open(_)),
-        };
+        let is_thinking = matches!(self.gate, ThinkingGate::Open(_));
         let owes_a_call = self.scope == GrammarScope::TurnWithCalls
-            && !is_thinking
             && self.gate == ThinkingGate::Closed
             && !self.call_started
             && !self.grammar.required_start().is_empty();
@@ -110,16 +123,14 @@ impl ConstrainedSelector {
         if self.sets_the_next_token() {
             return Ok(0);
         }
-        match self.framed.as_ref().map(FramedGate::place) {
-            // The next tokens decide whether the answer thinks.
-            Some(FramedPlace::BeforeThinking) => return Ok(0),
-            Some(FramedPlace::Thinking) => {
-                let within_the_budget = self.budget.map_or(draft.len(), |budget| {
-                    draft.len().min(budget.tokens_left() as usize)
-                });
-                return self.grammar.accepted_run(&draft[..within_the_budget]);
+        if let Some(marked) = &self.marked {
+            let standing = marked.drafts_that_stand(draft);
+            let is_before_its_form =
+                marked.form_step().is_some() && marked.place() == MarkedPlace::Thinking;
+            if is_before_its_form {
+                return Ok(standing);
             }
-            Some(FramedPlace::AfterThinking) | None => {}
+            return self.grammar.accepted_run(&draft[..standing]);
         }
         match self.gate {
             ThinkingGate::Open(markers) => {

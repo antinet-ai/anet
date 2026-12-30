@@ -2,12 +2,16 @@
 //! begins it, a closing ends it, the bridge leads from there to the answer,
 //! and the answer opening begins an answer without thinking.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use anet_lm::model::LmModel;
+use anet_lm::token::LmToken;
 
+use crate::calls_in_thinking::token_text;
+use crate::errors::ToolCallError;
 use crate::framed_thinking::{TRIAL_ANSWER, TRIAL_THOUGHT};
-use crate::mark::{Mark, Written};
+use crate::mark::{is_special, tokens_as_written, Mark, Written};
 use crate::own_tool_format::RenderedConversation;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,15 +147,98 @@ impl ThinkingMarks {
         &self.closings[0]
     }
 
-    /// Everything but a call that shows the thinking is over: each closing,
-    /// and the beginning of an answer without one.
-    pub(crate) fn ends(&self) -> Vec<Mark> {
-        self.closings
+    pub(crate) fn opening(&self) -> &Mark {
+        &self.opening
+    }
+
+    pub(crate) fn closings(&self) -> &[Mark] {
+        &self.closings
+    }
+
+    /// Empty where nothing marks the beginning of an answer.
+    pub(crate) fn answer_start(&self) -> &Mark {
+        &self.answer_start
+    }
+
+    pub(crate) fn bridge(&self) -> &str {
+        &self.bridge
+    }
+
+    /// What the model writes to answer without thinking.
+    pub(crate) fn answer_opening(&self) -> &str {
+        &self.answer_opening
+    }
+
+    /// The tokens of the marks that their vocabulary keeps apart from ordinary
+    /// text.
+    pub(crate) fn special_tokens(
+        &self,
+        model: &LmModel,
+    ) -> Result<HashSet<LmToken>, ToolCallError> {
+        let marks = self
+            .closings
             .iter()
-            .chain([&self.answer_start])
-            .filter(|mark| !mark.is_empty())
-            .cloned()
-            .collect()
+            .chain(&self.call_starts)
+            .chain([&self.opening])
+            .map(Mark::text)
+            .chain([self.bridge.as_str(), self.answer_opening.as_str()]);
+        let mut tokens = HashSet::new();
+        for mark in marks {
+            tokens.extend(
+                tokens_as_written(model, mark)?
+                    .into_iter()
+                    .filter(|token| is_special(model, *token))
+                    .filter(|token| {
+                        !token_text(model, *token)
+                            .iter()
+                            .all(u8::is_ascii_whitespace)
+                    }),
+            );
+        }
+        Ok(tokens)
+    }
+
+    /// The opening up to the first word or token in which it parts from the
+    /// way to an answer, such as the name of the thinking channel.
+    pub(crate) fn opening_alone(&self, model: &LmModel) -> Result<&str, ToolCallError> {
+        let opening = self.opening.text();
+        let mut end = 0;
+        let mut special = Vec::new();
+        for token in tokens_as_written(model, opening)? {
+            let start = end;
+            end += token_text(model, token).len();
+            if is_special(model, token) {
+                special.push(start..end);
+            }
+        }
+        let ways_to_an_answer = [self.bridge.as_str(), self.answer_opening.as_str()];
+        let shared = ways_to_an_answer
+            .iter()
+            .flat_map(|way| way.char_indices().map(|(from, _)| &way[from..]))
+            .map(|way| shared_beginning(way, opening))
+            .max()
+            .unwrap_or_default();
+        let parts_from = special
+            .iter()
+            .find(|token| token.start < shared && shared < token.end)
+            .map_or(shared, |token| token.start);
+        let parts_until = special
+            .iter()
+            .find(|token| token.start == parts_from)
+            .map(|token| token.end)
+            .or_else(|| {
+                let word = opening[parts_from..].trim_start();
+                let word_from = opening.len() - word.len();
+                let next_token = special.iter().map(|token| token.start);
+                let next_space = word.find(char::is_whitespace).map(|at| word_from + at);
+                next_token
+                    .filter(|start| *start > parts_from)
+                    .chain(next_space)
+                    .min()
+            });
+        Ok(parts_until
+            .and_then(|end| opening.get(..end))
+            .unwrap_or(opening))
     }
 
     /// Whether a mark that ends the thinking holds `text`.
@@ -282,6 +369,15 @@ impl ThinkingMarks {
             (None, None) => answer.text.len(),
         }
     }
+}
+
+/// How many bytes both texts begin with.
+fn shared_beginning(one: &str, other: &str) -> usize {
+    one.chars()
+        .zip(other.chars())
+        .take_while(|(left, right)| left == right)
+        .map(|(character, _)| character.len_utf8())
+        .sum()
 }
 
 /// `next` without the beginning that `written` already ends with.

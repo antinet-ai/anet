@@ -27,6 +27,11 @@ lm_ext_status lm_ext_chat_format_init(
 
 void lm_ext_chat_format_free(struct lm_ext_chat_format * format);
 
+// The efforts the template tells apart and those it refuses, as levels and refused.
+lm_ext_status lm_ext_chat_format_efforts(
+    const struct lm_ext_chat_format * format,
+    char ** out_efforts_json);
+
 // Renders a conversation with its tools. request_json holds messages, tools, tool_choice,
 // parallel_tool_calls, enable_thinking, template_variables, time, the seconds since 1970 that the
 // template takes for the present. With continue_last_message, false when left out, the generation

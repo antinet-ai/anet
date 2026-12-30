@@ -13,7 +13,7 @@ use anet_engine::{
     SubmitError, WindowLayers,
 };
 use anet_host::CompletionShare;
-use anet_lm::model::LmModel;
+use anet_lm::model::{AddBos, LmModel};
 use anet_lm::token::LmToken;
 use serde_json::Value;
 use tracing::{error, info};
@@ -25,15 +25,16 @@ use crate::context_facts::ContextFacts;
 use crate::context_shift::shifted_messages;
 use crate::drafter_plan::DrafterSetting;
 use crate::drafting_report::{DraftedTokens, LastDraftingReport};
+use crate::effort_words::{EffortWords, GivenEffort};
 use crate::engine_loop::{Command, EngineSettings, EngineStats};
 use crate::engine_request::{ActiveRequest, AnswerClose, AnswerReaders, CacheUse};
 use crate::errors::{
     EngineRequestError, InitWorkerError, Refusal, SelectTemplateError, SharedStepError,
     ToolCallError,
 };
-use crate::framed_gate::FramedGate;
-use crate::framed_thinking::{ThinkingFormat, ThinkingKind};
+use crate::framed_thinking::{FramedThinking, ThinkingFormat, ThinkingKind};
 use crate::llm::Model;
+use crate::marked_thinking::{AskedOfThinking, MarkedThinking};
 use crate::memory;
 use crate::own_tool_format::{CallReading, OwnToolFormat};
 use crate::prefix_store::PrefixStore;
@@ -42,6 +43,7 @@ use crate::reasoning_split::{
     split_earlier_answer, AnswerContent, ReasoningFormat, ReasoningReader,
 };
 use crate::refused_calls::{CallStarts, RefusedCalls};
+use crate::sampler_config::ReasoningEffort;
 use crate::shared_steps::SharedStepContext;
 use crate::template::{select_template, ChatTemplate, TemplateSettings};
 use crate::template_clock::TemplateClock;
@@ -129,24 +131,19 @@ impl LoadedToolFormat {
             marker_tokens,
         }))
     }
+}
 
-    /// The words that start a call and end the thinking there, `None` where
-    /// they are thinking like the rest.
-    fn call_words_in_thinking(
-        &self,
-        model: &LmModel,
-        reading: &CallReading,
-    ) -> Result<Option<Rc<CallWords>>, ToolCallError> {
-        if !self.finds_calls_in_thinking {
-            return Ok(None);
-        }
-        let words: Vec<String> = reading
-            .text_ends_at
-            .iter()
-            .filter_map(|trigger| trigger.word.clone())
-            .collect();
-        Ok(CallWords::of(model, &words)?.map(Rc::new))
-    }
+/// The words that start a call, `None` where the format has none.
+fn call_words(
+    model: &LmModel,
+    reading: &CallReading,
+) -> Result<Option<Rc<CallWords>>, ToolCallError> {
+    let words: Vec<String> = reading
+        .text_ends_at
+        .iter()
+        .filter_map(|trigger| trigger.word.clone())
+        .collect();
+    Ok(CallWords::of(model, &words)?.map(Rc::new))
 }
 
 /// What is kept of a request while its grammar is compiled.
@@ -178,6 +175,11 @@ pub(crate) struct EngineThread<'model> {
     /// How the model marks its thinking, where that is a way of its own
     /// (specs/0190, THK-1).
     thinking_format: Option<ThinkingFormat>,
+    /// The marks of a model that thinks in channel messages, by which its
+    /// thinking is ended (specs/0190, THK-10).
+    channel_marks: Option<ThinkingFormat>,
+    /// The effort words of a template that reads one.
+    effort_words: Option<EffortWords>,
     tool_format: Option<LoadedToolFormat>,
     /// What starts a call in the model's format, which an answer without
     /// tools may not hold (specs/0170, TCL-16).
@@ -291,6 +293,17 @@ impl<'model> EngineThread<'model> {
             ),
             None => (None, ThinkingKind::None),
         };
+        let channel_marks = chat_template
+            .as_ref()
+            .filter(|_| thinking_kind == ThinkingKind::ChannelMessages)
+            .and_then(|chat_template| {
+                ThinkingFormat::of_channel_messages(
+                    &model.language_model,
+                    chat_template.source(),
+                    chat_template.bos_token(),
+                    chat_template.eos_token(),
+                )
+            });
         info!(
             thinking = thinking_kind.description(),
             "How the model thinks"
@@ -311,12 +324,16 @@ impl<'model> EngineThread<'model> {
             prefix_store,
             tokenizer: Tokenizer::new(&model.language_model)
                 .with_projector(model.projector_context()),
-            chat_template,
             infill_marks,
             completion_share: CompletionShare::of(&model.budget),
             thinking_markers,
             reasoning_format,
             thinking_format,
+            channel_marks,
+            effort_words: chat_template
+                .as_ref()
+                .and_then(|template| EffortWords::of(&model.language_model, template)),
+            chat_template,
             tool_format,
             call_starts: call_starts.map(Arc::new),
             started_at: Instant::now(),
@@ -630,7 +647,8 @@ impl<'model> EngineThread<'model> {
                 &prompt_tail,
             )
         };
-        let settings = template_settings(&request, &clock);
+        let effort = self.given_effort(&request);
+        let settings = template_settings(&request, effort, &clock);
         // The library writes the prompt of a conversation with tools itself, so
         // it knows how that opens the answer, also after a tool's result.
         let written_by_the_library = self.tool_conversation(&request).is_some();
@@ -647,14 +665,33 @@ impl<'model> EngineThread<'model> {
                         .flatten()
                 })
         });
+        let channel_thinking = self
+            .channel_marks
+            .as_ref()
+            .and_then(|format| format.for_prompt(language_model, &settings, &prompt_tail));
+        let asked_of_thinking = AskedOfThinking {
+            limit: request
+                .sampler_config
+                .marked_thinking_limit(answer_room, effort.is_known),
+            is_switched_off: thinking_disabled,
+            ..AskedOfThinking::default()
+        };
+        let follow = |thinking: Option<&FramedThinking>, asked: AskedOfThinking| {
+            thinking
+                .or(channel_thinking.as_ref())
+                .map(|framed| MarkedThinking::new(language_model, &framed.marks, asked))
+                .transpose()
+        };
         let (token_selector, reasoning, calls) = match self.offered_tools(&request) {
             Some((format, tools)) => {
                 let reading = format
                     .format
                     .call_reading(language_model, tools, &settings)?;
-                let call_words = format.call_words_in_thinking(language_model, &reading)?;
-                let calls_in_thinking = match &call_words {
-                    _ if tools.choice == ToolChoice::NoCall => CallsInThinking::AreBarred,
+                let words = call_words(language_model, &reading)?;
+                let words_in_thinking = words.clone().filter(|_| format.finds_calls_in_thinking);
+                let may_call = tools.choice != ToolChoice::NoCall;
+                let calls_in_thinking = match &words_in_thinking {
+                    _ if !may_call => CallsInThinking::AreBarred,
                     Some(words) => CallsInThinking::EndIt(Rc::clone(words)),
                     None => CallsInThinking::AreThoughts,
                 };
@@ -663,17 +700,19 @@ impl<'model> EngineThread<'model> {
                     CallsInThinking::EndIt(words) => Some(words.of_several_tokens()),
                     CallsInThinking::AreBarred | CallsInThinking::AreThoughts => None,
                 };
-                let framed_gate = framed_thinking
-                    .as_ref()
-                    .map(|framed| {
-                        FramedGate::new(
-                            language_model,
-                            &framed.marks,
-                            call_words,
-                            thinking_disabled,
-                        )
-                    })
-                    .transpose()?;
+                let marked_thinking = follow(
+                    framed_thinking.as_ref(),
+                    AskedOfThinking {
+                        calls: words,
+                        calls_end_it: format.finds_calls_in_thinking,
+                        may_call,
+                        must_call: matches!(
+                            tools.choice,
+                            ToolChoice::Required | ToolChoice::Named(_)
+                        ),
+                        ..asked_of_thinking
+                    },
+                )?;
                 let selector = request.sampler_config.to_tool_call_selector(
                     language_model,
                     reading.constraint,
@@ -683,7 +722,7 @@ impl<'model> EngineThread<'model> {
                 );
                 let selector = selector
                     .with_calls_in_thinking(calls_in_thinking)
-                    .thinking_before_its_call(framed_gate);
+                    .following_marks(marked_thinking);
                 let reasoning = read_answer_as(AnswerContent::TextAndCalls);
                 let start = CallStart::of(&reading.text_ends_at, reasoning.calls_are_messages());
                 let mut calls = CallReader::new(reading.reader, start);
@@ -696,24 +735,53 @@ impl<'model> EngineThread<'model> {
                 (selector, reasoning, Some(calls))
             }
             None => {
+                let has_a_form = request.sampler_config.grammar.is_some();
+                let framed = match framed_thinking {
+                    Some(None) => return Err(EngineRequestError::UnknownOpeningOfTheAnswer),
+                    Some(framed) => framed,
+                    None => None,
+                };
+                let marks = framed
+                    .as_ref()
+                    .or(channel_thinking.as_ref())
+                    .map(|framed| Rc::clone(&framed.marks));
+                let thinking_before_its_form = match marks.filter(|_| has_a_form) {
+                    Some(marks) => {
+                        MarkedThinking::new(language_model, &marks, asked_of_thinking.clone())?
+                            .held_to_a_form(language_model, &marks)?
+                    }
+                    None => None,
+                };
+                let gate = match &thinking_before_its_form {
+                    Some(_) => ThinkingGate::Closed,
+                    None => thinking_gate(has_a_form),
+                };
                 let selector = request.sampler_config.to_token_selector(
                     self.context.model(),
-                    thinking_gate(request.sampler_config.grammar.is_some()),
+                    gate,
                     answer_room,
                 )?;
-                if request.sampler_config.grammar.is_some() {
+                if thinking_before_its_form.is_some() {
+                    let selector = selector.following_marks(thinking_before_its_form);
+                    let calls =
+                        framed.map(|framed| CallReader::of_thinking(framed.reader, framed.marks));
+                    (selector, read_answer_as(AnswerContent::Text), calls)
+                } else if has_a_form {
                     (selector, read_answer_as(AnswerContent::UnderGrammar), None)
                 } else {
                     let reasoning = read_answer_as(AnswerContent::Text);
                     let refused_calls = self.refused_calls(&request, &reasoning);
-                    let calls = match framed_thinking {
-                        Some(Some(framed)) => {
-                            Some(CallReader::of_thinking(framed.reader, framed.marks))
-                        }
-                        Some(None) => return Err(EngineRequestError::UnknownOpeningOfTheAnswer),
-                        None => None,
-                    };
-                    (selector.refusing_calls(refused_calls), reasoning, calls)
+                    let has_a_limit = asked_of_thinking.limit.is_some() || thinking_disabled;
+                    let marked_thinking = has_a_limit
+                        .then(|| follow(framed.as_ref(), asked_of_thinking))
+                        .transpose()?
+                        .flatten();
+                    let calls =
+                        framed.map(|framed| CallReader::of_thinking(framed.reader, framed.marks));
+                    let selector = selector
+                        .refusing_calls(refused_calls)
+                        .following_marks(marked_thinking);
+                    (selector, reasoning, calls)
                 }
             }
         };
@@ -760,6 +828,47 @@ impl<'model> EngineThread<'model> {
                 }
                 other => EngineRequestError::Scheduler(other.to_string()),
             })
+    }
+
+    /// The effort word the chat template is given for the request's.
+    fn given_effort(&self, request: &CompletionRequest) -> GivenEffort {
+        let asked = request.sampler_config.reasoning_effort;
+        let (Some(words), Some(template), Some(asked)) =
+            (&self.effort_words, &self.chat_template, asked)
+        else {
+            return GivenEffort::NONE;
+        };
+        let variables = request.template_variables.as_ref();
+        words.given_for(template, variables, asked, || {
+            self.prompt_leaves_no_thinking(template, variables)
+        })
+    }
+
+    /// Whether a prompt under `variables` and without an effort has the model
+    /// answer at once.
+    fn prompt_leaves_no_thinking(
+        &self,
+        template: &ChatTemplate,
+        variables: Option<&HashMap<String, bool>>,
+    ) -> bool {
+        let model = &self.context.model().language_model;
+        let settings = TemplateSettings {
+            variables,
+            ..TemplateSettings::none()
+        };
+        let question = [Message::new_user("trial".to_string())];
+        let Ok(prompt) = template.render(&question, &settings) else {
+            return false;
+        };
+        let Ok(tokens) = model.str_to_token(&prompt, AddBos::Never) else {
+            return false;
+        };
+        if let Some(format) = &self.thinking_format {
+            return format
+                .for_prompt(model, &settings, &tokens)
+                .is_some_and(|framed| framed.marks.prompt_closes_thinking);
+        }
+        ThinkingGate::block_closed_by_prompt(model, self.thinking_markers, &tokens).is_some()
     }
 
     /// The conversation with tools the request is answered from, and the
@@ -851,7 +960,7 @@ impl<'model> EngineThread<'model> {
         let Some(chat_template) = &self.chat_template else {
             return Err(EngineRequestError::Refused(Refusal::NoChatTemplate));
         };
-        let settings = template_settings(request, clock);
+        let settings = template_settings(request, self.given_effort(request), clock);
         let render_messages = |messages: &[Message]| {
             self.tokenizer
                 .tokenize_conversation(chat_template, messages, &settings, &request.media)
@@ -893,7 +1002,7 @@ impl<'model> EngineThread<'model> {
         to_answer: bool,
         clock: &TemplateClock,
     ) -> Result<RenderedConversation, EngineRequestError> {
-        let settings = template_settings(request, clock);
+        let settings = template_settings(request, self.given_effort(request), clock);
         let render_messages = |messages: &[Value]| {
             self.tokenizer.tokenize_tool_conversation(
                 &format.format,
@@ -1028,11 +1137,12 @@ impl<'model> EngineThread<'model> {
 
 fn template_settings<'request>(
     request: &'request CompletionRequest,
+    effort: GivenEffort,
     clock: &TemplateClock,
 ) -> TemplateSettings<'request> {
     TemplateSettings {
         variables: request.template_variables.as_ref(),
-        reasoning_effort: request.sampler_config.reasoning_effort,
+        reasoning_effort: effort.word.map(ReasoningEffort::word),
         clock: clock.clone(),
     }
 }

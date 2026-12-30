@@ -9,6 +9,7 @@ use anet_lm::model::{AddBos, LmModel};
 use anet_lm::token::LmToken;
 use anet_lm::token_type::LmTokenAttr;
 
+use crate::errors::ToolCallError;
 use crate::tokenizer::is_control_token;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +30,44 @@ pub(crate) struct Written {
 /// Whether the vocabulary keeps `token` apart from ordinary text.
 pub(crate) fn is_special(model: &LmModel, token: LmToken) -> bool {
     is_control_token(model, token) || model.token_attr(token).contains(LmTokenAttr::UserDefined)
+}
+
+/// The tokens of `text`, a template's. Some vocabularies put a space before
+/// the text they are given and after each control token, which the template
+/// did not write.
+pub(crate) fn tokens_as_written(
+    model: &LmModel,
+    text: &str,
+) -> Result<Vec<LmToken>, ToolCallError> {
+    let tokens = model
+        .str_to_token(text, AddBos::Never)
+        .map_err(|_| ToolCallError::Tokens)?;
+    let mut rest = text.as_bytes();
+    let mut written = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        let text = model
+            .token_to_piece_bytes(token, 256, true, None)
+            .map_err(|_| ToolCallError::Tokens)?;
+        match rest.strip_prefix(text.as_slice()) {
+            Some(after) => rest = after,
+            None if text == b" " => continue,
+            None => {}
+        }
+        written.push(token);
+    }
+    Ok(written)
+}
+
+/// Whether the tokens of `text` spell it as it is. A vocabulary that puts a
+/// space into the word after a control token spells marks in another way than
+/// its template.
+pub(crate) fn is_spelled_as_it_is(model: &LmModel, text: &str) -> Result<bool, ToolCallError> {
+    let mut spelled = Vec::with_capacity(text.len());
+    for token in tokens_as_written(model, text)? {
+        let piece = model.token_to_piece_bytes(token, 256, true, None);
+        spelled.extend(piece.map_err(|_| ToolCallError::Tokens)?);
+    }
+    Ok(spelled == text.as_bytes())
 }
 
 impl Mark {

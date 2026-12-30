@@ -31,7 +31,7 @@ const MESSAGES: &str = "{#- <atem:function_calls> <|eom|> -#}{%- for message in 
 /// template for the family that writes both this way.
 const WITH_TOOLS: &str = "{#- [SYSTEM_PROMPT] [TOOL_CALLS] [ARGS] -#}{%- for tool in tools or [] %}{{- tool | tojson }}{%- endfor %}{%- for message in messages %}{{- '<|' + message.role + '|>' }}{%- if message.content is string %}{{- message.content }}{%- else %}{%- for part in message.content or [] %}{{- '[THINK]' + part.thinking + '[/THINK]' if part.type == 'thinking' else part.text }}{%- endfor %}{%- endif %}{%- for call in message.tool_calls or [] %}{{- '[TOOL_CALLS]' + call.function.name + '[ARGS]' + (call.function.arguments | tojson) }}{%- endfor %}{{- '<|stop|>' }}{%- endfor %}";
 
-const MARKS: [(&str, i32); 15] = [
+pub(super) const MARKS: [(&str, i32); 15] = [
     ("<|user|>", CONTROL_TOKEN),
     ("<|assistant|>", CONTROL_TOKEN),
     ("<|stop|>", CONTROL_TOKEN),
@@ -50,18 +50,18 @@ const MARKS: [(&str, i32); 15] = [
 ];
 
 /// A kind of marks, and an answer in it: with thinking, then without.
-struct Kind {
-    name: &'static str,
-    template: &'static str,
-    thinks: &'static str,
-    answers_at_once: &'static str,
+pub(super) struct Kind {
+    pub(super) name: &'static str,
+    pub(super) template: &'static str,
+    pub(super) thinks: &'static str,
+    pub(super) answers_at_once: &'static str,
     /// How many tokens of `thinks` are thinking and its marks, and how many
     /// of those open it. Until they all stand there, it could be anything.
-    thinking_tokens: u32,
-    opening_tokens: u32,
+    pub(super) thinking_tokens: u32,
+    pub(super) opening_tokens: u32,
 }
 
-const KINDS: [Kind; 3] = [
+pub(super) const KINDS: [Kind; 3] = [
     Kind {
         name: "marks by the model",
         template: MARKS_BY_THE_MODEL,

@@ -398,10 +398,7 @@ pub(crate) fn render_by_the_library(
         variables.insert(name.clone(), Value::Bool(*value));
     }
     if let Some(effort) = settings.reasoning_effort {
-        variables.insert(
-            REASONING_EFFORT_VARIABLE.to_string(),
-            Value::from(effort.template_value()),
-        );
+        variables.insert(REASONING_EFFORT_VARIABLE.to_string(), Value::from(effort));
     }
     let thinks = variables.get(THINKING_VARIABLE) != Some(&Value::Bool(false));
     let request = json!({

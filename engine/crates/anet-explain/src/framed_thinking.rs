@@ -17,7 +17,6 @@ use crate::own_tool_format::{
     render_by_the_library, trial_tools, Asked, Choice, RenderedConversation, THINKING_VARIABLE,
 };
 use crate::reasoning_split::ReasoningFormat;
-use crate::sampler_config::ReasoningEffort;
 use crate::template::TemplateSettings;
 use crate::thinking_marks::ThinkingMarks;
 
@@ -75,7 +74,7 @@ impl ThinkingKind {
 }
 
 /// The settings that can change a template's marks.
-type SettingsKey = (BTreeMap<String, bool>, Option<&'static str>);
+type SettingsKey = (BTreeMap<String, bool>, Option<String>);
 
 /// The openings a prompt can have under one setting, each with its reader.
 type LearnedOpenings = Rc<Vec<FramedThinking>>;
@@ -113,10 +112,7 @@ impl ThinkingFormat {
         let Ok(format) = ToolFormat::new(template, bos_token, eos_token, Some(model)) else {
             return (None, kind_already_read);
         };
-        let this = Self {
-            format,
-            learned: RefCell::new(BTreeMap::new()),
-        };
+        let this = Self::from(format);
         let Some(start) = this.start_of_thinking() else {
             return (None, kind_already_read);
         };
@@ -129,6 +125,20 @@ impl ThinkingFormat {
             return (None, ThinkingKind::CannotBeRead);
         }
         (Some(this), ThinkingKind::MarksOfItsOwn)
+    }
+
+    /// The marks of a model that thinks in channel messages, whose answers the
+    /// engine reads itself: they say how to end its thinking (THK-11). `None`
+    /// where the library gives none.
+    pub(crate) fn of_channel_messages(
+        model: &LmModel,
+        template: &str,
+        bos_token: &str,
+        eos_token: &str,
+    ) -> Option<Self> {
+        let this = Self::from(ToolFormat::new(template, bos_token, eos_token, Some(model)).ok()?);
+        this.reads_answers(model, &TemplateSettings::none())
+            .then_some(this)
     }
 
     fn start_of_thinking(&self) -> Option<String> {
@@ -261,6 +271,15 @@ impl ThinkingFormat {
     }
 }
 
+impl From<ToolFormat> for ThinkingFormat {
+    fn from(format: ToolFormat) -> Self {
+        Self {
+            format,
+            learned: RefCell::new(BTreeMap::new()),
+        }
+    }
+}
+
 impl FramedThinking {
     /// Whether the reader gives an answer made of the marks back as it was
     /// made, whole and from every beginning, with thinking and without.
@@ -330,10 +349,7 @@ fn settings_key(settings: &TemplateSettings<'_>) -> SettingsKey {
         .flatten()
         .map(|(name, value)| (name.clone(), *value))
         .collect();
-    let effort = settings
-        .reasoning_effort
-        .map(ReasoningEffort::template_value);
-    (variables, effort)
+    (variables, settings.reasoning_effort.map(str::to_string))
 }
 
 fn token_text(model: &LmModel, token: LmToken) -> Option<Vec<u8>> {

@@ -125,23 +125,17 @@ pub fn names_its_thinking_tokens(request: Option<&ThinkingRequest>) -> bool {
     }
 }
 
-/// The effort a chat template that reads `reasoning_effort` is given for
-/// a request's `reasoning_effort` or `output_config.effort`: `low` for `none`, `minimal` and `low`,
-/// `medium`, and `high` for `high`, `xhigh` and `max` (specs/0139, RSN-9).
-/// Any other request gives none; an unknown name is refused by
-/// [`bound_thinking_budget`].
-pub fn template_effort(request: &ThinkingRequest) -> Option<ReasoningEffort> {
+/// The effort of a request's `reasoning_effort` or `output_config.effort`,
+/// whose word the engine gives the chat template in the template's own terms
+/// (specs/0190, THK-21). Any other request gives none; an unknown name is
+/// refused by [`bound_thinking_budget`].
+pub fn asked_effort(request: &ThinkingRequest) -> Option<ReasoningEffort> {
     let value = match request {
         ThinkingRequest::Effort(value) => value,
         ThinkingRequest::Messages(asked) => asked.effort.as_ref()?,
         ThinkingRequest::Tokens(_) => return None,
     };
-    match value.as_str()? {
-        "none" | "minimal" | "low" => Some(ReasoningEffort::Low),
-        "medium" => Some(ReasoningEffort::Medium),
-        "high" | "xhigh" | "max" => Some(ReasoningEffort::High),
-        _ => None,
-    }
+    ReasoningEffort::of_word(value.as_str()?)
 }
 
 fn token_count(field: &'static str, value: &Value, limit: AnswerLimit) -> Result<u32, ServeError> {
@@ -336,8 +330,8 @@ mod tests {
             ] {
                 let request = messages(thinking.clone(), Some(json!(name)));
                 assert_eq!(
-                    template_effort(&request),
-                    template_effort(&ThinkingRequest::Effort(json!(name)))
+                    asked_effort(&request),
+                    asked_effort(&ThinkingRequest::Effort(json!(name)))
                 );
                 assert_eq!(
                     bound_thinking_budget(Some(request), up_to(4096)).unwrap(),
@@ -347,7 +341,7 @@ mod tests {
             }
         }
         let adaptive = messages(Some(json!({"type": "adaptive"})), None);
-        assert_eq!(template_effort(&adaptive), None);
+        assert_eq!(asked_effort(&adaptive), None);
         assert_eq!(
             bound_thinking_budget(Some(adaptive), up_to(4096)).unwrap(),
             None
@@ -562,17 +556,17 @@ mod request_tests {
             .reasoning_effort
     }
 
-    /// specs/0139 RSN-9.
+    /// specs/0190 THK-21.
     #[test]
-    fn each_effort_name_gives_the_template_its_effort() {
+    fn each_effort_name_reaches_the_engine_as_it_is() {
         for (name, effort) in [
-            ("none", ReasoningEffort::Low),
-            ("minimal", ReasoningEffort::Low),
+            ("none", ReasoningEffort::None),
+            ("minimal", ReasoningEffort::Minimal),
             ("low", ReasoningEffort::Low),
             ("medium", ReasoningEffort::Medium),
             ("high", ReasoningEffort::High),
-            ("xhigh", ReasoningEffort::High),
-            ("max", ReasoningEffort::High),
+            ("xhigh", ReasoningEffort::Xhigh),
+            ("max", ReasoningEffort::Max),
         ] {
             assert_eq!(
                 chat_effort(json!({ "reasoning_effort": name })),

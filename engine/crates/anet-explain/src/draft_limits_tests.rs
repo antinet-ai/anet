@@ -10,8 +10,8 @@ use anet_lm::token::data_array::LmTokenDataArray;
 use super::super::GrammarOrder;
 use super::*;
 use crate::calls_in_thinking::{CallWords, CallsInThinking};
-use crate::framed_gate::tests::{gate, token, vocabulary};
 use crate::grammar_engine::TokenConstraint;
+use crate::marked_thinking::tests::{following, token, vocabulary};
 use crate::refused_calls::CallStarts;
 
 const OPEN: LmToken = LmToken(1);
@@ -194,10 +194,10 @@ fn a_draft_beside_framed_thinking_keeps_to_its_rules() {
         constrained(
             GrammarScope::TurnWithCalls,
             ThinkingGate::Closed,
-            budget,
+            None,
             &[CALL],
         )
-        .thinking_before_its_call(Some(gate(&model, opened, false)))
+        .following_marks(Some(following(&model, opened, budget)))
     };
     let mut before = with_gate(false, None);
     assert!(!before.sets_the_next_token());

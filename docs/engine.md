@@ -277,7 +277,7 @@ On Linux and Windows a personal site also answers apps built for a local model s
 
 ## Thinking budget
 
-A model that thinks in `<think>` blocks always leaves room to answer: once its thinking has taken three quarters of the tokens the answer may take, the engine writes the model's own close marker and the model goes on to its answer. The tokens the answer may take are `max_tokens`, or what the context leaves after the prompt where that is less. An answer whose thinking ends by itself before that is not changed, unless it would end there without a word: after its thinking, however that ended, an answer goes on until it holds text or a call. An answer after thinking that was cut short can be wrong, so give a hard question a larger `max_tokens`.
+A model whose thinking `anet` can read (see "Reasoning apart from the answer") always leaves room to answer, whether it thinks in `<think>` blocks, in channel messages or between marks of its own: once its thinking has taken three quarters of the tokens the answer may take, the engine ends it with the model's own marks and the model goes on to its answer. The tokens the answer may take are `max_tokens`, or what the context leaves after the prompt where that is less. An answer whose thinking ends by itself before that is not changed, unless it would end there without a word: after its thinking, however that ended, an answer goes on until it holds text or a call. An answer after thinking that was cut short can be wrong, so give a hard question a larger `max_tokens`.
 
 A request can also set the limit itself:
 
@@ -286,11 +286,11 @@ A request can also set the limit itself:
 | Anthropic Messages | `thinking: {"type": "enabled", "budget_tokens": N}` | N tokens |
 | Anthropic Messages | `thinking: {"type": "disabled"}` | 0 |
 | OpenAI Chat Completions | `thinking_budget_tokens: N` | N tokens |
-| OpenAI Chat Completions | `reasoning_effort` | `none` and `minimal` 0, `low` 64, `medium` 256, `high`, `xhigh` and `max` only the three quarters above |
+| OpenAI Chat Completions | `reasoning_effort` | `none` and `minimal` 0, `low` 64, `medium` 256, `high`, `xhigh` and `max` only the three quarters above. `low` and `medium` set no number for a model that thinks in channel messages or between marks of its own and whose chat template tells it the effort, since it follows that |
 
-A budget of 0 switches thinking off, so the model's chat template is told as well: it is given `enable_thinking: false`, unless the request sets that itself in `chat_template_kwargs`. A model that thinks in `<think>` blocks and whose template does not read the setting has its block closed at once.
+A budget of 0 switches thinking off, so the model's chat template is told as well: it is given `enable_thinking: false`, unless the request sets that itself in `chat_template_kwargs`. Where the template does not read the setting, the engine ends the thinking as soon as it begins.
 
-A budget is at most the request's `max_tokens`, and any other value is refused with 400 naming the field. A `max_tokens` above the model's own limit (`serve.max_response_tokens`, or the limit set for that model) is lowered to it, and a budget in tokens then takes at most three quarters of the answer. Otherwise a budget in tokens stands as you name it, up to the whole answer; a budget by effort is also held to the three quarters. `/v1/responses` and `/api/chat` have no field for a number of tokens. An answer cut at the limit ends with `length`. A worker without the engine's own token choice, such as an NPU card, refuses a budget by name. With a budget, an answer has at most one thinking block: once the block is closed, or the answer started without one, the model cannot open another.
+A budget is at most the request's `max_tokens`, and any other value is refused with 400 naming the field. A `max_tokens` above the model's own limit (`serve.max_response_tokens`, or the limit set for that model) is lowered to it, and a budget in tokens then takes at most three quarters of the answer. Otherwise a budget in tokens stands as you name it, up to the whole answer; a budget by effort is also held to the three quarters. `/v1/responses` and `/api/chat` have no field for a number of tokens. An answer cut at the limit ends with `length`. A worker without the engine's own token choice, such as an NPU card, refuses a budget by name. With a budget, an answer has at most one `<think>` block: once the block is closed, or the answer started without one, the model cannot open another. A model that writes several thinking messages in one answer has one budget for all of them, and begins no other once the engine ended one.
 
 ## Reasoning apart from the answer
 
@@ -301,7 +301,9 @@ A model's reasoning comes back apart from its answer, whatever family the model 
 | OpenAI Chat Completions | `message.reasoning_content`, streamed as `delta.reasoning_content` | `message.content`, streamed as `delta.content` |
 | Anthropic Messages | a `thinking` block before the text, streamed as `thinking_delta`, without a `signature` | the `text` block |
 
-An earlier answer's reasoning sent back in a request's history (`reasoning_content`, or a `thinking` block) reaches the model's chat template, and an earlier answer whose content still holds the markup is split the same way, while markup the engine cannot read is refused with 400. `usage.completion_tokens_details.reasoning_tokens` counts every reasoning token, its markers included. For a model whose chat template reads `reasoning_effort`, the request's `reasoning_effort` sets it: `low` for `none`, `minimal` and `low`, `medium` for `medium`, and `high` for `high`, `xhigh` and `max`.
+An answer that must fit a form, such as a JSON schema, is thought about first like any other, and the form holds from the end of the thinking. That takes longer and uses up part of `max_tokens`, but the values are far more often right. A request that needs no thinking switches it off with `reasoning_effort: "none"` or a budget of 0, and its answer begins with the form.
+
+An earlier answer's reasoning sent back in a request's history (`reasoning_content`, or a `thinking` block) reaches the model's chat template, and an earlier answer whose content still holds the markup is split the same way, while markup the engine cannot read is refused with 400. `usage.completion_tokens_details.reasoning_tokens` counts every reasoning token, its markers included. A model whose chat template reads an effort is given the request's own word. Where the template refuses that word it gets the next higher one it takes, or the next lower one where there is none, and where it does not know `xhigh` or `max` it gets the nearest one it knows from `high` up. `none` is given to a template that knows it; otherwise the template is told no effort where its prompt already has the model answer at once, and what `minimal` gives where it does not.
 
 ## Operator tools
 
