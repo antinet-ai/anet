@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import type { ChatCompletionCreateParamsNonStreaming, ChatCompletionCreateParamsStreaming } from "openai/resources/chat/completions";
-import { AnetError, type Client, connect } from "../../src/index.ts";
+import { AntinetError, type Client, connect } from "../../src/index.ts";
 import { NO_THINKING, setting } from "../settings.ts";
 
 const WEATHER_TOOL = {
@@ -82,13 +82,13 @@ test("a person's session outlives an idle connection", () =>
     await client.logout();
   }));
 
-test("refusals are AnetErrors with the service code", () =>
+test("refusals are AntinetErrors with the service code", () =>
   withClient(async (client) => {
     const wrongPassword = await client.login(setting("ANET_TEST_PERSON"), "not the password").catch((error: unknown) => error);
-    assert.ok(wrongPassword instanceof AnetError);
+    assert.ok(wrongPassword instanceof AntinetError);
     assert.equal(wrongPassword.status, 401);
     const unknownTask = await client.loadTask("no-such-task").catch((error: unknown) => error);
-    assert.ok(unknownTask instanceof AnetError);
+    assert.ok(unknownTask instanceof AntinetError);
     assert.ok(unknownTask.status === 404 || unknownTask.status === 503);
     assert.ok(unknownTask.code);
   }));

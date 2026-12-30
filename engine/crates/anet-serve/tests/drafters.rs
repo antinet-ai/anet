@@ -5,10 +5,10 @@
 
 mod common;
 
-use anet_client::{Client, CompanionImport, ConnectOptions, ModelImport, ModelSource};
 use anet_serve::{ServeConfig, WorkerConfig};
 use anet_test_support::{PERSON_PASSWORD, SignedModelSite as Site};
 use anet_trust::{CachePrecisionSetting, ServeSettings, Sha256Digest};
+use antinet::{Client, CompanionImport, ConnectOptions, ModelImport, ModelSource};
 use common::{Connection, Running, events_named};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -63,7 +63,7 @@ fn pulled(sha256: &str, drafter: Option<&str>) -> ModelSource {
         digest_source: "signed-catalog".to_string(),
         licence: None,
         parts: Vec::new(),
-        drafter: drafter.map(|sha256| anet_client::ModelSourcePart {
+        drafter: drafter.map(|sha256| antinet::ModelSourcePart {
             url: "https://hub.example/o/small/resolve/1/small.gguf".to_string(),
             sha256: sha256.to_string(),
         }),
@@ -77,7 +77,7 @@ async fn import(
     model: &Path,
     drafter: Option<PathBuf>,
     source: ModelSource,
-) -> Result<Value, anet_client::AnetError> {
+) -> Result<Value, antinet::AntinetError> {
     client
         .import_model(&ModelImport {
             model: model.to_path_buf(),

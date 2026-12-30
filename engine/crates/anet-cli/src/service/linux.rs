@@ -13,13 +13,13 @@ use std::path::{Path, PathBuf};
 pub const LOG_COMMAND: &str = "journalctl -u anet";
 const UNIT_PATH: &str = "/etc/systemd/system/anet.service";
 /// Where install links files of the current release, so `anet`, `g++
-/// app.cpp -lanet_client` and the loader find them with no path given
+/// app.cpp -lantinet` and the loader find them with no path given
 /// (specs/0061, SBC-2): each link and the release file it points at.
 const INSTALL_LINKS: [(&str, &str); 4] = [
     ("/usr/local/bin/anet", "anet"),
-    ("/usr/local/lib/libanet_client.so", "libanet_client.so"),
-    ("/usr/local/include/anet_client.h", "anet_client.h"),
-    ("/usr/local/include/anet_client.hpp", "anet_client.hpp"),
+    ("/usr/local/lib/libantinet.so", "libantinet.so"),
+    ("/usr/local/include/antinet.h", "antinet.h"),
+    ("/usr/local/include/antinet.hpp", "antinet.hpp"),
 ];
 const NO_LOGIN_SHELL: &str = "/usr/sbin/nologin";
 

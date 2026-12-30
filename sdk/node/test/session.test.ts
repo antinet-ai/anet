@@ -11,7 +11,7 @@ import { type Server, type Socket, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { AnetError, connect } from "../src/index.ts";
+import { AntinetError, connect } from "../src/index.ts";
 
 interface Answer {
   status: number;
@@ -69,7 +69,7 @@ test("a reconnect drops the token and refuses the request that needed it", async
     await client.login("ana", "password");
     // The service's close reaches the client before its next request.
     await new Promise((resolve) => setTimeout(resolve, 50));
-    await assert.rejects(client.status(), (error: unknown) => error instanceof AnetError && error.code === "session_ended");
+    await assert.rejects(client.status(), (error: unknown) => error instanceof AntinetError && error.code === "session_ended");
     assert.deepEqual(await client.status(), { status: "ok" });
   } finally {
     await client.close();
@@ -88,7 +88,7 @@ test("a refused logout still forgets the token", async () => {
   const client = connect({ socket: service.path });
   try {
     await client.login("ana", "password");
-    await assert.rejects(client.logout(), (error: unknown) => error instanceof AnetError && error.code === "session_ended");
+    await assert.rejects(client.logout(), (error: unknown) => error instanceof AntinetError && error.code === "session_ended");
     assert.deepEqual(await client.status(), { status: "ok" });
   } finally {
     await client.close();

@@ -109,7 +109,7 @@ fn a_model_and_the_service_are_handled_with_short_commands() {
 
     // CMD-13: with no site, a command says how to get one and makes none.
     let answer = site.anet(&["list"]);
-    if !Path::new(anet_client::DEFAULT_SOCKET).exists() {
+    if !Path::new(antinet::DEFAULT_SOCKET).exists() {
         assert_eq!(answer.code, Some(1), "{}", answer.stderr);
         assert!(
             answer.stderr.contains("anet pull <model>"),

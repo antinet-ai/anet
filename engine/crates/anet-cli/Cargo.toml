@@ -21,7 +21,7 @@ anet-host = { path = "../anet-host" }
 anet-host-helper = { path = "../anet-host-helper" }
 anet-access = { path = "../anet-access" }
 anet-connections = { path = "../anet-connections" }
-anet-client = { path = "../anet-client" }
+antinet = { path = "../antinet" }
 anet-gguf = { path = "../anet-gguf" }
 anet-catalog = { path = "../anet-catalog" }
 anet-pull = { path = "../anet-pull" }

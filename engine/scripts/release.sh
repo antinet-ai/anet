@@ -57,10 +57,10 @@ commit="$(git -C "$repository_root" rev-parse HEAD)"
 
 host="$(rustc -vV | sed -n 's/^host: //p')"
 case "$host" in
-    x86_64-unknown-linux-gnu) platform=linux-x86_64; suffix=""; libraries="libanet_client.so" ;;
-    aarch64-unknown-linux-gnu) platform=linux-aarch64; suffix=""; libraries="libanet_client.so" ;;
-    aarch64-apple-darwin) platform=macos-aarch64; suffix=""; libraries="libanet_client.dylib" ;;
-    x86_64-pc-windows-msvc) platform=windows-x86_64; suffix=".exe"; libraries="anet_client.dll anet_client.dll.lib" ;;
+    x86_64-unknown-linux-gnu) platform=linux-x86_64; suffix=""; libraries="libantinet.so" ;;
+    aarch64-unknown-linux-gnu) platform=linux-aarch64; suffix=""; libraries="libantinet.so" ;;
+    aarch64-apple-darwin) platform=macos-aarch64; suffix=""; libraries="libantinet.dylib" ;;
+    x86_64-pc-windows-msvc) platform=windows-x86_64; suffix=".exe"; libraries="antinet.dll antinet.dll.lib" ;;
     *) echo "release.sh: $host has no engine releases" >&2; exit 1 ;;
 esac
 role="engine-${platform//_/-}"
@@ -110,7 +110,7 @@ echo "release.sh: building release $version for $platform from $commit" >&2
     # build; a fresh build machine has only what it compiled.
     cargo fetch --locked
     ANET_RELEASE_KEYS="$public_key_path" cargo build --release --locked \
-        -p anet-cli -p anet-serve -p anet-access -p anet-audit -p anet-sbom -p anet-sign -p anet-client-c \
+        -p anet-cli -p anet-serve -p anet-access -p anet-audit -p anet-sbom -p anet-sign -p antinet-c \
         ${cuda_features[@]+"${cuda_features[@]}"}
     # The privileged host helper of specs/0039 runs on Linux only.
     case "$platform" in
@@ -147,7 +147,7 @@ esac
 for library in $libraries; do
     cp "$engine_target/release/$library" "$staging/"
 done
-cp "$repository_root/sdk/cpp/include/anet_client.h" "$repository_root/sdk/cpp/include/anet_client.hpp" "$staging/"
+cp "$repository_root/sdk/cpp/include/antinet.h" "$repository_root/sdk/cpp/include/antinet.hpp" "$staging/"
 
 "$engine_target/release/anet-sbom$suffix" licences \
     --licence "$repository_root/LICENSE" \

@@ -18,10 +18,5 @@ dev = ["pytest>=8.4"]
 requires = ["uv_build>=0.11.6,<0.12"]
 build-backend = "uv_build"
 
-# The distribution is "antinet" on PyPI, where "anet" belongs to someone
-# else; code still imports anet (specs/0079).
-[tool.uv.build-backend]
-module-name = "anet"
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]

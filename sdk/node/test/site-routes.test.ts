@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AnetError } from "../src/index.ts";
+import { AntinetError } from "../src/index.ts";
 import * as routes from "../src/routes.ts";
 
 const limits = { contextTokens: 8192, maxResponseTokens: 1024, maxMessages: 64, maxTools: 8 };
@@ -104,7 +104,7 @@ test("a refusal carries the service's words and nothing of the request", async (
     () => assert.fail("a refusal was read as an answer"),
     (thrown: unknown) => thrown,
   );
-  assert.ok(error instanceof AnetError);
+  assert.ok(error instanceof AntinetError);
   assert.deepEqual([error.status, error.code, error.message], [403, "forbidden", "sam may not manage accounts"]);
   const shown = `${error.stack} ${JSON.stringify(error)} ${String(error.cause)}`;
   assert.ok(!shown.includes("a long password") && !shown.includes("roles"));

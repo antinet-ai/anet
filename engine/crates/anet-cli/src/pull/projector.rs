@@ -8,11 +8,11 @@ use super::room::StoreNeeds;
 use super::{sent_headers, service_takes};
 use crate::screen::printable;
 use crate::{CliError, Options, io_error};
-use anet_client::Client;
 use anet_gguf::GgufHeader;
 use anet_pull::{HttpsClient, PinnedFile, PublishedProjector};
 use anet_serve::api::model_kind::{self, ProjectorHeader};
 use anet_trust::ModelRole;
+use antinet::Client;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 

@@ -1,6 +1,6 @@
 // Embeddings over the C++ wrapper (specs/0059, CPP-2): the vectors agree
 // with the route read as plain JSON and mean something.
-#include "../include/anet_client.hpp"
+#include "../include/antinet.hpp"
 #include "check.hpp"
 
 namespace {
@@ -11,7 +11,7 @@ using test::cosine;
 void the_vectors_match_the_route_and_mean_something() {
     const std::string model = test::setting("ANET_TEST_EMBEDDING_MODEL_NAME");
     const std::string texts = R"(["boiler feed pump","the pump that feeds the boiler","night shift rota"])";
-    auto client = anet::Client::connect();
+    auto client = antinet::Client::connect();
     const auto vectors = test::vectors(client.embeddings(model, texts));
     check(vectors.size() == 3, "one vector per text");
 

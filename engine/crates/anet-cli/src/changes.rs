@@ -8,7 +8,7 @@ use crate::output::print_line;
 use crate::screen::printable;
 use crate::service_control::ensure_own_service;
 use crate::{CliError, Options, connect};
-use anet_client::Client;
+use antinet::Client;
 use chrono::{DateTime, Local};
 use serde_json::Value;
 use std::io::IsTerminal;

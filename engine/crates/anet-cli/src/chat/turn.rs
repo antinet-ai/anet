@@ -10,7 +10,7 @@ use crate::change_question::AtTerminal;
 use crate::changes::decide_on;
 use crate::models::cache_notice;
 use crate::screen::LiveLine;
-use anet_client::{AnetError, ChatRequest, Client, Evidence};
+use antinet::{AntinetError, ChatRequest, Client, Evidence};
 use std::io::Write;
 
 const LIVE_LINE_LABEL: &str = "Working";
@@ -193,7 +193,7 @@ impl Session<'_> {
 pub fn keeps_the_connection(error: &CliError) -> bool {
     matches!(
         error,
-        CliError::Client(AnetError::Refused { .. } | AnetError::Request(_))
+        CliError::Client(AntinetError::Refused { .. } | AntinetError::Request(_))
             | CliError::Usage(_)
             | CliError::Failed(_)
     )

@@ -5,7 +5,7 @@ import asyncio
 from conftest import NO_THINKING, setting
 from langchain_core.tools import tool
 
-from anet.integrations.langchain import ChatAnet
+from antinet.integrations.langchain import ChatAntinet
 
 
 @tool
@@ -14,13 +14,13 @@ def get_weather(city: str) -> str:
     return f"Sunny in {city}"
 
 
-def chat_model(**settings) -> ChatAnet:
-    return ChatAnet(
+def chat_model(**settings) -> ChatAntinet:
+    return ChatAntinet(
         model=setting("ANET_TEST_MODEL_NAME"), temperature=0, extra_body=NO_THINKING, **settings
     )
 
 
-def test_chat_anet_invokes_streams_and_binds_tools():
+def test_chat_antinet_invokes_streams_and_binds_tools():
     model = chat_model(max_tokens=12)
     reply = model.invoke("Describe a boiler feed pump in one sentence.")
     assert reply.content.strip()
@@ -34,6 +34,6 @@ def test_chat_anet_invokes_streams_and_binds_tools():
     assert "city" in called.tool_calls[0]["args"]
 
 
-def test_chat_anet_runs_under_asyncio():
+def test_chat_antinet_runs_under_asyncio():
     reply = asyncio.run(chat_model(max_tokens=8).ainvoke("Say hello."))
     assert reply.content.strip()

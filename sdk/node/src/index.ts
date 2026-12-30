@@ -10,7 +10,7 @@
  * ```
  */
 export { Client, type ConnectOptions, connect } from "./client.ts";
-export { AnetError } from "./errors.ts";
+export { AntinetError } from "./errors.ts";
 export type {
   ConnectionOptions,
   ConnectionUsers,

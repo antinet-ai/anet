@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AnetError, type Client, type Decision, connect } from "../../src/index.ts";
+import { AntinetError, type Client, type Decision, connect } from "../../src/index.ts";
 import { setting } from "../settings.ts";
 
 async function as<T>(nameSetting: string | null, use: (client: Client) => Promise<T>): Promise<T> {
@@ -42,7 +42,7 @@ test("a case goes to a person who acts, and the records hold it", async () => {
     assert.ok(explanation.text?.trim());
 
     const refused = await program.act(task, decided.id, "confirm").catch((error: unknown) => error);
-    assert.ok(refused instanceof AnetError);
+    assert.ok(refused instanceof AntinetError);
     assert.equal(refused.status, 403);
     return decided;
   });

@@ -30,12 +30,12 @@ grep -q "does not run from a signed release folder" /tmp/refused || fail "SVC-1 
 pass "SVC-1 non-root and unsigned installs are refused"
 
 # SBC-3: a file that is not anet's own link stops the install before it changes anything.
-mkdir -p /usr/local/include && printf '/* someone else */\n' >/usr/local/include/anet_client.h
+mkdir -p /usr/local/include && printf '/* someone else */\n' >/usr/local/include/antinet.h
 if printf 'x\nx\n' | /releases/1/anet service install --admin "$ADMIN" 2>/tmp/refused; then fail "SBC-3 install took a foreign file"; fi
-grep -q "/usr/local/include/anet_client.h exists and is not anet's link" /tmp/refused || fail "SBC-3 reason: $(cat /tmp/refused)"
+grep -q "/usr/local/include/antinet.h exists and is not anet's link" /tmp/refused || fail "SBC-3 reason: $(cat /tmp/refused)"
 [ ! -e /etc/systemd/system/anet.service ] && [ ! -e /opt/anet ] && ! getent passwd anet >/dev/null || fail "SBC-3 the refused install changed the machine"
-grep -q "someone else" /usr/local/include/anet_client.h || fail "SBC-3 the foreign file was touched"
-rm /usr/local/include/anet_client.h
+grep -q "someone else" /usr/local/include/antinet.h || fail "SBC-3 the foreign file was touched"
+rm /usr/local/include/antinet.h
 pass "SBC-3 a foreign file at an install link is refused by name, and nothing was changed"
 
 # SVC-2, SVC-3, SVC-7: one command installs, sets up and starts.
@@ -53,17 +53,17 @@ pass "SVC-3 the site is set up in /var/lib/anet, owned by anet, and both keys we
 [ "$(stat -c '%U %a' /opt/anet/releases/1/anet)" = "root 755" ] || fail "REL-4 modes"
 [ "$(stat -c '%U %a' /opt/anet/releases/1/sbom.cdx.json)" = "root 644" ] || fail "REL-4 modes"
 pass "REL-4 release 1 is installed root-owned with its modes"
-for file in libanet_client.so anet_client.h anet_client.hpp; do
+for file in libantinet.so antinet.h antinet.hpp; do
     [ "$(stat -c '%U %a' /opt/anet/releases/1/$file)" = "root 644" ] || fail "RLC-3 $file $(stat -c '%U %a' /opt/anet/releases/1/$file)"
     [ -f "/opt/anet/current/$file" ] || fail "RLC-3 $file is not reached through /opt/anet/current"
 done
-grep -q '"name": *"anet-client-c"' /opt/anet/releases/1/sbom.cdx.json || fail "RLC-1 the SBOM does not list anet-client-c"
-for link in /usr/local/bin/anet /usr/local/lib/libanet_client.so /usr/local/include/anet_client.h /usr/local/include/anet_client.hpp; do
+grep -q '"name": *"antinet-c"' /opt/anet/releases/1/sbom.cdx.json || fail "RLC-1 the SBOM does not list antinet-c"
+for link in /usr/local/bin/anet /usr/local/lib/libantinet.so /usr/local/include/antinet.h /usr/local/include/antinet.hpp; do
     case "$(readlink "$link")" in /opt/anet/current/*) ;; *) fail "SBC-2 $link points at $(readlink "$link")" ;; esac
 done
-readelf -d /opt/anet/current/libanet_client.so | grep -q 'Library soname: \[libanet_client.so\]' || fail "SBC-1 soname: $(readelf -d /opt/anet/current/libanet_client.so | grep -i soname)"
-ldconfig -p | grep -q 'libanet_client.so ' || fail "SBC-2 the loader cache does not hold the library"
-pass "SBC-1 the library names itself libanet_client.so; SBC-2 the command, library and headers are linked into /usr/local through /opt/anet/current and the loader knows the library"
+readelf -d /opt/anet/current/libantinet.so | grep -q 'Library soname: \[libantinet.so\]' || fail "SBC-1 soname: $(readelf -d /opt/anet/current/libantinet.so | grep -i soname)"
+ldconfig -p | grep -q 'libantinet.so ' || fail "SBC-2 the loader cache does not hold the library"
+pass "SBC-1 the library names itself libantinet.so; SBC-2 the command, library and headers are linked into /usr/local through /opt/anet/current and the loader knows the library"
 pass "RLC-1, RLC-3 the C library and its headers are in the release at 0644, reached through /opt/anet/current, and in the SBOM"
 
 # SVC-4: the unit as written, and a restart after SIGKILL.
@@ -115,10 +115,10 @@ pass "SVC-7 the service answers a member of anet; SVC-9 an outsider is stopped b
 # and reaches the service through the library.
 cp /client.cpp /home/vendor/client.cpp
 chown vendor /home/vendor/client.cpp
-su vendor -s /bin/sh -c "cd /home/vendor && g++ -Wall -Wextra -Werror client.cpp -lanet_client -o client" || fail "SBC-2 the vendor program does not build with the short command"
+su vendor -s /bin/sh -c "cd /home/vendor && g++ -Wall -Wextra -Werror client.cpp -lantinet -o client" || fail "SBC-2 the vendor program does not build with the short command"
 client_runs() { su vendor -s /bin/sh -c "/home/vendor/client '$ADMIN' '$PASSWORD'" >/tmp/client-status && grep -q '"uptime_seconds"' /tmp/client-status; }
 client_runs || fail "RLC-4 the vendor program: $(cat /tmp/client-status)"
-pass "RLC-4, SBC-2 g++ client.cpp -lanet_client builds a program that logs the administrator in and reads the status through libanet_client"
+pass "RLC-4, SBC-2 g++ client.cpp -lantinet builds a program that logs the administrator in and reads the status through libantinet"
 
 # SVC-15: the memory of the idle service's control group.
 peak="$(cat /sys/fs/cgroup$(show ControlGroup)/memory.peak)"
@@ -167,7 +167,7 @@ pass "SVC-11 systemctl stop removes the socket and records serve_stopped last"
 # SVC-8: uninstall keeps the site, whose log still verifies.
 anet service uninstall
 [ ! -e /etc/systemd/system/anet.service ] && [ ! -e /opt/anet ] || fail "SVC-8 left files"
-for link in /usr/local/bin/anet /usr/local/lib/libanet_client.so /usr/local/include/anet_client.h /usr/local/include/anet_client.hpp; do
+for link in /usr/local/bin/anet /usr/local/lib/libantinet.so /usr/local/include/antinet.h /usr/local/include/antinet.hpp; do
     [ ! -e "$link" ] && [ ! -L "$link" ] || fail "SBC-4 $link was left"
 done
 [ -d /var/lib/anet/log ] || fail "SVC-8 removed the site"

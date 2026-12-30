@@ -5,12 +5,12 @@
 
 mod common;
 
-use anet_client::{
-    AnetError, Client, CompanionImport, ConnectOptions, ModelImport, ModelSource, ModelSourcePart,
-    ModelSourcePiece,
-};
 use anet_test_support::{PERSON_PASSWORD, SignedModelSite as Site, write_projector_header};
 use anet_trust::Sha256Digest;
+use antinet::{
+    AntinetError, Client, CompanionImport, ConnectOptions, ModelImport, ModelSource,
+    ModelSourcePart, ModelSourcePiece,
+};
 use common::{Running, events_named};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -72,7 +72,7 @@ async fn import(
     site: &Site,
     projector: Option<&Path>,
     source: ModelSource,
-) -> Result<Value, AnetError> {
+) -> Result<Value, AntinetError> {
     engineer(site)
         .await
         .import_model(&ModelImport {
@@ -95,7 +95,7 @@ async fn add(
     bundle: &Value,
     projector: &Path,
     source: ModelSource,
-) -> Result<Value, AnetError> {
+) -> Result<Value, AntinetError> {
     engineer(site)
         .await
         .import_projector(&CompanionImport {

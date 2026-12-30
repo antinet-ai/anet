@@ -5,8 +5,8 @@ use crate::models::cache_notice;
 use crate::output::memory_size;
 use crate::screen::printable;
 use crate::{CliError, Options, connect};
-use anet_client::{AnetError, Client};
 use anet_trust::ModelLimits;
+use antinet::{AntinetError, Client};
 use serde_json::Value;
 
 /// Tried in this order where the person names no context.
@@ -70,7 +70,7 @@ pub fn name_of(model: &Value) -> Result<&str, CliError> {
 }
 
 fn unreadable(what: &str) -> CliError {
-    AnetError::Answer(format!(
+    AntinetError::Answer(format!(
         "the service listed {what}; restart it so that it runs this release"
     ))
     .into()

@@ -1,7 +1,7 @@
 //! The sources under an answer that was read from a connection (specs/0170, CNX-6).
 
 use crate::screen;
-use anet_client::{Evidence, EvidenceSource};
+use antinet::{Evidence, EvidenceSource};
 
 /// The lines to print, or `None` where the answer used no connection. Each
 /// place is named once, in the order the answer first read it.

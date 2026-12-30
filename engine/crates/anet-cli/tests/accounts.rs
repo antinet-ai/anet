@@ -5,12 +5,12 @@
 //! and `ANET_TEST_TYPED_MODEL`, as anet-serve's typed tests do.
 #![cfg(unix)]
 
-use anet_client::{Client, ConnectOptions};
 use anet_test_support::{PERSON_PASSWORD, private_temp_dir};
 use anet_trust::platform::Platform;
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::typed::TYPED_RUNTIME_ENTRY_FILE;
 use anet_trust::{BundleKind, ModelRole, SignerKeyPair, TypedRuntimeEntry};
+use antinet::{Client, ConnectOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

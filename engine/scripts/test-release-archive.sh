@@ -20,11 +20,11 @@ mode_of() {
 release="$work/build-output-7"
 mkdir "$release"
 printf '#!/bin/sh\necho anet\n' >"$release/anet"
-printf 'library bytes' >"$release/libanet_client.so"
+printf 'library bytes' >"$release/libantinet.so"
 printf '{"bomFormat":"CycloneDX"}' >"$release/sbom.cdx.json"
 printf '{"payloadType":"test"}' >"$release/bundle.dsse.json"
 chmod 0755 "$release/anet"
-chmod 0644 "$release/libanet_client.so" "$release/sbom.cdx.json" "$release/bundle.dsse.json"
+chmod 0644 "$release/libantinet.so" "$release/sbom.cdx.json" "$release/bundle.dsse.json"
 
 name="anet-7-linux-x86_64"
 "$here/release-archive.sh" "$release" "$name" "$work/out"
@@ -35,7 +35,7 @@ name="anet-7-linux-x86_64"
 mkdir "$work/unpacked"
 tar -C "$work/unpacked" -xzf "$work/out/$name.tar.gz"
 [ "$(ls "$work/unpacked")" = "$name" ] || fail "the archive holds $(ls "$work/unpacked"), not $name/"
-for file in anet libanet_client.so sbom.cdx.json bundle.dsse.json; do
+for file in anet libantinet.so sbom.cdx.json bundle.dsse.json; do
     cmp -s "$release/$file" "$work/unpacked/$name/$file" || fail "$file changed in the archive"
     [ "$(mode_of "$release/$file")" = "$(mode_of "$work/unpacked/$name/$file")" ] || fail "$file lost its mode"
 done

@@ -17,8 +17,8 @@ use crate::screen::printable;
 use crate::service_control::{ensure_own_service, ensure_site};
 use crate::{CliError, Options, connect, local_name, parse_number, private_folders, pull};
 use agent::{Agent, Installed, Launch, ProvenModel, written};
-use anet_client::Client;
 use anet_trust::{ModelLimits, ServeSettings};
+use antinet::Client;
 use bridge::Bridge;
 use limits::{Judgement, LEAST_CONTEXT_TOKENS, Need, name_of};
 use run_file::RunFile;
@@ -205,7 +205,7 @@ async fn listed_model(client: &mut Client, name: &str) -> Result<Value, CliError
 
 /// An enterprise site knows an account only once an administrator has added
 /// it (CDA-15).
-fn unknown_account(error: anet_client::AnetError) -> CliError {
+fn unknown_account(error: antinet::AntinetError) -> CliError {
     if error.code() != Some("unbound_peer") {
         return error.into();
     }

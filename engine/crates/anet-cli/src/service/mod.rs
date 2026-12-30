@@ -23,7 +23,7 @@ use windows as platform;
 pub use update::{rollback, update};
 
 use crate::release::ReleaseError;
-use anet_client::{Client, ConnectOptions};
+use antinet::{Client, ConnectOptions};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

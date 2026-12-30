@@ -42,7 +42,7 @@ const SBOM_FILES: [&str; 2] = ["sbom.cdx.json", "sbom.cdx.json.dsse.json"];
 /// The licences of the code a release holds (specs/0181, OPR-1).
 const LICENCES_FILE: &str = "LICENSES.txt";
 /// The C interface's headers, from `sdk/cpp/include` (specs/0060, RLC-1).
-pub const HEADERS: [&str; 2] = ["anet_client.h", "anet_client.hpp"];
+pub const HEADERS: [&str; 2] = ["antinet.h", "antinet.hpp"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReleaseError {
@@ -166,9 +166,9 @@ pub fn file_name(executable: &str, platform: Platform) -> String {
 /// (specs/0060, RLC-1).
 pub fn library_files(platform: Platform) -> &'static [&'static str] {
     match platform {
-        Platform::LinuxX86_64 | Platform::LinuxAarch64 => &["libanet_client.so"],
-        Platform::MacosAarch64 => &["libanet_client.dylib"],
-        Platform::WindowsX86_64 => &["anet_client.dll", "anet_client.dll.lib"],
+        Platform::LinuxX86_64 | Platform::LinuxAarch64 => &["libantinet.so"],
+        Platform::MacosAarch64 => &["libantinet.dylib"],
+        Platform::WindowsX86_64 => &["antinet.dll", "antinet.dll.lib"],
     }
 }
 

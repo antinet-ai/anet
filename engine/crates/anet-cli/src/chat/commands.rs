@@ -141,9 +141,9 @@ pub async fn run_anet_command(
 pub async fn serve_in_background(options: &Options) -> Result<String, CliError> {
     ensure_site(options).await?;
     let socket = options.socket()?;
-    anet_client::Client::connect(&anet_client::ConnectOptions {
+    antinet::Client::connect(&antinet::ConnectOptions {
         socket: Some(socket.clone()),
-        ..anet_client::ConnectOptions::default()
+        ..antinet::ConnectOptions::default()
     })
     .await
     .map_err(|error| {

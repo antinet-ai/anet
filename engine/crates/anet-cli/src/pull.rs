@@ -7,10 +7,10 @@
 use crate::output::print_line;
 use crate::service_control::ensure_site;
 use crate::{CliError, Options, connect, io_error};
-use anet_client::{AnetError, Client, FileHeader, ModelImport, ModelQuestion, ModelSource};
 use anet_gguf::GgufHeader;
 use anet_pull::{HttpsClient, ModelReference, PinnedFile, PullError};
 use anet_serve::fit::LoadSettings;
+use antinet::{AntinetError, Client, FileHeader, ModelImport, ModelQuestion, ModelSource};
 use std::path::{Path, PathBuf};
 
 mod companion;
@@ -55,7 +55,7 @@ struct Fit {
 impl Fit {
     fn of_service(status: &serde_json::Value) -> Result<Self, CliError> {
         let unreadable = |what: &str| {
-            CliError::from(AnetError::Answer(format!(
+            CliError::from(AntinetError::Answer(format!(
                 "the service's status has no readable {what}; restart the service so that it runs this release"
             )))
         };
@@ -245,7 +245,7 @@ fn judgement_in(judgement: &serde_json::Value) -> Result<Verdict, CliError> {
         (Some(true), _) => Ok(Verdict::Fits),
         (Some(false), Some(reason)) => Ok(Verdict::DoesNotFit(reason.to_string())),
         (None, Some(_)) => Ok(Verdict::NotNow),
-        _ => Err(AnetError::Answer("a model was judged without a verdict".to_string()).into()),
+        _ => Err(AntinetError::Answer("a model was judged without a verdict".to_string()).into()),
     }
 }
 
@@ -415,7 +415,7 @@ fn stored_as(answer: &serde_json::Value) -> Result<Imported, CliError> {
             version,
             role: role.to_string(),
         }),
-        _ => Err(AnetError::Answer(format!(
+        _ => Err(AntinetError::Answer(format!(
             "the service's import answer names no version and role: {answer}"
         ))
         .into()),
@@ -452,7 +452,7 @@ pub async fn model_for_run(
     }
     match ModelReference::parse(text) {
         Ok(_) => pull_model_with(client, options, text).await,
-        Err(_) => Err(AnetError::Answer(format!("{text} is not in the store")).into()),
+        Err(_) => Err(AntinetError::Answer(format!("{text} is not in the store")).into()),
     }
 }
 
@@ -635,7 +635,7 @@ mod tests {
     #[test]
     fn a_model_sent_again_without_its_projector_is_kept_until_it_is_judged() {
         let refusal = |status, message: &str| {
-            Err(CliError::Client(AnetError::Refused {
+            Err(CliError::Client(AntinetError::Refused {
                 status,
                 code: Some("model_import_refused".to_string()),
                 message: message.to_string(),

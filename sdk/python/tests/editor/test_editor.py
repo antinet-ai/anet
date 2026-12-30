@@ -3,12 +3,12 @@
 
 from conftest import setting
 
-import anet
+import antinet
 
 
 def test_the_owner_opens_the_address_replaces_its_key_and_closes_it():
     port = int(setting("ANET_TEST_EDITOR_PORT"))
-    with anet.connect() as owner:
+    with antinet.connect() as owner:
         opened = owner.open_editor_address(port=port)
         assert opened["port"] == port and opened["base_url"] == f"http://127.0.0.1:{port}"
         assert len(opened["key"]) == 64

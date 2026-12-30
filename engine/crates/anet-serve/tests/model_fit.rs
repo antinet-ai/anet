@@ -4,10 +4,10 @@
 
 mod common;
 
-use anet_client::{Client, ConnectOptions, FileHeader, ModelQuestion};
 use anet_test_support::{
     PERSON_PASSWORD, SIGNED_MODEL_NAME, SignedModelSite as Site, write_projector_header,
 };
+use antinet::{Client, ConnectOptions, FileHeader, ModelQuestion};
 use common::Running;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};

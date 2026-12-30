@@ -1,6 +1,6 @@
 // Chat over the C interface and the C++ wrapper (specs/0059, CPP-1 to CPP-5),
 // as the bound program and as a logged-in person.
-#include "../include/anet_client.hpp"
+#include "../include/antinet.hpp"
 #include "check.hpp"
 
 #include <chrono>
@@ -20,7 +20,7 @@ std::string chat_request(int max_tokens, const std::string &extra = "") {
 }
 
 void the_program_chats_streams_and_calls_a_tool() {
-    auto client = anet::Client::connect();
+    auto client = antinet::Client::connect();
     const std::string answered = client.chat(chat_request(12));
     check(!test::text_field(answered, "content").empty(), "a completion with text");
     check(test::number_field(answered, "completion_tokens") <= 12, "the completion within its bound");
@@ -46,7 +46,7 @@ void the_program_chats_streams_and_calls_a_tool() {
 }
 
 void a_persons_session_outlives_an_idle_connection() {
-    auto client = anet::Client::connect();
+    auto client = antinet::Client::connect();
     client.login(test::setting("ANET_TEST_PERSON"), test::setting("ANET_TEST_PASSWORD"));
     check(test::number_field(client.status(), "threads") >= 1, "the status as the person");
     std::this_thread::sleep_for(std::chrono::seconds(6));
@@ -57,48 +57,48 @@ void a_persons_session_outlives_an_idle_connection() {
 }
 
 void refusals_are_errors_with_the_service_code() {
-    auto client = anet::Client::connect();
+    auto client = antinet::Client::connect();
     try {
         client.login(test::setting("ANET_TEST_PERSON"), "not the password");
         check(false, "a wrong password was accepted");
-    } catch (const anet::Error &error) {
+    } catch (const antinet::Error &error) {
         check(error.status() == 401, "a wrong password is 401, not " + std::to_string(error.status()));
     }
     try {
         client.request("POST", "/v1/tasks/no-such-task/load");
         check(false, "an unknown task loaded");
-    } catch (const anet::Error &error) {
+    } catch (const antinet::Error &error) {
         check(error.status() == 404 || error.status() == 503, "an unknown task is 404 or 503");
         check(!error.code().empty(), "an unknown task has the service's code");
     }
     try {
         client.chat(chat_request(4, R"(,"stream":true)"));
         check(false, "a field the client does not read was sent");
-    } catch (const anet::Error &error) {
+    } catch (const antinet::Error &error) {
         check(error.status() == 0 && contains(error.what(), "stream"), "an unread field is refused naming it");
     }
 }
 
 void the_c_interface_refuses_null_and_a_missing_socket() {
-    AnetError *error = nullptr;
-    AnetClient *client = anet_client_connect(nullptr, &error);
+    AntinetError *error = nullptr;
+    AntinetClient *client = antinet_connect(nullptr, &error);
     check(client != nullptr && error == nullptr, "a connection to the service");
-    check(!anet_client_login(client, nullptr, "password", &error), "a null name refused");
-    check(std::strstr(anet_error_message(error), "name is null") != nullptr, "the refusal names the argument");
-    anet_error_free(error);
-    check(!anet_client_login(nullptr, "name", "password", &error), "a null client refused");
-    anet_error_free(error);
-    anet_client_free(client);
+    check(!antinet_login(client, nullptr, "password", &error), "a null name refused");
+    check(std::strstr(antinet_error_message(error), "name is null") != nullptr, "the refusal names the argument");
+    antinet_error_free(error);
+    check(!antinet_login(nullptr, "name", "password", &error), "a null client refused");
+    antinet_error_free(error);
+    antinet_free(client);
 
     error = nullptr;
-    check(anet_client_connect("/nowhere/anet.sock", &error) == nullptr, "a missing socket refused");
-    check(anet_error_status(error) == 0, "no status when nothing answered");
-    check(std::strstr(anet_error_message(error), "/nowhere/anet.sock") != nullptr, "the refusal names the socket");
-    anet_error_free(error);
+    check(antinet_connect("/nowhere/anet.sock", &error) == nullptr, "a missing socket refused");
+    check(antinet_error_status(error) == 0, "no status when nothing answered");
+    check(std::strstr(antinet_error_message(error), "/nowhere/anet.sock") != nullptr, "the refusal names the socket");
+    antinet_error_free(error);
 }
 
 void an_exception_in_the_stream_callback_reaches_the_caller() {
-    auto client = anet::Client::connect();
+    auto client = antinet::Client::connect();
     try {
         client.chat_stream(chat_request(8), [](const std::string &) { throw std::domain_error("stop here"); });
         check(false, "the exception was lost");
@@ -109,7 +109,7 @@ void an_exception_in_the_stream_callback_reaches_the_caller() {
 }
 
 void two_threads_share_one_client() {
-    auto client = anet::Client::connect();
+    auto client = antinet::Client::connect();
     std::string first;
     std::string second;
     std::thread one([&] { first = client.chat(chat_request(4)); });

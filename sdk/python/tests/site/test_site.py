@@ -9,14 +9,14 @@ import os
 import pytest
 from conftest import setting
 
-import anet
+import antinet
 
 WEAK_PASSWORD = "pw-7391"
 PASSWORD = "nine quiet lanterns at dusk"
 
 
-def person(name_setting: str, password_setting: str = "ANET_TEST_PASSWORD") -> anet.Client:
-    client = anet.connect()
+def person(name_setting: str, password_setting: str = "ANET_TEST_PASSWORD") -> antinet.Client:
+    client = antinet.connect()
     client.login(setting(name_setting), setting(password_setting))
     return client
 
@@ -36,7 +36,7 @@ def test_a_folder_is_connected_listed_and_removed():
         assert "python-notes" in names(admin.connections())
         assert admin.remove_connection("python-notes") == {"name": "python-notes", "removed": True}
         assert "python-notes" not in names(admin.connections())
-        with pytest.raises(anet.AnetError) as missing:
+        with pytest.raises(antinet.AntinetError) as missing:
             admin.remove_connection("python-notes")
         assert missing.value.status == 404
 
@@ -84,7 +84,7 @@ def test_people_and_programs_are_added_and_removed():
         assert admin.add_person("python-sam", PASSWORD, ["operator"]) is None
         added = next(listed for listed in admin.people() if listed["name"] == "python-sam")
         assert added["roles"] == ["operator"]
-        with anet.connect() as sam:
+        with antinet.connect() as sam:
             sam.login("python-sam", PASSWORD)
             assert sam.models()
         assert admin.set_person_roles("python-sam", ["engineer"]) is None
@@ -101,12 +101,12 @@ def test_people_and_programs_are_added_and_removed():
 
 def test_a_refusal_is_the_services_and_holds_no_password():
     with person("ANET_TEST_OPERATOR") as operator:
-        with pytest.raises(anet.AnetError) as refused:
+        with pytest.raises(antinet.AntinetError) as refused:
             operator.add_person("python-sam", PASSWORD, ["operator"])
         assert (refused.value.status, refused.value.code) == (403, "refused")
         assert PASSWORD not in str(refused.value)
     with person("ANET_TEST_SECURITY_ADMIN", "ANET_TEST_SECURITY_ADMIN_PASSWORD") as admin:
-        with pytest.raises(anet.AnetError) as weak:
+        with pytest.raises(antinet.AntinetError) as weak:
             admin.add_person("python-sam", WEAK_PASSWORD, ["operator"])
         assert weak.value.status == 400
         assert WEAK_PASSWORD not in str(weak.value)

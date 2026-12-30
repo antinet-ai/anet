@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-import anet
+import antinet
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in service listens on a Unix socket")
 
@@ -83,11 +83,11 @@ def test_a_reconnect_drops_the_token_and_refuses_the_request_that_needed_it():
             (200, {"status": "ok"}, False),
         ]
     )
-    with anet.connect(service.path) as client:
+    with antinet.connect(service.path) as client:
         client.login("ana", "password")
         # The service's close reaches the client before its next request.
         assert service.connection_closed.wait(timeout=5)
-        with pytest.raises(anet.AnetError) as refused:
+        with pytest.raises(antinet.AntinetError) as refused:
             client.status()
         assert refused.value.code == "session_ended"
         assert client.status() == {"status": "ok"}
@@ -105,11 +105,11 @@ def test_an_async_reconnect_drops_the_token():
     )
 
     async def run():
-        async with anet.connect_async(service.path) as client:
+        async with antinet.connect_async(service.path) as client:
             await client.login("ana", "password")
             # The service's close reaches the client before its next request.
             assert service.connection_closed.wait(timeout=5)
-            with pytest.raises(anet.AnetError) as refused:
+            with pytest.raises(antinet.AntinetError) as refused:
                 await client.status()
             assert refused.value.code == "session_ended"
             assert await client.status() == {"status": "ok"}
@@ -127,9 +127,9 @@ def test_a_refused_logout_still_forgets_the_token():
             (200, {"status": "ok"}, False),
         ]
     )
-    with anet.connect(service.path) as client:
+    with antinet.connect(service.path) as client:
         client.login("ana", "password")
-        with pytest.raises(anet.AnetError) as refused:
+        with pytest.raises(antinet.AntinetError) as refused:
             client.logout()
         assert refused.value.code == "session_ended"
         assert client.status() == {"status": "ok"}

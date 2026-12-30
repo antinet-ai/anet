@@ -5,9 +5,9 @@
 //! are what they are for any other caller.
 
 use crate::{CliError, io_error};
-use anet_client::ConnectOptions;
 use anet_serve::caller_check::{CallerCheck, CallerKey, CallerRefusal};
 use anet_trust::ServeSettings;
+use antinet::ConnectOptions;
 use bytes::Bytes;
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
@@ -296,7 +296,7 @@ impl Shared {
     ) -> Result<Response<BridgeBody>, Refusal> {
         let unreachable =
             |error: &dyn std::fmt::Display| Refusal::SiteUnreachable(error.to_string());
-        let stream = anet_client::open_service(&ConnectOptions {
+        let stream = antinet::open_service(&ConnectOptions {
             socket: Some(self.socket.clone()),
             ..ConnectOptions::default()
         })

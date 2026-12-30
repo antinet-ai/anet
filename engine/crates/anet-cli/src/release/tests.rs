@@ -93,20 +93,20 @@ fn a_release_lists_its_platforms_files() {
     let linux = release_files(Platform::LinuxX86_64);
     assert!(linux.contains("anet") && linux.contains("anet-typed"));
     assert!(linux.contains("sbom.cdx.json.dsse.json"));
-    assert!(linux.contains("libanet_client.so"));
-    assert!(linux.contains("anet_client.h") && linux.contains("anet_client.hpp"));
+    assert!(linux.contains("libantinet.so"));
+    assert!(linux.contains("antinet.h") && linux.contains("antinet.hpp"));
     assert!(linux.contains("anet-host-helper"));
     assert!(linux.contains("LICENSES.txt"));
     assert_eq!(linux.len(), 12);
     let windows = release_files(Platform::WindowsX86_64);
     assert!(windows.contains("anet.exe") && windows.contains("anet-audit.exe"));
     assert!(windows.contains("sbom.cdx.json"));
-    assert!(windows.contains("anet_client.dll") && windows.contains("anet_client.dll.lib"));
+    assert!(windows.contains("antinet.dll") && windows.contains("antinet.dll.lib"));
     assert!(windows.contains("LICENSES.txt"));
     assert_eq!(windows.len(), 12);
     assert!(!windows.contains("anet-host-helper.exe") && !windows.contains("anet-host-helper"));
     let macos = release_files(Platform::MacosAarch64);
-    assert!(macos.contains("libanet_client.dylib") && macos.contains("LICENSES.txt"));
+    assert!(macos.contains("libantinet.dylib") && macos.contains("LICENSES.txt"));
     assert_eq!(
         role(Platform::LinuxAarch64, EngineVariant::Cpu),
         "engine-linux-aarch64"
@@ -195,7 +195,7 @@ fn a_release_with_a_file_too_many_or_too_few_is_refused() {
     assert!(reason.contains("exactly"), "{reason}");
 
     let mut without_library: Vec<String> = release_files(PLATFORM).into_iter().collect();
-    without_library.retain(|name| name != "libanet_client.so");
+    without_library.retain(|name| name != "libantinet.so");
     let listed_without_library =
         signed_with(&without_library, "engine-linux-x86-64", BundleKind::Base, 1);
     let reason = refusal(check_release(
@@ -258,9 +258,9 @@ fn an_install_copies_the_files_with_their_modes() {
     assert_eq!(mode("anet-typed"), 0o755);
     assert_eq!(mode("sbom.cdx.json"), 0o644);
     assert_eq!(mode("LICENSES.txt"), 0o644);
-    assert_eq!(mode("libanet_client.so"), 0o644);
-    assert_eq!(mode("anet_client.h"), 0o644);
-    assert_eq!(mode("anet_client.hpp"), 0o644);
+    assert_eq!(mode("libantinet.so"), 0o644);
+    assert_eq!(mode("antinet.h"), 0o644);
+    assert_eq!(mode("antinet.hpp"), 0o644);
     assert_eq!(mode(ENVELOPE_FILE_NAME), 0o644);
     assert_eq!(
         std::fs::read(installed.join(ENVELOPE_FILE_NAME)).unwrap(),

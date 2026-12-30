@@ -1,7 +1,7 @@
 /** Typed decisions through the SDK (specs/0056, NODE-5, NODE-6, NODE-8). */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AnetError, choice, connect, score, yesOrNo } from "../../src/index.ts";
+import { AntinetError, choice, connect, score, yesOrNo } from "../../src/index.ts";
 import { setting } from "../settings.ts";
 
 const STATE = "Third time this year you've double-charged me. I want my money back today.";
@@ -43,7 +43,7 @@ test("three questions are answered and one answer is acted on", async () => {
     assert.equal(new Set([intent.decisionId, urgent.decisionId, frustration.decisionId]).size, 3);
 
     const refused = await program.actTyped(model, intent.decisionId, "confirm").catch((error: unknown) => error);
-    assert.ok(refused instanceof AnetError);
+    assert.ok(refused instanceof AntinetError);
     assert.equal(refused.status, 403);
 
     await operator.login(setting("ANET_TEST_OPERATOR"), setting("ANET_TEST_PASSWORD"));

@@ -9,7 +9,7 @@ use crate::service_control::{
     ensure_own_service, own_service_is_stopped, requests_in_progress, stop_service,
 };
 use crate::{CliError, Options, connect, local_name};
-use anet_client::AnetError;
+use antinet::AntinetError;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -341,7 +341,7 @@ pub async fn rm(arguments: &[String]) -> Result<(), CliError> {
             answer => answer?,
         };
         let versions = answer["removed"].as_array().map(Vec::len).ok_or_else(|| {
-            AnetError::Answer(format!("the removal names no removed versions: {answer}"))
+            AntinetError::Answer(format!("the removal names no removed versions: {answer}"))
         })?;
         print_line(match versions {
             1 => format!("removed {name}"),

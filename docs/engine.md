@@ -59,7 +59,7 @@ Signed releases ship `anet`, `anet-worker` and `anet-typed` (`engine/scripts/rel
 | `anet-serve` | Local service: OpenAI and Anthropic chat APIs, tools, embeddings, reranking, tasks, decisions and records; its `anet-worker` binary holds the language models in a separate process when a site asks for it |
 | `anet-cli` | The `anet` command: site setup, the service, its install as a capped operating-system service, its signed updates, and the start screen and terminal chat |
 | `anet-worker-channel` | The private channel between the service and its workers: the language-model worker and the typed-decision runner |
-| `anet-client`, `anet-client-c` | The Rust SDK and its C interface; see [sdks.md](sdks.md) |
+| `antinet`, `antinet-c` | The Rust SDK and its C interface; see [sdks.md](sdks.md) |
 
 A model stays loaded for two hours after its last request (`serve.keep_alive_seconds`, 7200 on a new site), so a pause in work does not cost a reload, although a request for another model unloads the longest idle one when eight are loaded (`serve.max_loaded_models`), or as many idle ones as it needs when memory is short. A ConfigureAdmin changes the value with `PUT /v1/settings`, and a request may set its own `keep_alive`. When a chat model unloads, the conversations it had stored wait in memory for up to a day (`serve.prefix_park_seconds`, 86400, where 0 keeps none), so its next load with the same settings continues them without reading them again; another model's load frees them first.
 

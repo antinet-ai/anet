@@ -18,7 +18,7 @@ use crate::output::stdout_error;
 use crate::screen::Output;
 use crate::service_control::ensure_site;
 use crate::{CliError, Options, connect, pull};
-use anet_client::{Client, Evidence};
+use antinet::{Client, Evidence};
 use conversation::Conversation;
 pub use interrupts::Interrupts;
 use session::{Opening, Session};

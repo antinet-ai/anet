@@ -5,8 +5,8 @@ carries the service's words and none of the request's."""
 import httpx
 import pytest
 
-from anet import _routes as routes
-from anet._errors import AnetError
+from antinet import _routes as routes
+from antinet._errors import AntinetError
 
 LIMITS = {"context_tokens": 8192, "max_response_tokens": 1024, "max_messages": 64, "max_tools": 8}
 UNIX_ACCOUNT = {"os": "unix", "uid": 1000}
@@ -118,7 +118,7 @@ def test_a_refusal_carries_the_services_words_and_nothing_of_the_request():
     refused = httpx.Response(
         403, json={"error": {"message": "sam may not manage accounts", "type": "forbidden", "code": 403}}
     )
-    with pytest.raises(AnetError) as raised:
+    with pytest.raises(AntinetError) as raised:
         call.answer(refused)
     error = raised.value
     assert (error.status, error.code, error.message) == (403, "forbidden", "sam may not manage accounts")

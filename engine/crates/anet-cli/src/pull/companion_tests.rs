@@ -65,7 +65,7 @@ fn a_drafter_that_is_gone_for_good_is_not_tried_again() {
 #[test]
 fn a_refused_drafter_does_not_fail_the_pull_of_a_held_model() {
     let refusal = |status, code: &str| {
-        CliError::Client(AnetError::Refused {
+        CliError::Client(AntinetError::Refused {
             status,
             code: Some(code.to_string()),
             message: "no".to_string(),

@@ -6,10 +6,10 @@
 
 mod common;
 
-use anet_client::{Client, ConnectOptions, FileHeader, ModelImport, ModelQuestion};
 use anet_serve::MeasuringProgram;
 use anet_serve::measuring::{MEASURE_COMMAND, run_measuring_process};
 use anet_test_support::{PERSON_PASSWORD, SIGNED_MODEL_NAME, SignedModelSite as Site};
+use antinet::{Client, ConnectOptions, FileHeader, ModelImport, ModelQuestion};
 use common::{Connection, Running};
 use serde_json::{Value, json};
 use std::path::PathBuf;

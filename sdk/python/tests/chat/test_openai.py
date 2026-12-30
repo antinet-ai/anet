@@ -7,7 +7,7 @@ import time
 import pytest
 from conftest import NO_THINKING, setting
 
-import anet
+import antinet
 
 WEATHER_TOOL = {
     "type": "function",
@@ -26,7 +26,7 @@ QUESTION = [{"role": "user", "content": "Describe a boiler feed pump in one sent
 
 def test_the_program_chats_streams_and_calls_a_tool():
     model = setting("ANET_TEST_MODEL_NAME")
-    with anet.connect() as client:
+    with antinet.connect() as client:
         openai = client.openai()
         completion = openai.chat.completions.create(
             model=model, messages=QUESTION, max_tokens=12, temperature=0, extra_body=NO_THINKING
@@ -63,7 +63,7 @@ def test_the_async_client_chats():
     model = setting("ANET_TEST_MODEL_NAME")
 
     async def chat() -> str:
-        async with anet.connect_async() as client:
+        async with antinet.connect_async() as client:
             completion = await client.openai().chat.completions.create(
                 model=model, messages=QUESTION, max_tokens=8, temperature=0, extra_body=NO_THINKING
             )
@@ -74,7 +74,7 @@ def test_the_async_client_chats():
 
 def test_a_persons_session_outlives_an_idle_connection():
     person, password = setting("ANET_TEST_PERSON"), setting("ANET_TEST_PASSWORD")
-    with anet.connect() as client:
+    with antinet.connect() as client:
         client.login(person, password)
         assert client.status()["threads"] >= 1
         # httpx closes an idle connection after five seconds by default,
@@ -91,12 +91,12 @@ def test_a_persons_session_outlives_an_idle_connection():
         client.logout()
 
 
-def test_refusals_are_anet_errors_with_the_service_code():
-    with anet.connect() as client:
-        with pytest.raises(anet.AnetError) as refused:
+def test_refusals_are_antinet_errors_with_the_service_code():
+    with antinet.connect() as client:
+        with pytest.raises(antinet.AntinetError) as refused:
             client.login(setting("ANET_TEST_PERSON"), "not the password")
         assert refused.value.status == 401
-        with pytest.raises(anet.AnetError) as unknown:
+        with pytest.raises(antinet.AntinetError) as unknown:
             client.load_task("no-such-task")
         assert unknown.value.status in (404, 503)
         assert unknown.value.code

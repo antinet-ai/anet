@@ -27,7 +27,7 @@ impl SiteHome {
     pub fn find(option: Option<&Path>) -> Result<Self, HomeError> {
         let default_home = std::env::home_dir()
             .filter(|account_home| !account_home.as_os_str().is_empty())
-            .and_then(|account_home| anet_client::default_site_home(&account_home));
+            .and_then(|account_home| antinet::default_site_home(&account_home));
         Self::resolve(option, std::env::var_os(HOME_VARIABLE), default_home)
     }
 

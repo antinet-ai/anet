@@ -15,7 +15,7 @@ import { existsSync } from "node:fs";
 import { userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { Agent, Headers, buildConnector, fetch as undiciFetch } from "undici";
-import { AnetError } from "./errors.ts";
+import { AntinetError } from "./errors.ts";
 import { isFolder, personalPipe } from "./personal-pipe.ts";
 
 export const UNIX_SOCKET = "/var/run/anet/anet.sock";
@@ -137,12 +137,12 @@ export const SESSION_ENDED = "session_ended";
  * close ended the person's session, so it is dropped and the request that
  * asked for the connection is refused.
  */
-export function endSessionForNewConnection(credentials: Credentials): AnetError | null {
+export function endSessionForNewConnection(credentials: Credentials): AntinetError | null {
   if (credentials.token === null) {
     return null;
   }
   credentials.token = null;
-  return new AnetError(
+  return new AntinetError(
     null,
     SESSION_ENDED,
     "the connection that held the logged-in session closed, and the session ended with it; log in again",
@@ -183,7 +183,7 @@ export function openConnection(socket: string, credentials: Credentials, timeout
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     if (typeof input !== "string" && !(input instanceof URL)) {
       // A Request carries headers of its own that would pass the credential check unseen.
-      throw new TypeError("the anet fetch takes a URL and its options, not a Request");
+      throw new TypeError("the Antinet fetch takes a URL and its options, not a Request");
     }
     const headers = new Headers(init?.headers as ConstructorParameters<typeof Headers>[0]);
     authorise(headers, credentials);

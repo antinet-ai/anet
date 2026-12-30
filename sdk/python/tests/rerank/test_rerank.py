@@ -8,7 +8,7 @@ import asyncio
 import pytest
 from conftest import setting
 
-import anet
+import antinet
 
 QUERY = "boiler feed pump"
 DOCUMENTS = ["night shift rota", "the pump that feeds the boiler", "lube oil filter change"]
@@ -16,7 +16,7 @@ DOCUMENTS = ["night shift rota", "the pump that feeds the boiler", "lube oil fil
 
 def test_the_scores_match_the_route_and_rank_the_related_document_first():
     model = setting("ANET_TEST_RERANK_MODEL_NAME")
-    with anet.connect() as client:
+    with antinet.connect() as client:
         reranked = client.rerank(QUERY, DOCUMENTS, model=model)
         direct = client.http.post(
             "/v1/rerank", json={"model": model, "query": QUERY, "documents": DOCUMENTS}
@@ -36,7 +36,7 @@ def test_the_scores_match_the_route_and_rank_the_related_document_first():
 
 def test_the_one_reranker_answers_without_a_model_and_returns_the_text_asked_for():
     model = setting("ANET_TEST_RERANK_MODEL_NAME")
-    with anet.connect() as client:
+    with antinet.connect() as client:
         reranked = client.rerank(QUERY, DOCUMENTS, top_n=1, return_documents=True)
     assert reranked.model == model
     assert [(result.index, result.document) for result in reranked.results] == [(1, DOCUMENTS[1])]
@@ -44,14 +44,14 @@ def test_the_one_reranker_answers_without_a_model_and_returns_the_text_asked_for
 
 def test_a_document_too_long_is_cut_or_refused_as_asked():
     long_document = "The pump that feeds the boiler was inspected. " * 1800
-    with anet.connect() as client:
+    with antinet.connect() as client:
         cut = client.rerank(QUERY, ["night shift rota", long_document])
         assert [result.truncated for result in sorted(cut.results, key=lambda result: result.index)] == [
             False,
             True,
         ]
         assert cut.usage.truncated_documents == 1
-        with pytest.raises(anet.AnetError) as refused:
+        with pytest.raises(antinet.AntinetError) as refused:
             client.rerank(QUERY, [long_document], truncate=False)
     assert refused.value.status == 400
     assert "document 0" in str(refused.value)
@@ -60,8 +60,8 @@ def test_a_document_too_long_is_cut_or_refused_as_asked():
 def test_the_async_client_reranks_alike():
     model = setting("ANET_TEST_RERANK_MODEL_NAME")
 
-    async def rerank() -> anet.Reranked:
-        async with anet.connect_async() as client:
+    async def rerank() -> antinet.Reranked:
+        async with antinet.connect_async() as client:
             return await client.rerank(QUERY, DOCUMENTS, model=model, max_tokens_per_doc=64)
 
     assert asyncio.run(rerank()).results[0].index == 1

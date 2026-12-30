@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AnetError, type Client, type JsonObject, connect } from "../../src/index.ts";
+import { AntinetError, type Client, type JsonObject, connect } from "../../src/index.ts";
 import { setting } from "../settings.ts";
 
 const WEAK_PASSWORD = "pw-7391";
@@ -32,12 +32,12 @@ const asSecurityAdmin = (work: (client: Client) => Promise<void>) =>
 
 const names = (listed: JsonObject[]) => listed.map((entry) => entry["name"]);
 
-async function refusal(attempt: Promise<unknown>): Promise<AnetError> {
+async function refusal(attempt: Promise<unknown>): Promise<AntinetError> {
   const error = await attempt.then(
     () => assert.fail("the service answered what it should refuse"),
     (thrown: unknown) => thrown,
   );
-  assert.ok(error instanceof AnetError);
+  assert.ok(error instanceof AntinetError);
   return error;
 }
 

@@ -1,7 +1,7 @@
 /** LangChain.js's chat model over the service (specs/0056, NODE-9). */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChatAnet } from "../../src/langchain.ts";
+import { ChatAntinet } from "../../src/langchain.ts";
 import { NO_THINKING, setting } from "../settings.ts";
 
 const WEATHER_TOOL = {
@@ -13,11 +13,11 @@ const WEATHER_TOOL = {
   },
 };
 
-function chatModel(maxTokens: number): ChatAnet {
-  return new ChatAnet({ model: setting("ANET_TEST_MODEL_NAME"), temperature: 0, maxTokens, modelKwargs: NO_THINKING });
+function chatModel(maxTokens: number): ChatAntinet {
+  return new ChatAntinet({ model: setting("ANET_TEST_MODEL_NAME"), temperature: 0, maxTokens, modelKwargs: NO_THINKING });
 }
 
-test("ChatAnet invokes, streams and binds tools", async () => {
+test("ChatAntinet invokes, streams and binds tools", async () => {
   const model = chatModel(12);
   const reply = await model.invoke("Describe a boiler feed pump in one sentence.");
   assert.ok(String(reply.content).trim());

@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: [ubuntu-24.04, macos-15]
-        lane: [engine, engine-loop, service, commands]
+        lane: [engine, engine-loop, service, commands, libraries]
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 90
     defaults:
@@ -47,6 +47,16 @@ jobs:
           rustup default "$RUST_TOOLCHAIN"
       - name: Fetch the test models
         run: ../release/round/fetch-models.sh "$HOME/round-models" >>"$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        if: matrix.lane == 'libraries'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.lane == 'libraries'
+        with:
+          node-version: "24"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: matrix.lane == 'libraries'
+        with:
+          global-json-file: sdk/dotnet/global.json
       # Left out by name: tests that need a model split in parts, a reranker, a
       # card, a graphics device, a decision runtime or a memory group of the
       # system that this account may write to. One test runs at a time, since
@@ -71,6 +81,19 @@ jobs:
           --test leaving_callers --test local_api --test model --test reasoning
           --test service --test worker
           -- --test-threads 1 --skip split --skip parts --skip under_the_cgroup
+      # The client libraries against a running service, as a program that uses
+      # them; the C++ one is built here, and .NET and Node fetch their locked
+      # packages.
+      - name: The client libraries
+        if: matrix.lane == 'libraries'
+        run: |
+          status=0
+          (cd ../sdk/python && uv run --locked --all-extras pytest -q tests/test_unit.py tests/test_session.py tests/test_site_routes.py) || status=1
+          (cd ../sdk/node && npm ci --no-audit --no-fund && npm run check && npm run test:unit) || status=1
+          (cd crates/antinet && cargo package --locked) || status=1
+          cargo test --locked --no-fail-fast -p anet-serve --test embeddings --test sdk_site --test model \
+            -- --test-threads 1 --include-ignored sdk || status=1
+          exit "$status"
       - name: The commands and the crates that need no model
         if: matrix.lane == 'commands'
         run: |

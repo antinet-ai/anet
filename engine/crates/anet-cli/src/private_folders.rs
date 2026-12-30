@@ -14,7 +14,7 @@ pub fn own_folder(options: &Options, name: &str) -> Result<PathBuf, CliError> {
     }
     std::env::home_dir()
         .filter(|home| !home.as_os_str().is_empty())
-        .and_then(|home| anet_client::default_pulls_folder(&home))
+        .and_then(|home| antinet::default_pulls_folder(&home))
         .map(|pulls| pulls.with_file_name(name))
         .ok_or_else(|| CliError::Failed("this account has no folder for program data".to_string()))
 }

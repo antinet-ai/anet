@@ -291,7 +291,7 @@ async fn the_cpp_sdk_chats_and_embeds() {
 /// an idle gap, and reports the service's refusals.
 #[tokio::test]
 async fn the_rust_client_chats_and_embeds() {
-    use anet_client::{AnetError, ChatRequest, Client, ConnectOptions, Message, Tool};
+    use antinet::{AntinetError, ChatRequest, Client, ConnectOptions, Message, Tool};
     let site = site_with_embedding_model();
     let running = Running::start(config(&site, 16 << 30)).await;
     let options = ConnectOptions {
@@ -406,7 +406,7 @@ async fn the_rust_client_chats_and_embeds() {
     .chat(&asked(question, 64))
     .await
     .unwrap_err();
-    assert!(matches!(late, AnetError::Timeout { .. }), "{late}");
+    assert!(matches!(late, AntinetError::Timeout { .. }), "{late}");
 
     // RS-1: clients that connect together. On Windows the service keeps one
     // free pipe instance, so most of them find every instance busy and must

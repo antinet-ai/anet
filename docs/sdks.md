@@ -4,19 +4,19 @@ Every SDK talks to the local service over its Unix socket, or its named pipe on 
 
 | Path | SDK |
 |---|---|
-| `sdk/python` | `anet` (`pip install antinet`): the OpenAI SDK and LangChain |
+| `sdk/python` | `antinet` (`pip install antinet`): the OpenAI SDK and LangChain |
 | `sdk/node` | `antinet` (`npm install antinet`): the `openai` client and LangChain.js |
-| `sdk/dotnet` | `Anet` (`dotnet add package Antinet`): Microsoft.Extensions.AI's chat and embedding interfaces and the OpenAI client |
-| `engine/crates/anet-client` | The Rust SDK (`cargo add anet-client`): chat, streaming, embeddings and reranking; the `anet` command uses it |
-| `engine/crates/anet-client-c`, `sdk/cpp` | The C interface of the Rust SDK (`libanet_client`, `anet_client.h`) and its C++17 wrapper `anet_client.hpp` |
+| `sdk/dotnet` | `Antinet` (`dotnet add package Antinet`): Microsoft.Extensions.AI's chat and embedding interfaces and the OpenAI client |
+| `engine/crates/antinet` | The Rust SDK (`cargo add antinet`): chat, streaming, embeddings and reranking; the `anet` command uses it |
+| `engine/crates/antinet-c`, `sdk/cpp` | The C interface of the Rust SDK (`libantinet`, `antinet.h`) and its C++17 wrapper `antinet.hpp` |
 
 ## First call
 
 Python:
 
 ```python
-import anet
-client = anet.connect()
+import antinet
+client = antinet.connect()
 reply = client.openai().chat.completions.create(model="qwen3", messages=[{"role": "user", "content": "Hello"}])
 ```
 
@@ -31,21 +31,21 @@ const reply = await client.openai().chat.completions.create({ model: "qwen3", me
 .NET:
 
 ```csharp
-await using var client = Anet.AnetClient.Connect();
+await using var client = Antinet.AntinetClient.Connect();
 var reply = await client.ChatClient("qwen3").GetResponseAsync("Hello");
 ```
 
 Rust:
 
 ```rust
-let mut client = anet_client::Client::connect(&anet_client::ConnectOptions::default()).await?;
-let reply = client.chat(&anet_client::ChatRequest::new("qwen3", vec![anet_client::Message::user("Hello")])).await?;
+let mut client = antinet::Client::connect(&antinet::ConnectOptions::default()).await?;
+let reply = client.chat(&antinet::ChatRequest::new("qwen3", vec![antinet::Message::user("Hello")])).await?;
 ```
 
-C++ (build with `g++ app.cpp -lanet_client`, see [install.md](install.md)):
+C++ (build with `g++ app.cpp -lantinet`, see [install.md](install.md)):
 
 ```cpp
-auto client = anet::Client::connect();
+auto client = antinet::Client::connect();
 std::string reply = client.chat(R"({"model":"qwen3","messages":[{"role":"user","content":"Hello"}]})");
 ```
 
@@ -68,11 +68,11 @@ const ranked = await client.rerank("How often is the oil filter replaced?", ["Ev
 ```
 
 ```rust
-let ranked = client.rerank(&anet_client::RerankRequest::new("How often is the oil filter replaced?", vec!["Every 1,000 hours.".into(), "The frame is welded steel.".into()])).await?;
+let ranked = client.rerank(&antinet::RerankRequest::new("How often is the oil filter replaced?", vec!["Every 1,000 hours.".into(), "The frame is welded steel.".into()])).await?;
 ```
 
 ```csharp
-var ranked = await client.RerankAsync(new Anet.RerankRequest("How often is the oil filter replaced?", ["Every 1,000 hours.", "The frame is welded steel."]));
+var ranked = await client.RerankAsync(new Antinet.RerankRequest("How often is the oil filter replaced?", ["Every 1,000 hours.", "The frame is welded steel."]));
 ```
 
 ```cpp

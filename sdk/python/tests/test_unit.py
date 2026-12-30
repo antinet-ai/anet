@@ -11,11 +11,11 @@ from pathlib import Path
 import httpx
 import pytest
 
-import anet
-from anet import _routes as routes
-from anet._errors import error_from_response
-from anet._personal_pipe import personal_pipe
-from anet._transport import Credentials, _authorise, _xdg_data_folder, resolve_socket
+import antinet
+from antinet import _routes as routes
+from antinet._errors import error_from_response
+from antinet._personal_pipe import personal_pipe
+from antinet._transport import Credentials, _authorise, _xdg_data_folder, resolve_socket
 
 
 def response(status: int, body) -> httpx.Response:
@@ -74,19 +74,19 @@ def test_names_in_paths_are_escaped():
 
 
 def test_questions_are_built_as_the_service_reads_them():
-    assert anet.choice({"refund": "Wants money back"}, instructions="What is wanted?") == {
+    assert antinet.choice({"refund": "Wants money back"}, instructions="What is wanted?") == {
         "type": "choice",
         "criteria": {"refund": "Wants money back"},
         "instructions": "What is wanted?",
     }
-    assert anet.score(["calm", "angry"]) == {"type": "score", "criteria": ["calm", "angry"]}
-    assert anet.yes_or_no(instructions="Urgent?") == {"type": "noul", "instructions": "Urgent?"}
-    assert anet.yes_or_no(true="it is", false="it is not")["criteria"] == {
+    assert antinet.score(["calm", "angry"]) == {"type": "score", "criteria": ["calm", "angry"]}
+    assert antinet.yes_or_no(instructions="Urgent?") == {"type": "noul", "instructions": "Urgent?"}
+    assert antinet.yes_or_no(true="it is", false="it is not")["criteria"] == {
         "true": "it is",
         "false": "it is not",
     }
     with pytest.raises(ValueError, match="both answers"):
-        anet.yes_or_no(true="it is")
+        antinet.yes_or_no(true="it is")
 
 
 def test_a_rerank_request_sends_what_was_set_and_reads_the_answer():
@@ -118,16 +118,16 @@ def test_a_rerank_request_sends_what_was_set_and_reads_the_answer():
             },
         )
     )
-    assert answer == anet.Reranked(
+    assert answer == antinet.Reranked(
         model="bge",
         results=[
-            anet.RerankResult(index=1, relevance_score=0.9, truncated=False, document="b"),
-            anet.RerankResult(index=0, relevance_score=0.1, truncated=True, document=None),
+            antinet.RerankResult(index=1, relevance_score=0.9, truncated=False, document="b"),
+            antinet.RerankResult(index=0, relevance_score=0.1, truncated=True, document=None),
         ],
-        usage=anet.RerankUsage(prompt_tokens=20, total_tokens=20, truncated_documents=1),
+        usage=antinet.RerankUsage(prompt_tokens=20, total_tokens=20, truncated_documents=1),
     )
 
-    with pytest.raises(anet.AnetError) as refused:
+    with pytest.raises(antinet.AntinetError) as refused:
         plain.answer(
             response(
                 400,
@@ -206,13 +206,13 @@ def test_a_personal_sites_pipe_is_named_by_the_file_in_its_home(tmp_path):
     assert personal_pipe("relative", "relative") is None
 
     older_site.mkdir(parents=True)
-    (older_site / "anet.pipe").write_bytes(rb"\\.\pipe\anet-older")
+    (older_site / "antinet.pipe").write_bytes(rb"\\.\pipe\anet-older")
     assert personal_pipe(str(data), str(profile)) == r"\\.\pipe\anet-older"
     assert personal_pipe(None, str(profile)) == r"\\.\pipe\anet-older"
 
     site.mkdir(parents=True)
     assert personal_pipe(str(data), str(profile)) is None
-    (site / "anet.pipe").write_bytes(rb"\\.\PIPE\anet-S-1-5-21-7")
+    (site / "antinet.pipe").write_bytes(rb"\\.\PIPE\anet-S-1-5-21-7")
     assert personal_pipe(str(data), str(profile)) == r"\\.\PIPE\anet-S-1-5-21-7"
 
 
@@ -235,8 +235,8 @@ def test_a_personal_sites_pipe_is_named_by_the_file_in_its_home(tmp_path):
 def test_a_file_that_names_no_local_pipe_is_an_error_naming_it(tmp_path, contents):
     site = tmp_path / "anet" / "site"
     site.mkdir(parents=True)
-    (site / "anet.pipe").write_bytes(contents)
-    with pytest.raises(anet.AnetError, match="anet.pipe"):
+    (site / "antinet.pipe").write_bytes(contents)
+    with pytest.raises(antinet.AntinetError, match="antinet.pipe"):
         personal_pipe(str(tmp_path), None)
 
 
@@ -252,7 +252,7 @@ def test_the_transport_sends_only_the_logged_in_persons_token():
     assert request.headers["authorization"] == "Bearer abc"
 
 
-def test_a_missing_socket_is_an_anet_error_naming_it(tmp_path):
+def test_a_missing_socket_is_an_antinet_error_naming_it(tmp_path):
     missing = str(tmp_path / "missing.sock")
-    with anet.connect(missing) as client, pytest.raises(anet.AnetError, match="could not reach the service at"):
+    with antinet.connect(missing) as client, pytest.raises(antinet.AntinetError, match="could not reach the service at"):
         client.status()

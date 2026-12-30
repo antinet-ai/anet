@@ -12,7 +12,7 @@ use super::{dim, stdout_error, terminal_error, write_out};
 use crate::screen::{self, Output, ScreenFacts};
 use crate::service_control::ensure_site;
 use crate::{CliError, Options, connect, pull};
-use anet_client::Client;
+use antinet::Client;
 
 /// The screen a conversation opens with.
 pub(super) enum Opening {

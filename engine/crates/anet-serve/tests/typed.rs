@@ -649,7 +649,7 @@ async fn the_cpp_sdk_decides_typed() {
 /// while the program is refused, and unloads it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_rust_client_decides_typed() {
-    use anet_client::{Action, Client, ConnectOptions, Question, TypedValue};
+    use antinet::{Action, Client, ConnectOptions, Question, TypedValue};
     let runner = directory_from("ANET_TEST_TYPED_RUNNER", "the anet-typed executable");
     let model = directory_from("ANET_TEST_TYPED_MODEL", "a typed-decision model directory");
     let (site, records_directory, _) = typed_site(true);

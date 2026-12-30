@@ -3,31 +3,31 @@
 import pytest
 from conftest import setting
 
-import anet
+import antinet
 
 STATE = "Third time this year you've double-charged me. I want my money back today."
 
 
 def test_three_questions_are_answered_and_one_answer_is_acted_on():
     model = setting("ANET_TEST_TYPED_MODEL_NAME")
-    with anet.connect() as program:
+    with antinet.connect() as program:
         assert model in [listed["name"] for listed in program.typed_models()]
         program.load_typed(model)
         decided = program.decide_typed(
             model,
             STATE,
             {
-                "intent": anet.choice(
+                "intent": antinet.choice(
                     {"refund": "Wants money back", "invoice": "Needs an invoice", "other": "Anything else"},
                     instructions="What does the customer want?",
                 ),
-                "urgent": anet.yes_or_no(instructions="Is this urgent?"),
-                "frustration": anet.score(
+                "urgent": antinet.yes_or_no(instructions="Is this urgent?"),
+                "frustration": antinet.score(
                     ["calm", "annoyed", "angry"], instructions="How frustrated is the customer?"
                 ),
             },
         )
-        assert isinstance(decided, anet.TypedDecision)
+        assert isinstance(decided, antinet.TypedDecision)
         assert decided.model == model and decided.state_truncated is False
         assert decided.input_tokens > 0
         intent = decided.answers["intent"]
@@ -45,11 +45,11 @@ def test_three_questions_are_answered_and_one_answer_is_acted_on():
         assert len(frustration.legend) == 3
         assert len({answer.decision_id for answer in decided.answers.values()}) == 3
 
-        with pytest.raises(anet.AnetError) as refused:
+        with pytest.raises(antinet.AntinetError) as refused:
             program.act_typed(model, intent.decision_id, "confirm")
         assert refused.value.status == 403
 
-        with anet.connect() as operator:
+        with antinet.connect() as operator:
             operator.login(setting("ANET_TEST_OPERATOR"), setting("ANET_TEST_PASSWORD"))
             operator.act_typed(model, intent.decision_id, "confirm")
 

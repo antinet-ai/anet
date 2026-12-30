@@ -4,8 +4,8 @@
 
 use crate::home::SiteHome;
 use crate::{CliError, Options, io_error, personal};
-use anet_client::{AnetError, Client, ConnectOptions};
 use anet_trust::{AccessControl, SecurityLog};
+use antinet::{AntinetError, Client, ConnectOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -86,7 +86,7 @@ pub async fn ensure_site(options: &Options) -> Result<(), CliError> {
     }
     let home = SiteHome::find(options.home.as_deref())?;
     if std::fs::symlink_metadata(home.root()).is_err() {
-        if Path::new(anet_client::DEFAULT_SOCKET).exists() {
+        if Path::new(antinet::DEFAULT_SOCKET).exists() {
             return Ok(());
         }
         tokio::task::block_in_place(|| personal::create_personal_site(&home))?;
@@ -185,7 +185,7 @@ async fn ask_to_stop(socket: &Path) -> Result<(), CliError> {
     match answer {
         Ok(_) => Ok(()),
         // Releases before specs/0156 have no such route.
-        Err(AnetError::Refused { status: 404, .. }) => Err(CliError::Failed(
+        Err(AntinetError::Refused { status: 404, .. }) => Err(CliError::Failed(
             "the running service is from an older release, which cannot be asked to stop; end its `anet serve` process, or restart the computer, and the next command starts this release's".to_string(),
         )),
         Err(error) => Err(error.into()),

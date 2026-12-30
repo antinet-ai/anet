@@ -6,11 +6,11 @@ import json
 import pytest
 from conftest import setting
 
-import anet
+import antinet
 
 
-def person(name_setting: str) -> anet.Client:
-    client = anet.connect()
+def person(name_setting: str) -> antinet.Client:
+    client = antinet.connect()
     client.login(setting(name_setting), setting("ANET_TEST_PASSWORD"))
     return client
 
@@ -18,13 +18,13 @@ def person(name_setting: str) -> anet.Client:
 def test_a_case_goes_to_a_person_who_acts_and_the_records_hold_it():
     task = setting("ANET_TEST_TASK")
     calm_case = json.loads(setting("ANET_TEST_CALM_CASE"))
-    with anet.connect() as program:
+    with antinet.connect() as program:
         assert task in [listed["name"] for listed in program.tasks()]
         loaded = program.load_task(task)
         assert loaded["loaded"] is True
 
         decision = program.decide(task, calm_case)
-        assert isinstance(decision, anet.Decision)
+        assert isinstance(decision, antinet.Decision)
         assert decision.task == task
         assert decision.to_person is True
         assert decision.confidence < decision.threshold
@@ -36,7 +36,7 @@ def test_a_case_goes_to_a_person_who_acts_and_the_records_hold_it():
         assert explanation.written, explanation.error
         assert explanation.id == decision.id and explanation.text.strip()
 
-        with pytest.raises(anet.AnetError) as refused:
+        with pytest.raises(antinet.AntinetError) as refused:
             program.act(task, decision.id, "confirm")
         assert refused.value.status == 403
 

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { connect } from "../../src/index.ts";
-import { AnetEmbeddings } from "../../src/langchain.ts";
+import { AntinetEmbeddings } from "../../src/langchain.ts";
 import { cosine, setting } from "../settings.ts";
 
 const TEXTS = ["boiler feed pump", "the pump that feeds the boiler", "night shift rota"];
@@ -20,7 +20,7 @@ test("LangChain embeddings match the route and mean something", async () => {
   } finally {
     await client.close();
   }
-  const embeddings = new AnetEmbeddings({ model });
+  const embeddings = new AntinetEmbeddings({ model });
   const documents = await embeddings.embedDocuments(TEXTS);
   assert.equal(documents.length, TEXTS.length);
   documents.forEach((ours, index) => {

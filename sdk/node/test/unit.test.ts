@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Headers } from "undici";
-import { AnetError, type Reranked, choice, connect, score, yesOrNo } from "../src/index.ts";
+import { AntinetError, type Reranked, choice, connect, score, yesOrNo } from "../src/index.ts";
 import { errorFromBody } from "../src/errors.ts";
 import { personalPipe } from "../src/personal-pipe.ts";
 import * as routes from "../src/routes.ts";
@@ -34,7 +34,7 @@ test("every error shape gives the service code and message", () => {
   assert.deepEqual([typed.code, typed.message], ["MODEL_NOT_LOADED", "largha:v1 is not loaded"]);
   const plain = errorFromBody(502, "Bad Gateway", "bad gateway");
   assert.deepEqual([plain.status, plain.code, plain.message], [502, null, "bad gateway"]);
-  assert.ok(plain instanceof AnetError && plain instanceof Error);
+  assert.ok(plain instanceof AntinetError && plain instanceof Error);
 });
 
 test("actions are checked before anything is sent", () => {
@@ -139,7 +139,7 @@ test("a rerank request sends what was set and reads the answer", async () => {
       () => assert.fail("a refused rerank answered"),
       (error: unknown) => error,
     );
-  assert.ok(refused instanceof AnetError);
+  assert.ok(refused instanceof AntinetError);
   assert.deepEqual([refused.status, refused.code, refused.message], [400, "invalid_request_error", "document 0 is too long"]);
   await assert.rejects(
     routes.answer(
@@ -266,7 +266,7 @@ test("a file that names no local pipe is an error naming it", () => {
       writeFileSync(join(site, "anet.pipe"), contents);
       assert.throws(
         () => personalPipe(accountHome, undefined),
-        (error) => error instanceof AnetError && error.message.includes("anet.pipe"),
+        (error) => error instanceof AntinetError && error.message.includes("anet.pipe"),
         `${contents} was accepted`,
       );
     }
@@ -283,7 +283,7 @@ test("the fetch sends only the logged-in person's token", () => {
   assert.equal(headers.get("authorization"), "Bearer abc");
 });
 
-test("a missing socket is an AnetError naming it", async () => {
+test("a missing socket is an AntinetError naming it", async () => {
   const missing = join(mkdtempSync(join(tmpdir(), "anet-")), "missing.sock");
   const client = connect({ socket: missing });
   try {
@@ -291,7 +291,7 @@ test("a missing socket is an AnetError naming it", async () => {
       () => assert.fail("a missing socket answered"),
       (error: unknown) => error,
     );
-    assert.ok(refused instanceof AnetError);
+    assert.ok(refused instanceof AntinetError);
     assert.equal(refused.status, null);
     // A Windows path's backslashes would be escapes in a pattern.
     assert.ok(refused.message.includes(`could not reach the service at ${missing}`), refused.message);

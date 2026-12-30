@@ -36,7 +36,7 @@ cosign verify-blob anet-$number-linux-x86_64.tar.gz --bundle anet-$number-linux-
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 \`\`\`
 
-SDKs at this release: \`pip install antinet==0.$number.0\`, \`npm install antinet@0.$number.0\`, \`dotnet add package Antinet --version 0.$number.0\`, \`cargo add anet-client@0.$number.0\`.
+SDKs at this release: \`pip install antinet==0.$number.0\`, \`npm install antinet@0.$number.0\`, \`dotnet add package Antinet --version 0.$number.0\`, \`cargo add antinet@0.$number.0\`.
 
 Signed models (\`anet-models-$number-*.tar.gz\`), signed with the models key in \`antinet-models-key.json\`: the OpenVINO runtime and the sensor-pattern scorer, for Linux x86-64 only. A site trusts them only when it names the key, and imports them into a running service as an Engineer:
 

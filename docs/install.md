@@ -203,7 +203,7 @@ anet program add line-monitor --account monitor --as <administrator>
 The release also carries the C library and its headers, and install links them into `/usr/local` through the current release, so a C or C++ product on that machine builds with:
 
 ```bash
-g++ app.cpp -lanet_client
+g++ app.cpp -lantinet
 ```
 
 ## Update and roll back
@@ -222,4 +222,4 @@ sudo anet update rollback
 
 ## Releases
 
-`engine/scripts/release.sh` builds and signs an engine release on the build machine, with its archive and checksum for the release page. Public releases are made only by `.github/workflows/release.yml` from a `release-<n>` tag: it builds the Linux x86-64 release, attests its provenance, publishes it on that tag of `antinet-ai/anet` and the SDKs to PyPI (`antinet`), npm (`antinet`), NuGet (`Antinet`) and crates.io (`anet-client`) at version `0.<n>.0`.
+`engine/scripts/release.sh` builds and signs an engine release on the build machine, with its archive and checksum for the release page. Public releases are made only by `.github/workflows/release.yml` from a `release-<n>` tag: it builds the Linux x86-64 release, attests its provenance, publishes it on that tag of `antinet-ai/anet` and the SDKs to PyPI (`antinet`), npm (`antinet`), NuGet (`Antinet`) and crates.io (`antinet`) at version `0.<n>.0`.

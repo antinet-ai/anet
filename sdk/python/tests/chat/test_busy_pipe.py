@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-import anet
+import antinet
 
 CLIENTS = 24
 
@@ -34,7 +34,7 @@ def busy_waits(monkeypatch):
 
 
 def status_from_a_client_of_its_own(_: int) -> dict:
-    with anet.connect() as client:
+    with antinet.connect() as client:
         return client.status()
 
 
@@ -49,7 +49,7 @@ def test_clients_that_find_every_instance_busy_wait_for_one(busy_waits):
 
 def test_async_clients_that_find_every_instance_busy_wait_for_one():
     async def one() -> dict:
-        async with anet.connect_async() as client:
+        async with antinet.connect_async() as client:
             return await client.status()
 
     async def together() -> list:

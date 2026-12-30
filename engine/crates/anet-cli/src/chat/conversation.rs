@@ -1,6 +1,6 @@
 //! A chat's conversation (TCH-12): the system prompt and the kept turns.
 
-use anet_client::Message;
+use antinet::Message;
 
 /// One exchange the next request carries. Reasoning is never kept (TCH-8).
 struct Turn {
@@ -64,7 +64,7 @@ impl Conversation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anet_client::Role;
+    use antinet::Role;
 
     fn shape(messages: &[Message]) -> Vec<(Role, &str)> {
         messages

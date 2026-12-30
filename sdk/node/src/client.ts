@@ -1,7 +1,7 @@
 /** `connect()` and the client (specs/0056, NODE-1 to NODE-5, NODE-7). */
 import { createRequire } from "node:module";
 import type { OpenAI } from "openai";
-import { AnetError } from "./errors.ts";
+import { AntinetError } from "./errors.ts";
 import * as routes from "./routes.ts";
 import {
   BASE_URL,
@@ -81,10 +81,10 @@ export class Client {
     try {
       response = await this.fetch(`${BASE_URL}${call.path}`, init);
     } catch (error) {
-      if (error instanceof Error && error.cause instanceof AnetError) {
+      if (error instanceof Error && error.cause instanceof AntinetError) {
         throw error.cause;
       }
-      throw new AnetError(null, null, `could not reach the service at ${this.socket}: ${describe(error)}`, {
+      throw new AntinetError(null, null, `could not reach the service at ${this.socket}: ${describe(error)}`, {
         cause: error,
       });
     }

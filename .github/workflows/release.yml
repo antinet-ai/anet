@@ -378,7 +378,7 @@ jobs:
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
-          dotnet pack Anet/Anet.csproj -c Release -p:Version="${{ needs.prepare.outputs.sdk_version }}" -o "$RUNNER_TEMP/nupkg"
+          dotnet pack Antinet/Antinet.csproj -c Release -p:Version="${{ needs.prepare.outputs.sdk_version }}" -o "$RUNNER_TEMP/nupkg"
           dotnet nuget push "$RUNNER_TEMP/nupkg/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
 
   rust:
@@ -397,8 +397,8 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-      - name: Publish anet-client
-        working-directory: engine/crates/anet-client
+      - name: Publish antinet
+        working-directory: engine/crates/antinet
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |

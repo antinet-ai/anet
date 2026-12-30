@@ -9,10 +9,10 @@ use super::room::StoreNeeds;
 use super::{Fit, sent_headers};
 use crate::{CliError, Options};
 use anet_catalog::MachineKind;
-use anet_client::{AnetError, Client};
 use anet_pull::{HttpsClient, ModelReference, PinnedFile};
 use anet_serve::api::model_kind;
 use anet_serve::fit::RoomForDrafter;
+use antinet::{AntinetError, Client};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -70,7 +70,7 @@ fn judge_held(
     }
     let drafter = &model["drafter"];
     let room: RoomForDrafter = serde_json::from_value(drafter["room"].clone())
-        .map_err(|error| AnetError::Answer(format!("a listed model's room: {error}")))?;
+        .map_err(|error| AntinetError::Answer(format!("a listed model's room: {error}")))?;
     if fit.load.rules_out_a_drafter(&room).is_some() {
         return Ok(HeldModel::UpToDate);
     }

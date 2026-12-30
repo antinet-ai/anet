@@ -118,7 +118,6 @@ version = "0.1.0"
 dependencies = [
  "anet-access",
  "anet-catalog",
- "anet-client",
  "anet-connections",
  "anet-explain",
  "anet-gguf",
@@ -131,6 +130,7 @@ dependencies = [
  "anet-serve",
  "anet-test-support",
  "anet-trust",
+ "antinet",
  "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
@@ -152,32 +152,6 @@ dependencies = [
  "windows-service",
  "windows-sys 0.61.2",
  "zeroize",
-]
-
-[[package]]
-name = "anet-client"
-version = "0.1.0"
-dependencies = [
- "anet-test-support",
- "bytes",
- "http-body-util",
- "hyper",
- "hyper-util",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "anet-client-c"
-version = "0.1.0"
-dependencies = [
- "anet-client",
- "serde",
- "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -518,7 +492,6 @@ version = "0.1.0"
 dependencies = [
  "anet-catalog",
  "anet-changes",
- "anet-client",
  "anet-connections",
  "anet-decide",
  "anet-explain",
@@ -538,6 +511,7 @@ dependencies = [
  "anet-typed-protocol",
  "anet-worker-channel",
  "anet-worker-protocol",
+ "antinet",
  "aws-lc-rs",
  "axum",
  "base64 0.22.1",
@@ -720,6 +694,32 @@ dependencies = [
  "anstyle",
  "once_cell_polyfill",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "antinet"
+version = "0.1.0"
+dependencies = [
+ "anet-test-support",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "antinet-c"
+version = "0.1.0"
+dependencies = [
+ "antinet",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

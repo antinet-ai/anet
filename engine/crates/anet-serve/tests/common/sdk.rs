@@ -50,7 +50,7 @@ impl Sdk {
         let library = format!("{target}/debug");
         let rpath = format!("-Wl,-rpath,{library}");
         let program = format!("{library}/anet-cpp-{area}");
-        // MSVC on Windows: the import library `anet_client.dll.lib` links the
+        // MSVC on Windows: the import library `antinet.dll.lib` links the
         // DLL, and the program sits beside the DLL, where Windows looks first.
         let objects = format!("/Fo{library}/");
         let msvc_program = format!("/Fe{program}.exe");
@@ -59,7 +59,7 @@ impl Sdk {
         } else {
             program.clone()
         };
-        let import_library = format!("{library}/anet_client.dll.lib");
+        let import_library = format!("{library}/antinet.dll.lib");
         // npm is a batch file on Windows, which `Command` runs only by its
         // full name.
         let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
@@ -91,7 +91,7 @@ impl Sdk {
                 &tests,
                 "-L",
                 &library,
-                "-lanet_client",
+                "-lantinet",
                 &rpath,
                 "-o",
                 &program,
@@ -117,7 +117,7 @@ impl Sdk {
                 "dotnet",
                 "test",
                 "--project",
-                "Anet.Tests",
+                "Antinet.Tests",
                 "--filter-trait",
                 &tests,
                 "--output",
@@ -130,7 +130,7 @@ impl Sdk {
                     "--manifest-path",
                     &manifest,
                     "-p",
-                    "anet-client-c",
+                    "antinet-c",
                     "--target-dir",
                     &target,
                 ],

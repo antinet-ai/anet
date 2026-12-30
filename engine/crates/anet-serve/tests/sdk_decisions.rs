@@ -60,7 +60,7 @@ async fn the_sdks_run_the_decision_loop() {
 /// specs/0059 RS-2, RS-6, RS-8: the Rust SDK's decision loop on the same
 /// service: the program decides, a person acts, an observer reads it.
 async fn rust_client_runs_the_decision_loop(running: &Running, calm_case: &serde_json::Value) {
-    use anet_client::{Action, Client, ConnectOptions, Explanation};
+    use antinet::{Action, Client, ConnectOptions, Explanation};
     let options = ConnectOptions {
         socket: Some(running.socket_path.clone()),
         ..ConnectOptions::default()

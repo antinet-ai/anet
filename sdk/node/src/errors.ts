@@ -1,6 +1,6 @@
 /** The one error the SDK raises (specs/0056, NODE-7). */
-export class AnetError extends Error {
-  override name = "AnetError";
+export class AntinetError extends Error {
+  override name = "AntinetError";
 
   /** The HTTP status, or `null` when no answer came. */
   readonly status: number | null;
@@ -21,31 +21,31 @@ export class AnetError extends Error {
  * - Messages: `{"type": "error", "error": {"type", "message", "code": <service code>}}`
  * - typed decisions: `{"error": <message>, "code": <CODE>}`
  */
-export function errorFromBody(status: number, statusText: string, text: string): AnetError {
+export function errorFromBody(status: number, statusText: string, text: string): AntinetError {
   let body: unknown;
   try {
     body = JSON.parse(text);
   } catch {
-    return new AnetError(status, null, text || statusText);
+    return new AntinetError(status, null, text || statusText);
   }
   const error = isObject(body) ? body["error"] : undefined;
   if (typeof error === "string") {
     const code = isObject(body) ? body["code"] : undefined;
-    return new AnetError(status, typeof code === "string" ? code : null, error);
+    return new AntinetError(status, typeof code === "string" ? code : null, error);
   }
   if (isObject(error)) {
     const message = typeof error["message"] === "string" ? error["message"] : statusText;
     const serviceCode = error["code"];
     if (typeof serviceCode === "string") {
-      return new AnetError(status, serviceCode, message);
+      return new AntinetError(status, serviceCode, message);
     }
     const kind = error["type"];
-    return new AnetError(status, typeof kind === "string" ? kind : null, message);
+    return new AntinetError(status, typeof kind === "string" ? kind : null, message);
   }
-  return new AnetError(status, null, text);
+  return new AntinetError(status, null, text);
 }
 
-export async function errorFromResponse(response: Response): Promise<AnetError> {
+export async function errorFromResponse(response: Response): Promise<AntinetError> {
   return errorFromBody(response.status, response.statusText, await response.text());
 }
 

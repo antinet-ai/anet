@@ -240,7 +240,7 @@ async fn a_caller_without_embed_is_refused_before_the_engine() {
 /// changed byte of a signed reranker is refused.
 #[tokio::test]
 async fn the_role_is_read_at_import_and_the_one_reranker_answers() {
-    use anet_client::{Client, ConnectOptions, ModelImport, RerankRequest};
+    use antinet::{Client, ConnectOptions, ModelImport, RerankRequest};
     let embedding_model = std::path::PathBuf::from(
         std::env::var("ANET_TEST_EMBEDDING_MODEL")
             .expect("ANET_TEST_EMBEDDING_MODEL names a GGUF embedding model"),
@@ -380,7 +380,7 @@ async fn the_role_is_read_at_import_and_the_one_reranker_answers() {
 /// route gives it, and the service's refusals come back as errors.
 #[tokio::test]
 async fn the_rust_client_reranks() {
-    use anet_client::{Client, ConnectOptions, RerankRequest};
+    use antinet::{Client, ConnectOptions, RerankRequest};
     let site = site_with_reranker();
     let running = Running::start(config(&site, 16 << 30)).await;
     let mut client = Client::connect(&ConnectOptions {

@@ -6,9 +6,9 @@ use super::companion::FetchedCompanion;
 use super::fetch;
 use crate::pull::companion::Kind;
 use crate::{CliError, io_error};
-use anet_client::{ModelSource, ModelSourcePart, ModelSourcePiece};
 use anet_gguf::GgufHeader;
 use anet_pull::{DigestSource, HttpsClient, PinnedFile, ResolvedModel};
+use antinet::{ModelSource, ModelSourcePart, ModelSourcePiece};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 

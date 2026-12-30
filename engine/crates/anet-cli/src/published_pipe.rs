@@ -3,8 +3,8 @@
 
 use crate::home::SiteHome;
 use crate::{CliError, io_error};
-use anet_client::personal_pipe::{PIPE_NAME_FILE, local_pipe_name};
 use anet_trust::store::create_private_file;
+use antinet::personal_pipe::{PIPE_NAME_FILE, local_pipe_name};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 
@@ -55,7 +55,7 @@ pub fn publish(home: &SiteHome, name: &str) -> Result<(), CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anet_client::personal_pipe::read_pipe_name;
+    use antinet::personal_pipe::read_pipe_name;
 
     fn site_home() -> (tempfile::TempDir, SiteHome) {
         let folder = anet_test_support::private_temp_dir();

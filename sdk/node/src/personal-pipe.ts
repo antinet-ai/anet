@@ -6,7 +6,7 @@
  */
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { isAbsolute, join, parse } from "node:path";
-import { AnetError } from "./errors.ts";
+import { AntinetError } from "./errors.ts";
 
 export const PIPE_NAME_FILE = "anet.pipe";
 // Windows limits a pipe's whole name to 256 characters, which fit in this
@@ -94,6 +94,6 @@ function readStart(path: string, limit: number): Uint8Array | null {
   }
 }
 
-function refusal(path: string, reason: string, cause?: unknown): AnetError {
-  return new AnetError(null, null, `could not read the name of the personal site's pipe from ${path}: ${reason}`, { cause });
+function refusal(path: string, reason: string, cause?: unknown): AntinetError {
+  return new AntinetError(null, null, `could not read the name of the personal site's pipe from ${path}: ${reason}`, { cause });
 }

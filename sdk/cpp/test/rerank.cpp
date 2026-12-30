@@ -1,7 +1,7 @@
 // Reranking over the C++ wrapper (specs/0149, RRK-15, RRK-19): the scores
 // agree with the route read as plain JSON and rank the related document
 // first, and the site's one reranker answers when no model is named.
-#include "../include/anet_client.hpp"
+#include "../include/antinet.hpp"
 #include "check.hpp"
 
 #include <utility>
@@ -30,7 +30,7 @@ void the_scores_match_the_route_and_rank_the_related_document_first() {
     const std::string model = test::setting("ANET_TEST_RERANK_MODEL_NAME");
     const std::string request =
         R"({"model":")" + model + R"(","query":)" + query + R"(,"documents":)" + documents + "}";
-    auto client = anet::Client::connect();
+    auto client = antinet::Client::connect();
     const std::string reranked = client.rerank(request);
     const auto through_sdk = scores(reranked);
     check(through_sdk.size() == 3, "one result per document");
@@ -53,7 +53,7 @@ void the_scores_match_the_route_and_rank_the_related_document_first() {
 
 void the_one_reranker_answers_without_a_model_and_returns_the_text_asked_for() {
     const std::string model = test::setting("ANET_TEST_RERANK_MODEL_NAME");
-    auto client = anet::Client::connect();
+    auto client = antinet::Client::connect();
     const std::string reranked = client.rerank(R"({"query":)" + query + R"(,"documents":)" + documents +
                                                R"(,"top_n":1,"return_documents":true})");
     check(test::text_field(reranked, "model") == model, "the site's one reranker named in the answer");
@@ -62,10 +62,10 @@ void the_one_reranker_answers_without_a_model_and_returns_the_text_asked_for() {
 }
 
 void a_field_the_service_does_not_read_is_refused_before_sending() {
-    auto client = anet::Client::connect();
+    auto client = antinet::Client::connect();
     try {
         client.rerank(R"({"query":"seal","documents":["a"],"top_k":1})");
-    } catch (const anet::Error &error) {
+    } catch (const antinet::Error &error) {
         check(error.status() == 0, "refused by the library, not the service");
         check(std::string(error.what()).find("top_k") != std::string::npos, "the unknown field named");
         return;

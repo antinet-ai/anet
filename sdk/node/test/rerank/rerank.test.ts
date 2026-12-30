@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AnetError, connect } from "../../src/index.ts";
+import { AntinetError, connect } from "../../src/index.ts";
 import { setting } from "../settings.ts";
 
 const QUERY = "boiler feed pump";
@@ -69,7 +69,7 @@ test("a document too long is cut or refused as asked", async () => {
     );
     assert.equal(cut.usage.truncatedDocuments, 1);
     await assert.rejects(client.rerank(QUERY, [longDocument], { truncate: false }), (error: unknown) => {
-      assert.ok(error instanceof AnetError);
+      assert.ok(error instanceof AntinetError);
       assert.equal(error.status, 400);
       assert.match(error.message, /document 0/);
       return true;

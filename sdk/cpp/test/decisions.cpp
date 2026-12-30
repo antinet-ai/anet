@@ -1,6 +1,6 @@
 // The decision loop over the C++ wrapper (specs/0059, CPP-2, CPP-4): the
 // program decides, a person acts, an observer reads the records.
-#include "../include/anet_client.hpp"
+#include "../include/antinet.hpp"
 #include "check.hpp"
 
 namespace {
@@ -8,15 +8,15 @@ namespace {
 using test::check;
 using test::contains;
 
-anet::Client person(const char *name_setting) {
-    auto client = anet::Client::connect();
+antinet::Client person(const char *name_setting) {
+    auto client = antinet::Client::connect();
     client.login(test::setting(name_setting), test::setting("ANET_TEST_PASSWORD"));
     return client;
 }
 
 void a_case_goes_to_a_person_who_acts_and_the_records_hold_it() {
     const std::string task = test::setting("ANET_TEST_TASK");
-    auto program = anet::Client::connect();
+    auto program = antinet::Client::connect();
     check(contains(program.tasks(), "\"name\":\"" + task + "\""), "the task is listed");
     check(contains(program.request("POST", "/v1/tasks/" + task + "/load"), "\"loaded\":true"), "the task loads");
 
@@ -32,19 +32,19 @@ void a_case_goes_to_a_person_who_acts_and_the_records_hold_it() {
     check(!test::text_field(explanation, "text").empty(), "the explanation has text");
 
     try {
-        program.act(task, id, anet::Action::Confirm);
+        program.act(task, id, antinet::Action::Confirm);
         check(false, "the program acted");
-    } catch (const anet::Error &error) {
+    } catch (const antinet::Error &error) {
         check(error.status() == 403, "programs never act");
     }
     try {
-        program.act(task, id, anet::Action::Reassign);
+        program.act(task, id, antinet::Action::Reassign);
         check(false, "a reassignment without an assignee was sent");
-    } catch (const anet::Error &error) {
+    } catch (const antinet::Error &error) {
         check(error.status() == 0 && contains(error.what(), "assignee"), "the missing assignee is named");
     }
 
-    person("ANET_TEST_OPERATOR").act(task, id, anet::Action::Reassign, "night shift", "check the seal");
+    person("ANET_TEST_OPERATOR").act(task, id, antinet::Action::Reassign, "night shift", "check the seal");
 
     const std::string records = person("ANET_TEST_OBSERVER").request("GET", "/v1/records");
     check(contains(records, "\"id\":\"" + id + "\""), "the records hold the decision");

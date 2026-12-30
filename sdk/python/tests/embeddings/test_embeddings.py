@@ -5,8 +5,8 @@ import math
 
 from conftest import setting
 
-import anet
-from anet.integrations.langchain import AnetEmbeddings
+import antinet
+from antinet.integrations.langchain import AntinetEmbeddings
 
 TEXTS = ["boiler feed pump", "the pump that feeds the boiler", "night shift rota"]
 
@@ -19,10 +19,10 @@ def cosine(left: list[float], right: list[float]) -> float:
 
 def test_langchain_embeddings_match_the_route_and_mean_something():
     model = setting("ANET_TEST_EMBEDDING_MODEL_NAME")
-    with anet.connect() as client:
+    with antinet.connect() as client:
         direct = client.openai().embeddings.create(model=model, input=TEXTS)
         through_route = [item.embedding for item in direct.data]
-    embeddings = AnetEmbeddings(model=model)
+    embeddings = AntinetEmbeddings(model=model)
     documents = embeddings.embed_documents(TEXTS)
     assert len(documents) == len(TEXTS)
     for ours, theirs in zip(documents, through_route):

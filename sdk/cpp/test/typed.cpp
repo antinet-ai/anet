@@ -1,6 +1,6 @@
 // Typed decisions over the C++ wrapper (specs/0059, CPP-2): three questions
 // answered, one answer acted on by an Operator.
-#include "../include/anet_client.hpp"
+#include "../include/antinet.hpp"
 #include "check.hpp"
 
 namespace {
@@ -10,7 +10,7 @@ using test::contains;
 
 void three_questions_are_answered_and_one_answer_is_acted_on() {
     const std::string model = test::setting("ANET_TEST_TYPED_MODEL_NAME");
-    auto program = anet::Client::connect();
+    auto program = antinet::Client::connect();
     check(contains(program.typed_models(), "\"name\":\"" + model + "\""), "the model is listed");
     program.request("POST", "/v1/typed/models/" + model + "/load");
 
@@ -31,14 +31,14 @@ void three_questions_are_answered_and_one_answer_is_acted_on() {
     const std::string intent_id = test::text_field(decided.substr(intent), "decision_id");
 
     try {
-        program.act_typed(model, intent_id, anet::Action::Confirm);
+        program.act_typed(model, intent_id, antinet::Action::Confirm);
         check(false, "the program acted");
-    } catch (const anet::Error &error) {
+    } catch (const antinet::Error &error) {
         check(error.status() == 403, "programs never act");
     }
-    auto operator_client = anet::Client::connect();
+    auto operator_client = antinet::Client::connect();
     operator_client.login(test::setting("ANET_TEST_OPERATOR"), test::setting("ANET_TEST_PASSWORD"));
-    operator_client.act_typed(model, intent_id, anet::Action::Confirm);
+    operator_client.act_typed(model, intent_id, antinet::Action::Confirm);
 
     program.request("POST", "/v1/typed/models/" + model + "/unload");
 }

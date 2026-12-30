@@ -7,9 +7,9 @@ use super::room::{KEPT_FREE_BYTES, StoreNeeds, free_here, no_disk};
 use super::{Imported, Verdict, fetch, judgement_in, sent_headers, service_takes, stored_as};
 use crate::screen::printable;
 use crate::{CliError, io_error};
-use anet_client::{AnetError, Client, CompanionImport, FileHeader, ModelQuestion};
 use anet_gguf::GgufHeader;
 use anet_pull::{HttpsClient, PinnedFile, PullError};
+use antinet::{AntinetError, Client, CompanionImport, FileHeader, ModelQuestion};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -251,7 +251,7 @@ impl FetchedCompanion {
 pub(super) fn listed_bytes(model: &Value) -> Result<u64, CliError> {
     Ok(model["bytes"]
         .as_u64()
-        .ok_or_else(|| AnetError::Answer("a model is listed without its size".to_string()))?)
+        .ok_or_else(|| AntinetError::Answer("a model is listed without its size".to_string()))?)
 }
 
 async fn import_next_version(
@@ -263,7 +263,7 @@ async fn import_next_version(
 ) -> Result<Imported, CliError> {
     let bundle = model["digest"]
         .as_str()
-        .ok_or_else(|| AnetError::Answer("a model is listed without its digest".to_string()))?;
+        .ok_or_else(|| AntinetError::Answer("a model is listed without its digest".to_string()))?;
     eprintln!("anet: checking and signing {name}");
     let import = CompanionImport {
         bundle: bundle.to_string(),

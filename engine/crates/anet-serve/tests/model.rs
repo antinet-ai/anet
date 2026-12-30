@@ -486,7 +486,7 @@ async fn a_json_schema_answer_validates() {
     running.stop().await;
 }
 
-/// A model import body as `anet-client` sends it (specs/0067): the length
+/// A model import body as `antinet` sends it (specs/0067): the length
 /// header, a JSON description, then the files.
 fn model_import_body(
     description: serde_json::Value,
@@ -516,17 +516,17 @@ async fn a_model_with_a_drafter_that_does_not_fit_is_not_imported() {
     let folder = anet_test_support::private_temp_dir_in(&std::env::temp_dir());
     let drafter = folder.path().join("draft.gguf");
     anet_test_support::write_gguf_header(&drafter, "bert", &[("bert.pooling_type", 1)]);
-    let options = anet_client::ConnectOptions {
+    let options = antinet::ConnectOptions {
         socket: Some(site.socket_path.clone()),
-        ..anet_client::ConnectOptions::default()
+        ..antinet::ConnectOptions::default()
     };
-    let mut engineer = anet_client::Client::connect(&options).await.unwrap();
+    let mut engineer = antinet::Client::connect(&options).await.unwrap();
     engineer
         .login("engineer", anet_test_support::PERSON_PASSWORD)
         .await
         .unwrap();
     let refused = engineer
-        .import_model(&anet_client::ModelImport {
+        .import_model(&antinet::ModelImport {
             model: site.model_path.clone(),
             parts: Vec::new(),
             name: "site-model".to_string(),
@@ -563,17 +563,17 @@ async fn a_site_import_is_signed_listed_and_served() {
         .await;
     assert_eq!(status, 403, "{refused}");
 
-    let options = anet_client::ConnectOptions {
+    let options = antinet::ConnectOptions {
         socket: Some(site.socket_path.clone()),
-        ..anet_client::ConnectOptions::default()
+        ..antinet::ConnectOptions::default()
     };
-    let mut engineer = anet_client::Client::connect(&options).await.unwrap();
+    let mut engineer = antinet::Client::connect(&options).await.unwrap();
     engineer
         .login("engineer", anet_test_support::PERSON_PASSWORD)
         .await
         .unwrap();
     let imported = engineer
-        .import_model(&anet_client::ModelImport {
+        .import_model(&antinet::ModelImport {
             model: site.model_path.clone(),
             parts: Vec::new(),
             name: "site-model".to_string(),
@@ -637,17 +637,17 @@ fn split_model_parts() -> Vec<std::path::PathBuf> {
 async fn a_split_model_is_imported_signed_and_served() {
     let site = Site::prepare(|_| {});
     let running = Running::start(&site, 16 << 30).await;
-    let options = anet_client::ConnectOptions {
+    let options = antinet::ConnectOptions {
         socket: Some(site.socket_path.clone()),
-        ..anet_client::ConnectOptions::default()
+        ..antinet::ConnectOptions::default()
     };
-    let mut engineer = anet_client::Client::connect(&options).await.unwrap();
+    let mut engineer = antinet::Client::connect(&options).await.unwrap();
     engineer
         .login("engineer", anet_test_support::PERSON_PASSWORD)
         .await
         .unwrap();
     let parts = split_model_parts();
-    let import = |further: &[std::path::PathBuf], name: &str| anet_client::ModelImport {
+    let import = |further: &[std::path::PathBuf], name: &str| antinet::ModelImport {
         model: parts[0].clone(),
         parts: further.to_vec(),
         name: name.to_string(),
@@ -703,8 +703,8 @@ fn sha256_hex(path: &Path) -> String {
         .collect()
 }
 
-fn local_copy_of(path: &Path) -> anet_client::ModelSource {
-    anet_client::ModelSource {
+fn local_copy_of(path: &Path) -> antinet::ModelSource {
+    antinet::ModelSource {
         url: format!("local:{}", path.display()),
         sha256: sha256_hex(path),
         digest_source: "local-copy".to_string(),
@@ -728,16 +728,16 @@ async fn copied_models_take_the_next_free_version_and_their_own_role() {
     );
     let site = Site::prepare(|_| {});
     let running = Running::start(&site, 16 << 30).await;
-    let options = anet_client::ConnectOptions {
+    let options = antinet::ConnectOptions {
         socket: Some(site.socket_path.clone()),
-        ..anet_client::ConnectOptions::default()
+        ..antinet::ConnectOptions::default()
     };
-    let mut engineer = anet_client::Client::connect(&options).await.unwrap();
+    let mut engineer = antinet::Client::connect(&options).await.unwrap();
     engineer
         .login("engineer", anet_test_support::PERSON_PASSWORD)
         .await
         .unwrap();
-    let copy = |model: &Path, name: &str| anet_client::ModelImport {
+    let copy = |model: &Path, name: &str| antinet::ModelImport {
         model: model.to_path_buf(),
         parts: Vec::new(),
         name: name.to_string(),

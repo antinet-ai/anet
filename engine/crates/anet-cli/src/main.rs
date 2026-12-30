@@ -31,11 +31,11 @@ mod service_control;
 mod setup;
 
 use anet_access::terminal;
-use anet_client::{AnetError, Client, ConnectOptions, RerankRequest};
 use anet_serve::{
     ConnectionsConfig, NetworkConfig, ServeConfig, Service, TaskRegistration, WorkerConfig,
 };
 use anet_trust::{BundleKind, RolePatterns, SignerPublicKeys, TrustAnchor};
+use antinet::{AntinetError, Client, ConnectOptions, RerankRequest};
 use home::SiteHome;
 use output::print_line;
 use std::io::IsTerminal;
@@ -73,7 +73,7 @@ enum CliError {
     #[error(transparent)]
     PipedMessage(#[from] chat::PipedMessageError),
     #[error(transparent)]
-    Client(#[from] AnetError),
+    Client(#[from] AntinetError),
     #[error(transparent)]
     Pull(#[from] anet_pull::PullError),
     #[error(transparent)]
@@ -508,7 +508,7 @@ impl Options {
         if let Some(home) = self.personal_home()? {
             return personal::socket_path(&home);
         }
-        Ok(PathBuf::from(anet_client::DEFAULT_SOCKET))
+        Ok(PathBuf::from(antinet::DEFAULT_SOCKET))
     }
 
     /// The personal site this command works with, if the account has one.
@@ -634,7 +634,7 @@ async fn connect(options: &Options) -> Result<Client, CliError> {
     .await;
     let mut client = match connected {
         Ok(client) => client,
-        Err(AnetError::Connect { .. }) if service_control::no_site_here(options)? => {
+        Err(AntinetError::Connect { .. }) if service_control::no_site_here(options)? => {
             return Err(CliError::Failed(
                 "no site is set up for this account and no system service answers; `anet pull <model>` sets up a personal site and downloads a model into it".to_string(),
             ));
@@ -1081,7 +1081,7 @@ async fn rerank(arguments: &[String]) -> Result<(), CliError> {
     let reranked = client.rerank(&request).await?;
     for result in &reranked.results {
         let document = documents.get(result.index as usize).ok_or_else(|| {
-            AnetError::Answer(format!(
+            AntinetError::Answer(format!(
                 "the service answered for document {}, which was not sent",
                 result.index
             ))
@@ -1117,7 +1117,7 @@ async fn board(arguments: &[String]) -> Result<(), CliError> {
     let body = client.request_json("GET", "/v1/board/key", None).await?;
     let hex = body["device_key"]
         .as_str()
-        .ok_or_else(|| AnetError::Answer(format!("the answer names no device key: {body}")))?;
+        .ok_or_else(|| AntinetError::Answer(format!("the answer names no device key: {body}")))?;
     let key = (0..hex.len())
         .step_by(2)
         .map(|at| {
@@ -1127,7 +1127,7 @@ async fn board(arguments: &[String]) -> Result<(), CliError> {
         .collect::<Option<Vec<u8>>>()
         .filter(|key| key.len() == 32)
         .ok_or_else(|| {
-            AnetError::Answer(format!("the device key {hex:?} is not 32 bytes of hex"))
+            AntinetError::Answer(format!("the device key {hex:?} is not 32 bytes of hex"))
         })?;
     std::fs::write(file, &key).map_err(|source| CliError::Io {
         action: "write",
@@ -1242,7 +1242,7 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
         ));
     }
     let drafter = import_drafter(&options)?;
-    let import = anet_client::ModelImport {
+    let import = antinet::ModelImport {
         model: PathBuf::from(file),
         parts: split.map(|split| split.further_parts).unwrap_or_default(),
         name: name.clone(),
@@ -1274,7 +1274,7 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
         imported["role"].as_str(),
         imported["digest"].as_str(),
     ) else {
-        return Err(AnetError::Answer(format!(
+        return Err(AntinetError::Answer(format!(
             "the import answer names no version, role or digest: {imported}"
         ))
         .into());
