@@ -47,6 +47,9 @@ impl CompiledTemplate {
         environment.set_unknown_method_callback(unknown_method_callback);
         environment.add_function("raise_exception", raise_exception);
         environment.add_filter("tojson", tojson);
+        for name in ["length", "count"] {
+            environment.add_filter(name, length);
+        }
         environment.add_template_owned(TEMPLATE_NAME, template)?;
         Ok(Self { environment })
     }
@@ -61,6 +64,20 @@ impl CompiledTemplate {
 fn raise_exception(message: String) -> Result<Value, Error> {
     Err(Error::new(ErrorKind::InvalidOperation, message.clone())
         .with_source(TemplateRefusal { message }))
+}
+
+/// A variable that is not set has no items in Jinja2, and templates ask for
+/// their number to tell whether a conversation has tools.
+fn length(value: Value) -> Result<usize, Error> {
+    if value.is_undefined() {
+        return Ok(0);
+    }
+    value.len().ok_or_else(|| {
+        Error::new(
+            ErrorKind::InvalidOperation,
+            format!("a value of type {} has no length", value.kind()),
+        )
+    })
 }
 
 /// `json.dumps` with the arguments `transformers` gives the filter. The
@@ -136,6 +153,27 @@ mod tests {
 
         let fault = rendered("{{ words.missing.name }}").unwrap_err();
         assert!(TemplateRefusal::found_in(&fault).is_none());
+    }
+
+    /// specs/0192, FAM-10: what Muse, GLM-5.2 and Apriel 1.5 write, as Jinja2
+    /// 3.1.6 reads it.
+    #[test]
+    fn expressions_of_published_templates_are_read() {
+        let cases = [
+            (
+                "{% set state = namespace(name=words[0] if words else 'none') %}{{ state.name }}",
+                "a",
+            ),
+            ("{% set pair = {'x': [{'y': 7}]} %}{{ pair.x.0.y }}", "7"),
+            ("{{ 1.5 + 2.0 }}", "3.5"),
+            ("{{ tools | length }} {{ tools | count }}", "0 0"),
+            ("{{ words | length }} {{ 'été' | count }}", "4 3"),
+        ];
+        for (template, expected) in cases {
+            assert_eq!(rendered(template).unwrap(), expected, "{template}");
+        }
+        assert!(rendered("{{ 7 | length }}").is_err());
+        assert!(rendered("{{ none | length }}").is_err());
     }
 
     /// The expected texts are what Python 3's `json.dumps` writes for the

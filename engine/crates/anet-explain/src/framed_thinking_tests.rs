@@ -81,6 +81,13 @@ fn expected_marks() -> BTreeMap<&'static str, Expected> {
         kind: ThinkingKind::CannotBeRead,
         marks: None,
     };
+    let messages_with_recipients = || {
+        marked(
+            " to=self<|message|>",
+            "<|eom|>",
+            "<|start|>assistant to=user<|message|>",
+        )
+    };
     BTreeMap::from([
         (
             "ByteDance-Seed-OSS",
@@ -108,6 +115,8 @@ fn expected_marks() -> BTreeMap<&'static str, Expected> {
             "unsloth-mistral-Devstral-Small-2507",
             marked("[THINK]", "[/THINK]", ""),
         ),
+        ("muse-glimmer", messages_with_recipients()),
+        ("muse-spark", messages_with_recipients()),
         ("Apriel-1.6-15b-Thinker-fixed", cannot_be_read()),
         (
             "CohereForAI-c4ai-command-r7b-12-2024-tool_use",
@@ -173,13 +182,11 @@ fn the_marks_of_published_templates_are_learned() {
 #[ignore = "needs a folder of chat templates"]
 fn no_other_published_template_is_read_in_a_new_way() {
     /// Their vocabularies hold `<think>`, which their templates do not name.
-    const NAMED_BY_THE_LIBRARY_ALONE: [&str; 6] = [
+    const NAMED_BY_THE_LIBRARY_ALONE: [&str; 4] = [
         "Kimi-K2-Instruct",
         "moonshotai-Kimi-K2",
         "LFM2-8B-A1B",
         "LFM2.5-Instruct",
-        "muse-glimmer",
-        "muse-spark",
     ];
     let folder = std::env::var_os("ANET_TEST_TOOL_TEMPLATES")
         .expect("Set ANET_TEST_TOOL_TEMPLATES to a folder of .jinja files");
