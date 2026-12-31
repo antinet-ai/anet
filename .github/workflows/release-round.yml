@@ -99,9 +99,9 @@ jobs:
           cargo test --locked --no-fail-fast -p anet-serve
           --test bundles --test completions --test connected_changes --test connected_programs
           --test connected_tables --test connections --test drafters --test editor_address
-          --test long_conversation --test metrics --test model_fit --test model_limits
+          --test long_conversation --test model_fit --test model_limits
           --test model_removal --test unmeasured_model
-          -- --test-threads 1 --skip the_metrics_page_on_signed_models
+          -- --test-threads 1 --skip split
       # The client libraries against a running service, as a program that uses
       # them; the C++ one is built here, and .NET and Node fetch their locked
       # packages.

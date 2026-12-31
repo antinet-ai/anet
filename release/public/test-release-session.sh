@@ -91,11 +91,23 @@ code_of() { "$@" -s -o /dev/null -w '%{http_code}' --max-time 20 || true; }
 for path in v1/settings v1/records metrics; do
     [ "$(code_of curl "$apps/$path")" = 403 ] || fail "an app reads /$path"
 done
-if sudo -n true 2>/dev/null; then
-    answer="$(code_of sudo -n -u nobody curl "$apps/v1/models")"
-    case "$answer" in 000 | 401) ;; *) fail "another account got $answer from the address for apps" ;; esac
-    echo "another account is refused"
-fi
+# Another account gets no list of models: a refusal, or no answer at all.
+refuses_another_account() {
+    sudo -n true 2>/dev/null || return 0
+    local answer
+    answer="$(code_of sudo -n -u nobody curl "$@")"
+    case "$answer" in 000 | 401) ;; *) fail "another account got $answer from $1" ;; esac
+    echo "another account is refused at $1 ($answer)"
+}
+refuses_another_account "$apps/v1/models"
+
+step "the address for code editors"
+editors=http://127.0.0.1:11435
+in_home "$anet" editor >"$home/editor"
+key="$(awk '$1 == "key" { print $2; exit }' "$home/editor")"
+[ "$(code_of curl "$editors/v1/models" -H "authorization: Bearer $key")" = 200 ] || fail "the editors' address does not answer its key"
+refuses_another_account "$editors/v1/models" -H "authorization: Bearer $key"
+in_home "$anet" editor --off
 
 # As a reader runs it, with only the model's name changed: the examples have
 # to work on every system the README names.
