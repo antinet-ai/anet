@@ -102,6 +102,11 @@ impl Layout<'_> {
             Tag::Item => {
                 self.end_text();
                 self.last_block_from = self.rows.len();
+                // An item's own number is a mark: the list is numbered
+                // from its start, whatever each item wrote.
+                let item = &self.text[range.clone()];
+                let marker = item.find(char::is_whitespace).unwrap_or(item.len());
+                self.references.push(range.start..range.start + marker);
                 let marker = match self.lists.last_mut() {
                     Some(Some(number)) => {
                         let marker = format!("{number}. ");

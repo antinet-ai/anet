@@ -99,9 +99,32 @@ fn written_in_pieces(answer: &str, piece_sizes: &[u8], look: Look, size: Termina
     String::from_utf8(out).expect("the writer writes text")
 }
 
+/// The answer without the digits that may be the number of a list's item:
+/// a list is numbered from its start, whatever each item wrote, so those
+/// digits need not be shown.
+fn without_item_numbers(answer: &str) -> String {
+    let characters: Vec<char> = answer.chars().collect();
+    let mut kept = String::new();
+    let mut index = 0;
+    while index < characters.len() {
+        let digits = characters[index..]
+            .iter()
+            .take_while(|character| character.is_ascii_digit())
+            .count();
+        let ends_as_a_marker = matches!(characters.get(index + digits), Some('.' | ')'));
+        if digits > 0 && ends_as_a_marker {
+            index += digits;
+            continue;
+        }
+        kept.extend(&characters[index..index + digits.max(1)]);
+        index += digits.max(1);
+    }
+    kept
+}
+
 fn assert_holds_every_letter(answer: &str, shown: &str) {
     let mut owed: HashMap<char, i64> = HashMap::new();
-    for letter in answer
+    for letter in without_item_numbers(answer)
         .chars()
         .filter(|character| character.is_alphanumeric())
     {

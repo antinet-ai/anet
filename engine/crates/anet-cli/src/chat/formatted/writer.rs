@@ -119,7 +119,17 @@ impl AnswerWriter {
     /// is written once it can no longer change: when the next one has
     /// started, or the answer has ended.
     fn append_settled_rows(&mut self, settled: &[Row], bytes: &mut String) {
-        for row in settled.iter().skip(self.shown.len()) {
+        // A block that was written and then turns out to read otherwise is
+        // written again below from where it differs, so that a row may
+        // stand twice and none is ever left out.
+        let same = self
+            .shown
+            .iter()
+            .zip(settled)
+            .take_while(|(shown, settled)| shown == settled)
+            .count();
+        self.shown.truncate(same);
+        for row in settled.iter().skip(same) {
             row.write_from(0, self.look, bytes);
             bytes.push('\n');
             self.shown.push(row.clone());

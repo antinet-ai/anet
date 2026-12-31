@@ -455,3 +455,34 @@ fn a_tab_in_code_is_drawn_as_spaces_so_that_no_character_is_written_over() {
     assert_eq!(drawn[2], "            c");
     assert!(!written("    x\td\n", ORANGE, 6).contains('\t'));
 }
+
+/// Found by the fuzz target `formatted_answer`: a numbered list whose items
+/// wrote other numbers than their places lost characters on a terminal
+/// without escapes.
+#[test]
+fn a_list_numbered_out_of_order_is_a_list_and_loses_nothing() {
+    let answer = "1. one\n2. two\n2. three\n1. four\n";
+    assert_eq!(
+        whole(answer, 80),
+        [
+            "    {d|1. }one",
+            "    {d|2. }two",
+            "    {d|3. }three",
+            "    {d|4. }four"
+        ]
+    );
+    let pieces: Vec<String> = answer.chars().map(String::from).collect();
+    let pieces: Vec<&str> = pieces.iter().map(String::as_str).collect();
+    let plain = written_in_pieces(&pieces, NO_ESCAPES, 80);
+    assert_eq!(plain, "    1. one\n    2. two\n    3. three\n    4. four\n");
+    let found = "1.                   **t1.*ving **: ItiOn*.\n2. n*.\n2. \r./ rmationh\n";
+    let pieces: Vec<String> = found.chars().map(String::from).collect();
+    let pieces: Vec<&str> = pieces.iter().map(String::as_str).collect();
+    let shown = written_in_pieces(&pieces, NO_ESCAPES, 124);
+    for letter in ['n', 'h', 'O'] {
+        assert!(
+            shown.matches(letter).count() >= found.matches(letter).count(),
+            "{letter} in {shown:?}"
+        );
+    }
+}

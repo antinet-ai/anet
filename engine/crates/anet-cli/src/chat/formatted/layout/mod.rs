@@ -43,8 +43,10 @@ pub struct Drawn {
     /// The first row of the last paragraph, item, heading or other block,
     /// counted from the blank row before it.
     pub last_block_from: usize,
-    /// The character references of the text (`&amp;`), which are drawn as
-    /// the character they name.
+    /// What of the text is a mark and not a word of the answer, though it
+    /// holds letters or digits: a character reference (`&amp;`), which is
+    /// drawn as the character it names, and the number an item of a
+    /// numbered list wrote for itself.
     pub references: Vec<Range<usize>>,
     /// A table that is still arriving stands as one line.
     pub holds_a_table: bool,
