@@ -216,6 +216,7 @@ pub fn run_database_reader() -> io::Result<()> {
         stop: StopSignal::after(request.time_limit),
         deaths: ProgramDeaths::default(),
         passages_not_shown: Vec::new(),
+        passages_shown_before: Vec::new(),
     };
     let reply: ReaderReply = prepare(&request.source.files())
         .map_err(reader_failed)

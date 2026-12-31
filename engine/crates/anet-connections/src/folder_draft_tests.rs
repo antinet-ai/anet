@@ -32,6 +32,7 @@ impl Notes {
             stop: StopSignal::after(Duration::from_secs(10)),
             deaths: ProgramDeaths::default(),
             passages_not_shown: Vec::new(),
+            passages_shown_before: Vec::new(),
         };
         Folder::new(self.place.path().to_path_buf()).call_preparing(
             tool,

@@ -57,6 +57,7 @@ fuzz_target!(|input: &[u8]| {
             stop: StopSignal::after(Duration::from_secs(1)),
             deaths: ProgramDeaths::default(),
             passages_not_shown: Vec::new(),
+            passages_shown_before: Vec::new(),
         };
         if let Ok(result) = database.call(tool, &arguments, &limits) {
             assert!(result.text.len() <= MAX_RESULT_BYTES);

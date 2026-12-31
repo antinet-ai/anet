@@ -77,6 +77,7 @@ fn request() -> CallLimits {
         stop: StopSignal::after(TIME_TO_ANSWER),
         deaths: ProgramDeaths::default(),
         passages_not_shown: Vec::new(),
+        passages_shown_before: Vec::new(),
     }
 }
 

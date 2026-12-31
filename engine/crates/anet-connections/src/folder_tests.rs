@@ -1,6 +1,7 @@
 use super::*;
 use crate::call::ProgramDeaths;
 use crate::call::StopSignal;
+use serde_json::json;
 use std::fs;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -11,6 +12,7 @@ fn limits(max_result_bytes: usize) -> CallLimits {
         stop: StopSignal::after(Duration::from_secs(30)),
         deaths: ProgramDeaths::default(),
         passages_not_shown: Vec::new(),
+        passages_shown_before: Vec::new(),
     }
 }
 
@@ -181,6 +183,7 @@ fn a_passage_that_cannot_be_shown_is_left_out_alone() {
     let search = |not_shown: Vec<PassageStart>| {
         let limits = CallLimits {
             passages_not_shown: not_shown,
+            passages_shown_before: Vec::new(),
             ..limits(4096)
         };
         folder

@@ -67,6 +67,10 @@ pub struct CallLimits {
     /// cannot be shown what they hold (specs/0200, FIL-5). The pieces of
     /// one long line begin on the same line and are left out together.
     pub passages_not_shown: Vec<PassageStart>,
+    /// What earlier results of the same answer began with, so that a search
+    /// does not give the start of the file that describes a folder a second
+    /// time (specs/0201, WIC-7).
+    pub passages_shown_before: Vec<PassageStart>,
 }
 
 /// How often each connected program died during one request, which may start

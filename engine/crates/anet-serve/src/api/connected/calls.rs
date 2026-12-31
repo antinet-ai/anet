@@ -9,7 +9,8 @@ use crate::connections::{ReadFailure, THE_CONVERSATION};
 use crate::errors::ServeError;
 use anet_changes::{ReadBefore, StoreFailure};
 use anet_connections::{
-    CallError, CallLimits, CallResult, PassageStart, SEARCH_TOOL, StopSignal, shown_passages,
+    CallError, CallLimits, CallResult, PassageStart, SEARCH_TOOL, Source, StopSignal,
+    shown_passages,
 };
 use anet_explain::errors::Refusal;
 use anet_explain::tool_conversation::ToolCall;
@@ -205,6 +206,7 @@ impl Rounds {
             stop: stop.within(TIME_FOR_ONE_CALL.min(self.time_left)),
             deaths: self.program_deaths.clone(),
             passages_not_shown: passages_not_shown.to_vec(),
+            passages_shown_before: self.passages_shown_from(&tool.connection),
         };
         let started = Instant::now();
         let read = match self.query_tables(tool, &asked.call.arguments, &limits)? {
@@ -334,6 +336,26 @@ impl Rounds {
             change,
             error,
         });
+    }
+
+    /// Where each passage begins that this answer was already given from
+    /// `connection`, so that a search does not begin with the same start of a
+    /// file twice (specs/0201, WIC-7).
+    fn passages_shown_from(&self, connection: &str) -> Vec<PassageStart> {
+        self.evidence
+            .iter()
+            .filter(|read| read.connection == connection && read.error.is_none())
+            .flat_map(|read| &read.sources)
+            .filter_map(|source| match source {
+                Source::FileLines {
+                    file, first_line, ..
+                } => Some(PassageStart {
+                    file: file.clone(),
+                    first_line: *first_line,
+                }),
+                Source::Query { .. } => None,
+            })
+            .collect()
     }
 
     /// Everything the answer has read so far, from any connection.

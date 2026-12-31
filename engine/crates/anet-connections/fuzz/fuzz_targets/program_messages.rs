@@ -20,6 +20,7 @@ fuzz_target!(|answers: &[u8]| {
         stop: StopSignal::after(TIME_TO_ANSWER),
         deaths: ProgramDeaths::default(),
         passages_not_shown: Vec::new(),
+        passages_shown_before: Vec::new(),
     };
     let started = Instant::now();
     match speak_with_program(answers, &limits) {

@@ -8,6 +8,7 @@ mod changing;
 use crate::answer_drafts::AnswerDrafts;
 use crate::connected_programs::{ListedTool, changes, listed_tools};
 use crate::errors::ServeError;
+use crate::folder_descriptions::{FolderDescriptions, TIME_TO_LOOK};
 use crate::same_place::is_within;
 use crate::site_changes::SiteChanges;
 use anet_connections::{
@@ -23,15 +24,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 /// What the evidence and the security log call the tables of a conversation
 /// (specs/0186, TQA-11). No connection can have a name with spaces.
 pub(crate) const THE_CONVERSATION: &str = "this conversation";
 
 const DATABASE_FILE_START: &[u8] = b"SQLite format 3\0";
-/// How long a look at a new connection's contents may take.
-const TIME_TO_LOOK: Duration = Duration::from_secs(15);
 
 pub struct ConnectionsConfig {
     /// The program that reads a connected database in a process of its own.
@@ -85,6 +83,9 @@ pub struct Connections {
     programs: ConnectedPrograms,
     site_files: Vec<PathBuf>,
     changes: SiteChanges,
+    /// What each connected folder holds, as its tools say it (specs/0201,
+    /// WIC-3).
+    descriptions: Arc<FolderDescriptions>,
 }
 
 impl Connections {
@@ -101,12 +102,16 @@ impl Connections {
                     .map_err(ServeError::io("resolve the site's own path", &path))
             })
             .collect::<Result<_, _>>()?;
+        let descriptions = FolderDescriptions::new();
+        // The service starts without waiting for the look at every folder.
+        descriptions.look_in_background(access.connected_folders().into_iter().collect())?;
         Ok(Self {
             access,
             database_reader: config.database_reader,
             programs: ConnectedPrograms::new(config.program_keeper, config.program_cap),
             site_files,
             changes,
+            descriptions,
         })
     }
 
@@ -131,16 +136,27 @@ impl Connections {
         self.access
             .authorize(session, Action::ManageConnections, Resource::Engine)?;
         let earlier = self.access.connections(session)?.remove(name);
+        let mut described_folder = None;
         let (source, contents) = match wanted {
             WantedSource::Path(path) => {
                 let source = self.recognise(&path)?;
                 if may_change {
                     self.check_may_change(session, &source)?;
                 }
-                let contents = self
-                    .reader_of(&source)
-                    .contents(&StopSignal::after(TIME_TO_LOOK))
-                    .map_err(ConnectionProblem::Unusable)?;
+                let stop = StopSignal::after(TIME_TO_LOOK);
+                let contents = match &source {
+                    ConnectionSource::Folder { path } => {
+                        let (contents, description) = Folder::new(path.clone())
+                            .described_contents(&stop)
+                            .map_err(ConnectionProblem::Unusable)?;
+                        described_folder = Some((path.clone(), description));
+                        Contents::Folder(contents)
+                    }
+                    _ => self
+                        .reader_of(&source)
+                        .contents(&stop)
+                        .map_err(ConnectionProblem::Unusable)?,
+                };
                 (source, contents)
             }
             WantedSource::Program { command, readable } => {
@@ -173,7 +189,11 @@ impl Connections {
             users,
             may_change,
         };
-        Ok((self.keep(session, name, wanted)?, contents))
+        let kept = self.keep(session, name, wanted)?;
+        if let Some((folder, description)) = described_folder {
+            self.descriptions.keep(&folder, description);
+        }
+        Ok((self.describe(name.to_string(), kept.connection), contents))
     }
 
     /// Starts a connected program and says how it differs from what was
@@ -357,6 +377,8 @@ impl Connections {
 
     pub fn remove(&self, session: &Session, name: &str) -> Result<(), ServeError> {
         self.access.remove_connection(session, name)?;
+        self.descriptions
+            .keep_only(&self.access.connected_folders());
         self.changes.tidy()?;
         self.end_unconnected_programs(session)
     }
@@ -380,6 +402,9 @@ impl Connections {
         let mut tools = BTreeMap::new();
         let mut changing = BTreeMap::new();
         for (name, connection) in self.access.usable_connections(session)? {
+            if let ConnectionSource::Folder { path } = &connection.source {
+                self.descriptions.be_ready_for_a_request(path)?;
+            }
             let may_change = self.changes.may_prepare(session, &name, &connection)?;
             if may_change {
                 let its_tools = self.reader_of(&connection.source).changing_tools();
@@ -413,7 +438,9 @@ impl Connections {
 
     fn reader_of(&self, source: &ConnectionSource) -> ConnectedSource {
         match source {
-            ConnectionSource::Folder { path } => ConnectedSource::Folder(Folder::new(path.clone())),
+            ConnectionSource::Folder { path } => ConnectedSource::Folder(
+                Folder::new(path.clone()).described_as(self.descriptions.kept(path)),
+            ),
             ConnectionSource::Database { path } => ConnectedSource::Database(DatabaseProcess::new(
                 self.database_reader.clone(),
                 path.clone(),

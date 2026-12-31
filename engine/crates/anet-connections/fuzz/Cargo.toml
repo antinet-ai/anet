@@ -45,3 +45,10 @@ path = "fuzz_targets/ignore_rules.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "folder_description"
+path = "fuzz_targets/folder_description.rs"
+test = false
+doc = false
+bench = false

@@ -74,6 +74,7 @@ async fn ask_who_answers_unread(guess: &'static str) {
         stop,
         deaths: Default::default(),
         passages_not_shown: Vec::new(),
+        passages_shown_before: Vec::new(),
     };
     let guessed = dialogue.call("read", &json!({}), &limits).await;
     assert_eq!(

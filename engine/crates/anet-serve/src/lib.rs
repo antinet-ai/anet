@@ -21,6 +21,7 @@ pub mod engine;
 pub mod errors;
 mod first_request;
 pub mod fit;
+mod folder_descriptions;
 pub mod listener;
 pub mod lm_worker;
 mod load_plan;

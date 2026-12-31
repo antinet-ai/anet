@@ -18,6 +18,7 @@ fn limits() -> CallLimits {
         stop: stop(),
         deaths: ProgramDeaths::default(),
         passages_not_shown: Vec::new(),
+        passages_shown_before: Vec::new(),
     }
 }
 

@@ -19,6 +19,7 @@ fn limits(max_result_bytes: usize) -> CallLimits {
         stop: StopSignal::after(Duration::from_secs(30)),
         deaths: ProgramDeaths::default(),
         passages_not_shown: Vec::new(),
+        passages_shown_before: Vec::new(),
     }
 }
 
@@ -361,6 +362,7 @@ fn an_endless_query_ends_when_the_call_does() {
         stop: StopSignal::after(Duration::from_millis(200)),
         deaths: ProgramDeaths::default(),
         passages_not_shown: Vec::new(),
+        passages_shown_before: Vec::new(),
     };
     assert!(matches!(
         shop.database.call(QUERY_TOOL, &endless, &short),

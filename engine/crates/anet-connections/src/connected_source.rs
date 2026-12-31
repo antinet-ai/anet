@@ -97,6 +97,7 @@ impl ConnectedSource {
                     stop: stop.clone(),
                     deaths: ProgramDeaths::default(),
                     passages_not_shown: Vec::new(),
+                    passages_shown_before: Vec::new(),
                 };
                 database.call(TABLES_TOOL, &json!({}), &limits)?;
                 Ok(Contents::Database)

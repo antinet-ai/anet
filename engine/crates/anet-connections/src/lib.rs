@@ -17,8 +17,11 @@ mod database_rows;
 mod file_swap;
 mod folder;
 mod folder_change;
+mod folder_description;
 mod folder_draft;
 mod folder_files;
+mod folder_tools;
+mod folder_top_start;
 mod ignore_rules;
 mod passages;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -57,6 +60,7 @@ pub use database::Database;
 pub use database_process::{DatabaseProcess, HelperProgram, run_database_reader};
 pub use folder::{Folder, FolderContents, SEARCH_TOOL, ShownPassage, shown_passages};
 pub use folder_change::{FileChange, FolderChange, check_can_change};
+pub use folder_description::{FolderDescription, MOST_DESCRIPTION_BYTES, may_be_named};
 pub use folder_draft::FolderDraft;
 pub use ignore_rules::LeftOutByRules;
 #[cfg(fuzzing)]

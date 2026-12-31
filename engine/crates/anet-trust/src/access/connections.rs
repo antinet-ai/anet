@@ -309,6 +309,21 @@ impl AccessControl {
             .any(|connection| connection.source == *source)
     }
 
+    /// The folders the site is connected to, for the engine's own look at
+    /// what each holds, which comes when the service starts and no caller has
+    /// asked yet (specs/0201, WIC-3).
+    pub fn connected_folders(&self) -> BTreeSet<PathBuf> {
+        self.lock_state()
+            .connections
+            .connections
+            .values()
+            .filter_map(|connection| match &connection.source {
+                ConnectionSource::Folder { path } => Some(path.clone()),
+                ConnectionSource::Database { .. } | ConnectionSource::Program(_) => None,
+            })
+            .collect()
+    }
+
     /// The connections this caller may use, asked once for each request that
     /// could use one. A connection that is not for the caller is left out and
     /// nothing is recorded, since the caller did not ask for it.

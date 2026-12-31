@@ -2,15 +2,16 @@
 //! specs/0200).
 
 use crate::call::{
-    CallError, CallLimits, CallResult, ConnectedTool, PassageStart, Source, StopSignal, cut_to,
-    read_arguments,
+    CallError, CallLimits, CallResult, PassageStart, Source, StopSignal, cut_to, read_arguments,
 };
+use crate::folder_description::FolderDescription;
 use crate::folder_draft::{CREATE_TOOL, EDIT_TOOL, FolderDraft};
 use crate::folder_files::{FileList, FolderFiles};
+use crate::folder_top_start::{is_start_among, top_start_of};
 use crate::ignore_rules::LeftOutByRules;
 use crate::passages::{FoundPassage, PassageSearch};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::path::PathBuf;
 
 pub const SEARCH_TOOL: &str = "search";
@@ -22,11 +23,12 @@ const MAX_SEARCHED_BYTES: usize = 512 * 1024 * 1024;
 /// Room kept in a result for what is said after its text.
 const NOTICE_BYTES: usize = 320;
 /// What stands after each passage of a search's result.
-const PASSAGE_END: &str = "\n\n";
-
+pub(crate) const PASSAGE_END: &str = "\n\n";
 #[derive(Debug, Clone)]
 pub struct Folder {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
+    /// What the folder holds, where it was looked at (specs/0201, WIC-1).
+    pub(crate) description: Option<FolderDescription>,
 }
 
 /// The files of a folder, by whether a model can read them.
@@ -95,55 +97,32 @@ impl SearchReach {
 
 impl Folder {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            description: None,
+        }
     }
 
-    pub fn tools(&self) -> Vec<ConnectedTool> {
-        vec![
-            ConnectedTool {
-                name: SEARCH_TOOL.to_string(),
-                description: "Search the files of the folder, which hold notes, papers, plans \
-                              and records of the people who ask. Call it before answering \
-                              whenever a question is about them or something of theirs, also \
-                              where a general answer is at hand. Returns the best passages with \
-                              their file and line numbers. What the files do not say is not \
-                              known: say so and do not guess."
-                    .to_string(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "The words to look for"
-                        }
-                    },
-                    "required": ["query"],
-                    "additionalProperties": false
-                }),
-            },
-            ConnectedTool {
-                name: READ_TOOL.to_string(),
-                description: "Read a file of the folder, whole or from one line to another."
-                    .to_string(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "file": {
-                            "type": "string",
-                            "description": "The file's name as search returned it"
-                        },
-                        "first_line": { "type": "integer", "minimum": 1 },
-                        "last_line": { "type": "integer", "minimum": 1 }
-                    },
-                    "required": ["file"],
-                    "additionalProperties": false
-                }),
-            },
-        ]
+    /// The folder with what its tools say it holds, or with nothing said of
+    /// that.
+    pub fn described_as(self, description: Option<FolderDescription>) -> Self {
+        Self {
+            description,
+            ..self
+        }
     }
 
     /// Counts the files by the start of each, until `stop`.
     pub fn contents(&self, stop: &StopSignal) -> Result<FolderContents, CallError> {
+        self.described_contents(stop).map(|(contents, _)| contents)
+    }
+
+    /// Counts the files by the start of each, until `stop`, and describes
+    /// the folder from those that can be read (specs/0201, WIC-1, WIC-3).
+    pub fn described_contents(
+        &self,
+        stop: &StopSignal,
+    ) -> Result<(FolderContents, Option<FolderDescription>), CallError> {
         let files = FolderFiles::open(&self.path)?;
         let list = files.list(stop)?;
         let mut contents = FolderContents {
@@ -152,6 +131,7 @@ impl Folder {
             is_whole: list.is_whole,
             left_out_by_rules: list.left_out_by_rules,
         };
+        let mut readable_paths: Vec<&str> = Vec::new();
         for path in &list.paths {
             if stop.check().is_err() {
                 contents.is_whole = false;
@@ -159,11 +139,13 @@ impl Folder {
             }
             if files.starts_as_text(path) {
                 contents.text_files += 1;
+                readable_paths.push(path);
             } else {
                 contents.other_files += 1;
             }
         }
-        Ok(contents)
+        let description = FolderDescription::of(readable_paths, contents.is_whole);
+        Ok((contents, description))
     }
 
     pub fn call(
@@ -225,6 +207,16 @@ impl Folder {
                 || list.left_out_by_rules.rules_above_not_read,
             ..SearchReach::default()
         };
+        let room = limits.max_result_bytes.saturating_sub(NOTICE_BYTES);
+        let mut start_not_shown: Option<String> = None;
+        let top_start = match top_start_of(&list, &files, draft, room / 2) {
+            Some(start) if is_start_among(&limits.passages_not_shown, &start.file) => {
+                start_not_shown = Some(start.file);
+                None
+            }
+            Some(start) if is_start_among(&limits.passages_shown_before, &start.file) => None,
+            top_start => top_start,
+        };
         let mut searched_bytes = 0;
         for path in &list.paths {
             limits.stop.check()?;
@@ -242,15 +234,45 @@ impl Folder {
             reach.searched_files += 1;
             search.read(path, &text);
         }
-        let (not_shown, found): (Vec<FoundPassage>, Vec<FoundPassage>) = search
+        let (not_shown, mut found): (Vec<FoundPassage>, Vec<FoundPassage>) = search
             .finish()
             .into_iter()
             .partition(|passage| is_among(&limits.passages_not_shown, passage));
-        reach.passages_not_shown = not_shown.len();
-        if found.is_empty() && not_shown.is_empty() {
-            return Ok(nothing_found(&list, &reach, limits.max_result_bytes));
-        }
-        Ok(found_text(&found, &reach, limits.max_result_bytes))
+        // The start that is left out is counted once, also where a passage that holds the
+        // searched words begins on the same line and is left out with it.
+        let starts_not_counted = start_not_shown
+            .iter()
+            .filter(|file| !is_start_among(&passage_starts_of(&not_shown), file))
+            .count();
+        reach.passages_not_shown = not_shown.len() + starts_not_counted;
+        let was_nothing_found = found.is_empty() && not_shown.is_empty();
+        let Some(top_start) = top_start else {
+            return Ok(if was_nothing_found {
+                nothing_found(&list, &reach, limits.max_result_bytes)
+            } else {
+                found_text(&found, &reach, limits.max_result_bytes)
+            });
+        };
+        // What the start already shows is not shown a second time below it.
+        found.retain(|passage| {
+            passage.file != top_start.file || passage.last_line > top_start.last_line
+        });
+        let shown_start = top_start.shown();
+        // The start's room is taken from that of what follows it, so that the result is no
+        // longer than one without it.
+        let bytes_left = limits.max_result_bytes.saturating_sub(shown_start.len());
+        let rest = if was_nothing_found {
+            nothing_found(&list, &reach, bytes_left)
+        } else {
+            found_text(&found, &reach, bytes_left)
+        };
+        let mut sources = vec![lines_of(&top_start.file, 1, top_start.last_line)];
+        sources.extend(rest.sources);
+        Ok(CallResult {
+            text: format!("{shown_start}{}", rest.text).trim_end().to_string(),
+            sources,
+            was_cut: rest.was_cut,
+        })
     }
 
     fn read(
@@ -316,6 +338,16 @@ impl Folder {
     }
 }
 
+fn passage_starts_of(found: &[FoundPassage]) -> Vec<PassageStart> {
+    found
+        .iter()
+        .map(|passage| PassageStart {
+            file: passage.file.clone(),
+            first_line: passage.first_line,
+        })
+        .collect()
+}
+
 fn is_among(passages: &[PassageStart], found: &FoundPassage) -> bool {
     passages
         .iter()
@@ -323,7 +355,7 @@ fn is_among(passages: &[PassageStart], found: &FoundPassage) -> bool {
 }
 
 /// The words before a passage that say where it stands.
-fn heading_of(file: &str, first_line: usize, last_line: usize) -> String {
+pub(crate) fn heading_of(file: &str, first_line: usize, last_line: usize) -> String {
     if first_line == last_line {
         format!("{file}, line {first_line}:\n")
     } else {
@@ -340,32 +372,45 @@ pub struct ShownPassage<'result> {
 }
 
 /// The passages of the result of a folder's search, in its order, or `None`
-/// where `result` is not built as [`found_text`] builds one. A passage holds
-/// no blank line, so the blank line after each one ends it.
+/// where `result` is not built as a search builds one. Each passage is its
+/// heading and as many lines as its source names, since the start of a file
+/// that describes its folder may hold blank lines. A passage that was cut has
+/// fewer lines than its heading says.
 pub fn shown_passages(result: &CallResult) -> Option<Vec<ShownPassage<'_>>> {
     let mut passages = Vec::with_capacity(result.sources.len());
     let mut rest = result.text.as_str();
     for source in &result.sources {
         let Source::FileLines {
-            file, first_line, ..
+            file,
+            first_line,
+            last_line,
         } = source
         else {
             return None;
         };
-        let one_line = format!("{file}, line {first_line}:\n");
-        let several_lines = format!("{file}, lines {first_line} to ");
-        if !rest.starts_with(&one_line) && !rest.starts_with(&several_lines) {
+        let (heading, below_heading) = rest.split_once(":\n")?;
+        let names_these_lines = heading == format!("{file}, line {first_line}")
+            || heading
+                .strip_prefix(&format!("{file}, lines {first_line} to "))
+                .is_some_and(|last| last.parse::<usize>().is_ok());
+        if !names_these_lines {
             return None;
         }
-        let (text, after) = rest.split_once(PASSAGE_END).unwrap_or((rest, ""));
+        let line_count = last_line.checked_sub(*first_line)? + 1;
+        let lines_end: usize = below_heading
+            .split_inclusive('\n')
+            .take(line_count)
+            .map(str::len)
+            .sum();
+        let (text, after) = rest.split_at(heading.len() + ":\n".len() + lines_end);
         passages.push(ShownPassage {
             start: PassageStart {
                 file: file.clone(),
                 first_line: *first_line,
             },
-            text,
+            text: text.trim_end_matches('\n'),
         });
-        rest = after;
+        rest = after.trim_start_matches('\n');
     }
     Some(passages)
 }
@@ -464,3 +509,7 @@ fn nothing_found(list: &FileList, reach: &SearchReach, max_bytes: usize) -> Call
 #[cfg(test)]
 #[path = "folder_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "folder_top_start_tests.rs"]
+mod top_start_tests;

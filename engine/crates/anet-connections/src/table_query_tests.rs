@@ -58,6 +58,7 @@ fn ask_within(
         stop: StopSignal::after(time_limit),
         deaths: ProgramDeaths::default(),
         passages_not_shown: Vec::new(),
+        passages_shown_before: Vec::new(),
     };
     call(&[table], &json!({ "sql": sql }), &limits)
 }
