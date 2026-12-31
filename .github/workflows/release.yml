@@ -43,6 +43,11 @@ jobs:
           [ "$number" -ge 3 ] || { echo "::error::releases 1 and 2 are taken; the first open release is 3 or higher"; exit 1; }
           echo "number=$number" >>"$GITHUB_OUTPUT"
           echo "sdk_version=0.$number.0" >>"$GITHUB_OUTPUT"
+      - name: The release has its notes
+        env:
+          NUMBER: ${{ steps.tag.outputs.number }}
+        run: |
+          [ -s "release/public/notes/release-$NUMBER.md" ] || { echo "::error::write release/public/notes/release-$NUMBER.md first"; exit 1; }
       - name: Every action is pinned by commit
         run: |
           unpinned="$(grep -nE '^\s*-?\s*uses:' .github/workflows/release.yml | grep -vE 'uses: [^@ ]+@[0-9a-f]{40}( |$)' || true)"
@@ -300,16 +305,16 @@ jobs:
           cmp -s release/models-public-key.json "$assets/antinet-models-key.json" ||
             { echo "::error::the signed models key is not the committed one"; exit 1; }
           release/public/stamp-install.sh release/public/install.sh "$release_key" "$installer_key" "$assets/install.sh"
-          release/public/release-notes.sh "$NUMBER" "$GITHUB_SHA" "$release_key" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" >"$RUNNER_TEMP/notes.md"
       # Not marked as a prerelease: GitHub leaves those out of its "latest"
       # address, which the documented install command uses (specs/0181 OPR-6).
       - name: Publish the release on its tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          notes="$PWD/release/public/notes/release-$NUMBER.md"
           cd "$RUNNER_TEMP/assets"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
-            --title "anet $NUMBER (preview)" --notes-file "$RUNNER_TEMP/notes.md" \
+            --title "anet $NUMBER (preview)" --notes-file "$notes" \
             anet-"$NUMBER"-* anet-sign-"$NUMBER"-* anet-models-"$NUMBER"-* antinet-models-key.json antinet-models-key.json.sigstore.json SHA256SUMS install.sh
 
   python:

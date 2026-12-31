@@ -82,7 +82,7 @@ cosign verify-blob anet-<n>-linux-x86_64.tar.gz --bundle anet-<n>-linux-x86_64.t
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-On a Mac write `macos-aarch64` in place of `linux-x86_64`, and `shasum -a 256 -c` in place of `sha256sum -c`. The notes of each release give its source commit and its release key. An installed engine accepts updates signed with that key only, and never an older release. Every release folder holds `LICENSES.txt`, with the licence of all the code in it, and `sbom.cdx.json`, its signed bill of materials.
+On a Mac write `macos-aarch64` in place of `linux-x86_64`, and `shasum -a 256 -c` in place of `sha256sum -c`. The tag of a release names its source commit, and its release key is [`release/public-key.json`](../release/public-key.json). An installed engine accepts updates signed with that key only, and never an older release. Every release folder holds `LICENSES.txt`, with the licence of all the code in it, and `sbom.cdx.json`, its signed bill of materials.
 
 ## Install with no network
 
