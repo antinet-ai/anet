@@ -124,7 +124,8 @@ fn without_item_numbers(answer: &str) -> String {
 
 fn assert_holds_every_letter(answer: &str, shown: &str) {
     let mut owed: HashMap<char, i64> = HashMap::new();
-    for letter in without_item_numbers(answer)
+    // The answer as it is read: without what steers a terminal.
+    for letter in without_item_numbers(&printable(answer))
         .chars()
         .filter(|character| character.is_alphanumeric())
     {
