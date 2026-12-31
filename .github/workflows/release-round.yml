@@ -7,10 +7,11 @@ name: release-round
 on:
   workflow_dispatch:
     inputs:
-      only_session:
-        description: "Only a new person's session, without the suites"
-        type: boolean
-        default: false
+      only:
+        description: "The whole round, or one part of it to run again"
+        type: choice
+        default: everything
+        options: [everything, session, engine, engine-loop, service, service-sites, commands, libraries]
 
 permissions:
   contents: read
@@ -26,12 +27,15 @@ env:
 
 jobs:
   suites:
-    if: ${{ !inputs.only_session }}
+    if: inputs.only != 'session'
     strategy:
       fail-fast: false
       matrix:
         platform: [ubuntu-24.04, macos-15]
-        lane: [engine, engine-loop, service, commands, libraries]
+        lane: >-
+          ${{ fromJSON(inputs.only == 'everything'
+          && '["engine", "engine-loop", "service", "service-sites", "commands", "libraries"]'
+          || format('["{0}"]', inputs.only)) }}
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 90
     defaults:
@@ -87,6 +91,17 @@ jobs:
           --test leaving_callers --test local_api --test model --test reasoning
           --test service --test worker
           -- --test-threads 1 --skip split --skip parts --skip under_the_cgroup
+      # Its addresses, connections, limits and stored models: a real store and a
+      # small or scripted model.
+      - name: The service's sites
+        if: matrix.lane == 'service-sites'
+        run: >-
+          cargo test --locked --no-fail-fast -p anet-serve
+          --test bundles --test completions --test connected_changes --test connected_programs
+          --test connected_tables --test connections --test drafters --test editor_address
+          --test long_conversation --test metrics --test model_fit --test model_limits
+          --test model_removal --test unmeasured_model
+          -- --test-threads 1 --skip the_metrics_page_on_signed_models
       # The client libraries against a running service, as a program that uses
       # them; the C++ one is built here, and .NET and Node fetch their locked
       # packages.
@@ -105,13 +120,15 @@ jobs:
         run: |
           status=0
           cargo test --locked --no-fail-fast -p anet-cli --bins --test cli --test everyday --test quiet \
-            --test service --test setup --test connections --test editor -- --test-threads 1 || status=1
+            --test service --test setup --test connections --test editor --test connected_programs \
+            --test start_screen -- --test-threads 1 || status=1
           cargo test --locked --no-fail-fast --workspace --exclude anet-explain --exclude anet-serve \
             --exclude anet-cli --exclude anet-convert --exclude anet-decide --exclude anet-pipeline \
             --exclude anet-sensors || status=1
           exit "$status"
 
   session:
+    if: inputs.only == 'everything' || inputs.only == 'session'
     strategy:
       fail-fast: false
       matrix:
