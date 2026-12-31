@@ -1,7 +1,7 @@
 <h2 align="center">New features</h2>
 
 - apps reach your models at `http://127.0.0.1:11434` on a Mac too, with no key
-- `anet connections --for-apps on` lets those apps answer from your connected folders and databases
+- `anet connections --for-apps on` lets those apps answer from your connected folders and databases too
 - `anet status` shows the address for apps, and says when another program holds it
 
 <h2 align="center">Improved</h2>
@@ -11,23 +11,10 @@
 
 <h2 align="center">Security</h2>
 
-- on Linux, a sandboxed app could read your records and change your settings at `127.0.0.1:11434`. apps now get your models and nothing else there, so update if you run release 3
+- other apps on your computer can use your models, but can no longer delete them, change your settings or read your records. release 3 on Linux allowed that, so please update
+- apps read your connected folders and databases only after you allow it
 
-<h2 align="center">Changed</h2>
-
-<p align="center">
-what apps get at <code>127.0.0.1:11434</code>
-</p>
-
-<table align="center">
-  <tr><th></th><th>before, on Linux</th><th>now</th></tr>
-  <tr><td>models</td><td>yes</td><td>yes</td></tr>
-  <tr><td>connected folders and databases</td><td>yes</td><td>when you switch it on</td></tr>
-  <tr><td>settings, records and metrics</td><td>yes</td><td>no</td></tr>
-  <tr><td>removing models</td><td>yes</td><td>no</td></tr>
-</table>
-
-your own scripts read settings and metrics over the site's socket:
+you still do all of this yourself, as before. only a script of yours that read settings or metrics at port 11434 has to change, and use anet's own socket:
 
 ```bash
 curl --unix-socket ~/.local/share/anet/site/anet.sock http://anet/metrics
