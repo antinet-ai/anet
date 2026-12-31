@@ -2,7 +2,7 @@
 //! TSC-25 to TSC-27, TSC-30).
 
 use super::{Address, BULLET, Container, Kind, Layout, QUOTE_BAR, TableDraft};
-use crate::chat::formatted::row::{Cell, Style, cells_of};
+use crate::chat::formatted::row::{Cell, Style, cells_of, with_tabs_as_spaces};
 use crate::chat::formatted::table::Table;
 use crate::chat::formatted::wrap::HARD_BREAK;
 use crate::screen::printable;
@@ -206,7 +206,7 @@ impl Layout<'_> {
                 if let Some(html) = self.html.take() {
                     let style = self.text_style();
                     for line in html.trim_end_matches('\n').split('\n') {
-                        self.push_row(cells_of(&printable(line), style));
+                        self.push_row(cells_of(&with_tabs_as_spaces(&printable(line)), style));
                     }
                 }
             }

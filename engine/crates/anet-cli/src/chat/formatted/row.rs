@@ -135,6 +135,27 @@ pub fn escape_for(style: Style, accent: Accent) -> String {
     escape
 }
 
+/// A line that is shown as it was sent, with each tab as the spaces to its
+/// next stop, counted from the start of the line. A tab itself is not
+/// written: where one lands on the terminal's last column, the terminal
+/// writes the next character over the one before it (found by the fuzz
+/// target `formatted_answer`).
+pub fn with_tabs_as_spaces(line: &str) -> String {
+    let mut shown = String::new();
+    let mut column = 0;
+    for character in line.chars() {
+        if character == '\t' {
+            let spaces = TAB_STOP - column % TAB_STOP;
+            shown.push_str(&" ".repeat(spaces));
+            column += spaces;
+        } else {
+            shown.push(character);
+            column += character.width().unwrap_or(0);
+        }
+    }
+    shown
+}
+
 /// The columns `cells` take on one line.
 pub fn width_of(cells: &[Cell]) -> usize {
     cells

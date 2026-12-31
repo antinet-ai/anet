@@ -1,7 +1,7 @@
 //! One block of an answer, read as Markdown and set as rows (specs/0199,
 //! TSC-25 to TSC-27, TSC-30): what each element looks like on the terminal.
 
-use super::row::{Cell, Row, Style, cells_of, width_of};
+use super::row::{Cell, Row, Style, cells_of, width_of, with_tabs_as_spaces};
 use super::table::{self, Table};
 use super::wrap::wrap;
 use crate::screen::printable;
@@ -163,7 +163,10 @@ pub fn as_sent(text: &str, page: &Page) -> Vec<Row> {
             if line.trim().is_empty() {
                 return Row::default();
             }
-            Row::of(cells_of(&format!("{margin}{line}"), style))
+            Row::of(cells_of(
+                &format!("{margin}{}", with_tabs_as_spaces(&line)),
+                style,
+            ))
         })
         .collect()
 }
@@ -296,7 +299,7 @@ impl Layout<'_> {
         let lines = code.strip_suffix('\n').unwrap_or(&code);
         if !code.is_empty() {
             for line in lines.split('\n') {
-                self.push_row(cells_of(line, style));
+                self.push_row(cells_of(&with_tabs_as_spaces(line), style));
             }
         }
         self.push_row(cells_of(&"─".repeat(columns), Style::DIM));

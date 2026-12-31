@@ -185,7 +185,10 @@ fn code_stands_between_two_dim_rules_with_every_character_kept() {
     assert_eq!(drawn[2], format!("    {{d|── python {}}}", "─".repeat(64)));
     assert_eq!(drawn[3], "    import antinet");
     assert_eq!(drawn[4], "");
-    assert_eq!(drawn[5], "    \tclient = antinet.connect()  ");
+    assert_eq!(
+        drawn[5], "            client = antinet.connect()  ",
+        "a tab is drawn as the spaces to its next stop"
+    );
     assert_eq!(drawn[6], format!("    {long_line}"));
     assert_eq!(drawn[7], format!("    {{d|{RULE_74}}}"));
     assert_eq!(drawn.len(), 8);
@@ -199,7 +202,7 @@ fn code_stands_between_two_dim_rules_with_every_character_kept() {
         .collect();
     assert_eq!(
         code_as_shown.join("\n"),
-        format!("import antinet\n\n\tclient = antinet.connect()  \n{long_line}")
+        format!("import antinet\n\n        client = antinet.connect()  \n{long_line}")
     );
 }
 
@@ -440,4 +443,15 @@ fn written_in_pieces(pieces: &[&str], look: Look, columns: usize) -> String {
     }
     writer.finish(&mut out, size).unwrap();
     String::from_utf8(out).unwrap()
+}
+
+/// Found by the fuzz target `formatted_answer`: a tab in code that lands on
+/// the terminal's last column had the terminal write the next character
+/// over the one before it.
+#[test]
+fn a_tab_in_code_is_drawn_as_spaces_so_that_no_character_is_written_over() {
+    let drawn = whole("```\na\tb\n\tc\n```\n", 80);
+    assert_eq!(drawn[1], "    a       b");
+    assert_eq!(drawn[2], "            c");
+    assert!(!written("    x\td\n", ORANGE, 6).contains('\t'));
 }
