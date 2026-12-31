@@ -43,6 +43,11 @@ enum Asking {
 pub async fn chat(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
     let (model_text, asking) = match options.positional.as_slice() {
+        // The prompt that takes every command and chooses a model at the
+        // first message (TCH-18; specs/0199, TSC-1).
+        [] if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() => {
+            return prompt().await;
+        }
         [] => {
             return Err(CliError::Usage(
                 "anet chat needs a model, such as qwen3:4b".to_string(),

@@ -3,13 +3,13 @@
 //! computer account that created it, served from its own home, and turned
 //! into an enterprise site with `anet setup --enterprise`.
 
-use crate::home::SiteHome;
 use crate::private_folders::prepare_folders_above;
 use crate::service_control::service_answers;
 use crate::setup::{
     check_home_is_new, move_into_place, read_admin_name, remove_created, remove_cut_off_staging,
     staging_home,
 };
+use crate::site_home::SiteHome;
 use crate::{CliError, io_error};
 use anet_access::{site_key, terminal};
 use anet_records::DecisionRecords;

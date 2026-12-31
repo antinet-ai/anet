@@ -94,7 +94,7 @@ pub async fn run_anet_command(
         command.env("ANET_SOCKET", socket);
     }
     if let Some(home) = &options.home {
-        command.env(crate::home::HOME_VARIABLE, home);
+        command.env(crate::site_home::HOME_VARIABLE, home);
     }
     let mut child = command.spawn().map_err(|source| CliError::Io {
         action: "start",

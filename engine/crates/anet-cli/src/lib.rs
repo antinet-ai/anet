@@ -29,13 +29,7 @@ mod screen;
 mod service;
 mod service_control;
 mod setup;
-
-/// The entry points of the fuzz targets in `fuzz/`, compiled only under the
-/// cfg cargo-fuzz sets (specs/0067, TMF-14).
-#[cfg(fuzzing)]
-pub mod fuzzing {
-    pub use crate::chat::formatted::fuzzing::streamed_answer;
-}
+mod site_home;
 
 use anet_access::terminal;
 use anet_serve::{
@@ -43,9 +37,8 @@ use anet_serve::{
 };
 use anet_trust::{BundleKind, RolePatterns, SignerPublicKeys, TrustAnchor};
 use antinet::{AntinetError, Client, ConnectOptions, RerankRequest};
-use home::SiteHome;
 use output::print_line;
-use std::io::IsTerminal;
+use site_home::SiteHome;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -101,7 +94,7 @@ enum CliError {
         source: std::io::Error,
     },
     #[error(transparent)]
-    Home(#[from] home::HomeError),
+    Home(#[from] site_home::HomeError),
     #[error(transparent)]
     Release(#[from] release::ReleaseError),
     #[cfg(any(target_os = "linux", windows))]
@@ -215,12 +208,16 @@ pub fn run_command_line() -> ExitCode {
 
 async fn run(arguments: &[String]) -> Result<(), CliError> {
     let Some((command, rest)) = arguments.split_first() else {
-        return if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-            chat::prompt().await
+        return if home::is_at_a_terminal() {
+            home::run(arguments).await
         } else {
             start_screen()
         };
     };
+    // The screen as a person of an enterprise site (specs/0199, TSC-16).
+    if command == "--as" && home::is_at_a_terminal() {
+        return home::run(arguments).await;
+    }
     // What follows `--` is another program's (specs/0171, CDA-1).
     let mut own_arguments = rest.iter().take_while(|argument| *argument != "--");
     if own_arguments.any(|argument| is_help_option(argument)) {
@@ -537,7 +534,7 @@ impl Options {
     fn personal_home(&self) -> Result<Option<SiteHome>, CliError> {
         match SiteHome::find(self.home.as_deref()) {
             Ok(home) if personal::is_personal(&home) => Ok(Some(home)),
-            Ok(_) | Err(home::HomeError::NotFound) => Ok(None),
+            Ok(_) | Err(site_home::HomeError::NotFound) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }

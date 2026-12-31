@@ -7,9 +7,15 @@ edition = "2024"
 [package.metadata]
 cargo-fuzz = true
 
+# The targets build the files that draw on a terminal by themselves (see
+# `fuzz_targets/drawing.rs`), so they need what those files use and nothing
+# of the engine.
 [dependencies]
-anet-cli = { path = ".." }
 libfuzzer-sys = "0.4.10"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+ratatui-core = { version = "0.1", default-features = false }
+rustix = { version = "1.1.4", default-features = false, features = ["termios", "std"] }
+unicode-width = "0.2.3"
 
 # The fuzz crate needs a nightly toolchain, so it stays out of the engine
 # workspace and its stable builds.
@@ -19,6 +25,13 @@ members = ["."]
 [[bin]]
 name = "formatted_answer"
 path = "fuzz_targets/formatted_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "screen_frames"
+path = "fuzz_targets/screen_frames.rs"
 test = false
 doc = false
 bench = false

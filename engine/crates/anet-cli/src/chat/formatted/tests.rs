@@ -416,3 +416,28 @@ fn only_the_styles_of_the_look_are_written() {
     );
     assert_eq!(bold_accent, "    \x1b[0;1mcode\x1b[0m\n");
 }
+
+/// Found by the fuzz target `formatted_answer`: a mark that takes no column
+/// of its own, such as an Arabic shadda, is written with the letter before
+/// it.
+#[test]
+fn a_character_without_a_column_of_its_own_is_kept() {
+    let answer = "1.\u{651}Aw. **h\nsw";
+    for look in [ORANGE, NO_ESCAPES] {
+        let shown = written(answer, look, 105);
+        assert!(shown.contains('\u{651}'), "{shown:?}");
+    }
+    let pieces = written_in_pieces(&["1.\u{651}", "Aw. **h", "\nsw"], NO_ESCAPES, 105);
+    assert!(pieces.contains('\u{651}'), "{pieces:?}");
+}
+
+fn written_in_pieces(pieces: &[&str], look: Look, columns: usize) -> String {
+    let size = TerminalSize { columns, rows: 40 };
+    let mut out = Vec::new();
+    let mut writer = AnswerWriter::new(look, 4, false);
+    for piece in pieces {
+        writer.piece(&mut out, piece, size).unwrap();
+    }
+    writer.finish(&mut out, size).unwrap();
+    String::from_utf8(out).unwrap()
+}

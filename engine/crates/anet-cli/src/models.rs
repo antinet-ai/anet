@@ -20,7 +20,7 @@ const GAP: &str = "   ";
 const NOT_RUNNING: &str = "the service is not running; it starts with the next command that needs it, such as `anet chat <model>`";
 
 /// A model's role in the words of the person who uses it.
-fn kind(model: &Value) -> &str {
+pub(crate) fn kind(model: &Value) -> &str {
     match model["role"].as_str() {
         Some("explanation") if is_for_completion_only(model) => "code",
         Some("explanation") => "chat",

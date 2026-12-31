@@ -5,10 +5,15 @@
 //! is.
 
 #![no_main]
+#![allow(dead_code, unused_imports)]
+
+mod chat;
+mod home;
+mod screen;
 
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|input: (&str, Vec<u8>, u8)| {
     let (answer, piece_sizes, columns) = input;
-    anet_cli::fuzzing::streamed_answer(answer, &piece_sizes, columns);
+    chat::formatted::fuzzing::streamed_answer(answer, &piece_sizes, columns);
 });

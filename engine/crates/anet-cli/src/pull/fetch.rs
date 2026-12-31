@@ -11,13 +11,22 @@ struct Bar {
 
 impl Bar {
     fn new(label: &str) -> Self {
+        let progress = crate::screen::DownloadProgress::new(
+            std::io::stderr(),
+            crate::screen::Output::of_stderr(),
+            label,
+            crate::screen::stdout_columns(),
+        );
+        // The screen of a bare `anet` runs this command and draws its bar
+        // from these lines, so it asks for one at each percent.
+        let steps = std::env::var(crate::home::PROGRESS_STEPS_VARIABLE)
+            .ok()
+            .and_then(|steps| steps.parse::<u64>().ok());
         Self {
-            progress: crate::screen::DownloadProgress::new(
-                std::io::stderr(),
-                crate::screen::Output::of_stderr(),
-                label,
-                crate::screen::stdout_columns(),
-            ),
+            progress: match steps {
+                Some(steps) => progress.in_plain_steps(steps),
+                None => progress,
+            },
         }
     }
 

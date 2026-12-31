@@ -1,7 +1,7 @@
 //! The name of a personal site's pipe, left in the site's home so that
 //! programs find the site with no setting on Windows (specs/0151, QIN-8).
 
-use crate::home::SiteHome;
+use crate::site_home::SiteHome;
 use crate::{CliError, io_error};
 use anet_trust::store::create_private_file;
 use antinet::personal_pipe::{PIPE_NAME_FILE, local_pipe_name};

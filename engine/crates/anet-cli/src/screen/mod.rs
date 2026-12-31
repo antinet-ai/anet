@@ -8,7 +8,9 @@ mod machine;
 mod progress;
 mod terminal;
 
-pub use layout::{ScreenFacts, write_chat_header, write_prompt_screen, write_start_screen};
+pub use layout::{
+    MARK, SMALL_MARK, ScreenFacts, write_chat_header, write_prompt_screen, write_start_screen,
+};
 pub use live_line::LiveLine;
 pub use machine::machine_line;
 pub use progress::DownloadProgress;

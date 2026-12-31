@@ -1,7 +1,7 @@
 //! `anet setup` (specs/0049): creates a whole site in its home in one run
 //! and hands the auditor the initial keys of its two logs once.
 
-use crate::home::SiteHome;
+use crate::site_home::SiteHome;
 use crate::{CliError, Options, io_error};
 use anet_access::{site_key, terminal};
 use anet_records::DecisionRecords;

@@ -2,7 +2,7 @@
 //! specs/0156, CMD-10 to CMD-14, CMD-17): started when a command needs it,
 //! replaced when another build of anet left it running, and stopped.
 
-use crate::home::SiteHome;
+use crate::site_home::SiteHome;
 use crate::{CliError, Options, io_error, personal};
 use anet_trust::{AccessControl, SecurityLog};
 use antinet::{AntinetError, Client, ConnectOptions};

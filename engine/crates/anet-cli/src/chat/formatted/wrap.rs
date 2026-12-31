@@ -51,6 +51,26 @@ pub fn wrap(cells: &[Cell], limit: usize) -> Vec<Vec<Cell>> {
     lines
 }
 
+/// Plain text wrapped in the same way, for a line of the screen that holds
+/// a sentence of the service.
+pub fn wrap_plain(text: &str, limit: usize) -> Vec<String> {
+    let cells: Vec<Cell> = text
+        .chars()
+        .map(|character| Cell {
+            character: if character.is_whitespace() {
+                ' '
+            } else {
+                character
+            },
+            style: super::row::Style::PLAIN,
+        })
+        .collect();
+    wrap(&cells, limit)
+        .iter()
+        .map(|line| line.iter().map(|cell| cell.character).collect())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::row::{Style, cells_of};

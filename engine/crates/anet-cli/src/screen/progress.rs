@@ -7,6 +7,9 @@ use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 const BAR_CELLS: u64 = 24;
+/// A download that is not shown on a terminal says how far it is at each
+/// tenth.
+const PLAIN_STEPS: u64 = 10;
 const REDRAW_INTERVAL: Duration = Duration::from_millis(100);
 /// How much each new speed reading moves the shown speed, so it settles
 /// instead of jumping with every network burst.
@@ -24,8 +27,12 @@ pub struct DownloadProgress<W: Write> {
     bytes_per_second: Option<f64>,
     /// Without escapes, a redrawn line is padded to cover the last one.
     last_length: usize,
-    /// The next tenth a plain line is written at.
-    next_tenth: u64,
+    /// The next step a plain line is written at.
+    next_step: u64,
+    /// How many plain lines a whole download gets: one at each tenth, or
+    /// one at each percent where the screen reads them (specs/0199,
+    /// TSC-12).
+    plain_steps: u64,
     drew_on_terminal: bool,
 }
 
@@ -40,9 +47,16 @@ impl<W: Write> DownloadProgress<W> {
             last_reading: None,
             bytes_per_second: None,
             last_length: 0,
-            next_tenth: 0,
+            next_step: 0,
+            plain_steps: PLAIN_STEPS,
             drew_on_terminal: false,
         }
+    }
+
+    /// Writes a plain line at each of `steps` equal parts of the download.
+    pub fn in_plain_steps(mut self, steps: u64) -> Self {
+        self.plain_steps = steps.max(1);
+        self
     }
 
     pub fn advanced(&mut self, received: u64, total: u64) -> io::Result<()> {
@@ -103,16 +117,16 @@ impl<W: Write> DownloadProgress<W> {
     }
 
     fn write_plain_tenth(&mut self, received: u64, total: u64) -> io::Result<()> {
-        let tenth = received.saturating_mul(10) / total.max(1);
-        if tenth < self.next_tenth {
+        let step = received.saturating_mul(self.plain_steps) / total.max(1);
+        if step < self.next_step {
             return Ok(());
         }
-        self.next_tenth = tenth + 1;
+        self.next_step = step + 1;
         writeln!(
             self.out,
             "anet: pulling {}  {:>3}%  {} / {}",
             self.name,
-            tenth * 10,
+            step * 100 / self.plain_steps,
             size(received),
             size(total)
         )?;

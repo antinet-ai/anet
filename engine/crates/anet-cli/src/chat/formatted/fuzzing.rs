@@ -8,6 +8,7 @@ use super::test_terminal::TestTerminal;
 use super::writer::AnswerWriter;
 use crate::screen::{Accent, TerminalSize};
 use std::collections::HashMap;
+use unicode_width::UnicodeWidthChar;
 
 const INDENT: usize = 4;
 /// Taller than any answer the target is given, so that no row leaves the
@@ -63,7 +64,15 @@ pub fn streamed_answer(answer: &str, piece_sizes: &[u8], columns: u8) {
     // A character reference such as `&amp;` is drawn as the character it
     // names, so its own letters are rightly gone.
     if !answer.contains('&') {
-        assert_holds_every_letter(answer, &shown);
+        // The terminal of this target keeps what takes a column; a mark
+        // that takes none, such as a combining accent, is checked in the
+        // bytes that were written.
+        let with_a_column: String = answer
+            .chars()
+            .filter(|character| character.width().is_some_and(|width| width > 0))
+            .collect();
+        assert_holds_every_letter(&with_a_column, &shown);
+        assert_holds_every_letter(answer, &on_a_terminal);
         assert_holds_every_letter(answer, &without_escapes);
     }
 }

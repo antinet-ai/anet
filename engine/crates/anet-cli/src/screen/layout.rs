@@ -8,7 +8,7 @@ use std::io::{self, Write};
 /// at 44 × 44 dots: a braille cell is two dots wide and four tall, and a
 /// terminal cell about twice as tall as wide, so the dots come out square
 /// and the circle round.
-const MARK: [&str; 11] = [
+pub const MARK: [&str; 11] = [
     "     ⣀⣤⣶⣾⣿⣿⣿⣿⣷⣶⣤⣀     ",
     "  ⢀⣴⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣦⡀  ",
     " ⢠⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⡄ ",
@@ -20,6 +20,18 @@ const MARK: [&str; 11] = [
     " ⠘⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠃ ",
     "  ⠈⠻⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠟⠁  ",
     "     ⠉⠛⠿⢿⣿⣿⣿⣿⡿⠿⠛⠉     ",
+];
+/// The same mark at half the size, for a terminal too short for the whole
+/// one beside a table (specs/0199, TSC-24): each square of two by two dots
+/// of the mark above is one dot here, lit where at least two of the four
+/// are. `records/specs/0199-terminal-screen/look/small_mark.py` makes it.
+pub const SMALL_MARK: [&str; 6] = [
+    " ⢀⣴⣾⣿⣿⣿⣷⣦⡀ ",
+    "⣰⣿⣿⣿⣿⣿⣿⣿⣿⣿⣆",
+    "⣬⣭⠤⠤⠤⠔⠒⠒ ⣛⣛",
+    "⢿⡟⢐⣛⣛⣛⣛⣁⣼⣿⡿",
+    "⠈⠻⣿⣿⣿⣿⣿⣿⣿⠟⠁",
+    "  ⠈⠙⠛⠛⠛⠋⠁  ",
 ];
 const MARK_COLUMNS: usize = 22;
 /// The text line the mark's first row sits beside.

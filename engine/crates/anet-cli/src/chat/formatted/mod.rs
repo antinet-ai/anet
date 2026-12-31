@@ -22,4 +22,5 @@ mod wrap;
 mod writer;
 
 pub use row::{Look, RESET, Style, escape_for};
+pub use wrap::wrap_plain;
 pub use writer::AnswerWriter;

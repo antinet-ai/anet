@@ -6,6 +6,8 @@
 use unicode_width::UnicodeWidthChar;
 
 const TAB_STOP: usize = 8;
+/// What stands in the second cell of a character two columns wide.
+const SECOND_HALF: char = '\u{0}';
 
 /// A character and the styles it was written under: bold 1, dim 2, italic
 /// 4, the accent 8.
@@ -85,7 +87,12 @@ impl TestTerminal {
         let lines: Vec<String> = self
             .screen()
             .iter()
-            .map(|line| line.iter().map(|(character, _)| *character).collect())
+            .map(|line| {
+                line.iter()
+                    .map(|(character, _)| *character)
+                    .filter(|character| *character != SECOND_HALF)
+                    .collect()
+            })
             .collect();
         lines.join("\n")
     }
@@ -129,7 +136,7 @@ impl TestTerminal {
         }
         line[self.column] = Some((character, self.style));
         for covered in 1..width {
-            line[self.column + covered] = Some(('\u{0}', self.style));
+            line[self.column + covered] = Some((SECOND_HALF, self.style));
         }
         self.column += width;
     }
