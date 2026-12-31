@@ -6,6 +6,11 @@ name: release-round
 
 on:
   workflow_dispatch:
+    inputs:
+      only_session:
+        description: "Only a new person's session, without the suites"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,6 +26,7 @@ env:
 
 jobs:
   suites:
+    if: ${{ !inputs.only_session }}
     strategy:
       fail-fast: false
       matrix:
@@ -157,6 +163,7 @@ jobs:
             "$RUNNER_TEMP/out/anet-902-${{ matrix.platform }}.tar.gz"
       - name: Fetch the test models
         run: release/round/fetch-models.sh "$HOME/round-models" >>"$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: A new person's first session
         run: |
           release/public/test-release-session.sh "$RUNNER_TEMP/out/anet-901-${{ matrix.platform }}.tar.gz" \

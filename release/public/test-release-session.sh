@@ -70,6 +70,27 @@ ask /v1/chat/completions '{"model":"small","max_tokens":400,"temperature":0,"mes
 echo
 jq -e '.choices[0].message.content | test("rome"; "i")' "$home/openai" >/dev/null || fail "the chat route does not name Rome"
 
+# As a reader runs it, with only the model's name changed: the examples have
+# to work on every system the README names.
+step "the Python examples of README.md"
+command -v uv >/dev/null || fail "uv is needed to run the examples of README.md"
+repository="$(cd "$here/../.." && pwd)"
+python3 - "$repository/README.md" "$home" <<'EXAMPLES'
+import pathlib, re, sys
+readme, folder = map(pathlib.Path, sys.argv[1:])
+blocks = re.findall(r"^```python\n(.*?)^```", readme.read_text(), re.S | re.M)
+if not blocks:
+    sys.exit("README.md holds no Python example")
+for number, block in enumerate(blocks):
+    if '"qwen3-4b"' not in block:
+        sys.exit("a Python example of README.md names another model than qwen3-4b")
+    (folder / f"example-{number}.py").write_text(block.replace('"qwen3-4b"', '"small"'))
+EXAMPLES
+for example in "$home"/example-*.py; do
+    in_home uv run --quiet --locked --project "$repository/sdk/python" --all-extras python "$example" | tee "$home/printed"
+    grep -q '[[:alnum:]]' "$home/printed" || fail "$(basename "$example") prints nothing"
+done
+
 step "Anthropic messages route"
 ask /v1/messages '{"model":"small","max_tokens":400,"messages":[{"role":"user","content":"Say hello."}]}' | tee "$home/anthropic"
 echo
