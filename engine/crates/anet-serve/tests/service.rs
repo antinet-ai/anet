@@ -340,6 +340,9 @@ struct StubEngine {
     writes_calls: bool,
     ending: StubEnding,
     metrics: Arc<anet_serve::metrics::Metrics>,
+    /// A second model that is loaded whenever the first is, by its name and
+    /// what the budget holds for it.
+    also_loaded: Option<(&'static str, u64)>,
 }
 
 fn stub_output(token: &str) -> WriteOutput {
@@ -367,6 +370,8 @@ enum StubEnding {
 }
 
 const STUB_FAILURE_CAUSE: &str = "the runtime failed computing the step";
+/// What the budget holds for the stub's model once it is loaded.
+const STUB_RESERVED_BYTES: u64 = 300 << 20;
 
 impl StubEngine {
     fn new(tokens: Vec<&'static str>) -> Arc<Self> {
@@ -379,6 +384,21 @@ impl StubEngine {
             writes_calls: false,
             ending: StubEnding::Done,
             metrics: Arc::default(),
+            also_loaded: None,
+        })
+    }
+
+    fn with_another_loaded(name: &'static str, reserved_bytes: u64) -> Arc<Self> {
+        Arc::new(Self {
+            tokens: vec!["x"],
+            calls: Mutex::new(Vec::new()),
+            loaded: Mutex::new(false),
+            loads: Mutex::new(()),
+            queue_is_full: false,
+            writes_calls: false,
+            ending: StubEnding::Done,
+            metrics: Arc::default(),
+            also_loaded: Some((name, reserved_bytes)),
         })
     }
 
@@ -392,6 +412,7 @@ impl StubEngine {
             writes_calls: false,
             ending,
             metrics: Arc::default(),
+            also_loaded: None,
         })
     }
 
@@ -405,6 +426,7 @@ impl StubEngine {
             writes_calls: true,
             ending,
             metrics: Arc::default(),
+            also_loaded: None,
         })
     }
 
@@ -418,6 +440,7 @@ impl StubEngine {
             writes_calls: false,
             ending: StubEnding::Done,
             metrics: Arc::default(),
+            also_loaded: None,
         })
     }
 
@@ -642,16 +665,21 @@ impl Engine for StubEngine {
 
     fn loaded(&self) -> Vec<LoadedSummary> {
         if *self.loaded.lock().unwrap() {
-            vec![LoadedSummary {
-                name: MODEL.to_string(),
-                digest: Sha256Digest::of_bytes(MODEL.as_bytes()),
+            let summary = |name: &str, reserved_bytes: u64| LoadedSummary {
+                name: name.to_string(),
+                digest: Sha256Digest::of_bytes(name.as_bytes()),
                 in_flight: 0,
                 idle: Duration::ZERO,
+                reserved_bytes,
                 pinned: false,
                 keep_alive_seconds: None,
                 limits: None,
                 media: Vec::new(),
-            }]
+            };
+            std::iter::once((MODEL, STUB_RESERVED_BYTES))
+                .chain(self.also_loaded)
+                .map(|(name, reserved_bytes)| summary(name, reserved_bytes))
+                .collect()
         } else {
             Vec::new()
         }
@@ -1812,7 +1840,8 @@ async fn sessions_of_the_last_connections_end_before_the_service_stops() {
 #[tokio::test]
 async fn status_reports_loaded_models_and_the_budget() {
     let site = Site::prepare(true, |_| {});
-    let running = Running::start(&site, StubEngine::new(vec!["x"])).await;
+    let engine = StubEngine::with_another_loaded("embedder", 40 << 20);
+    let running = Running::start(&site, engine).await;
     let mut client = running.connect().await;
     let (status, body) = client
         .json(
@@ -1827,6 +1856,11 @@ async fn status_reports_loaded_models_and_the_budget() {
     let (status, body) = client.json("GET", "/v1/status", None, None).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["loaded"][0]["name"], MODEL);
+    // specs/0199, TSC-20: what the budget holds for each loaded model.
+    assert_eq!(body["loaded"][0]["reserved_bytes"], STUB_RESERVED_BYTES);
+    assert_eq!(body["loaded"][1]["name"], "embedder");
+    assert_eq!(body["loaded"][1]["reserved_bytes"], 40u64 << 20);
+    assert_eq!(body["loaded"][0]["answer_tokens"], 0);
     assert_eq!(body["budget_bytes"], 1u64 << 30);
     assert_eq!(body["threads"], 1);
     let (status, body) = client
@@ -1839,6 +1873,67 @@ async fn status_reports_loaded_models_and_the_budget() {
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["unloaded"], true);
+    running.stop().await;
+}
+
+/// specs/0199, TSC-35: an answer's tokens are counted as they are written,
+/// so a reading taken while the answer still arrives already holds them.
+#[tokio::test]
+async fn status_counts_the_tokens_of_an_answer_while_it_is_written() {
+    let site = Site::prepare(true, |_| {});
+    let engine = StubEngine::ending_with(vec!["a"], StubEnding::Endless);
+    let running = Running::start(&site, engine).await;
+    let mut watching = running.connect().await;
+    let (status, body) = watching
+        .json(
+            "POST",
+            "/v1/models/load",
+            None,
+            Some(serde_json::json!({ "model": MODEL })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let mut streaming = chat_body("go");
+    streaming["stream"] = true.into();
+    let mut asking = running.connect().await;
+    let answer = asking
+        .open("POST", "/v1/chat/completions", &[], Some(streaming))
+        .await;
+    assert_eq!(answer.status(), 200);
+
+    let mut readings = Vec::new();
+    for _ in 0..40 {
+        let (status, body) = watching.json("GET", "/v1/status", None, None).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            body["loaded"][0]["in_flight"], 0,
+            "the stub counts no requests in flight"
+        );
+        readings.push(body["loaded"][0]["answer_tokens"].as_u64().unwrap());
+        if readings.len() > 1 && readings[readings.len() - 1] > readings[0] && readings[0] > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (first, last) = (readings[0], readings[readings.len() - 1]);
+    assert!(
+        last > first,
+        "the count grew while the answer was still being written: {readings:?}"
+    );
+    let metrics = watching.open("GET", "/metrics", &[], None).await;
+    assert_eq!(metrics.status(), 200);
+    let page = http_body_util::BodyExt::collect(metrics.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let page = String::from_utf8(page.to_vec()).unwrap();
+    let line = page
+        .lines()
+        .find(|line| line.starts_with("anet_completion_tokens_total{model=\"assistant\"}"))
+        .unwrap_or_else(|| panic!("the answer tokens are on the metrics page: {page}"));
+    let counted: u64 = line.rsplit(' ').next().unwrap().parse().unwrap();
+    assert!(counted >= last, "{line} after {last}");
+    drop(answer);
     running.stop().await;
 }
 

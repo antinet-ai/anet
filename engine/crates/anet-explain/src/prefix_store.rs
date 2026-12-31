@@ -210,6 +210,16 @@ impl PrefixStore {
         self.memory.as_ref().map_or(0, MemoryReservation::bytes)
     }
 
+    /// A store that was parked is taken back by its model, loaded again:
+    /// its memory is counted on that load's account from now on
+    /// (specs/0199, TSC-20).
+    pub(crate) fn taken_back_by(mut self, model: &Model) -> Result<Self, InitWorkerError> {
+        if let Some(memory) = &mut self.memory {
+            memory.move_to(&model.budget)?;
+        }
+        Ok(self)
+    }
+
     /// The bytes the buffers of the stored states and of every rewind
     /// point hold allocated (specs/0128, PSA-6; specs/0129, RPR-4).
     pub(crate) fn held_bytes(&self) -> u64 {

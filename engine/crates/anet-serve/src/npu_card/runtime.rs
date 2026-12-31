@@ -160,25 +160,31 @@ impl<R: ModelRuntime> ModelRuntime for WithCard<R> {
     type Embedding = R::Embedding;
     type Ranking = R::Ranking;
 
+    fn memory_account(&self) -> Arc<EngineBudget> {
+        self.inner.memory_account()
+    }
+
     fn load(
         &self,
         session: &Session,
         info: &ModelInfo,
         settings: &ServeSettings,
+        memory: &Arc<EngineBudget>,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         match info.host {
             ModelHost::NpuCard => {
                 let workers = self.card_workers(info)?.clone();
-                return self.load_on_card(session, info, workers);
+                return self.load_on_card(session, info, workers, memory);
             }
             ModelHost::LanguageWorker(runtime) => {
                 let workers = self.language_workers(info, runtime)?.clone();
-                return self.load_on_language_worker(session, info, workers, settings);
+                return self.load_on_language_worker(session, info, workers, settings, memory);
             }
+            // A model on a board reserves nothing of the engine's memory.
             ModelHost::Board => return self.load_on_board(session, info),
             ModelHost::Engine => {}
         }
-        Ok(match self.inner.load(session, info, settings)? {
+        Ok(match self.inner.load(session, info, settings, memory)? {
             RuntimeModel::Chat(chat) => RuntimeModel::Chat(Arc::new(MixedChat::Base(chat))),
             RuntimeModel::Embedding(embedding) => RuntimeModel::Embedding(embedding),
             RuntimeModel::Ranking(ranking) => RuntimeModel::Ranking(ranking),
@@ -276,9 +282,10 @@ impl<R: ModelRuntime> WithCard<R> {
         session: &Session,
         info: &ModelInfo,
         workers: CardWorkers,
+        memory: &Arc<EngineBudget>,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         let launcher = super::chat::LanguageLauncher::Card(workers);
-        self.load_in_worker(session, info, launcher, "npu-card")
+        self.load_in_worker(session, info, launcher, "npu-card", memory)
     }
 
     /// specs/0100 ILM-4, specs/0107 NAB-6: on the runtime's device for the site's setting, with
@@ -290,6 +297,7 @@ impl<R: ModelRuntime> WithCard<R> {
         info: &ModelInfo,
         workers: LanguageWorkers,
         settings: &ServeSettings,
+        memory: &Arc<EngineBudget>,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         let runtime = workers.runtime;
         let launcher = super::chat::LanguageLauncher::Files {
@@ -303,6 +311,7 @@ impl<R: ModelRuntime> WithCard<R> {
             info,
             launcher,
             crate::lm_worker::logged_device(runtime, settings.device),
+            memory,
         )
     }
 
@@ -312,6 +321,7 @@ impl<R: ModelRuntime> WithCard<R> {
         _session: &Session,
         info: &ModelInfo,
         _workers: CardWorkers,
+        _memory: &Arc<EngineBudget>,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         Err(ServeError::Engine(format!(
             "model {:?} is compiled for an NPU card, which this service runs on Linux only",
@@ -326,6 +336,7 @@ impl<R: ModelRuntime> WithCard<R> {
         info: &ModelInfo,
         workers: LanguageWorkers,
         _settings: &ServeSettings,
+        _memory: &Arc<EngineBudget>,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         Err(ServeError::Engine(format!(
             "model {:?} runs on {}, which this service runs on Linux only",
@@ -341,6 +352,7 @@ impl<R: ModelRuntime> WithCard<R> {
         info: &ModelInfo,
         launcher: super::chat::LanguageLauncher,
         device: &str,
+        memory: &Arc<EngineBudget>,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         use super::chat::{CardChatModel, CardModelSource};
         use anet_explain::errors::LoadModelError;
@@ -353,8 +365,7 @@ impl<R: ModelRuntime> WithCard<R> {
         let security_log = Arc::clone(bundle.security_log());
         drop(bundle);
         // A refusal of the budget is the engine's to answer by making room (SRV-16).
-        let reservation = self
-            .budget
+        let reservation = memory
             .reserve(memory_bytes, "A language model in a worker")
             .map_err(LoadModelError::from)?;
         let runtime_digest = match &launcher {

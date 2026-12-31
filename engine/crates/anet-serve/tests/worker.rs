@@ -516,6 +516,11 @@ async fn a_killed_worker_fails_its_request_and_the_next_one_is_served() {
     let (status, state) = control.request("GET", "/v1/status", None).await;
     assert_eq!(status, 200, "{state}");
     assert!(state["reserved_bytes"].as_u64().unwrap() > 0, "{state}");
+    // specs/0199, TSC-20: a model in a worker is on its own account too.
+    assert_eq!(
+        state["loaded"][0]["reserved_bytes"], state["reserved_bytes"],
+        "{state}"
+    );
 
     // A streamed answer that loses its worker ends without `[DONE]`. The
     // worker is killed once the stream has sent its first event, so the

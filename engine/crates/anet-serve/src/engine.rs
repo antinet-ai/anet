@@ -216,6 +216,8 @@ pub struct LoadedSummary {
     pub digest: Sha256Digest,
     pub in_flight: u32,
     pub idle: Duration,
+    /// The bytes the budget holds for it now (specs/0199, TSC-20).
+    pub reserved_bytes: u64,
     /// Held by a loaded task, so never unloaded for idleness or room
     /// (VEN-29).
     pub pinned: bool,
@@ -584,14 +586,21 @@ pub trait ModelRuntime: Send + Sync + 'static {
     type Embedding: EmbeddingModel;
     type Ranking: RankingModel;
 
+    /// A handle on the runtime's budget with an account of its own, for the
+    /// load of one model (specs/0199, TSC-20).
+    fn memory_account(&self) -> Arc<EngineBudget>;
+
     /// Loads the bundle `info` names for `session` under the budget. A
     /// refusal of the budget is `ServeError::Load(LoadModelError::Budget)`,
-    /// which the engine answers by making room (specs/0162, MST-2).
+    /// which the engine answers by making room (specs/0162, MST-2). All
+    /// that the model holds to last is reserved through `memory`, so that
+    /// its account says what the model takes.
     fn load(
         &self,
         session: &Session,
         info: &ModelInfo,
         settings: &ServeSettings,
+        memory: &Arc<EngineBudget>,
     ) -> Result<RuntimeModel<Self>, ServeError>;
 
     /// The memory the engine's budget holds in all.
@@ -628,6 +637,8 @@ pub trait ModelRuntime: Send + Sync + 'static {
 struct LoadedModel<R: ModelRuntime> {
     info: ModelInfo,
     runtime_model: RuntimeModel<R>,
+    /// The account everything the model holds was reserved through.
+    memory: Arc<EngineBudget>,
     in_flight: Arc<AtomicU32>,
     last_used: Arc<Mutex<Instant>>,
     keep_alive_override: Option<i64>,
@@ -819,6 +830,7 @@ impl InProcessRuntime {
         session: &Session,
         info: &ModelInfo,
         settings: &ServeSettings,
+        memory: &Arc<EngineBudget>,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         let mut bundle = self.store.verified_bundle(info.digest)?;
         // Nothing is written with a pooled model, so nothing is drafted.
@@ -830,7 +842,7 @@ impl InProcessRuntime {
             bundle,
             device,
             self.budget.threads(),
-            &self.budget,
+            memory,
         )?);
         // An input or a pair is at most the model's context, within the
         // site's context size (VEN-24, RRK-7).
@@ -849,6 +861,7 @@ impl InProcessRuntime {
         session: &Session,
         info: &ModelInfo,
         settings: &ServeSettings,
+        memory: &Arc<EngineBudget>,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         // A language model is read once into the runtime's buffers, on the
         // CPU or a GPU, so it is verified in chunks and read in place instead
@@ -870,13 +883,8 @@ impl InProcessRuntime {
             self.prefix_park.release_unless(&park_tag);
         }
         self.ensure_room(plan.peak(self.prefix_park.reserved_bytes()))?;
-        let (model, record) = load_unrecorded(
-            session,
-            bundle,
-            plan.device,
-            self.budget.threads(),
-            &self.budget,
-        )?;
+        let (model, record) =
+            load_unrecorded(session, bundle, plan.device, self.budget.threads(), memory)?;
         let facts = model.loaded_facts();
         let park_tag = (settings.prefix_park_seconds > 0).then_some(park_tag);
         let engine = ModelEngine::start_with_park(
@@ -904,18 +912,23 @@ impl ModelRuntime for InProcessRuntime {
     type Embedding = EmbeddingHandle;
     type Ranking = EmbeddingHandle;
 
+    fn memory_account(&self) -> Arc<EngineBudget> {
+        self.budget.account()
+    }
+
     fn load(
         &self,
         session: &Session,
         info: &ModelInfo,
         settings: &ServeSettings,
+        memory: &Arc<EngineBudget>,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         self.budget
             .set_compute_priority(WirePriority::of(settings.compute_priority).compute_priority());
         if info.role.is_pooled() {
-            self.load_pooled(session, info, settings)
+            self.load_pooled(session, info, settings, memory)
         } else {
-            self.load_chat(session, info, settings)
+            self.load_chat(session, info, settings, memory)
         }
     }
 
@@ -1167,12 +1180,13 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         session: &Session,
         info: ModelInfo,
         settings: &ServeSettings,
+        memory: &Arc<EngineBudget>,
     ) -> Result<(ModelInfo, RuntimeModel<R>), ServeError> {
         let of_the_model = |info: &ModelInfo| match info.limits {
             Some(limits) => settings.clone().with_limits(limits),
             None => settings.clone(),
         };
-        let refusal = match self.load_making_room(session, &info, &of_the_model(&info)) {
+        let refusal = match self.load_making_room(session, &info, &of_the_model(&info), memory) {
             Ok(runtime_model) => return Ok((info, runtime_model)),
             Err(refusal) => refusal,
         };
@@ -1192,7 +1206,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         );
         let mut info = self.resolve(session, &info.name, &shortened)?;
         info.context_follows_the_machine = true;
-        let runtime_model = self.load_making_room(session, &info, &shortened)?;
+        let runtime_model = self.load_making_room(session, &info, &shortened, memory)?;
         Ok((info, runtime_model))
     }
 
@@ -1346,9 +1360,10 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         session: &Session,
         info: &ModelInfo,
         settings: &ServeSettings,
+        memory: &Arc<EngineBudget>,
     ) -> Result<RuntimeModel<R>, ServeError> {
         let outcome = crate::room::load_making_room(
-            || for_a_stored_model(|| self.runtime.load(session, info, settings)),
+            || for_a_stored_model(|| self.runtime.load(session, info, settings, memory)),
             |lacking| self.free_one(session, lacking),
         );
         match (outcome, &info.cache) {
@@ -1791,9 +1806,10 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             || self.resolve(session, name, &settings),
             |lacking| self.free_one(session, lacking),
         )?;
+        let memory = self.runtime.memory_account();
         let loaded = self
             .unload_down_to_room_for_one_more(session, &settings)
-            .and_then(|()| self.load_as_listed_or_shorter(session, info, &settings));
+            .and_then(|()| self.load_as_listed_or_shorter(session, info, &settings, &memory));
         // Counted only once the store has resolved the name, so a caller
         // cannot make a series by naming a model (specs/0150, MET-8).
         self.metrics
@@ -1808,6 +1824,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             LoadedModel {
                 info: info.clone(),
                 runtime_model,
+                memory,
                 in_flight: Arc::new(AtomicU32::new(0)),
                 last_used: Arc::new(Mutex::new(Instant::now())),
                 keep_alive_override: None,
@@ -2113,6 +2130,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
                 digest: model.info.digest,
                 in_flight: model.in_flight.load(Ordering::SeqCst),
                 idle: model.idle().unwrap_or(Duration::ZERO),
+                reserved_bytes: model.memory.account_bytes(),
                 pinned: model.pinned(),
                 keep_alive_seconds: model.keep_alive_override,
                 limits: model.info.limits,
@@ -2167,16 +2185,25 @@ mod tests {
         }
     }
 
+    fn stub_budget() -> Arc<EngineBudget> {
+        EngineBudget::new(1 << 20, NonZeroU32::MIN).expect("a budget of one thread")
+    }
+
     impl ModelRuntime for StubRuntime {
         type Chat = StubChat;
         type Embedding = StubEmbedding;
         type Ranking = StubEmbedding;
+
+        fn memory_account(&self) -> Arc<EngineBudget> {
+            stub_budget()
+        }
 
         fn load(
             &self,
             _session: &Session,
             _info: &ModelInfo,
             _settings: &ServeSettings,
+            _memory: &Arc<EngineBudget>,
         ) -> Result<RuntimeModel<Self>, ServeError> {
             Err(ServeError::Engine("the stub loads nothing".to_string()))
         }
@@ -2261,6 +2288,7 @@ mod tests {
             LoadedModel {
                 info,
                 runtime_model: RuntimeModel::Chat(Arc::new(StubChat)),
+                memory: stub_budget(),
                 in_flight: Arc::new(AtomicU32::new(0)),
                 last_used: Arc::new(Mutex::new(
                     Instant::now()

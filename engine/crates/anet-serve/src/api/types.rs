@@ -498,6 +498,11 @@ pub struct LoadedModelStatus {
     pub in_flight: u32,
     pub idle_seconds: u64,
     pub pinned: bool,
+    /// The bytes the budget holds for the model now (specs/0199, TSC-20).
+    pub reserved_bytes: u64,
+    /// The answer tokens the model has written since the service started,
+    /// counted as each is written (specs/0199, TSC-35).
+    pub answer_tokens: u64,
     #[serde(flatten)]
     pub drafting: DraftingStatus,
 }

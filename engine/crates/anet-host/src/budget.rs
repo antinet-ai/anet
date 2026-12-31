@@ -7,7 +7,7 @@ use crate::completions::OpenCompletions;
 use crate::cores::{cores_of_this_process, most_threads_of};
 use crate::errors::BudgetError;
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -34,8 +34,19 @@ pub trait SpareMemory: Send + Sync {
     fn give_back(&self) -> bool;
 }
 
+/// A handle on the engine's budget. Every handle of one budget reserves
+/// from the same memory; what is reserved to last through a handle is also
+/// counted on that handle, its account, so that the engine can say what each
+/// loaded model holds (specs/0199, TSC-20).
 #[derive(Debug)]
 pub struct EngineBudget {
+    whole: Arc<WholeBudget>,
+    /// The bytes reserved to last through this handle.
+    account: AtomicU64,
+}
+
+#[derive(Debug)]
+struct WholeBudget {
     memory_bytes: u64,
     threads: NonZeroU32,
     cores: NonZeroU32,
@@ -97,19 +108,42 @@ impl EngineBudget {
         let cores = cores_of_this_process().map_err(BudgetError::CoreCountUnavailable)?;
         check_thread_count(threads, cores)?;
         Ok(Arc::new(Self {
-            memory_bytes,
-            threads,
-            cores,
-            reserved: Mutex::default(),
-            has_more_room: Condvar::new(),
-            computes_at_normal_priority: AtomicBool::new(false),
-            open_completions: OpenCompletions::default(),
-            spare: SpareHolders::default(),
+            whole: Arc::new(WholeBudget {
+                memory_bytes,
+                threads,
+                cores,
+                reserved: Mutex::default(),
+                has_more_room: Condvar::new(),
+                computes_at_normal_priority: AtomicBool::new(false),
+                open_completions: OpenCompletions::default(),
+                spare: SpareHolders::default(),
+            }),
+            account: AtomicU64::new(0),
         }))
     }
 
+    /// Another handle on this budget with an account of its own, for one
+    /// holder such as a model about to be loaded. What is reserved through
+    /// it is refused, waited for and given back exactly as through any
+    /// other handle.
+    pub fn account(&self) -> Arc<Self> {
+        Arc::new(Self {
+            whole: Arc::clone(&self.whole),
+            account: AtomicU64::new(0),
+        })
+    }
+
+    /// What is reserved to last through this handle now.
+    pub fn account_bytes(&self) -> u64 {
+        self.account.load(Ordering::SeqCst)
+    }
+
     pub fn compute_priority(&self) -> ComputePriority {
-        if self.computes_at_normal_priority.load(Ordering::SeqCst) {
+        if self
+            .whole
+            .computes_at_normal_priority
+            .load(Ordering::SeqCst)
+        {
             ComputePriority::Normal
         } else {
             ComputePriority::Idle
@@ -118,7 +152,8 @@ impl EngineBudget {
 
     /// Governs the workers that start after the call (specs/0065, PRI-4).
     pub fn set_compute_priority(&self, priority: ComputePriority) {
-        self.computes_at_normal_priority
+        self.whole
+            .computes_at_normal_priority
             .store(priority == ComputePriority::Normal, Ordering::SeqCst);
     }
 
@@ -133,28 +168,31 @@ impl EngineBudget {
     }
 
     pub(crate) fn open_completions(&self) -> &OpenCompletions {
-        &self.open_completions
+        &self.whole.open_completions
     }
 
     pub fn memory_bytes(&self) -> u64 {
-        self.memory_bytes
+        self.whole.memory_bytes
     }
 
     pub fn threads(&self) -> NonZeroU32 {
-        self.threads
+        self.whole.threads
     }
 
     /// The cores the thread count was checked against.
     pub fn cores(&self) -> NonZeroU32 {
-        self.cores
+        self.whole.cores
     }
 
     pub fn leaves_a_core_free(&self) -> bool {
-        self.threads < self.cores
+        self.whole.threads < self.whole.cores
     }
 
     fn lock_reserved(&self) -> MutexGuard<'_, Reserved> {
-        self.reserved.lock().unwrap_or_else(PoisonError::into_inner)
+        self.whole
+            .reserved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What is reserved to last. What is held in passing is not counted,
@@ -165,14 +203,14 @@ impl EngineBudget {
 
     /// What of the budget no lasting reservation holds.
     pub fn free_bytes(&self) -> u64 {
-        self.memory_bytes - self.reserved_bytes()
+        self.whole.memory_bytes - self.reserved_bytes()
     }
 
     pub fn check_threads(&self, requested: NonZeroU32) -> Result<(), BudgetError> {
-        if requested > self.threads {
+        if requested > self.whole.threads {
             return Err(BudgetError::ThreadsExceeded {
                 requested: requested.get(),
-                allowed: self.threads.get(),
+                allowed: self.whole.threads.get(),
             });
         }
         Ok(())
@@ -180,7 +218,12 @@ impl EngineBudget {
 
     /// Lets loads that need room ask `holder` for its memory while it lives.
     pub fn add_spare(&self, holder: &Arc<dyn SpareMemory>) {
-        let mut holders = self.spare.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut holders = self
+            .whole
+            .spare
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         holders.retain(|holder| holder.strong_count() > 0);
         holders.push(Arc::downgrade(holder));
     }
@@ -188,7 +231,8 @@ impl EngineBudget {
     /// The holders that live. One reserves and frees by itself, so the list
     /// is not locked while one is asked.
     fn spare_holders(&self) -> Vec<Arc<dyn SpareMemory>> {
-        self.spare
+        self.whole
+            .spare
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -264,20 +308,21 @@ impl EngineBudget {
                 purpose,
                 requested: bytes,
                 reserved: reserved.lasting,
-                limit: self.memory_bytes,
+                limit: self.whole.memory_bytes,
             };
             if reserved
                 .lasting
                 .checked_add(bytes)
-                .is_none_or(|after| after > self.memory_bytes)
+                .is_none_or(|after| after > self.whole.memory_bytes)
             {
                 return Err(refusal);
             }
             if reserved
                 .with(bytes)
-                .is_some_and(|after| after <= self.memory_bytes)
+                .is_some_and(|after| after <= self.whole.memory_bytes)
             {
                 reserved.lasting += bytes;
+                self.account.fetch_add(bytes, Ordering::SeqCst);
                 return Ok(MemoryReservation {
                     budget: Arc::clone(self),
                     bytes,
@@ -285,6 +330,7 @@ impl EngineBudget {
             }
             reserved.waiting += 1;
             reserved = self
+                .whole
                 .has_more_room
                 .wait(reserved)
                 .unwrap_or_else(PoisonError::into_inner);
@@ -292,7 +338,7 @@ impl EngineBudget {
             // Whoever asks in passing lets a waiting one go first, and may
             // have woken before this one.
             if reserved.waiting == 0 {
-                self.has_more_room.notify_all();
+                self.whole.has_more_room.notify_all();
             }
         }
     }
@@ -313,7 +359,7 @@ impl EngineBudget {
         loop {
             let has_room = reserved
                 .with(bytes)
-                .is_some_and(|after| after <= self.memory_bytes);
+                .is_some_and(|after| after <= self.whole.memory_bytes);
             if has_room && reserved.waiting == 0 {
                 reserved.passing += bytes;
                 return Ok(PassingReservation {
@@ -325,16 +371,17 @@ impl EngineBudget {
             let is_beside_what_lasts = reserved
                 .lasting
                 .checked_add(bytes)
-                .is_some_and(|after| after <= self.memory_bytes);
+                .is_some_and(|after| after <= self.whole.memory_bytes);
             if left.is_zero() || !is_beside_what_lasts {
                 return Err(BudgetError::MemoryExceeded {
                     purpose,
                     requested: bytes,
                     reserved: reserved.lasting,
-                    limit: self.memory_bytes,
+                    limit: self.whole.memory_bytes,
                 });
             }
             reserved = self
+                .whole
                 .has_more_room
                 .wait_timeout(reserved, left)
                 .unwrap_or_else(PoisonError::into_inner)
@@ -351,9 +398,10 @@ impl EngineBudget {
             reserved
                 .lasting
                 .checked_add(bytes)
-                .is_none_or(|after| after > self.memory_bytes)
+                .is_none_or(|after| after > self.whole.memory_bytes)
         };
         let (reserved, waited) = self
+            .whole
             .has_more_room
             .wait_timeout_while(self.lock_reserved(), longest, lacks_room)
             .unwrap_or_else(PoisonError::into_inner);
@@ -372,7 +420,7 @@ pub struct PassingReservation {
 impl Drop for PassingReservation {
     fn drop(&mut self) {
         self.budget.lock_reserved().passing -= self.bytes;
-        self.budget.has_more_room.notify_all();
+        self.budget.whole.has_more_room.notify_all();
     }
 }
 
@@ -397,9 +445,26 @@ impl MemoryReservation {
                 asked: bytes,
             });
         }
-        self.budget.lock_reserved().lasting -= self.bytes - bytes;
-        self.budget.has_more_room.notify_all();
+        let given_back = self.bytes - bytes;
+        self.budget.lock_reserved().lasting -= given_back;
+        self.budget.account.fetch_sub(given_back, Ordering::SeqCst);
+        self.budget.whole.has_more_room.notify_all();
         self.bytes = bytes;
+        Ok(())
+    }
+}
+
+impl MemoryReservation {
+    /// Counts the reservation on `account` from now on, as when a model
+    /// that is loaded again takes back the prefixes parked for it
+    /// (specs/0199, TSC-20). The budget's total does not change.
+    pub fn move_to(&mut self, account: &Arc<EngineBudget>) -> Result<(), BudgetError> {
+        if !Arc::ptr_eq(&self.budget.whole, &account.whole) {
+            return Err(BudgetError::AccountOfAnotherBudget);
+        }
+        self.budget.account.fetch_sub(self.bytes, Ordering::SeqCst);
+        account.account.fetch_add(self.bytes, Ordering::SeqCst);
+        self.budget = Arc::clone(account);
         Ok(())
     }
 }
@@ -407,7 +472,8 @@ impl MemoryReservation {
 impl Drop for MemoryReservation {
     fn drop(&mut self) {
         self.budget.lock_reserved().lasting -= self.bytes;
-        self.budget.has_more_room.notify_all();
+        self.budget.account.fetch_sub(self.bytes, Ordering::SeqCst);
+        self.budget.whole.has_more_room.notify_all();
     }
 }
 
@@ -706,6 +772,60 @@ mod tests {
 
     /// specs/0028, WRK-4: a reservation gives back what a load turned
     /// out not to need, and never grows.
+    /// specs/0199, TSC-20.
+    #[test]
+    fn an_account_counts_what_was_reserved_through_it_and_shares_the_one_budget() {
+        let budget = EngineBudget::new(1000, threads(1)).unwrap();
+        let first = budget.account();
+        let second = budget.account();
+        let weights = first.reserve(300, "weights").unwrap();
+        let mut context = first.reserve(200, "context").unwrap();
+        let other = second.reserve(400, "another model").unwrap();
+        assert_eq!(first.account_bytes(), 500);
+        assert_eq!(second.account_bytes(), 400);
+        assert_eq!(
+            budget.account_bytes(),
+            0,
+            "nothing came through the first handle"
+        );
+        assert_eq!(budget.reserved_bytes(), 900);
+        assert_eq!(
+            first.reserved_bytes(),
+            900,
+            "every handle sees the whole budget"
+        );
+        assert!(second.reserve(200, "too much").is_err());
+
+        context.shrink_to(50).unwrap();
+        assert_eq!(first.account_bytes(), 350);
+        drop(weights);
+        assert_eq!(first.account_bytes(), 50);
+        drop(other);
+        assert_eq!(second.account_bytes(), 0);
+        assert_eq!(budget.reserved_bytes(), 50);
+        let passing = first
+            .reserve_in_passing(100, "a measurement", Duration::ZERO)
+            .unwrap();
+        assert_eq!(
+            first.account_bytes(),
+            50,
+            "memory held in passing is not counted"
+        );
+        drop(passing);
+
+        context.move_to(&second).unwrap();
+        assert_eq!((first.account_bytes(), second.account_bytes()), (0, 50));
+        assert_eq!(budget.reserved_bytes(), 50);
+        drop(context);
+        assert_eq!(second.account_bytes(), 0);
+        let another = EngineBudget::new(1000, threads(1)).unwrap();
+        let mut held = budget.reserve(10, "held").unwrap();
+        assert!(matches!(
+            held.move_to(&another),
+            Err(BudgetError::AccountOfAnotherBudget)
+        ));
+    }
+
     #[test]
     fn a_reservation_shrinks_and_never_grows() {
         let budget = EngineBudget::new(100, threads(1)).unwrap();

@@ -60,8 +60,14 @@ fn counts_show_under_their_labels() {
     metrics.observe_request("/v1/tasks/{task}/decisions", 200, Duration::from_millis(30));
     metrics.observe_request("/v1/tasks/{task}/decisions", 200, Duration::from_millis(70));
     metrics.observe_request(UNMATCHED_ROUTE, 404, Duration::from_millis(1));
-    metrics.model("qwen3").add_answer_tokens(100, 60, 25);
-    metrics.model("qwen3").add_answer_tokens(10, 0, 5);
+    assert_eq!(metrics.answer_tokens("qwen3"), 0);
+    metrics.model("qwen3").add_answered_prompt(100, 60);
+    metrics.model("qwen3").add_answered_prompt(10, 0);
+    for _ in 0..30 {
+        metrics.model("qwen3").add_answer_token();
+    }
+    assert_eq!(metrics.answer_tokens("qwen3"), 30);
+    assert_eq!(metrics.answer_tokens("never-asked"), 0);
     metrics.add_prompt_tokens("bge", 40);
     metrics.count_load("qwen3", "loaded");
     metrics.count_unload("qwen3", "idle");
@@ -138,7 +144,8 @@ fn a_large_page_is_written_quickly() {
     for model in 0..50 {
         let model = format!("model-{model}");
         let series = metrics.model(&model);
-        series.add_answer_tokens(100, 10, 20);
+        series.add_answered_prompt(100, 10);
+        series.add_answer_token();
         series.observe_first_token(Duration::from_millis(200));
         metrics.count_load(&model, "loaded");
     }

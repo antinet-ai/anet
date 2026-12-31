@@ -869,6 +869,7 @@ async fn status(
         .authorize(&session, Action::ReadModels, Resource::Engine)
         .map_err(|error| state.settle(&connection, error.into()))?;
     let mut drafting = state.engine.drafting(&session);
+    let metrics = state.engine.metrics();
     Ok(Json(StatusResponse {
         uptime_seconds: state.started.elapsed().as_secs(),
         loaded: state
@@ -877,6 +878,8 @@ async fn status(
             .into_iter()
             .map(|model| LoadedModelStatus {
                 drafting: DraftingStatus::of(drafting.remove(&model.name).unwrap_or_default()),
+                answer_tokens: metrics.answer_tokens(&model.name),
+                reserved_bytes: model.reserved_bytes,
                 name: model.name,
                 in_flight: model.in_flight,
                 idle_seconds: model.idle.as_secs(),

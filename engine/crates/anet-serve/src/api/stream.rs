@@ -78,10 +78,9 @@ struct CountedAnswer {
 impl Drop for Generation {
     fn drop(&mut self) {
         if let Some(counted) = &self.counted {
-            counted.series.add_answer_tokens(
+            counted.series.add_answered_prompt(
                 self.prompt_tokens,
                 self.cached_tokens.min(self.prompt_tokens),
-                self.completion_tokens,
             );
         }
     }
@@ -119,8 +118,9 @@ impl Generation {
         })
     }
 
-    /// Counts the answer for the metrics page: its tokens when it ends and
-    /// the time from `taken_up` to its first answer token (MET-4).
+    /// Counts the answer for the metrics page: its answer tokens as they
+    /// are written (specs/0199, TSC-35), its prompt when it ends, and the
+    /// time from `taken_up` to its first answer token (MET-4).
     pub(super) fn counted(
         mut self,
         metrics: std::sync::Arc<crate::metrics::Metrics>,
@@ -137,6 +137,9 @@ impl Generation {
 
     fn note_token(&mut self) {
         self.completion_tokens += 1;
+        if let Some(counted) = &self.counted {
+            counted.series.add_answer_token();
+        }
         if let Some(counted) = &mut self.counted
             && !counted.first_token_seen
         {

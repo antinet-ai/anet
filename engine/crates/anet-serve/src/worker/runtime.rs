@@ -118,11 +118,16 @@ impl ModelRuntime for WorkerRuntime {
     type Embedding = WorkerModel;
     type Ranking = WorkerModel;
 
+    fn memory_account(&self) -> Arc<EngineBudget> {
+        self.budget.account()
+    }
+
     fn load(
         &self,
         session: &Session,
         info: &ModelInfo,
         settings: &ServeSettings,
+        memory: &Arc<EngineBudget>,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         let kind = WireModelKind::of_role(&info.role);
         let bundle = self.store.verified_bundle(info.digest)?;
@@ -148,7 +153,7 @@ impl ModelRuntime for WorkerRuntime {
                 engine,
             },
             store: Arc::clone(&self.store),
-            budget: Arc::clone(&self.budget),
+            budget: Arc::clone(memory),
             supervisor: Arc::clone(&self.supervisor),
             held: Mutex::new(None),
             cache: OnceLock::new(),

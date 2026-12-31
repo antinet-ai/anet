@@ -931,6 +931,12 @@ async fn the_listing_estimates_what_a_load_reserves() {
     let (status, state) = connection.get("/v1/status").await;
     assert_eq!(status, 200, "{state}");
     assert_eq!(state["reserved_bytes"], kept + one_context_state, "{state}");
+    // specs/0199, TSC-20: with one model loaded, all that the budget holds
+    // is on that model's account.
+    assert_eq!(
+        state["loaded"][0]["reserved_bytes"], state["reserved_bytes"],
+        "{state}"
+    );
     running.stop().await;
 }
 

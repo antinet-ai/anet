@@ -23,6 +23,8 @@ pub enum BudgetError {
         "A reservation of {held} bytes cannot be changed to {asked} bytes, since it only shrinks"
     )]
     ReservationCannotGrow { held: u64, asked: u64 },
+    #[error("A reservation of one budget cannot be counted on an account of another")]
+    AccountOfAnotherBudget,
 }
 
 #[derive(Debug, thiserror::Error)]

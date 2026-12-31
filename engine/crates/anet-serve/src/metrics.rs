@@ -82,11 +82,21 @@ pub struct ModelSeries {
 }
 
 impl ModelSeries {
-    /// A finished chat answer's tokens.
-    pub fn add_answer_tokens(&self, prompt: u32, cached: u32, completion: u32) {
+    /// The prompt a chat answer read, counted when the answer ends.
+    pub fn add_answered_prompt(&self, prompt: u32, cached: u32) {
         self.add_prompt_tokens(prompt);
         add_atomic(&self.cached_prompt_tokens, cached);
-        add_atomic(&self.completion_tokens, completion);
+    }
+
+    /// One token of an answer, counted as it is written and not when the
+    /// answer ends, so that two readings a second apart differ by what was
+    /// written in that second (specs/0199, TSC-35).
+    pub fn add_answer_token(&self) {
+        add_atomic(&self.completion_tokens, 1);
+    }
+
+    pub fn answer_tokens(&self) -> u64 {
+        self.completion_tokens.load(Ordering::Relaxed)
     }
 
     /// The tokens an embeddings request or a rerank read.
@@ -142,6 +152,15 @@ impl Metrics {
         let made = Arc::new(ModelSeries::default());
         models.insert(model.to_string(), Arc::clone(&made));
         made
+    }
+
+    /// The answer tokens `model` has written since the service started;
+    /// none for a model no answer was counted for. No series is made, so
+    /// asking cannot make one (MET-8).
+    pub fn answer_tokens(&self, model: &str) -> u64 {
+        lock(&self.models)
+            .get(model)
+            .map_or(0, |series| series.answer_tokens())
     }
 
     /// MET-4: the tokens an embeddings request or a rerank read.

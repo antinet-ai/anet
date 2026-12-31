@@ -247,7 +247,7 @@ impl<'model> EngineThread<'model> {
             beside_recurrent_layers: has_recurrent_layers,
         });
         let mut prefix_store = match parked {
-            Some(parked) => parked,
+            Some(parked) => parked.taken_back_by(model)?,
             None => PrefixStore::new(model, settings.prefix_store_bytes, settings.stored_prefixes)?,
         };
         prefix_store.set_completion_only(settings.completion_only || chat_template.is_none());
