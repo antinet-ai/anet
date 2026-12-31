@@ -1,25 +1,25 @@
 <h2 align="center">New features</h2>
 
-- your apps now reach anet on a Mac, at `http://127.0.0.1:11434`
+- apps on your Mac can now use anet, at `http://127.0.0.1:11434`
 - `anet connections --for-apps on` lets apps answer from your folders and databases
 - `anet status` shows the address your apps use
 
 <h2 align="center">Improved</h2>
 
-- `qwen3:4b`, the name you pull, works on every API
-- anet tells you when another program already uses its address
-- on a Mac, `anet editor` answers only your own account
+- names like `qwen3:4b` work on every API
+- a clear message when another program already uses anet's address
+- `anet editor` on a Mac answers only your account
 
 <h2 align="center">Security</h2>
 
-- apps can use your models, but no longer delete them
-- apps can no longer change your settings or read your records
-- apps read your folders and databases only when you allow it
+- apps can use your models, but not delete them
+- apps cannot change your settings or read your records
+- apps see your folders and databases only when you allow it
 - release 3 on Linux left these open, so please update
 
 <h2 align="center">Changed</h2>
 
-- scripts read [settings](https://antinet.co/docs/settings) and [metrics](https://antinet.co/docs/metrics) over anet's own socket
+- your scripts read [settings](https://antinet.co/docs/settings) and [metrics](https://antinet.co/docs/metrics) through anet's socket
 
 <h2 align="center">Install</h2>
 
