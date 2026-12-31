@@ -3,7 +3,9 @@
 //! the finish reason is `length` when the cap stopped it, and the usage
 //! counts come from the runtime.
 
-use super::connected::{ConnectedAnswer, EarlierRounds, Evidence, RoundFailure, WrittenRound};
+use super::connected::{
+    ConnectedAnswer, EarlierRounds, Evidence, NotOffered, RoundFailure, WrittenRound,
+};
 use super::tool_answer::{ToolAnswerPiece, ToolAnswerStream};
 use super::tools::ToolPlan;
 use super::types::{
@@ -58,6 +60,9 @@ pub struct Generation {
     /// (specs/0170, CNX-2). They run in here, so that every route delivers
     /// such an answer as it delivers any other.
     connected: Option<ConnectedAnswer>,
+    /// The connections the caller may use that the model was not offered
+    /// (specs/0201, WIC-4).
+    not_offered: Vec<NotOffered>,
     earlier_rounds: EarlierRounds,
     /// The request's place among its session's requests in flight, where
     /// the request came over the API. A streamed answer is still being
@@ -112,6 +117,7 @@ impl Generation {
             text_has_ended: false,
             next_call: None,
             connected: None,
+            not_offered: Vec::new(),
             earlier_rounds: EarlierRounds::default(),
             held_place: None,
             counted: None,
@@ -160,6 +166,18 @@ impl Generation {
     pub(super) fn reading_connections(mut self, connected: Option<ConnectedAnswer>) -> Self {
         self.connected = connected;
         self
+    }
+
+    pub(super) fn not_offering(mut self, not_offered: Vec<NotOffered>) -> Self {
+        self.not_offered = not_offered;
+        self
+    }
+
+    /// The connections the caller may use that the answer could not read,
+    /// each with the reason, or `None` where there is none (specs/0201,
+    /// WIC-4).
+    pub(super) fn connections_not_offered(&self) -> Option<Vec<NotOffered>> {
+        (!self.not_offered.is_empty()).then(|| self.not_offered.clone())
     }
 
     /// What the answer was read from, or `None` where it used no connection
@@ -619,6 +637,7 @@ pub async fn collected_response(
         }],
         usage: generation.usage(),
         evidence: generation.evidence(),
+        connections_not_offered: generation.connections_not_offered(),
     })
     .into_response())
 }
@@ -650,6 +669,7 @@ pub async fn tool_collected_response(
         }],
         usage: generation.usage(),
         evidence: None,
+        connections_not_offered: generation.connections_not_offered(),
     })
     .into_response())
 }
@@ -675,6 +695,7 @@ pub fn tool_sse_response(
             choices,
             usage,
             evidence: None,
+            connections_not_offered: None,
         };
         let send = |event: ChatCompletionChunk| -> bool {
             match Event::default().json_data(event) {
@@ -778,6 +799,7 @@ pub fn sse_response(mut generation: Generation, model: String) -> Result<Respons
             choices,
             usage,
             evidence: None,
+            connections_not_offered: None,
         };
         let send = |event: ChatCompletionChunk| -> bool {
             match Event::default().json_data(event) {
@@ -841,6 +863,7 @@ pub fn sse_response(mut generation: Generation, model: String) -> Result<Respons
         );
         if !send(ChatCompletionChunk {
             evidence: generation.evidence(),
+            connections_not_offered: generation.connections_not_offered(),
             ..last
         }) {
             return;

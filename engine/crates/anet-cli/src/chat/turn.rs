@@ -5,13 +5,15 @@ use super::input::TerminalInput;
 use super::interrupts::Interrupts;
 use super::printer::{INDENT_IN_A_CONVERSATION, ReplyPrinter, UNKNOWN_SIZE};
 use super::session::Session;
-use super::{changes_to_decide_on, say_sources, stdout_error, terminal_error, write_out};
+use super::{
+    changes_to_decide_on, say_not_offered, say_sources, stdout_error, terminal_error, write_out,
+};
 use crate::CliError;
 use crate::change_question::AtTerminal;
 use crate::changes::decide_on;
 use crate::models::cache_notice;
 use crate::screen::{self, Accent, LiveLine};
-use antinet::{AntinetError, ChatRequest, Client, Evidence};
+use antinet::{AntinetError, ChatRequest, Client, ConnectionNotOffered, Evidence};
 use std::io::Write;
 
 const LIVE_LINE_LABEL: &str = "Working";
@@ -24,6 +26,8 @@ pub(super) enum Reply {
         cut: bool,
         reasoned: bool,
         evidence: Vec<Evidence>,
+        /// The connections the answer could not read (specs/0201, WIC-4).
+        not_offered: Vec<ConnectionNotOffered>,
     },
     /// Ctrl-C: what had been shown so far.
     Stopped {
@@ -49,10 +53,12 @@ impl Session<'_> {
                 cut,
                 reasoned,
                 evidence,
+                not_offered,
             } => {
                 self.say_notes(&answer, cut, reasoned);
                 self.say_cache_notice(model).await;
                 say_sources(&evidence)?;
+                say_not_offered(&not_offered)?;
                 self.last_answer = Some(answer.clone());
                 self.conversation.keep(message, answer);
                 self.decide_on_changes(&evidence, input).await?;
@@ -247,6 +253,7 @@ async fn stream_reply<W: Write, L: Write + Send + 'static>(
     let mut cut = false;
     let mut reasoned = false;
     let mut evidence = Vec::new();
+    let mut not_offered = Vec::new();
     loop {
         let chunk = tokio::select! {
             biased;
@@ -263,12 +270,14 @@ async fn stream_reply<W: Write, L: Write + Send + 'static>(
                     cut,
                     reasoned,
                     evidence,
+                    not_offered,
                 });
             }
             Some(Err(error)) => return Ok(Reply::Failed(error.into())),
             Some(Ok(chunk)) => chunk,
         };
         evidence.extend(chunk.evidence);
+        not_offered.extend(chunk.connections_not_offered);
         for choice in chunk.choices {
             if let Some(reasoning) = choice.delta.reasoning_content {
                 reasoned |= !reasoning.is_empty();

@@ -19,7 +19,7 @@ use crate::output::stdout_error;
 use crate::screen::Output;
 use crate::service_control::ensure_site;
 use crate::{CliError, Options, connect, pull};
-use antinet::{Client, Evidence};
+use antinet::{Client, ConnectionNotOffered, Evidence};
 use conversation::Conversation;
 pub use interrupts::Interrupts;
 use session::{Opening, Session};
@@ -142,10 +142,12 @@ async fn one_message(
             cut,
             reasoned,
             evidence,
+            not_offered,
         } => {
             session.say_notes(&answer, cut, reasoned);
             session.say_cache_notice(model).await;
             say_sources(&evidence)?;
+            say_not_offered(&not_offered)?;
             if changes_to_decide_on(&evidence).is_empty() {
                 return Ok(());
             }
@@ -173,6 +175,15 @@ fn changes_to_decide_on(evidence: &[Evidence]) -> Vec<u64> {
 fn say_sources(evidence: &[Evidence]) -> Result<(), CliError> {
     match sources::sources_text(evidence) {
         Some(text) => write_out(&format!("\n{text}")),
+        None => Ok(()),
+    }
+}
+
+/// One line under an answer that could not read a connection, which says
+/// which and why (specs/0201, WIC-4).
+fn say_not_offered(not_offered: &[ConnectionNotOffered]) -> Result<(), CliError> {
+    match sources::not_offered_text(not_offered) {
+        Some(line) => write_out(&format!("\n{line}\n")),
         None => Ok(()),
     }
 }

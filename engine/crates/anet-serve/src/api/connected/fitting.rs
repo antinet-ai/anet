@@ -1,6 +1,7 @@
 //! What fits into the prompt of an answer that may read connections: which of their tools the
 //! model is offered, and how long the prompt then is (specs/0170, CNX-2, CNX-7).
 
+use super::not_offered::{NotOffered, WhyNotOffered};
 use super::offer::{OfferedTool, ToolOffer};
 use super::rounds::Rounds;
 use crate::errors::ServeError;
@@ -17,7 +18,10 @@ pub(super) const LEAST_ROOM_TOKENS: u32 = 512;
 pub(super) enum PromptVerdict {
     /// The model takes it, with room for a call and its result.
     Fits,
-    DoesNotFit,
+    /// The model takes it and has no such room.
+    NoRoom,
+    /// The model cannot take its text.
+    NotTaken,
 }
 
 impl Rounds {
@@ -27,27 +31,22 @@ impl Rounds {
         })
     }
 
-    /// Whether the request could be answered with no connection. Where it
-    /// could not, the connections are not the reason, and the answer without
-    /// them says what is.
-    pub(super) fn is_answered_without_tools(&self) -> bool {
-        matches!(self.prompt_verdict(), Ok(PromptVerdict::Fits))
-    }
-
-    /// Offers as much of `tools` as the model takes, and says whether that
-    /// is anything. A tool or a connection that has to be left out costs no
-    /// other its place.
+    /// Offers as much of `tools` as the model takes, and names the
+    /// connections of which that is nothing (specs/0201, WIC-4). A tool or a
+    /// connection that has to be left out costs no other its place.
     pub(super) fn offer_what_fits(
         &mut self,
         mut tools: BTreeMap<String, Vec<ConnectedTool>>,
         question: &str,
         most_tools: usize,
-    ) -> Result<bool, ServeError> {
+    ) -> Result<Vec<NotOffered>, ServeError> {
+        // Why the tool of each connection that was left out last was.
+        let mut why_left_out: BTreeMap<String, WhyNotOffered> = BTreeMap::new();
         let offer = ToolOffer::new(&tools, question, most_tools);
         // Also those a search would bring in later. They are read as many at
         // a time as an offer holds, since a long list is no fault of a tool.
         for part in offer.all_tools().chunks(most_tools.max(1)) {
-            for refused in self.refused_among(part)? {
+            for (refused, why) in self.refused_among(part)? {
                 tracing::warn!(
                     connection = refused.connection,
                     "a connected tool is not offered, because the model cannot take its text or \
@@ -56,6 +55,7 @@ impl Rounds {
                 if let Some(its_tools) = tools.get_mut(&refused.connection) {
                     its_tools.retain(|tool| tool.name != refused.tool);
                 }
+                why_left_out.insert(refused.connection, why);
             }
         }
         tools.retain(|_, its_tools| !its_tools.is_empty());
@@ -69,6 +69,7 @@ impl Rounds {
             if let Some(its_tools) = tools.get_mut(&largest.connection) {
                 its_tools.retain(|tool| tool.name != largest.tool);
             }
+            why_left_out.insert(largest.connection.clone(), WhyNotOffered::NoRoom);
             *left_out.entry(largest.connection).or_default() += 1;
             self.offer = ToolOffer::new(&tools, question, most_tools);
             self.put_offer_in_prompt()?;
@@ -81,19 +82,28 @@ impl Rounds {
                  beside the others"
             );
         }
-        Ok(!self.offer.is_empty())
+        Ok(why_left_out
+            .into_iter()
+            .filter(|(connection, _)| tools.get(connection).is_none_or(Vec::is_empty))
+            .map(|(connection, reason)| NotOffered { connection, reason })
+            .collect())
     }
 
-    /// Those of `tools` that the model cannot be offered even alone.
-    fn refused_among(&mut self, tools: &[OfferedTool]) -> Result<Vec<OfferedTool>, ServeError> {
+    /// Those of `tools` that the model cannot be offered even alone, and why.
+    fn refused_among(
+        &mut self,
+        tools: &[OfferedTool],
+    ) -> Result<Vec<(OfferedTool, WhyNotOffered)>, ServeError> {
         let prompt = self.tools_in_prompt()?;
         prompt.choice = ToolChoice::Auto;
         prompt.tools = tools.iter().map(OfferedTool::definition).collect();
-        if self.prompt_verdict()? == PromptVerdict::Fits {
-            return Ok(Vec::new());
-        }
+        let why = match self.prompt_verdict()? {
+            PromptVerdict::Fits => return Ok(Vec::new()),
+            PromptVerdict::NoRoom => WhyNotOffered::NoRoom,
+            PromptVerdict::NotTaken => WhyNotOffered::TextNotTaken,
+        };
         if let [refused] = tools {
-            return Ok(vec![refused.clone()]);
+            return Ok(vec![(refused.clone(), why)]);
         }
         let (first, second) = tools.split_at(tools.len() / 2);
         let mut refused = self.refused_among(first)?;
@@ -107,10 +117,9 @@ impl Rounds {
             Ok(tokens) if tokens.saturating_add(LEAST_ROOM_TOKENS) <= self.most_prompt_tokens => {
                 Ok(PromptVerdict::Fits)
             }
+            Ok(_) => Ok(PromptVerdict::NoRoom),
             // The second is how a template that cannot render the tools fails.
-            Ok(_) | Err(ServeError::Refused(_) | ServeError::Engine(_)) => {
-                Ok(PromptVerdict::DoesNotFit)
-            }
+            Err(ServeError::Refused(_) | ServeError::Engine(_)) => Ok(PromptVerdict::NotTaken),
             Err(error) => Err(error),
         }
     }

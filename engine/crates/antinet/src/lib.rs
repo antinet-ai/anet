@@ -37,7 +37,9 @@ pub use chat::{
 pub use connection::{ConnectOptions, DEFAULT_SOCKET, ServiceStream, open_service};
 pub use decisions::{Action, Decision, Explanation};
 pub use errors::AntinetError;
-pub use evidence::{Evidence, EvidenceOfChange, EvidenceSource};
+pub use evidence::{
+    ConnectionNotOffered, Evidence, EvidenceOfChange, EvidenceSource, WhyNotOffered,
+};
 pub use import::{
     CompanionImport, FileHeader, ModelImport, ModelQuestion, ModelSource, ModelSourcePart,
     ModelSourcePiece,

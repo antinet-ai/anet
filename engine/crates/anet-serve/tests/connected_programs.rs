@@ -267,6 +267,53 @@ fn unusable_in<'text>(tool: &str, unusable: &'text str) -> &'text str {
     if tool == "strange" { unusable } else { "" }
 }
 
+/// specs/0201, WIC-4: a connection of which the model can be offered nothing is named in the
+/// answer, with the reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_whose_tools_the_model_cannot_take_is_named_in_the_answer() {
+    let long = "long ".repeat(4 * CONTEXT as usize);
+    for (unusable, reason) in [
+        (MARKER, "text_not_taken"),
+        (CONTROL_TOKEN, "text_not_taken"),
+        (UNRENDERABLE, "text_not_taken"),
+        (long.as_str(), "no_room"),
+    ] {
+        let mut lab = ProgramLab::new().await;
+        let tools = json!([{
+            "name": "strange",
+            "description": "Read it.",
+            "inputSchema": { "type": "object", "description": unusable },
+            "annotations": { "readOnlyHint": true }
+        }]);
+        std::fs::write(lab.letters.join("tools.json"), tools.to_string()).unwrap();
+        lab.connect().await;
+        lab.lab
+            .engine
+            .answer_with(vec![vec![Written::Text("I do not know.")]]);
+        let mut operator = lab.lab.operator().await;
+        let (status, answer) = operator.request("POST", CHAT, Some(chat(QUESTION))).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(
+            answer["connections_not_offered"],
+            json!([{ "connection": "letters", "reason": reason }]),
+            "{answer}"
+        );
+        assert!(lab.lab.engine.prompts()[0].tools.is_none());
+
+        // A connection that still has a tool for the model is not named.
+        lab.lab.write("flat.txt", NOTE);
+        lab.lab.connect_notes().await;
+        let answer = lab.ask(read_flat()).await;
+        assert_eq!(
+            answer["connections_not_offered"],
+            json!([{ "connection": "letters", "reason": reason }]),
+            "{answer}"
+        );
+        assert_eq!(lab.offered(), ["notes_search", "notes_read"]);
+        lab.lab.running.stop().await;
+    }
+}
+
 /// A connection with more text than the context holds is left out by itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_connection_without_room_costs_no_other_its_place() {

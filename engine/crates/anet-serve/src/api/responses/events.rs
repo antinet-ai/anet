@@ -79,7 +79,7 @@ impl Events {
         };
         match answer.object(ending, output, usage(generation), Value::Null, false) {
             Ok(object) => {
-                let object = with_evidence(object, generation.evidence());
+                let object = with_evidence(object, generation);
                 self.send(kind, json!({ "response": object }));
             }
             Err(error) => tracing::error!(%error, "could not shape the response"),

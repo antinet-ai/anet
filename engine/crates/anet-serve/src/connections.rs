@@ -396,6 +396,15 @@ impl Connections {
             }))
     }
 
+    /// The connections this caller may use that have a tool for a model.
+    pub(crate) fn usable_with_tools(&self, session: &Session) -> Result<Vec<String>, ServeError> {
+        let with_tools = self.usable(session)?.tools.into_iter();
+        Ok(with_tools
+            .filter(|(_, tools)| !tools.is_empty())
+            .map(|(connection, _)| connection)
+            .collect())
+    }
+
     /// What each connection this caller may use lets a model call, and where
     /// the answer gathers the changes it prepares.
     pub(crate) fn usable(&self, session: &Session) -> Result<UsableTools, ServeError> {

@@ -106,6 +106,9 @@ fn finish(
     if let Some(evidence) = generation.evidence() {
         object["evidence"] = json!(evidence);
     }
+    if let Some(not_offered) = generation.connections_not_offered() {
+        object["connections_not_offered"] = json!(not_offered);
+    }
     object
 }
 

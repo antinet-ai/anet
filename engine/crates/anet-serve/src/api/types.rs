@@ -3,7 +3,7 @@
 //! reads and the objects it answers with. Unknown request fields are
 //! ignored, never passed on.
 
-use super::connected::Evidence;
+use super::connected::{Evidence, NotOffered};
 use super::drafting_status::DraftingStatus;
 use super::long_conversation::AnswerRoom;
 use super::stream::FinishReason;
@@ -190,6 +190,10 @@ pub struct ChatCompletion {
     /// CNX-6).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Vec<Evidence>>,
+    /// The connections the caller may use that the model was not offered,
+    /// each with the reason (specs/0201, WIC-4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connections_not_offered: Option<Vec<NotOffered>>,
 }
 
 /// One call's fragment in a stream (VEN-17); the service sends each call
@@ -235,6 +239,9 @@ pub struct ChatCompletionChunk {
     /// On the chunk with the finish reason (specs/0170, CNX-6).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Vec<Evidence>>,
+    /// On the chunk with the finish reason (specs/0201, WIC-4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connections_not_offered: Option<Vec<NotOffered>>,
 }
 
 #[derive(Debug, Serialize)]

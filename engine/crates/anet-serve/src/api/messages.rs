@@ -3,7 +3,7 @@
 //! the same path, and the answer, the stream and the errors take the
 //! Messages shape, with tools translated both ways.
 
-use super::connected::Evidence;
+use super::connected::{Evidence, NotOffered};
 use super::stream::{FinishReason, Generation, random_id};
 use super::thinking_budget::MessagesThinking;
 use super::tool_answer::{ToolAnswerPiece, ToolAnswerStream, arguments_of};
@@ -95,6 +95,10 @@ struct MessageObject {
     /// CNX-6).
     #[serde(skip_serializing_if = "Option::is_none")]
     evidence: Option<Vec<Evidence>>,
+    /// The connections the caller may use that the model was not offered
+    /// (specs/0201, WIC-4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connections_not_offered: Option<Vec<NotOffered>>,
 }
 
 fn bound(field: &'static str, reason: impl Into<String>) -> ServeError {
@@ -633,6 +637,7 @@ async fn collected(
         stop_sequence,
         usage: MessagesUsage::of(&generation),
         evidence: generation.evidence(),
+        connections_not_offered: generation.connections_not_offered(),
     })
     .into_response())
 }
@@ -691,6 +696,7 @@ async fn tool_collected(
         stop_sequence: None,
         usage: MessagesUsage::of(answer.generation()),
         evidence: None,
+        connections_not_offered: answer.generation().connections_not_offered(),
     })
     .into_response())
 }
@@ -743,6 +749,9 @@ fn message_end(
         // `message_start` could only count the first round's prompt.
         event["usage"] = json!(usage);
         event["evidence"] = json!(evidence);
+    }
+    if let Some(not_offered) = generation.connections_not_offered() {
+        event["connections_not_offered"] = json!(not_offered);
     }
     let ended = send_event(tx, "message_delta", event);
     if ended {

@@ -1,7 +1,7 @@
 //! The sources under an answer that was read from a connection (specs/0170, CNX-6).
 
 use crate::screen;
-use antinet::{Evidence, EvidenceSource};
+use antinet::{ConnectionNotOffered, Evidence, EvidenceSource, WhyNotOffered};
 
 /// The lines to print, or `None` where the answer used no connection. Each
 /// place is named once, in the order the answer first read it.
@@ -63,6 +63,39 @@ pub(super) fn sources_text(evidence: &[Evidence]) -> Option<String> {
         ));
     }
     Some(text)
+}
+
+/// One line that names the connections an answer could not read, each group
+/// with its reason, or `None` where there is none (specs/0201, WIC-4).
+pub(super) fn not_offered_text(not_offered: &[ConnectionNotOffered]) -> Option<String> {
+    let mut by_reason: Vec<(WhyNotOffered, Vec<String>)> = Vec::new();
+    for entry in not_offered {
+        let name = on_one_line(&entry.connection);
+        match by_reason
+            .iter_mut()
+            .find(|(reason, _)| *reason == entry.reason)
+        {
+            Some((_, names)) => names.push(name),
+            None => by_reason.push((entry.reason, vec![name])),
+        }
+    }
+    if by_reason.is_empty() {
+        return None;
+    }
+    let groups: Vec<String> = by_reason
+        .into_iter()
+        .map(|(reason, names)| format!("{}, because {}", names.join(", "), why(reason)))
+        .collect();
+    Some(format!("Not read: {}.", groups.join("; ")))
+}
+
+fn why(reason: WhyNotOffered) -> &'static str {
+    match reason {
+        WhyNotOffered::NoToolFormat => "this model has no tool format of its own",
+        WhyNotOffered::NoRoom => "the model's context has no room left for it",
+        WhyNotOffered::TextNotTaken => "the model cannot take the text of its tools",
+        WhyNotOffered::Unknown => "of something this version of the command does not know",
+    }
 }
 
 /// What an answer read at one place.
@@ -218,6 +251,34 @@ mod tests {
             "Sources:\n  notes: SELECT name FROM bills[2J (3 rows)\n  \
              notes, read: The call failed: that file is not text\n  \
              notes, read\n"
+        );
+    }
+
+    #[test]
+    fn the_connections_an_answer_could_not_read_stand_on_one_line_with_the_reason() {
+        let entry = |connection: &str, reason| ConnectionNotOffered {
+            connection: connection.to_string(),
+            reason,
+        };
+        assert_eq!(not_offered_text(&[]), None);
+        assert_eq!(
+            not_offered_text(&[entry("cnet", WhyNotOffered::NoToolFormat)]).as_deref(),
+            Some("Not read: cnet, because this model has no tool format of its own.")
+        );
+        let several = [
+            entry("cnet", WhyNotOffered::NoRoom),
+            entry("letters", WhyNotOffered::TextNotTaken),
+            entry("notes\n\u{1b}[31m", WhyNotOffered::NoRoom),
+        ];
+        let line = not_offered_text(&several).unwrap();
+        assert!(!line.contains('\n') && !line.contains('\u{1b}'), "{line:?}");
+        assert!(line.starts_with("Not read: cnet, notes"), "{line}");
+        assert!(
+            line.ends_with(
+                "because the model's context has no room left for it; letters, because the \
+                 model cannot take the text of its tools."
+            ),
+            "{line}"
         );
     }
 }

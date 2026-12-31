@@ -74,7 +74,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use bounds::KeptMessages;
 use bytes::Bytes;
-use connected::{ConnectedAnswer, ConnectedRequest};
+use connected::{ConnectedAnswer, ConnectedRequest, NotOffered, Offered, WhyNotOffered};
 use drafting_status::DraftingStatus;
 use in_flight::{InFlight, InFlightSlot, RequestKind};
 use media_room::MediaRoom;
@@ -1005,6 +1005,9 @@ struct PreparedChat {
     /// Present where the model is offered the site's connections (specs/0170,
     /// CNX-2).
     connected: Option<ConnectedAnswer>,
+    /// The connections the caller may use that the model is not offered
+    /// (specs/0201, WIC-4).
+    not_offered: Vec<NotOffered>,
 }
 
 /// What an answer may be read from beside the conversation itself.
@@ -1079,24 +1082,29 @@ async fn prepare_chat(
         session,
         bounded.within_the_models_limit(state.answer_limit_of(&model)),
     )?;
-    let connected = match sources {
+    let offered = match sources {
         Some(sources) => {
             let offered = offer_sources(state, session, sources, &model, &bounded, &settings)
                 .await
                 .map_err(|error| state.settle(connection, error))?;
-            match offered.as_ref().and_then(ConnectedAnswer::conversation) {
+            match offered
+                .answer
+                .as_ref()
+                .and_then(ConnectedAnswer::conversation)
+            {
                 Some(conversation) => bounded.conversation = conversation,
                 None if !holds_calls => bounded.conversation.tools = None,
                 None => {}
             }
             offered
         }
-        None => None,
+        None => Offered::default(),
     };
     Ok(PreparedChat {
         bounded,
         slot,
-        connected,
+        connected: offered.answer,
+        not_offered: offered.not_offered,
     })
 }
 
@@ -1134,7 +1142,8 @@ async fn bound_with_room_for_media(
 }
 
 /// Offers the connections, and a query over the request's tables, to a model
-/// that has a tool format of its own, and room for their tools.
+/// that has a tool format of its own, and room for their tools. Names the
+/// connections the caller may use that the model is not offered.
 async fn offer_sources(
     state: &AppState,
     session: &Session,
@@ -1142,9 +1151,26 @@ async fn offer_sources(
     model: &crate::engine::ModelInfo,
     bounded: &bounds::BoundedRequest,
     settings: &ServeSettings,
-) -> Result<Option<ConnectedAnswer>, ServeError> {
-    let (Some(true), Some(limits)) = (model.has_own_tool_format, &model.limits) else {
-        return Ok(None);
+) -> Result<Offered, ServeError> {
+    if model.has_own_tool_format != Some(true) {
+        if !sources.reads_connections {
+            return Ok(Offered::default());
+        }
+        let session = session.clone();
+        let with_tools =
+            tokio::task::spawn_blocking(move || sources.connections.usable_with_tools(&session))
+                .await
+                .map_err(|error| ServeError::Engine(format!("the offer task failed: {error}")))??;
+        return Ok(Offered {
+            answer: None,
+            not_offered: NotOffered::each(with_tools, WhyNotOffered::NoToolFormat),
+        });
+    }
+    let Some(limits) = &model.limits else {
+        return Err(ServeError::Engine(
+            "a model with a tool format of its own reports no context to offer tools in"
+                .to_string(),
+        ));
     };
     let request = ConnectedRequest {
         engine: Arc::clone(&state.engine),
@@ -1217,6 +1243,7 @@ async fn start_chat(
         bounded,
         slot,
         mut connected,
+        not_offered,
     } = prepare_chat(state, connection, session, request).await?;
     let model = bounded.model.clone();
     let max_tokens = bounded.options.max_tokens;
@@ -1241,7 +1268,8 @@ async fn start_chat(
     let generation = generation?
         .holding(slot)
         .counted(state.engine.metrics(), &model, taken_up)
-        .reading_connections(connected);
+        .reading_connections(connected)
+        .not_offering(not_offered);
     Ok(StartedChat {
         generation,
         model,
@@ -1264,6 +1292,7 @@ async fn count_chat(
         bounded,
         slot: _slot,
         connected: _,
+        not_offered: _,
     } = prepare_chat(state, connection, session, request).await?;
     let engine = Arc::clone(&state.engine);
     let session_for_task = session.clone();

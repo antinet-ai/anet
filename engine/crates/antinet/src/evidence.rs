@@ -59,3 +59,89 @@ pub enum EvidenceSource {
     #[serde(other)]
     Unknown,
 }
+
+/// A connection the caller may use that the answer's model was not offered,
+/// so that the answer could not read it (specs/0201, WIC-4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionNotOffered {
+    pub connection: String,
+    pub reason: WhyNotOffered,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WhyNotOffered {
+    /// The model has no tool format of its own.
+    NoToolFormat,
+    /// The model's context has no room for the tools beside the
+    /// conversation.
+    NoRoom,
+    /// The model cannot take the text of the connection's tools.
+    TextNotTaken,
+    /// A reason a newer service knows.
+    #[serde(other)]
+    Unknown,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::{ChatChunk, ChatCompletion};
+    use serde_json::json;
+
+    fn answer(not_offered: Option<serde_json::Value>) -> serde_json::Value {
+        let mut answer = json!({
+            "id": "chatcmpl-1",
+            "model": "test-model",
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+                "total_tokens": 2,
+                "prompt_tokens_details": { "cached_tokens": 0 },
+                "completion_tokens_details": { "reasoning_tokens": 0 }
+            }
+        });
+        if let Some(not_offered) = not_offered {
+            answer["connections_not_offered"] = not_offered;
+        }
+        answer
+    }
+
+    #[test]
+    fn an_answer_names_the_connections_it_could_not_read_and_why() {
+        let named = json!([
+            { "connection": "notes", "reason": "no_tool_format" },
+            { "connection": "letters", "reason": "no_room" },
+            { "connection": "cnet", "reason": "text_not_taken" },
+            { "connection": "later", "reason": "a_reason_of_a_newer_service" }
+        ]);
+        let whole: ChatCompletion = serde_json::from_value(answer(Some(named.clone()))).unwrap();
+        let reasons: Vec<WhyNotOffered> = whole
+            .connections_not_offered
+            .iter()
+            .map(|entry| entry.reason)
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                WhyNotOffered::NoToolFormat,
+                WhyNotOffered::NoRoom,
+                WhyNotOffered::TextNotTaken,
+                WhyNotOffered::Unknown
+            ]
+        );
+        assert_eq!(whole.connections_not_offered[0].connection, "notes");
+        let chunk: ChatChunk = serde_json::from_value(answer(Some(named))).unwrap();
+        assert_eq!(chunk.connections_not_offered.len(), 4);
+
+        // An answer of a site where every connection was offered, or of an older service.
+        let without: ChatCompletion = serde_json::from_value(answer(None)).unwrap();
+        assert!(without.connections_not_offered.is_empty());
+        assert!(
+            !serde_json::to_string(&without)
+                .unwrap()
+                .contains("connections_not_offered")
+        );
+    }
+}

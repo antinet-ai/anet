@@ -3,6 +3,7 @@
 
 use super::evidence::Evidence;
 use super::fitting::{LEAST_ROOM_TOKENS, PromptVerdict};
+use super::not_offered::{NotOffered, WhyNotOffered};
 use super::offer::{FIND_TOOLS, ToolOffer, WITHOUT_TABLE_TOOL};
 use super::tables::{LEAST_ANSWER_TOKENS_FOR_A_QUERY, OfferedTables, most_description_bytes};
 use crate::answer_drafts::AnswerDrafts;
@@ -87,6 +88,17 @@ pub(super) struct Rounds {
     pub(super) drafts: AnswerDrafts,
 }
 
+/// What a request is answered from beside its text.
+#[derive(Default)]
+pub struct Offered {
+    /// The answer's first round, where the model is offered a connection or
+    /// a table.
+    pub answer: Option<ConnectedAnswer>,
+    /// The connections the caller may use that the model is not offered
+    /// (specs/0201, WIC-4).
+    pub not_offered: Vec<NotOffered>,
+}
+
 /// What an answer from connections needs from its request.
 pub struct ConnectedRequest {
     pub engine: Arc<dyn Engine>,
@@ -106,10 +118,10 @@ pub struct ConnectedRequest {
 }
 
 impl ConnectedAnswer {
-    /// The answer's first round, or `None` where there is neither a connection
+    /// The answer's first round, or none where there is neither a connection
     /// the caller may use nor a table, or no room for their tools (CNX-2).
     /// Blocking: the engine counts the prompt.
-    pub fn offer(mut request: ConnectedRequest) -> Result<Option<Self>, ServeError> {
+    pub fn offer(mut request: ConnectedRequest) -> Result<Offered, ServeError> {
         if request.options.max_tokens.get() < LEAST_ANSWER_TOKENS_FOR_A_QUERY {
             request.texts.clear();
         }
@@ -121,7 +133,7 @@ impl ConnectedAnswer {
         let question = first_question(&request.conversation).to_string();
         let offer = ToolOffer::new(&tools, &question, request.most_offered_tools);
         if offer.is_empty() && request.texts.is_empty() {
-            return Ok(None);
+            return Ok(Offered::default());
         }
         let answer_reserve = request
             .options
@@ -147,28 +159,48 @@ impl ConnectedAnswer {
             evidence: Vec::new(),
             drafts,
         };
-        if !rounds.is_answered_without_tools() {
-            return Ok(None);
+        match rounds.prompt_verdict() {
+            Ok(PromptVerdict::Fits) => {}
+            // The conversation alone leaves no room for a call and its result.
+            Ok(PromptVerdict::NoRoom) => {
+                let with_tools = tools
+                    .into_iter()
+                    .filter(|(_, its_tools)| !its_tools.is_empty())
+                    .map(|(connection, _)| connection);
+                return Ok(Offered {
+                    answer: None,
+                    not_offered: NotOffered::each(with_tools, WhyNotOffered::NoRoom),
+                });
+            }
+            // The request cannot be answered with no connection either, so the connections
+            // are not the reason, and the answer without them says what is.
+            Ok(PromptVerdict::NotTaken) | Err(_) => return Ok(Offered::default()),
         }
         // After the count, so that no more text is searched than the model can read.
         let tables = FoundTables::in_texts(request.texts.iter().map(String::as_str));
         if offer.is_empty() && tables.is_empty() {
-            return Ok(None);
+            return Ok(Offered::default());
         }
         if !tables.is_empty() {
             rounds.offer_tables(tables, most_description_bytes(request.context_tokens))?;
         }
-        let offers_connections =
-            rounds.offer_what_fits(tools, &question, request.most_offered_tools)?;
+        let not_offered = rounds.offer_what_fits(tools, &question, request.most_offered_tools)?;
         if rounds.tables.is_some() {
             rounds.hold_first_call()?;
-        } else if !offers_connections {
-            return Ok(None);
+        } else if rounds.offer.is_empty() {
+            return Ok(Offered {
+                answer: None,
+                not_offered,
+            });
         }
-        Ok(Some(Self {
+        let answer = Self {
             rounds: Some(Box::new(rounds)),
             stop: StopSignal::after(TIME_FOR_ALL_CALLS),
-        }))
+        };
+        Ok(Offered {
+            answer: Some(answer),
+            not_offered,
+        })
     }
 
     /// The conversation of the first round.

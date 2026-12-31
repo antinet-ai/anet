@@ -5,7 +5,7 @@
 
 use crate::connection::Connection;
 use crate::errors::AntinetError;
-use crate::evidence::Evidence;
+use crate::evidence::{ConnectionNotOffered, Evidence};
 use hyper::body::Incoming;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -218,6 +218,9 @@ pub struct ChatCompletion {
     /// What the answer was read from, where it used the site's connections.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<Evidence>,
+    /// The connections the caller may use that the model was not offered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections_not_offered: Vec<ConnectionNotOffered>,
 }
 
 impl ChatCompletion {
@@ -264,6 +267,9 @@ pub struct ChatChunk {
     /// As in [`ChatCompletion`], on the chunk with the finish reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<Evidence>,
+    /// As in [`ChatCompletion`], on the chunk with the finish reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections_not_offered: Vec<ConnectionNotOffered>,
 }
 
 /// A streamed answer. It borrows its client, because the stream occupies

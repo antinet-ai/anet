@@ -5,7 +5,6 @@
 use super::pieces::Pieces;
 use super::request::Echo;
 use super::tool_names::ToolNames;
-use crate::api::connected::Evidence;
 use crate::api::stream::{FinishReason, Generation, random_id};
 use crate::api::tool_answer::ToolAnswerPiece;
 use crate::api::types::ToolCallObject;
@@ -322,10 +321,14 @@ impl CollectedItems {
 }
 
 /// The answer object with what it was read from, where it used a connection
-/// (specs/0170, CNX-6).
-pub(super) fn with_evidence(mut object: Value, evidence: Option<Vec<Evidence>>) -> Value {
-    if let Some(evidence) = evidence {
+/// (specs/0170, CNX-6), and with the connections it could not read
+/// (specs/0201, WIC-4).
+pub(super) fn with_evidence(mut object: Value, generation: &Generation) -> Value {
+    if let Some(evidence) = generation.evidence() {
         object["evidence"] = json!(evidence);
+    }
+    if let Some(not_offered) = generation.connections_not_offered() {
+        object["connections_not_offered"] = json!(not_offered);
     }
     object
 }
@@ -358,5 +361,5 @@ pub(super) async fn collected(mut pieces: Pieces, answer: Answer) -> Result<Resp
         Value::Null,
         false,
     )?;
-    Ok(Json(with_evidence(object, pieces.generation().evidence())).into_response())
+    Ok(Json(with_evidence(object, pieces.generation())).into_response())
 }
