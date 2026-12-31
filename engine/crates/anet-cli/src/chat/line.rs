@@ -13,6 +13,8 @@ pub enum Command<'line> {
     Bye,
     Clear,
     Help,
+    /// The last answer as the service sent it (specs/0199, TSC-31).
+    Raw,
     /// `/system`'s text; empty removes the prompt.
     System(&'line str),
     /// `/model <name>` or `/chat <name>`; empty when no name was given.
@@ -39,6 +41,7 @@ pub fn parse_line(line: &str) -> Command<'_> {
             "bye" => Command::Bye,
             "clear" => Command::Clear,
             "help" => Command::Help,
+            "raw" => Command::Raw,
             "system" => Command::System(rest),
             "models" => Command::Models,
             _ => named_command(word, rest).unwrap_or(Command::Unknown(&line[..word.len() + 1])),
@@ -99,6 +102,7 @@ pub fn help_text() -> String {
          /serve           start the service, and say where apps reach it\n\
          /system <text>   set the system prompt; /system alone removes it\n\
          /clear           forget the conversation; the system prompt stays\n\
+         /raw             the last answer as it was sent, with its Markdown\n\
          /bye             end ({END_OF_INPUT} does too)\n\
          \n\
          Every anet command runs here too, as /<command> or anet <command>:\n\
@@ -132,6 +136,8 @@ mod tests {
         assert_eq!(parse_line("/bye\n"), Command::Bye);
         assert_eq!(parse_line("/clear"), Command::Clear);
         assert_eq!(parse_line("/help me"), Command::Help);
+        assert_eq!(parse_line("/raw\n"), Command::Raw);
+        assert_eq!(parse_line("/rawer"), Command::Unknown("/rawer"));
         assert_eq!(
             parse_line("/system   Answer in French.  \n"),
             Command::System("Answer in French.")

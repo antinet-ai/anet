@@ -1,15 +1,16 @@
 //! One message and its streamed answer (TCH-7 to TCH-10, TCH-13, TCH-16).
 
+use super::formatted::Look;
 use super::input::TerminalInput;
 use super::interrupts::Interrupts;
-use super::printer::ReplyPrinter;
+use super::printer::{INDENT_IN_A_CONVERSATION, ReplyPrinter, UNKNOWN_SIZE};
 use super::session::Session;
 use super::{changes_to_decide_on, say_sources, stdout_error, terminal_error, write_out};
 use crate::CliError;
 use crate::change_question::AtTerminal;
 use crate::changes::decide_on;
 use crate::models::cache_notice;
-use crate::screen::LiveLine;
+use crate::screen::{self, Accent, LiveLine};
 use antinet::{AntinetError, ChatRequest, Client, Evidence};
 use std::io::Write;
 
@@ -40,7 +41,9 @@ impl Session<'_> {
         message: &str,
         input: &mut TerminalInput,
     ) -> Result<(), CliError> {
-        match self.ask(model, message).await? {
+        // One empty line between the message and its answer (TSC-25).
+        write_out("\n")?;
+        match self.ask(model, message, INDENT_IN_A_CONVERSATION).await? {
             Reply::Finished {
                 answer,
                 cut,
@@ -50,10 +53,12 @@ impl Session<'_> {
                 self.say_notes(&answer, cut, reasoned);
                 self.say_cache_notice(model).await;
                 say_sources(&evidence)?;
+                self.last_answer = Some(answer.clone());
                 self.conversation.keep(message, answer);
                 self.decide_on_changes(&evidence, input).await?;
             }
             Reply::Stopped { answer } => {
+                self.last_answer = Some(answer.clone());
                 if self.served_by_a_board {
                     self.conversation.clear();
                     eprintln!(
@@ -79,7 +84,7 @@ impl Session<'_> {
             }
             Reply::Failed(error) => eprintln!("anet: {error}"),
         }
-        write_out("\n")
+        write_out("\n\n")
     }
 
     /// Asks about each change the answer prepared, right below it (specs/0177,
@@ -115,7 +120,12 @@ impl Session<'_> {
 
     /// The request for `message` with the conversation so far, its answer
     /// streamed to stdout. The conversation itself is left to the caller.
-    pub(super) async fn ask(&mut self, model: &str, message: &str) -> Result<Reply, CliError> {
+    pub(super) async fn ask(
+        &mut self,
+        model: &str,
+        message: &str,
+        indent: usize,
+    ) -> Result<Reply, CliError> {
         let mut client = match self.take_client().await {
             Ok(client) => client,
             Err(error) => return Ok(Reply::Failed(error)),
@@ -125,12 +135,26 @@ impl Session<'_> {
         request.chat_template_kwargs =
             Some([("enable_thinking".to_string(), self.options.think)].into());
         let live = if self.output.styled {
-            Some(LiveLine::start(std::io::stdout(), LIVE_LINE_LABEL).map_err(stdout_error)?)
+            Some(
+                LiveLine::start(std::io::stdout(), LIVE_LINE_LABEL, indent)
+                    .map_err(stdout_error)?,
+            )
         } else {
             None
         };
-        let mut printer =
-            ReplyPrinter::new(std::io::stdout(), self.output, self.options.think, live);
+        let look = Look {
+            styled: self.output.styled,
+            accent: Accent::of_environment(),
+        };
+        let mut printer = ReplyPrinter::new(
+            std::io::stdout(),
+            self.output,
+            look,
+            indent,
+            self.options.think,
+            live,
+            || screen::stdout_size().unwrap_or(UNKNOWN_SIZE),
+        );
         let reply = stream_reply(&mut client, &request, &mut printer, &mut self.interrupts).await;
         printer.finish().map_err(stdout_error)?;
         let reply = reply?;

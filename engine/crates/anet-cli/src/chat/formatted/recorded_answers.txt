@@ -1,0 +1,89 @@
+%%%% the reasoning of a recorded reply that makes a table from eight invoices (records/tools/readme-demo/recordings/table.json)
+We need to make a table: short supplier name, due date, total. For each supplier in the data.
+
+We have multiple invoices from different suppliers. We need to extract supplier name, due date, total amount. "Short supplier name" means maybe just the supplier name truncated.
+
+List of suppliers:
+
+1. LINDQVIST MASKIN AB – invoice 20418, due date: 30 days net from 3 Nov 2026 -> due date 3 Dec 2026? Wait 30 days net. So due date: 3 December 2026. Total: 4,500.00 kr.
+
+2. Harbor Packaging – "From: billing@harborpackaging.example" – subject. The invoice: HP-7731, sent November 9, 2026. Pay within two weeks. So due date: 23 Nov 2026? Actually "within two weeks" from 9 Nov 2026 => 23 Nov 2026. Total: 1,200 mailer boxes at $0.85 each = 1,020? Wait: 1,200 * $0.85 = $1,020. Plus $64 courier = $1,084. No tax. So total: $1,084.00.
+
+3. Brandt Werkzeugbau GmbH – Invoice "Rechnung Nr. 2026/1187", Datum 12.11.2026, zahlbar bis 26.11.2026. Total: 665,21 EUR.
+
+4. AKSOY MAKİNA SAN. TİC. LTD. ŞTİ. – Invoice AKS2026000318, Tarih: 17.11.2026, Vade: 17.12.2026. Total: 14,880.00 TL.
+
+5. Moreau & Fils – Facture F-0932, du 20/11/2026, échéance le 04/01/2027. Total: 232,20 euros.
+
+6. Kestrel Electrical Ltd – Inv KE/556, 24 Nov 2026, due on receipt. So due date: due on receipt. Total: 329.04 GBP.
+
+7. 株式会社 山川精機 – Invoice 5521, 発行日 25.11.2026, お支払期限 31.12.2026. Total: ¥39,600.
+
+8. Olive Tree Catering – Thursday lunch, 18 people, 26 Nov 2026. "Invoice 88, dated the day of the lunch. 10 days to pay." So due date: 6 Dec 2026. Total: €267.00.
+
+We might also have "Hydraulslang 12 mm" but that's line items. Supplier is LINDQVIST MASKIN AB.
+
+Make a table: Supplier, Due date, Total. Use currencies as given.
+
+We need short supplier name: maybe just "LINDQVIST MASKIN", "Harbor Packaging", "Brandt Werkzeugbau", "AKSOY MAKİNA", "Moreau & Fils", "Kestrel Electrical", "山川精機" (maybe Japanese name), "Olive Tree Catering".
+
+Include due date, maybe in format DD.MM.YYYY or ISO. Provide total with currency.
+
+Let's compile:
+
+1. LINDQVIST MASKIN – due 03/12/2026 – 4,500.00 kr.
+
+2. Harbor Packaging – due 23/11/2026 – 1,084.00 $.
+
+3. Brandt Werkzeugbau – due 26/11/2026 – 665.21 €.
+
+4. AKSOY MAKİNA – due 17/12/2026 – 14,880.00 TL.
+
+5. Moreau & Fils – due 04/01/2027 – 232.20 €.
+
+6. Kestrel Electrical – due on receipt – 329.04 £.
+
+7. 山川精機 – due 31/12/2026 – 39,600 ¥.
+
+8. Olive Tree Catering – due 06/12/2026 – 267.00 €.
+
+Double-check totals:
+
+- For Harbor Packaging: 1200*0.85=1020; +64=1084.
+
+- For Brandt: 447+112=559; +106.21 VAT = 665.21.
+
+- For Moreau & Fils: 193.50 + 38.70 = 232.20.
+
+- For Kestrel: call-out 65.00; labour 3.5 hrs @48=168; parts 41.20; subtotal 274.20; VAT 20% = 54.84; total 329.04.
+
+- For Olive: 36,000 + 3,600 = 39,600.
+
+- For Olive Tree Catering: 243+54-30=267.
+
+Make sure due dates: For LINDQVIST, 30 days net. 3 Dec 2026. For Harbor, 2 weeks: 23 Nov. For Brandt, 26.11.2026. For AKSOY, 17.12.2026. For Moreau, 04/01/2027. For Kestrel, due on receipt. For 山川, 31.12.2026. For Olive, 10 days to pay from 26 Nov: 6 Dec.
+
+We can use ISO format: YYYY-MM-DD. Provide table with three columns: Supplier, Due Date, Total. Use currency symbols.
+
+Let's produce.
+%%%% the answer of the same reply: a table, bold, emphasis and a list whose lines end in two spaces
+| Supplier (short) | Due date (YYYY‑MM‑DD) | Total (currency) |
+|-------------------|-----------------------|------------------|
+| LINDQVIST MASKIN  | 2026‑12‑03 | 4 500,00 kr |
+| Harbor Packaging  | 2026‑11‑23 | 1 084,00 $ |
+| Brandt Werkzeugbau| 2026‑11‑26 | 665,21 € |
+| AKSOY MAKİNA      | 2026‑12‑17 | 14 880,00 TL |
+| Moreau & Fils     | 2027‑01‑04 | 232,20 € |
+| Kestrel Electrical| **on receipt** | 329,04 £ |
+| 山川精機 (Yamawaki) | 2026‑12‑31 | 39 600 ¥ |
+| Olive Tree Catering| 2026‑12‑06 | 267,00 € |
+
+*Notes*  
+- LINDQVIST MASKIN’s 30‑day net terms bring the due date to **03 Dec 2026**.  
+- Harbor Packaging’s “within two weeks” from 09 Nov 2026 yields **23 Nov 2026**.  
+- Brandt Werkzeugbau’s payment deadline is explicitly **26 Nov 2026**.  
+- AKSOY MAKİNA’s invoice lists **17 Dec 2026** as the due date.  
+- Moreau & Fils’ invoice is payable by **04 Jan 2027**.  
+- Kestrel Electrical’s payment is due upon receipt (no fixed date).  
+- Yamawaki’s payment deadline is **31 Dec 2026**.  
+- Olive Tree Catering is payable 10 days after the lunch on **26 Nov 2026**, i.e., **06 Dec 2026**.

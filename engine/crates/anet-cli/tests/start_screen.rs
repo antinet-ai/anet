@@ -22,7 +22,8 @@ fn a_bare_anet_and_help_show_the_start_screen_without_escapes_through_a_pipe() {
     for arguments in [&[][..], &["help"][..]] {
         let (ok, stdout, stderr) = anet(arguments);
         assert!(ok, "{arguments:?}: {stderr}");
-        assert!(stdout.contains("antinet"), "{stdout}");
+        assert!(stdout.contains("    anet\n"), "{stdout}");
+        assert!(!stdout.contains("antinet"), "{stdout}");
         assert!(stdout.contains("anet chat <model>"), "{stdout}");
         assert!(stdout.contains('⣿'), "the mark: {stdout}");
         assert!(!stdout.contains('\u{1b}'), "{stdout:?}");

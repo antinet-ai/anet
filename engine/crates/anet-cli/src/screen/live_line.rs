@@ -27,7 +27,8 @@ pub struct LiveLine<W: Write + Send + 'static> {
 }
 
 impl<W: Write + Send + 'static> LiveLine<W> {
-    pub fn start(out: W, label: &'static str) -> io::Result<Self> {
+    /// A line that starts `indent` columns in.
+    pub fn start(out: W, label: &'static str, indent: usize) -> io::Result<Self> {
         let shared = Arc::new(Mutex::new(Shared {
             out,
             active: true,
@@ -37,7 +38,7 @@ impl<W: Write + Send + 'static> LiveLine<W> {
         let started = Instant::now();
         std::thread::Builder::new()
             .name("anet-live-line".to_string())
-            .spawn(move || draw_until_stopped(&drawing, label, started))?;
+            .spawn(move || draw_until_stopped(&drawing, label, indent, started))?;
         Ok(Self { shared })
     }
 
@@ -65,7 +66,13 @@ impl<W: Write + Send + 'static> Drop for LiveLine<W> {
     }
 }
 
-fn draw_until_stopped<W: Write>(shared: &Mutex<Shared<W>>, label: &str, started: Instant) {
+fn draw_until_stopped<W: Write>(
+    shared: &Mutex<Shared<W>>,
+    label: &str,
+    indent: usize,
+    started: Instant,
+) {
+    let margin = " ".repeat(indent);
     for frame in FRAMES.iter().cycle() {
         {
             let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -75,7 +82,7 @@ fn draw_until_stopped<W: Write>(shared: &Mutex<Shared<W>>, label: &str, started:
             let seconds = started.elapsed().as_secs();
             let drawn = write!(
                 shared.out,
-                "{ERASE_LINE}{HIDE_CURSOR}{frame} \x1b[1m{label}\x1b[0m \x1b[2m({seconds}s · Ctrl-C to stop)\x1b[0m"
+                "{ERASE_LINE}{HIDE_CURSOR}{margin}{frame} \x1b[1m{label}\x1b[0m \x1b[2m({seconds}s · Ctrl-C to stop)\x1b[0m"
             )
             .and_then(|()| shared.out.flush());
             if let Err(error) = drawn {
@@ -113,11 +120,13 @@ mod tests {
     #[test]
     fn it_draws_while_active_erases_itself_on_stop_and_writes_nothing_after() {
         let captured = Captured::default();
-        let line = LiveLine::start(captured.clone(), "Working").unwrap();
+        let line = LiveLine::start(captured.clone(), "Working", 4).unwrap();
         std::thread::sleep(Duration::from_millis(250));
         line.stop().unwrap();
         let shown = captured.text();
-        assert!(shown.contains("⠋ \x1b[1mWorking\x1b[0m \x1b[2m(0s · Ctrl-C to stop)"));
+        assert!(shown.contains(
+            "\r\x1b[2K\x1b[?25l    ⠋ \x1b[1mWorking\x1b[0m \x1b[2m(0s · Ctrl-C to stop)"
+        ));
         assert!(shown.contains(FRAMES[1]), "more than one frame: {shown:?}");
         assert!(shown.ends_with(&format!("{ERASE_LINE}{SHOW_CURSOR}")));
 
@@ -131,7 +140,7 @@ mod tests {
     #[test]
     fn a_line_dropped_without_stop_still_erases_itself() {
         let captured = Captured::default();
-        drop(LiveLine::start(captured.clone(), "Working").unwrap());
+        drop(LiveLine::start(captured.clone(), "Working", 0).unwrap());
         assert!(captured.text().ends_with(SHOW_CURSOR));
     }
 
@@ -148,7 +157,7 @@ mod tests {
 
     #[test]
     fn a_failed_draw_is_reported_by_stop() {
-        let line = LiveLine::start(Refusing, "Working").unwrap();
+        let line = LiveLine::start(Refusing, "Working", 0).unwrap();
         std::thread::sleep(Duration::from_millis(50));
         let error = line.stop().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);

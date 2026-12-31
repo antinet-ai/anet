@@ -1,7 +1,7 @@
 //! The start screen and the chat header (TCH-1, TCH-3, TCH-6): a column of
 //! text beside the Antinet mark, centred on each other.
 
-use super::terminal::printable;
+use super::terminal::{Accent, printable};
 use std::io::{self, Write};
 
 /// The small Antinet logo (`antinet-logo-small-*.svg`) rasterised to braille
@@ -30,20 +30,24 @@ const MARGIN: &str = "  ";
 const GAP: &str = "    ";
 const COMMAND_COLUMNS: usize = 20;
 const RULE: &str = "────────────────────────────────────";
-const NAME: &str = "antinet";
+/// The one name beside the mark (specs/0199, TSC-24); `anet version` gives
+/// the release.
+const NAME: &str = "anet";
+/// Between two keys of the chat header's line.
+const KEY_GAP: &str = "   ";
 
-/// What the screens say about this build and machine.
+/// What the screens say about this machine.
 pub struct ScreenFacts {
-    pub version: &'static str,
     /// "Apple M4 · 16 GB"; `None` when nothing about the machine could be read.
     pub machine: Option<String>,
 }
 
 impl ScreenFacts {
-    fn about(&self) -> String {
+    /// The machine's line, or an empty one where nothing could be read.
+    fn about(&self) -> Line {
         match &self.machine {
-            Some(machine) => format!("v{} · {machine}", self.version),
-            None => format!("v{}", self.version),
+            Some(machine) => Line::Text(machine.clone(), Tone::Dim),
+            None => Line::Blank,
         }
     }
 }
@@ -59,6 +63,8 @@ enum Line {
     Blank,
     Text(String, Tone),
     Command(&'static str, &'static str),
+    /// Keys in the accent, each before the word that says what it does.
+    Keys(&'static [(&'static str, &'static str)]),
 }
 
 const START_COMMANDS: [(&str, &str); 5] = [
@@ -74,11 +80,12 @@ const END_OF_INPUT: &str = "end the chat (Ctrl-D)";
 #[cfg(windows)]
 const END_OF_INPUT: &str = "end the chat (Ctrl-Z, Enter)";
 
-const CHAT_COMMANDS: [(&str, &str); 4] = [
-    ("/help", "every command"),
-    ("/clear", "start over"),
-    ("/system <text>", "set the system prompt"),
-    ("/bye", END_OF_INPUT),
+/// The chat header's one line of keys (specs/0199, TSC-24); `/help` lists
+/// every command.
+const CHAT_KEYS: [(&str, &str); 3] = [
+    ("/help", "commands"),
+    ("/raw", "the answer as sent"),
+    ("Ctrl-C", "stop"),
 ];
 
 /// The screen of a bare `anet` and of `anet help` (TCH-1).
@@ -91,7 +98,7 @@ pub fn write_start_screen(
     let mut lines = vec![
         Line::Blank,
         Line::Text(NAME.to_string(), Tone::Bold),
-        Line::Text(facts.about(), Tone::Dim),
+        facts.about(),
         Line::Blank,
         Line::Text(RULE.to_string(), Tone::Dim),
         Line::Text("Get started".to_string(), Tone::Bold),
@@ -101,7 +108,7 @@ pub fn write_start_screen(
     lines.push(Line::Blank);
     lines.push(Line::Command("anet help <command>", "how one is used"));
     lines.push(Line::Command("anet help --all", "every command"));
-    write_beside_mark(out, &lines, columns, styled)
+    write_beside_mark(out, &lines, columns, styled, Accent::Bold)
 }
 
 const PROMPT_COMMANDS: [(&str, &str); 4] = [
@@ -122,7 +129,7 @@ pub fn write_prompt_screen(
     let mut lines = vec![
         Line::Blank,
         Line::Text(NAME.to_string(), Tone::Bold),
-        Line::Text(facts.about(), Tone::Dim),
+        facts.about(),
         Line::Blank,
         Line::Text(RULE.to_string(), Tone::Dim),
         Line::Text("Get started".to_string(), Tone::Bold),
@@ -132,32 +139,30 @@ pub fn write_prompt_screen(
     lines.push(Line::Blank);
     lines.push(Line::Command("Ctrl-C", "stop a reply"));
     lines.push(Line::Command("/bye", END_OF_INPUT));
-    write_beside_mark(out, &lines, columns, styled)
+    write_beside_mark(out, &lines, columns, styled, Accent::Bold)
 }
 
-/// The top of a conversation (TCH-6): the start screen's layout with the
-/// model's name and the chat's commands.
+/// The top of a conversation (TCH-6; specs/0199, TSC-24): the name and the
+/// model beside the mark, and one line that names the chat's keys.
 pub fn write_chat_header(
     out: &mut impl Write,
-    facts: &ScreenFacts,
     model: &str,
     columns: Option<usize>,
     styled: bool,
+    accent: Accent,
 ) -> io::Result<()> {
     let model = fit_to_text_column(&printable(model), columns);
-    let mut lines = vec![
+    let lines = [
+        Line::Blank,
         Line::Blank,
         Line::Text(NAME.to_string(), Tone::Bold),
         Line::Text(model, Tone::Plain),
-        Line::Text(facts.about(), Tone::Dim),
-        Line::Text(RULE.to_string(), Tone::Dim),
-        Line::Text("Commands".to_string(), Tone::Bold),
         Line::Blank,
+        Line::Keys(&CHAT_KEYS),
     ];
-    lines.extend(CHAT_COMMANDS.map(|(command, note)| Line::Command(command, note)));
-    lines.push(Line::Blank);
-    lines.push(Line::Command("Ctrl-C", "stop a reply"));
-    write_beside_mark(out, &lines, columns, styled)
+    write_beside_mark(out, &lines, columns, styled, accent)?;
+    out.write_all(b"\n")?;
+    out.flush()
 }
 
 /// A terminal of unknown width (a pipe, a file) gets the mark: the layout is
@@ -191,9 +196,16 @@ fn write_beside_mark(
     lines: &[Line],
     columns: Option<usize>,
     styled: bool,
+    accent: Accent,
 ) -> io::Result<()> {
     let with_mark = shows_mark(columns);
-    for (index, line) in lines.iter().enumerate() {
+    let rows = if with_mark {
+        lines.len().max(MARK_TOP + MARK.len())
+    } else {
+        lines.len()
+    };
+    for index in 0..rows {
+        let line = lines.get(index).unwrap_or(&Line::Blank);
         let mark_row = index
             .checked_sub(MARK_TOP)
             .and_then(|row| MARK.get(row))
@@ -207,14 +219,14 @@ fn write_beside_mark(
             (_, _, false) => String::new(),
         };
         out.write_all(prefix.as_bytes())?;
-        write_text(out, line, styled)?;
+        write_text(out, line, styled, accent)?;
         out.write_all(b"\n")?;
     }
     out.write_all(b"\n")?;
     out.flush()
 }
 
-fn write_text(out: &mut impl Write, line: &Line, styled: bool) -> io::Result<()> {
+fn write_text(out: &mut impl Write, line: &Line, styled: bool, accent: Accent) -> io::Result<()> {
     match line {
         Line::Blank => Ok(()),
         Line::Text(text, tone) => paint(out, *tone, text, styled),
@@ -227,11 +239,24 @@ fn write_text(out: &mut impl Write, line: &Line, styled: bool) -> io::Result<()>
             )?;
             paint(out, Tone::Dim, note, styled)
         }
+        Line::Keys(keys) => {
+            for (index, (key, word)) in keys.iter().enumerate() {
+                if index > 0 {
+                    out.write_all(KEY_GAP.as_bytes())?;
+                }
+                if styled {
+                    write!(out, "{}{key}\x1b[0m {word}", accent.escape())?;
+                } else {
+                    write!(out, "{key} {word}")?;
+                }
+            }
+            Ok(())
+        }
     }
 }
 
-/// Bold and dim only: no colour of its own, so the terminal draws the text
-/// and the mark in its theme's foreground (TCH-2).
+/// Bold and dim: the text and the mark stand in the terminal's own text
+/// colour (TCH-2), and only a key of the chat header takes the accent.
 fn paint(out: &mut impl Write, tone: Tone, text: &str, styled: bool) -> io::Result<()> {
     let start = match (styled, tone) {
         (false, _) | (true, Tone::Plain) => "",
@@ -252,7 +277,6 @@ mod tests {
 
     fn facts() -> ScreenFacts {
         ScreenFacts {
-            version: "1.2.3",
             machine: Some("Apple M4 · 16 GB".to_string()),
         }
     }
@@ -265,7 +289,7 @@ mod tests {
 
     fn header(model: &str, columns: Option<usize>, styled: bool) -> String {
         let mut out = Vec::new();
-        write_chat_header(&mut out, &facts(), model, columns, styled).unwrap();
+        write_chat_header(&mut out, model, columns, styled, Accent::Orange).unwrap();
         String::from_utf8(out).unwrap()
     }
 
@@ -281,12 +305,14 @@ mod tests {
         let screen = start(Some(100), false);
         assert!(!screen.contains('\x1b'), "{screen}");
         let lines: Vec<&str> = screen.lines().collect();
-        assert_eq!(lines[1], format!("  {}    antinet", MARK[0]));
-        assert_eq!(
-            lines[2],
-            format!("  {}    v1.2.3 · Apple M4 · 16 GB", MARK[1])
-        );
+        assert_eq!(lines[1], format!("  {}    anet", MARK[0]));
+        assert_eq!(lines[2], format!("  {}    Apple M4 · 16 GB", MARK[1]));
         assert_eq!(lines[3], format!("  {}", MARK[2].trim_end()));
+        assert!(!screen.contains("antinet"), "{screen}");
+        assert!(
+            !screen.contains(env!("CARGO_PKG_VERSION")),
+            "the release is not on the screen: {screen}"
+        );
         for (command, note) in START_COMMANDS {
             assert!(
                 screen.contains(&format!("  {command:<20}{note}")),
@@ -303,15 +329,26 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_that_cannot_be_read_leaves_its_line_empty() {
+        let mut out = Vec::new();
+        write_start_screen(&mut out, &ScreenFacts { machine: None }, Some(100), false).unwrap();
+        let screen = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = screen.lines().collect();
+        assert_eq!(lines[1], format!("  {}    anet", MARK[0]));
+        assert_eq!(lines[2], format!("  {}", MARK[1].trim_end()));
+    }
+
+    #[test]
     fn a_narrow_terminal_drops_the_mark_and_keeps_every_word() {
         let screen = start(Some(50), false);
         for row in MARK {
             assert!(!screen.contains(row.trim()), "{screen}");
         }
-        assert!(screen.contains("\n  antinet\n"), "{screen}");
+        assert!(screen.contains("\n  anet\n"), "{screen}");
         assert!(screen.contains("\n    anet chat <model>   chat in the terminal\n"));
         let narrow = header("test-model", Some(50), false);
-        assert!(narrow.contains("\n  test-model\n"), "{narrow}");
+        assert!(narrow.contains("\n  anet\n  test-model\n"), "{narrow}");
+        assert!(narrow.contains("/raw the answer as sent"), "{narrow}");
     }
 
     #[test]
@@ -322,8 +359,8 @@ mod tests {
     #[test]
     fn styling_is_bold_and_dim_only_and_the_mark_has_no_escape_of_its_own() {
         let screen = start(Some(100), true);
-        assert!(screen.contains(&format!("{}    \x1b[1mantinet\x1b[0m", MARK[0])));
-        assert!(screen.contains("\x1b[2mv1.2.3 · Apple M4 · 16 GB\x1b[0m"));
+        assert!(screen.contains(&format!("{}    \x1b[1manet\x1b[0m", MARK[0])));
+        assert!(screen.contains("\x1b[2mApple M4 · 16 GB\x1b[0m"));
         for row in MARK {
             assert!(screen.contains(row.trim_end()));
         }
@@ -336,23 +373,48 @@ mod tests {
         }
     }
 
+    /// specs/0199, TSC-24.
     #[test]
-    fn the_chat_header_names_the_model_and_every_chat_command() {
+    fn the_chat_header_names_the_model_and_its_keys_in_one_line() {
         let screen = header("qwen3-0.6b", Some(100), false);
-        assert!(
-            screen.contains(&format!("{}    qwen3-0.6b\n", MARK[1])),
-            "{screen}"
+        let lines: Vec<&str> = screen.lines().collect();
+        assert_eq!(lines[0], "");
+        assert_eq!(lines[1], format!("  {}", MARK[0].trim_end()));
+        assert_eq!(lines[2], format!("  {}    anet", MARK[1]));
+        assert_eq!(lines[3], format!("  {}    qwen3-0.6b", MARK[2]));
+        assert_eq!(
+            lines[5],
+            format!(
+                "  {}    /help commands   /raw the answer as sent   Ctrl-C stop",
+                MARK[4]
+            )
         );
-        for (command, note) in CHAT_COMMANDS {
-            assert!(
-                screen.contains(&format!("  {command:<20}{note}")),
-                "{screen}"
-            );
+        assert_eq!(lines[11], format!("  {}", MARK[10].trim_end()));
+        assert_eq!(&lines[12..], ["", ""], "two empty lines above the prompt");
+        assert!(!screen.contains(RULE), "{screen}");
+        assert!(!screen.contains(env!("CARGO_PKG_VERSION")), "{screen}");
+    }
+
+    #[test]
+    fn the_keys_of_the_chat_header_are_in_the_accent_and_no_mark_cell_is_coloured() {
+        let screen = header("qwen3:4b", Some(100), true);
+        assert!(
+            screen.contains(
+                "\x1b[38;5;166m/help\x1b[0m commands   \x1b[38;5;166m/raw\x1b[0m the answer as sent   \x1b[38;5;166mCtrl-C\x1b[0m stop"
+            ),
+            "{screen:?}"
+        );
+        for row in MARK {
+            assert!(screen.contains(&format!("  {}", row.trim_end())), "{row}");
         }
+        let mut bold = Vec::new();
+        write_chat_header(&mut bold, "qwen3:4b", Some(100), true, Accent::Bold).unwrap();
+        let bold = String::from_utf8(bold).unwrap();
         assert!(
-            screen.contains("Ctrl-C              stop a reply"),
-            "{screen}"
+            bold.contains("\x1b[1m/raw\x1b[0m the answer as sent"),
+            "{bold:?}"
         );
+        assert!(!bold.contains("38;5"), "{bold:?}");
     }
 
     #[test]
@@ -361,7 +423,7 @@ mod tests {
         write_prompt_screen(&mut out, &facts(), Some(100), false).unwrap();
         let screen = String::from_utf8(out).unwrap();
         assert!(
-            screen.contains(&format!("{}    antinet\n", MARK[0])),
+            screen.contains(&format!("{}    anet\n", MARK[0])),
             "{screen}"
         );
         for (command, note) in PROMPT_COMMANDS {
@@ -385,7 +447,7 @@ mod tests {
 
         let long = "a".repeat(200);
         let screen = header(&long, Some(80), false);
-        let line = screen.lines().nth(2).unwrap();
+        let line = screen.lines().nth(3).unwrap();
         assert_eq!(line.chars().count(), 80, "{line}");
         assert!(line.ends_with('…'));
     }

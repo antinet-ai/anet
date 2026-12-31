@@ -40,6 +40,47 @@ impl Output {
     }
 }
 
+/// How the one accent colour of the screen and the chat is drawn (specs/0199,
+/// TSC-6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accent {
+    /// Colour 166 of the 256 that terminals share.
+    Orange,
+    /// A terminal that does not announce 256 colours: bold, in its own text
+    /// colour.
+    Bold,
+}
+
+impl Accent {
+    /// The escape that turns the accent on over plain text.
+    pub fn escape(self) -> &'static str {
+        match self {
+            Self::Orange => "\x1b[38;5;166m",
+            Self::Bold => "\x1b[1m",
+        }
+    }
+
+    pub fn of_environment() -> Self {
+        accent_for(
+            std::env::var_os("COLORTERM").as_deref(),
+            std::env::var_os("TERM").as_deref(),
+        )
+    }
+}
+
+/// A terminal announces 256 colours in `TERM` ("xterm-256color",
+/// "xterm-direct") or by setting `COLORTERM`.
+pub fn accent_for(colorterm: Option<&OsStr>, term: Option<&OsStr>) -> Accent {
+    let announced_by_term = term
+        .and_then(OsStr::to_str)
+        .is_some_and(|term| term.contains("256color") || term.contains("direct"));
+    if announced_by_term || colorterm.is_some_and(|value| !value.is_empty()) {
+        Accent::Orange
+    } else {
+        Accent::Bold
+    }
+}
+
 /// No escapes for a pipe or a file, under `NO_COLOR` (any non-empty value,
 /// per no-color.org) or on a `dumb` terminal.
 pub fn styling_allowed(terminal: bool, no_color: Option<&OsStr>, term: Option<&OsStr>) -> bool {
@@ -204,6 +245,20 @@ mod tests {
             styling_allowed(true, Some(OsStr::new("")), None),
             "an empty NO_COLOR asks for nothing"
         );
+    }
+
+    #[test]
+    fn the_accent_is_orange_only_where_256_colours_are_announced() {
+        let accent = |colorterm: Option<&str>, term: Option<&str>| {
+            accent_for(colorterm.map(OsStr::new), term.map(OsStr::new))
+        };
+        assert_eq!(accent(None, Some("xterm-256color")), Accent::Orange);
+        assert_eq!(accent(None, Some("tmux-256color")), Accent::Orange);
+        assert_eq!(accent(None, Some("xterm-direct")), Accent::Orange);
+        assert_eq!(accent(Some("truecolor"), Some("alacritty")), Accent::Orange);
+        assert_eq!(accent(None, Some("xterm")), Accent::Bold);
+        assert_eq!(accent(Some(""), Some("linux")), Accent::Bold);
+        assert_eq!(accent(None, None), Accent::Bold);
     }
 
     #[test]

@@ -4,12 +4,13 @@
 
 use super::commands::{self, ModelChoice};
 use super::conversation::Conversation;
+use super::formatted::{RESET, Style, escape_for};
 use super::input::{self, TerminalInput, TypedLine};
 use super::interrupts::Interrupts;
 use super::line::{self, Command};
 use super::turn::keeps_the_connection;
 use super::{dim, stdout_error, terminal_error, write_out};
-use crate::screen::{self, Output, ScreenFacts};
+use crate::screen::{self, Accent, Output, ScreenFacts};
 use crate::service_control::ensure_site;
 use crate::{CliError, Options, connect, pull};
 use antinet::Client;
@@ -43,41 +44,59 @@ pub(super) struct Session<'options> {
     /// TWI-1). A bare `anet` does that only when a message or a command
     /// first needs the service, so its screen never waits (TCH-22).
     pub(super) site_ready: bool,
+    /// The last answer as the service sent it, for `/raw` (specs/0199,
+    /// TSC-31); a stopped answer as far as it came.
+    pub(super) last_answer: Option<String>,
 }
 
 impl Session<'_> {
     pub(super) async fn converse(&mut self, opening: Opening) -> Result<(), CliError> {
-        let facts = ScreenFacts {
-            version: env!("CARGO_PKG_VERSION"),
-            machine: screen::machine_line(),
-        };
+        let accent = Accent::of_environment();
         let columns = self.output.terminal.then(screen::stdout_columns).flatten();
         let mut stdout = std::io::stdout().lock();
         let opened = match (&opening, &self.model) {
             (Opening::Chat, Some(model)) => {
-                screen::write_chat_header(&mut stdout, &facts, model, columns, self.output.styled)
+                screen::write_chat_header(&mut stdout, model, columns, self.output.styled, accent)
             }
-            _ => screen::write_prompt_screen(&mut stdout, &facts, columns, self.output.styled),
+            _ => {
+                let facts = ScreenFacts {
+                    machine: screen::machine_line(),
+                };
+                screen::write_prompt_screen(&mut stdout, &facts, columns, self.output.styled)
+            }
         };
         opened.map_err(stdout_error)?;
         drop(stdout);
         let mut input = TerminalInput::start().map_err(terminal_error("read"))?;
+        // The mark in the accent, then bold left on: the terminal itself
+        // echoes what is typed, so the message stands in bold (TSC-25).
         let prompt = if self.output.styled {
-            "\x1b[1m›\x1b[0m "
+            let mark = escape_for(
+                Style {
+                    bold: true,
+                    accent: true,
+                    ..Style::PLAIN
+                },
+                accent,
+            );
+            let bold = escape_for(Style::BOLD, accent);
+            format!("  {mark}›{RESET} {bold}")
         } else {
-            "› "
+            "  › ".to_string()
         };
+        let end_of_typing = if self.output.styled { RESET } else { "" };
         loop {
-            write_out(prompt)?;
+            write_out(&prompt)?;
             let typed = tokio::select! {
                 biased;
                 interrupted = self.interrupts.next() => {
                     interrupted.map_err(terminal_error("listen for Ctrl-C on"))?;
-                    write_out(&format!("\n{}\n", line::how_to_end()))?;
+                    write_out(&format!("{end_of_typing}\n{}\n", line::how_to_end()))?;
                     continue;
                 }
                 typed = input.next_line() => typed.map_err(terminal_error("read"))?,
             };
+            write_out(end_of_typing)?;
             let text = match typed {
                 TypedLine::Ended => return write_out("\n"),
                 TypedLine::TooLong => {
@@ -97,7 +116,14 @@ impl Session<'_> {
                 Command::Empty => {}
                 Command::Bye => return Ok(()),
                 Command::Help => write_out(&line::help_text())?,
+                Command::Raw => match &self.last_answer {
+                    Some(answer) => {
+                        write_out(&format!("{}\n", screen::printable(answer).trim_end()))?
+                    }
+                    None => write_out("No answer yet.\n")?,
+                },
                 Command::Clear => {
+                    self.last_answer = None;
                     self.conversation.clear();
                     write_out("Conversation cleared.\n")?;
                 }

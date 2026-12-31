@@ -5,6 +5,7 @@
 
 pub(crate) mod commands;
 mod conversation;
+pub(crate) mod formatted;
 mod input;
 mod interrupts;
 mod line;
@@ -91,6 +92,7 @@ pub async fn chat(arguments: &[String]) -> Result<(), CliError> {
         interrupts,
         output: Output::of_stdout(),
         site_ready: true,
+        last_answer: None,
     };
     match asking {
         Asking::Prompt(message) | Asking::Piped(message) => {
@@ -115,6 +117,7 @@ pub async fn prompt() -> Result<(), CliError> {
         interrupts,
         output: Output::of_stdout(),
         site_ready: false,
+        last_answer: None,
     };
     session.converse(Opening::Prompt).await
 }
@@ -125,7 +128,10 @@ async fn one_message(
     model: &str,
     message: &str,
 ) -> Result<(), CliError> {
-    match session.ask(model, message).await? {
+    match session
+        .ask(model, message, printer::INDENT_OF_ONE_ANSWER)
+        .await?
+    {
         Reply::Finished {
             answer,
             cut,

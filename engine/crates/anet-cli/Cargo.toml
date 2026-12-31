@@ -45,6 +45,7 @@ tokio = { version = "1.43.0", features = ["rt-multi-thread", "net", "macros", "s
 tracing-subscriber = "0.3.19"
 unicode-width = "0.2.3"
 zeroize = "1.8.1"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.186"

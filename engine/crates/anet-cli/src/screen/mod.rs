@@ -13,5 +13,5 @@ pub use live_line::LiveLine;
 pub use machine::machine_line;
 pub use progress::DownloadProgress;
 pub use terminal::{
-    Output, TerminalSize, forget_typed_ahead, printable, stdout_columns, stdout_size,
+    Accent, Output, TerminalSize, forget_typed_ahead, printable, stdout_columns, stdout_size,
 };
