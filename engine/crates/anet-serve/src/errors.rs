@@ -201,6 +201,14 @@ pub enum ServeError {
     #[error("A request made with the session cookie must carry x-anet-request: 1")]
     CrossSiteRequest,
     #[error(
+        "this address serves models only; settings, stored models, records and figures are reached with the `anet` command or an antinet library, over the site's own socket"
+    )]
+    OnlyModelsOnLocalAddress,
+    #[error(
+        "whether apps read the site's connections is set on the machine that runs the service, with `anet connections --for-apps`"
+    )]
+    AppsSettingOverNetwork,
+    #[error(
         "People and programs are managed on the machine that runs the service, with `anet person` and `anet program`"
     )]
     AccountsOverNetwork,
@@ -326,6 +334,8 @@ impl ServeError {
             | ServeError::Records(RecordsError::Access(AccessError::Refused { .. }))
             | ServeError::StopNotOffered
             | ServeError::CrossSiteRequest
+            | ServeError::OnlyModelsOnLocalAddress
+            | ServeError::AppsSettingOverNetwork
             | ServeError::AccountsOverNetwork
             | ServeError::ConnectionsOverNetwork
             | ServeError::ChangesOverPort
@@ -595,6 +605,8 @@ impl ServeError {
             ServeError::NetworkConfig(_) => "network_config",
             ServeError::ConsoleUnknown => "unknown_console_file",
             ServeError::CrossSiteRequest => "cross_site_request",
+            ServeError::OnlyModelsOnLocalAddress => "only_models_on_local_address",
+            ServeError::AppsSettingOverNetwork => "apps_setting_over_network",
             ServeError::TypedNotConfigured => "typed_not_configured",
             ServeError::TypedBundle(_) => "typed_bundle",
             ServeError::TypedImportRefused(_) => "typed_import_refused",

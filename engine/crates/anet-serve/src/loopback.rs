@@ -18,6 +18,13 @@ pub const LOOPBACK_ADDRESS: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST
 /// Where this listener's connection ids start (see `Accepting::new`).
 pub const FIRST_CONNECTION_ID: u64 = 1 << 62;
 
+/// The address for local apps and whether this service holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AppsAddress {
+    pub address: SocketAddrV4,
+    pub is_open: bool,
+}
+
 pub struct LoopbackListener {
     inner: tokio::net::TcpListener,
     local: SocketAddr,
@@ -226,7 +233,28 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+#[cfg(target_os = "macos")]
+mod platform {
+    use crate::macos_tcp_table::{owner_in_table, read_table};
+    use anet_trust::PeerAccount;
+    use std::net::SocketAddrV4;
+
+    pub(super) fn connection_owner(
+        remote: SocketAddrV4,
+        local: SocketAddrV4,
+    ) -> std::io::Result<PeerAccount> {
+        owner_in_table(&read_table()?, remote, local)
+            .map(|uid| PeerAccount::Unix { uid })
+            .map_err(std::io::Error::other)
+    }
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+)))]
 mod platform {
     use anet_trust::PeerAccount;
     use std::net::SocketAddrV4;
@@ -237,13 +265,18 @@ mod platform {
     ) -> std::io::Result<PeerAccount> {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "the loopback listener names a connection's account on Linux and Windows only",
+            "the loopback listener names a connection's account on Linux, macOS and Windows only",
         ))
     }
 }
 
 /// Whether the loopback listener can name its callers' accounts here.
-pub const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "android", windows));
+pub const SUPPORTED: bool = cfg!(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+));
 
 /// Whether a request on the loopback listener is one a local program sent:
 /// it names a loopback host, and comes from no web page other than a local

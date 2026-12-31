@@ -97,6 +97,15 @@ impl Site {
 
     /// The site's service before it listens, for a test that adds to it.
     pub fn service(&self, local_api: Option<SocketAddrV4>, answers: Vec<Vec<Written>>) -> Service {
+        let engine = ScriptedEngine::new(None, 4096, answers);
+        self.service_on(engine, local_api)
+    }
+
+    pub fn service_on(
+        &self,
+        engine: Arc<ScriptedEngine>,
+        local_api: Option<SocketAddrV4>,
+    ) -> Service {
         let [store_root, access_directory, security_log_directory, _] = self.folders.clone();
         let config = ServeConfig {
             listener_path: self.socket_path.clone(),
@@ -122,7 +131,6 @@ impl Site {
             board_port: None,
             release: None,
         };
-        let engine = ScriptedEngine::new(None, 4096, answers);
         engine.completes_text(TextCompletionFacts {
             infill: Err(CannotFillIn::MarksMissing),
             is_completion_only: false,

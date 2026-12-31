@@ -4,7 +4,7 @@
 //! other change. `GET /v1/models/{name}/limits/{context_tokens}` says what
 //! a context would take of the site's memory (CDA-13).
 
-use super::{ApiError, AppState, parse_body};
+use super::{ApiError, AppState, parse_body, store_model_name};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use anet_trust::{Action, ModelLimits, Session};
@@ -39,6 +39,7 @@ pub(super) async fn judge(
     Path((name, context_tokens)): Path<(String, u32)>,
     headers: HeaderMap,
 ) -> Result<Json<Judged>, ApiError> {
+    let name = store_model_name(&name);
     let session = state.authenticate(&connection, &headers)?;
     let engine = Arc::clone(&state.engine);
     let info =
@@ -61,6 +62,7 @@ pub(super) async fn set(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<ChangedLimits>, ApiError> {
+    let name = store_model_name(&name);
     let session = state.authorized_session(&connection, &headers, Action::ChangeSettings)?;
     let limits: ModelLimits = parse_body(&body, &state.settings())?;
     let listed = state
@@ -79,6 +81,7 @@ pub(super) async fn reset(
     Path(name): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<ChangedLimits>, ApiError> {
+    let name = store_model_name(&name);
     let session = state.authenticate(&connection, &headers)?;
     change(&state, &connection, &session, name, None)
 }

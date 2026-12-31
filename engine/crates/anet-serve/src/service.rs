@@ -515,6 +515,12 @@ struct Endpoints {
     max_network_connections: usize,
 }
 
+fn note_apps_address(state: &AppState, address: std::net::SocketAddrV4, is_open: bool) {
+    state
+        .apps_address
+        .get_or_init(|| crate::loopback::AppsAddress { address, is_open });
+}
+
 /// Starts what the service runs beside its local listener, noting each part
 /// in `running` as it starts, and serves until the stop signal. A failure
 /// at any step returns at once; the caller's teardown stops what `running`
@@ -598,6 +604,7 @@ async fn serve_until_stopped(
         match crate::loopback::LoopbackListener::bind(address, accepting).await {
             Ok(loopback) => {
                 tracing::info!(address = %loopback.address(), "the local API listens on loopback");
+                note_apps_address(state, address, true);
                 let loopback_app = app.clone();
                 running.local_listener = Some(tokio::spawn(
                     axum::serve(
@@ -612,6 +619,7 @@ async fn serve_until_stopped(
             // port: the site still serves on its socket, and says why the
             // apps that expect the port do not reach it.
             Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                note_apps_address(state, address, false);
                 tracing::warn!(
                     %address,
                     "the local API is off: another program listens on {address}; stop it and restart anet"

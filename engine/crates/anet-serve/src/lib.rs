@@ -25,6 +25,8 @@ pub mod listener;
 pub mod lm_worker;
 mod load_plan;
 pub mod loopback;
+#[cfg(any(target_os = "macos", test, fuzzing))]
+pub mod macos_tcp_table;
 pub mod measuring;
 pub mod metrics;
 pub mod npu_card;

@@ -65,7 +65,7 @@ A model stays loaded for two hours after its last request (`serve.keep_alive_sec
 
 How much a model can read at once, its context, follows the model and the machine. A chat model gets the longest of 8,192, 12,288, 16,384, 24,576, 32,768, 49,152 and 65,536 tokens (on a graphics card also 98,304 and 131,072) that it was trained for and that leaves a quarter of the engine's memory for other models. An answer may take half of the context, up to 32,768 tokens. Where models in use hold the memory, the model gets a shorter context for that load instead of being refused. An embedding model, a reranker or a completion model gets 8,192 tokens where that is cheap. `anet show <model>` says what a model is served with, and the listing says whether that follows the machine (`context_follows_the_machine`).
 
-A site sets its own figures with `PUT /v1/settings`: `serve.context_tokens` and `serve.max_response_tokens` for every model, `PUT /v1/models/{name}/limits` for one. 4,096 and 2,048, the figures on a new site, mean that nobody chose; `serve.exact_limits` makes the service take those two as they are as well. `--memory-mib` on `anet serve` bounds all of it. The model that explains a site's decisions, and models on accelerator cards and in the Intel and AMD language workers, keep 4,096 and 2,048.
+A site sets its own figures with `PUT /v1/settings`, which a personal site takes over its own socket (`curl --unix-socket <site folder>/anet.sock http://anet/v1/settings`): `serve.context_tokens` and `serve.max_response_tokens` for every model, `PUT /v1/models/{name}/limits` for one. 4,096 and 2,048, the figures on a new site, mean that nobody chose; `serve.exact_limits` makes the service take those two as they are as well. `--memory-mib` on `anet serve` bounds all of it. The model that explains a site's decisions, and models on accelerator cards and in the Intel and AMD language workers, keep 4,096 and 2,048.
 
 | On a new site | Limit | Setting |
 |---|---|---|
@@ -96,7 +96,7 @@ A model that was trained to call tools is given them, and is read, in its own fo
 
 ## Connections
 
-`anet connect ~/Documents/notes` lets a model answer from the text files in a folder, and `anet connect shop.db` from a SQLite database. After that, ask as you always do, with `anet run` or from any app: the model looks things up itself while it answers, and the app needs no change.
+`anet connect ~/Documents/notes` lets a model answer from the text files in a folder, and `anet connect shop.db` from a SQLite database. After that, ask as you always do, with `anet run` or from a program that uses an [antinet library](sdks.md): the model looks things up itself while it answers, and the program needs no change. `anet connections --for-apps on` does the same for the apps at `http://127.0.0.1:11434`. It is off on a new site, because a program in a sandbox or a container counts as yours at that address and could then ask about those files too.
 
 ```
 $ anet connect ~/Documents/notes
@@ -205,7 +205,7 @@ A reranker is a GGUF model with role `reranking`. `anet import` and `anet pull` 
 
 ## Metrics
 
-`GET /metrics` answers in the Prometheus text format, so any Prometheus-compatible scraper reads it with no exporter. It needs the same permission as `GET /v1/status` (`ReadModels`), so a scraper on another machine connects through the network listener with a program certificate, and one on the same machine of a personal site reads the loopback port as the owner:
+`GET /metrics` answers in the Prometheus text format, so any Prometheus-compatible scraper reads it with no exporter. It needs the same permission as `GET /v1/status` (`ReadModels`), so a scraper on another machine connects through the network listener with a program certificate:
 
 ```yaml
 scrape_configs:
@@ -214,6 +214,8 @@ scrape_configs:
     tls_config: { ca_file: site-ca.pem, cert_file: scraper.pem, key_file: scraper-key.pem }
     static_configs: [{ targets: ["anet-host:8443"] }]
 ```
+
+On a personal site the owner reads them over the site's socket, `curl --unix-socket <site folder>/anet.sock http://anet/metrics`; the address for apps does not answer them.
 
 | Metric | Type | Labels |
 |---|---|---|
@@ -271,9 +273,9 @@ A larger model is often published in several GGUF files named `<model>-00001-of-
 
 The quantisation in a hub reference is the end of the model's file name, such as `Q4_K_M` or `UD-Q4_K_XL`, or of the name of the folder it lies in; without one, `Q4_K_M` is taken, or the repository's only model. Where several files have one quantisation the pull is refused and names them, and the whole name of the file or folder picks one: `hf.co/<owner>/<repository>:<file name without .gguf>`. Draft models and importance matrices published beside a model are pulled only that way, or from a repository made for drafts.
 
-On Linux and Windows a personal site also answers apps built for a local model service on `127.0.0.1:11434`: `/api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/api/tags`, `/api/show`, `/api/ps`, `/api/delete` and `/api/version`, translated into the engine's own routes and bounds. The kernel's table of connections names each caller's account, so no key is sent, and a request naming another host, or coming from a web page of another site, is refused with 403. A request option the engine does not apply is refused by name, while `num_ctx`, `num_batch`, `num_gpu`, `main_gpu`, `num_thread`, `use_mmap`, `use_mlock`, `low_vram` and `numa` are accepted without effect, since the site's budget sets them for every caller.
+A personal site also answers apps built for a local model service on `127.0.0.1:11434`: `/api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/api/tags`, `/api/show`, `/api/ps` and `/api/version`, and the `/v1` routes that chat, complete, embed, rank and list models, translated into the engine's own routes and bounds. The kernel's table of connections names each caller's account, so no key is sent, and a request naming another host, or coming from a web page of another site, is refused with 403. Every other route, such as the settings, the stored models, the records and `/metrics`, is refused there with `only_models_on_local_address`, because the kernel names the owner's account for a program in a sandbox or a container as well. A model answers to its catalog name with the colon on every route, `qwen3:4b` for `qwen3-4b`. A request option the engine does not apply is refused by name, while `num_ctx`, `num_batch`, `num_gpu`, `main_gpu`, `num_thread`, `use_mmap`, `use_mlock`, `low_vram` and `numa` are accepted without effect, since the site's budget sets them for every caller.
 
-`anet editor` opens one more address on a personal site, `http://127.0.0.1:11435` or the port `--port` names, on every system, for programs that send an API key. It prints the address and, the first time, a key; the site keeps only the key's SHA-256. The address answers `/v1/completions`, `/v1/models`, `/api/tags`, `/api/show` and the completions of `/api/generate` to requests that carry the key as a bearer token and come from this machine under the address's own name, and on Linux and Windows also from the owner's computer account. It prints what to enter in Continue, Zed, Tabby, Twinny, minuet and llama.vscode for the model you name, or for the one in the store that completes code. It stays on when the service starts again, `anet editor --new-key` replaces the key and `anet editor --off` closes the address, both at once for open connections too. The security log records each of these, and refused requests as one count a minute.
+`anet editor` opens one more address on a personal site, `http://127.0.0.1:11435` or the port `--port` names, on every system, for programs that send an API key. It prints the address and, the first time, a key; the site keeps only the key's SHA-256. The address answers `/v1/completions`, `/v1/models`, `/api/tags`, `/api/show` and the completions of `/api/generate` to requests that carry the key as a bearer token and come from this machine under the address's own name and from the owner's computer account. It prints what to enter in Continue, Zed, Tabby, Twinny, minuet and llama.vscode for the model you name, or for the one in the store that completes code. It stays on when the service starts again, `anet editor --new-key` replaces the key and `anet editor --off` closes the address, both at once for open connections too. The security log records each of these, and refused requests as one count a minute.
 
 ## Thinking budget
 

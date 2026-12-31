@@ -106,7 +106,7 @@ async fn a_program_with_a_socket_for_both_versions_of_ip_is_known_by_its_account
     running.stop().await;
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn models_over_ipv6_socket(port: u16, credential: &str) -> String {
     use std::io::{Read, Write};
     let mapped = Ipv4Addr::LOCALHOST.to_ipv6_mapped();

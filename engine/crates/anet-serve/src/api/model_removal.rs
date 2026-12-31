@@ -4,7 +4,7 @@
 
 use super::bundles::bundles_in_use;
 use super::types::{RemovedModel, RemovedVersion};
-use super::{ApiError, AppState, import_blocking};
+use super::{ApiError, AppState, import_blocking, store_model_name};
 use crate::engine::{UnloadReason, model_name};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
@@ -34,6 +34,7 @@ pub(super) async fn remove_model(
     headers: &HeaderMap,
     name: String,
 ) -> Result<RemovedModel, ServeError> {
+    let name = store_model_name(&name);
     let session = state.authorized_session(connection, headers, Action::ImportBundle)?;
     let import_hold = state.hold_model_import()?;
     let state_for_removal = state.clone();

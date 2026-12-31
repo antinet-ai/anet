@@ -26,6 +26,7 @@ pub mod generated_mark;
 mod in_flight;
 mod left_out;
 mod local;
+mod local_address;
 mod long_conversation;
 mod media_room;
 pub use local::store_model_name;
@@ -56,7 +57,7 @@ pub mod types;
 use crate::decisions::Tasks;
 use crate::engine::{CompletionHandle, Engine, UnloadReason};
 use crate::errors::ServeError;
-use crate::peer::ConnectionInfo;
+use crate::peer::{ConnectionInfo, Entry};
 use crate::process::ServiceProcess;
 use crate::scheduler::ModelQueues;
 use crate::sessions::ConnectionSessions;
@@ -114,6 +115,9 @@ pub struct AppState {
     pub(crate) process: Arc<ServiceProcess>,
     /// The address for editors, where the owner has opened it (specs/0172).
     pub(crate) editor: Arc<crate::editor::EditorPort>,
+    /// The address for local apps, once the service tried to open it
+    /// (specs/0196, LAM-6); empty on a site that has none.
+    pub(crate) apps_address: Arc<std::sync::OnceLock<crate::loopback::AppsAddress>>,
     /// One language or embedding model import at a time (specs/0067, TMF-8).
     model_import: Arc<tokio::sync::Mutex<()>>,
     /// One question at a time whether a model would fit (specs/0191).
@@ -197,6 +201,7 @@ impl AppState {
             typed,
             process: Arc::default(),
             editor: Arc::default(),
+            apps_address: Arc::default(),
             model_import: Arc::new(tokio::sync::Mutex::new(())),
             fit_question: Arc::new(tokio::sync::Mutex::new(())),
             in_flight: InFlight::default(),
@@ -220,6 +225,7 @@ impl AppState {
     /// hold a table (specs/0186, TQA-2).
     fn sources_for(
         &self,
+        connection: &ConnectionInfo,
         session: &Session,
         request: &ChatCompletionRequest,
     ) -> Result<Option<AnswerSources>, ServeError> {
@@ -235,7 +241,10 @@ impl AppState {
             Vec::new()
         };
         let sources = AnswerSources {
-            reads_connections: connections.has_usable(session)?,
+            // specs/0196, LAM-10.
+            reads_connections: (connection.entry != Entry::LocalPort
+                || self.settings().apps_read_connections)
+                && connections.has_usable(session)?,
             connections: Arc::clone(connections),
             texts,
         };
@@ -588,6 +597,9 @@ pub fn router(state: AppState) -> Router {
             state.clone(),
             console::refuse_cross_site,
         ))
+        .layer(axum::middleware::from_fn(
+            local_address::refuse_beyond_the_models,
+        ))
         .layer(axum::middleware::from_fn(local::refuse_foreign_requests))
         .layer(DefaultBodyLimit::max(
             ServeSettings::MAX_REQUEST_BYTES as usize,
@@ -784,7 +796,7 @@ async fn load_model(
     let settings = state.settings();
     let session = state.authenticate(&connection, &headers)?;
     let request: ModelRequest = parse_body(&body, &settings)?;
-    let mut info = load_blocking(&state, &session, &request.model)
+    let mut info = load_blocking(&state, &session, &store_model_name(&request.model))
         .await
         .map_err(|error| state.settle(&connection, error))?;
     // A model that was loaded already may be given other limits next time,
@@ -830,7 +842,7 @@ async fn unload_model(
     // stop (specs/0120, LCS-3), so it runs off the request threads, as a
     // load does.
     let engine = Arc::clone(&state.engine);
-    let model = request.model.clone();
+    let model = store_model_name(&request.model);
     let reason = if request.only_when_idle {
         UnloadReason::RequestedWhenIdle
     } else {
@@ -886,6 +898,11 @@ async fn status(
         background: state.process.background,
         profile: state.access.settings().profile.name(),
         editor: state.editor.status(&state.access).await,
+        apps: state.apps_address.get().map(|address| AppsStatus {
+            address: format!("http://{}", address.address),
+            open: address.is_open,
+            read_connections: state.settings().apps_read_connections,
+        }),
     }))
 }
 
@@ -1019,9 +1036,10 @@ async fn prepare_chat(
     session: &Session,
     mut request: ChatCompletionRequest,
 ) -> Result<PreparedChat, ServeError> {
+    request.model = request.model.as_deref().map(store_model_name);
     let settings = state.settings_for(request.model.as_deref());
     let sources = state
-        .sources_for(session, &request)
+        .sources_for(connection, session, &request)
         .map_err(|error| state.settle(connection, error))?;
     if let Some(sources) = &sources
         && sources.reads_connections
@@ -1155,7 +1173,7 @@ async fn without_unread_images(
     if !left_out::holds_images(&request.messages) {
         return Ok(request);
     }
-    let Some(name) = request.model.clone() else {
+    let Some(name) = request.model.as_deref().map(store_model_name) else {
         return Ok(request);
     };
     let engine = Arc::clone(&state.engine);

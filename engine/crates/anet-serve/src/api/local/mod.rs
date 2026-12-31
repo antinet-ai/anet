@@ -34,7 +34,7 @@ pub use translate::store_model_name;
 const API_VERSION: &str = "0.40.0";
 
 /// An error in the API's own shape, `{"error": "..."}`.
-pub struct LocalError(ServeError);
+pub struct LocalError(pub(super) ServeError);
 
 impl From<ServeError> for LocalError {
     fn from(error: ServeError) -> Self {

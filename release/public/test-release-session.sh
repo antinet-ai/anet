@@ -70,6 +70,25 @@ ask /v1/chat/completions '{"model":"small","max_tokens":400,"temperature":0,"mes
 echo
 jq -e '.choices[0].message.content | test("rome"; "i")' "$home/openai" >/dev/null || fail "the chat route does not name Rome"
 
+# Apps built for a local model service, which know nothing of anet
+# (specs/0196): the models, and nothing else of the owner's.
+step "the address for local apps"
+apps=http://127.0.0.1:11434
+in_home "$anet" status | grep "^apps: $apps" || fail "the status does not name the address for apps"
+curl -sS --fail-with-body --max-time 600 -H 'content-type: application/json' "$apps/v1/chat/completions" \
+    -d '{"model":"small:latest","max_tokens":400,"temperature":0,"messages":[{"role":"user","content":"What is the capital of Italy?"}]}' | tee "$home/app"
+echo
+jq -e '.choices[0].message.content | test("rome"; "i")' "$home/app" >/dev/null || fail "an app's chat does not name Rome"
+code_of() { "$@" -s -o /dev/null -w '%{http_code}' --max-time 20 || true; }
+for path in v1/settings v1/records metrics; do
+    [ "$(code_of curl "$apps/$path")" = 403 ] || fail "an app reads /$path"
+done
+if sudo -n true 2>/dev/null; then
+    answer="$(code_of sudo -n -u nobody curl "$apps/v1/models")"
+    case "$answer" in 000 | 401) ;; *) fail "another account got $answer from the address for apps" ;; esac
+    echo "another account is refused"
+fi
+
 # As a reader runs it, with only the model's name changed: the examples have
 # to work on every system the README names.
 step "the Python examples of README.md"

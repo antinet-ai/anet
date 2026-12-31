@@ -8,7 +8,6 @@ use super::bounds::{
 };
 use super::completion_answer;
 use super::in_flight::RequestKind;
-use super::local::store_model_name;
 use super::stream::Generation;
 use super::types::StopSpec;
 use super::{ApiError, AppState, load_blocking, parse_body};
@@ -161,7 +160,7 @@ fn wanted(body: CompletionBody) -> Result<Wanted, ServeError> {
     };
     Ok(Wanted {
         completion: WantedCompletion {
-            model: store_model_name(&bound_model_name(body.model)?),
+            model: bound_model_name(body.model)?,
             prompt,
             suffix: body.suffix,
             max_tokens: Some(body.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS)),

@@ -394,6 +394,12 @@ pub async fn write_settings(
     let session = state.authenticate(&connection, &headers)?;
     let settings: Settings = parse_body(&body, &state.settings())?;
     crate::text_completion::check_infill_formats(&settings.serve)?;
+    // specs/0196, LAM-10.
+    if settings.serve.apps_read_connections != state.settings().apps_read_connections
+        && !connection.is_over_own_socket()
+    {
+        return Err(ServeError::AppsSettingOverNetwork.into());
+    }
     state
         .access
         .set_settings(&session, settings)

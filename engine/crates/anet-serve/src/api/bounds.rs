@@ -6,6 +6,7 @@
 
 use super::long_conversation::AnswerRoom;
 use super::media_room;
+use super::store_model_name;
 use super::thinking_budget::{
     AnswerLimit, ThinkingRequest, asked_effort, bound_thinking_budget, from_chat_fields,
     names_its_thinking_tokens,
@@ -105,6 +106,8 @@ pub(super) fn bound(field: &'static str, reason: impl Into<String>) -> ServeErro
 }
 
 /// The model a request names, within the name bound (SRV-11).
+/// The name in the store of the model asked for, which an app may give as
+/// the catalog writes it, `qwen3:4b` (specs/0196, LAM-11).
 pub fn bound_model_name(model: Option<String>) -> Result<String, ServeError> {
     let model = model.ok_or_else(|| bound("model", "a model name is required"))?;
     if model.is_empty() || model.len() > MAX_MODEL_NAME_BYTES {
@@ -113,7 +116,7 @@ pub fn bound_model_name(model: Option<String>) -> Result<String, ServeError> {
             format!("a model name is 1 to {MAX_MODEL_NAME_BYTES} bytes"),
         ));
     }
-    Ok(model)
+    Ok(store_model_name(&model))
 }
 
 pub fn bound_request(

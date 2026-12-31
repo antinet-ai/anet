@@ -541,6 +541,19 @@ pub struct StatusResponse {
     /// FIM-36).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editor: Option<EditorStatus>,
+    /// Where apps built for a local model service reach a personal site;
+    /// absent on a site that has no such address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apps: Option<AppsStatus>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AppsStatus {
+    pub address: String,
+    /// `false` where another program held the port when the service started.
+    pub open: bool,
+    /// Whether answers there read the site's connections (specs/0196, LAM-10).
+    pub read_connections: bool,
 }
 
 #[derive(Debug, Serialize)]

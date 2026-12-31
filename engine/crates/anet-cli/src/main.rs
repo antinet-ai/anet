@@ -354,6 +354,9 @@ struct Options {
     users: Vec<String>,
     /// `anet connect --may-change`: answers may prepare changes to it.
     may_change: bool,
+    /// `anet connections --for-apps`: whether apps on the local address read
+    /// the connections.
+    for_apps: Option<bool>,
     /// Folders a connected program may read, with `anet connect`.
     reads: Vec<PathBuf>,
     /// Approves without asking, for `anet approve` in a script.
@@ -467,6 +470,17 @@ impl Options {
                 "--admin" => options.admin = Some(value("--admin")?),
                 "--for" => options.users.push(value("--for")?),
                 "--may-change" => options.may_change = true,
+                "--for-apps" => {
+                    options.for_apps = Some(match value("--for-apps")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => {
+                            return Err(CliError::Usage(format!(
+                                "--for-apps is `on` or `off`, not `{other}`"
+                            )));
+                        }
+                    });
+                }
                 "--read" => options.reads.push(PathBuf::from(value("--read")?)),
                 "--yes" => options.yes = true,
                 "--port" => options.port = Some(parse_number("--port", &value("--port")?)?),
@@ -864,7 +878,7 @@ async fn serve_until(
             }
             Some(_) => {
                 eprintln!(
-                    "anet: the local API port needs Linux or Windows; apps reach this site over its socket"
+                    "anet: this system does not say whose a connection is, so there is no local address for apps; programs reach this site over its socket"
                 );
                 None
             }

@@ -141,7 +141,7 @@ pub async fn run_anet_command(
 pub async fn serve_in_background(options: &Options) -> Result<String, CliError> {
     ensure_site(options).await?;
     let socket = options.socket()?;
-    antinet::Client::connect(&antinet::ConnectOptions {
+    let mut client = antinet::Client::connect(&antinet::ConnectOptions {
         socket: Some(socket.clone()),
         ..antinet::ConnectOptions::default()
     })
@@ -153,11 +153,15 @@ pub async fn serve_in_background(options: &Options) -> Result<String, CliError> 
         ))
     })?;
     let mut said = format!("The service answers on {}", socket.display());
-    if options.personal_home()?.is_some() && anet_serve::loopback::SUPPORTED {
-        said.push_str(&format!(
-            ", and apps reach it at http://{}",
-            anet_serve::loopback::LOOPBACK_ADDRESS
-        ));
+    if options.personal_home()?.is_some() {
+        let status = client.status().await?;
+        match crate::models::apps_line(&status) {
+            Some(apps) if status["apps"]["open"] == true => {
+                said.push_str(&format!(", and apps reach it at {apps}"));
+            }
+            Some(apps) => said.push_str(&format!(", but {apps}")),
+            None => {}
+        }
     }
     said.push('.');
     Ok(said)

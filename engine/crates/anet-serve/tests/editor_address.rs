@@ -2,8 +2,10 @@
 //! service (specs/0172, FIM-36 to FIM-42, FIM-44): who may open it, what it
 //! answers, and that a key ends at once. No model is needed.
 
+#[path = "editor_address/apps_address.rs"]
+mod apps_address;
 mod common;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[path = "editor_address/local_port.rs"]
 mod local_port;
 #[path = "editor_address/site.rs"]

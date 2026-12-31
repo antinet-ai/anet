@@ -96,7 +96,7 @@ fn a_folder_and_a_database_are_connected_listed_and_disconnected() {
     assert!(connected.contains("1 text file can be read"), "{connected}");
     assert!(connected.contains("1 other file left out"), "{connected}");
     assert!(
-        connected.contains("every app that runs under"),
+        connected.contains("programs that use an antinet library"),
         "{connected}"
     );
 

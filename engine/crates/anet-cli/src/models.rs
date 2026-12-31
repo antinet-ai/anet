@@ -386,6 +386,21 @@ pub async fn status(arguments: &[String]) -> Result<(), CliError> {
     print_line(service_status(&status))
 }
 
+/// Where apps reach the site, or why they do not (specs/0196, LAM-6).
+pub fn apps_line(status: &Value) -> Option<String> {
+    let address = printable(status["apps"]["address"].as_str()?).into_owned();
+    if status["apps"]["open"] != true {
+        return Some(format!(
+            "another program holds {address}, so an app sent there reaches that program and not anet; end it and run `anet stop`, and the next command opens the address"
+        ));
+    }
+    Some(if status["apps"]["read_connections"] == true {
+        format!("{address}, answers read what is connected")
+    } else {
+        address
+    })
+}
+
 fn service_status(status: &Value) -> String {
     let release = match (status["release"].as_u64(), status["build"].as_str()) {
         (Some(release), _) => format!("release {release}"),
@@ -405,6 +420,9 @@ fn service_status(status: &Value) -> String {
                 "editors: port {port} could not be opened; `anet editor` tries again, and `anet editor --new-key --port <port>` moves the address and ends the key, which a program holding the port may have received"
             )
         });
+    }
+    if let Some(apps) = apps_line(status) {
+        lines.push(format!("apps: {apps}"));
     }
     lines.extend([
         format!(

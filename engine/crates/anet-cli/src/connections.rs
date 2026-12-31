@@ -113,10 +113,14 @@ pub async fn connections(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
     if !options.positional.is_empty() {
         return Err(CliError::Usage(
-            "anet connections takes no name".to_string(),
+            "anet connections takes no name; `--for-apps on` or `off` sets whether apps read them"
+                .to_string(),
         ));
     }
     ensure_own_service(&options).await?;
+    if let Some(may_read) = options.for_apps {
+        return let_apps_read(&options, may_read).await;
+    }
     let connections = connect_to_service(&options).await?.connections().await?;
     if connections.is_empty() {
         return print_line("no connections yet; `anet connect <folder or database file>` adds one");
@@ -218,6 +222,31 @@ fn name_for(path: &Path) -> Option<String> {
     (!words.is_empty()).then(|| words.join("-"))
 }
 
+/// Switches whether answers on the address for local apps read what is
+/// connected (specs/0196, LAM-10).
+async fn let_apps_read(options: &Options, may_read: bool) -> Result<(), CliError> {
+    if options.personal_home()?.is_none() {
+        return Err(CliError::Usage(
+            "--for-apps is for a personal site; an enterprise site has no address for local apps"
+                .to_string(),
+        ));
+    }
+    let mut client = connect_to_service(options).await?;
+    let mut settings = client.request_json("GET", "/v1/settings", None).await?;
+    let serve = settings["serve"].as_object_mut().ok_or_else(|| {
+        CliError::Failed("the service's settings have no `serve` part".to_string())
+    })?;
+    serve.insert("apps_read_connections".to_string(), Value::Bool(may_read));
+    client
+        .request_json("PUT", "/v1/settings", Some(&settings))
+        .await?;
+    print_line(if may_read {
+        "apps at http://127.0.0.1:11434 now get answers from what you connected. Programs in a sandbox or a container count as yours there, so they can ask about those files too; `anet connections --for-apps off` ends it"
+    } else {
+        "apps at http://127.0.0.1:11434 no longer get answers from what you connected; `anet` and programs with an antinet library still do"
+    })
+}
+
 fn connected_text(connected: &Value, is_personal: bool) -> String {
     let name = text_of(connected, "name");
     let mut lines = vec![format!(
@@ -262,7 +291,7 @@ pub(super) fn users_line(connected: &Value, is_personal: bool) -> String {
     match users_of(connected).as_str() {
         EVERYONE => "everyone on this site may use it".to_string(),
         _ if is_personal => {
-            "you may use it, and so may every app that runs under your computer account".to_string()
+            "you may use it with `anet` and with programs that use an antinet library; `anet connections --for-apps on` lets the apps at http://127.0.0.1:11434 use it too".to_string()
         }
         users => format!("only {users} may use it; --for names others"),
     }

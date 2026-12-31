@@ -362,6 +362,10 @@ pub struct ServeSettings {
     /// (specs/0186, TQA-13).
     #[serde(default = "query_tables_default")]
     pub query_tables: bool,
+    /// Whether answers on the address for local apps read the site's
+    /// connections (specs/0196, LAM-10).
+    #[serde(default)]
+    pub apps_read_connections: bool,
     #[serde(default = "max_embedding_inputs_default")]
     pub max_embedding_inputs: u32,
     /// The bounds on media a chat request carries (specs/0026, VIS-6):
@@ -785,6 +789,7 @@ impl Default for ServeSettings {
             max_tool_calls: max_tool_calls_default(),
             max_offered_tools: max_offered_tools_default(),
             query_tables: query_tables_default(),
+            apps_read_connections: false,
             max_embedding_inputs: max_embedding_inputs_default(),
             max_image_bytes: max_image_bytes_default(),
             max_image_pixels: max_image_pixels_default(),

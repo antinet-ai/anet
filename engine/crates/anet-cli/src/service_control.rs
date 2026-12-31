@@ -261,7 +261,7 @@ async fn start(home: &SiteHome, socket: &Path) -> Result<(), CliError> {
     let started = Instant::now();
     while started.elapsed() < SERVICE_START_LIMIT {
         if service_answers(socket) {
-            return Ok(());
+            return say_where_apps_cannot_reach_it(socket).await;
         }
         if let Some(status) = child
             .try_wait()
@@ -279,6 +279,18 @@ async fn start(home: &SiteHome, socket: &Path) -> Result<(), CliError> {
         SERVICE_START_LIMIT.as_secs(),
         log_path.display()
     )))
+}
+
+/// Another local model service often holds the address apps expect one at,
+/// and would answer them in anet's place (specs/0196, LAM-6).
+async fn say_where_apps_cannot_reach_it(socket: &Path) -> Result<(), CliError> {
+    let status = connect(socket).await?.status().await?;
+    if status["apps"]["open"] == false
+        && let Some(why) = crate::models::apps_line(&status)
+    {
+        eprintln!("anet: {why}");
+    }
+    Ok(())
 }
 
 /// The service outlives this command and the terminal it ran in.

@@ -191,7 +191,8 @@ site key.",
         explanation: "\
 Connects a folder of text files or a SQLite database file, to read and, unless
 you add --may-change, never to change. A model that can call tools then looks things up in it when a question
-needs it, from every app that uses this site, and nothing leaves this machine.
+needs it, and nothing leaves this machine. It does so for `anet` and programs
+that use an antinet library; `anet connections --for-apps on` adds other apps.
 The connection is named after the folder or file unless --name gives a name.
 It is yours alone unless --for names a person, a program or everyone; connecting
 the same folder again with --for changes who may use it. Hidden files, links and
@@ -211,8 +212,14 @@ it until `anet approve` shows you the change and you agree.",
     CommandHelp {
         name: "connections",
         purpose: "the folders, databases and programs models answer from",
-        usage: &["connections"],
-        explanation: "Lists each connection, who may use it and whether it can be read now.",
+        usage: &["connections", "connections --for-apps <on|off>"],
+        explanation: "\
+Lists each connection, who may use it and whether it can be read now.
+  --for-apps on   let the apps at http://127.0.0.1:11434 get answers from them
+                  too. Programs in a sandbox or a container count as yours
+                  there and could then ask about those files
+  --for-apps off  keep them to `anet` and to programs that use an antinet
+                  library, as on a new site",
         in_prompt: true,
     },
     CommandHelp {
@@ -261,10 +268,9 @@ asks whether models may use it as it is now. --yes agrees without asking.",
         explanation: "\
 Opens an address that answers programs of this computer which show its key,
 and prints both, with what to enter in Continue, Zed, Tabby, Twinny, minuet and
-llama.vscode for the model named, or for the one here that completes code. On
-Linux and Windows the programs must also run as your account; macOS does not say
-whose a connection is, so there the key alone decides. Only the owner of a
-personal site can open it, and it stays open when the service starts again.
+llama.vscode for the model named, or for the one here that completes code. The
+programs must also run as your account. Only the owner of a personal site can
+open it, and it stays open when the service starts again.
   --port <port>   where on 127.0.0.1 it is, instead of 11435
   --new-key       make a new key; the one before stops working at once
   --off           close the address and forget its key",

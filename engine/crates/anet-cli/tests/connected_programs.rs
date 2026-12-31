@@ -91,7 +91,7 @@ fn a_program_is_connected_listed_changed_approved_and_disconnected() {
             "  read_note: Read the note about the flat.",
             "Left out:",
             "  delete_note: the program does not say that this tool only reads",
-            "every app that runs under your computer account",
+            "programs that use an antinet library",
             "without the network",
             &format!("the contents of {} and these tools", program.display()),
             "Files that the program loads by itself are not covered.",
