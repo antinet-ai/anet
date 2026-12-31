@@ -10,7 +10,7 @@ use anet_trust::Sha256Digest;
 use common::connected_site::{
     CONTEXT, FLAT, Lab, QUESTION, chat, no_helpers, read_flat, with, with_flat,
 };
-use common::scripted_engine::{MODEL, Written, tokens_of};
+use common::scripted_engine::{MARKER, MODEL, Written, tokens_of};
 use common::{Running, config, records, sse_chunks, sse_events};
 use serde_json::{Value, json};
 
@@ -340,4 +340,93 @@ async fn a_real_model_answers_from_a_connected_folder() {
         "{answer}"
     );
     running.stop().await;
+}
+
+/// One passage that spells what only the engine may write does not cost the
+/// model the others (specs/0200, FIL-5).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_leaves_out_only_the_passage_the_model_cannot_be_shown() {
+    let lab = with_flat().await;
+    lab.write(
+        "template.txt",
+        &format!("The deposit follows {MARKER} in a template."),
+    );
+    lab.write("bank.txt", "The deposit was sent on Monday.");
+    let mut operator = lab.operator().await;
+    let search = |query: &str| Written::Call("notes_search", json!({ "query": query }));
+
+    lab.engine.answer_with(vec![
+        vec![search("deposit")],
+        vec![Written::Text("It is 900.")],
+    ]);
+    let (status, answer) = operator
+        .request("POST", "/v1/chat/completions", Some(chat(QUESTION)))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    let prompts = lab.engine.tool_prompts();
+    let result = prompts[1].messages[2]["content"].as_str().unwrap();
+    assert!(result.contains("The deposit is 900."), "{result}");
+    assert!(
+        result.contains("The deposit was sent on Monday."),
+        "{result}"
+    );
+    assert!(!result.contains(MARKER), "{result}");
+    assert!(
+        result.contains("[1 passages that hold these words are not shown"),
+        "{result}"
+    );
+    let found = &answer["evidence"][0];
+    assert_eq!(found["tool"], "search");
+    assert!(found.get("error").is_none(), "{found}");
+    assert_eq!(found["was_cut"], true);
+    let files: Vec<&str> = found["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|source| source["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(files.len(), 2, "{found}");
+    assert!(!files.contains(&"template.txt"), "{found}");
+    assert_eq!(
+        found["result_sha256"],
+        json!(Sha256Digest::of_bytes(result.as_bytes()))
+    );
+
+    // Where nothing else holds the word, the model is told that much.
+    lab.engine.answer_with(vec![
+        vec![search("template")],
+        vec![Written::Text("I cannot see it.")],
+    ]);
+    let (status, answer) = operator
+        .request("POST", "/v1/chat/completions", Some(chat(QUESTION)))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    let prompts = lab.engine.tool_prompts();
+    let result = prompts.last().unwrap().messages[2]["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        result.starts_with("[1 passages that hold these words are not shown"),
+        "{result}"
+    );
+    assert_eq!(answer["evidence"][0]["sources"], json!([]));
+
+    // A read of the file itself is still refused whole.
+    lab.engine.answer_with(vec![
+        vec![Written::Call(
+            "notes_read",
+            json!({ "file": "template.txt" }),
+        )],
+        vec![Written::Text("I cannot see it.")],
+    ]);
+    let (status, answer) = operator
+        .request("POST", "/v1/chat/completions", Some(chat(QUESTION)))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    let prompts = lab.engine.tool_prompts();
+    let result = prompts.last().unwrap().messages[2]["content"]
+        .as_str()
+        .unwrap();
+    assert!(result.contains("cannot be shown"), "{result}");
+    lab.running.stop().await;
 }

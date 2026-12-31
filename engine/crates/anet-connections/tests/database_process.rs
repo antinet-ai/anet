@@ -54,6 +54,7 @@ fn limits(max_result_bytes: usize) -> CallLimits {
         max_result_bytes,
         stop: StopSignal::after(Duration::from_secs(30)),
         deaths: ProgramDeaths::default(),
+        passages_not_shown: Vec::new(),
     }
 }
 
@@ -145,6 +146,7 @@ fn a_call_ends_at_its_deadline_and_when_it_is_stopped() {
         max_result_bytes: 4096,
         stop: StopSignal::after(Duration::from_millis(300)),
         deaths: ProgramDeaths::default(),
+        passages_not_shown: Vec::new(),
     };
     assert_eq!(shop.query(ENDLESS, &at_deadline), Err(CallError::TimedOut));
     let stopped = limits(4096);
@@ -230,6 +232,7 @@ fn a_query_over_a_table_ends_in_time_and_within_its_memory() {
         max_result_bytes: 4096,
         stop: StopSignal::after(Duration::from_millis(500)),
         deaths: ProgramDeaths::default(),
+        passages_not_shown: Vec::new(),
     };
     assert_eq!(
         query_visits(ENDLESS, &in_a_moment),

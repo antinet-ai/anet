@@ -263,12 +263,13 @@ fn connected_text(connected: &Value, is_personal: bool) -> String {
         };
         lines.push(format!(
             "{at_least}{} can be read",
-            files_of(count("text"), "text")
+            counted_files(count("text"))
         ));
         if count("other") > 0 {
             lines.push(format!(
-                "{} left out, since only text is read so far and not PDFs, Office files or images",
-                files_of(count("other"), "other")
+                "{} left out, since text and code are read so far and not PDFs, Office files or \
+                 images",
+                counted_files(count("other"))
             ));
         }
     }
@@ -297,10 +298,10 @@ pub(super) fn users_line(connected: &Value, is_personal: bool) -> String {
     }
 }
 
-fn files_of(count: u64, kind: &str) -> String {
+fn counted_files(count: u64) -> String {
     match count {
-        1 => format!("1 {kind} file"),
-        count => format!("{count} {kind} files"),
+        1 => "1 file".to_string(),
+        count => format!("{count} files"),
     }
 }
 

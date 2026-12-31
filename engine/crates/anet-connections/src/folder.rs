@@ -1,7 +1,9 @@
-//! A connected folder of text files: a model searches it and reads from it (specs/0170, CNX-10).
+//! A connected folder of files: a model searches it and reads from it (specs/0170, CNX-10;
+//! specs/0200).
 
 use crate::call::{
-    CallError, CallLimits, CallResult, ConnectedTool, Source, StopSignal, cut_to, read_arguments,
+    CallError, CallLimits, CallResult, ConnectedTool, PassageStart, Source, StopSignal, cut_to,
+    read_arguments,
 };
 use crate::folder_draft::{CREATE_TOOL, EDIT_TOOL, FolderDraft};
 use crate::folder_files::{FileList, FolderFiles};
@@ -18,6 +20,8 @@ const MAX_NAMED_FILES: usize = 40;
 const MAX_SEARCHED_BYTES: usize = 512 * 1024 * 1024;
 /// Room kept in a result for what is said after its text.
 const NOTICE_BYTES: usize = 320;
+/// What stands after each passage of a search's result.
+const PASSAGE_END: &str = "\n\n";
 
 #[derive(Debug, Clone)]
 pub struct Folder {
@@ -53,6 +57,8 @@ struct SearchReach {
     searched_files: usize,
     unread_files: usize,
     left_files: bool,
+    /// Found passages that the model which asked cannot be shown.
+    passages_not_shown: usize,
 }
 
 impl SearchReach {
@@ -68,6 +74,13 @@ impl SearchReach {
         if self.left_files {
             notices.push("The folder holds more files than were searched.".to_string());
         }
+        if self.passages_not_shown > 0 {
+            notices.push(format!(
+                "{} passages that hold these words are not shown: they hold characters that \
+                 only the engine may write.",
+                self.passages_not_shown
+            ));
+        }
         (!notices.is_empty()).then(|| format!("[{}]", notices.join(" ")))
     }
 }
@@ -81,14 +94,13 @@ impl Folder {
         vec![
             ConnectedTool {
                 name: SEARCH_TOOL.to_string(),
-                description:
-                    "Search the text files of the folder, which hold notes, papers, plans \
+                description: "Search the files of the folder, which hold notes, papers, plans \
                               and records of the people who ask. Call it before answering \
                               whenever a question is about them or something of theirs, also \
                               where a general answer is at hand. Returns the best passages with \
                               their file and line numbers. What the files do not say is not \
                               known: say so and do not guess."
-                        .to_string(),
+                    .to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -103,7 +115,7 @@ impl Folder {
             },
             ConnectedTool {
                 name: READ_TOOL.to_string(),
-                description: "Read a text file of the folder, whole or from one line to another."
+                description: "Read a file of the folder, whole or from one line to another."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -219,8 +231,12 @@ impl Folder {
             reach.searched_files += 1;
             search.read(path, &text);
         }
-        let found = search.finish();
-        if found.is_empty() {
+        let (not_shown, found): (Vec<FoundPassage>, Vec<FoundPassage>) = search
+            .finish()
+            .into_iter()
+            .partition(|passage| is_among(&limits.passages_not_shown, passage));
+        reach.passages_not_shown = not_shown.len();
+        if found.is_empty() && not_shown.is_empty() {
             return Ok(nothing_found(&list, &reach, limits.max_result_bytes));
         }
         Ok(found_text(&found, &reach, limits.max_result_bytes))
@@ -289,6 +305,60 @@ impl Folder {
     }
 }
 
+fn is_among(passages: &[PassageStart], found: &FoundPassage) -> bool {
+    passages
+        .iter()
+        .any(|passage| passage.file == found.file && passage.first_line == found.first_line)
+}
+
+/// The words before a passage that say where it stands.
+fn heading_of(file: &str, first_line: usize, last_line: usize) -> String {
+    if first_line == last_line {
+        format!("{file}, line {first_line}:\n")
+    } else {
+        format!("{file}, lines {first_line} to {last_line}:\n")
+    }
+}
+
+/// A passage of a search's result, as the model reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownPassage<'result> {
+    pub start: PassageStart,
+    /// The heading and the text below it.
+    pub text: &'result str,
+}
+
+/// The passages of the result of a folder's search, in its order, or `None`
+/// where `result` is not built as [`found_text`] builds one. A passage holds
+/// no blank line, so the blank line after each one ends it.
+pub fn shown_passages(result: &CallResult) -> Option<Vec<ShownPassage<'_>>> {
+    let mut passages = Vec::with_capacity(result.sources.len());
+    let mut rest = result.text.as_str();
+    for source in &result.sources {
+        let Source::FileLines {
+            file, first_line, ..
+        } = source
+        else {
+            return None;
+        };
+        let one_line = format!("{file}, line {first_line}:\n");
+        let several_lines = format!("{file}, lines {first_line} to ");
+        if !rest.starts_with(&one_line) && !rest.starts_with(&several_lines) {
+            return None;
+        }
+        let (text, after) = rest.split_once(PASSAGE_END).unwrap_or((rest, ""));
+        passages.push(ShownPassage {
+            start: PassageStart {
+                file: file.clone(),
+                first_line: *first_line,
+            },
+            text,
+        });
+        rest = after;
+    }
+    Some(passages)
+}
+
 fn lines_of(file: &str, first_line: usize, last_line: usize) -> Source {
     Source::FileLines {
         file: file.to_string(),
@@ -311,17 +381,11 @@ fn found_text(found: &[FoundPassage], reach: &SearchReach, max_bytes: usize) -> 
     let room = max_bytes.saturating_sub(NOTICE_BYTES);
     let mut text = String::new();
     let mut sources = Vec::new();
-    let mut was_cut = found.len() > MAX_PASSAGES || reach.left_files;
+    let mut was_cut =
+        found.len() > MAX_PASSAGES || reach.left_files || reach.passages_not_shown > 0;
     for passage in found.iter().take(MAX_PASSAGES) {
-        let heading = if passage.first_line == passage.last_line {
-            format!("{}, line {}:\n", passage.file, passage.first_line)
-        } else {
-            format!(
-                "{}, lines {} to {}:\n",
-                passage.file, passage.first_line, passage.last_line
-            )
-        };
-        let free = room.saturating_sub(text.len() + heading.len() + 2);
+        let heading = heading_of(&passage.file, passage.first_line, passage.last_line);
+        let free = room.saturating_sub(text.len() + heading.len() + PASSAGE_END.len());
         if passage.text.len() > free {
             was_cut = true;
             if !sources.is_empty() {
@@ -334,7 +398,7 @@ fn found_text(found: &[FoundPassage], reach: &SearchReach, max_bytes: usize) -> 
         }
         text.push_str(&heading);
         text.push_str(shown);
-        text.push_str("\n\n");
+        text.push_str(PASSAGE_END);
         let shown_last_line = passage.first_line + shown.lines().count().saturating_sub(1);
         sources.push(lines_of(&passage.file, passage.first_line, shown_last_line));
     }

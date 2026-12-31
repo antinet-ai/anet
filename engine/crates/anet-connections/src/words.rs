@@ -7,17 +7,55 @@ use std::collections::BTreeSet;
 const MIN_STEM_CHARACTERS: usize = 4;
 
 /// The words of `text` in lower case. Every Turkish i, dotted or not,
-/// becomes the same letter, so that a word is found however it was typed.
+/// becomes the same letter, so that a word is found however it was typed. A
+/// name with capitals inside it, as code writes them, is followed by its
+/// parts, so that `readText` is found by "text" too (specs/0200, FIL-7).
 pub(crate) fn words_of(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|character: char| !character.is_alphanumeric())
         .filter(|word| !word.is_empty())
-        .map(|word| {
-            word.chars()
-                .flat_map(char::to_lowercase)
-                .filter(|character| *character != '\u{307}')
-                .map(|character| if character == 'ı' { 'i' } else { character })
-                .collect()
+        .flat_map(|word| {
+            let parts = parts_of_name(word);
+            let parts = if parts.len() > 1 { parts } else { Vec::new() };
+            std::iter::once(word).chain(parts).map(as_compared)
         })
+}
+
+fn as_compared(word: &str) -> String {
+    word.chars()
+        .flat_map(char::to_lowercase)
+        .filter(|character| *character != '\u{307}')
+        .map(|character| if character == 'ı' { 'i' } else { character })
+        .collect()
+}
+
+/// The parts of a name that is written with capitals inside it: `readText`
+/// is `read` and `Text`, and `HTTPServer` is `HTTP` and `Server`. A plural of
+/// capitals such as `PDFs` stays whole, since a capital begins a part only
+/// before two small letters or after a small letter or a digit.
+fn parts_of_name(word: &str) -> Vec<&str> {
+    if !word.chars().skip(1).any(char::is_uppercase) {
+        return vec![word];
+    }
+    let characters: Vec<(usize, char)> = word.char_indices().collect();
+    let is_small = |position: usize| {
+        characters
+            .get(position)
+            .is_some_and(|(_, character)| character.is_lowercase())
+    };
+    let mut parts = Vec::new();
+    let mut part_start = 0;
+    for position in 1..characters.len() {
+        let (byte_index, character) = characters[position];
+        let (_, before) = characters[position - 1];
+        let begins_a_part = character.is_uppercase()
+            && (!before.is_uppercase() || (is_small(position + 1) && is_small(position + 2)));
+        if begins_a_part {
+            parts.push(&word[part_start..byte_index]);
+            part_start = byte_index;
+        }
+    }
+    parts.push(&word[part_start..]);
+    parts
 }
 
 /// Whether a word of a text answers a word of a search.
@@ -53,6 +91,31 @@ mod tests {
     fn words_are_compared_without_case_or_punctuation() {
         let words: Vec<String> = words_of("The LEASE, §4: İstanbul ışık").collect();
         assert_eq!(words, ["the", "lease", "4", "istanbul", "işik"]);
+    }
+
+    #[test]
+    fn a_name_with_capitals_inside_is_also_its_parts() {
+        let words = |text: &str| words_of(text).collect::<Vec<String>>();
+        assert_eq!(words("readText"), ["readtext", "read", "text"]);
+        assert_eq!(words("read_text"), ["read", "text"]);
+        assert_eq!(words("HTTPServer"), ["httpserver", "http", "server"]);
+        assert_eq!(
+            words("XMLHttpRequest2"),
+            ["xmlhttprequest2", "xml", "http", "request2"]
+        );
+        assert_eq!(words("Sha256Digest"), ["sha256digest", "sha256", "digest"]);
+        assert_eq!(words("ışıkAçık"), ["işikaçik", "işik", "açik"]);
+    }
+
+    #[test]
+    fn a_word_of_prose_stays_one_word() {
+        let words = |text: &str| words_of(text).collect::<Vec<String>>();
+        assert_eq!(
+            words("PDFs URLs LEASE Lease İstanbul"),
+            ["pdfs", "urls", "lease", "lease", "istanbul"]
+        );
+        assert_eq!(shared_word_count("Text", "fn read_text()"), 1);
+        assert_eq!(shared_word_count("text", "let x = readText();"), 1);
     }
 
     #[test]

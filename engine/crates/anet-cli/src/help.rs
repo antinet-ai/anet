@@ -189,7 +189,7 @@ site key.",
             "connect <name> [--read <folder>]... [--for <who>]... -- <program> [arguments]",
         ],
         explanation: "\
-Connects a folder of text files or a SQLite database file, to read and, unless
+Connects a folder of files or a SQLite database file, to read and, unless
 you add --may-change, never to change. A model that can call tools then looks things up in it when a question
 needs it, and nothing leaves this machine. It does so for `anet` and programs
 that use an antinet library; `anet connections --for-apps on` adds other apps.

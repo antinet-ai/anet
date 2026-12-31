@@ -41,10 +41,12 @@ mod table_text;
 mod table_time_functions;
 mod table_total;
 mod table_values;
+mod text_encoding;
 mod words;
 
 pub use call::{
-    CallError, CallLimits, CallResult, ConnectedTool, ProgramDeaths, Source, StopSignal,
+    CallError, CallLimits, CallResult, ConnectedTool, PassageStart, ProgramDeaths, Source,
+    StopSignal,
 };
 pub use change::{ChangeFailure, ChangeLimits, PlaceState, Settled, Side, SourceChange};
 pub use connected_program::{ConnectedPrograms, ProgramCap, ProgramSlot};
@@ -52,7 +54,7 @@ pub use connected_source::{ConnectedSource, Contents};
 pub use conversation_tables::{ConversationTables, FoundTables, QUERY_TABLE_TOOL};
 pub use database::Database;
 pub use database_process::{DatabaseProcess, HelperProgram, run_database_reader};
-pub use folder::{Folder, FolderContents};
+pub use folder::{Folder, FolderContents, SEARCH_TOOL, ShownPassage, shown_passages};
 pub use folder_change::{FileChange, FolderChange, check_can_change};
 pub use folder_draft::FolderDraft;
 #[cfg(fuzzing)]

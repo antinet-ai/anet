@@ -31,6 +31,7 @@ impl Notes {
             max_result_bytes: 4096,
             stop: StopSignal::after(Duration::from_secs(10)),
             deaths: ProgramDeaths::default(),
+            passages_not_shown: Vec::new(),
         };
         Folder::new(self.place.path().to_path_buf()).call_preparing(
             tool,

@@ -49,6 +49,13 @@ impl CallResult {
     }
 }
 
+/// A passage of a file, by where it begins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassageStart {
+    pub file: String,
+    pub first_line: usize,
+}
+
 /// How much a call may return and how long it may take.
 #[derive(Debug, Clone)]
 pub struct CallLimits {
@@ -56,6 +63,10 @@ pub struct CallLimits {
     pub stop: StopSignal,
     /// Shared by all calls of one request.
     pub deaths: ProgramDeaths,
+    /// Passages a search of a folder leaves out, because the model that asked
+    /// cannot be shown what they hold (specs/0200, FIL-5). Passages that
+    /// begin on the same line of a file are left out together.
+    pub passages_not_shown: Vec<PassageStart>,
 }
 
 /// How often each connected program died during one request, which may start

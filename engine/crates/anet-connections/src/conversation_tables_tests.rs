@@ -226,6 +226,7 @@ fn a_reader_that_does_not_start_fails_the_call() {
         max_result_bytes: 4096,
         stop: crate::StopSignal::after(std::time::Duration::from_secs(5)),
         deaths: crate::ProgramDeaths::default(),
+        passages_not_shown: Vec::new(),
     };
     assert!(matches!(
         tables(&[VISITS]).call(&json!({ "sql": "SELECT 1" }), &limits),

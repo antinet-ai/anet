@@ -93,8 +93,8 @@ fn a_folder_and_a_database_are_connected_listed_and_disconnected() {
         connected.contains("connected my-notes, the folder"),
         "{connected}"
     );
-    assert!(connected.contains("1 text file can be read"), "{connected}");
-    assert!(connected.contains("1 other file left out"), "{connected}");
+    assert!(connected.contains("1 file can be read"), "{connected}");
+    assert!(connected.contains("1 file left out"), "{connected}");
     assert!(
         connected.contains("programs that use an antinet library"),
         "{connected}"

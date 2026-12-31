@@ -19,6 +19,7 @@ fuzz_target!(|answers: &[u8]| {
         max_result_bytes: MAX_RESULT_BYTES,
         stop: StopSignal::after(TIME_TO_ANSWER),
         deaths: ProgramDeaths::default(),
+        passages_not_shown: Vec::new(),
     };
     let started = Instant::now();
     match speak_with_program(answers, &limits) {

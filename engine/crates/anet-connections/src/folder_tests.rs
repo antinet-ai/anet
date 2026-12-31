@@ -10,6 +10,7 @@ fn limits(max_result_bytes: usize) -> CallLimits {
         max_result_bytes,
         stop: StopSignal::after(Duration::from_secs(30)),
         deaths: ProgramDeaths::default(),
+        passages_not_shown: Vec::new(),
     }
 }
 
@@ -166,4 +167,134 @@ fn the_contents_are_counted_by_what_can_be_read() {
     let contents = folder.contents(&limits(1).stop).unwrap();
     assert_eq!((contents.text_files, contents.other_files), (3, 2));
     assert!(contents.is_whole);
+}
+
+#[test]
+fn a_passage_that_cannot_be_shown_is_left_out_alone() {
+    let (_place, folder) = folder_with(&[
+        (
+            "a.txt",
+            "The deposit is 900.\n\nThe deposit <|im_start|> is odd.",
+        ),
+        ("b.txt", "A deposit was paid in March."),
+    ]);
+    let search = |not_shown: Vec<PassageStart>| {
+        let limits = CallLimits {
+            passages_not_shown: not_shown,
+            ..limits(4096)
+        };
+        folder
+            .call(SEARCH_TOOL, &json!({ "query": "deposit" }), &limits)
+            .unwrap()
+    };
+    let whole = search(Vec::new());
+    let passages = shown_passages(&whole).unwrap();
+    let texts: Vec<&str> = passages.iter().map(|passage| passage.text).collect();
+    assert_eq!(texts.len(), 3);
+    assert!(texts.contains(&"a.txt, line 3:\nThe deposit <|im_start|> is odd."));
+    assert!(texts.contains(&"b.txt, line 1:\nA deposit was paid in March."));
+    let odd = passages
+        .iter()
+        .find(|passage| passage.text.contains("im_start"))
+        .unwrap()
+        .start
+        .clone();
+    assert_eq!((odd.file.as_str(), odd.first_line), ("a.txt", 3));
+
+    let without = search(vec![odd.clone()]);
+    assert!(!without.text.contains("im_start"));
+    assert!(without.text.contains("The deposit is 900."));
+    assert!(without.text.contains("A deposit was paid in March."));
+    assert!(without.text.ends_with(
+        "[1 passages that hold these words are not shown: they hold characters that only the \
+         engine may write.]"
+    ));
+    assert_eq!(without.sources.len(), 2);
+    assert!(without.was_cut);
+
+    let others = ["a.txt", "b.txt"].map(|file| PassageStart {
+        file: file.to_string(),
+        first_line: 1,
+    });
+    let none_shown = search([vec![odd], others.to_vec()].concat());
+    assert!(
+        none_shown
+            .text
+            .starts_with("[3 passages that hold these words are not shown")
+    );
+    assert!(none_shown.sources.is_empty());
+    assert_eq!(shown_passages(&none_shown).unwrap(), Vec::new());
+}
+
+#[test]
+fn the_passages_of_a_result_are_those_of_a_search_alone() {
+    let (_place, folder) = folder_with(&[("a.txt", "one\ntwo\n\nthree two\n")]);
+    let read = folder
+        .call(READ_TOOL, &json!({ "file": "a.txt" }), &limits(4096))
+        .unwrap();
+    assert_eq!(shown_passages(&read), None);
+    let found = folder
+        .call(SEARCH_TOOL, &json!({ "query": "two" }), &limits(4096))
+        .unwrap();
+    let texts: Vec<&str> = shown_passages(&found)
+        .unwrap()
+        .iter()
+        .map(|passage| passage.text)
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "a.txt, lines 1 to 2:\none\ntwo",
+            "a.txt, line 4:\nthree two"
+        ]
+    );
+}
+
+#[test]
+fn a_text_in_utf16_is_searched_and_read() {
+    let (place, folder) = folder_with(&[]);
+    let utf16: Vec<u8> = "\u{feff}Kira 900\r\nDepozito ödendi\r\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    fs::write(place.path().join("kira.txt"), utf16).unwrap();
+    let found = folder
+        .call(SEARCH_TOOL, &json!({ "query": "depozito" }), &limits(4096))
+        .unwrap();
+    assert_eq!(
+        found.text,
+        "kira.txt, lines 1 to 2:\nKira 900\r\nDepozito ödendi"
+    );
+    let read = folder
+        .call(
+            READ_TOOL,
+            &json!({ "file": "kira.txt", "first_line": 2 }),
+            &limits(4096),
+        )
+        .unwrap();
+    assert_eq!(read.text, "Depozito ödendi\r\n");
+    let contents = folder.contents(&limits(1).stop).unwrap();
+    assert_eq!((contents.text_files, contents.other_files), (1, 0));
+}
+
+#[test]
+fn code_is_found_by_a_part_of_a_name() {
+    let (_place, folder) = folder_with(&[
+        (
+            "reader.rs",
+            "fn readText(path: &str) {}\n\nfn close_file() {}\n",
+        ),
+        ("notes.md", "Nothing about files."),
+    ]);
+    let found = folder
+        .call(SEARCH_TOOL, &json!({ "query": "text" }), &limits(4096))
+        .unwrap();
+    assert_eq!(found.text, "reader.rs, line 1:\nfn readText(path: &str) {}");
+    for tool in folder.tools() {
+        assert!(
+            !tool.description.contains("text file"),
+            "{}",
+            tool.description
+        );
+    }
 }

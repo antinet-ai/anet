@@ -6,6 +6,7 @@
 //! swapped in between leads nowhere.
 
 use crate::call::{CallError, StopSignal};
+use crate::text_encoding;
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, File, OpenOptions};
@@ -51,7 +52,8 @@ impl FolderFiles {
         Ok(list)
     }
 
-    /// The text of the file at `path`, without a byte order mark.
+    /// The text of the file at `path`, without a byte order mark. A file in
+    /// UTF-16 with a mark is read too (specs/0200, FIL-6).
     pub(crate) fn read_text(&self, path: &str) -> Result<String, CallError> {
         let (folder, file_name) = self.folder_of(path)?;
         read_text_of(&folder, file_name)
@@ -62,11 +64,7 @@ impl FolderFiles {
         let start = self
             .folder_of(path)
             .and_then(|(folder, file_name)| read_up_to(&folder, file_name, CHECKED_START_BYTES));
-        start.is_ok_and(|bytes| {
-            let is_cut_character = |error: std::str::Utf8Error| error.error_len().is_none();
-            !bytes.contains(&0)
-                && std::str::from_utf8(&bytes).map_or_else(is_cut_character, |_| true)
-        })
+        start.is_ok_and(|bytes| text_encoding::starts_as_text(&bytes))
     }
 
     pub(crate) fn root(&self) -> &Dir {
@@ -198,15 +196,17 @@ pub(crate) fn open_no_follow(
 }
 
 fn read_text_of(folder: &Dir, file_name: &str) -> Result<String, CallError> {
-    text_with_mark(folder, file_name).map(|text| without_mark(&text).to_string())
+    text_encoding::text_of(bytes_of(folder, file_name)?).ok_or(CallError::NotText)
 }
 
+/// The text of a file that may be changed, which is UTF-8 alone: a file in
+/// UTF-16 is read and never written (specs/0177, CHG-10).
 pub(crate) fn text_with_mark(folder: &Dir, file_name: &str) -> Result<String, CallError> {
-    let bytes = read_up_to(folder, file_name, MAX_FILE_BYTES + 1)?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(CallError::FileTooLarge {
-            limit: MAX_FILE_BYTES,
-        });
+    let bytes = bytes_of(folder, file_name)?;
+    if text_encoding::is_utf16_text(&bytes) {
+        return Err(CallError::FileNotChangeable(
+            "a file in UTF-16 is read and not changed".to_string(),
+        ));
     }
     if bytes.contains(&0) {
         return Err(CallError::NotText);
@@ -214,8 +214,15 @@ pub(crate) fn text_with_mark(folder: &Dir, file_name: &str) -> Result<String, Ca
     String::from_utf8(bytes).map_err(|_| CallError::NotText)
 }
 
-pub(crate) fn without_mark(text: &str) -> &str {
-    text.strip_prefix('\u{feff}').unwrap_or(text)
+/// The bytes of a file within the size a connection reads.
+fn bytes_of(folder: &Dir, file_name: &str) -> Result<Vec<u8>, CallError> {
+    let bytes = read_up_to(folder, file_name, MAX_FILE_BYTES + 1)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(CallError::FileTooLarge {
+            limit: MAX_FILE_BYTES,
+        });
+    }
+    Ok(bytes)
 }
 
 fn unreadable(error: &std::io::Error) -> CallError {

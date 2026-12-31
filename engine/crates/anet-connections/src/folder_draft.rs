@@ -4,7 +4,8 @@
 use crate::call::{CallError, CallResult, ConnectedTool, Source, read_arguments};
 use crate::change::ChangeLimits;
 use crate::folder_change::{FileChange, FolderChange};
-use crate::folder_files::{FileList, FolderFiles, without_mark};
+use crate::folder_files::{FileList, FolderFiles};
+use crate::text_encoding::without_mark;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

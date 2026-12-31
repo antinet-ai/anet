@@ -215,6 +215,7 @@ pub fn run_database_reader() -> io::Result<()> {
         max_result_bytes: request.max_result_bytes,
         stop: StopSignal::after(request.time_limit),
         deaths: ProgramDeaths::default(),
+        passages_not_shown: Vec::new(),
     };
     let reply: ReaderReply = prepare(&request.source.files())
         .map_err(reader_failed)

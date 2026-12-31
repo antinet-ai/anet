@@ -76,6 +76,7 @@ fn request() -> CallLimits {
         max_result_bytes: 4096,
         stop: StopSignal::after(TIME_TO_ANSWER),
         deaths: ProgramDeaths::default(),
+        passages_not_shown: Vec::new(),
     }
 }
 

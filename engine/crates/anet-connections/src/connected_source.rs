@@ -96,6 +96,7 @@ impl ConnectedSource {
                     max_result_bytes: MAX_CHECKED_TABLES_BYTES,
                     stop: stop.clone(),
                     deaths: ProgramDeaths::default(),
+                    passages_not_shown: Vec::new(),
                 };
                 database.call(TABLES_TOOL, &json!({}), &limits)?;
                 Ok(Contents::Database)

@@ -8,7 +8,9 @@ use super::rounds::{AskedCall, NotRun, Rounds};
 use crate::connections::{ReadFailure, THE_CONVERSATION};
 use crate::errors::ServeError;
 use anet_changes::{ReadBefore, StoreFailure};
-use anet_connections::{CallError, CallLimits, CallResult, StopSignal};
+use anet_connections::{
+    CallError, CallLimits, CallResult, PassageStart, SEARCH_TOOL, StopSignal, shown_passages,
+};
 use anet_explain::errors::Refusal;
 use anet_explain::tool_conversation::ToolCall;
 use anet_trust::Sha256Digest;
@@ -25,6 +27,9 @@ const MOST_FAILURE_BYTES: usize = 1024;
 pub(super) const BYTES_IN_A_TOKEN: usize = 3;
 const REFUSED_TEXT: &str =
     "The result cannot be shown: it holds characters that only the engine may write.";
+/// How many passages a search may leave out before its result is refused
+/// whole (specs/0200, FIL-5).
+const MOST_PASSAGES_NOT_SHOWN: usize = 24;
 
 /// What a call gave, as text for the model.
 struct Answered {
@@ -86,6 +91,7 @@ impl Rounds {
         stop: &StopSignal,
     ) -> Result<Option<NotRun>, ServeError> {
         let mut was_read = false;
+        let mut not_shown: Vec<PassageStart> = Vec::new();
         loop {
             if let Some(not_run) = self.cannot_run(most_bytes) {
                 // A call that ran is evidence even where the model could not
@@ -96,11 +102,16 @@ impl Rounds {
                 }
                 return Ok(Some(not_run));
             }
-            let Answered { text, result } = self.run(asked, tool, most_bytes, stop)?;
+            let Answered { text, result } = self.run(asked, tool, most_bytes, &not_shown, stop)?;
             match self.put_in_prompt(asked, &text, result.is_err())? {
                 ResultInPrompt::Refused => {
-                    self.refuse_result(asked, tool)?;
-                    return Ok(None);
+                    let more = self.passages_to_leave_out(asked, tool, &result)?;
+                    if more.is_empty() || not_shown.len() + more.len() > MOST_PASSAGES_NOT_SHOWN {
+                        self.refuse_result(asked, tool)?;
+                        return Ok(None);
+                    }
+                    not_shown.extend(more);
+                    was_read = true;
                 }
                 ResultInPrompt::TooLong if result.is_ok() => {
                     most_bytes /= 2;
@@ -129,7 +140,7 @@ impl Rounds {
         }
         let earlier = self.drafts.clone();
         let read_before = self.read_before();
-        let Answered { mut text, result } = self.run(asked, tool, most_bytes, stop)?;
+        let Answered { mut text, result } = self.run(asked, tool, most_bytes, &[], stop)?;
         self.drafts.note_read_before(&tool.connection, read_before);
         let mut was_cut = false;
         loop {
@@ -176,12 +187,14 @@ impl Rounds {
         asked: &AskedCall<'_>,
         tool: &OfferedTool,
         most_bytes: usize,
+        passages_not_shown: &[PassageStart],
         stop: &StopSignal,
     ) -> Result<Answered, ServeError> {
         let limits = CallLimits {
             max_result_bytes: most_bytes,
             stop: stop.within(TIME_FOR_ONE_CALL.min(self.time_left)),
             deaths: self.program_deaths.clone(),
+            passages_not_shown: passages_not_shown.to_vec(),
         };
         let started = Instant::now();
         let read = match self.query_tables(tool, &asked.call.arguments, &limits)? {
@@ -236,6 +249,34 @@ impl Rounds {
             )) => Ok(ResultInPrompt::Refused),
             Err(error) => Err(error),
         }
+    }
+
+    /// The passages of a folder's search that the model cannot be shown, so
+    /// that the search is run again without them and the others are still
+    /// read (specs/0200, FIL-5). Empty where the result is no such search, or
+    /// where no passage alone is what the model cannot be shown.
+    fn passages_to_leave_out(
+        &mut self,
+        asked: &AskedCall<'_>,
+        tool: &OfferedTool,
+        result: &Result<CallResult, String>,
+    ) -> Result<Vec<PassageStart>, ServeError> {
+        let Ok(result) = result else {
+            return Ok(Vec::new());
+        };
+        if tool.tool != SEARCH_TOOL {
+            return Ok(Vec::new());
+        }
+        let Some(passages) = shown_passages(result) else {
+            return Ok(Vec::new());
+        };
+        let mut to_leave_out = Vec::new();
+        for passage in passages {
+            if self.put_in_prompt(asked, passage.text, false)? == ResultInPrompt::Refused {
+                to_leave_out.push(passage.start);
+            }
+        }
+        Ok(to_leave_out)
     }
 
     /// Tells the model that there is a result it cannot be shown.

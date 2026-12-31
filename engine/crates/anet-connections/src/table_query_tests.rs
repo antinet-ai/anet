@@ -57,6 +57,7 @@ fn ask_within(
         max_result_bytes,
         stop: StopSignal::after(time_limit),
         deaths: ProgramDeaths::default(),
+        passages_not_shown: Vec::new(),
     };
     call(&[table], &json!({ "sql": sql }), &limits)
 }
