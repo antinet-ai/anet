@@ -1,0 +1,32 @@
+# The newest public release as a new person meets it, started by hand after a
+# release (specs/0181 OPR-9). It publishes nothing and holds no secret.
+name: first-day
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  first-day:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Several Linux machines, since GitHub hands out different processors.
+        include:
+          - { runner: ubuntu-24.04, turn: 1 }
+          - { runner: ubuntu-24.04, turn: 2 }
+          - { runner: ubuntu-24.04, turn: 3 }
+          - { runner: ubuntu-22.04, turn: 1 }
+          - { runner: macos-15, turn: 1 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install what a release needs on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libgomp1 libvulkan1
+      - run: release/round/first-day.sh
