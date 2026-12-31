@@ -121,11 +121,12 @@ fn an_idle_screen_asks_for_the_status_once_a_second_and_for_the_store_once() {
     let service = StandInService::start(true);
     let mut anet = against(&service, 110, 30);
     anet.wait_for("qwen3-4b");
+    let asked_before = service.count("GET /v1/status");
     std::thread::sleep(Duration::from_secs(10));
-    let status_requests = service.count("GET /v1/status");
+    let asked_in_ten_seconds = service.count("GET /v1/status") - asked_before;
     assert!(
-        (9..=12).contains(&status_requests),
-        "{status_requests} status requests"
+        (9..=11).contains(&asked_in_ten_seconds),
+        "{asked_in_ten_seconds} status requests in 10 idle seconds"
     );
     assert_eq!(service.count("GET /v1/models"), 1);
     let written_idle = anet.text().len();

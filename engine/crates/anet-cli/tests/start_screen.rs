@@ -49,7 +49,7 @@ fn every_way_of_asking_for_help_answers_on_stdout() {
     let (ok, all, _) = anet(&["help", "--all"]);
     assert!(ok);
     assert!(all.starts_with("usage:"), "{all}");
-    assert!(all.contains("anet chat <model> [prompt]"), "{all}");
+    assert!(all.contains("anet chat [model] [prompt]"), "{all}");
 
     let (_, start, _) = anet(&["help"]);
     for option in ["--help", "-h"] {

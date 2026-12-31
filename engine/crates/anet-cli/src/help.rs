@@ -43,10 +43,12 @@ A model that sees or hears brings its projector, the file it does that with.
     CommandHelp {
         name: "chat",
         purpose: "chat with a model, downloading it first if needed",
-        usage: &["chat <model> [prompt] [--system <text>] [--max-tokens <n>] [--think]"],
+        usage: &["chat [model] [prompt] [--system <text>] [--max-tokens <n>] [--think]"],
         explanation: "\
 Without a prompt it opens a conversation in the terminal. A prompt, or a
-message piped in, is sent once and its answer printed.
+message piped in, is sent once and its answer printed. Without a model it
+opens a prompt that takes every command and chooses a model at the first
+message.
   --system <text>    the system prompt
   --max-tokens <n>   the longest answer
   --think            let a model that can think do so before it answers",
