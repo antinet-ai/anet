@@ -371,10 +371,7 @@ async fn a_search_leaves_out_only_the_passage_the_model_cannot_be_shown() {
         "{result}"
     );
     assert!(!result.contains(MARKER), "{result}");
-    assert!(
-        result.contains("[1 passages that hold these words are not shown"),
-        "{result}"
-    );
+    assert!(result.contains("[1 passages are not shown"), "{result}");
     let found = &answer["evidence"][0];
     assert_eq!(found["tool"], "search");
     assert!(found.get("error").is_none(), "{found}");
@@ -405,10 +402,7 @@ async fn a_search_leaves_out_only_the_passage_the_model_cannot_be_shown() {
     let result = prompts.last().unwrap().messages[2]["content"]
         .as_str()
         .unwrap();
-    assert!(
-        result.starts_with("[1 passages that hold these words are not shown"),
-        "{result}"
-    );
+    assert!(result.starts_with("[1 passages are not shown"), "{result}");
     assert_eq!(answer["evidence"][0]["sources"], json!([]));
 
     // A read of the file itself is still refused whole.
@@ -428,5 +422,68 @@ async fn a_search_leaves_out_only_the_passage_the_model_cannot_be_shown() {
         .as_str()
         .unwrap();
     assert!(result.contains("cannot be shown"), "{result}");
+    lab.running.stop().await;
+}
+
+/// A search is run again without what the model cannot be shown, a few times
+/// at most, and then says why it shows nothing (specs/0200, FIL-5).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_is_run_again_a_few_times_and_then_says_why_it_shows_nothing() {
+    let lab = with_flat().await;
+    let write_marked = |from: usize, to: usize| {
+        for number in from..to {
+            lab.write(
+                &format!("template-{number:02}.txt"),
+                &format!("Deposit template {number}: {MARKER}"),
+            );
+        }
+    };
+    let mut operator = lab.operator().await;
+    let ask = |lab: &Lab| {
+        lab.engine.answer_with(vec![
+            vec![Written::Call("notes_search", json!({ "query": "deposit" }))],
+            vec![Written::Text("Done.")],
+        ]);
+    };
+
+    // More than one result's worth, so that the search runs again twice.
+    write_marked(0, 8);
+    ask(&lab);
+    let (status, answer) = operator
+        .request("POST", "/v1/chat/completions", Some(chat(QUESTION)))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    let prompts = lab.engine.tool_prompts();
+    let result = prompts.last().unwrap().messages[2]["content"]
+        .as_str()
+        .unwrap();
+    assert!(result.contains("The deposit is 900."), "{result}");
+    assert!(!result.contains(MARKER), "{result}");
+    assert!(result.contains("[8 passages are not shown"), "{result}");
+    assert_eq!(answer["evidence"][0]["sources"][0]["file"], "flat.txt");
+
+    // More than the searches that are run again can leave out.
+    write_marked(8, 30);
+    ask(&lab);
+    let (status, answer) = operator
+        .request("POST", "/v1/chat/completions", Some(chat(QUESTION)))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    let prompts = lab.engine.tool_prompts();
+    let result = prompts.last().unwrap().messages[2]["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        result.starts_with("The result cannot be shown: too many of the passages"),
+        "{result}"
+    );
+    assert!(!result.contains(MARKER), "{result}");
+    let refused = &answer["evidence"][0];
+    assert!(
+        refused["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("too many of the passages")),
+        "{refused}"
+    );
     lab.running.stop().await;
 }

@@ -6,12 +6,13 @@
 //! swapped in between leads nowhere.
 
 use crate::call::{CallError, StopSignal};
+use crate::ignore_rules::{IgnoreRules, LeftOutByRules};
 use crate::text_encoding;
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, File, OpenOptions};
 use std::io::{self, ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// How much of a file says whether it is text.
@@ -21,6 +22,8 @@ const MAX_LISTED_FILES: usize = 20_000;
 
 pub(crate) struct FolderFiles {
     root: Dir,
+    /// Where the folder lies, to find the rule files above it.
+    path: PathBuf,
 }
 
 /// The files of a folder, by their paths from it with `/` between names.
@@ -28,27 +31,38 @@ pub(crate) struct FileList {
     pub(crate) paths: Vec<String>,
     /// Whether every file the folder shows is in `paths`.
     pub(crate) is_whole: bool,
+    /// What the ignore rules of the folder's checkout left out of `paths`
+    /// (specs/0200, FIL-2).
+    pub(crate) left_out_by_rules: LeftOutByRules,
 }
 
 impl FolderFiles {
     pub(crate) fn open(folder: &Path) -> Result<Self, CallError> {
         Dir::open_ambient_dir(folder, ambient_authority())
-            .map(|root| Self { root })
+            .map(|root| Self {
+                root,
+                path: folder.to_path_buf(),
+            })
             .map_err(|error| CallError::FolderUnavailable(error.kind().to_string()))
     }
 
     /// Lists the files, in the order of their names. Hidden files and
-    /// folders, links and folders that cannot be opened are left out.
+    /// folders, links and folders that cannot be opened are left out, and so
+    /// is what the ignore rules of the folder's checkout name: a folder they
+    /// name is not entered, and nothing they name counts toward a limit.
     pub(crate) fn list(&self, stop: &StopSignal) -> Result<FileList, CallError> {
         let mut list = FileList {
             paths: Vec::new(),
             is_whole: true,
+            left_out_by_rules: LeftOutByRules::default(),
         };
         let root = self
             .root
             .try_clone()
             .map_err(|error| CallError::FolderUnavailable(error.kind().to_string()))?;
-        add_files_of(&root, "", 0, &mut list, stop)?;
+        let mut rules = IgnoreRules::above(&self.path);
+        add_files_of(&root, "", 0, &mut list, &mut rules, stop)?;
+        list.left_out_by_rules = rules.left_out();
         Ok(list)
     }
 
@@ -119,9 +133,26 @@ fn add_files_of(
     path_of_folder: &str,
     depth: usize,
     list: &mut FileList,
+    rules: &mut IgnoreRules,
     stop: &StopSignal,
 ) -> Result<(), CallError> {
     stop.check()?;
+    let has_rules_of_its_own = rules.enter(folder, path_of_folder);
+    let added = add_entries_of(folder, path_of_folder, depth, list, rules, stop);
+    if has_rules_of_its_own {
+        rules.leave();
+    }
+    added
+}
+
+fn add_entries_of(
+    folder: &Dir,
+    path_of_folder: &str,
+    depth: usize,
+    list: &mut FileList,
+    rules: &mut IgnoreRules,
+    stop: &StopSignal,
+) -> Result<(), CallError> {
     let Ok(entries) = folder.entries() else {
         list.is_whole = false;
         return Ok(());
@@ -136,7 +167,11 @@ fn add_files_of(
             list.is_whole = false;
             continue;
         };
-        if is_shown(&name) && (file_type.is_file() || file_type.is_dir()) {
+        let is_listed = is_shown(&name)
+            && (file_type.is_file() || file_type.is_dir())
+            && !rules
+                .is_left_out_and_counted(&format!("{path_of_folder}{name}"), file_type.is_dir());
+        if is_listed {
             named_entries.push((name, file_type.is_dir()));
         }
         if named_entries.len() > MAX_LISTED_FILES {
@@ -157,7 +192,7 @@ fn add_files_of(
         }
         match folder.open_dir_nofollow(&name) {
             Ok(inner) if depth + 1 < MAX_FOLDER_DEPTH => {
-                add_files_of(&inner, &format!("{path}/"), depth + 1, list, stop)?;
+                add_files_of(&inner, &format!("{path}/"), depth + 1, list, rules, stop)?;
             }
             _ => list.is_whole = false,
         }
@@ -166,7 +201,11 @@ fn add_files_of(
 }
 
 /// The first `max_bytes` of a regular file.
-fn read_up_to(folder: &Dir, file_name: &str, max_bytes: u64) -> Result<Vec<u8>, CallError> {
+pub(crate) fn read_up_to(
+    folder: &Dir,
+    file_name: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, CallError> {
     let file = open_no_follow(folder, file_name, OpenOptions::new().read(true))
         .map_err(|error| unreadable(&error))?;
     let metadata = file.metadata().map_err(|error| unreadable(&error))?;

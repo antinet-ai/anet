@@ -1,0 +1,9 @@
+docs/keep.txt
+# notes
+*.txt
+!keep.txt
+/build/
+**/cache/**
+log[0-9]?.out
+\#literal
+trailing\ 

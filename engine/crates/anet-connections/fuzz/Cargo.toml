@@ -38,3 +38,10 @@ path = "fuzz_targets/program_messages.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ignore_rules"
+path = "fuzz_targets/ignore_rules.rs"
+test = false
+doc = false
+bench = false

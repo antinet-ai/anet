@@ -1,0 +1,17 @@
+engine/target/debug/anet
+/vendor/
+/models/
+/engine/target/
+/AGENTS.md
+/CLAUDE.md
+/tools/anet-sensor-export/.venv/
+/tools/anet-convert-gguf/.venv/
+/tools/anet-convert-decide/.venv/
+__pycache__/
+.pytest_cache/
+/sdk/python/.venv/
+/sdk/node/node_modules/
+/sdk/node/dist/
+/sdk/dotnet/**/bin/
+/sdk/dotnet/**/obj/
+/tools/anet-detector-export/.venv/

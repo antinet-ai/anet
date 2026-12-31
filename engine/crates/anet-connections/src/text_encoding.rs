@@ -18,9 +18,7 @@ enum Utf16ByteOrder {
 /// they are not text this crate reads.
 pub(crate) fn text_of(bytes: Vec<u8>) -> Option<String> {
     if let Some(byte_order) = utf16_byte_order(&bytes) {
-        let units = utf16_units(&bytes[UTF16_MARK_BYTES..], byte_order)?;
-        let text = String::from_utf16(&units).ok()?;
-        return (!text.contains('\0')).then_some(text);
+        return utf16_text_of(&bytes, byte_order);
     }
     if bytes.contains(&0) {
         return None;
@@ -43,7 +41,15 @@ pub(crate) fn starts_as_text(start: &[u8]) -> bool {
 /// Whether `bytes` are UTF-16 text with a mark, which is read and never
 /// changed.
 pub(crate) fn is_utf16_text(bytes: &[u8]) -> bool {
-    utf16_byte_order(bytes).is_some() && text_of(bytes.to_vec()).is_some()
+    utf16_byte_order(bytes).is_some_and(|byte_order| utf16_text_of(bytes, byte_order).is_some())
+}
+
+/// The text of UTF-16 `bytes` after their mark, or `None` where they are
+/// broken or hold the zero character.
+fn utf16_text_of(bytes: &[u8], byte_order: Utf16ByteOrder) -> Option<String> {
+    let units = utf16_units(&bytes[UTF16_MARK_BYTES..], byte_order)?;
+    let text = String::from_utf16(&units).ok()?;
+    (!text.contains('\0')).then_some(text)
 }
 
 pub(crate) fn without_mark(text: &str) -> &str {

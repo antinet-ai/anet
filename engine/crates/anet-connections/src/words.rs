@@ -14,9 +14,9 @@ pub(crate) fn words_of(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|character: char| !character.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .flat_map(|word| {
-            let parts = parts_of_name(word);
-            let parts = if parts.len() > 1 { parts } else { Vec::new() };
-            std::iter::once(word).chain(parts).map(as_compared)
+            std::iter::once(word)
+                .chain(parts_of_name(word))
+                .map(as_compared)
         })
 }
 
@@ -31,10 +31,11 @@ fn as_compared(word: &str) -> String {
 /// The parts of a name that is written with capitals inside it: `readText`
 /// is `read` and `Text`, and `HTTPServer` is `HTTP` and `Server`. A plural of
 /// capitals such as `PDFs` stays whole, since a capital begins a part only
-/// before two small letters or after a small letter or a digit.
+/// before two small letters or after a small letter or a digit. A word of
+/// one part has none, and costs no allocation.
 fn parts_of_name(word: &str) -> Vec<&str> {
     if !word.chars().skip(1).any(char::is_uppercase) {
-        return vec![word];
+        return Vec::new();
     }
     let characters: Vec<(usize, char)> = word.char_indices().collect();
     let is_small = |position: usize| {
@@ -53,6 +54,9 @@ fn parts_of_name(word: &str) -> Vec<&str> {
             parts.push(&word[part_start..byte_index]);
             part_start = byte_index;
         }
+    }
+    if parts.is_empty() {
+        return parts;
     }
     parts.push(&word[part_start..]);
     parts

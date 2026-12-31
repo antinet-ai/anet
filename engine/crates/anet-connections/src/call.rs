@@ -64,8 +64,8 @@ pub struct CallLimits {
     /// Shared by all calls of one request.
     pub deaths: ProgramDeaths,
     /// Passages a search of a folder leaves out, because the model that asked
-    /// cannot be shown what they hold (specs/0200, FIL-5). Passages that
-    /// begin on the same line of a file are left out together.
+    /// cannot be shown what they hold (specs/0200, FIL-5). The pieces of
+    /// one long line begin on the same line and are left out together.
     pub passages_not_shown: Vec<PassageStart>,
 }
 

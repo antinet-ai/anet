@@ -19,6 +19,7 @@ mod folder;
 mod folder_change;
 mod folder_draft;
 mod folder_files;
+mod ignore_rules;
 mod passages;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod program_confinement;
@@ -57,6 +58,9 @@ pub use database_process::{DatabaseProcess, HelperProgram, run_database_reader};
 pub use folder::{Folder, FolderContents, SEARCH_TOOL, ShownPassage, shown_passages};
 pub use folder_change::{FileChange, FolderChange, check_can_change};
 pub use folder_draft::FolderDraft;
+pub use ignore_rules::LeftOutByRules;
+#[cfg(fuzzing)]
+pub use ignore_rules::decision_of_rules;
 #[cfg(fuzzing)]
 pub use program_dialogue::speak_with_program;
 pub use program_files::{NamedPaths, readable_places};

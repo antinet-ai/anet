@@ -27,9 +27,13 @@ const MOST_FAILURE_BYTES: usize = 1024;
 pub(super) const BYTES_IN_A_TOKEN: usize = 3;
 const REFUSED_TEXT: &str =
     "The result cannot be shown: it holds characters that only the engine may write.";
-/// How many passages a search may leave out before its result is refused
-/// whole (specs/0200, FIL-5).
-const MOST_PASSAGES_NOT_SHOWN: usize = 24;
+/// How often a search is run again without the passages the model cannot be
+/// shown, before its result is refused whole (specs/0200, FIL-5). Every run
+/// goes through the whole folder.
+const MOST_SEARCHES_RUN_AGAIN: usize = 3;
+const TOO_MANY_NOT_SHOWN_TEXT: &str = "The result cannot be shown: too many of the passages that \
+     hold these words hold characters that only the engine may write. Other passages may hold \
+     them too, so search for other words.";
 
 /// What a call gave, as text for the model.
 struct Answered {
@@ -92,6 +96,7 @@ impl Rounds {
     ) -> Result<Option<NotRun>, ServeError> {
         let mut was_read = false;
         let mut not_shown: Vec<PassageStart> = Vec::new();
+        let mut searches_run_again = 0;
         loop {
             if let Some(not_run) = self.cannot_run(most_bytes) {
                 // A call that ran is evidence even where the model could not
@@ -106,11 +111,16 @@ impl Rounds {
             match self.put_in_prompt(asked, &text, result.is_err())? {
                 ResultInPrompt::Refused => {
                     let more = self.passages_to_leave_out(asked, tool, &result)?;
-                    if more.is_empty() || not_shown.len() + more.len() > MOST_PASSAGES_NOT_SHOWN {
-                        self.refuse_result(asked, tool)?;
+                    if more.is_empty() {
+                        self.refuse_result(asked, tool, REFUSED_TEXT)?;
+                        return Ok(None);
+                    }
+                    if searches_run_again == MOST_SEARCHES_RUN_AGAIN {
+                        self.refuse_result(asked, tool, TOO_MANY_NOT_SHOWN_TEXT)?;
                         return Ok(None);
                     }
                     not_shown.extend(more);
+                    searches_run_again += 1;
                     was_read = true;
                 }
                 ResultInPrompt::TooLong if result.is_ok() => {
@@ -155,7 +165,7 @@ impl Rounds {
                 }
                 ResultInPrompt::Refused => {
                     self.drafts.go_back_to(earlier);
-                    self.refuse_result(asked, tool)?;
+                    self.refuse_result(asked, tool, REFUSED_TEXT)?;
                     return Ok(None);
                 }
                 ResultInPrompt::TooLong if result.is_err() || text.len() < LEAST_RESULT_BYTES => {
@@ -284,9 +294,10 @@ impl Rounds {
         &mut self,
         asked: &AskedCall<'_>,
         tool: &OfferedTool,
+        why: &str,
     ) -> Result<(), ServeError> {
-        self.set_result(asked, REFUSED_TEXT, true)?;
-        self.note_evidence(tool, asked, REFUSED_TEXT, Err(REFUSED_TEXT.to_string()));
+        self.set_result(asked, why, true)?;
+        self.note_evidence(tool, asked, why, Err(why.to_string()));
         Ok(())
     }
 

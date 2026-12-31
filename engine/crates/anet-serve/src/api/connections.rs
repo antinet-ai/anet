@@ -175,6 +175,12 @@ struct CountedFiles {
     text: usize,
     other: usize,
     all_counted: bool,
+    /// What the ignore rules of the folder's checkout left out, which is in
+    /// neither count above (specs/0200, FIL-2, FIL-4).
+    ignored_files: usize,
+    ignored_folders: usize,
+    rule_files_not_applied: usize,
+    rules_above_not_read: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -272,6 +278,10 @@ pub(super) async fn set(
             text: folder.text_files,
             other: folder.other_files,
             all_counted: folder.is_whole,
+            ignored_files: folder.left_out_by_rules.files,
+            ignored_folders: folder.left_out_by_rules.folders,
+            rule_files_not_applied: folder.left_out_by_rules.rule_files_not_applied,
+            rules_above_not_read: folder.left_out_by_rules.rules_above_not_read,
         }),
         Contents::Database | Contents::Program => None,
     };

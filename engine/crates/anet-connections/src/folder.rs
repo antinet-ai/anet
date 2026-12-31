@@ -7,6 +7,7 @@ use crate::call::{
 };
 use crate::folder_draft::{CREATE_TOOL, EDIT_TOOL, FolderDraft};
 use crate::folder_files::{FileList, FolderFiles};
+use crate::ignore_rules::LeftOutByRules;
 use crate::passages::{FoundPassage, PassageSearch};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -35,6 +36,9 @@ pub struct FolderContents {
     pub other_files: usize,
     /// Whether every file was looked at in the time given.
     pub is_whole: bool,
+    /// What the ignore rules of the folder's checkout left out, which is in
+    /// neither count (specs/0200, FIL-2).
+    pub left_out_by_rules: LeftOutByRules,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +63,8 @@ struct SearchReach {
     left_files: bool,
     /// Found passages that the model which asked cannot be shown.
     passages_not_shown: usize,
+    /// Whether some ignore rules of the checkout were not applied.
+    were_rules_not_applied: bool,
 }
 
 impl SearchReach {
@@ -74,10 +80,12 @@ impl SearchReach {
         if self.left_files {
             notices.push("The folder holds more files than were searched.".to_string());
         }
+        if self.were_rules_not_applied {
+            notices.push("Some ignore rules were not applied.".to_string());
+        }
         if self.passages_not_shown > 0 {
             notices.push(format!(
-                "{} passages that hold these words are not shown: they hold characters that \
-                 only the engine may write.",
+                "{} passages are not shown: only the engine may write what they hold.",
                 self.passages_not_shown
             ));
         }
@@ -142,6 +150,7 @@ impl Folder {
             text_files: 0,
             other_files: 0,
             is_whole: list.is_whole,
+            left_out_by_rules: list.left_out_by_rules,
         };
         for path in &list.paths {
             if stop.check().is_err() {
@@ -212,6 +221,8 @@ impl Folder {
         draft.add_new_files_to(&mut list);
         let mut reach = SearchReach {
             left_files: !list.is_whole,
+            were_rules_not_applied: list.left_out_by_rules.rule_files_not_applied > 0
+                || list.left_out_by_rules.rules_above_not_read,
             ..SearchReach::default()
         };
         let mut searched_bytes = 0;

@@ -28,6 +28,14 @@ async fn an_administrator_connects_a_folder_for_those_named_and_others_may_not()
     let folder = place.path().join("very-private-folder");
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(folder.join("flat.txt"), "The deposit is 900.").unwrap();
+    // A checkout whose rules name one file and one folder, and a rule file
+    // below that is no file.
+    std::fs::create_dir(folder.join(".git")).unwrap();
+    std::fs::write(folder.join(".gitignore"), "*.tmp\nbuild/\n").unwrap();
+    std::fs::write(folder.join("draft.tmp"), "passed over").unwrap();
+    std::fs::create_dir_all(folder.join("build/deep")).unwrap();
+    std::fs::write(folder.join("build/deep/out.txt"), "not entered").unwrap();
+    std::fs::create_dir_all(folder.join("sub/.gitignore")).unwrap();
     let wanted = json!({ "path": folder });
 
     let mut stranger = running.connect().await;
@@ -55,7 +63,15 @@ async fn an_administrator_connects_a_folder_for_those_named_and_others_may_not()
     assert_eq!(made["users"], json!(["configure-admin"]));
     assert_eq!(
         made["files"],
-        json!({ "text": 1, "other": 0, "all_counted": true })
+        json!({
+            "text": 1,
+            "other": 0,
+            "all_counted": true,
+            "ignored_files": 1,
+            "ignored_folders": 1,
+            "rule_files_not_applied": 1,
+            "rules_above_not_read": false,
+        })
     );
     let for_two = json!({ "path": folder, "users": ["operator", "vendor-product"] });
     let (status, changed) = admin.request("PUT", NOTES, Some(for_two)).await;

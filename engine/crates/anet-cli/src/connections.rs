@@ -272,6 +272,27 @@ fn connected_text(connected: &Value, is_personal: bool) -> String {
                 counted_files(count("other"))
             ));
         }
+        if count("ignored_files") > 0 || count("ignored_folders") > 0 {
+            lines.push(format!(
+                "{} and {} passed over, as the checkout's ignore rules say; a file among them \
+                 is still read when it is named",
+                counted_files(count("ignored_files")),
+                counted_folders(count("ignored_folders"))
+            ));
+        }
+        if count("rule_files_not_applied") > 0 {
+            lines.push(format!(
+                "the rules of {} could not be read and were not applied",
+                counted_ignore_files(count("rule_files_not_applied"))
+            ));
+        }
+        if files.get("rules_above_not_read") == Some(&Value::Bool(true)) {
+            lines.push(
+                "the folders above could not be looked at, so ignore rules there, if any, were \
+                 not applied"
+                    .to_string(),
+            );
+        }
     }
     lines.push(users_line(connected, is_personal));
     if connected["may_change"] == true {
@@ -302,6 +323,20 @@ fn counted_files(count: u64) -> String {
     match count {
         1 => "1 file".to_string(),
         count => format!("{count} files"),
+    }
+}
+
+fn counted_folders(count: u64) -> String {
+    match count {
+        1 => "1 folder".to_string(),
+        count => format!("{count} folders"),
+    }
+}
+
+fn counted_ignore_files(count: u64) -> String {
+    match count {
+        1 => "1 ignore file".to_string(),
+        count => format!("{count} ignore files"),
     }
 }
 

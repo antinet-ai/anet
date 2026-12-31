@@ -205,10 +205,11 @@ fn a_passage_that_cannot_be_shown_is_left_out_alone() {
     assert!(!without.text.contains("im_start"));
     assert!(without.text.contains("The deposit is 900."));
     assert!(without.text.contains("A deposit was paid in March."));
-    assert!(without.text.ends_with(
-        "[1 passages that hold these words are not shown: they hold characters that only the \
-         engine may write.]"
-    ));
+    assert!(
+        without
+            .text
+            .ends_with("[1 passages are not shown: only the engine may write what they hold.]")
+    );
     assert_eq!(without.sources.len(), 2);
     assert!(without.was_cut);
 
@@ -217,11 +218,7 @@ fn a_passage_that_cannot_be_shown_is_left_out_alone() {
         first_line: 1,
     });
     let none_shown = search([vec![odd], others.to_vec()].concat());
-    assert!(
-        none_shown
-            .text
-            .starts_with("[3 passages that hold these words are not shown")
-    );
+    assert!(none_shown.text.starts_with("[3 passages are not shown"));
     assert!(none_shown.sources.is_empty());
     assert_eq!(shown_passages(&none_shown).unwrap(), Vec::new());
 }

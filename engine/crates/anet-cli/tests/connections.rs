@@ -88,6 +88,12 @@ fn a_folder_and_a_database_are_connected_listed_and_disconnected() {
     std::fs::write(notes.join("flat.txt"), "The deposit is 900.").unwrap();
     std::fs::write(notes.join("photo.jpg"), b"\xff\xd8\0\0").unwrap();
     std::fs::write(notes.join(".hidden"), "not counted").unwrap();
+    std::fs::create_dir(notes.join(".git")).unwrap();
+    std::fs::write(notes.join(".gitignore"), "*.tmp\nbuild/\n").unwrap();
+    std::fs::create_dir_all(notes.join("sub").join(".gitignore")).unwrap();
+    std::fs::write(notes.join("draft.tmp"), "passed over").unwrap();
+    std::fs::create_dir(notes.join("build")).unwrap();
+    std::fs::write(notes.join("build").join("out.txt"), "not entered").unwrap();
     let connected = site.done(&["connect", "My Notes"]);
     assert!(
         connected.contains("connected my-notes, the folder"),
@@ -95,6 +101,14 @@ fn a_folder_and_a_database_are_connected_listed_and_disconnected() {
     );
     assert!(connected.contains("1 file can be read"), "{connected}");
     assert!(connected.contains("1 file left out"), "{connected}");
+    assert!(
+        connected.contains("1 file and 1 folder passed over"),
+        "{connected}"
+    );
+    assert!(
+        connected.contains("the rules of 1 ignore file could not be read and were not applied"),
+        "{connected}"
+    );
     assert!(
         connected.contains("programs that use an antinet library"),
         "{connected}"

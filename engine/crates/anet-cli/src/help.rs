@@ -196,7 +196,9 @@ that use an antinet library; `anet connections --for-apps on` adds other apps.
 The connection is named after the folder or file unless --name gives a name.
 It is yours alone unless --for names a person, a program or everyone; connecting
 the same folder again with --for changes who may use it. Hidden files, links and
-files that are not text are left out.
+files that are not text are left out. In a checkout a search passes over what
+the .gitignore files name, such as build output; a file among them is still read
+when a question names it, so the rules keep nothing from a model.
 
 With --may-change a model can prepare a new file or an edit in the folder.
 Nothing is changed until you have seen all of it in `anet changes` and said yes,
