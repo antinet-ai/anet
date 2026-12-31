@@ -57,9 +57,17 @@ in_home "$anet" import "$model" --name small
 in_home "$anet" list | grep small || fail "the imported model is not listed"
 
 step "chat"
-answer_of() { in_home "$anet" chat small "What is the capital of France?"; }
-answer_of | tee "$home/answer"
-grep -qi paris "$home/answer" || fail "the model does not name Paris"
+# A chat picks its words by chance, and the small model then names another city
+# now and then (2 of 17 answers by 2026-12-31), so one of three has to be
+# right. The requests below ask for the likeliest answer and get one try.
+chat_names_paris() {
+    for _ in 1 2 3; do
+        in_home "$anet" chat small "What is the capital of France?" | tee "$home/answer"
+        if grep -qi paris "$home/answer"; then return 0; fi
+    done
+    fail "the model does not name Paris in three answers on release $(number_of "$1")"
+}
+chat_names_paris "$first"
 
 socket="$(find "$home" -name anet.sock -type s | head -n 1)"
 [ -n "$socket" ] || fail "the site has no socket"
@@ -129,8 +137,7 @@ jq -e '.choices[0].message.content | fromjson | .born == 1815' "$home/form" >/de
 for archive in "$second" "$first"; do
     step "change to release $(number_of "$archive") and chat again"
     install_release "$archive"
-    answer_of | tee "$home/answer"
-    grep -qi paris "$home/answer" || fail "the model does not name Paris on release $(number_of "$archive")"
+    chat_names_paris "$archive"
 done
 
 step "stop"
