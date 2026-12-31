@@ -69,11 +69,15 @@ anet pull hf.co/<owner>/<repository>
 
 <h2 align="center">use it from your code</h2>
 
-```python
-from openai import OpenAI
+```bash
+pip install 'antinet[openai]'
+```
 
-client = OpenAI(base_url="http://127.0.0.1:11434/v1", api_key="none")
-answer = client.chat.completions.create(
+```python
+import antinet
+
+client = antinet.connect()
+answer = client.openai().chat.completions.create(
     model="qwen3-4b",
     messages=[{"role": "user", "content": "What is inference?"}],
 )
