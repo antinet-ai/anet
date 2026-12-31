@@ -78,5 +78,5 @@ Console.WriteLine($"{ranked.Results[0].Index} {ranked.Results[0].RelevanceScore}
 | Batch latency | **65 s** | 163 s |
 
 - [documentation](https://antinet.co/docs)
-- [all SDKs](https://github.com/antinet-ai/anet/blob/main/docs/sdks.md)
+- [all SDKs](https://antinet.co/docs/sdks)
 - [anet, the engine](https://github.com/antinet-ai/anet)

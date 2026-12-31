@@ -92,7 +92,7 @@ sudo anet import qwen3-4b.gguf --as admin
 sudo anet chat qwen3-4b --as admin
 ```
 
-- read more: [steps](docs/install.md#install-at-an-enterprise-site)
+- read more: [steps](https://antinet.co/docs/enterprise)
 
-- [SDKs](docs/sdks.md) 
-- [documentation](docs/README.md) 
+- [SDKs](https://antinet.co/docs/sdks) 
+- [documentation](https://antinet.co/docs) 
