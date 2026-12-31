@@ -138,10 +138,7 @@ impl Session<'_> {
                 Command::Model(name) => self.switch_model(name).await?,
                 Command::Models => self.list_models().await?,
                 Command::Serve(options) => self.serve(options).await?,
-                Command::Run(arguments) => {
-                    commands::run_anet_command(&arguments, self.options, &mut self.interrupts)
-                        .await?
-                }
+                Command::Run(arguments) => self.run_command(&arguments).await?,
                 Command::Invalid(why) => eprintln!("anet: {why}"),
                 Command::Unknown(word) => write_out(&format!(
                     "Unknown command {}; /help lists the commands.\n",
