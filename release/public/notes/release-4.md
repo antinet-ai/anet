@@ -10,6 +10,12 @@
 - a clear message when another program already uses anet's address
 - `anet editor` on a Mac answers only your account
 
+<h2 align="center">Also in anet</h2>
+
+- reranking for search, on `/v1/rerank`, with a model from `anet pull reranker`
+- a [metrics](https://antinet.co/docs/metrics) page for Prometheus
+- every caller is checked, and other machines connect only over TLS
+
 <h2 align="center">Security</h2>
 
 - apps can use your models, but not delete them
@@ -19,7 +25,7 @@
 
 <h2 align="center">Changed</h2>
 
-- your scripts read [settings](https://antinet.co/docs/settings) and [metrics](https://antinet.co/docs/metrics) through anet's socket
+- your scripts read [settings](https://antinet.co/docs/settings) and metrics through anet's socket
 
 <h2 align="center">Install</h2>
 
