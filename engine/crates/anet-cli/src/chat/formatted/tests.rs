@@ -486,3 +486,14 @@ fn a_list_numbered_out_of_order_is_a_list_and_loses_nothing() {
         );
     }
 }
+
+/// Found by the fuzz target `formatted_answer`: a control character between
+/// two blocks made the answer read differently in pieces than whole.
+#[test]
+fn a_control_character_never_decides_where_a_block_ends() {
+    let answer = "\t\u{0}1.i\u{7}e.\n\r \u{b}|  \n\u{b}\n ";
+    let whole_at_once = written(answer, NO_ESCAPES, 20);
+    let pieces: Vec<String> = answer.chars().map(String::from).collect();
+    let pieces: Vec<&str> = pieces.iter().map(String::as_str).collect();
+    assert_eq!(written_in_pieces(&pieces, NO_ESCAPES, 20), whole_at_once);
+}

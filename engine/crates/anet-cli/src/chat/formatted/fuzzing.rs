@@ -6,7 +6,7 @@ use super::layout::Page;
 use super::row::Look;
 use super::test_terminal::TestTerminal;
 use super::writer::AnswerWriter;
-use crate::screen::{Accent, TerminalSize};
+use crate::screen::{Accent, TerminalSize, printable};
 use std::collections::HashMap;
 use unicode_width::UnicodeWidthChar;
 
@@ -33,7 +33,7 @@ pub fn streamed_answer(answer: &str, piece_sizes: &[u8], columns: u8) {
         accent: Accent::Orange,
     };
     let mut whole = TestTerminal::new(size.columns, size.rows);
-    for row in draw_whole(answer, &page) {
+    for row in draw_whole(&printable(answer), &page) {
         let mut bytes = String::new();
         row.write_from(0, styled, &mut bytes);
         bytes.push('\n');

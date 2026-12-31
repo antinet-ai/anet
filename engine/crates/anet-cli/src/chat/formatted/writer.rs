@@ -6,7 +6,7 @@
 use super::document::Document;
 use super::layout::Page;
 use super::row::{Look, Row};
-use crate::screen::TerminalSize;
+use crate::screen::{TerminalSize, printable};
 use std::io::{self, Write};
 
 const ERASE_TO_THE_END_OF_THE_SCREEN: &str = "\x1b[J";
@@ -67,7 +67,10 @@ impl AnswerWriter {
         text: &str,
         size: TerminalSize,
     ) -> io::Result<()> {
-        self.answer.push_str(text);
+        // What steers a terminal is taken out before the text is read as
+        // Markdown too, so that no such character decides where a block
+        // ends (found by the fuzz target `formatted_answer`).
+        self.answer.push_str(&printable(text));
         self.bring_up_to_date(out, size, true)
     }
 
