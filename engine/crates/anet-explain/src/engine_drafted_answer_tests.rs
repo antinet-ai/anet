@@ -1,10 +1,10 @@
 //! What drafts may change of an answer on a real model (specs/0192, FAM-9;
-//! specs/0174, DRM-62): nothing but what rounding decides. A context that
-//! keeps earlier states reads the end of a prompt as a step of its own, and
-//! on a Mac a step of 32 tokens or more is multiplied by Accelerate and a
-//! shorter one is not. So two answers can part there before anything was
-//! drafted, and each comparison has a reading beside it without any draft,
-//! cut or kept state.
+//! specs/0174, DRM-62): nothing but what rounding decides. On Apple's
+//! processors a recurrent model's scores depend on how many tokens a step
+//! reads, also with the plain kernels and without any draft, and a step
+//! that verifies drafts reads several. So two answers can part where two
+//! words are nearly as likely, and each comparison has a reading beside it
+//! in steps as long, without any draft, cut or kept state.
 
 use std::io::Write;
 
@@ -286,10 +286,8 @@ fn a_drafted_answer_parts_from_the_undrafted_one_only_at_a_tie() {
         }
         let stats = drafted.stats().blocking_recv().expect("the engine is up");
         report(&format!("{name}: {equal} answers equal; {stats:?}"));
+        // Whether a draft is refused depends on the answer, and that on the
+        // machine; the other test takes drafts back at every token.
         assert!(stats.accepted_draft_tokens > 0, "{stats:?}");
-        assert!(
-            stats.drafted_tokens > stats.accepted_draft_tokens,
-            "{stats:?}"
-        );
     }
 }
