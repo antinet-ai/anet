@@ -5,14 +5,14 @@
 use anet_explain::EngineBudget;
 use anet_explain::errors::LoadModelError;
 use anet_explain::llm::{ComputeDevice, Model, get_model};
-use anet_test_support::{AccessFixture, TempWorkspace, private_directory, private_temp_dir};
+use anet_test_support::{AccessFixture, delete_at_exit, private_directory, private_temp_dir};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
     BundleKind, ModelRole, ModelStore, RolePatterns, SecurityLog, SecurityLogConfig, SignerKeyPair,
     SiteKey, TrustAnchor, TrustAnchors,
 };
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 const ENTRY: &str = "model.gguf";
@@ -48,21 +48,22 @@ pub struct SignedModels {
     budget: Arc<EngineBudget>,
     /// The version of the model that was imported last.
     last_version: Mutex<u64>,
-    /// Last, so it is deleted after what holds its files open.
-    workspace: TempWorkspace,
+    /// Deleted when the process ends, since tests hold the store in a
+    /// `static`, which is never dropped.
+    workspace: PathBuf,
 }
 
 impl SignedModels {
-    /// A new store in a folder of its own, which goes with it.
+    /// A new store in a folder of its own, which goes with the process.
     ///
     /// # Panics
     ///
     /// Where the fixture cannot be made; a test has nothing to go on with
     /// then.
     pub fn create() -> Self {
-        let workspace = TempWorkspace::from(private_temp_dir());
+        let workspace = delete_at_exit(private_temp_dir());
         let place = |name: &str| {
-            let path = workspace.path().join(name);
+            let path = workspace.join(name);
             private_directory(&path);
             path
         };
@@ -108,7 +109,7 @@ impl SignedModels {
             .unwrap_or_else(PoisonError::into_inner);
         *last_version += 1;
         let version = *last_version;
-        let source = self.workspace.path().join(format!("source-{version}"));
+        let source = self.workspace.join(format!("source-{version}"));
         let failed = |action: &'static str, path: &Path| {
             let path = path.display().to_string();
             move |source| StoreError::Io {
@@ -146,6 +147,6 @@ impl SignedModels {
 
     /// A folder for files that go with the store.
     pub fn folder(&self) -> &Path {
-        self.workspace.path()
+        &self.workspace
     }
 }
