@@ -93,12 +93,12 @@ fn each_runtime_assert_is_a_refusal_naming_the_field_and_values() {
     let cases = [
         (
             Counts {
-                count: Some(513),
+                count: Some(1025),
                 used: Some(2),
                 groups: None,
                 groups_used: None,
             },
-            "expert_count is 513",
+            "expert_count is 1025",
         ),
         (
             Counts {
@@ -210,13 +210,24 @@ fn one_expert_in_a_hunyuan_dense_model_is_read_as_dense() {
 }
 
 #[test]
-fn expert_weights_must_carry_the_declared_expert_count() {
-    let wrong_count = [expert("blk.0.ffn_up_exps.weight", &[32, 64, 4])];
+fn expert_weights_hold_at_most_the_declared_experts() {
+    // A layer some experts were taken out of (specs/0192, FAM-12).
+    let fewer = [
+        expert("blk.0.ffn_up_exps.weight", &[32, 64, 4]),
+        expert("blk.1.ffn_up_exps.weight", &[32, 64, 8]),
+    ];
+    assert!(
+        expert_layout(&header("nemotron_h_moe", &MOE, &fewer))
+            .expect("valid")
+            .is_some()
+    );
+
+    let wrong_count = [expert("blk.0.ffn_up_exps.weight", &[32, 64, 9])];
     let text = expert_layout(&header("qwen3moe", &MOE, &wrong_count))
         .expect_err("refused")
         .to_string();
     assert!(
-        text.contains("blk.0.ffn_up_exps.weight") && text.contains("8 experts"),
+        text.contains("blk.0.ffn_up_exps.weight") && text.contains("at most 8 experts"),
         "{text}"
     );
 

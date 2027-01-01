@@ -6,8 +6,9 @@
 
 use crate::{GgufError, GgufHeader, TensorInfo};
 
-/// `LM_MAX_EXPERTS` in the pinned the runtime (`src/lm-hparams.h`).
-pub const MAX_EXPERTS: u32 = 512;
+/// `LM_MAX_EXPERTS` of the runtime (`src/lm-hparams.h`), which
+/// `anet-families` holds this to.
+pub const MAX_EXPERTS: u32 = 1024;
 
 /// The expert weights (op `ANET_OP_MUL_MAT_ID`, three-dimensional) as the
 /// pinned the runtime names them: `blk.<layer>.<name>.weight`, with optional
@@ -213,8 +214,10 @@ fn check_counts(layout: &ExpertLayout) -> Result<(), ExpertError> {
     Ok(())
 }
 
-/// Every expert weight is `[rows, columns, experts]`: the full expert count
-/// for `*_exps`, a share of it for the chunked `*_chexps` (MOE-5).
+/// Every expert weight is `[rows, columns, experts]`, with at most the
+/// header's count of experts: a layer may hold fewer than another, as where
+/// some were taken out (specs/0192, FAM-12), and the chunked `*_chexps` hold
+/// a share of them (MOE-5). The runtime checks each layer's own count.
 fn check_expert_weights(tensors: &[TensorInfo], count: u32) -> Result<(), ExpertError> {
     let mut found = false;
     for tensor in tensors
@@ -223,23 +226,12 @@ fn check_expert_weights(tensors: &[TensorInfo], count: u32) -> Result<(), Expert
     {
         found = true;
         let experts = tensor.ne(2);
-        let chunked = tensor.name.contains("_chexps.");
         // A dimension of one at the end is none, to the runtime as here.
-        let fits = tensor.rank() <= 3
-            && if chunked {
-                experts >= 1 && experts <= u64::from(count)
-            } else {
-                experts == u64::from(count)
-            };
-        if !fits {
+        if tensor.rank() > 3 || experts == 0 || experts > u64::from(count) {
             return Err(ExpertError::BadExpertWeight {
                 name: tensor.name.clone(),
                 dims: tensor.dims.clone(),
-                expected: if chunked {
-                    format!("at most {count}")
-                } else {
-                    count.to_string()
-                },
+                expected: format!("at most {count}"),
             });
         }
     }
