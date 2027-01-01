@@ -1,0 +1,27 @@
+[package]
+name = "anet-families"
+version = "0.1.0"
+license = "Apache-2.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+build = "build.rs"
+description = "Writes a small model with random weights for each architecture the runtime has settings for, and checks that the engine computes it the same however it is driven (specs/0192, FAM-7 and FAM-8)"
+
+[dependencies]
+anet-explain = { path = "../anet-explain" }
+anet-gguf = { path = "../anet-gguf" }
+# The native libraries the small-model writer is linked against.
+anet-lm-sys = { path = "../../runtime/lm-sys", default-features = false }
+anet-test-support = { path = "../anet-test-support" }
+anet-trust = { path = "../anet-trust" }
+thiserror = "2.0.3"
+
+[build-dependencies]
+cc = "1.2.61"
+
+[package.metadata.anet]
+release = false
+
+[lints]
+workspace = true

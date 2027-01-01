@@ -13,6 +13,7 @@ members = [
     "crates/anet-decide",
     "crates/anet-engine",
     "crates/anet-explain",
+    "crates/anet-families",
     "crates/anet-gguf",
     "crates/anet-access",
     "crates/anet-objects",

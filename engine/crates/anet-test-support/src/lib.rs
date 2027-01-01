@@ -2,6 +2,8 @@
 //! guarded operation (specs/0014) needs an access store with a logged-in
 //! principal of the right role or purpose; this builds one once.
 
+pub mod small_words;
+
 use anet_trust::access::{LoginPayload, PrincipalKind};
 use anet_trust::{
     AccessConfig, AccessControl, Clock, Password, ProgramPurpose, Role, SecurityLog, Session,

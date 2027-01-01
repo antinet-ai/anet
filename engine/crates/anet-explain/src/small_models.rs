@@ -16,22 +16,19 @@ use crate::test_utils::{self, ModelBesideDrafter};
 
 pub const SMALL_WINDOW: u32 = 128;
 pub const SMALL_BLOCK: u32 = 5;
-const CONTEXT_LENGTH: u32 = 16_384;
 const EMBEDDING: u64 = 64;
 const HEAD: u64 = 64;
 const FEED_FORWARD: u64 = 96;
 const LAYERS: u32 = 4;
 const CONVOLUTION_LENGTH: u32 = 3;
 
-pub const NORMAL_TOKEN: i32 = 1;
-const UNKNOWN_TOKEN: i32 = 2;
-pub const CONTROL_TOKEN: i32 = 3;
-pub const USER_DEFINED_TOKEN: i32 = 4;
-const BYTE_TOKEN: i32 = 6;
+// Shared with the small model of every architecture (specs/0192, FAM-7).
+use anet_test_support::small_words::{
+    small_vocabulary, SmallVocabulary, BEGINNING_TOKEN, CHAT_TEMPLATE, CONTEXT_LENGTH, END_TOKEN,
+};
+pub use anet_test_support::small_words::{CONTROL_TOKEN, NORMAL_TOKEN, USER_DEFINED_TOKEN};
 
 const CHAT_TEMPLATE_KEY: &str = "tokenizer.chat_template";
-const CHAT_TEMPLATE: &str = "{% for message in messages %}{{ message['role'] }}: \
-{{ message['content'] }}\n{% endfor %}{% if add_generation_prompt %}assistant: {% endif %}";
 
 /// xorshift64*, so every machine writes the same file.
 struct Random(u64);
@@ -67,22 +64,10 @@ impl SmallModel {
     /// With `further` tokens at the end of the vocabulary, each with its
     /// type.
     fn with_further_tokens(architecture: &str, further: &[(&str, i32)]) -> Self {
-        let mut tokens = vec!["<unk>".to_string(), "<s>".to_string(), "</s>".to_string()];
-        let mut token_types = vec![UNKNOWN_TOKEN, CONTROL_TOKEN, CONTROL_TOKEN];
-        for byte in 0..=255u8 {
-            tokens.push(format!("<0x{byte:02X}>"));
-            token_types.push(BYTE_TOKEN);
-        }
-        tokens.push("\u{2581}".to_string());
-        token_types.push(NORMAL_TOKEN);
-        for letter in b'!'..=b'~' {
-            tokens.push(char::from(letter).to_string());
-            token_types.push(NORMAL_TOKEN);
-        }
-        for (text, token_type) in further {
-            tokens.push((*text).to_string());
-            token_types.push(*token_type);
-        }
+        let SmallVocabulary {
+            tokens,
+            token_types,
+        } = small_vocabulary(further);
         let scores = vec![0.0; tokens.len()];
         let vocabulary = tokens.len() as u64;
         let key = |name: &str| format!("{architecture}.{name}");
@@ -120,11 +105,11 @@ impl SmallModel {
             ),
             (
                 "tokenizer.ggml.bos_token_id".to_string(),
-                Value::Unsigned(1),
+                Value::Unsigned(BEGINNING_TOKEN),
             ),
             (
                 "tokenizer.ggml.eos_token_id".to_string(),
-                Value::Unsigned(2),
+                Value::Unsigned(END_TOKEN),
             ),
             (
                 CHAT_TEMPLATE_KEY.to_string(),

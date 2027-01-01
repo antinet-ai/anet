@@ -309,6 +309,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "anet-families"
+version = "0.1.0"
+dependencies = [
+ "anet-explain",
+ "anet-gguf",
+ "anet-lm-sys",
+ "anet-test-support",
+ "anet-trust",
+ "cc",
+ "thiserror",
+]
+
+[[package]]
 name = "anet-gguf"
 version = "0.1.0"
 dependencies = [
