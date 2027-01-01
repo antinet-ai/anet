@@ -1892,6 +1892,11 @@ async fn the_status_and_the_listing_say_what_the_caller_may_do() {
         .await;
     assert_eq!(status, 200, "{as_operator}");
     assert_eq!(as_operator["caller_may"], serde_json::json!([]));
+    assert_eq!(
+        as_operator["session_idle_seconds"],
+        15 * 60,
+        "a person's idle limit of the site"
+    );
     let (status, listing) = client
         .json("GET", "/v1/models", Some(&operator), None)
         .await;
@@ -1915,7 +1920,13 @@ async fn the_status_and_the_listing_say_what_the_caller_may_do() {
         assert!(!answers.contains(unsaid), "{unsaid} in {answers}");
     }
 
-    let refused_before = site.events_named(&running.log, "access_refused").len();
+    let checks_recorded = |site: &Site| -> usize {
+        ["access_refused", "access_permitted", "policy_error"]
+            .iter()
+            .map(|event| site.events_named(&running.log, event).len())
+            .sum()
+    };
+    let refused_before = checks_recorded(&site);
     let (status, body) = client
         .json(
             "POST",
@@ -1934,10 +1945,7 @@ async fn the_status_and_the_listing_say_what_the_caller_may_do() {
         )
         .await;
     assert_eq!(status, 403, "{body}");
-    assert_eq!(
-        site.events_named(&running.log, "access_refused").len(),
-        refused_before + 2
-    );
+    assert_eq!(checks_recorded(&site), refused_before + 2);
 
     let mut client = running.connect().await;
     let engineer = client.login("engineer", PERSON_PASSWORD).await;
@@ -1949,10 +1957,12 @@ async fn the_status_and_the_listing_say_what_the_caller_may_do() {
         as_engineer["caller_may"],
         serde_json::json!(["LoadModel", "UnloadModel", "ImportBundle"])
     );
+    let (status, _) = client.json("GET", "/v1/models", Some(&engineer), None).await;
+    assert_eq!(status, 200);
     assert_eq!(
-        site.events_named(&running.log, "access_refused").len(),
+        checks_recorded(&site),
         refused_before + 2,
-        "asking leaves no record"
+        "asking leaves no record of a check"
     );
     running.stop().await;
 }

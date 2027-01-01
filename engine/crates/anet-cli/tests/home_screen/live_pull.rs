@@ -1,5 +1,6 @@
 //! A pull from the screen, from the real hub into a new personal site
-//! (specs/0199, TSC-12). It needs the network and downloads about 1 GB, so
+//! (specs/0199, TSC-12). It needs the network and downloads about 1 GB of
+//! a model of 2.5 GB, which it stops on the way, so
 //! it runs only with `--ignored` and `ANET_TEST_LIVE_PULL=1`.
 
 use crate::terminal::OnATerminal;
@@ -12,8 +13,8 @@ const A_DOWNLOAD: Duration = Duration::from_secs(1800);
 /// on the way.
 const SMALL_MODEL: &str = "qwen3:0";
 const SMALL_MODEL_STORED: &str = "qwen3-0.6b";
-const LARGER_MODEL: &str = "coder:1";
-const LARGER_MODEL_NAME: &str = "qwen2.5-coder:1.5b";
+const LARGER_MODEL: &str = "qwen3:4";
+const LARGER_MODEL_NAME: &str = "qwen3:4b";
 
 fn bytes_under(folder: &Path) -> u64 {
     let mut bytes = 0;
@@ -112,7 +113,7 @@ fn a_pull_from_the_screen_goes_on_is_stopped_resumes_and_is_left() {
     anet.press("\t");
     ask_for_the_pull_of(&anet, LARGER_MODEL, LARGER_MODEL_NAME);
     let until = Instant::now() + A_DOWNLOAD;
-    while bytes_under(home.path()) < kept + (64 << 20) {
+    while bytes_under(home.path()) < kept + (16 << 20) {
         assert!(Instant::now() < until, "the second pull did not go on");
         assert!(
             bytes_under(home.path()) >= kept,

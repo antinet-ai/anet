@@ -103,9 +103,12 @@ async fn show(shown: &mut Screen, session: &Session, paint: Paint) -> Result<(),
                     drop(ending);
                     keys.pause();
                     shown.leave().map_err(terminal_error("restore"))?;
+                    actions.pause_the_clock(true);
                     let chatted =
                         crate::chat::chat_as(&chat_arguments(session, &model), session.password())
                             .await;
+                    actions.pause_the_clock(false);
+                    state.seconds_without_a_key = 0;
                     if let Err(error) = chatted {
                         eprintln!("anet: {}", screen::printable(&error.to_string()));
                     }

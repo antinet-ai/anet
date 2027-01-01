@@ -73,6 +73,7 @@ fuzz_target!(|input: (
         .filter(|(index, _)| (picks >> index) & 1 == 0)
         .map(|(_, action)| action.to_string())
         .collect(),
+        session_idle_seconds: reserved_bytes % 2000,
         store_free_bytes: Some(reserved_bytes),
         loaded: loaded
             .iter()

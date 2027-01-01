@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const GIB: u64 = 1 << 30;
 
@@ -24,6 +25,13 @@ pub struct Behaviour {
     pub session_ends_after: Option<usize>,
     /// The service's reason for refusing every load.
     pub load_is_refused_with: Option<&'static str>,
+    /// How long a sign-in takes to be answered.
+    pub sign_in_takes: Duration,
+    /// A load that takes this long and is then answered that the session
+    /// has ended, as a session does that ends while its model loads.
+    pub load_outlives_the_session_by: Option<Duration>,
+    /// The status's `session_idle_seconds`.
+    pub session_idle_seconds: u64,
 }
 
 impl Behaviour {
@@ -41,6 +49,9 @@ impl Behaviour {
             sign_in_is_refused: false,
             session_ends_after: None,
             load_is_refused_with: None,
+            sign_in_takes: Duration::ZERO,
+            load_outlives_the_session_by: None,
+            session_idle_seconds: 900,
         }
     }
 }
@@ -125,6 +136,7 @@ fn answer_of(
     behaviour: &Behaviour,
 ) -> (&'static str, String) {
     if request == "POST /v1/login" {
+        std::thread::sleep(behaviour.sign_in_takes);
         return if behaviour.sign_in_is_refused {
             (
                 "401 Unauthorized",
@@ -152,6 +164,7 @@ fn answer_of(
             let mut answer = serde_json::json!({
                 "uptime_seconds": 5, "budget_bytes": 24 * GIB, "reserved_bytes": 3 * GIB,
                 "threads": 4, "waiting": 0, "allow_pull": true,
+                "session_idle_seconds": behaviour.session_idle_seconds,
                 "store_free_bytes": 212_000_000_000u64,
                 "apps": { "address": "http://127.0.0.1:11434", "open": true },
                 "loaded": [{ "name": "qwen3-4b", "in_flight": 0, "idle_seconds": 240,
@@ -180,6 +193,12 @@ fn answer_of(
                 "it needs more than is free".into()
             },
         }, "companion": null }),
+        "POST /v1/logout" => serde_json::json!({}),
+        "POST /v1/models/load" if behaviour.load_outlives_the_session_by.is_some() => {
+            std::thread::sleep(behaviour.load_outlives_the_session_by.unwrap_or_default());
+            status = "401 Unauthorized";
+            refusal("session_ended", "the session has ended")
+        }
         "POST /v1/models/load" => match behaviour.load_is_refused_with {
             Some(reason) => {
                 status = "403 Forbidden";

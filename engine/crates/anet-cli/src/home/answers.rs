@@ -31,6 +31,7 @@ pub(super) fn status_of(answer: &Value) -> Option<Status> {
         .collect::<Option<Vec<String>>>()?;
     Some(Status {
         caller_may,
+        session_idle_seconds: answer["session_idle_seconds"].as_u64()?,
         budget_bytes: number(&answer["budget_bytes"]),
         reserved_bytes: number(&answer["reserved_bytes"]),
         apps: answer["apps"]["address"]
@@ -121,7 +122,7 @@ mod tests {
     fn a_status_answer_is_read_with_each_models_own_figures() {
         let status = status_of(&serde_json::json!({
             "budget_bytes": 100, "reserved_bytes": 60, "allow_pull": true,
-            "caller_may": ["LoadModel"],
+            "caller_may": ["LoadModel"], "session_idle_seconds": 900,
             "store_free_bytes": 5000,
             "apps": { "address": "http://127.0.0.1:11434", "open": true },
             "loaded": [{ "name": "a\u{1b}[2J", "reserved_bytes": 40, "in_flight": 1,
@@ -129,6 +130,7 @@ mod tests {
         }))
         .expect("a status that says what the caller may do");
         assert_eq!(status.caller_may, ["LoadModel"]);
+        assert_eq!(status.session_idle_seconds, 900);
         assert_eq!(status.budget_bytes, 100);
         assert_eq!(
             status.apps,

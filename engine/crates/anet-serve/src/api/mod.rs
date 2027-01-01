@@ -912,6 +912,14 @@ async fn status(
         waiting: state.queues.waiting(),
         allow_pull: state.settings().allow_pull,
         caller_may: caller_may.into_iter().map(Action::name).collect(),
+        session_idle_seconds: {
+            let limits = state.access.settings();
+            let minutes = match session.kind() {
+                anet_trust::PrincipalKind::Person => limits.person_idle_minutes,
+                anet_trust::PrincipalKind::Program => limits.program_idle_minutes,
+            };
+            u64::from(minutes) * 60
+        },
         load: crate::fit::LoadSettings::of(&state.settings(), state.engine.weight_reading()),
         store_free_bytes: free_store_bytes(&state.store),
         model_max_import_bytes: state.settings().model_max_import_bytes,

@@ -81,7 +81,12 @@ impl Session<'_> {
                 // next one now, so a password is asked for here and not in
                 // the middle of the next message.
                 if self.options.person.is_some() {
-                    eprintln!("anet: stopping the reply ended the session; log in again to go on");
+                    let next = if self.options.password_given.is_some() {
+                        "signing in again"
+                    } else {
+                        "log in again to go on"
+                    };
+                    eprintln!("anet: stopping the reply ended the session; {next}");
                 }
                 match self.take_client().await {
                     Ok(client) => self.client = Some(client),

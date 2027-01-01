@@ -106,16 +106,18 @@ fn the_answers_equal_the_checks(site: &Site, models: &[&str]) {
                 "{who}, {action}"
             );
         }
+        let mut chats_refused = 0;
         for (model, may_chat) in models.iter().zip(chats) {
-            assert_eq!(
-                may_chat,
-                is_permitted(control, session, Action::Chat, Resource::Model(model)),
-                "{who}, chat with {model}"
-            );
+            let permitted = is_permitted(control, session, Action::Chat, Resource::Model(model));
+            assert_eq!(may_chat, permitted, "{who}, chat with {model}");
+            chats_refused += usize::from(!permitted);
         }
-        assert!(
-            site.records().len() > recorded,
-            "the checks of {who} were recorded"
+        // Each of the four checks on the engine is recorded, permitted or
+        // refused, and a chat only when it is refused (specs/0014, ACC-19).
+        assert_eq!(
+            site.records().len(),
+            recorded + ON_THE_ENGINE.len() + chats_refused,
+            "the checks of {who} were recorded, each once"
         );
     }
 }
@@ -177,6 +179,9 @@ fn a_rule_that_errors_is_offered_and_its_check_records_the_error() {
         @id("overflow")
         permit(principal in Role::"Observer", action == Action::"ImportBundle", resource is Engine)
         when { context.time + 9223372036854775807 > 0 };
+        @id("overflow-in-a-chat")
+        permit(principal in Role::"Observer", action == Action::"Chat", resource is Model)
+        when { context.time + 9223372036854775807 > 0 };
     "#;
     control
         .set_site_policies(&site.fixture.security_admin, overflowing)
@@ -187,16 +192,18 @@ fn a_rule_that_errors_is_offered_and_its_check_records_the_error() {
         control.offered_on_the_engine(observer).unwrap(),
         [Action::ImportBundle]
     );
+    assert_eq!(control.may_chat_with(observer, &["open"]).unwrap(), [true]);
     assert_eq!(site.records().len(), recorded);
-    assert!(!is_permitted(
-        control,
-        observer,
-        Action::ImportBundle,
-        Resource::Engine
-    ));
-    let last = site.records().pop().unwrap();
-    assert_eq!(last["event"], "policy_error");
-    assert_eq!(last["fields"]["action"], "ImportBundle");
+    for (action, on) in [
+        (Action::ImportBundle, Resource::Engine),
+        (Action::Chat, Resource::Model("open")),
+    ] {
+        assert!(!is_permitted(control, observer, action, on));
+        let last = site.records().pop().unwrap();
+        assert_eq!(last["event"], "policy_error");
+        assert_eq!(last["fields"]["action"], action.name());
+    }
+    assert_eq!(site.records().len(), recorded + 2);
 }
 
 #[test]

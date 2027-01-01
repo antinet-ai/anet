@@ -114,6 +114,70 @@ fn after_the_session_has_ended_nothing_more_is_sent() {
     assert_eq!(anet.ends(), Some(0));
 }
 
+/// TSC-41: a refusal is final even where the two halves of the screen
+/// reach for the connection at the same moment.
+#[test]
+fn a_slow_refused_sign_in_is_sent_once_whatever_is_pressed_meanwhile() {
+    let service = StandInService::start_with(Behaviour {
+        sign_in_is_refused: true,
+        sign_in_takes: Duration::from_secs(2),
+        ..Behaviour::of_an_owner(true)
+    });
+    let mut anet = as_ada(&service);
+    std::thread::sleep(Duration::from_millis(600));
+    anet.press("r");
+    anet.press("n");
+    anet.wait_for("the name or the password is wrong");
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(service.requests(), ["POST /v1/login"]);
+    anet.press("q");
+    assert_eq!(anet.ends(), Some(0));
+}
+
+/// TSC-41: a session that ends while a load runs. The status waits for the
+/// same connection meanwhile, and must not sign in when it gets its turn.
+#[test]
+fn a_session_that_ends_during_a_load_is_not_opened_again() {
+    let service = StandInService::start_with(Behaviour {
+        load_outlives_the_session_by: Some(Duration::from_secs(3)),
+        ..Behaviour::of_an_owner(true)
+    });
+    let mut anet = as_ada(&service);
+    anet.wait_for("qwen3-4b");
+    anet.press("j\r");
+    anet.wait_for("l load");
+    anet.press("l");
+    anet.wait_for("the session has ended");
+    let sent = service.requests().len();
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(sign_ins(&service), 1, "{:?}", service.requests());
+    assert_eq!(service.requests().len(), sent, "{:?}", service.requests());
+    assert_eq!(service.connections(), 1);
+    anet.press("q");
+    assert_eq!(anet.ends(), Some(0));
+}
+
+/// TSC-45: the screen's own questions keep a session in use, so it ends
+/// the session itself when no key was pressed for the site's idle limit.
+#[test]
+fn a_screen_left_alone_signs_the_person_out_after_the_idle_limit() {
+    let service = StandInService::start_with(Behaviour {
+        session_idle_seconds: 4,
+        ..Behaviour::of_an_owner(true)
+    });
+    let mut anet = as_ada(&service);
+    anet.wait_for("qwen3-4b");
+    anet.wait_for("signed out after 4 seconds without a key");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(service.count("POST /v1/logout"), 1);
+    let sent = service.requests().len();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(service.requests().len(), sent, "{:?}", service.requests());
+    assert_eq!(sign_ins(&service), 1);
+    anet.press("q");
+    assert_eq!(anet.ends(), Some(0));
+}
+
 /// TSC-38, TSC-39 on a real terminal: an operator's keys, and a service
 /// of an older release.
 #[test]

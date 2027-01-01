@@ -3,7 +3,7 @@
 //! in the newest answers. The decisions are the service's own (TSC-36);
 //! nothing here knows a role.
 
-use super::{Site, State, update::may_pull};
+use super::{Card, Request, Site, State, update::may_pull};
 
 /// What the strip says of a service that does not send the decisions
 /// (TSC-39).
@@ -55,8 +55,15 @@ impl State {
             && (self.loaded(name).is_some() || self.may_load())
     }
 
+    /// Where no site answers yet the view opens on nothing, as before; a
+    /// site that answers decides; a service that is older, refuses or has
+    /// signed the person out is asked nothing.
     pub fn may_see_connections(&self) -> bool {
-        self.site != Site::Answering || self.is_allowed("ManageConnections")
+        match self.site {
+            Site::NotAskedYet | Site::None | Site::ServiceStopped => true,
+            Site::Answering => self.is_allowed("ManageConnections"),
+            Site::Failing(_) | Site::SignedOut(_) => false,
+        }
     }
 
     /// Whether a pull is offered: where no site answers, the first pull
@@ -77,18 +84,27 @@ impl State {
 
     /// The actions the caller is not offered on this site, for `?`.
     pub fn left_out(&self) -> Vec<LeftOut> {
-        if self.site != Site::Answering {
-            return Vec::new();
-        }
         let plain = |action| LeftOut {
             action,
             command: None,
         };
+        match self.site {
+            Site::Answering => {}
+            // Nothing has been decided for a site that does not answer.
+            Site::NotAskedYet | Site::None | Site::ServiceStopped => return Vec::new(),
+            Site::Failing(_) | Site::SignedOut(_) => {
+                return ["chat", "load", "unload", "remove", "pull", "connections"]
+                    .map(plain)
+                    .to_vec();
+            }
+        }
         let mut left_out = Vec::new();
         if !self.models.is_empty() && !self.models.iter().any(|model| model.may_chat) {
             left_out.push(plain("chat"));
         }
-        if !self.may_load() {
+        // A load follows a fit that says yes, and the fit needs what an
+        // import needs.
+        if !(self.may_load() && self.may_ask_the_fit()) {
             left_out.push(plain("load"));
         }
         if !self.may_unload() {
@@ -107,5 +123,28 @@ impl State {
             left_out.push(plain("connections"));
         }
         left_out
+    }
+
+    /// The screen asks the service every second, which keeps a session in
+    /// use for as long as the screen is open. So a person who pressed no
+    /// key for the site's idle limit is signed out by the screen itself
+    /// (TSC-45).
+    pub(super) fn sign_out_when_left_alone(&mut self) -> Vec<Request> {
+        let limit = self.status.session_idle_seconds;
+        let is_left_alone = self.signed_in_as.is_some()
+            && self.site == Site::Answering
+            && limit > 0
+            && self.seconds_without_a_key >= limit;
+        if !is_left_alone {
+            return Vec::new();
+        }
+        let unused_for = if limit >= 60 {
+            format!("{} minutes", limit / 60)
+        } else {
+            format!("{limit} seconds")
+        };
+        self.site = Site::SignedOut(format!("signed out after {unused_for} without a key"));
+        self.card = Card::Resting;
+        vec![Request::SignOut]
     }
 }

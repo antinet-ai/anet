@@ -73,6 +73,9 @@ pub struct Status {
     /// `ManageConnections` that the site's policy allows the caller
     /// (TSC-36).
     pub caller_may: Vec<String>,
+    /// How long the site lets a session of the caller's kind stay unused
+    /// (TSC-45).
+    pub session_idle_seconds: u64,
     pub store_free_bytes: Option<u64>,
     pub loaded: Vec<LoadedModel>,
 }
@@ -153,6 +156,7 @@ pub enum Verb {
     Pull,
     StopPulling,
     StartService,
+    SignOut,
     List,
 }
 
@@ -166,6 +170,7 @@ impl Verb {
             Self::Pull => "pulled",
             Self::StopPulling => "stopped pulling",
             Self::StartService => "started",
+            Self::SignOut => "signed out of",
             Self::List => "listed",
         }
     }
@@ -179,6 +184,7 @@ impl Verb {
             Self::Pull => "pull",
             Self::StopPulling => "stop pulling",
             Self::StartService => "start",
+            Self::SignOut => "sign out of",
             Self::List => "list",
         }
     }
@@ -253,6 +259,9 @@ pub enum Request {
     StopPull(String),
     Chat(String),
     StartService,
+    /// Ends the session of a person who pressed no key for the site's idle
+    /// limit (TSC-45).
+    SignOut,
     Leave,
 }
 
@@ -309,6 +318,8 @@ pub struct State {
     pub status_at: Option<Duration>,
     /// The screen's clock: the time since it opened, moved by each tick.
     pub now: Duration,
+    /// The seconds since the last key, counted by the ticks (TSC-45).
+    pub seconds_without_a_key: u64,
     /// The tokens each loaded model wrote in the last second, by name.
     pub tokens_a_second: Vec<(String, u64)>,
     pub models: Vec<StoredModel>,
@@ -349,6 +360,7 @@ impl State {
             status: Status::default(),
             status_at: None,
             now: Duration::ZERO,
+            seconds_without_a_key: 0,
             tokens_a_second: Vec::new(),
             models: Vec::new(),
             catalog,

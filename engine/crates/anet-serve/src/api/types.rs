@@ -535,6 +535,10 @@ pub struct StatusResponse {
     /// `ManageConnections` that the site's policy allows the caller now, so
     /// that a screen offers only that (specs/0199, TSC-36).
     pub caller_may: Vec<&'static str>,
+    /// How long a session of the caller's kind may stay unused before the
+    /// site ends it, so that a screen which asks every second does not keep
+    /// an unattended person signed in (specs/0199, TSC-45).
+    pub session_idle_seconds: u64,
     /// What a model's memory follows from, so the command judges the fit of
     /// a pull as the service will (specs/0161, PFR-3).
     pub load: crate::fit::LoadSettings,

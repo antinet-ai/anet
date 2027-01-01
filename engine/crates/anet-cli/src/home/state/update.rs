@@ -17,14 +17,22 @@ pub fn update(state: &mut State, event: Event) -> Vec<Request> {
         // Nothing more is sent once the sign-in was refused or the session
         // has ended (TSC-41); leaving and stopping a download need no
         // service.
-        requests.retain(|request| matches!(request, Request::Leave | Request::StopPull(_)));
+        requests.retain(|request| {
+            matches!(
+                request,
+                Request::Leave | Request::StopPull(_) | Request::SignOut
+            )
+        });
     }
     requests
 }
 
 fn take_event(state: &mut State, event: Event) -> Vec<Request> {
     match event {
-        Event::Key(key) => take_key(state, key),
+        Event::Key(key) => {
+            state.seconds_without_a_key = 0;
+            take_key(state, key)
+        }
         Event::Resized { columns, rows } => {
             state.columns = columns;
             state.rows = rows;
@@ -32,7 +40,8 @@ fn take_event(state: &mut State, event: Event) -> Vec<Request> {
         }
         Event::Tick => {
             state.now += std::time::Duration::from_secs(1);
-            Vec::new()
+            state.seconds_without_a_key += 1;
+            state.sign_out_when_left_alone()
         }
         Event::Status(Ok(status)) => take_status(state, status),
         Event::Status(Err(site)) => {
@@ -51,6 +60,12 @@ fn take_event(state: &mut State, event: Event) -> Vec<Request> {
             Vec::new()
         }
         Event::Models(Err(reason)) => {
+            // A listing that does not say what the caller may do offers no
+            // model at all (TSC-39).
+            if reason == super::OLDER_SERVICE {
+                state.models.clear();
+                clamp_selection(state);
+            }
             state.note(failed(Verb::List, "the models", reason));
             Vec::new()
         }

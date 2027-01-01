@@ -3,7 +3,7 @@
 
 use super::tests::press;
 use super::{
-    Activity, Card, CatalogFit, Event, Fit, Focus, Outcome, Request, Site, State, Verb, View,
+    Activity, Card, CatalogFit, Event, Fit, Focus, Key, Outcome, Request, Site, State, Verb, View,
     update,
 };
 use crate::home::view::keys::{keys_listed, keys_now, left_out_line};
@@ -273,13 +273,132 @@ fn a_service_of_an_older_release_is_named_and_offers_nothing() {
         strip.contains("the service is of an older release: restart it"),
         "{strip}"
     );
-    for keys in ["jc", "j\nl", "j\nu", "j\nd", "p\ny"] {
+    for keys in ["jc", "j\nl", "j\nu", "j\nd", "p\ny", "n"] {
         let mut pressed = state.clone();
         assert!(
             press(&mut pressed, keys).is_empty(),
             "{keys:?} sent a request"
         );
     }
+    assert!(!offers(&state, "n"));
+    for left_out in ["chat", "load", "unload", "remove", "connections"] {
+        assert!(!lists(&state, left_out), "{left_out}");
+    }
+
+    // A listing that does not say it either shows no model to act on.
+    let mut listed = allowed(&EVERY_DECISION);
+    update(
+        &mut listed,
+        Event::Models(Err(super::OLDER_SERVICE.to_string())),
+    );
+    assert!(listed.models.is_empty());
+    assert_eq!(listed.activities[0].detail, super::OLDER_SERVICE);
+}
+
+/// TSC-38: a load follows a fit that says yes, and the fit needs what an
+/// import needs, so a caller who may load and may not import is told that
+/// load is left out.
+#[test]
+fn a_caller_who_may_load_and_not_import_is_told_that_load_is_left_out() {
+    let state = allowed(&["LoadModel", "UnloadModel"]);
+    assert_eq!(
+        left_out_line(&state).as_deref(),
+        Some("not offered to you here: load, remove, pull, connections")
+    );
+    let (card, requests) = in_the_card_of(state, STORED_CHAT_MODEL);
+    assert!(requests.is_empty());
+    assert!(!offers(&card, "l"));
+    assert!(offers(&card, "c"), "a chat loads the model without a fit");
+}
+
+/// TSC-7 with TSC-38: whatever the caller may do, no key acts that `?`
+/// does not list for that caller.
+#[test]
+fn no_key_acts_for_a_caller_that_the_list_of_keys_leaves_out() {
+    let mut signed_out = allowed(&EVERY_DECISION);
+    signed_out.signed_in_as = Some("ada".to_string());
+    update(
+        &mut signed_out,
+        Event::Status(Err(Site::SignedOut("the session has ended".to_string()))),
+    );
+    let mut older = allowed(&EVERY_DECISION);
+    update(
+        &mut older,
+        Event::Status(Err(Site::Failing(super::OLDER_SERVICE.to_string()))),
+    );
+    let mut signed_in = allowed(&EVERY_DECISION);
+    signed_in.signed_in_as = Some("ada".to_string());
+    let callers = [
+        allowed(&[]),
+        allowed(&["LoadModel"]),
+        allowed(&["LoadModel", "UnloadModel", "ImportBundle"]),
+        signed_in,
+        signed_out,
+        older,
+    ];
+    for caller in callers {
+        let mut in_a_card = caller.clone();
+        press(&mut in_a_card, "j\n");
+        let mut in_the_catalog = caller.clone();
+        press(&mut in_the_catalog, "p");
+        let mut on_loaded = caller.clone();
+        press(&mut on_loaded, "\t");
+        for state in [caller.clone(), in_a_card, in_the_catalog, on_loaded] {
+            let named: Vec<&str> = keys_listed(&state)
+                .iter()
+                .flat_map(|help| help.key.split(' '))
+                .collect();
+            for character in ' '..='~' {
+                let mut after = state.clone();
+                let requests = update(&mut after, Event::Key(Key::Character(character)));
+                let acted = !requests.is_empty() || after != state;
+                let closes_a_card = state.card != Card::Resting && after.card == Card::Resting;
+                if acted && !closes_a_card {
+                    assert!(
+                        named.contains(&character.to_string().as_str()),
+                        "{character:?} acts for a caller with {:?} on {:?} in {:?} and is not listed",
+                        state.status.caller_may,
+                        state.site,
+                        state.card
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// TSC-45: the screen asks every second, so it ends the session itself
+/// when the person has pressed no key for the site's idle limit.
+#[test]
+fn a_person_who_presses_no_key_for_the_idle_limit_is_signed_out() {
+    let mut state = allowed(&EVERY_DECISION);
+    state.signed_in_as = Some("ada".to_string());
+    state.status.session_idle_seconds = 120;
+    for _ in 0..119 {
+        assert!(update(&mut state, Event::Tick).is_empty());
+    }
+    assert!(
+        press(&mut state, "j").is_empty(),
+        "a key starts the count again"
+    );
+    for _ in 0..119 {
+        assert!(update(&mut state, Event::Tick).is_empty());
+    }
+    assert_eq!(update(&mut state, Event::Tick), [Request::SignOut]);
+    assert_eq!(
+        state.site,
+        Site::SignedOut("signed out after 2 minutes without a key".to_string())
+    );
+    assert!(update(&mut state, Event::Tick).is_empty(), "once only");
+    assert!(press(&mut state, "r").is_empty());
+
+    // The account's own session, with no person signed in, stays.
+    let mut owner = allowed(&EVERY_DECISION);
+    owner.status.session_idle_seconds = 2;
+    for _ in 0..10 {
+        assert!(update(&mut owner, Event::Tick).is_empty());
+    }
+    assert_eq!(owner.site, Site::Answering);
 }
 
 /// TSC-11: where no site exists the catalog is judged against the memory a
