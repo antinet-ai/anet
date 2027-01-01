@@ -222,8 +222,7 @@ impl std::fmt::Debug for AccessControl {
 
 #[cfg(test)]
 thread_local! {
-    /// What a test changes while this thread's next sign-in has its
-    /// credential checked and the state is unlocked.
+    /// What a test changes during this thread's next sign-in.
     static DURING_THE_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -731,9 +730,8 @@ impl AccessControl {
             }
             ChallengeCheck::Expired => return Err(LoginFailure::Refused("expired challenge")),
         }
-        // The lock was let go for the signature check. The keys that were
-        // checked may have been replaced meanwhile, which ended the
-        // sessions there were (specs/0120, LCS-30).
+        // As at a person's login, the session opens only for the credential
+        // that was checked (specs/0120, LCS-30).
         if !Self::still_holds_keys(&state, name, &keys_json) {
             return Err(LoginFailure::Refused(
                 "the principal changed during the login",

@@ -1,6 +1,6 @@
-//! A principal that is changed while its credential is being checked (specs/0120, LCS-29 and
-//! LCS-30). The state is unlocked during that check. Each test makes its change exactly there,
-//! in the thread that signs in, so nothing depends on how fast a machine is.
+//! A sign-in and a change of the same principal (specs/0120, LCS-29 and LCS-30): in whichever
+//! order they come, no session outlives the change. Each test makes its change in the thread
+//! that signs in, so nothing depends on how fast a machine is.
 
 use super::program_login::LoginPayload;
 use super::{
@@ -73,8 +73,7 @@ impl Site {
         }
     }
 
-    /// Makes `change` while the next sign-in of this thread has its
-    /// credential checked.
+    /// Makes `change` during the next sign-in of this thread.
     fn during_the_next_check(&self, change: impl FnOnce(&AccessControl, &Session) + 'static) {
         let (control, admin) = (Arc::clone(&self.control), self.admin.clone());
         DURING_THE_CHECK.set(Some(Box::new(move || change(&control, &admin))));
