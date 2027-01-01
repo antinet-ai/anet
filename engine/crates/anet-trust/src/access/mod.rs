@@ -16,6 +16,8 @@ mod editor;
 pub mod fuzzing;
 #[cfg(test)]
 mod lockout_tests;
+#[cfg(test)]
+mod login_race_tests;
 mod model_limits;
 mod offered;
 mod passwords;
@@ -215,6 +217,21 @@ impl std::fmt::Debug for AccessControl {
             .debug_struct("AccessControl")
             .field("directory", &self.store.directory())
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test changes while this thread's next sign-in has its
+    /// credential checked and the state is unlocked.
+    static DURING_THE_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn change_during_the_check() {
+    if let Some(change) = DURING_THE_CHECK.take() {
+        change();
     }
 }
 
@@ -552,6 +569,8 @@ impl AccessControl {
             Err(reason) => (self.decoy_phc.clone(), Some(reason)),
         };
         let matches = passwords::verify(self.pepper.as_ref(), normalised, &phc)?;
+        #[cfg(test)]
+        change_during_the_check();
         if let Some(reason) = refusal {
             return Err(LoginFailure::Refused(reason));
         }
@@ -599,6 +618,16 @@ impl AccessControl {
             record.enabled
                 && !record.is_locked(now)
                 && matches!(&record.credential, Credential::Password { phc: held } if held == phc)
+        })
+    }
+
+    /// Whether `name` is still an enabled program whose keys are the ones
+    /// `keys_json` holds.
+    fn still_holds_keys(state: &State, name: &str, keys_json: &str) -> bool {
+        state.principals.get(name).is_some_and(|record| {
+            record.enabled
+                && record.kind == PrincipalKind::Program
+                && matches!(&record.credential, Credential::Keys { keys_json: held } if held == keys_json)
         })
     }
 
@@ -692,6 +721,8 @@ impl AccessControl {
         let Some(nonce) = payload.nonce() else {
             return Err(LoginFailure::Refused("challenge is malformed"));
         };
+        #[cfg(test)]
+        change_during_the_check();
         let mut state = self.lock_state();
         match state.challenges.take(&nonce, now) {
             ChallengeCheck::Accepted => {}
@@ -700,12 +731,13 @@ impl AccessControl {
             }
             ChallengeCheck::Expired => return Err(LoginFailure::Refused("expired challenge")),
         }
-        if state
-            .principals
-            .get(name)
-            .is_none_or(|record| !record.enabled)
-        {
-            return Err(LoginFailure::Refused("unknown principal"));
+        // The lock was let go for the signature check. The keys that were
+        // checked may have been replaced meanwhile, which ended the
+        // sessions there were (specs/0120, LCS-30).
+        if !Self::still_holds_keys(&state, name, &keys_json) {
+            return Err(LoginFailure::Refused(
+                "the principal changed during the login",
+            ));
         }
         self.end_expired_sessions(&mut state, now)?;
         let incarnation = state.incarnation_of(name)?;

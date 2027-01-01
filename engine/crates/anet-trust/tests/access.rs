@@ -1528,42 +1528,6 @@ fn a_credential_change_ends_the_sessions_of_the_old_credential() {
     assert!(ended(product));
 }
 
-/// specs/0120 LCS-29: a principal disabled while its password is being
-/// checked gets no session. Password checks run one at a time, so three
-/// other logins queued first hold this one in its check long enough for the
-/// administrator's change to land.
-#[test]
-fn a_principal_disabled_during_its_login_gets_no_session() {
-    let site = Site::new();
-    let control = site.control();
-    std::thread::scope(|scope| {
-        for _ in 0..3 {
-            scope.spawn(|| {
-                let _ = control.login_person("engineer", &password("wrong password here"));
-            });
-        }
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        let login = scope.spawn(|| control.login_person("operator", &password(PERSON_PASSWORD)));
-        std::thread::sleep(std::time::Duration::from_millis(60));
-        control
-            .set_enabled(&site.fixture.security_admin, "operator", false)
-            .unwrap();
-
-        let outcome = login.join().unwrap();
-        assert!(
-            matches!(outcome, Err(AccessError::LoginRefused)),
-            "{outcome:?}"
-        );
-    });
-    let refusals = site.events_named("login_refused");
-    assert!(
-        refusals
-            .iter()
-            .any(|record| record["fields"]["reason"] == "the principal changed during the login"),
-        "{refusals:?}"
-    );
-}
-
 /// A lock that has run out is not listed as a lock.
 #[test]
 fn a_lock_that_ran_out_is_not_listed() {
