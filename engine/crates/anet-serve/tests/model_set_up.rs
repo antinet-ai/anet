@@ -1,7 +1,10 @@
 //! specs/0192, FAM-11: a model the runtime does not know or cannot set up
 //! from its header is refused before it is downloaded, and before it is
 //! signed or stored, with its architecture and the runtime's reason. Needs
-//! `TEST_MODEL`.
+//! `TEST_MODEL`, a real model's file: the service measures here in the
+//! test's own process, so a file the runtime aborts on, as it does on the
+//! small Qwen3 of `anet-families`, ends this program. `anet serve` measures
+//! in a process of its own and goes on.
 
 mod common;
 
