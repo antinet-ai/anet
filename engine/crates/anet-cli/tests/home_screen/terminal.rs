@@ -125,8 +125,12 @@ impl OnATerminal {
     /// Waits until `what` was written. The screen writes no cell that
     /// stays blank, so the spaces between words are not compared.
     pub fn wait_for(&self, what: &str) {
+        self.wait_for_within(what, LONGEST_WAIT);
+    }
+
+    pub fn wait_for_within(&self, what: &str, longest: Duration) {
         let without_spaces = |text: &str| text.replace(' ', "");
-        let until = Instant::now() + LONGEST_WAIT;
+        let until = Instant::now() + longest;
         while Instant::now() < until {
             if self.text().contains(what)
                 || without_spaces(&self.words()).contains(&without_spaces(what))
@@ -139,7 +143,7 @@ impl OnATerminal {
         let tail: String = words
             .chars()
             .rev()
-            .take(700)
+            .take(2400)
             .collect::<Vec<_>>()
             .into_iter()
             .rev()

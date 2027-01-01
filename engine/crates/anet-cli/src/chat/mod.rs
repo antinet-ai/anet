@@ -42,7 +42,22 @@ enum Asking {
 }
 
 pub async fn chat(arguments: &[String]) -> Result<(), CliError> {
-    let options = Options::parse(arguments)?;
+    chat_with(Options::parse(arguments)?).await
+}
+
+/// The conversation the screen opens for a person who gave it the
+/// password once: the sign-in uses that password and asks for none
+/// (specs/0199, TSC-40).
+pub(crate) async fn chat_as(
+    arguments: &[String],
+    password: Option<std::sync::Arc<zeroize::Zeroizing<String>>>,
+) -> Result<(), CliError> {
+    let mut options = Options::parse(arguments)?;
+    options.password_given = password;
+    chat_with(options).await
+}
+
+async fn chat_with(options: Options) -> Result<(), CliError> {
     let (model_text, asking) = match options.positional.as_slice() {
         // The prompt that takes every command and chooses a model at the
         // first message (TCH-18; specs/0199, TSC-1).

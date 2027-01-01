@@ -54,6 +54,14 @@ pub fn draw(canvas: &mut Canvas<'_>, state: &State, header_rows: u16) {
             let after = canvas.put(text, 4, until, "●", paint.red());
             canvas.put(after, 4, until, &format!(" {reason}"), paint.plain());
         }
+        Site::SignedOut(reason) => {
+            let after = canvas.put(text, 4, until, "●", paint.red());
+            canvas.put(after, 4, until, &format!(" {reason}"), paint.plain());
+            if let Some(person) = &state.signed_in_as {
+                let again = format!("open the screen again: anet --as {person}");
+                canvas.put(text, 5, until, &again, paint.dim());
+            }
+        }
         Site::Answering => draw_figures(canvas, state, text),
     }
 }

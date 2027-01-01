@@ -60,10 +60,17 @@ fn interrupt(_process: u32) {}
 /// lines into the bar. The process is waited for on a thread that may
 /// block, since the engine's packages keep the asynchronous runtime from
 /// starting programs (`deny.toml`).
-pub async fn run(model: String, events: UnboundedSender<Event>, pulls: RunningPulls) {
+pub async fn run(
+    model: String,
+    socket: Option<std::path::PathBuf>,
+    events: UnboundedSender<Event>,
+    pulls: RunningPulls,
+) {
     let (pulled, heard, running) = (model.clone(), events.clone(), pulls.clone());
-    let outcome =
-        tokio::task::spawn_blocking(move || pull_in_a_process(&pulled, &heard, &running)).await;
+    let outcome = tokio::task::spawn_blocking(move || {
+        pull_in_a_process(&pulled, socket.as_deref(), &heard, &running)
+    })
+    .await;
     pulls.lock().remove(&model);
     let activity = match outcome {
         Ok(Ok(PullEnd::Stored)) => ended(Verb::Pull, &model, Ok(String::new())),
@@ -92,8 +99,29 @@ enum PullEnd {
 /// The status `anet` ends with after Ctrl-C.
 const INTERRUPTED_STATUS: i32 = 130;
 
+/// `anet pull <model>` as the screen starts it: with percent steps for the
+/// bar, and on the socket the screen was given (TSC-42).
+fn pull_command(
+    program: &std::path::Path,
+    model: &str,
+    socket: Option<&std::path::Path>,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.args(["pull", model]);
+    if let Some(socket) = socket {
+        command.arg("--socket").arg(socket);
+    }
+    command
+        .env(PROGRESS_STEPS_VARIABLE, PERCENT_STEPS)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    command
+}
+
 fn pull_in_a_process(
     model: &str,
+    socket: Option<&std::path::Path>,
     events: &UnboundedSender<Event>,
     pulls: &RunningPulls,
 ) -> Result<PullEnd, CliError> {
@@ -105,12 +133,7 @@ fn pull_in_a_process(
         }
     };
     let program = std::env::current_exe().map_err(failed("find the program of"))?;
-    let mut child = std::process::Command::new(program)
-        .args(["pull", model])
-        .env(PROGRESS_STEPS_VARIABLE, PERCENT_STEPS)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+    let mut child = pull_command(&program, model, socket)
         .spawn()
         .map_err(failed("start"))?;
     pulls.lock().insert(model.to_string(), child.id());
@@ -156,6 +179,26 @@ fn percent_in(line: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TSC-42.
+    #[test]
+    fn a_pull_reaches_the_socket_the_screen_was_given() {
+        let arguments = |socket: Option<&str>| -> Vec<String> {
+            pull_command(
+                std::path::Path::new("anet"),
+                "qwen3:4b",
+                socket.map(std::path::Path::new),
+            )
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect()
+        };
+        assert_eq!(arguments(None), ["pull", "qwen3:4b"]);
+        assert_eq!(
+            arguments(Some("/run/anet/site.sock")),
+            ["pull", "qwen3:4b", "--socket", "/run/anet/site.sock"]
+        );
+    }
 
     #[test]
     fn a_progress_line_gives_its_percent_and_any_other_line_none() {

@@ -117,6 +117,35 @@ pub fn how_to_end() -> String {
     format!("(Type /bye or press {END_OF_INPUT} to end.)")
 }
 
+/// What `/model` answers when it was not given one name (specs/0199,
+/// TSC-44). The words of a catalog model's name written with a space are
+/// shown joined; the built-in catalog is asked, so no request is sent. Any
+/// other line is told what the command takes.
+pub fn one_model_wanted(given: &str) -> String {
+    let words: Vec<&str> = given.split_whitespace().collect();
+    let joined = words.concat();
+    let is_a_name_with_spaces = words.len() > 1
+        && words.iter().all(|word| !word.starts_with('-'))
+        && is_in_the_catalog(&joined);
+    if is_a_name_with_spaces {
+        format!("A model's name has no space in it: /model {joined}\n")
+    } else {
+        "/model takes one model's name and nothing after it, such as /model qwen3:4b\n".to_string()
+    }
+}
+
+/// Whether `name` resolves in the built-in catalog as `anet pull` resolves
+/// it.
+fn is_in_the_catalog(name: &str) -> bool {
+    let Ok(anet_pull::ModelReference::Catalog { name, tag }) =
+        anet_pull::ModelReference::parse(name)
+    else {
+        return false;
+    };
+    anet_catalog::Catalog::embedded()
+        .is_ok_and(|catalog| catalog.entry(&name, tag.as_deref()).is_ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +225,34 @@ mod tests {
         assert_eq!(
             parse_line(" anet list the steps"),
             Command::Say("anet list the steps")
+        );
+    }
+
+    /// specs/0199, TSC-44.
+    #[test]
+    fn a_catalog_name_with_a_space_is_shown_without_it() {
+        assert_eq!(
+            one_model_wanted("qwen3: 4b"),
+            "A model's name has no space in it: /model qwen3:4b\n"
+        );
+        let otherwise =
+            "/model takes one model's name and nothing after it, such as /model qwen3:4b\n";
+        for given in [
+            "",
+            "qwen3 4b",
+            "qwen3:4b --think",
+            "no such: model",
+            "a b c",
+        ] {
+            assert_eq!(one_model_wanted(given), otherwise, "{given:?}");
+        }
+    }
+
+    #[test]
+    fn the_prompt_takes_load_as_a_command() {
+        assert_eq!(
+            parse_line("/load qwen3:4b"),
+            Command::Run(vec!["load".to_string(), "qwen3:4b".to_string()])
         );
     }
 }

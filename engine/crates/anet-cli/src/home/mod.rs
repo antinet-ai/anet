@@ -5,6 +5,7 @@
 //! is opened from here.
 
 mod actions;
+mod answers;
 mod pulls;
 pub mod state;
 mod terminal;
@@ -61,7 +62,7 @@ async fn show(shown: &mut Screen, session: &Session, paint: Paint) -> Result<(),
     let (columns, rows) = shown.size().map_err(drawing)?;
     let mut state = State::new(
         screen::machine_line(),
-        actions::catalog_models()?,
+        answers::catalog_models()?,
         columns,
         rows,
     );
@@ -70,6 +71,7 @@ async fn show(shown: &mut Screen, session: &Session, paint: Paint) -> Result<(),
     state.first_site_budget_bytes = crate::budget::memory_mib(None, true)
         .ok()
         .map(|mib| mib << 20);
+    state.signed_in_as = session.options().person.clone();
     // The first frame comes from what the CLI knows by itself, before any
     // connection is made (TSC-2).
     shown.draw(&state, paint).map_err(drawing)?;
@@ -101,7 +103,10 @@ async fn show(shown: &mut Screen, session: &Session, paint: Paint) -> Result<(),
                     drop(ending);
                     keys.pause();
                     shown.leave().map_err(terminal_error("restore"))?;
-                    if let Err(error) = crate::chat::chat(&chat_arguments(session, &model)).await {
+                    let chatted =
+                        crate::chat::chat_as(&chat_arguments(session, &model), session.password())
+                            .await;
+                    if let Err(error) = chatted {
                         eprintln!("anet: {}", screen::printable(&error.to_string()));
                     }
                     shown.enter_again().map_err(drawing)?;

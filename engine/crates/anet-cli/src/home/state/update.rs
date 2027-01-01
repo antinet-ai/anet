@@ -12,6 +12,17 @@ use super::{
 const PAGE_ROWS: usize = 10;
 
 pub fn update(state: &mut State, event: Event) -> Vec<Request> {
+    let mut requests = take_event(state, event);
+    if matches!(state.site, Site::SignedOut(_)) {
+        // Nothing more is sent once the sign-in was refused or the session
+        // has ended (TSC-41); leaving and stopping a download need no
+        // service.
+        requests.retain(|request| matches!(request, Request::Leave | Request::StopPull(_)));
+    }
+    requests
+}
+
+fn take_event(state: &mut State, event: Event) -> Vec<Request> {
     match event {
         Event::Key(key) => take_key(state, key),
         Event::Resized { columns, rows } => {
@@ -25,7 +36,9 @@ pub fn update(state: &mut State, event: Event) -> Vec<Request> {
         }
         Event::Status(Ok(status)) => take_status(state, status),
         Event::Status(Err(site)) => {
-            state.site = site;
+            if !matches!(state.site, Site::SignedOut(_)) {
+                state.site = site;
+            }
             Vec::new()
         }
         Event::Models(Ok(models)) => {
@@ -89,6 +102,9 @@ fn failed(verb: Verb, model: &str, reason: String) -> Activity {
 /// A new answer of the service: the tokens of the last second are what
 /// each model's count grew by since the answer before (TSC-35).
 fn take_status(state: &mut State, status: Status) -> Vec<Request> {
+    if matches!(state.site, Site::SignedOut(_)) {
+        return Vec::new();
+    }
     let seconds = state
         .status_at
         .map(|then| state.now.saturating_sub(then).as_secs())
@@ -222,7 +238,7 @@ fn take_remove_key(state: &mut State, key: Key, name: String, mut typed: String)
 
 fn take_pull_key(state: &mut State, key: Key, name: String) -> Vec<Request> {
     match key {
-        Key::Character('y') if may_pull(state) => {
+        Key::Character('y') if state.may_pull_now() => {
             state.card = Card::Resting;
             if state.pulls.iter().any(|pull| pull.name == name) {
                 return Vec::new();
@@ -248,7 +264,7 @@ pub fn may_pull(state: &State) -> bool {
     match state.site {
         Site::Answering => state.status.allow_pull,
         Site::None | Site::ServiceStopped => true,
-        Site::NotAskedYet | Site::Failing(_) => false,
+        Site::NotAskedYet | Site::Failing(_) | Site::SignedOut(_) => false,
     }
 }
 
@@ -257,19 +273,21 @@ fn take_model_key(state: &mut State, key: Key, name: String, fit: Option<Fit>) -
     let is_loaded = state.loaded(&name).is_some();
     match key {
         Key::Escape => state.card = Card::Resting,
-        Key::Character('c') if stored.as_ref().is_some_and(|model| model.chats()) => {
+        Key::Character('c')
+            if stored.as_ref().is_some_and(|model| model.chats()) && state.may_chat_with(&name) =>
+        {
             state.card = Card::Resting;
             return vec![Request::Chat(name)];
         }
-        Key::Character('l') if !is_loaded && fit == Some(Fit::Fits) => {
+        Key::Character('l') if !is_loaded && fit == Some(Fit::Fits) && state.may_load() => {
             state.card = Card::Resting;
             return vec![Request::Load(name)];
         }
-        Key::Character('u') if is_loaded => {
+        Key::Character('u') if is_loaded && state.may_unload() => {
             state.card = Card::Resting;
             return vec![Request::Unload(name)];
         }
-        Key::Character('u') => {
+        Key::Character('u') if !is_loaded && state.may_unload() && state.may_load() => {
             let room_from = stored
                 .and_then(|model| model.needs_bytes)
                 .and_then(|needs| state.unload_that_makes_room(needs, &name))
@@ -279,7 +297,7 @@ fn take_model_key(state: &mut State, key: Key, name: String, fit: Option<Fit>) -
                 return vec![Request::UnloadThenLoad { unload, load: name }];
             }
         }
-        Key::Character('d') => {
+        Key::Character('d') if state.may_remove(&name) => {
             state.card = Card::Remove {
                 name,
                 typed: String::new(),
@@ -328,7 +346,9 @@ fn take_resting_key(state: &mut State, key: Key) -> Vec<Request> {
             clamp_selection(state);
         }
         Key::Character('p') => return show(state, View::Catalog),
-        Key::Character('n') => return show(state, View::Connections),
+        Key::Character('n') if state.may_see_connections() => {
+            return show(state, View::Connections);
+        }
         Key::Character('r') => {
             return match state.view {
                 View::Connections => vec![Request::ListModels, Request::ListConnections],
@@ -352,13 +372,13 @@ fn take_resting_key(state: &mut State, key: Key) -> Vec<Request> {
         Key::Character('c') if state.focus == Focus::Table => {
             let chat_model = state
                 .selected_model()
-                .filter(|row| row.kind == "chat")
+                .filter(|row| row.kind == "chat" && state.may_chat_with(&row.name))
                 .map(|row| row.name);
             if let Some(name) = chat_model {
                 return vec![Request::Chat(name)];
             }
         }
-        Key::Character('u') if state.focus == Focus::Loaded => {
+        Key::Character('u') if state.focus == Focus::Loaded && state.may_unload() => {
             let loaded = state.status.loaded.get(state.activity_selected);
             if let Some(model) = loaded {
                 return vec![Request::Unload(model.name.clone())];
@@ -400,7 +420,7 @@ fn show(state: &mut State, view: View) -> Vec<Request> {
 /// Enter on a row: a model's card, or the question before a pull.
 fn open_selected(state: &mut State) -> Vec<Request> {
     if let Some(row) = state.selected_model() {
-        let asks = state.loaded(&row.name).is_none();
+        let asks = state.loaded(&row.name).is_none() && state.may_ask_the_fit();
         state.card = Card::Model {
             name: row.name.clone(),
             fit: asks.then_some(Fit::Asked),
@@ -418,7 +438,9 @@ fn open_selected(state: &mut State) -> Vec<Request> {
             keep_selection_on(state, &row.store_name);
             return open_selected(state);
         }
-        state.card = Card::Pull { name: row.name };
+        if state.offers_a_pull() {
+            state.card = Card::Pull { name: row.name };
+        }
     }
     Vec::new()
 }

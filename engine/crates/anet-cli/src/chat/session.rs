@@ -223,7 +223,7 @@ impl Session<'_> {
     /// conversation that keeps the system prompt (TCH-21).
     async fn switch_model(&mut self, name: &str) -> Result<(), CliError> {
         if name.is_empty() || name.split_whitespace().count() > 1 {
-            return write_out("Name one model: /model qwen3:4b\n");
+            return write_out(&crate::chat::line::one_model_wanted(name));
         }
         let mut client = match self.take_client().await {
             Ok(client) => client,

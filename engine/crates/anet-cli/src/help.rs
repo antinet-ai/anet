@@ -118,6 +118,16 @@ answering a request is refused.",
         in_prompt: true,
     },
     CommandHelp {
+        name: "load",
+        purpose: "load a model before its first message",
+        usage: &["load <model>"],
+        explanation: "\
+Loads a model that is on this machine, as its first message would, and starts a
+personal site's service first. A model that is not here is not downloaded:
+anet pull brings it.",
+        in_prompt: true,
+    },
+    CommandHelp {
         name: "stop",
         purpose: "unload a model, or stop the service",
         usage: &["stop <model>", "stop"],

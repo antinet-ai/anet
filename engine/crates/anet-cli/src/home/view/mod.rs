@@ -243,7 +243,7 @@ pub fn draw(state: &State, paint: Paint, buffer: &mut Buffer) {
             area.width - 2,
             places.key_row - 1 - places.table.y,
         );
-        keys::draw_every_key(&mut canvas, whole);
+        keys::draw_every_key(&mut canvas, state, whole);
     } else {
         let dialog_open = !matches!(state.card, Card::Resting);
         let table_focused = state.focus == Focus::Table && !dialog_open;

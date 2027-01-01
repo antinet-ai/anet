@@ -351,6 +351,22 @@ pub async fn rm(arguments: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
+/// `anet load <model>` loads a model of the store without a message
+/// (specs/0199, TSC-43). The listing is read first, since the load's answer
+/// does not say whether the model was loaded before.
+pub async fn load(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    let name = one_model(&options, "load")?;
+    ensure_own_service(&options).await?;
+    let mut client = connect(&options).await?;
+    let models = client.models().await?;
+    if find(&models, &name)?["loaded"] == true {
+        return print_line(format!("{name} is loaded already"));
+    }
+    client.load_model(&name).await?;
+    print_line(format!("loaded {name}"))
+}
+
 /// `anet stop <model>` unloads it; `anet stop` ends a personal site's
 /// service (CMD-10).
 pub async fn stop(arguments: &[String]) -> Result<(), CliError> {

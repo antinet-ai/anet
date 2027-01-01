@@ -30,7 +30,7 @@ Then:
 anet chat qwen3:4b
 ```
 
-`anet` alone opens a prompt under the Antinet mark and stays open: type a message to chat with the model you used last, `/model qwen3:4b` to choose (and download) one, `/pull <model>` to download one with its progress shown as it goes, or any other command as `/list`, `/status` or `anet status`. `anet chat <model>` opens the same prompt on that model. `/help` lists every command, Ctrl-C stops a reply or a command, and `/bye` or Ctrl-D (Ctrl-Z then Enter on Windows) ends it. `anet chat qwen3:4b "a question"` or a message piped on stdin gets one answer, printed alone, for scripts. `anet run` is the same command. The first `anet chat` or `anet pull` sets up a personal site in the platform's data folder (no name, password or key to copy: you sign in as your computer account), starts its service, and pulls the model. A pull downloads over HTTPS, checks the file's size and SHA-256 against the digest in the release's signed catalog (or the publisher's own, for `hf.co/<owner>/<repository>[:<quantisation>]`), reads its GGUF header and checks that it fits the machine's memory before the model is signed into the store; the service checks it again on its own copy. Models you already have in another local engine's store come over without a download:
+`anet` alone opens a screen with the machine, the models on it and what is loaded, and `c` on a model opens the conversation with it. `anet chat` alone opens a prompt under the Antinet mark and stays open: type a message to chat with the model you used last, `/model qwen3:4b` to choose (and download) one, `/pull <model>` to download one with its progress shown as it goes, or any other command as `/list`, `/status` or `anet status`. `anet chat <model>` opens the same prompt on that model. `/help` lists every command, Ctrl-C stops a reply or a command, and `/bye` or Ctrl-D (Ctrl-Z then Enter on Windows) ends it. `anet chat qwen3:4b "a question"` or a message piped on stdin gets one answer, printed alone, for scripts. `anet run` is the same command. The first `anet chat` or `anet pull` sets up a personal site in the platform's data folder (no name, password or key to copy: you sign in as your computer account), starts its service, and pulls the model. A pull downloads over HTTPS, checks the file's size and SHA-256 against the digest in the release's signed catalog (or the publisher's own, for `hf.co/<owner>/<repository>[:<quantisation>]`), reads its GGUF header and checks that it fits the machine's memory before the model is signed into the store; the service checks it again on its own copy. Models you already have in another local engine's store come over without a download:
 
 ```bash
 anet import --from-ollama
@@ -43,6 +43,7 @@ The rest of a day with a model is one short command each, in a shell or in the p
 | `anet list` | The models on this machine, with their size and the memory each takes |
 | `anet show <model>` | One model's family, size, quantization, context length and signer |
 | `anet ps` | What is loaded now |
+| `anet load <model>` | Loads a model before its first message |
 | `anet stop <model>` | Frees a model's memory; the next message loads it again |
 | `anet rm <model>...` | Removes models |
 | `anet status` | The service, its memory and what it is answering |

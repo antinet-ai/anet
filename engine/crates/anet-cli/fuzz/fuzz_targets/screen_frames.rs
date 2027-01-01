@@ -11,8 +11,8 @@ mod home;
 mod screen;
 
 use home::state::{
-    Activity, Card, CatalogModel, Connection, Fit, Focus, LoadedModel, Outcome, Pull, Site,
-    State, Status, StoredModel, Verb, View,
+    Activity, Card, CatalogModel, Connection, Fit, Focus, LoadedModel, Outcome, Pull, Site, State,
+    Status, StoredModel, Verb, View,
 };
 use home::view::{Paint, draw};
 use libfuzzer_sys::fuzz_target;
@@ -43,19 +43,36 @@ fuzz_target!(|input: (
         })
         .collect();
     let mut state = State::new(Some(reason.to_string()), catalog, columns, rows);
-    let first_name = models.first().map_or(String::new(), |model| model.0.to_string());
-    state.site = match picks % 5 {
+    let first_name = models
+        .first()
+        .map_or(String::new(), |model| model.0.to_string());
+    state.site = match picks % 6 {
         0 => Site::NotAskedYet,
         1 => Site::None,
         2 => Site::ServiceStopped,
         3 => Site::Failing(reason.to_string()),
+        4 => Site::SignedOut(reason.to_string()),
         _ => Site::Answering,
     };
+    if picks % 4 == 0 {
+        state.signed_in_as = Some(first_name.clone());
+    }
     state.status = Status {
         budget_bytes,
         reserved_bytes,
         apps: Some((address.to_string(), picks % 2 == 0)),
         allow_pull: picks % 3 == 0,
+        caller_may: [
+            "LoadModel",
+            "UnloadModel",
+            "ImportBundle",
+            "ManageConnections",
+        ]
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| (picks >> index) & 1 == 0)
+        .map(|(_, action)| action.to_string())
+        .collect(),
         store_free_bytes: Some(reserved_bytes),
         loaded: loaded
             .iter()
@@ -81,6 +98,7 @@ fuzz_target!(|input: (
             bytes: model.2,
             needs_bytes: model.3,
             loaded: model.4,
+            may_chat: model.4 || picks % 2 == 0,
         })
         .collect();
     state.connections = connections
@@ -99,7 +117,11 @@ fuzz_target!(|input: (
     state.activities = vec![Activity {
         verb: Verb::Load,
         model: first_name.clone(),
-        outcome: if picks % 2 == 0 { Outcome::Done } else { Outcome::Failed },
+        outcome: if picks % 2 == 0 {
+            Outcome::Done
+        } else {
+            Outcome::Failed
+        },
         detail: reason.to_string(),
     }];
     state.view = match picks / 5 % 3 {
@@ -138,7 +160,9 @@ fuzz_target!(|input: (
     draw(&state, paint, &mut buffer);
     for cell in buffer.content() {
         assert!(
-            cell.symbol().chars().all(|character| !character.is_control()),
+            cell.symbol()
+                .chars()
+                .all(|character| !character.is_control()),
             "a control character stands in a cell: {:?}",
             cell.symbol()
         );

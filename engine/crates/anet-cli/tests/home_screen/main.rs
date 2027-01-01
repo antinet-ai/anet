@@ -5,6 +5,9 @@
 
 #![cfg(unix)]
 
+mod live_pull;
+mod load_command;
+mod signed_in;
 mod stand_in;
 mod terminal;
 

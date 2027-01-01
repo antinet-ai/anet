@@ -3,13 +3,13 @@
 //! same in a script. No key acts that is not named here.
 
 use super::Canvas;
-use crate::home::state::update::may_pull;
 use crate::home::state::{Card, Fit, Focus, Site, State, View};
 use ratatui_core::layout::Rect;
 
 /// A key, what it does, and the command that does the same.
 pub struct KeyHelp {
     pub key: &'static str,
+    /// Also the name under which `State::left_out` leaves an action out.
     pub does: &'static str,
     pub command: &'static str,
 }
@@ -59,7 +59,7 @@ pub const EVERY_KEY: [KeyHelp; 18] = [
     KeyHelp {
         key: "l",
         does: "load",
-        command: "anet chat <model>",
+        command: "anet load <model>",
     },
     KeyHelp {
         key: "u",
@@ -130,7 +130,7 @@ pub fn keys_now(state: &State) -> Vec<(&'static str, String)> {
         Card::Remove { .. } => return vec![("Enter", word("remove")), ("Esc", word("back"))],
         Card::Pull { .. } => {
             let mut keys = Vec::new();
-            if may_pull(state) {
+            if state.may_pull_now() {
                 keys.push(("y", word("pull")));
             }
             keys.push(("Esc", word("back")));
@@ -156,37 +156,55 @@ pub fn keys_now(state: &State) -> Vec<(&'static str, String)> {
         Site::ServiceStopped => {
             return vec![("Enter", word("start the service")), ("q", word("quit"))];
         }
-        Site::NotAskedYet | Site::Failing(_) => return vec![("q", word("quit"))],
+        Site::NotAskedYet | Site::Failing(_) | Site::SignedOut(_) => {
+            return vec![("q", word("quit"))];
+        }
         Site::Answering => {}
     }
     match (state.focus, state.view) {
-        (Focus::Loaded, _) => vec![
-            ("u", word("unload")),
-            ("Tab", word("next panel")),
-            ("?", word("all keys")),
-            ("q", word("quit")),
-        ],
+        (Focus::Loaded, _) => {
+            let mut keys = Vec::new();
+            if state.may_unload() {
+                keys.push(("u", word("unload")));
+            }
+            keys.extend([
+                ("Tab", word("next panel")),
+                ("?", word("all keys")),
+                ("q", word("quit")),
+            ]);
+            keys
+        }
         (Focus::Activity, _) => vec![
             ("x", word("stop a download")),
             ("Tab", word("next panel")),
             ("?", word("all keys")),
             ("q", word("quit")),
         ],
-        (Focus::Table, View::Models) => vec![
-            ("Enter", word("act")),
-            ("/", word("search")),
-            ("p", word("catalog")),
-            ("n", word("connections")),
-            ("?", word("all keys")),
-            ("q", word("quit")),
-        ],
-        (Focus::Table, View::Catalog) => vec![
-            ("Enter", word("pull")),
-            ("/", word("search")),
-            ("p", word("back to models")),
-            ("?", word("all keys")),
-            ("q", word("quit")),
-        ],
+        (Focus::Table, View::Models) => {
+            let mut keys = vec![
+                ("Enter", word("act")),
+                ("/", word("search")),
+                ("p", word("catalog")),
+            ];
+            if state.may_see_connections() {
+                keys.push(("n", word("connections")));
+            }
+            keys.extend([("?", word("all keys")), ("q", word("quit"))]);
+            keys
+        }
+        (Focus::Table, View::Catalog) => {
+            let mut keys = Vec::new();
+            if state.offers_a_pull() {
+                keys.push(("Enter", word("pull")));
+            }
+            keys.extend([
+                ("/", word("search")),
+                ("p", word("back to models")),
+                ("?", word("all keys")),
+                ("q", word("quit")),
+            ]);
+            keys
+        }
         (Focus::Table, View::Connections) => vec![
             ("n", word("back to models")),
             ("r", word("read again")),
@@ -202,21 +220,28 @@ fn model_keys(state: &State, name: &str, fit: Option<&Fit>) -> Vec<(&'static str
     let stored = state.stored(name);
     let is_loaded = state.loaded(name).is_some();
     if is_loaded {
-        keys.push(("u", "unload".to_string()));
+        if state.may_unload() {
+            keys.push(("u", "unload".to_string()));
+        }
     } else if fit == Some(&Fit::Fits) {
-        keys.push(("l", "load".to_string()));
-    } else if let (Some(Fit::Refused(_)), Some(other)) = (
+        if state.may_load() {
+            keys.push(("l", "load".to_string()));
+        }
+    } else if let (Some(Fit::Refused(_)), Some(other), true) = (
         fit,
         stored
             .and_then(|model| model.needs_bytes)
             .and_then(|needs| state.unload_that_makes_room(needs, name)),
+        state.may_unload() && state.may_load(),
     ) {
         keys.push(("u", format!("unload {} and load", other.name)));
     }
-    if stored.is_some_and(|model| model.chats()) {
+    if stored.is_some_and(|model| model.chats()) && state.may_chat_with(name) {
         keys.push(("c", "chat".to_string()));
     }
-    keys.push(("d", "remove".to_string()));
+    if state.may_remove(name) {
+        keys.push(("d", "remove".to_string()));
+    }
     keys.push(("Esc", "back".to_string()));
     keys
 }
@@ -244,18 +269,63 @@ pub fn draw_line(canvas: &mut Canvas<'_>, state: &State, row: u16) {
     }
 }
 
+/// The keys `?` lists for this caller: every key but those of the actions
+/// the caller is not offered (TSC-38).
+pub fn keys_listed(state: &State) -> Vec<&'static KeyHelp> {
+    let left_out = state.left_out();
+    EVERY_KEY
+        .iter()
+        .filter(|help| {
+            !left_out
+                .iter()
+                .any(|left| left.action == help.does && left.command.is_none())
+        })
+        .collect()
+}
+
+/// The one line of `?` that names what the caller is not offered, so that
+/// a missing key is not a riddle.
+pub fn left_out_line(state: &State) -> Option<String> {
+    let left_out = state.left_out();
+    if left_out.is_empty() {
+        return None;
+    }
+    let named: Vec<String> = left_out
+        .iter()
+        .map(|left| match &left.command {
+            Some(command) => format!("{} ({command})", left.action),
+            None => left.action.to_string(),
+        })
+        .collect();
+    Some(format!("not offered to you here: {}", named.join(", ")))
+}
+
 /// `?`: every key in two columns, each with the command that does the same
-/// where there is one (TSC-23).
-pub fn draw_every_key(canvas: &mut Canvas<'_>, area: Rect) {
+/// where there is one (TSC-23), and below them what is left out.
+pub fn draw_every_key(canvas: &mut Canvas<'_>, state: &State, area: Rect) {
     canvas.card(area, "Keys", true);
     let paint = canvas.paint;
-    let rows = usize::from(area.height.saturating_sub(2)).max(1);
+    let left_out = left_out_line(state);
+    let kept_for_the_line = if left_out.is_some() { 3 } else { 2 };
+    let rows = usize::from(area.height.saturating_sub(kept_for_the_line)).max(1);
     let column_width = (area.width - 4) / 2;
-    for (index, help) in EVERY_KEY.iter().enumerate() {
+    if let Some(line) = &left_out
+        && area.height > 3
+    {
+        canvas.put(
+            area.x + 2,
+            area.bottom() - 2,
+            area.right() - 1,
+            line,
+            paint.dim(),
+        );
+    }
+    for (index, help) in keys_listed(state).into_iter().enumerate() {
         let column = area.x + 2 + column_width * u16::try_from(index / rows).unwrap_or(0);
         let row = area.y + 1 + u16::try_from(index % rows).unwrap_or(0);
         let until = (column + column_width - 1).min(area.right() - 1);
-        if row >= area.bottom() - 1 || column >= area.right() - 1 {
+        let last_row = area.bottom() - 1 - u16::from(left_out.is_some());
+        if row >= last_row || column >= area.right() - 1 {
             continue;
         }
         let after = canvas.put(column, row, until, help.key, paint.accent());

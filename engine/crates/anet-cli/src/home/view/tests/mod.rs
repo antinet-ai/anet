@@ -14,6 +14,13 @@ use ratatui_core::layout::Rect;
 mod look;
 
 pub const GIB: u64 = 1 << 30;
+/// What a caller who may do everything is told (TSC-36).
+pub const EVERY_DECISION: [&str; 4] = [
+    "LoadModel",
+    "UnloadModel",
+    "ImportBundle",
+    "ManageConnections",
+];
 pub const ORANGE: Paint = Paint {
     accent: Accent::Orange,
     colours: true,
@@ -26,6 +33,7 @@ fn stored(name: &str, kind: &str, bytes: u64, needs: u64) -> StoredModel {
         bytes,
         needs_bytes: Some(needs),
         loaded: false,
+        may_chat: true,
     }
 }
 
@@ -68,6 +76,7 @@ pub fn pictured(columns: u16, rows: u16) -> State {
         reserved_bytes: tenths(172),
         apps: Some(("http://127.0.0.1:11434".to_string(), true)),
         allow_pull: true,
+        caller_may: EVERY_DECISION.map(str::to_string).to_vec(),
         store_free_bytes: Some(212_000_000_000),
         loaded: vec![
             loaded("gpt-oss:20b", tenths(129), 1, 0),

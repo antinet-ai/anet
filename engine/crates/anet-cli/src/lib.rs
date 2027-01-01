@@ -241,6 +241,7 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
         "show" => models::show(rest).await,
         "ps" => models::ps(rest).await,
         "rm" => models::rm(rest).await,
+        "load" => models::load(rest).await,
         "stop" => models::stop(rest).await,
         "status" => models::status(rest).await,
         "code" => code::code(rest).await,
@@ -309,6 +310,10 @@ struct Options {
     positional: Vec<String>,
     socket: Option<PathBuf>,
     person: Option<String>,
+    /// The password a person gave the screen once, handed to the chat the
+    /// screen opens so that it is not asked for again (specs/0199, TSC-40).
+    /// No option of the command line sets it.
+    password_given: Option<std::sync::Arc<zeroize::Zeroizing<String>>>,
     system: Option<String>,
     max_tokens: Option<u32>,
     think: bool,
@@ -666,8 +671,13 @@ async fn connect(options: &Options) -> Result<Client, CliError> {
         Err(error) => return Err(error.into()),
     };
     if let Some(person) = &options.person {
-        let password = terminal::read_password(&format!("Password of {person}"))?;
-        client.login(person, password.as_str()).await?;
+        match &options.password_given {
+            Some(password) => client.login(person, password.as_str()).await?,
+            None => {
+                let password = terminal::read_password(&format!("Password of {person}"))?;
+                client.login(person, password.as_str()).await?
+            }
+        };
     }
     Ok(client)
 }

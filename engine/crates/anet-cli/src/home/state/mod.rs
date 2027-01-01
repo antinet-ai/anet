@@ -2,11 +2,15 @@
 //! answer of the service goes in, the new state and the requests to send
 //! come out (`update`), and the views draw what stands here.
 
+mod offered;
+#[cfg(test)]
+mod offered_tests;
 mod rows;
 #[cfg(test)]
 mod tests;
 pub mod update;
 
+pub use offered::OLDER_SERVICE;
 pub use rows::{CatalogFit, RowState};
 pub use update::update;
 
@@ -40,6 +44,9 @@ pub enum Site {
     Answering,
     /// The service answers and refuses, or cannot be read: its reason.
     Failing(String),
+    /// The person's sign-in was refused or the session has ended, with the
+    /// service's reason. Nothing more is sent (TSC-41).
+    SignedOut(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +69,10 @@ pub struct Status {
     /// The address for apps and whether it is open.
     pub apps: Option<(String, bool)>,
     pub allow_pull: bool,
+    /// Those of `LoadModel`, `UnloadModel`, `ImportBundle` and
+    /// `ManageConnections` that the site's policy allows the caller
+    /// (TSC-36).
+    pub caller_may: Vec<String>,
     pub store_free_bytes: Option<u64>,
     pub loaded: Vec<LoadedModel>,
 }
@@ -76,6 +87,9 @@ pub struct StoredModel {
     /// What a load reserves; `None` while the service has not measured it.
     pub needs_bytes: Option<u64>,
     pub loaded: bool,
+    /// Whether the site's policy allows the caller to chat with it
+    /// (TSC-36).
+    pub may_chat: bool,
 }
 
 impl StoredModel {
@@ -283,6 +297,8 @@ pub const LATE_AFTER: Duration = Duration::from_secs(3);
 pub struct State {
     /// "Apple M4 · 32 GB", read by the CLI itself (TSC-2).
     pub machine: Option<String>,
+    /// The person the screen was opened as with `--as` (TSC-40).
+    pub signed_in_as: Option<String>,
     /// The memory a personal site made on this machine would be given,
     /// read by the CLI itself; the catalog is judged against it while no
     /// site exists (TSC-11).
@@ -327,6 +343,7 @@ impl State {
     ) -> Self {
         Self {
             machine,
+            signed_in_as: None,
             first_site_budget_bytes: None,
             site: Site::NotAskedYet,
             status: Status::default(),
@@ -376,7 +393,9 @@ impl State {
         match self.site {
             Site::Answering => Some((self.status.budget_bytes, self.free_bytes())),
             Site::None => self.first_site_budget_bytes.map(|budget| (budget, budget)),
-            Site::NotAskedYet | Site::ServiceStopped | Site::Failing(_) => None,
+            Site::NotAskedYet | Site::ServiceStopped | Site::Failing(_) | Site::SignedOut(_) => {
+                None
+            }
         }
     }
 
