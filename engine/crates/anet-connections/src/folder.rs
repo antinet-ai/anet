@@ -540,11 +540,8 @@ impl Folder {
             found.push(path.clone());
             let outcome = match &self.documents {
                 None => Some(Err(DocumentRefusal::ReaderNotStarted)),
-                Some(texts) if reads_what_waits => match texts.read(path, document, stop) {
-                    Ok(outcome) => Some(outcome),
-                    // The look was stopped while this document was read.
-                    Err(_) => None,
-                },
+                // An error says that the look was stopped while this document was read.
+                Some(texts) if reads_what_waits => texts.read(path, document, stop).ok(),
                 Some(texts) => texts.kept(path, &document.stamp),
             };
             match outcome {
