@@ -2,6 +2,7 @@
 
 use super::model_limits::ModelLimits;
 use super::roles::PrincipalKind;
+use super::sampling_values::SamplingValues;
 use crate::digest::{decode_hex, encode_hex};
 use crate::errors::AccessError;
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
@@ -454,6 +455,10 @@ pub struct ServeSettings {
     /// family, by model name (specs/0172, FIM-20).
     #[serde(default)]
     pub infill_formats: BTreeMap<String, String>,
+    /// The values an answer's words are drawn with, for the models the site
+    /// sets them for, by model name (specs/0202, SMP-14).
+    #[serde(default)]
+    pub sampling_values: BTreeMap<String, SamplingValues>,
 }
 
 fn draft_tokens_default() -> u32 {
@@ -693,6 +698,7 @@ impl ServeSettings {
                 .template_defaults_refusal()
                 .or_else(|| self.model_limits_refusal())
                 .or_else(|| self.infill_formats_refusal())
+                .or_else(|| self.sampling_values_refusal())
             {
                 reason
             } else {
@@ -811,6 +817,7 @@ impl Default for ServeSettings {
             template_defaults: BTreeMap::new(),
             model_limits: BTreeMap::new(),
             infill_formats: BTreeMap::new(),
+            sampling_values: BTreeMap::new(),
         }
     }
 }

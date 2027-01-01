@@ -35,6 +35,15 @@ const MODEL_LIMITS: [&str; 4] = [
     "max_messages",
     "max_tools",
 ];
+const SAMPLING_VALUES: [&str; 7] = [
+    "temperature",
+    "top_p",
+    "top_k",
+    "min_p",
+    "repeat_penalty",
+    "repeat_last_n",
+    "presence_penalty",
+];
 const TASK_SETTINGS: [&str; 4] = ["threshold", "model_allowance_bytes", "device", "config"];
 
 /// Says that the file was written by a release with the defaults of
@@ -118,6 +127,10 @@ pub fn from_bytes(bytes: &[u8]) -> Result<StoredSettings, serde_json::Error> {
         );
         if let Some(models) = serve.get_mut("model_limits") {
             take_unknown_of_each(models, "serve.model_limits", &MODEL_LIMITS, &mut ignored);
+        }
+        if let Some(models) = serve.get_mut("sampling_values") {
+            let place = "serve.sampling_values";
+            take_unknown_of_each(models, place, &SAMPLING_VALUES, &mut ignored);
         }
     }
     if let Some(tasks) = stored.get_mut("tasks") {

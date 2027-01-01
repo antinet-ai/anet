@@ -23,9 +23,10 @@ pub use access::{
     AccessConfig, AccessControl, AccessLevel, Action, ApprovedProgram, Binding, CachePrecision,
     CachePrecisionSetting, Clock, ConnectedProgram, Connection, ConnectionSource, ConnectionUse,
     ConnectionUsers, EditorAddress, LoggedChange, ModelLimits, Password, PeerAccount, PeerIdentity,
-    Permit, PrincipalKind, ProgramPurpose, ProgramTool, Resource, Role, ServeDevice, ServePriority,
-    ServeSettings, Session, SessionId, Settings, SiteProfile, SystemClock, TaskDevice,
-    TaskSettings, client_authority_digest, role_words, roles_named,
+    Permit, PrincipalKind, ProgramPurpose, ProgramTool, Resource, Role, SamplingValue,
+    SamplingValues, ServeDevice, ServePriority, ServeSettings, Session, SessionId, Settings,
+    SiteProfile, SystemClock, TaskDevice, TaskSettings, client_authority_digest, role_words,
+    roles_named,
 };
 pub use bundle::{VerifiedBundle, VerifiedDrafter};
 pub use digest::{Sha256Digest, Sha256Stream};

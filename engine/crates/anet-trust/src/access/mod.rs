@@ -24,6 +24,7 @@ mod principals;
 mod program_login;
 mod refusal;
 mod roles;
+mod sampling_values;
 mod sessions;
 mod site_signing;
 mod store;
@@ -43,6 +44,7 @@ pub use principals::PrincipalSummary;
 pub use program_login::{CHALLENGE_LIFETIME_SECONDS, Challenge, LOGIN_PAYLOAD_TYPE, LoginPayload};
 pub use refusal::{AccessLevel, role_words, roles_named};
 pub use roles::{PrincipalKind, ProgramPurpose, Role};
+pub use sampling_values::{SamplingValue, SamplingValues};
 pub use sessions::{
     CachePrecision, CachePrecisionSetting, ServeDevice, ServePriority, ServeSettings, Session,
     SessionEndReason, SessionId, Settings, SiteProfile, TaskDevice, TaskSettings,
@@ -1363,11 +1365,15 @@ impl AccessControl {
             store::SETTINGS_FILE,
             &stored_settings::to_bytes(&settings).map_err(AccessError::Serialize)?,
         )?;
+        let sampling_changes = sampling_values::changes_to_log(
+            &state.settings.serve.sampling_values,
+            &settings.serve.sampling_values,
+        );
         state.settings = settings.clone();
         let pseudonym = self.pseudonym(session.principal())?;
         self.record(
             SecurityEvent::new(SecurityEventKind::SettingsChanged, SOURCE)
-                .field("principal", pseudonym)
+                .field("principal", pseudonym.clone())
                 .field(
                     "person_idle_minutes",
                     u64::from(settings.person_idle_minutes),
@@ -1405,7 +1411,19 @@ impl AccessControl {
                     "serve_cache_precision",
                     settings.serve.cache_precision.as_str(),
                 ),
-        )
+        )?;
+        for change in sampling_changes {
+            let event = SecurityEvent::new(SecurityEventKind::SettingsChanged, SOURCE)
+                .field("principal", pseudonym.clone())
+                .field("model", change.model)
+                .field("change", change.change);
+            let event = change
+                .values
+                .into_iter()
+                .fold(event, |event, (name, value)| event.field(name, value));
+            self.record(event)?;
+        }
+        Ok(())
     }
 
     // ----- peer bindings (specs/0015, SRV-4, SRV-5) -----
