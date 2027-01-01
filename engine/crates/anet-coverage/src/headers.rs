@@ -424,8 +424,14 @@ pub(crate) fn run(arguments: &[String]) -> Result<bool, CoverageError> {
     std::fs::create_dir_all(&options.out).map_err(io_error("create", &options.out))?;
     let budget = EngineBudget::new(BUDGET_BYTES, NonZeroU32::MIN)
         .map_err(|error| site_error("the budget of the measuring process", error))?;
+    // The process is started in another folder, so its program is named
+    // from the root.
+    let anet = options
+        .anet
+        .canonicalize()
+        .map_err(io_error("find", &options.anet))?;
     let measurer = MeasuringProcess::new(
-        options.anet.clone(),
+        anet,
         vec![MEASURE_COMMAND.into()],
         Arc::clone(&budget),
     );
