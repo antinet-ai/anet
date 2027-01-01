@@ -15,6 +15,11 @@ fn main() {
     println!("cargo:rerun-if-changed={WRITER}");
     println!("cargo:rerun-if-changed=native/small_models.h");
     println!("cargo:rerun-if-changed={}", settings.display());
+    // The writer shares the layout of the runtime's own structures, so an
+    // object made before they changed would read them wrongly.
+    for headers in ["src", "common", "include", "anet/include"] {
+        println!("cargo:rerun-if-changed={}", native.join(headers).display());
+    }
 
     let mut build = cc::Build::new();
     build
