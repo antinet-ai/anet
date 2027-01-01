@@ -284,6 +284,20 @@ pub fn check_staged(
     Ok(role)
 }
 
+/// Refuses a model to be stored that the runtime cannot set up from its
+/// header (specs/0192, FAM-11). One that cannot be judged beside the models
+/// in use is stored, and its load judges it.
+pub fn check_set_up(settings: &LoadSettings, header: &GgufHeader) -> Result<(), ServeError> {
+    match settings.check_set_up(header) {
+        Ok(()) => Ok(()),
+        Err(Unfit::Refused(reason)) => Err(refused(reason)),
+        Err(Unfit::NotJudgedNow(reason)) => {
+            tracing::info!(reason, "a model is stored before the runtime set it up");
+            Ok(())
+        }
+    }
+}
+
 /// Refuses a model to be stored that does not fit. One that cannot be judged
 /// beside the models in use is stored, and its load judges it.
 pub fn check_fits(

@@ -484,6 +484,22 @@ impl LoadSettings {
         })
     }
 
+    /// Refuses a model that the runtime cannot set up from its header,
+    /// whatever it takes (specs/0192, FAM-11). One that cannot be measured
+    /// beside the models in use is not judged now.
+    pub fn check_set_up(&self, header: &GgufHeader) -> Result<(), Unfit> {
+        let set_up = HeaderFacts::of(header)
+            .and_then(|facts| facts.check_served())
+            .and_then(|()| self.shape(header));
+        match set_up {
+            Ok(_) => Ok(()),
+            Err(error) if error.lacks_room_to_measure().is_some() => {
+                Err(Unfit::NotJudgedNow(error.to_string()))
+            }
+            Err(error) => Err(Unfit::Refused(error.to_string())),
+        }
+    }
+
     /// Refuses a model the engine cannot serve, or that needs more than
     /// `budget_bytes`, naming both figures. `header` is the whole model's,
     /// every part of a split one included.

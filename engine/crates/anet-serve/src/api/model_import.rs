@@ -403,8 +403,10 @@ pub(super) async fn import(
             } else if !role.is_micro_chat() && !for_board {
                 // Every GGUF model's files are read before they are signed,
                 // so a split model missing a part, or a part from another
-                // model, never enters the store (SPL-7).
+                // model, never enters the store (SPL-7), and neither does a
+                // model the runtime cannot set up (specs/0192, FAM-11).
                 let header = super::model_kind::read_model_header(&staged_paths)?;
+                pull_check::check_set_up(&check_settings, &header)?;
                 if role_from_header {
                     role = super::model_kind::role_of_header(&header)?;
                 }
