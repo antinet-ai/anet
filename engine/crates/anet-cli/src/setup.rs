@@ -1,6 +1,8 @@
 //! `anet setup` (specs/0049): creates a whole site in its home in one run
 //! and hands the auditor the initial keys of its two logs once.
 
+use crate::command_lock::CommandLock;
+use crate::personal::{PERSONAL_MARKER, PersonalSetup, is_personal};
 use crate::site_home::SiteHome;
 use crate::{CliError, Options, io_error};
 use anet_access::{site_key, terminal};
@@ -16,9 +18,16 @@ use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 const SOURCE: &str = "anet-cli";
 const STAGING_SUFFIX: &str = ".setup-partial";
+const LOCK_SUFFIX: &str = ".setup-lock";
+/// A whole site on its way into a home that was empty when the move began,
+/// so whoever finds it can move the rest (specs/0206, SAM-6).
+const MOVING_FOLDER: &str = ".setup-moving";
+const OTHER_SETUP_LIMIT: Duration = Duration::from_secs(60);
+const SETS_UP_A_SITE: &str = "setting up a site";
 
 /// What a finished setup hands back once every store is closed.
 pub(crate) struct CreatedSite {
@@ -42,17 +51,21 @@ pub fn setup(arguments: &[String]) -> Result<(), CliError> {
                     .to_string(),
             ));
         }
-        crate::personal::create_personal_site(&home)?;
+        let who = match crate::personal::create_personal_site(&home)? {
+            PersonalSetup::Made => "set up a personal site",
+            PersonalSetup::MadeByAnother => "another command has just set up a personal site",
+        };
         eprintln!(
-            "anet: set up a personal site in {}; you sign in as this computer account, and `anet chat <model>` starts the service",
+            "anet: {who} in {}; you sign in as this computer account, and `anet chat <model>` starts the service",
             home.root().display()
         );
         return Ok(());
     }
-    if crate::personal::is_personal(&home) {
+    wait_for_setup_in(&home)?;
+    if is_personal(&home) {
         return crate::personal::become_enterprise(&home, options.admin.as_deref());
     }
-    let home_exists = check_home_is_new(&home)?;
+    check_home_is_new(&home)?;
     let admin = match &options.admin {
         Some(admin) => admin.clone(),
         None => read_admin_name()?,
@@ -63,15 +76,23 @@ pub fn setup(arguments: &[String]) -> Result<(), CliError> {
     // The site is built in a private folder and moved to its place only once the auditor holds its keys: a setup that fails, or
     // whose keys cannot be printed, or that is cut off, leaves nothing at
     // the site's place that a new setup would refuse (specs/0144, LCF-5).
-    let staging = staging_home(&home, home_exists)?;
-    remove_cut_off_staging(&staging)?;
-    let built = create_site(&staging, &admin, &password, serve_device)
+    let new_home = match claim_new_home(&home) {
+        Err(CliError::SiteExists(_)) if is_personal(&home) => {
+            return Err(CliError::Failed(format!(
+                "another command has just set up a personal site in {}; run `anet setup --enterprise` again to turn it into a site for an enterprise",
+                home.root().display()
+            )));
+        }
+        claimed => claimed?,
+    };
+    let staging = &new_home.staging;
+    let built = create_site(staging, &admin, &password, serve_device)
         .and_then(|site| {
             eprintln!(
                 "anet: give the two keys below to the site's auditor and keep them off this machine. Nothing on it can produce them again, and `anet-audit verify` needs them to check the logs."
             );
             print_auditor_keys(&site)?;
-            move_into_place(&staging, &home, home_exists)?;
+            new_home.move_site_to(&home)?;
             Ok(site)
         });
     let site = match built {
@@ -126,23 +147,98 @@ pub(crate) fn print_auditor_keys(site: &CreatedSite) -> Result<(), CliError> {
 /// It is beside the home, so the site moves into place with one rename. For
 /// a home that already exists it is inside: the account may own that folder
 /// alone, as the service's account does under `/var/lib` (specs/0167).
-pub(crate) fn staging_home(home: &SiteHome, home_exists: bool) -> Result<SiteHome, CliError> {
+fn staging_home(home: &SiteHome, home_exists: bool) -> Result<SiteHome, CliError> {
+    Ok(SiteHome::find(Some(&setup_path(
+        home,
+        home_exists,
+        STAGING_SUFFIX,
+    )?))?)
+}
+
+fn setup_path(home: &SiteHome, home_exists: bool, suffix: &str) -> Result<PathBuf, CliError> {
     let root = home.root();
     if home_exists {
-        return Ok(SiteHome::find(Some(&root.join(STAGING_SUFFIX)))?);
+        return Ok(root.join(suffix));
     }
     let name = root
         .file_name()
         .ok_or_else(|| CliError::Usage(format!("{} does not name a folder", root.display())))?;
-    let mut staging_name = std::ffi::OsString::from(".");
-    staging_name.push(name);
-    staging_name.push(STAGING_SUFFIX);
-    Ok(SiteHome::find(Some(&root.with_file_name(staging_name)))?)
+    let mut hidden_name = std::ffi::OsString::from(".");
+    hidden_name.push(name);
+    hidden_name.push(suffix);
+    Ok(root.with_file_name(hidden_name))
+}
+
+/// A home that this command alone may set up now (specs/0206).
+pub(crate) struct NewHome {
+    pub(crate) staging: SiteHome,
+    home_exists: bool,
+    _lock: CommandLock,
+}
+
+impl NewHome {
+    pub(crate) fn move_site_to(&self, home: &SiteHome) -> Result<(), CliError> {
+        move_into_place(&self.staging, home, self.home_exists)
+    }
+}
+
+/// Waits for another command that sets up `home`, and refuses a home that
+/// holds a site or other files by then. The rest of a cut-off setup is
+/// removed here and nowhere else, since a setup still going on looks the
+/// same.
+pub(crate) fn claim_new_home(home: &SiteHome) -> Result<NewHome, CliError> {
+    loop {
+        let home_exists = check_home_is_new(home)?;
+        let lock = CommandLock::take(
+            &setup_path(home, home_exists, LOCK_SUFFIX)?,
+            OTHER_SETUP_LIMIT,
+            SETS_UP_A_SITE,
+        )?;
+        // The lock of a home that exists lies inside it.
+        if check_home_is_new(home)? != home_exists {
+            continue;
+        }
+        let staging = staging_home(home, home_exists)?;
+        remove_cut_off_staging(&staging)?;
+        return Ok(NewHome {
+            staging,
+            home_exists,
+            _lock: lock,
+        });
+    }
+}
+
+/// Waits for a setup that works inside `home`, a folder that exists, and
+/// finishes the move of one that was cut off (SAM-6). Says whether there
+/// was such a setup.
+pub(crate) fn wait_for_setup_in(home: &SiteHome) -> Result<bool, CliError> {
+    let moving = home.root().join(MOVING_FOLDER);
+    let lock_path = home.root().join(LOCK_SUFFIX);
+    if !is_there(&moving)? && !is_there(&lock_path)? {
+        return Ok(false);
+    }
+    open_private_directory(home.root())?;
+    let _lock = CommandLock::take(&lock_path, OTHER_SETUP_LIMIT, SETS_UP_A_SITE)?;
+    if is_there(&moving)? {
+        move_entries_into(&SiteHome::find(Some(&moving))?, home, &mut Vec::new())?;
+    }
+    Ok(true)
+}
+
+/// A home this account may not look into, such as the system service's,
+/// holds no setup of this account.
+fn is_there(path: &Path) -> Result<bool, CliError> {
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if matches!(error.kind(), NotFound | PermissionDenied) => Ok(false),
+        Err(source) => Err(io_error("inspect", path)(source)),
+    }
 }
 
 /// A staging folder that is already there was left by a setup that was cut
 /// off before it could remove it; no site was ever moved out of it.
-pub(crate) fn remove_cut_off_staging(staging: &SiteHome) -> Result<(), CliError> {
+fn remove_cut_off_staging(staging: &SiteHome) -> Result<(), CliError> {
     let root = staging.root();
     match fs::symlink_metadata(root) {
         Ok(_) => {
@@ -159,17 +255,16 @@ pub(crate) fn remove_cut_off_staging(staging: &SiteHome) -> Result<(), CliError>
 
 /// Moves the built site to its place, entry by entry into a home that
 /// already exists. A move that fails takes back the entries already moved.
-pub(crate) fn move_into_place(
-    staging: &SiteHome,
-    home: &SiteHome,
-    home_exists: bool,
-) -> Result<(), CliError> {
+fn move_into_place(staging: &SiteHome, home: &SiteHome, home_exists: bool) -> Result<(), CliError> {
     if !home_exists {
         return fs::rename(staging.root(), home.root())
             .map_err(io_error("move the site into", home.root()));
     }
-    let mut moved = Vec::new();
-    let result = move_entries_into(staging, home, &mut moved);
+    let moving = SiteHome::find(Some(&home.root().join(MOVING_FOLDER)))?;
+    fs::rename(staging.root(), moving.root())
+        .map_err(io_error("move the site into", moving.root()))?;
+    let mut moved = vec![moving.root().to_path_buf()];
+    let result = move_entries_into(&moving, home, &mut moved);
     if result.is_err() {
         for (path, error) in remove_created(&moved) {
             eprintln!("anet: could not remove {}: {error}", path.display());
@@ -187,10 +282,11 @@ fn move_entries_into(
     for entry in fs::read_dir(staging.root()).map_err(io_error("list", staging.root()))? {
         entries.push(entry.map_err(io_error("list", staging.root()))?.path());
     }
-    // Nothing serves a site without its access store, so a move cut off
-    // half way leaves no site that could be started.
+    // Nothing serves a site without its access store or takes a home for a
+    // personal site without its mark, so half a site is never used.
     let access = staging.access();
-    entries.sort_by_key(|entry| *entry == access);
+    let personal_mark = staging.root().join(PERSONAL_MARKER);
+    entries.sort_by_key(|entry| (*entry == personal_mark, *entry == access));
     for entry in entries {
         let name = entry
             .strip_prefix(staging.root())
@@ -211,7 +307,8 @@ pub(crate) fn check_home_is_new(home: &SiteHome) -> Result<bool, CliError> {
             let root = open_private_directory(root)?;
             for entry in fs::read_dir(&root).map_err(io_error("list", &root))? {
                 let entry = entry.map_err(io_error("list", &root))?;
-                if entry.file_name() != STAGING_SUFFIX {
+                let name = entry.file_name();
+                if name != STAGING_SUFFIX && name != LOCK_SUFFIX {
                     return Err(CliError::SiteExists(root));
                 }
             }

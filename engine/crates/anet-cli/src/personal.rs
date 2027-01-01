@@ -6,8 +6,7 @@
 use crate::private_folders::prepare_folders_above;
 use crate::service_control::service_answers;
 use crate::setup::{
-    check_home_is_new, move_into_place, read_admin_name, remove_created, remove_cut_off_staging,
-    staging_home,
+    check_home_is_new, claim_new_home, read_admin_name, remove_created, wait_for_setup_in,
 };
 use crate::site_home::SiteHome;
 use crate::{CliError, io_error};
@@ -27,7 +26,7 @@ const SOURCE: &str = "anet-cli";
 const OWNER: &str = "owner";
 /// Marks a home as a personal site, so the command and the service find
 /// its socket in the home rather than the system's.
-const PERSONAL_MARKER: &str = "personal";
+pub(crate) const PERSONAL_MARKER: &str = "personal";
 /// The two logs' initial keys, readable by the owner's account only
 /// (TWI-3); an enterprise site hands them to its auditor instead.
 const AUDITOR_KEYS: &str = "auditor-keys";
@@ -68,15 +67,28 @@ fn this_process() -> Result<PeerIdentity, CliError> {
     })
 }
 
-pub fn create_personal_site(home: &SiteHome) -> Result<(), CliError> {
+pub enum PersonalSetup {
+    Made,
+    /// Another command made the site while this one waited (specs/0206).
+    MadeByAnother,
+}
+
+pub fn create_personal_site(home: &SiteHome) -> Result<PersonalSetup, CliError> {
     prepare_folders_above(home.root())?;
-    let home_exists = check_home_is_new(home)?;
+    if wait_for_setup_in(home)? && is_personal(home) {
+        return Ok(PersonalSetup::MadeByAnother);
+    }
+    check_home_is_new(home)?;
+    let new_home = match claim_new_home(home) {
+        Err(CliError::SiteExists(_)) if is_personal(home) => {
+            return Ok(PersonalSetup::MadeByAnother);
+        }
+        claimed => claimed?,
+    };
     let account = current_account()?;
     let (serve_device, device_note) = anet_serve::new_site_device();
-    let staging = staging_home(home, home_exists)?;
-    remove_cut_off_staging(&staging)?;
-    let built = create(&staging, account, serve_device)
-        .and_then(|()| move_into_place(&staging, home, home_exists));
+    let staging = &new_home.staging;
+    let built = create(staging, account, serve_device).and_then(|()| new_home.move_site_to(home));
     if let Err(source) = built {
         let left_behind = remove_created(&[staging.root().to_path_buf()]);
         return Err(CliError::SetupFailed {
@@ -85,7 +97,7 @@ pub fn create_personal_site(home: &SiteHome) -> Result<(), CliError> {
         });
     }
     eprintln!("anet: {device_note}");
-    Ok(())
+    Ok(PersonalSetup::Made)
 }
 
 fn create(

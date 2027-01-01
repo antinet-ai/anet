@@ -2,6 +2,7 @@
 //! site or its downloads (specs/0151, QIN-1; specs/0164).
 
 use crate::{CliError, Options, io_error};
+use anet_trust::errors::StoreError;
 use anet_trust::store::{create_private_folder, ensure_ancestors_protected};
 use std::path::{Path, PathBuf};
 
@@ -113,7 +114,44 @@ fn create_missing_folders_above(private_folder: &Path) -> Result<(), CliError> {
     })?;
     ensure_ancestors_protected(&existing.join(name))?;
     for folder in missing.iter().rev() {
-        create_private_folder(folder)?;
+        create_private_folder_if_missing(folder)?;
     }
     Ok(())
+}
+
+/// Makes `folder` private to this account, or leaves the one that is there,
+/// which another command may have made a moment ago (specs/0206, SAM-5). The
+/// caller opens what it puts there with the checks of a private folder.
+pub fn create_private_folder_if_missing(folder: &Path) -> Result<(), CliError> {
+    match create_private_folder(folder) {
+        Ok(()) => Ok(()),
+        Err(StoreError::Io { source, .. })
+            if source.kind() == std::io::ErrorKind::AlreadyExists =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// specs/0206, SAM-5.
+    #[test]
+    fn a_folder_another_command_made_in_the_meantime_is_used() {
+        let workspace = anet_test_support::private_temp_dir();
+        let folder = workspace.path().join("pulls");
+        create_private_folder_if_missing(&folder).unwrap();
+        std::fs::write(folder.join("part"), "kept").unwrap();
+        create_private_folder_if_missing(&folder).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(folder.join("part")).unwrap(),
+            "kept"
+        );
+
+        let refused = create_private_folder_if_missing(&workspace.path().join("none/pulls"));
+        assert!(refused.is_err());
+    }
 }

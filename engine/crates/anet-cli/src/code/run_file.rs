@@ -3,10 +3,10 @@
 //! Both go when the run ends. A killed run leaves them, which a later run removes once the lock beside it is
 //! free, and the system frees that lock only when the run's process is gone.
 
-use crate::private_folders::prepare_folders_above;
+use crate::private_folders::{create_private_folder_if_missing, prepare_folders_above};
 use crate::{CliError, io_error};
 use anet_trust::errors::StoreError;
-use anet_trust::store::{create_private_file, create_private_folder, open_private_directory};
+use anet_trust::store::{create_private_file, open_private_directory};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -30,9 +30,7 @@ impl RunFile {
     /// runs left there.
     pub fn write(folder: &Path, contents: Option<&[u8]>) -> Result<Self, CliError> {
         prepare_folders_above(folder)?;
-        if std::fs::symlink_metadata(folder).is_err() {
-            create_private_folder(folder)?;
-        }
+        create_private_folder_if_missing(folder)?;
         let folder = open_private_directory(folder)?;
         let _folder_lock = lock_folder(&folder)?;
         remove_dead_runs(&folder)?;

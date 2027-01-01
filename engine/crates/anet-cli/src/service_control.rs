@@ -2,8 +2,10 @@
 //! specs/0156, CMD-10 to CMD-14, CMD-17): started when a command needs it,
 //! replaced when another build of anet left it running, and stopped.
 
+use crate::command_lock::CommandLock;
+use crate::personal::PersonalSetup;
 use crate::site_home::SiteHome;
-use crate::{CliError, Options, io_error, personal};
+use crate::{CliError, Options, io_error, personal, setup};
 use anet_trust::{AccessControl, SecurityLog};
 use antinet::{AntinetError, Client, ConnectOptions};
 use std::io::Write;
@@ -19,6 +21,10 @@ const SERVICE_LOG: &str = "service.log";
 const SERVICE_START_LIMIT: Duration = Duration::from_secs(60);
 /// A service finishes the answers in progress before it ends.
 const SERVICE_STOP_LIMIT: Duration = Duration::from_secs(120);
+const SERVICE_LOCK: &str = ".start-lock";
+/// The longest another command may take to replace the service, and some.
+const SERVICE_TURN_LIMIT: Duration =
+    Duration::from_secs(SERVICE_STOP_LIMIT.as_secs() + SERVICE_START_LIMIT.as_secs() + 30);
 const POLL: Duration = Duration::from_millis(50);
 
 /// Whether a service answers on `socket`: a whole health request is sent,
@@ -89,8 +95,16 @@ pub async fn ensure_site(options: &Options) -> Result<(), CliError> {
         if Path::new(antinet::DEFAULT_SOCKET).exists() {
             return Ok(());
         }
-        tokio::task::block_in_place(|| personal::create_personal_site(&home))?;
-        eprintln!("anet: set up a personal site in {}", home.root().display());
+        match tokio::task::block_in_place(|| personal::create_personal_site(&home)) {
+            Ok(PersonalSetup::Made) => {
+                eprintln!("anet: set up a personal site in {}", home.root().display());
+            }
+            // Another command was quicker, and its site is used.
+            Ok(PersonalSetup::MadeByAnother) | Err(CliError::SiteExists(_)) => {}
+            Err(error) => return Err(error),
+        }
+    } else {
+        tokio::task::block_in_place(|| setup::wait_for_setup_in(&home))?;
     }
     if personal::is_personal(&home) {
         ensure_service(&home).await?;
@@ -117,6 +131,10 @@ pub fn own_service_is_stopped(options: &Options) -> Result<bool, CliError> {
 
 async fn ensure_service(home: &SiteHome) -> Result<(), CliError> {
     let socket = personal::socket_path(home)?;
+    if answers_as_it_is(&socket).await? {
+        return Ok(());
+    }
+    let _turn = take_service_turn(home).await?;
     if service_answers(&socket) {
         if !replaces_running_service(&socket).await? {
             return Ok(());
@@ -126,6 +144,30 @@ async fn ensure_service(home: &SiteHome) -> Result<(), CliError> {
         wait_until_stopped(home).await?;
     }
     start(home, &socket).await
+}
+
+/// Whether a service answers and is used as it is. One that another command
+/// ends while it is asked counts as none.
+async fn answers_as_it_is(socket: &Path) -> Result<bool, CliError> {
+    if !service_answers(socket) {
+        return Ok(false);
+    }
+    match replaces_running_service(socket).await {
+        Ok(replaced) => Ok(!replaced),
+        Err(_) if !service_answers(socket) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// One command at a time starts, replaces or stops the service, and the
+/// others then find what it did (specs/0206, SAM-4).
+async fn take_service_turn(home: &SiteHome) -> Result<CommandLock, CliError> {
+    CommandLock::take_in_turn(
+        &home.root().join(SERVICE_LOCK),
+        SERVICE_TURN_LIMIT,
+        "starting or stopping the service",
+    )
+    .await
 }
 
 /// Whether the service answering on `socket` was started in the background
@@ -200,6 +242,7 @@ pub async fn stop_service(options: &Options) -> Result<bool, CliError> {
         ));
     };
     let socket = personal::socket_path(&home)?;
+    let _turn = take_service_turn(&home).await?;
     if !service_answers(&socket) {
         return Ok(false);
     }

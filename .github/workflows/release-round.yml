@@ -120,7 +120,7 @@ jobs:
         run: |
           status=0
           cargo test --locked --no-fail-fast -p anet-cli --bins --test cli --test everyday --test quiet \
-            --test service --test setup --test connections --test editor --test connected_programs \
+            --test service --test setup --test same_moment --test connections --test editor --test connected_programs \
             --test start_screen -- --test-threads 1 || status=1
           cargo test --locked --no-fail-fast --workspace --exclude anet-explain --exclude anet-serve \
             --exclude anet-cli --exclude anet-convert --exclude anet-decide --exclude anet-pipeline \

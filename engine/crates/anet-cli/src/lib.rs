@@ -9,6 +9,7 @@ mod change_question;
 mod changes;
 mod chat;
 mod code;
+mod command_lock;
 mod connected_programs;
 mod connections;
 mod editor;

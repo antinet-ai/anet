@@ -125,7 +125,7 @@ jobs:
         run: >-
           cargo test -p anet-cli --locked --no-fail-fast
           --bins --test connected_programs --test connections --test editor
-          --test service --test setup --test start_screen
+          --test service --test setup --test same_moment --test start_screen
           -- --skip a_header_decides_the_fit
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: ${{ !cancelled() && steps.lint.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
