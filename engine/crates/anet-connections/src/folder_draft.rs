@@ -115,7 +115,9 @@ impl FolderDraft {
 
     pub(crate) fn add_new_files_to(&self, list: &mut FileList) {
         for change in self.files.values().filter(|change| change.before.is_none()) {
-            if let Err(place) = list.paths.binary_search(&change.file) {
+            // The names are in order folder by folder, which is not the order of whole paths.
+            if !list.paths.contains(&change.file) {
+                let place = list.paths.partition_point(|path| *path < change.file);
                 list.paths.insert(place, change.file.clone());
             }
         }

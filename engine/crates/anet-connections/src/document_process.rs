@@ -25,6 +25,7 @@ const MAX_HEADER_BYTES: u64 = 64;
 /// two in the answer, since the reader leaves out the characters that would
 /// take more.
 const MAX_REPLY_BYTES: u64 = 2 * crate::document::MAX_TEXT_BYTES as u64 + 1024 * 1024;
+const MOST_LIFE_OF_A_READER: Duration = Duration::from_secs(30);
 const TIME_BETWEEN_CHECKS: Duration = Duration::from_millis(10);
 
 /// How long a reader may take and how much memory it may use.
@@ -51,7 +52,7 @@ pub(crate) fn read_in_a_process(
     stop: &StopSignal,
 ) -> Result<Result<PagesRead, DocumentRefusal>, CallError> {
     stop.check()?;
-    if !confinement::CONFINES_A_READER {
+    if !confinement::confines_a_document_reader() {
         return Ok(Err(DocumentRefusal::NotConfinedHere));
     }
     let Ok(mut command) =
@@ -69,7 +70,6 @@ pub(crate) fn read_in_a_process(
     let Ok(child) = command.spawn() else {
         return Ok(Err(DocumentRefusal::ReaderNotStarted));
     };
-    let process_id = child.id();
     let mut running = RunningReader(child);
     let (Some(mut input), Some(output)) = (running.0.stdin.take(), running.0.stdout.take()) else {
         return Ok(Err(DocumentRefusal::ReaderNotStarted));
@@ -94,6 +94,11 @@ pub(crate) fn read_in_a_process(
         return Ok(Err(DocumentRefusal::ReaderNotStarted));
     }
     let deadline = Instant::now() + limits.time;
+    let mut memory = MemoryWatch {
+        process_id: running.0.id(),
+        max_bytes: limits.memory_bytes,
+        unmeasured_since: None,
+    };
     loop {
         match receive_reply.recv_timeout(TIME_BETWEEN_CHECKS) {
             Ok(Ok(reply)) => return Ok(pages_of_reply(&reply)),
@@ -105,7 +110,7 @@ pub(crate) fn read_in_a_process(
             }
             Err(RecvTimeoutError::Timeout) => {
                 stop.check()?;
-                if Instant::now() >= deadline || uses_more_than(process_id, limits.memory_bytes) {
+                if Instant::now() >= deadline || memory.finds_too_much() {
                     return Ok(Err(DocumentRefusal::BeyondALimit));
                 }
             }
@@ -113,16 +118,43 @@ pub(crate) fn read_in_a_process(
     }
 }
 
-/// Whether the process holds more memory than it may. A process that has
-/// ended holds none.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn uses_more_than(process_id: u32, max_bytes: u64) -> bool {
-    anet_host::memory::private_memory_bytes_of(process_id).is_ok_and(|bytes| bytes > max_bytes)
+/// Watches that a reader holds no more memory than it may.
+struct MemoryWatch {
+    process_id: u32,
+    max_bytes: u64,
+    /// Since when the system says nothing of the reader's memory.
+    unmeasured_since: Option<Instant>,
 }
 
+impl MemoryWatch {
+    /// A reader that is ending has given its memory back and cannot be
+    /// measured for a moment, while its answer is on the way. One that stays
+    /// unmeasured is taken to hold too much, since nothing else bounds it.
+    const LONGEST_UNMEASURED: Duration = Duration::from_secs(1);
+
+    fn finds_too_much(&mut self) -> bool {
+        match private_memory_bytes_of(self.process_id) {
+            Ok(bytes) => {
+                self.unmeasured_since = None;
+                bytes > self.max_bytes
+            }
+            Err(_) => {
+                self.unmeasured_since
+                    .get_or_insert_with(Instant::now)
+                    .elapsed()
+                    > Self::LONGEST_UNMEASURED
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use anet_host::private_memory_bytes_of;
+
+/// No reader runs on a system that cannot confine it.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn uses_more_than(_process_id: u32, _max_bytes: u64) -> bool {
-    false
+fn private_memory_bytes_of(_process_id: u32) -> io::Result<u64> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// What a reader's whole answer says. An answer that does not begin as a
@@ -150,12 +182,13 @@ fn pages_of_reply(reply: &[u8]) -> Result<PagesRead, DocumentRefusal> {
 /// What a reader process does: gives up everything but its pipes, says so,
 /// reads one document from its standard input and writes what it holds.
 pub fn run_document_reader() -> io::Result<()> {
-    let is_confined = confinement::confine_a_reader_without_files();
+    let is_confined = confinement::confine_this_document_reader();
     let mut output = io::stdout().lock();
     if !is_confined {
         output.write_all(UNCONFINED_LINE)?;
         return output.flush();
     }
+    end_this_process_after(MOST_LIFE_OF_A_READER)?;
     output.write_all(READY_LINE)?;
     output.flush()?;
     let mut input = io::stdin().lock();
@@ -181,6 +214,18 @@ pub fn run_document_reader() -> io::Result<()> {
     output.flush()
 }
 
+/// The service ends a reader at its time. Where the service itself is gone,
+/// nothing else would end one that never finishes.
+fn end_this_process_after(time: Duration) -> io::Result<()> {
+    std::thread::Builder::new()
+        .name("anet document reader's end".to_string())
+        .spawn(move || {
+            std::thread::sleep(time);
+            std::process::exit(1);
+        })
+        .map(|_| ())
+}
+
 fn header_of(header: &[u8]) -> Option<(DocumentKind, u64)> {
     let header = std::str::from_utf8(header).ok()?.strip_suffix('\n')?;
     let (kind, length) = header.split_once(' ')?;
@@ -191,6 +236,10 @@ fn header_of(header: &[u8]) -> Option<(DocumentKind, u64)> {
     (length <= MAX_DOCUMENT_BYTES).then_some((kind, length))
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[path = "document_process_tests.rs"]
 mod tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "document_confinement_tests.rs"]
+mod confinement_tests;

@@ -4,6 +4,7 @@
 use crate::call::{
     CallError, CallLimits, CallResult, PassageStart, Source, StopSignal, cut_to, read_arguments,
 };
+use crate::confinement;
 use crate::document::{DocumentRefusal, DocumentText};
 use crate::document_texts::{DocumentOutcome, DocumentTexts};
 use crate::folder_description::FolderDescription;
@@ -64,6 +65,9 @@ pub struct FolderContents {
     /// Files that begin as a document does, whose text a reader takes out of
     /// them (specs/0200, FIL-12).
     pub documents: usize,
+    /// Whether this system can confine the reader of documents, without
+    /// which they are left out (specs/0200, FIL-9).
+    pub are_documents_read: bool,
     pub other_files: usize,
     /// Whether every file was looked at in the time given.
     pub is_whole: bool,
@@ -99,6 +103,15 @@ struct SearchReach {
     /// Documents whose text is not ready, which a search does not wait for.
     documents_waiting: usize,
     documents_left_out: BTreeMap<DocumentRefusal, usize>,
+}
+
+impl DocumentsState {
+    fn count(&mut self, outcome: &DocumentOutcome) {
+        match outcome {
+            Ok(_) => self.read += 1,
+            Err(reason) => *self.left_out.entry(*reason).or_default() += 1,
+        }
+    }
 }
 
 impl SearchReach {
@@ -198,6 +211,7 @@ impl Folder {
         let mut contents = FolderContents {
             text_files: 0,
             documents: 0,
+            are_documents_read: confinement::confines_a_document_reader(),
             other_files: 0,
             is_whole: list.is_whole,
             left_out_by_rules: list.left_out_by_rules,
@@ -396,12 +410,6 @@ impl Folder {
                 Err(error) => return Err(error),
             };
         let text: &str = document.as_deref().map_or(&text, DocumentText::text);
-        // What has to be said with any text of this document, which a file of text has not.
-        let said_of_document = document
-            .as_deref()
-            .and_then(|document| document.notice(&arguments.file))
-            .map(|notice| format!("\n\n[{notice}]"))
-            .unwrap_or_default();
         let source = |first_line, last_line| {
             vec![lines_with_pages(
                 document.as_deref(),
@@ -415,6 +423,12 @@ impl Folder {
             return Err(CallError::PastTheEnd { line_count });
         }
         let last_line = last_line.min(line_count.max(1));
+        // What has to be said with these lines of a document, which a file of text has not.
+        let said_of_document = document
+            .as_deref()
+            .and_then(|document| document.notice(&arguments.file, first_line, last_line))
+            .map(|notice| format!("\n\n[{notice}]"))
+            .unwrap_or_default();
         let wanted: String = text
             .split_inclusive('\n')
             .skip(first_line - 1)
@@ -447,7 +461,7 @@ impl Folder {
         );
         if shown.is_empty() {
             // Saying "read on from the next line" here would pass over a line unseen.
-            return Err(CallError::TooMuchWork);
+            return Err(CallError::NoRoomToShow);
         }
         let shown_last_line = first_line + shown.lines().count().saturating_sub(1);
         let next_line = shown_last_line + 1;
@@ -480,7 +494,7 @@ impl Folder {
             return Ok(Some(Err(DocumentRefusal::ReaderNotStarted)));
         };
         match files.document_at(path)? {
-            Some(document) => Ok(texts.kept(path, &document.stamp)),
+            Some(document) => Ok(texts.kept_or_noted(path, &document.stamp)),
             // The file was a document a moment ago and is none now.
             None => Err(CallError::NotText),
         }
@@ -507,47 +521,33 @@ impl Folder {
 
     /// Reads every document of the folder that is not read yet, one after
     /// another until `stop`, and lets go of the text of those that are gone
-    /// (specs/0200, FIL-12).
-    pub fn read_documents_ahead(&self, stop: &StopSignal) -> Result<DocumentsState, CallError> {
-        self.documents_with(stop, true)
-    }
-
-    /// How far the folder's documents are read, without reading any.
-    pub fn documents_state(&self, stop: &StopSignal) -> Result<DocumentsState, CallError> {
-        self.documents_with(stop, false)
-    }
-
-    fn documents_with(
+    /// (specs/0200, FIL-12). `progress` is told how far it is after each.
+    pub fn read_documents_ahead(
         &self,
         stop: &StopSignal,
-        reads_what_waits: bool,
-    ) -> Result<DocumentsState, CallError> {
+        mut progress: impl FnMut(&DocumentsState),
+    ) -> Result<(), CallError> {
         let files = FolderFiles::open(&self.path)?;
         let list = files.list(stop)?;
         let mut state = DocumentsState {
             is_whole: list.is_whole,
             ..DocumentsState::default()
         };
-        let mut found = Vec::new();
-        for path in &list.paths {
-            if stop.check().is_err() {
-                state.is_whole = false;
-                break;
-            }
-            let Ok(Some(document)) = files.document_at(path) else {
+        let mut found = BTreeSet::new();
+        let mut waiting = Vec::new();
+        for path in list.paths {
+            stop.check()?;
+            let Ok(Some(document)) = files.document_at(&path) else {
                 continue;
             };
-            found.push(path.clone());
-            let outcome = match &self.documents {
+            found.insert(path.clone());
+            let kept = match &self.documents {
                 None => Some(Err(DocumentRefusal::ReaderNotStarted)),
-                // An error says that the look was stopped while this document was read.
-                Some(texts) if reads_what_waits => texts.read(path, document, stop).ok(),
-                Some(texts) => texts.kept(path, &document.stamp),
+                Some(texts) => texts.kept(&path, &document.stamp),
             };
-            match outcome {
-                Some(Ok(_)) => state.read += 1,
-                Some(Err(reason)) => *state.left_out.entry(reason).or_default() += 1,
-                None => state.waiting += 1,
+            match kept {
+                Some(outcome) => state.count(&outcome),
+                None => waiting.push(path),
             }
         }
         if let Some(texts) = &self.documents
@@ -555,7 +555,24 @@ impl Folder {
         {
             texts.keep_only(&found);
         }
-        Ok(state)
+        state.waiting = waiting.len();
+        progress(&state);
+        for path in waiting {
+            // A file that is gone or is no document any more waits no longer.
+            match self.read_document(&files, &path, stop) {
+                Ok(_) => state.read += 1,
+                Err(CallError::DocumentNotRead(reason)) => {
+                    *state.left_out.entry(reason).or_default() += 1;
+                }
+                Err(
+                    error @ (CallError::TimedOut | CallError::Stopped | CallError::Disconnected),
+                ) => return Err(error),
+                Err(_) => {}
+            }
+            state.waiting -= 1;
+            progress(&state);
+        }
+        Ok(())
     }
 }
 
@@ -676,13 +693,13 @@ fn found_text(
     max_bytes: usize,
 ) -> CallResult {
     let mut notices = reach.notices();
-    let mut files_spoken_of = BTreeSet::new();
+    let mut said_of_documents = BTreeSet::new();
     for passage in found.iter().take(MAX_PASSAGES) {
-        let said_of_document = documents
-            .get(&passage.file)
-            .and_then(|document| document.notice(&passage.file));
-        if let Some(said) = said_of_document
-            && files_spoken_of.insert(&passage.file)
+        let said = documents.get(&passage.file).and_then(|document| {
+            document.notice(&passage.file, passage.first_line, passage.last_line)
+        });
+        if let Some(said) = said
+            && said_of_documents.insert(said.clone())
         {
             notices.push(said);
         }

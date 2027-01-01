@@ -45,12 +45,14 @@ fn pages_without_text_and_pages_not_read_are_named() {
     pages.pages_not_read = vec![4];
     let text = DocumentText::of(pages).unwrap();
     assert_eq!(
-        text.notice("scan.pdf").unwrap(),
+        text.notice("scan.pdf", 1, 3).unwrap(),
         "scan.pdf holds no text on pages 2 to 3 and 7, only pictures. scan.pdf could not be \
          read on page 5."
     );
     assert_eq!(
-        DocumentText::of(read(&["whole"])).unwrap().notice("a.pdf"),
+        DocumentText::of(read(&["whole"]))
+            .unwrap()
+            .notice("a.pdf", 1, 1),
         None
     );
 }
@@ -65,8 +67,11 @@ fn a_page_in_a_script_written_from_right_to_left_is_said_and_no_other() {
         "A long page of English with one name in it, عمان, and nothing more of that script.",
     ]))
     .unwrap();
+    // Lines of pages that are read well say nothing of the others.
+    assert_eq!(text.notice("lease.pdf", 1, 1), None);
+    assert_eq!(text.notice("lease.pdf", 4, 5), None);
     assert_eq!(
-        text.notice("lease.pdf").unwrap(),
+        text.notice("lease.pdf", 1, 5).unwrap(),
         "Words on pages 2 to 3 of lease.pdf may be wrong: the script there is not read reliably."
     );
 }
@@ -77,7 +82,7 @@ fn a_part_that_was_lost_is_said() {
     pages.has_lost_a_part = true;
     let text = DocumentText::of(pages).unwrap();
     assert_eq!(
-        text.notice("a.pdf").unwrap(),
+        text.notice("a.pdf", 1, 1).unwrap(),
         "A part of a.pdf could not be decoded, so its text may be incomplete."
     );
 }
@@ -91,6 +96,9 @@ fn a_reply_beyond_a_limit_or_of_another_form_is_refused() {
     assert_eq!(DocumentText::of(not_read), Err(DocumentRefusal::Damaged));
     let zero = read(&["a\0b"]);
     assert_eq!(DocumentText::of(zero), Err(DocumentRefusal::Damaged));
+    let mut named_twice = read(&["a", "", ""]);
+    named_twice.pages_not_read = vec![1, 1];
+    assert_eq!(DocumentText::of(named_twice), Err(DocumentRefusal::Damaged));
     let mut page_that_is_not_there = read(&["a"]);
     page_that_is_not_there.pages_not_read = vec![1];
     assert_eq!(
@@ -115,8 +123,11 @@ fn a_reply_beyond_a_limit_or_of_another_form_is_refused() {
 
 #[test]
 fn many_runs_of_pages_are_named_in_part() {
-    let pages: Vec<usize> = (1..=20).step_by(2).collect();
-    assert_eq!(named_pages(&pages), "pages 1, 3, 5, 7, 9, 11 and more");
+    let pages: Vec<usize> = (1..=40).step_by(2).collect();
+    assert_eq!(
+        named_pages(&pages),
+        "pages 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23 and 8 more"
+    );
     assert_eq!(named_pages(&[4]), "page 4");
     assert_eq!(named_pages(&[4, 5, 6]), "pages 4 to 6");
 }

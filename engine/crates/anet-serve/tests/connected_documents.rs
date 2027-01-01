@@ -30,8 +30,8 @@ async fn lab_whose_reader_runs(script: &str) -> Lab {
     Lab::with_helpers(Some(true), CONTEXT, helpers).await
 }
 
-/// The documents of `notes` as `anet connections` gets them, once the look at them is over.
-async fn documents_once_looked_at(lab: &Lab, time: Duration) -> Value {
+/// The documents of a connection as `anet connections` gets them, once the look at them is over.
+async fn documents_once_looked_at(lab: &Lab, name: &str, time: Duration) -> Value {
     let started = Instant::now();
     loop {
         let mut admin = lab.running.connect().await;
@@ -42,10 +42,10 @@ async fn documents_once_looked_at(lab: &Lab, time: Duration) -> Value {
             .as_array()
             .unwrap()
             .iter()
-            .find(|connection| connection["name"] == "notes")
+            .find(|connection| connection["name"] == name)
             .unwrap()
             .clone();
-        if notes["documents"].is_object() {
+        if notes["documents"]["waiting"] == 0 {
             return notes["documents"].clone();
         }
         assert!(
@@ -78,7 +78,7 @@ async fn an_answer_reads_a_document_and_its_evidence_names_the_pages() {
     assert_eq!(connected["files"]["text"], 1);
     assert_eq!(connected["files"]["other"], 0);
 
-    let documents = documents_once_looked_at(&lab, Duration::from_secs(30)).await;
+    let documents = documents_once_looked_at(&lab, "notes", Duration::from_secs(30)).await;
     assert_eq!(documents["read"], 1, "{documents}");
     assert_eq!(documents["waiting"], 0);
     assert_eq!(documents["left_out"], json!({}));
@@ -126,7 +126,7 @@ async fn documents_left_out_are_counted_said_and_logged_without_their_names() {
     lab.write("note.txt", "The plan is in the other files.\n");
     lab.connect_notes().await;
 
-    let documents = documents_once_looked_at(&lab, Duration::from_secs(30)).await;
+    let documents = documents_once_looked_at(&lab, "notes", Duration::from_secs(30)).await;
     assert_eq!(documents["read"], 0, "{documents}");
     assert_eq!(documents["left_out"], json!({ "locked": 2 }));
 
@@ -210,7 +210,27 @@ async fn a_question_does_not_wait_for_a_folder_of_documents_to_be_read() {
         "{result}"
     );
 
-    let documents = documents_once_looked_at(&lab, Duration::from_secs(300)).await;
+    let documents = documents_once_looked_at(&lab, "notes", Duration::from_secs(300)).await;
     assert_eq!(documents["read"], DOCUMENTS, "{documents}");
     assert_eq!(documents["waiting"], 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_connection_is_read_no_further_and_keeps_nobody_waiting() {
+    // Far longer for all of them than this test waits for the other connection.
+    let slow = format!("for (( i = 0; i < 100000; i++ )); do :; done; {TWO_PAGES}");
+    let lab = lab_whose_reader_runs(&slow).await;
+    for number in 0..1000 {
+        std::fs::write(lab.folder().join(format!("report-{number:04}.pdf")), PDF).unwrap();
+    }
+    lab.connect_notes().await;
+    let (status, removed) = lab.manage("DELETE", "notes", None).await;
+    assert_eq!(status, 200, "{removed}");
+
+    let letters = lab.place.path().join("letters");
+    std::fs::create_dir(&letters).unwrap();
+    std::fs::write(letters.join("letter.pdf"), PDF).unwrap();
+    lab.connect("letters", letters).await;
+    let documents = documents_once_looked_at(&lab, "letters", Duration::from_secs(30)).await;
+    assert_eq!(documents["read"], 1, "{documents}");
 }

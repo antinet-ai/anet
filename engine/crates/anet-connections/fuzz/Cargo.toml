@@ -52,3 +52,10 @@ path = "fuzz_targets/folder_description.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "pdf_file"
+path = "fuzz_targets/pdf_file.rs"
+test = false
+doc = false
+bench = false

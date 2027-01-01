@@ -298,3 +298,49 @@ fn code_is_found_by_a_part_of_a_name() {
         );
     }
 }
+
+#[test]
+fn a_result_with_little_room_still_shows_text_and_passes_over_no_line() {
+    let (_place, folder) = folder_with(&[(
+        "flat.txt",
+        "The deposit is 900.\nIt is paid back in March.\nThe rent is 450.\nIt is due on the \
+         first.\nPets are allowed.\nThe lift is out of order until spring, so use the stairs.\n\
+         The cellar is shared with the flat above, which keeps its bicycles there.\n\
+         The garden is for both flats, and whoever lives below cuts the hedge in autumn.\n\
+         The bins go out on Tuesday evening and come back in on Wednesday.\n",
+    )]);
+    for max_bytes in [256, 300, 319] {
+        let found = folder
+            .call(
+                SEARCH_TOOL,
+                &json!({ "query": "deposit" }),
+                &limits(max_bytes),
+            )
+            .unwrap();
+        assert!(found.text.contains("The deposit is 900."), "{}", found.text);
+        assert!(found.text.len() <= max_bytes);
+
+        let read = folder
+            .call(
+                READ_TOOL,
+                &json!({ "file": "flat.txt" }),
+                &limits(max_bytes),
+            )
+            .unwrap();
+        assert!(read.text.len() <= max_bytes);
+        assert!(
+            read.text.starts_with("The deposit is 900."),
+            "{}",
+            read.text
+        );
+        let Source::FileLines { last_line, .. } = &read.sources[0] else {
+            panic!("a read of a file names its lines");
+        };
+        assert!(
+            read.text
+                .contains(&format!("Read on from line {}.", last_line + 1)),
+            "{}",
+            read.text
+        );
+    }
+}

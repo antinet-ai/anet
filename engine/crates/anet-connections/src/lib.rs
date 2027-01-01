@@ -75,6 +75,8 @@ pub use ignore_rules::LeftOutByRules;
 #[cfg(fuzzing)]
 pub use ignore_rules::decision_of_rules;
 #[cfg(fuzzing)]
+pub use pdf_text::text_of_pdf;
+#[cfg(fuzzing)]
 pub use program_dialogue::speak_with_program;
 pub use program_files::{NamedPaths, readable_places};
 #[cfg(any(target_os = "linux", target_os = "macos"))]

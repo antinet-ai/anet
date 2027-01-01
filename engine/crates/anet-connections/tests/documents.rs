@@ -8,8 +8,10 @@ use anet_connections::{
     CallError, CallLimits, CallResult, DocumentRefusal, DocumentTexts, DocumentsState, Folder,
     FolderDraft, HelperProgram, ProgramDeaths, Source, StopSignal, TextRoom,
 };
+use anet_host::EngineBudget;
 use serde_json::json;
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,6 +23,10 @@ fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/documents")
         .join(name)
+}
+
+fn budget_of(bytes: u64) -> Arc<EngineBudget> {
+    EngineBudget::new(bytes, NonZeroU32::MIN).unwrap()
 }
 
 fn reader_at(executable: impl Into<PathBuf>) -> HelperProgram {
@@ -47,7 +53,7 @@ impl Connected {
         for file in files {
             fs::copy(fixture(file), place.path().join(file)).unwrap();
         }
-        let room = TextRoom::of(room_bytes);
+        let room = TextRoom::within(room_bytes, budget_of(1 << 30));
         let folder = Folder::new(place.path().to_path_buf())
             .reading_documents_with(DocumentTexts::new(reader, Arc::clone(&room)));
         Self {
@@ -58,7 +64,7 @@ impl Connected {
     }
 
     fn read_ahead(&self) -> DocumentsState {
-        self.folder.read_documents_ahead(&limits().stop).unwrap()
+        last_state_of(&self.folder)
     }
 
     fn search(&self, query: &str) -> CallResult {
@@ -78,6 +84,31 @@ impl Connected {
             other => panic!("{file} was not refused as a document: {other:?}"),
         }
     }
+}
+
+/// What a look at the folder says at each step, which reads what waits.
+fn states_of(folder: &Folder) -> Vec<DocumentsState> {
+    let mut states = Vec::new();
+    folder
+        .read_documents_ahead(&limits().stop, |state| states.push(state.clone()))
+        .unwrap();
+    states
+}
+
+/// How far the documents are before the look reads any.
+fn first_state_of(folder: &Folder) -> DocumentsState {
+    let stop = limits().stop;
+    let mut first = None;
+    let ended = folder.read_documents_ahead(&stop, |state| {
+        first.get_or_insert_with(|| state.clone());
+        stop.stop();
+    });
+    assert!(ended.is_ok() || matches!(ended, Err(CallError::Stopped)));
+    first.unwrap()
+}
+
+fn last_state_of(folder: &Folder) -> DocumentsState {
+    states_of(folder).pop().unwrap()
 }
 
 fn limits() -> CallLimits {
@@ -158,7 +189,7 @@ fn a_search_does_not_wait_for_a_document_and_says_how_many_wait() {
         "{}",
         before.text
     );
-    let state = connected.folder.documents_state(&limits().stop).unwrap();
+    let state = first_state_of(&connected.folder);
     assert_eq!((state.read, state.waiting), (0, 1));
 
     assert_eq!(connected.read_ahead().read, 1);
@@ -415,10 +446,10 @@ fn each_connection_keeps_its_own_text_within_the_room_of_the_site() {
     );
     assert_eq!(first.read_ahead().read, 1);
     // The second connection to the same folder has read nothing yet.
-    let state = second.documents_state(&limits().stop).unwrap();
+    let state = first_state_of(&second);
     assert_eq!((state.read, state.waiting), (0, 1));
     let used_by_one = first.room.used_bytes();
-    assert_eq!(second.read_documents_ahead(&limits().stop).unwrap().read, 1);
+    assert_eq!(last_state_of(&second).read, 1);
     assert_eq!(first.room.used_bytes(), 2 * used_by_one);
     drop(second);
     assert_eq!(first.room.used_bytes(), used_by_one);
@@ -452,4 +483,75 @@ fn a_folder_without_a_place_for_text_reads_no_document_and_says_so() {
         error,
         CallError::DocumentNotRead(DocumentRefusal::ReaderNotStarted)
     ));
+}
+
+#[test]
+fn a_text_that_did_not_fit_is_read_once_there_is_room() {
+    let first = Connected::with(&["three-pages.pdf"]);
+    first.read_ahead();
+    let one_text = first.room.used_bytes();
+    let first = Connected::with_reader(&["three-pages.pdf"], reader_at(READER), one_text);
+    let second = Folder::new(first.place.path().to_path_buf()).reading_documents_with(
+        DocumentTexts::new(reader_at(READER), Arc::clone(&first.room)),
+    );
+    assert_eq!(first.read_ahead().read, 1);
+    let state = last_state_of(&second);
+    assert_eq!(state.left_out, [(DocumentRefusal::NoRoom, 1)].into());
+    fs::remove_file(first.place.path().join("three-pages.pdf")).unwrap();
+    first.read_ahead();
+    fs::copy(
+        fixture("three-pages.pdf"),
+        first.place.path().join("three-pages.pdf"),
+    )
+    .unwrap();
+    assert_eq!(last_state_of(&second).read, 1);
+}
+
+#[test]
+fn the_text_counts_toward_the_memory_budget_of_the_engine() {
+    let connected = Connected::with(&["three-pages.pdf"]);
+    connected.read_ahead();
+    let one_text = connected.room.used_bytes();
+
+    for (budget_bytes, is_read) in [(one_text as u64, true), (one_text as u64 - 1, false)] {
+        let budget = budget_of(budget_bytes);
+        let room = TextRoom::within(1 << 20, Arc::clone(&budget));
+        let folder = Folder::new(connected.place.path().to_path_buf())
+            .reading_documents_with(DocumentTexts::new(reader_at(READER), room));
+        let state = last_state_of(&folder);
+        assert_eq!(state.read == 1, is_read, "{state:?}");
+        assert_eq!(
+            budget.reserved_bytes(),
+            if is_read { budget_bytes } else { 0 }
+        );
+        drop(folder);
+        assert_eq!(budget.reserved_bytes(), 0);
+    }
+}
+
+#[test]
+fn a_folder_and_a_file_whose_names_begin_alike_both_keep_their_text() {
+    let connected = Connected::with(&["three-pages.pdf"]);
+    let inner = connected.place.path().join("three-pages");
+    fs::create_dir(&inner).unwrap();
+    fs::copy(fixture("system-tr.pdf"), inner.join("x.pdf")).unwrap();
+    assert_eq!(connected.read_ahead().read, 2);
+    assert_eq!(connected.read_ahead().read, 2);
+    let found = connected.search("Kiracı");
+    assert!(
+        found.text.contains("three-pages/x.pdf, line"),
+        "{}",
+        found.text
+    );
+    assert!(!found.text.contains("not read yet"), "{}", found.text);
+}
+
+#[test]
+fn a_look_says_how_far_it_is_after_each_document() {
+    let connected = Connected::with(&["three-pages.pdf", "locked.pdf", "system-tr.pdf"]);
+    let waiting: Vec<usize> = states_of(&connected.folder)
+        .iter()
+        .map(|state| state.waiting)
+        .collect();
+    assert_eq!(waiting, [3, 2, 1, 0]);
 }

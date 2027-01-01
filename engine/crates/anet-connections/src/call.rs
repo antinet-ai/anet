@@ -201,6 +201,8 @@ pub enum CallError {
     IsADocument,
     #[error("that document {}", .0.as_words())]
     DocumentNotRead(DocumentRefusal),
+    #[error("there is no room left in this conversation to show any of that file")]
+    NoRoomToShow,
     #[error("the file has {line_count} lines, and the call asked for lines after them")]
     PastTheEnd { line_count: usize },
     #[error("that file is not a SQLite database")]

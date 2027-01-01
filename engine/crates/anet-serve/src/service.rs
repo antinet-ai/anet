@@ -296,7 +296,12 @@ impl Service {
             &self.site_key,
         )?;
         let connections =
-            crate::connections::Connections::new(Arc::clone(&self.state.access), config, changes)?;
+            crate::connections::Connections::new(
+                Arc::clone(&self.state.access),
+                config,
+                changes,
+                Arc::clone(&self.state.budget),
+            )?;
         Ok(Self {
             state: self.state.with_connections(Arc::new(connections)),
             ..self

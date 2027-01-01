@@ -9,16 +9,17 @@
 
 use crate::errors::ServeError;
 use anet_connections::{
-    DocumentTexts, DocumentsState, Folder, HelperProgram, StopSignal, TextRoom,
+    CallError, DocumentTexts, DocumentsState, Folder, HelperProgram, StopSignal, TextRoom,
 };
+use anet_host::EngineBudget;
 use anet_trust::AccessControl;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-/// The memory the text of all the site's documents may fill. It is part of
-/// the service's own memory, which the engine's budget measures (specs/0191).
+/// The memory the text of all the site's documents may fill, which is taken
+/// from the engine's budget as it is filled.
 const ROOM_FOR_TEXT_BYTES: usize = 256 * 1024 * 1024;
 /// How long one look at a folder's documents may take before the next call
 /// starts another.
@@ -42,16 +43,32 @@ struct State {
 struct Kept {
     folder: PathBuf,
     texts: Arc<DocumentTexts>,
-    /// How far the documents were read when they were last looked at.
+    /// How far the documents are read, as the last look at them found it.
     seen: Option<DocumentsState>,
+    /// Ends the look at this folder that runs now.
+    stop: Option<StopSignal>,
+}
+
+impl Drop for Kept {
+    /// A connection that is removed or reads another folder is looked at no
+    /// further.
+    fn drop(&mut self) {
+        if let Some(stop) = &self.stop {
+            stop.stop();
+        }
+    }
 }
 
 impl SiteDocuments {
-    pub(crate) fn new(access: Arc<AccessControl>, reader: HelperProgram) -> Arc<Self> {
+    pub(crate) fn new(
+        access: Arc<AccessControl>,
+        reader: HelperProgram,
+        budget: Arc<EngineBudget>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             access,
             reader,
-            room: TextRoom::of(ROOM_FOR_TEXT_BYTES),
+            room: TextRoom::within(ROOM_FOR_TEXT_BYTES, budget),
             state: Mutex::default(),
         })
     }
@@ -72,6 +89,7 @@ impl SiteDocuments {
                 folder: folder.to_path_buf(),
                 texts: Arc::clone(&texts),
                 seen: None,
+                stop: None,
             },
         );
         texts
@@ -135,27 +153,29 @@ impl SiteDocuments {
                     state.is_reading = false;
                     return;
                 };
-                state
-                    .kept
-                    .get(&connection)
-                    .map(|kept| (connection, kept.folder.clone(), Arc::clone(&kept.texts)))
+                let stop = StopSignal::after(TIME_FOR_A_LOOK);
+                state.kept.get_mut(&connection).map(|kept| {
+                    kept.stop = Some(stop.clone());
+                    let (folder, texts) = (kept.folder.clone(), Arc::clone(&kept.texts));
+                    (connection, folder, texts, stop)
+                })
             };
             // A connection removed while it waited has nothing to read.
-            let Some((connection, folder, texts)) = next else {
+            let Some((connection, folder, texts, stop)) = next else {
                 continue;
             };
-            let stop = StopSignal::after(TIME_FOR_A_LOOK);
             let looked = Folder::new(folder.clone())
                 .reading_documents_with(Arc::clone(&texts))
-                .read_documents_ahead(&stop);
-            match looked {
-                Ok(seen) => {
+                .read_documents_ahead(&stop, |seen| {
                     if let Some(kept) = self.lock().kept.get_mut(&connection)
-                        && kept.folder == folder
+                        && Arc::ptr_eq(&kept.texts, &texts)
                     {
-                        kept.seen = Some(seen);
+                        kept.seen = Some(seen.clone());
                     }
-                }
+                });
+            match looked {
+                // The connection was removed, or reads another folder now.
+                Ok(()) | Err(CallError::Stopped) => {}
                 // The folder is not named: the log holds no file name (specs/0170, CNX-13).
                 Err(error) => {
                     tracing::warn!(%error, "the documents of a connected folder could not be read");

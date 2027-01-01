@@ -275,7 +275,12 @@ fn connected_text(connected: &Value, is_personal: bool) -> String {
             "{at_least}{} can be read",
             counted_files(count("text"))
         ));
-        if count("documents") > 0 {
+        if count("documents") > 0 && files.get("documents_are_read") == Some(&Value::Bool(false)) {
+            lines.push(format!(
+                "{} left out, since this system cannot confine the program that reads PDFs",
+                counted_files(count("documents"))
+            ));
+        } else if count("documents") > 0 {
             lines.push(format!(
                 "{} being read now, one after another; `anet connections` shows how far",
                 counted_documents(count("documents"))
@@ -371,11 +376,11 @@ fn documents_line(connection: &Value) -> Option<String> {
 /// Why documents were left out, as the service names the reasons.
 fn why_left_out(reason: &str) -> &'static str {
     match reason {
-        "no_text" => "which hold no text, only pictures",
-        "locked" => "which are locked with a password",
-        "damaged" => "which are damaged",
-        "beyond_a_limit" => "which are beyond what a document may take to read",
-        "no_room" => "which do not fit in the memory kept for documents",
+        "no_text" => "holding no text, only pictures",
+        "locked" => "locked with a password",
+        "damaged" => "damaged",
+        "beyond_a_limit" => "beyond what a document may take to read",
+        "no_room" => "not fitting in the memory kept for documents",
         "reader_not_started" => "since the reader did not start",
         "not_confined_here" => "since this system cannot confine the reader",
         _ => "for a reason this version of the command does not know",
@@ -453,6 +458,35 @@ mod tests {
         assert_eq!(name_for(&folder).as_deref(), Some("my-notes-2026"));
         assert_eq!(name_for(&file).as_deref(), Some("shop-orders"));
         assert_eq!(name_for(Path::new("/")), None);
+    }
+
+    #[test]
+    fn the_documents_of_a_folder_are_told_with_the_reasons() {
+        let shown = json!({
+            "name": "flat",
+            "documents": {
+                "read": 3, "waiting": 2, "all_looked_at": true,
+                "left_out": { "damaged": 1, "locked": 2 },
+            },
+        });
+        assert_eq!(
+            documents_line(&shown).unwrap(),
+            "flat: documents: 3 read; 2 not read yet; 1 left out, damaged; 2 left out, \
+             locked with a password"
+        );
+        let none = json!({ "documents": { "read": 0, "waiting": 0, "left_out": {} } });
+        assert_eq!(documents_line(&none), None);
+        assert_eq!(documents_line(&json!({ "name": "shop" })), None);
+
+        let connected = |is_read: bool| {
+            let connection = json!({
+                "name": "flat", "kind": "folder", "path": "/flat", "users": ["ada"],
+                "files": { "text": 1, "documents": 2, "documents_are_read": is_read },
+            });
+            connected_text(&connection, true)
+        };
+        assert!(connected(true).contains("2 documents are being read now"));
+        assert!(connected(false).contains("2 files left out, since this system cannot confine"));
     }
 
     #[test]

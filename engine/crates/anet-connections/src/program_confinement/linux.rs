@@ -192,6 +192,43 @@ pub(crate) fn confine_this_process(start: &ProgramStart) -> Result<(), Box<dyn E
     refuse_calls(start.refuses_every_signal)
 }
 
+/// Holds a process that reads one document (specs/0200, FIL-9) to what a
+/// connected program is held to, and takes from it every file, every new
+/// process and every call that a database reader may not make either. It may
+/// still start a thread.
+pub(crate) fn confine_this_document_reader() -> Result<(), Box<dyn Error>> {
+    const CLONE_FLAGS: u8 = 0;
+    let a_thread = libc::CLONE_THREAD as u64;
+    Ruleset::default()
+        .set_compatibility(CompatLevel::HardRequirement)
+        .handle_access(AccessFs::from_all(OLDEST_RULES))?
+        .set_compatibility(CompatLevel::BestEffort)
+        .handle_access(AccessFs::from_all(NEWEST_RULES))?
+        .handle_access(AccessNet::from_all(NEWEST_RULES))?
+        .scope(Scope::from_all(NEWEST_RULES))?
+        .create()?
+        .restrict_self()?;
+    refuse_unknown_calls()?;
+    refuse_calls(true)?;
+    crate::confinement::linux::refuse_calls()?;
+    refuse(
+        &[
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_fork,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_vfork,
+        ],
+        vec![(
+            libc::SYS_clone,
+            vec![where_argument(
+                CLONE_FLAGS,
+                SeccompCmpOp::MaskedEq(a_thread),
+                0,
+            )?],
+        )],
+    )
+}
+
 fn limit_files(start: &ProgramStart) -> Result<(), Box<dyn Error>> {
     let mut rules = Ruleset::default()
         .set_compatibility(CompatLevel::HardRequirement)

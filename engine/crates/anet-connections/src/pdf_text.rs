@@ -79,3 +79,9 @@ fn shown_characters_of(text: &str) -> String {
         .filter(|&character| character == '\n' || character == '\t' || !character.is_control())
         .collect()
 }
+
+/// What a reader process makes of `document`, for the fuzzer.
+#[cfg(fuzzing)]
+pub fn text_of_pdf(document: Vec<u8>) -> Result<crate::DocumentText, DocumentRefusal> {
+    pages_of(document).and_then(crate::DocumentText::of)
+}

@@ -16,6 +16,7 @@ use anet_connections::{
     CallError, ConnectedPrograms, ConnectedSource, ConnectedTool, Contents, DatabaseProcess,
     DocumentsState, Folder, HelperProgram, ProgramCap, StopSignal, readable_places,
 };
+use anet_host::EngineBudget;
 use anet_trust::errors::AccessError;
 use anet_trust::{
     AccessControl, Action, ConnectedProgram, Connection, ConnectionSource, ConnectionUsers,
@@ -102,6 +103,7 @@ impl Connections {
         access: Arc<AccessControl>,
         config: ConnectionsConfig,
         changes: SiteChanges,
+        budget: Arc<EngineBudget>,
     ) -> Result<Self, ServeError> {
         let site_files = config
             .site_files
@@ -114,7 +116,7 @@ impl Connections {
         let descriptions = FolderDescriptions::new();
         // The service starts without waiting for the look at every folder.
         descriptions.look_in_background(access.connected_folders().into_iter().collect())?;
-        let documents = SiteDocuments::new(Arc::clone(&access), config.document_reader);
+        let documents = SiteDocuments::new(Arc::clone(&access), config.document_reader, budget);
         documents.read_ahead(access.connected_folders_by_name())?;
         Ok(Self {
             access,
@@ -202,10 +204,11 @@ impl Connections {
             may_change,
         };
         let kept = self.keep(session, name, wanted)?;
+        // The name may have stood for another folder before.
+        self.documents
+            .keep_only(&self.access.connected_folders_by_name());
         if let Some((folder, description)) = described_folder {
             self.descriptions.keep(&folder, description);
-            self.documents
-                .keep_only(&self.access.connected_folders_by_name());
             self.documents
                 .read_ahead([(name.to_string(), folder.clone())])?;
         }
@@ -483,7 +486,8 @@ impl Connections {
     }
 
     /// After a call has looked at a folder: writes down the documents it
-    /// left unread, and reads ahead what has changed since the last look.
+    /// left unread, and reads ahead where a search found a document that is
+    /// new or has changed since the last look.
     fn look_at_documents_after_a_call(
         &self,
         name: &str,
@@ -492,8 +496,11 @@ impl Connections {
         let ConnectionSource::Folder { path } = source else {
             return Ok(());
         };
-        self.documents
-            .record_left_out(name, &self.documents.texts_of(name, path));
+        let texts = self.documents.texts_of(name, path);
+        self.documents.record_left_out(name, &texts);
+        if !texts.take_has_waiting() {
+            return Ok(());
+        }
         self.documents
             .read_ahead([(name.to_string(), path.clone())])
     }

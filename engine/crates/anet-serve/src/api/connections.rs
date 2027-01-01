@@ -204,6 +204,8 @@ struct CountedFiles {
     /// Files that begin as a document does, which are read ahead of any
     /// question (specs/0200, FIL-12).
     documents: usize,
+    /// Whether this system can read them (specs/0200, FIL-9).
+    documents_are_read: bool,
     other: usize,
     all_counted: bool,
     /// What the ignore rules of the folder's checkout left out, which is in
@@ -309,6 +311,7 @@ pub(super) async fn set(
         Contents::Folder(folder) => Some(CountedFiles {
             text: folder.text_files,
             documents: folder.documents,
+            documents_are_read: folder.are_documents_read,
             other: folder.other_files,
             all_counted: folder.is_whole,
             ignored_files: folder.left_out_by_rules.files,

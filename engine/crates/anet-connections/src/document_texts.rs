@@ -10,23 +10,30 @@ use crate::database_process::HelperProgram;
 use crate::document::{DocumentKind, DocumentRefusal, DocumentText};
 use crate::document_process::{ReaderLimits, read_in_a_process};
 use crate::folder_files::{FileStamp, OpenDocument};
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use anet_host::{EngineBudget, MemoryReservation};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// A document's text, or why there is none.
 pub type DocumentOutcome = Result<Arc<DocumentText>, DocumentRefusal>;
 
-/// The memory all connections of a site may fill with the text of documents.
+/// The memory all connections of a site may fill with the text of documents:
+/// a bound of its own, inside the engine's memory budget.
 #[derive(Debug)]
 pub struct TextRoom {
+    readers: ReaderPlaces,
     max_bytes: usize,
+    budget: Arc<EngineBudget>,
     used_bytes: Mutex<usize>,
 }
 
 impl TextRoom {
-    pub fn of(max_bytes: usize) -> Arc<Self> {
+    pub fn within(max_bytes: usize, budget: Arc<EngineBudget>) -> Arc<Self> {
         Arc::new(Self {
+            readers: ReaderPlaces::default(),
             max_bytes,
+            budget,
             used_bytes: Mutex::new(0),
         })
     }
@@ -35,18 +42,28 @@ impl TextRoom {
         *self.used()
     }
 
-    fn take(&self, bytes: usize) -> bool {
-        let mut used = self.used();
-        let fits = used.saturating_add(bytes) <= self.max_bytes;
-        if fits {
-            *used += bytes;
-        }
-        fits
+    fn has_room_for(&self, bytes: usize) -> bool {
+        self.used().saturating_add(bytes) <= self.max_bytes
+            && self.budget.free_bytes() >= bytes as u64
     }
 
-    fn give_back(&self, bytes: usize) {
+    /// Room for a text, or `None` where the bound or the budget has none.
+    fn take(self: &Arc<Self>, bytes: usize) -> Option<HeldRoom> {
         let mut used = self.used();
-        *used = used.saturating_sub(bytes);
+        if used.saturating_add(bytes) > self.max_bytes {
+            return None;
+        }
+        let memory = self
+            .budget
+            .reserve(bytes as u64, "The text of a document")
+            .ok()?;
+        *used += bytes;
+        drop(used);
+        Some(HeldRoom {
+            room: Arc::clone(self),
+            bytes,
+            _memory: memory,
+        })
     }
 
     fn used(&self) -> MutexGuard<'_, usize> {
@@ -54,6 +71,76 @@ impl TextRoom {
         self.used_bytes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Who may run a reader process: the look that reads ahead and one call at a
+/// time beside it, for the whole site, and nobody for a document that is being
+/// read already.
+#[derive(Debug, Default)]
+struct ReaderPlaces {
+    /// What is being read, by the texts it is for and its path in the folder.
+    taken: Mutex<Vec<(usize, String)>>,
+    left: Condvar,
+}
+
+const MOST_READERS: usize = 2;
+const TIME_BEFORE_A_READER_IS_TRIED_AGAIN: Duration = Duration::from_secs(60);
+const TIME_BETWEEN_STOP_CHECKS: Duration = Duration::from_millis(20);
+
+struct ReaderPlace<'room> {
+    places: &'room ReaderPlaces,
+    document: (usize, String),
+}
+
+impl ReaderPlaces {
+    /// Waits for a place to read `document`, until the call is stopped.
+    fn take(
+        &self,
+        document: (usize, String),
+        stop: &StopSignal,
+    ) -> Result<ReaderPlace<'_>, CallError> {
+        let mut taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
+        while taken.len() >= MOST_READERS || taken.contains(&document) {
+            stop.check()?;
+            taken = self
+                .left
+                .wait_timeout(taken, TIME_BETWEEN_STOP_CHECKS)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        taken.push(document.clone());
+        Ok(ReaderPlace {
+            places: self,
+            document,
+        })
+    }
+}
+
+impl Drop for ReaderPlace<'_> {
+    fn drop(&mut self) {
+        let mut taken = self
+            .places
+            .taken
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        taken.retain(|document| *document != self.document);
+        self.places.left.notify_all();
+    }
+}
+
+/// The room one text takes, given back when the text is let go.
+#[derive(Debug)]
+struct HeldRoom {
+    room: Arc<TextRoom>,
+    bytes: usize,
+    _memory: MemoryReservation,
+}
+
+impl Drop for HeldRoom {
+    fn drop(&mut self) {
+        let mut used = self.room.used();
+        *used = used.saturating_sub(self.bytes);
     }
 }
 
@@ -74,18 +161,21 @@ struct Kept {
     documents: BTreeMap<String, KeptDocument>,
     /// Refusals since they were last taken for the log.
     refused: RefusedDocuments,
+    /// Whether a search found a document whose text is not ready since this
+    /// was last asked.
+    has_waiting: bool,
 }
 
 #[derive(Debug)]
 struct KeptDocument {
     stamp: FileStamp,
     outcome: DocumentOutcome,
-}
-
-impl KeptDocument {
-    fn kept_bytes(&self) -> usize {
-        self.outcome.as_ref().map_or(0, |text| text.kept_bytes())
-    }
+    /// The room a text needed that did not fit.
+    missing_room: Option<usize>,
+    /// When a reader that did not start is tried again.
+    tried_again_at: Option<Instant>,
+    /// The room its text takes, where there is a text.
+    _room: Option<HeldRoom>,
 }
 
 impl DocumentTexts {
@@ -115,7 +205,28 @@ impl DocumentTexts {
             .documents
             .get(path)
             .filter(|kept| kept.stamp == *stamp)
+            // A text that did not fit is read again once there is room for it.
+            .filter(|kept| {
+                kept.missing_room
+                    .is_none_or(|bytes| !self.room.has_room_for(bytes))
+            })
+            .filter(|kept| kept.tried_again_at.is_none_or(|at| Instant::now() < at))
             .map(|kept| kept.outcome.clone())
+    }
+
+    /// As [`Self::kept`], for a search, which waits for no reader: a document
+    /// whose text is not ready is noted, so that it is read ahead.
+    pub(crate) fn kept_or_noted(&self, path: &str, stamp: &FileStamp) -> Option<DocumentOutcome> {
+        let kept = self.kept(path, stamp);
+        if kept.is_none() {
+            self.lock().has_waiting = true;
+        }
+        kept
+    }
+
+    /// Whether a search found a document that waits since this was last asked.
+    pub fn take_has_waiting(&self) -> bool {
+        std::mem::take(&mut self.lock().has_waiting)
     }
 
     /// The text of an open document: what is kept for it, or what a reader
@@ -127,6 +238,15 @@ impl DocumentTexts {
         document: OpenDocument,
         stop: &StopSignal,
     ) -> Result<DocumentOutcome, CallError> {
+        if let Some(outcome) = self.kept(path, &document.stamp) {
+            return Ok(outcome);
+        }
+        // The address of this object tells its connection's documents from any other's.
+        let _place = self
+            .room
+            .readers
+            .take((std::ptr::from_ref(self).addr(), path.to_string()), stop)?;
+        // Another call may have read it while this one waited.
         if let Some(outcome) = self.kept(path, &document.stamp) {
             return Ok(outcome);
         }
@@ -147,40 +267,36 @@ impl DocumentTexts {
         outcome: DocumentOutcome,
     ) -> DocumentOutcome {
         let mut kept = self.lock();
-        if let Some(earlier) = kept.documents.remove(path) {
-            self.room.give_back(earlier.kept_bytes());
-        }
-        let outcome = match outcome {
-            Ok(text) if !self.room.take(text.kept_bytes()) => Err(DocumentRefusal::NoRoom),
-            outcome => outcome,
+        kept.documents.remove(path);
+        let (outcome, missing_room, room) = match outcome {
+            Err(refusal) => (Err(refusal), None, None),
+            Ok(text) => match self.room.take(text.kept_bytes()) {
+                Some(room) => (Ok(text), None, Some(room)),
+                None => (Err(DocumentRefusal::NoRoom), Some(text.kept_bytes()), None),
+            },
         };
         if let Err(refusal) = &outcome {
             *kept.refused.entry((kind, *refusal)).or_default() += 1;
         }
-        // A reader that did not start may start the next time.
-        if outcome != Err(DocumentRefusal::ReaderNotStarted) {
-            let outcome = outcome.clone();
-            kept.documents
-                .insert(path.to_string(), KeptDocument { stamp, outcome });
-        }
+        let tried_again_at = (outcome == Err(DocumentRefusal::ReaderNotStarted))
+            .then(|| Instant::now() + TIME_BEFORE_A_READER_IS_TRIED_AGAIN);
+        kept.documents.insert(
+            path.to_string(),
+            KeptDocument {
+                stamp,
+                outcome: outcome.clone(),
+                missing_room,
+                tried_again_at,
+                _room: room,
+            },
+        );
         outcome
     }
 
-    /// Lets go of the text of every file that is not among `paths`, which are
-    /// sorted: the documents a whole look at the folder has just found.
-    pub(crate) fn keep_only(&self, paths: &[String]) {
-        let mut kept = self.lock();
-        let gone: Vec<String> = kept
-            .documents
-            .keys()
-            .filter(|path| paths.binary_search(path).is_err())
-            .cloned()
-            .collect();
-        for path in gone {
-            if let Some(document) = kept.documents.remove(&path) {
-                self.room.give_back(document.kept_bytes());
-            }
-        }
+    /// Lets go of the text of every file that is not among `paths`, the
+    /// documents a whole look at the folder has just found.
+    pub(crate) fn keep_only(&self, paths: &BTreeSet<String>) {
+        self.lock().documents.retain(|path, _| paths.contains(path));
     }
 
     /// The documents refused since this was last asked, by kind and reason.
@@ -192,13 +308,5 @@ impl DocumentTexts {
         // Every change is one insert or one removal with its count, so a thread that ended
         // while it held the lock left the map whole.
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-impl Drop for DocumentTexts {
-    fn drop(&mut self) {
-        let kept = self.kept.get_mut().unwrap_or_else(PoisonError::into_inner);
-        let bytes: usize = kept.documents.values().map(KeptDocument::kept_bytes).sum();
-        self.room.give_back(bytes);
     }
 }

@@ -11,7 +11,7 @@ use crate::ignore_rules::{IgnoreRules, LeftOutByRules};
 use crate::text_encoding;
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
-use cap_std::fs::{Dir, File, OpenOptions};
+use cap_std::fs::{Dir, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -19,7 +19,7 @@ pub(crate) const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// How much of a file says whether it is text.
 const CHECKED_START_BYTES: u64 = 4096;
 /// How much of a file says which kind of document it is.
-const DOCUMENT_START_BYTES: usize = 8;
+const DOCUMENT_START_BYTES: u64 = 8;
 const MAX_FOLDER_DEPTH: usize = 32;
 const MAX_LISTED_FILES: usize = 20_000;
 
@@ -160,24 +160,8 @@ impl FolderFiles {
     /// The file at `path`, open, where it begins as a document does.
     pub(crate) fn document_at(&self, path: &str) -> Result<Option<OpenDocument>, CallError> {
         let (folder, file_name) = self.folder_of(path)?;
-        let mut file = open_no_follow(&folder, file_name, OpenOptions::new().read(true))
-            .map_err(|error| unreadable(&error))?;
-        let metadata = file.metadata().map_err(|error| unreadable(&error))?;
-        if !metadata.is_file() {
-            return Err(CallError::NoSuchFile);
-        }
-        let mut start = [0_u8; DOCUMENT_START_BYTES];
-        let mut read = 0;
-        while read < start.len() {
-            match file
-                .read(&mut start[read..])
-                .map_err(|error| unreadable(&error))?
-            {
-                0 => break,
-                count => read += count,
-            }
-        }
-        let Some(kind) = DocumentKind::of_start(&start[..read]) else {
+        let (mut file, metadata) = open_regular(&folder, file_name)?;
+        let (Some(kind), _) = kind_of_open_file(&mut file)? else {
             return Ok(None);
         };
         file.seek(SeekFrom::Start(0))
@@ -314,17 +298,32 @@ pub(crate) fn read_up_to(
     file_name: &str,
     max_bytes: u64,
 ) -> Result<Vec<u8>, CallError> {
+    let (file, _) = open_regular(folder, file_name)?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unreadable(&error))?;
+    Ok(bytes)
+}
+
+fn open_regular(folder: &Dir, file_name: &str) -> Result<(File, Metadata), CallError> {
     let file = open_no_follow(folder, file_name, OpenOptions::new().read(true))
         .map_err(|error| unreadable(&error))?;
     let metadata = file.metadata().map_err(|error| unreadable(&error))?;
     if !metadata.is_file() {
         return Err(CallError::NoSuchFile);
     }
-    let mut bytes = Vec::new();
-    file.take(max_bytes)
-        .read_to_end(&mut bytes)
+    Ok((file, metadata))
+}
+
+/// The kind of document an open file begins as. What was read of it for that
+/// is in the second value.
+fn kind_of_open_file(file: &mut File) -> Result<(Option<DocumentKind>, Vec<u8>), CallError> {
+    let mut start = Vec::with_capacity(DOCUMENT_START_BYTES as usize);
+    file.take(DOCUMENT_START_BYTES)
+        .read_to_end(&mut start)
         .map_err(|error| unreadable(&error))?;
-    Ok(bytes)
+    Ok((DocumentKind::of_start(&start), start))
 }
 
 pub(crate) fn open_no_follow(
@@ -344,15 +343,6 @@ pub(crate) fn open_no_follow(
 
 fn read_text_of(folder: &Dir, file_name: &str) -> Result<String, CallError> {
     text_encoding::text_of(bytes_of(folder, file_name)?).ok_or(CallError::NotText)
-}
-
-/// A file that begins as a document is never read as text, also where its
-/// bytes would pass as text (specs/0200, FIL-15).
-fn check_is_no_document(bytes: &[u8]) -> Result<(), CallError> {
-    match DocumentKind::of_start(bytes) {
-        Some(_) => Err(CallError::IsADocument),
-        None => Ok(()),
-    }
 }
 
 /// The text of a file that may be changed, which is UTF-8 alone: a file in
@@ -377,10 +367,18 @@ pub(crate) fn text_with_mark(folder: &Dir, file_name: &str) -> Result<String, Ca
     String::from_utf8(bytes).map_err(|_| CallError::NotText)
 }
 
-/// The bytes of a file within the size a connection reads.
+/// The bytes of a file within the size a connection reads. A file that
+/// begins as a document is never read as text, also where its bytes would
+/// pass as text (specs/0200, FIL-15), and no more than its start is read here.
 fn bytes_of(folder: &Dir, file_name: &str) -> Result<Vec<u8>, CallError> {
-    let bytes = read_up_to(folder, file_name, MAX_FILE_BYTES + 1)?;
-    check_is_no_document(&bytes)?;
+    let (mut file, _) = open_regular(folder, file_name)?;
+    let (kind, mut bytes) = kind_of_open_file(&mut file)?;
+    if kind.is_some() {
+        return Err(CallError::IsADocument);
+    }
+    file.take(MAX_FILE_BYTES + 1 - bytes.len() as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unreadable(&error))?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(CallError::FileTooLarge {
             limit: MAX_FILE_BYTES,

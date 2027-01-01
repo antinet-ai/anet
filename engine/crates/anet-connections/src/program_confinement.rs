@@ -15,7 +15,9 @@ mod linux;
 mod macos;
 
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{confine_this_process, missing_here, needs_older_signal_rule};
+pub(crate) use linux::{
+    confine_this_document_reader, confine_this_process, missing_here, needs_older_signal_rule,
+};
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
     Strangers, confined_command, end_processes_marked, missing_here, needs_older_signal_rule,

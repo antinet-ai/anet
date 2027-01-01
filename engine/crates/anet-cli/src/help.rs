@@ -207,8 +207,10 @@ needs it, and nothing leaves this machine. It does so for `anet` and programs
 that use an antinet library; `anet connections --for-apps on` adds other apps.
 The connection is named after the folder or file unless --name gives a name.
 It is yours alone unless --for names a person, a program or everyone; connecting
-the same folder again with --for changes who may use it. Hidden files, links and
-files that are not text are left out. In a checkout a search passes over what
+the same folder again with --for changes who may use it. Text, code and PDF
+files are read; hidden files, links and every other kind are left out. PDFs are
+read one after another once the folder is connected, and `anet connections`
+shows how far that is. In a checkout a search passes over what
 the .gitignore files name, such as build output; a file among them is still read
 when a question names it, so the rules keep nothing from a model.
 

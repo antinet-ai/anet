@@ -1,4 +1,4 @@
-//! A reader process that misbehaves, played by a shell of the system under the same confinement
+//! A reader process that misbehaves, played by a shell of the system
 //! (specs/0200, FIL-9 and FIL-10).
 
 use super::*;
@@ -133,6 +133,8 @@ fn a_call_that_is_stopped_ends_the_reader_and_keeps_no_verdict() {
     assert!(matches!(outcome, Err(CallError::TimedOut)));
 }
 
+/// On Linux the reader confines itself, which `confinement_tests` shows.
+#[cfg(target_os = "macos")]
 #[test]
 fn the_reader_reaches_no_file_and_no_socket() {
     let place = tempfile::tempdir().unwrap();
@@ -160,4 +162,24 @@ fn the_reader_reaches_no_file_and_no_socket() {
     );
     assert!(!secret.with_extension("txt.new").exists());
     stop.check().unwrap();
+}
+
+#[test]
+fn a_reader_that_cannot_be_measured_is_given_a_moment_and_no_more() {
+    let gone = {
+        let mut ended = std::process::Command::new("/bin/bash")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        ended.wait().unwrap();
+        ended.id()
+    };
+    let mut memory = MemoryWatch {
+        process_id: gone,
+        max_bytes: u64::MAX,
+        unmeasured_since: None,
+    };
+    assert!(!memory.finds_too_much());
+    std::thread::sleep(MemoryWatch::LONGEST_UNMEASURED + Duration::from_millis(50));
+    assert!(memory.finds_too_much());
 }

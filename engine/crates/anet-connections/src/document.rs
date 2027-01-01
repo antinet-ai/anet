@@ -123,10 +123,13 @@ impl DocumentText {
             return Err(DocumentRefusal::BeyondALimit);
         }
         let is_form_broken = read.pages.iter().any(|page| page.contains('\0'))
+            || !read
+                .pages_not_read
+                .is_sorted_by(|earlier, later| earlier < later)
             || read
                 .pages_not_read
-                .iter()
-                .any(|&page| page >= read.pages.len());
+                .last()
+                .is_some_and(|&page| page >= read.pages.len());
         if is_form_broken {
             return Err(DocumentRefusal::Damaged);
         }
@@ -139,7 +142,7 @@ impl DocumentText {
             first_line_of_page.push(line_count);
             let page = page.trim();
             if page.is_empty() {
-                if !read.pages_not_read.contains(&index) {
+                if read.pages_not_read.binary_search(&index).is_err() {
                     pages_without_text.push(index + 1);
                 }
                 continue;
@@ -199,10 +202,17 @@ impl DocumentText {
             .clamp(1, page_count)
     }
 
-    /// What has to be said with any text taken from this document, or
-    /// nothing: the pages that gave no text, and what may be wrong in the
-    /// text that is there (FIL-8, FIL-18).
-    pub fn notice(&self, file: &str) -> Option<String> {
+    /// What has to be said with the text of these lines, or nothing: the
+    /// pages of the document that gave no text, and the pages of these lines
+    /// on which words may be wrong (FIL-8, FIL-18).
+    pub fn notice(&self, file: &str, first_line: usize, last_line: usize) -> Option<String> {
+        let shown = self.pages_of_lines(first_line, last_line);
+        let misread: Vec<usize> = self
+            .pages_in_a_misread_script
+            .iter()
+            .copied()
+            .filter(|page| (shown.first..=shown.last).contains(page))
+            .collect();
         let mut notices = Vec::new();
         if !self.pages_without_text.is_empty() {
             notices.push(format!(
@@ -221,10 +231,10 @@ impl DocumentText {
                 "A part of {file} could not be decoded, so its text may be incomplete."
             ));
         }
-        if !self.pages_in_a_misread_script.is_empty() {
+        if !misread.is_empty() {
             notices.push(format!(
                 "Words on {} of {file} may be wrong: the script there is not read reliably.",
-                named_pages(&self.pages_in_a_misread_script)
+                named_pages(&misread)
             ));
         }
         (!notices.is_empty()).then(|| notices.join(" "))
@@ -251,7 +261,7 @@ fn is_in_a_misread_script(page: &str) -> bool {
 /// "page 3", "pages 3 to 5" or "pages 2, 4 to 6 and 9", with no more runs
 /// named than a notice has room for.
 fn named_pages(pages: &[usize]) -> String {
-    const MOST_RUNS_NAMED: usize = 6;
+    const MOST_RUNS_NAMED: usize = 12;
     let mut runs: Vec<(usize, usize)> = Vec::new();
     for &page in pages {
         match runs.last_mut() {
@@ -272,7 +282,15 @@ fn named_pages(pages: &[usize]) -> String {
         .collect();
     let word = if pages.len() == 1 { "page" } else { "pages" };
     if runs.len() > MOST_RUNS_NAMED {
-        return format!("{word} {} and more", named.join(", "));
+        let named_count: usize = runs[..MOST_RUNS_NAMED]
+            .iter()
+            .map(|(first, last)| last - first + 1)
+            .sum();
+        return format!(
+            "{word} {} and {} more",
+            named.join(", "),
+            pages.len() - named_count
+        );
     }
     match named.split_last() {
         Some((last, before)) if !before.is_empty() => {
