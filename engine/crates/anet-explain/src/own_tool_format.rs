@@ -538,5 +538,9 @@ impl From<ToolFormatError> for ToolCallError {
 }
 
 #[cfg(test)]
+#[path = "tool_prompts_corpus_tests.rs"]
+mod tool_prompts_corpus;
+
+#[cfg(test)]
 #[path = "own_tool_format_tests.rs"]
 mod tests;
