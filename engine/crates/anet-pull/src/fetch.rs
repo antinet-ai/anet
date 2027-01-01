@@ -22,6 +22,18 @@ pub(crate) trait RangeSource {
         pinned: &PinnedFile,
         from: u64,
     ) -> Result<RangeAnswer<Self::Body>, PullError>;
+
+    /// At most `bytes` of the file from byte `from`, or the whole file where
+    /// the source gives no such part, as this one does unless it says
+    /// otherwise.
+    async fn open_part(
+        &self,
+        pinned: &PinnedFile,
+        _from: u64,
+        _bytes: u64,
+    ) -> Result<RangeAnswer<Self::Body>, PullError> {
+        self.open(pinned, 0).await
+    }
 }
 
 impl RangeSource for HttpsClient {
@@ -36,6 +48,22 @@ impl RangeSource for HttpsClient {
             &pinned.download_url(),
             &pinned.repository,
             from,
+            pinned.size,
+        )
+        .await
+    }
+
+    async fn open_part(
+        &self,
+        pinned: &PinnedFile,
+        from: u64,
+        bytes: u64,
+    ) -> Result<RangeAnswer<Self::Body>, PullError> {
+        self.get_part(
+            &pinned.download_url(),
+            &pinned.repository,
+            from,
+            bytes,
             pinned.size,
         )
         .await

@@ -3,7 +3,8 @@ use crate::test_files::{gguf, pinned_as};
 use crate::unfinished::MAX_IDLE_ATTEMPTS;
 use std::collections::VecDeque;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
@@ -20,8 +21,24 @@ pub(crate) enum Connection {
 }
 
 pub(crate) struct Chunks {
-    pub(crate) left: VecDeque<Bytes>,
-    pub(crate) breaks: bool,
+    left: VecDeque<Bytes>,
+    breaks: bool,
+    /// The bytes that were taken off the line, counted for whoever serves.
+    taken: Arc<AtomicU64>,
+}
+
+impl Chunks {
+    /// `bytes` in pieces of `chunk_bytes`.
+    pub(crate) fn of(bytes: &[u8], chunk_bytes: usize, breaks: bool) -> Self {
+        Self {
+            left: bytes
+                .chunks(chunk_bytes)
+                .map(Bytes::copy_from_slice)
+                .collect(),
+            breaks,
+            taken: Arc::default(),
+        }
+    }
 }
 
 impl Body for Chunks {
@@ -33,7 +50,10 @@ impl Body for Chunks {
         _context: &mut TaskContext<'_>,
     ) -> Poll<Option<Result<hyper::body::Frame<Bytes>, String>>> {
         Poll::Ready(match self.left.pop_front() {
-            Some(chunk) => Some(Ok(hyper::body::Frame::data(chunk))),
+            Some(chunk) => {
+                self.taken.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                Some(Ok(hyper::body::Frame::data(chunk)))
+            }
             None if self.breaks => Some(Err("the line dropped".to_string())),
             None => None,
         })
@@ -45,6 +65,9 @@ pub(crate) struct Line {
     file: Vec<u8>,
     connections: Mutex<VecDeque<Connection>>,
     asked_from: Mutex<Vec<u64>>,
+    /// Each part that was asked for: where it starts and how long it is.
+    asked_parts: Mutex<Vec<(u64, u64)>>,
+    taken: Arc<AtomicU64>,
 }
 
 impl Line {
@@ -53,7 +76,47 @@ impl Line {
             file,
             connections: Mutex::new(connections.into_iter().collect()),
             asked_from: Mutex::new(Vec::new()),
+            asked_parts: Mutex::new(Vec::new()),
+            taken: Arc::default(),
         }
+    }
+
+    pub(crate) fn asked_parts(&self) -> Vec<(u64, u64)> {
+        self.asked_parts.lock().unwrap().clone()
+    }
+
+    /// The bytes that left this line over all its connections.
+    pub(crate) fn taken_bytes(&self) -> u64 {
+        self.taken.load(Ordering::Relaxed)
+    }
+
+    /// What the next connection does with bytes `start` to `end` of the
+    /// file.
+    fn answer(&self, start: usize, end: usize) -> Result<RangeAnswer<Chunks>, PullError> {
+        let connection = self.connections.lock().unwrap().pop_front();
+        let (starts_at, end, breaks, is_part) = match connection.expect("one connection too many") {
+            Connection::BreaksAfter(bytes) => (start, start + bytes, true, true),
+            Connection::IgnoresTheRange => (0, self.file.len(), false, false),
+            Connection::Whole => (start, end, false, true),
+            Connection::Refuses => {
+                return Err(PullError::Connection {
+                    host: "o".to_string(),
+                    reason: "refused".to_string(),
+                });
+            }
+        };
+        Ok(RangeAnswer {
+            starts_at: starts_at as u64,
+            is_part,
+            body: Chunks {
+                taken: Arc::clone(&self.taken),
+                ..Chunks::of(
+                    &self.file[starts_at..end.min(self.file.len())],
+                    CHUNK_BYTES,
+                    breaks,
+                )
+            },
+        })
     }
 
     pub(crate) fn asked_from(&self) -> Vec<u64> {
@@ -66,29 +129,23 @@ impl RangeSource for Line {
 
     async fn open(&self, _: &PinnedFile, from: u64) -> Result<RangeAnswer<Chunks>, PullError> {
         self.asked_from.lock().unwrap().push(from);
-        let connection = self.connections.lock().unwrap().pop_front();
-        let start = usize::try_from(from).unwrap();
-        let (starts_at, end, breaks) = match connection.expect("one connection too many") {
-            Connection::BreaksAfter(bytes) => (start, start + bytes, true),
-            Connection::IgnoresTheRange => (0, self.file.len(), false),
-            Connection::Whole => (start, self.file.len(), false),
-            Connection::Refuses => {
-                return Err(PullError::Connection {
-                    host: "o".to_string(),
-                    reason: "refused".to_string(),
-                });
-            }
-        };
+        let answer = self.answer(usize::try_from(from).unwrap(), self.file.len())?;
+        // An answer that goes to the file's end is no part of it.
         Ok(RangeAnswer {
-            starts_at: starts_at as u64,
-            body: Chunks {
-                left: self.file[starts_at..end]
-                    .chunks(CHUNK_BYTES)
-                    .map(Bytes::copy_from_slice)
-                    .collect(),
-                breaks,
-            },
+            is_part: false,
+            ..answer
         })
+    }
+
+    async fn open_part(
+        &self,
+        _: &PinnedFile,
+        from: u64,
+        bytes: u64,
+    ) -> Result<RangeAnswer<Chunks>, PullError> {
+        self.asked_parts.lock().unwrap().push((from, bytes));
+        let start = usize::try_from(from).unwrap();
+        self.answer(start, start + usize::try_from(bytes).unwrap())
     }
 }
 

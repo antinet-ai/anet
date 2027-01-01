@@ -17,10 +17,42 @@ pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_REDIRECTS: usize = 5;
 const USER_AGENT: &str = concat!("anet/", env!("CARGO_PKG_VERSION"));
 
-/// A file's bytes from `starts_at` to its end.
+/// A file's bytes from `starts_at`: to its end, or to the end of the part
+/// that was asked for.
 pub(crate) struct RangeAnswer<B> {
     pub starts_at: u64,
+    /// The body ends with the part that was asked for and not with the
+    /// file.
+    pub is_part: bool,
     pub body: B,
+}
+
+/// The bytes asked of a file: from `from` on, as far as `last` where one is
+/// given.
+#[derive(Clone, Copy)]
+struct ByteRange {
+    from: u64,
+    last: Option<u64>,
+}
+
+impl ByteRange {
+    const WHOLE: Self = Self {
+        from: 0,
+        last: None,
+    };
+
+    fn from(from: u64) -> Self {
+        Self { from, last: None }
+    }
+
+    /// What the request says, and nothing for a whole file.
+    fn header(self) -> Option<String> {
+        match (self.from, self.last) {
+            (0, None) => None,
+            (from, None) => Some(format!("bytes={from}-")),
+            (from, Some(last)) => Some(format!("bytes={from}-{last}")),
+        }
+    }
 }
 
 /// An HTTPS-only client that trusts what the operating system trusts
@@ -46,7 +78,45 @@ impl HttpsClient {
     /// GETs `url`, following HTTPS redirects only, and returns the final
     /// response whatever its status, for the caller to judge.
     pub async fn get(&self, url: &str) -> Result<Response<Incoming>, PullError> {
-        self.get_from(url, 0).await
+        self.get_ranged(url, ByteRange::WHOLE).await
+    }
+
+    /// At most `bytes` of the `size` bytes at `url` from byte `from`, so
+    /// that a server sends no more than was asked for (specs/0192, FAM-11),
+    /// or the whole file where the server gives no ranges.
+    pub(crate) async fn get_part(
+        &self,
+        url: &str,
+        repository: &str,
+        from: u64,
+        bytes: u64,
+        size: u64,
+    ) -> Result<RangeAnswer<Incoming>, PullError> {
+        let last = from.saturating_add(bytes).min(size).saturating_sub(1);
+        let range = ByteRange {
+            from,
+            last: Some(last),
+        };
+        let response = self.get_ranged(url, range).await?;
+        if response.status() == StatusCode::PARTIAL_CONTENT {
+            if !is_range(&response, from, last, size) {
+                return Err(PullError::Connection {
+                    host: repository.to_string(),
+                    reason: "the server answered with another range than was asked for".to_string(),
+                });
+            }
+            return Ok(RangeAnswer {
+                starts_at: from,
+                is_part: true,
+                body: response.into_body(),
+            });
+        }
+        check_status(&response, url, repository)?;
+        Ok(RangeAnswer {
+            starts_at: 0,
+            is_part: false,
+            body: response.into_body(),
+        })
     }
 
     /// The `size` bytes at `url` from byte `from`, or from the first where
@@ -59,10 +129,14 @@ impl HttpsClient {
         size: u64,
     ) -> Result<RangeAnswer<Incoming>, PullError> {
         if from > 0 {
-            let response = self.get_from(url, from).await?;
-            if response.status() == StatusCode::PARTIAL_CONTENT && is_range(&response, from, size) {
+            let response = self.get_ranged(url, ByteRange::from(from)).await?;
+            let last = size.saturating_sub(1);
+            if response.status() == StatusCode::PARTIAL_CONTENT
+                && is_range(&response, from, last, size)
+            {
                 return Ok(RangeAnswer {
                     starts_at: from,
+                    is_part: false,
                     body: response.into_body(),
                 });
             }
@@ -73,6 +147,7 @@ impl HttpsClient {
                 check_status(&response, url, repository)?;
                 return Ok(RangeAnswer {
                     starts_at: 0,
+                    is_part: false,
                     body: response.into_body(),
                 });
             }
@@ -81,14 +156,19 @@ impl HttpsClient {
         check_status(&response, url, repository)?;
         Ok(RangeAnswer {
             starts_at: 0,
+            is_part: false,
             body: response.into_body(),
         })
     }
 
-    async fn get_from(&self, url: &str, from: u64) -> Result<Response<Incoming>, PullError> {
+    async fn get_ranged(
+        &self,
+        url: &str,
+        range: ByteRange,
+    ) -> Result<Response<Incoming>, PullError> {
         let mut uri = parse_https(url)?;
         for _ in 0..=MAX_REDIRECTS {
-            let response = self.get_once(&uri, from).await?;
+            let response = self.get_once(&uri, range).await?;
             if !response.status().is_redirection() {
                 return Ok(response);
             }
@@ -105,7 +185,7 @@ impl HttpsClient {
         Err(PullError::TooManyRedirects(MAX_REDIRECTS))
     }
 
-    async fn get_once(&self, uri: &Uri, from: u64) -> Result<Response<Incoming>, PullError> {
+    async fn get_once(&self, uri: &Uri, range: ByteRange) -> Result<Response<Incoming>, PullError> {
         let host = uri
             .host()
             .ok_or_else(|| PullError::Reference(format!("{uri} has no host")))?;
@@ -133,8 +213,8 @@ impl HttpsClient {
         let path = uri.path_and_query().map_or("/", |path| path.as_str());
         let authority = uri.authority().map_or(host, |authority| authority.as_str());
         let mut request = Request::get(path);
-        if from > 0 {
-            request = request.header(header::RANGE, format!("bytes={from}-"));
+        if let Some(asked) = range.header() {
+            request = request.header(header::RANGE, asked);
         }
         let request = request
             .header(header::HOST, authority)
@@ -152,10 +232,9 @@ impl HttpsClient {
     }
 }
 
-/// Whether the answer says it holds bytes `from` to the end of a file of
+/// Whether the answer says it holds bytes `from` to `last` of a file of
 /// `size` bytes.
-fn is_range<B>(response: &Response<B>, from: u64, size: u64) -> bool {
-    let last = size.saturating_sub(1);
+fn is_range<B>(response: &Response<B>, from: u64, last: u64, size: u64) -> bool {
     response
         .headers()
         .get(header::CONTENT_RANGE)
@@ -269,16 +348,28 @@ mod tests {
                 .body(())
                 .unwrap()
         };
-        assert!(is_range(&answer("bytes 100-999/1000"), 100, 1000));
+        assert!(is_range(&answer("bytes 100-999/1000"), 100, 999, 1000));
+        assert!(is_range(&answer("bytes 100-899/1000"), 100, 899, 1000));
         for other in [
             "bytes 0-999/1000",
             "bytes 100-899/1000",
             "bytes 100-999/2000",
             "bytes 100-999/*",
         ] {
-            assert!(!is_range(&answer(other), 100, 1000), "{other}");
+            assert!(!is_range(&answer(other), 100, 999, 1000), "{other}");
         }
-        assert!(!is_range(&Response::new(()), 100, 1000));
+        assert!(!is_range(&Response::new(()), 100, 999, 1000));
+    }
+
+    #[test]
+    fn a_request_names_the_bytes_it_asks_for() {
+        assert_eq!(ByteRange::WHOLE.header(), None);
+        assert_eq!(ByteRange::from(7).header().as_deref(), Some("bytes=7-"));
+        let part = ByteRange {
+            from: 0,
+            last: Some(65_535),
+        };
+        assert_eq!(part.header().as_deref(), Some("bytes=0-65535"));
     }
 
     #[test]

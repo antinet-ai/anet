@@ -418,6 +418,7 @@ mod tests {
             self.served.lock().unwrap().push(pinned.sha256.clone());
             Ok(RangeAnswer {
                 starts_at: from,
+                is_part: false,
                 body: Full::new(Bytes::copy_from_slice(
                     &self.parts[part][usize::try_from(from).unwrap()..],
                 )),

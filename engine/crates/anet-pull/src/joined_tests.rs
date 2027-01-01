@@ -4,7 +4,6 @@ use super::*;
 use crate::fetch::tests::{Chunks, Told};
 use crate::https::RangeAnswer;
 use crate::test_files::{gguf, pinned_as};
-use bytes::Bytes;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
@@ -111,13 +110,8 @@ impl RangeSource for Hub {
         }
         Ok(RangeAnswer {
             starts_at: start as u64,
-            body: Chunks {
-                left: piece[start..]
-                    .chunks(CHUNK_BYTES)
-                    .map(Bytes::copy_from_slice)
-                    .collect(),
-                breaks,
-            },
+            is_part: false,
+            body: Chunks::of(&piece[start..], CHUNK_BYTES, breaks),
         })
     }
 }
