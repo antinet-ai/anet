@@ -26,10 +26,12 @@ const ONE_ARCHITECTURE_TEST: &str = "one_architecture_computes_the_same_however_
 const FAULT_MARK: &str = "FAULT ";
 /// Set where the machine's graphics device is compared with the processor.
 const GRAPHICS: &str = "ANET_TEST_GPU";
-/// Of the ten kinds below the plain kernels differ most for DeepSeek V4's
-/// cache, by 1.3e-4 on x86-64, and the ones that rearrange the weights by
-/// 4.7e-4 for the same (2027-01-01).
-const QUANTIZED_BOUND: f64 = 1.0e-3;
+/// How much of the error that packing the weights into four bits makes may
+/// come again from the way a text is read. Models differ much in how far any
+/// rounding moves their scores, and packing shows how far: the kernels
+/// differed by at most 4 percent of it on Apple's processors, where they
+/// differ most, and as evenly over the text as rounding does (2027-01-02).
+const SHARE_OF_THE_PACKING: f64 = 0.1;
 /// Architectures computed beside each other, each in its own process.
 const AT_ONCE: usize = 4;
 
@@ -286,9 +288,8 @@ fn a_model_that_does_not_write_word_by_word_is_refused() {
 }
 
 /// FAM-8: one model of each kind of cache and of the expert layer with its
-/// weights in four bits. Their rounding is the kernels' own, so the plain
-/// kernels say how far two ways of reading may differ, and the ones that
-/// rearrange the weights are held to a few times that.
+/// weights in four bits. The plain kernels say how far the packing moves
+/// its scores, and two ways of reading may differ by a small share of that.
 #[test]
 fn weights_in_four_bits_stay_within_the_bound_of_the_plain_kernels() {
     const KINDS: &[(&str, &str)] = &[
@@ -303,12 +304,13 @@ fn weights_in_four_bits_stay_within_the_bound_of_the_plain_kernels() {
         ("minimax-m3", "indexed attention"),
         ("qwen4exp", "pooled attention beside a delta net"),
     ];
-    let largest = |file: &Path, repack: bool| -> f64 {
-        let loaded = MODELS
+    let loaded = |file: &Path, repack: bool| {
+        MODELS
             .load(file, ComputeDevice::Cpu { repack })
-            .expect("the quantized model loads");
-        let at_once = read_at_once(&loaded).expect("the text is read");
-        ways_of_reading(&loaded, &at_once)
+            .expect("the model loads")
+    };
+    let largest = |model: &Model, at_once: &[Vec<f32>]| -> f64 {
+        ways_of_reading(model, at_once)
             .expect("the text is read again")
             .iter()
             .map(|comparison| comparison.error)
@@ -324,11 +326,21 @@ fn weights_in_four_bits_stay_within_the_bound_of_the_plain_kernels() {
         let quantized = MODELS.folder().join(format!("{architecture}-q4.gguf"));
         write(&model, &file).expect("the small model is written");
         quantize(&file, &quantized).expect("the small model is quantized");
-        let (plain, rearranged) = (largest(&quantized, false), largest(&quantized, true));
-        println!("{architecture} ({kind}): plain {plain:.2e}, rearranged {rearranged:.2e}");
-        let bound = QUANTIZED_BOUND;
+        let text_of = |model: &Model| read_at_once(model).expect("the text is read");
+        let unpacked = text_of(&loaded(&file, false));
+        let (plain, rearranged) = (loaded(&quantized, false), loaded(&quantized, true));
+        let (plain_text, rearranged_text) = (text_of(&plain), text_of(&rearranged));
+        let bound = SHARE_OF_THE_PACKING * normalised_squared_error(&unpacked, &plain_text);
+        let (plain, rearranged) = (
+            largest(&plain, &plain_text),
+            largest(&rearranged, &rearranged_text),
+        );
+        let found = format!(
+            "{architecture} ({kind}): plain {plain:.2e}, rearranged {rearranged:.2e}, bound {bound:.2e}"
+        );
+        println!("{found}");
         if !(plain <= bound && rearranged <= bound) {
-            faults.push(format!("{architecture}: {plain:.2e}, {rearranged:.2e}"));
+            faults.push(found);
         }
     }
     assert!(faults.is_empty(), "{faults:#?}");
