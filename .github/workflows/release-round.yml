@@ -185,3 +185,16 @@ jobs:
         run: |
           release/public/test-release-session.sh "$RUNNER_TEMP/out/anet-901-${{ matrix.platform }}.tar.gz" \
             "$RUNNER_TEMP/out/anet-902-${{ matrix.platform }}.tar.gz" "$TEST_MODEL"
+      # The container image of both releases (specs/0204 IMG-19), after the
+      # session has stopped its service and freed the address for apps.
+      - name: The container image
+        if: runner.os == 'Linux'
+        run: |
+          python3 -I release/image/check-gate.py workflow .github/workflows/release.yml
+          release/image/check-base.sh
+          for number in 901 902; do
+            release/image/test-page.sh "$RUNNER_TEMP/out/anet-$number-${{ matrix.platform }}.tar.gz" "$RUNNER_TEMP/page-$number"
+            release/image/build.sh --release "$number" --page "$RUNNER_TEMP/page-$number" \
+              --public-key "$RUNNER_TEMP/round-key/public-key.json" --revision "$GITHUB_SHA" --tag "anet-image:$number"
+          done
+          release/image/test-image.sh anet-image:901 "$TEST_MODEL" --next anet-image:902 --host-network

@@ -27,6 +27,9 @@ jobs:
     outputs:
       number: ${{ steps.tag.outputs.number }}
       sdk_version: ${{ steps.tag.outputs.sdk_version }}
+      # Read here, in a job without an environment, so that only a variable
+      # of the repository switches the image's publishing on (specs/0204).
+      publish_image: ${{ vars.ANET_PUBLISH_IMAGE == 'yes' && 'yes' || 'no' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,6 +57,10 @@ jobs:
           if [ -n "$unpinned" ]; then
             echo "::error::actions not pinned by commit:"; echo "$unpinned"; exit 1
           fi
+      # A refusal here stops the whole release on purpose: nothing is published
+      # from a workflow in which an image could be.
+      - name: Every step that reaches the container registry waits for ANET_PUBLISH_IMAGE
+        run: python3 -I release/image/check-gate.py workflow .github/workflows/release.yml
       - name: The npm package names this repository
         # npm refuses the provenance of a package whose address is not the
         # repository its workflow runs in (specs/0181 OPR-10).
@@ -316,6 +323,142 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
             --title "anet $NUMBER (preview)" --notes-file "$notes" \
             anet-"$NUMBER"-* anet-sign-"$NUMBER"-* anet-models-"$NUMBER"-* antinet-models-key.json antinet-models-key.json.sigstore.json SHA256SUMS install.sh
+
+  # The container image of the release (specs/0204), for each Linux platform
+  # the release publishes an archive for. It is built from the page the run
+  # has just published and tested on this machine. Whatever reaches the
+  # registry waits for the repository variable ANET_PUBLISH_IMAGE to be `yes`:
+  # a package of a public repository is public at its first push, for good.
+  image:
+    needs: [prepare, publish]
+    environment: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      NUMBER: ${{ needs.prepare.outputs.number }}
+      ARCHIVE: anet-${{ needs.prepare.outputs.number }}-${{ matrix.platform }}.tar.gz
+      REPOSITORY: ghcr.io/${{ github.repository }}
+      LOCAL_IMAGE: anet-image:${{ needs.prepare.outputs.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: v3.1.4
+      - name: Download the release's files from its page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/page"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/page" \
+            --pattern "$ARCHIVE" --pattern "$ARCHIVE.sha256" --pattern "$ARCHIVE.sig" \
+            --pattern "$ARCHIVE.sigstore.json" --pattern install.sh
+      - name: The archive was signed by this workflow at this tag
+        run: |
+          cosign verify-blob "$RUNNER_TEMP/page/$ARCHIVE" --bundle "$RUNNER_TEMP/page/$ARCHIVE.sigstore.json" \
+            --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+      - name: Fetch the test models
+        run: release/round/fetch-models.sh "$HOME/round-models" >>"$GITHUB_ENV"
+      - name: Build the image and check it against the archive and the release key
+        run: |
+          release/image/build.sh --release "$NUMBER" --page "$RUNNER_TEMP/page" --public-key release/public-key.json \
+            --revision "$GITHUB_SHA" --tag "$LOCAL_IMAGE"
+      - name: Use the image as a person does
+        run: release/image/test-image.sh "$LOCAL_IMAGE" "$TEST_MODEL" --host-network
+      - name: Log in to the registry
+        if: needs.prepare.outputs.publish_image == 'yes'
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Push the tested image by digest
+        if: needs.prepare.outputs.publish_image == 'yes'
+        run: |
+          release/image/build.sh --release "$NUMBER" --page "$RUNNER_TEMP/page" --public-key release/public-key.json \
+            --revision "$GITHUB_SHA" --tag "$LOCAL_IMAGE" --push "$REPOSITORY" --pushed "$RUNNER_TEMP/pushed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.prepare.outputs.publish_image == 'yes'
+        with:
+          name: anet-image-${{ needs.prepare.outputs.number }}-${{ matrix.platform }}
+          if-no-files-found: error
+          path: ${{ runner.temp }}/pushed
+      - name: Nothing reached the registry while publishing is off
+        if: needs.prepare.outputs.publish_image != 'yes'
+        run: python3 -I release/image/check-gate.py nothing-published "$RUNNER_TEMP/pushed"
+
+  image-tags:
+    if: needs.prepare.outputs.publish_image == 'yes'
+    needs: [prepare, image]
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      NUMBER: ${{ needs.prepare.outputs.number }}
+      REPOSITORY: ghcr.io/${{ github.repository }}
+      IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/release.yml@refs/tags/${{ github.ref_name }}
+      ISSUER: https://token.actions.githubusercontent.com
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: anet-image-${{ needs.prepare.outputs.number }}-*
+          path: ${{ runner.temp }}/pushed
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: v3.1.4
+      - name: Log in to the registry
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - id: version
+        name: One index of the pushed images under the release's tag
+        run: |
+          platforms=("$RUNNER_TEMP"/pushed/*/)
+          index="$(release/image/tags.sh --repository "$REPOSITORY" --release "$NUMBER" --step version \
+            --labels "${platforms[0]}labels.json" "${platforms[@]/%/digest}")"
+          echo "index=$index" >>"$GITHUB_OUTPUT"
+      - name: Sign the index and each image in it (keyless, this workflow's identity)
+        env:
+          INDEX: ${{ steps.version.outputs.index }}
+        run: cosign sign --yes --recursive "$REPOSITORY@$INDEX"
+      - name: Attach the bill of materials
+        env:
+          INDEX: ${{ steps.version.outputs.index }}
+        run: |
+          groups=()
+          for platform in "$RUNNER_TEMP"/pushed/*/; do
+            groups+=("$(cat "${platform}platform")=$(cat "${platform}image-digest")=${platform}packages.tsv=${platform}engine.cdx.json")
+          done
+          python3 -I release/image/sbom.py --image "$REPOSITORY" --release "$NUMBER" \
+            --base "$(release/image/check-base.sh --named)" --out "$RUNNER_TEMP/image.cdx.json" "${groups[@]}"
+          cosign attest --yes --type cyclonedx --predicate "$RUNNER_TEMP/image.cdx.json" "$REPOSITORY@$INDEX"
+      - name: Check the signature and the bill of materials as the documentation says
+        run: |
+          cosign verify "$REPOSITORY:$NUMBER" --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" >/dev/null
+          cosign verify-attestation --type cyclonedx "$REPOSITORY:$NUMBER" \
+            --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" >/dev/null
+          for platform in "$RUNNER_TEMP"/pushed/*/; do
+            cosign verify "$REPOSITORY@$(cat "${platform}image-digest")" \
+              --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" >/dev/null
+          done
+      - name: Move latest to the signed index
+        run: release/image/tags.sh --repository "$REPOSITORY" --release "$NUMBER" --step latest
 
   python:
     needs: [prepare, publish]
