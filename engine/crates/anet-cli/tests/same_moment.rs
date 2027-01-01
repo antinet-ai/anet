@@ -128,6 +128,37 @@ fn commands_at_the_same_moment_share_one_site_and_one_service() {
     assert_nothing_of_a_setup_is_left(home.parent().unwrap(), &home);
 }
 
+/// SAM-4: a service that ends between a command's look at it and its use is
+/// as good as none. The commands start a few milliseconds apart, so some of
+/// them meet the stop at each of its steps.
+#[test]
+fn commands_beside_a_stop_reach_a_service() {
+    const ROUNDS: u64 = 4;
+    const LISTS_ON_EACH_SIDE: usize = 5;
+    let workspace = private_temp_dir();
+    let home = workspace.path().join("site");
+    let _ends = StopsService(&home);
+    assert!(anet(&["setup"], &home).status.success());
+    for round in 0..ROUNDS {
+        assert!(anet(&["list"], &home).status.success());
+        let mut started = Vec::new();
+        for command in [["list"]; LISTS_ON_EACH_SIDE]
+            .into_iter()
+            .chain([["stop"]])
+            .chain([["list"]; LISTS_ON_EACH_SIDE])
+        {
+            started.push(start(&command, &home, Stdio::null()));
+            std::thread::sleep(Duration::from_millis(4 * round));
+        }
+        for child in started {
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "{}", errors_of(&output));
+        }
+    }
+    let log = fs::read_to_string(home.join("service.log")).unwrap();
+    assert!(!log.contains("held open by another process"), "{log}");
+}
+
 /// SAM-1: a setup of one home does not hold back that of another.
 #[test]
 fn another_home_s_setup_holds_back_nobody() {

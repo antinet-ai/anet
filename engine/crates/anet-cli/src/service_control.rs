@@ -21,6 +21,9 @@ const SERVICE_LOG: &str = "service.log";
 const SERVICE_START_LIMIT: Duration = Duration::from_secs(60);
 /// A service finishes the answers in progress before it ends.
 const SERVICE_STOP_LIMIT: Duration = Duration::from_secs(120);
+/// How often a command looks for a service that goes away under it. One
+/// that a question itself brings down is so reported and not started for ever.
+const MOST_LOOKS: u32 = 3;
 const SERVICE_LOCK: &str = ".start-lock";
 /// The longest another command may take to replace the service, and some.
 const SERVICE_TURN_LIMIT: Duration =
@@ -118,6 +121,61 @@ pub async fn ensure_own_service(options: &Options) -> Result<(), CliError> {
         Some(home) => ensure_service(&home).await,
         None => Ok(()),
     }
+}
+
+/// A signed-in connection to the service, which is started where none runs
+/// (CMD-12). The service may end between the look at it and the connection,
+/// as when `anet stop` is typed beside this command, and its socket then
+/// lies there with nobody behind it. So only an answer on the connection
+/// itself counts, and without one the service is looked for again, in turn
+/// (specs/0206, SAM-4).
+pub async fn connect_to_service(options: &Options) -> Result<Client, CliError> {
+    let mut looks = 1;
+    loop {
+        ensure_own_service(options).await?;
+        match open_answering_connection(options).await {
+            Ok(client) => return crate::sign_in(client, options).await,
+            Err(error) if may_look_again(options, &error, looks)? => looks += 1,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// The answer to a question that changes nothing. It is asked again when the
+/// service ended before it answered; a command that changes something
+/// reports that instead, since it cannot know what was done.
+pub async fn ask_service<Answer>(
+    options: &Options,
+    ask: impl AsyncFn(&mut Client) -> Result<Answer, AntinetError>,
+) -> Result<Answer, CliError> {
+    let mut looks = 1;
+    loop {
+        let mut client = connect_to_service(options).await?;
+        match ask(&mut client).await.map_err(CliError::from) {
+            Ok(answer) => return Ok(answer),
+            // Nobody is asked for a password twice.
+            Err(error) if options.person.is_none() && may_look_again(options, &error, looks)? => {
+                looks += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+async fn open_answering_connection(options: &Options) -> Result<Client, CliError> {
+    let mut client = crate::open_connection(options).await?;
+    client.request_json("GET", "/health", None).await?;
+    Ok(client)
+}
+
+/// Whether the error is that of a service that went away, and the service
+/// is this command's own to start.
+fn may_look_again(options: &Options, error: &CliError, looks: u32) -> Result<bool, CliError> {
+    let went_away = matches!(
+        error,
+        CliError::Client(AntinetError::Connect { .. } | AntinetError::Connection { .. })
+    );
+    Ok(went_away && looks < MOST_LOOKS && own_site(options)?.is_some())
 }
 
 /// Whether a command that starts nothing finds its site's service stopped

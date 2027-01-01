@@ -6,7 +6,7 @@ use crate::chat::commands::is_for_completion_only;
 use crate::output::{file_size, memory_size, print_line, time_span};
 use crate::screen::printable;
 use crate::service_control::{
-    ensure_own_service, own_service_is_stopped, requests_in_progress, stop_service,
+    ask_service, connect_to_service, own_service_is_stopped, requests_in_progress, stop_service,
 };
 use crate::{CliError, Options, connect, local_name};
 use antinet::AntinetError;
@@ -196,8 +196,7 @@ fn not_here(name: &str) -> CliError {
 pub async fn list(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
     takes_no_arguments(&options, "list")?;
-    ensure_own_service(&options).await?;
-    let models = connect(&options).await?.models().await?;
+    let models = ask_service(&options, async |client| client.models().await).await?;
     if models.is_empty() {
         return print_line(
             "no models on this machine yet; `anet pull qwen3:4b` downloads one, and `anet import <file>` adds one you have",
@@ -234,11 +233,12 @@ fn listing(models: &[Value]) -> String {
 pub async fn show(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
     let name = one_model(&options, "show")?;
-    ensure_own_service(&options).await?;
-    let models = connect(&options)
-        .await?
-        .models_with_figures(|model| model["id"] == name)
-        .await?;
+    let models = ask_service(&options, async |client| {
+        client
+            .models_with_figures(|model| model["id"] == name)
+            .await
+    })
+    .await?;
     print_line(description(find(&models, &name)?))
 }
 
@@ -428,8 +428,7 @@ pub async fn rm(arguments: &[String]) -> Result<(), CliError> {
             names.push(name);
         }
     }
-    ensure_own_service(&options).await?;
-    let mut client = connect(&options).await?;
+    let mut client = connect_to_service(&options).await?;
     let models = client.models().await?;
     let is_listed = |name: &String| models.iter().any(|model| model["id"] == name.as_str());
     let (listed, unlisted): (Vec<String>, Vec<String>) = names.into_iter().partition(is_listed);
@@ -455,8 +454,7 @@ pub async fn rm(arguments: &[String]) -> Result<(), CliError> {
 pub async fn load(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
     let name = one_model(&options, "load")?;
-    ensure_own_service(&options).await?;
-    let mut client = connect(&options).await?;
+    let mut client = connect_to_service(&options).await?;
     let models = client.models().await?;
     if find(&models, &name)?["loaded"] == true {
         return print_line(format!("{name} is loaded already"));

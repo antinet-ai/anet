@@ -5,8 +5,8 @@ use crate::connected_programs;
 use crate::models::table;
 use crate::output::print_line;
 use crate::screen::printable;
-use crate::service_control::ensure_own_service;
-use crate::{CliError, Options, connect as connect_to_service};
+use crate::service_control::{ask_service, connect_to_service};
+use crate::{CliError, Options};
 use anet_connections::{HelperProgram, ProgramCap};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -102,7 +102,6 @@ pub async fn connect(arguments: &[String]) -> Result<(), CliError> {
             ))
         })?,
     };
-    ensure_own_service(&options).await?;
     let connected = connect_to_service(&options)
         .await?
         .put_connection(
@@ -124,11 +123,10 @@ pub async fn connections(arguments: &[String]) -> Result<(), CliError> {
                 .to_string(),
         ));
     }
-    ensure_own_service(&options).await?;
     if let Some(may_read) = options.for_apps {
         return let_apps_read(&options, may_read).await;
     }
-    let connections = connect_to_service(&options).await?.connections().await?;
+    let connections = ask_service(&options, async |client| client.connections().await).await?;
     if connections.is_empty() {
         return print_line("no connections yet; `anet connect <folder or database file>` adds one");
     }
@@ -180,7 +178,6 @@ pub async fn disconnect(arguments: &[String]) -> Result<(), CliError> {
                 .to_string(),
         ));
     };
-    ensure_own_service(&options).await?;
     connect_to_service(&options)
         .await?
         .remove_connection(name)

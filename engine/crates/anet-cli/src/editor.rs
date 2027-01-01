@@ -5,8 +5,8 @@
 use crate::editor_settings::{EditorModel, settings};
 use crate::output::print_line;
 use crate::screen::printable;
-use crate::service_control::ensure_own_service;
-use crate::{CliError, Options, connect as connect_to_service, local_name};
+use crate::service_control::connect_to_service;
+use crate::{CliError, Options, local_name};
 use anet_catalog::Catalog;
 use serde_json::Value;
 
@@ -29,7 +29,6 @@ pub async fn editor(arguments: &[String]) -> Result<(), CliError> {
                 .to_string(),
         ));
     }
-    ensure_own_service(&options).await?;
     let mut service = connect_to_service(&options).await?;
     if options.off {
         let was_open = service.close_editor_address().await?;

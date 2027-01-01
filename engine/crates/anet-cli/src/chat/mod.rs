@@ -18,8 +18,8 @@ mod turn;
 use crate::changes::is_at_a_terminal;
 use crate::output::stdout_error;
 use crate::screen::Output;
-use crate::service_control::ensure_site;
-use crate::{CliError, Options, connect, pull};
+use crate::service_control::{connect_to_service, ensure_site};
+use crate::{CliError, Options, pull};
 use antinet::{Client, ConnectionNotOffered, Evidence};
 use conversation::Conversation;
 pub use interrupts::Interrupts;
@@ -90,7 +90,7 @@ async fn chat_with(options: Options) -> Result<(), CliError> {
         }
     };
     ensure_site(&options).await?;
-    let mut client = connect(&options).await?;
+    let mut client = connect_to_service(&options).await?;
     // From here Ctrl-C belongs to the chat; before, it ends the command as
     // it always has, while a password may be read with echo off.
     let mut interrupts = Interrupts::listen().map_err(terminal_error("listen for Ctrl-C on"))?;

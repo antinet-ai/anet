@@ -4,8 +4,8 @@
 use crate::models::table;
 use crate::output::print_line;
 use crate::screen::printable;
-use crate::service_control::ensure_own_service;
-use crate::{CliError, Options, connect};
+use crate::service_control::{ask_service, connect_to_service};
+use crate::{CliError, Options};
 use anet_access::terminal;
 use anet_trust::{AccessLevel, PeerAccount, roles_named};
 use serde_json::{Value, json};
@@ -59,8 +59,7 @@ async fn add_person(options: &Options, name: &str, roles: &[&str]) -> Result<(),
     } else {
         roles.to_vec()
     };
-    ensure_own_service(options).await?;
-    let mut client = connect(options).await?;
+    let mut client = connect_to_service(options).await?;
     // Asked first, so a refusal comes before a password is typed twice.
     client.people().await?;
     let password = terminal::read_new_password(&format!("New password for {name}"))?;
@@ -73,8 +72,7 @@ async fn add_person(options: &Options, name: &str, roles: &[&str]) -> Result<(),
 
 async fn set_roles(options: &Options, name: &str, roles: &[&str]) -> Result<(), CliError> {
     check_roles(roles)?;
-    ensure_own_service(options).await?;
-    connect(options)
+    connect_to_service(options)
         .await?
         .set_person_roles(name, roles)
         .await?;
@@ -82,14 +80,15 @@ async fn set_roles(options: &Options, name: &str, roles: &[&str]) -> Result<(), 
 }
 
 async fn remove_person(options: &Options, name: &str) -> Result<(), CliError> {
-    ensure_own_service(options).await?;
-    connect(options).await?.remove_person(name).await?;
+    connect_to_service(options)
+        .await?
+        .remove_person(name)
+        .await?;
     print_line(format!("removed {name}"))
 }
 
 async fn list_people(options: &Options) -> Result<(), CliError> {
-    ensure_own_service(options).await?;
-    let people = connect(options).await?.people().await?;
+    let people = ask_service(options, async |client| client.people().await).await?;
     let rows: Vec<Vec<String>> = people
         .iter()
         .map(|person| {
@@ -117,8 +116,7 @@ async fn add_program(options: &Options, name: &str) -> Result<(), CliError> {
         })?,
         Some(account) => computer_account(account)?,
     };
-    ensure_own_service(options).await?;
-    connect(options)
+    connect_to_service(options)
         .await?
         .add_program(name, &json!(account))
         .await?;
@@ -129,14 +127,15 @@ async fn add_program(options: &Options, name: &str) -> Result<(), CliError> {
 }
 
 async fn remove_program(options: &Options, name: &str) -> Result<(), CliError> {
-    ensure_own_service(options).await?;
-    connect(options).await?.remove_program(name).await?;
+    connect_to_service(options)
+        .await?
+        .remove_program(name)
+        .await?;
     print_line(format!("removed {name}"))
 }
 
 async fn list_programs(options: &Options) -> Result<(), CliError> {
-    ensure_own_service(options).await?;
-    let programs = connect(options).await?.programs().await?;
+    let programs = ask_service(options, async |client| client.programs().await).await?;
     if programs.is_empty() {
         return print_line("no programs yet; `anet program add <name>` adds one");
     }

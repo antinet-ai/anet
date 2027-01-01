@@ -6,8 +6,8 @@ use crate::chat::{Interrupts, TerminalInput, keeps_the_connection, terminal_erro
 use crate::models::table;
 use crate::output::print_line;
 use crate::screen::printable;
-use crate::service_control::ensure_own_service;
-use crate::{CliError, Options, connect};
+use crate::service_control::connect_to_service;
+use crate::{CliError, Options};
 use antinet::Client;
 use chrono::{DateTime, Local};
 use serde_json::Value;
@@ -27,8 +27,7 @@ pub async fn changes(arguments: &[String]) -> Result<(), CliError> {
             "anet changes takes no number; it shows each waiting change in turn".to_string(),
         ));
     }
-    ensure_own_service(&options).await?;
-    let mut service = connect(&options).await?;
+    let mut service = connect_to_service(&options).await?;
     let listed = service.changes().await?;
     for number in listed["damaged"].as_array().into_iter().flatten() {
         eprintln!("anet: stored change {number} does not open; it was damaged or altered");
@@ -137,8 +136,7 @@ pub async fn undo(arguments: &[String]) -> Result<(), CliError> {
             ));
         }
     };
-    ensure_own_service(&options).await?;
-    let mut service = connect(&options).await?;
+    let mut service = connect_to_service(&options).await?;
     match number {
         None => list_made(&mut service).await,
         Some(number) => take_back(&mut service, number).await,

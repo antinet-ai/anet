@@ -4,8 +4,8 @@
 use crate::connections::{text_of, users_line, wanted_users, whole_path};
 use crate::output::print_line;
 use crate::screen::printable;
-use crate::service_control::ensure_own_service;
-use crate::{CliError, Options, connect as connect_to_service};
+use crate::service_control::connect_to_service;
+use crate::{CliError, Options};
 use serde_json::{Value, json};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -35,7 +35,6 @@ pub async fn connect(options: &Options, command: &[String]) -> Result<(), CliErr
         "users": users,
         "may_change": options.may_change,
     });
-    ensure_own_service(options).await?;
     let connected = connect_to_service(options)
         .await?
         .put_connection(name, &wanted)
@@ -68,7 +67,6 @@ pub async fn approve(arguments: &[String]) -> Result<(), CliError> {
     let [name] = options.positional.as_slice() else {
         return Err(CliError::Usage(APPROVE_USAGE.to_string()));
     };
-    ensure_own_service(&options).await?;
     let mut service = connect_to_service(&options).await?;
     let now = service.connected_program(name).await?;
     let changes: Vec<&str> = now["changes"]

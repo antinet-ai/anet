@@ -11,7 +11,7 @@ use super::line::{self, Command};
 use super::turn::keeps_the_connection;
 use super::{dim, stdout_error, terminal_error, write_out};
 use crate::screen::{self, Accent, Output, ScreenFacts};
-use crate::service_control::ensure_site;
+use crate::service_control::{connect_to_service, ensure_site};
 use crate::{CliError, Options, connect, pull};
 use antinet::Client;
 
@@ -162,6 +162,7 @@ impl Session<'_> {
         if !self.site_ready {
             ensure_site(self.options).await?;
             self.site_ready = true;
+            return connect_to_service(self.options).await;
         }
         connect(self.options).await
     }

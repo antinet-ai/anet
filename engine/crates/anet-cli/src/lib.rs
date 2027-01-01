@@ -668,21 +668,30 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) ->
 }
 
 /// A connected client, logged in as a person when `--as` was given.
+/// A signed-in connection to a service that runs. A command that starts the
+/// service where none does uses `service_control::connect_to_service`.
 async fn connect(options: &Options) -> Result<Client, CliError> {
+    sign_in(open_connection(options).await?, options).await
+}
+
+async fn open_connection(options: &Options) -> Result<Client, CliError> {
     let connected = Client::connect(&ConnectOptions {
         socket: Some(options.socket()?),
         ..ConnectOptions::default()
     })
     .await;
-    let mut client = match connected {
-        Ok(client) => client,
+    match connected {
+        Ok(client) => Ok(client),
         Err(AntinetError::Connect { .. }) if service_control::no_site_here(options)? => {
-            return Err(CliError::Failed(
+            Err(CliError::Failed(
                 "no site is set up for this account and no system service answers; `anet pull <model>` sets up a personal site and downloads a model into it".to_string(),
-            ));
+            ))
         }
-        Err(error) => return Err(error.into()),
-    };
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn sign_in(mut client: Client, options: &Options) -> Result<Client, CliError> {
     if let Some(person) = &options.person {
         match &options.password_given {
             Some(password) => client.login(person, password.as_str()).await?,
@@ -1124,8 +1133,7 @@ async fn rerank(arguments: &[String]) -> Result<(), CliError> {
     if let Some(model) = &options.model {
         request = request.model(model.clone());
     }
-    service_control::ensure_own_service(&options).await?;
-    let mut client = connect(&options).await?;
+    let mut client = service_control::connect_to_service(&options).await?;
     let reranked = client.rerank(&request).await?;
     for result in &reranked.results {
         let document = documents.get(result.index as usize).ok_or_else(|| {
@@ -1215,7 +1223,7 @@ async fn send_signed_bundle(
         }
         body.extend_from_slice(&bytes);
     }
-    let mut client = connect(options).await?;
+    let mut client = service_control::connect_to_service(options).await?;
     let envelope_bytes = envelope.len().to_string();
     let answer = client
         .request_bytes(
@@ -1315,7 +1323,7 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
         );
     }
     service_control::ensure_site(&options).await?;
-    let mut client = connect(&options).await?;
+    let mut client = service_control::connect_to_service(&options).await?;
     let imported = client.import_model(&import).await?;
     let (Some(version), Some(role), Some(digest)) = (
         imported["version"].as_u64(),
@@ -1334,9 +1342,6 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
 async fn typed(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
     let positional: Vec<&str> = options.positional.iter().map(String::as_str).collect();
-    if !positional.is_empty() {
-        service_control::ensure_own_service(&options).await?;
-    }
     match positional.as_slice() {
         ["import", directory] => typed_import(&options, Path::new(directory)).await,
         ["list"] => typed_list(&options).await,
@@ -1393,7 +1398,7 @@ async fn typed_import(options: &Options, directory: &Path) -> Result<(), CliErro
         }
         body.extend_from_slice(&bytes);
     }
-    let mut client = connect(options).await?;
+    let mut client = service_control::connect_to_service(options).await?;
     eprintln!("anet: sending {} files of {name} v{version}", entries.len());
     let header_length_text = header_length.to_string();
     let answer = client
@@ -1417,7 +1422,7 @@ async fn typed_import(options: &Options, directory: &Path) -> Result<(), CliErro
 }
 
 async fn typed_list(options: &Options) -> Result<(), CliError> {
-    let mut client = connect(options).await?;
+    let mut client = service_control::connect_to_service(options).await?;
     let listed = client.request_json("GET", "/v1/typed/models", None).await?;
     let empty = Vec::new();
     for model in listed["data"].as_array().unwrap_or(&empty) {
@@ -1433,7 +1438,7 @@ async fn typed_list(options: &Options) -> Result<(), CliError> {
 }
 
 async fn typed_load(options: &Options, name: &str, action: &str) -> Result<(), CliError> {
-    let mut client = connect(options).await?;
+    let mut client = service_control::connect_to_service(options).await?;
     client
         .request_json("POST", &format!("/v1/typed/models/{name}/{action}"), None)
         .await?;

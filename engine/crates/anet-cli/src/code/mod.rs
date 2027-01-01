@@ -14,8 +14,8 @@ use crate::models::table;
 use crate::output::{memory_size, print_line};
 use crate::release::is_release_build;
 use crate::screen::printable;
-use crate::service_control::{ensure_own_service, ensure_site};
-use crate::{CliError, Options, connect, local_name, parse_number, private_folders, pull};
+use crate::service_control::{connect_to_service, ensure_site};
+use crate::{CliError, Options, local_name, parse_number, private_folders, pull};
 use agent::{Agent, Installed, Launch, ProvenModel, written};
 use anet_trust::{ModelLimits, ServeSettings};
 use antinet::Client;
@@ -153,8 +153,7 @@ async fn list_agents() -> Result<(), CliError> {
 }
 
 async fn prepare(options: &Options, model: &str, context: Option<u32>) -> Result<(), CliError> {
-    ensure_own_service(options).await?;
-    let mut client = connect(options).await?;
+    let mut client = connect_to_service(options).await?;
     let name = local_name(model);
     let listed = listed_model(&mut client, &name).await?;
     let need = Need {
@@ -170,9 +169,8 @@ async fn prepare(options: &Options, model: &str, context: Option<u32>) -> Result
 }
 
 async fn reset(options: &Options, model: &str) -> Result<(), CliError> {
-    ensure_own_service(options).await?;
     let name = local_name(model);
-    let mut client = connect(options).await?;
+    let mut client = connect_to_service(options).await?;
     listed_model(&mut client, &name).await?;
     let answer = client.reset_model_limits(&name).await?;
     print_line(if answer["earlier"].is_null() {
@@ -236,7 +234,7 @@ async fn run(
         eprintln!("anet: {warning}");
     }
     ensure_site(options).await?;
-    let mut client = connect(options).await?;
+    let mut client = connect_to_service(options).await?;
     let need = Need {
         agent: agent.title,
         least_context_tokens: agent.least_context_tokens,

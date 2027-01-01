@@ -5,8 +5,8 @@
 //! service checks the file again, signs it and logs it.
 
 use crate::output::print_line;
-use crate::service_control::ensure_site;
-use crate::{CliError, Options, connect, io_error};
+use crate::service_control::{connect_to_service, ensure_site};
+use crate::{CliError, Options, io_error};
 use anet_gguf::GgufHeader;
 use anet_pull::{HttpsClient, ModelReference, PinnedFile, PullError};
 use anet_serve::fit::LoadSettings;
@@ -105,7 +105,7 @@ fn staging_folder(options: &Options) -> Result<PathBuf, CliError> {
 
 /// Pulls `text` into the store and answers with its stored name.
 pub async fn pull_model(options: &Options, text: &str) -> Result<String, CliError> {
-    let mut client = connect(options).await?;
+    let mut client = connect_to_service(options).await?;
     pull_model_with(&mut client, options, text).await
 }
 
@@ -465,7 +465,7 @@ pub async fn import_local_store(options: &Options) -> Result<(), CliError> {
         eprintln!("anet: {} holds no models", root.display());
         return Ok(());
     }
-    let mut client = connect(options).await?;
+    let mut client = connect_to_service(options).await?;
     let held = client.models().await?;
     for model in models {
         if held
