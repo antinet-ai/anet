@@ -9,7 +9,7 @@ use anet_test_support::{PERSON_PASSWORD, SignedModelSite as Site, write_gguf_hea
 use antinet::{Client, ConnectOptions, FileHeader, ModelImport, ModelQuestion};
 use common::Running;
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const LARGE_BUDGET: u64 = 16 << 30;
 const UNKNOWN: &str = "no-such-layout";
@@ -29,7 +29,7 @@ async fn engineer(site: &Site) -> Client {
 
 /// A file of an architecture the runtime does not know, which holds its
 /// header and nothing else.
-fn unknown_model(folder: &Path) -> std::path::PathBuf {
+fn unknown_model(folder: &Path) -> PathBuf {
     let file = folder.join("unknown.gguf");
     write_gguf_header(
         &file,
@@ -41,6 +41,37 @@ fn unknown_model(folder: &Path) -> std::path::PathBuf {
             ("no-such-layout.vocab_size", 300),
         ],
     );
+    file
+}
+
+/// The import of a file of which the request says nothing but its name.
+fn plain_import(model: PathBuf, name: &str) -> ModelImport {
+    ModelImport {
+        model,
+        parts: Vec::new(),
+        name: name.to_string(),
+        version: Some(1),
+        role: None,
+        projector: None,
+        drafter: None,
+        for_board: false,
+        ports: None,
+        source: None,
+    }
+}
+
+/// The test model with the name of its chat template changed, so that its
+/// file has none.
+fn model_without_template(site: &Site, folder: &Path) -> PathBuf {
+    const KEY: &[u8] = b"tokenizer.chat_template";
+    let mut model = std::fs::read(&site.model_path).unwrap();
+    let place = model
+        .windows(KEY.len())
+        .position(|bytes| bytes == KEY)
+        .expect("the test model has a chat template");
+    model[place + KEY.len() - 1] = b'X';
+    let file = folder.join("no-template.gguf");
+    std::fs::write(&file, model).unwrap();
     file
 }
 
@@ -133,18 +164,7 @@ async fn a_model_the_runtime_cannot_set_up_is_neither_signed_nor_stored() {
     let mut client = engineer(&site).await;
     let held_before = client.models().await.unwrap().len();
     let refused = client
-        .import_model(&ModelImport {
-            model: unknown_model(folder.path()),
-            parts: Vec::new(),
-            name: "unknown-model".to_string(),
-            version: Some(1),
-            role: None,
-            projector: None,
-            drafter: None,
-            for_board: false,
-            ports: None,
-            source: None,
-        })
+        .import_model(&plain_import(unknown_model(folder.path()), "unknown-model"))
         .await
         .unwrap_err()
         .to_string();
@@ -163,20 +183,25 @@ async fn a_model_the_runtime_cannot_set_up_is_neither_signed_nor_stored() {
     // The same file the store already holds is taken, since the runtime
     // sets it up.
     let taken = client
-        .import_model(&ModelImport {
-            model: site.model_path.clone(),
-            parts: Vec::new(),
-            name: "second-copy".to_string(),
-            version: Some(1),
-            role: None,
-            projector: None,
-            drafter: None,
-            for_board: false,
-            ports: None,
-            source: None,
-        })
+        .import_model(&plain_import(site.model_path.clone(), "second-copy"))
         .await
         .unwrap();
     assert_eq!(taken["name"], "second-copy", "{taken}");
+    running.stop().await;
+}
+
+/// A model that can only complete a text is set up like any other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_without_a_chat_template_is_imported() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(common::config(&site, LARGE_BUDGET)).await;
+    let folder = anet_test_support::private_temp_dir_in(&std::env::temp_dir());
+    let mut client = engineer(&site).await;
+    let file = model_without_template(&site, folder.path());
+    let taken = client
+        .import_model(&plain_import(file, "no-template"))
+        .await
+        .unwrap();
+    assert_eq!(taken["name"], "no-template", "{taken}");
     running.stop().await;
 }
