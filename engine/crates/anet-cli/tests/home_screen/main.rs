@@ -11,7 +11,7 @@ mod signed_in;
 mod stand_in;
 mod terminal;
 
-use stand_in::StandInService;
+use stand_in::{Behaviour, StandInService};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use terminal::{LONGEST_WAIT, OnATerminal, same_mode, set_size};
@@ -201,6 +201,54 @@ fn chat_from_the_screen_leaves_it_for_the_conversation_and_bye_comes_back() {
     anet.press("q");
     assert_eq!(anet.ends(), Some(0));
     assert_eq!(service.count("POST /v1/chat/completions"), 1);
+}
+
+/// TSC-15: a service that refuses each action in turn. The reason is shown,
+/// the store is read again, and the screen goes on.
+#[test]
+fn every_refused_action_shows_the_services_reason_and_changes_nothing_else() {
+    let service = StandInService::start_with(Behaviour {
+        load_is_refused_with: Some("the site keeps this model for others"),
+        ..Behaviour::of_an_owner(true)
+    });
+    let mut anet = against(&service, 110, 30);
+    let wait_until_listed = |times: usize| {
+        let until = Instant::now() + LONGEST_WAIT;
+        while service.count("GET /v1/models") < times {
+            assert!(Instant::now() < until, "{:?}", service.requests());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    anet.wait_for("qwen3-4b");
+
+    anet.press("j\r");
+    anet.wait_for("l load");
+    anet.press("l");
+    anet.wait_for("the site keeps this model for others");
+    wait_until_listed(2);
+
+    // The stand-in has no route for these two and refuses them for it.
+    anet.press("k\r");
+    std::thread::sleep(Duration::from_millis(500));
+    anet.press("u");
+    anet.wait_for("the stand-in has no such route");
+    wait_until_listed(3);
+
+    anet.press("j\r");
+    std::thread::sleep(Duration::from_millis(500));
+    anet.press("d");
+    anet.press("reranker\r");
+    wait_until_listed(4);
+
+    for refused in [
+        "POST /v1/models/load",
+        "POST /v1/models/unload",
+        "DELETE /v1/models/reranker",
+    ] {
+        assert_eq!(service.count(refused), 1, "{refused}");
+    }
+    anet.press("q");
+    assert_eq!(anet.ends(), Some(0));
 }
 
 /// TSC-19: a terminal that becomes too small says what it needs, and the
