@@ -17,6 +17,7 @@ pub mod fuzzing;
 #[cfg(test)]
 mod lockout_tests;
 mod model_limits;
+mod offered;
 mod passwords;
 mod policy;
 mod principals;
