@@ -98,7 +98,7 @@ impl Connections {
                     Err(ReadFailure::Call(CallError::UnknownTool))
                 }
                 None => {
-                    let reader = self.reader_of(&connection.source);
+                    let reader = self.reader_of_connection(name, &connection.source);
                     // Asked once the program is among those that a removal ends.
                     if !self.access.is_connected_to(&connection.source) {
                         Err(ReadFailure::Gone)
@@ -130,6 +130,9 @@ impl Connections {
             }
         }
         self.record(session, name, (tool, arguments), &read, started.elapsed())?;
+        if let Some(source) = asked_of.filter(|source| self.access.is_connected_to(source)) {
+            self.look_at_documents_after_a_call(name, &source)?;
+        }
         Ok(read)
     }
 

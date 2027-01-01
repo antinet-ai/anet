@@ -263,6 +263,9 @@ pub enum SecurityEventKind {
     ConnectionRemoved,
     /// A model read a connection while it answered (specs/0170, CNX-13).
     ConnectionUsed,
+    /// Documents of a connection were not read, or a limit of reading them
+    /// was reached (specs/0200, FIL-16).
+    DocumentsLeftOut,
     /// What became of a change an answer prepared to a connection
     /// (specs/0177, CHG-28).
     ChangePrepared,
@@ -362,6 +365,7 @@ impl SecurityEventKind {
             Self::ConnectionApproved => "connection_approved",
             Self::ConnectionRemoved => "connection_removed",
             Self::ConnectionUsed => "connection_used",
+            Self::DocumentsLeftOut => "documents_left_out",
             Self::ChangePrepared => "change_prepared",
             Self::ChangeApproved => "change_approved",
             Self::ChangeDeclined => "change_declined",
@@ -446,6 +450,7 @@ impl SecurityEventKind {
             | Self::ConnectionApproved
             | Self::ConnectionRemoved
             | Self::ConnectionUsed
+            | Self::DocumentsLeftOut
             | Self::ChangePrepared
             | Self::ChangeApproved
             | Self::ChangeDeclined
@@ -515,6 +520,7 @@ impl SecurityEventKind {
             | Self::ConnectionApproved
             | Self::ConnectionRemoved
             | Self::ConnectionUsed
+            | Self::DocumentsLeftOut
             | Self::ChangePrepared
             | Self::ChangeApproved
             | Self::ChangeDeclined
@@ -618,6 +624,7 @@ impl SecurityEventKind {
             Self::ConnectionApproved => "Approved a connected program as it now is",
             Self::ConnectionRemoved => "Removed a connection",
             Self::ConnectionUsed => "Read a connection for an answer",
+            Self::DocumentsLeftOut => "Left documents of a connection unread",
             Self::ChangePrepared => "An answer prepared a change that waits for a yes",
             Self::ChangeApproved => "A person said yes to a change",
             Self::ChangeDeclined => "A person said no to a change",

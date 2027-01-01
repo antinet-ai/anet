@@ -43,6 +43,7 @@ pub mod service;
 pub mod sessions;
 mod shared_sessions;
 mod site_changes;
+mod site_documents;
 pub mod text_completion;
 pub mod transcription;
 pub mod typed;

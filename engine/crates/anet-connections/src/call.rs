@@ -1,5 +1,6 @@
 //! One call to a connected tool: its limits, its result and what the result came from.
 
+use crate::document::DocumentRefusal;
 use anet_trust::Sha256Digest;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,13 @@ pub enum Source {
         file: String,
         first_line: usize,
         last_line: usize,
+        /// The pages of a document that hold these lines of its text, counted
+        /// from one and taken from what its reader returned for each page
+        /// (specs/0200, FIL-13). A file that is text has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_page: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_page: Option<usize>,
     },
     Query {
         statement: String,
@@ -189,6 +197,10 @@ pub enum CallError {
     FileTooLarge { limit: u64 },
     #[error("that file is not text")]
     NotText,
+    #[error("that file is a document, which is read and never changed")]
+    IsADocument,
+    #[error("that document {}", .0.as_words())]
+    DocumentNotRead(DocumentRefusal),
     #[error("the file has {line_count} lines, and the call asked for lines after them")]
     PastTheEnd { line_count: usize },
     #[error("that file is not a SQLite database")]

@@ -23,6 +23,8 @@ fn shown(files: Vec<(&str, Option<&str>, Option<&str>)>, direction: Direction) -
                 file: "shopping.txt".to_string(),
                 first_line: 1,
                 last_line: 9,
+                first_page: None,
+                last_page: None,
             },
         }],
         change: SourceChange::Folder(FolderChange { files }),

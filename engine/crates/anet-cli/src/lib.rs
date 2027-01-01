@@ -162,6 +162,18 @@ pub fn run_command_line() -> ExitCode {
             }
         };
     }
+    // The same for the process that reads one document (specs/0200, FIL-9).
+    if let [command] = arguments.as_slice()
+        && command == connections::READ_DOCUMENT_COMMAND
+    {
+        return match anet_connections::run_document_reader() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("anet: could not read the document: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if arguments
         .first()
@@ -918,6 +930,7 @@ async fn serve_until(
     // nothing it could ever load, and the trust anchors say so.
     let mut service = Service::open(config)?.with_connections(ConnectionsConfig {
         database_reader: connections::database_reader()?,
+        document_reader: connections::document_reader()?,
         program_keeper: connections::program_keeper()?,
         program_cap: match options.personal_home()? {
             Some(_) => connections::program_cap(memory_bytes),

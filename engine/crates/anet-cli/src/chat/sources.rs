@@ -25,10 +25,21 @@ pub(super) fn sources_text(evidence: &[Evidence]) -> Option<String> {
         }
         for source in &call.sources {
             let (place, found) = match source {
+                // A person opens a document at a page; its lines are the reader's own.
+                EvidenceSource::FileLines {
+                    file,
+                    first_page: Some(first_page),
+                    last_page: Some(last_page),
+                    ..
+                } => (
+                    format!("{name}: {file}"),
+                    Found::Pages(vec![(*first_page, *last_page)]),
+                ),
                 EvidenceSource::FileLines {
                     file,
                     first_line,
                     last_line,
+                    ..
                 } => (
                     format!("{name}: {file}"),
                     Found::Lines(vec![(*first_line, *last_line)]),
@@ -103,17 +114,19 @@ enum Found {
     Nothing,
     /// The first and last lines of each part.
     Lines(Vec<(usize, usize)>),
+    /// The first and last pages of each part of a document.
+    Pages(Vec<(usize, usize)>),
     Rows(usize),
 }
 
 fn add(places: &mut Vec<(String, Found)>, place: String, found: Found) {
     match places.iter_mut().find(|(known, _)| *known == place) {
         None => places.push((place, found)),
-        Some((_, earlier)) => {
-            if let (Found::Lines(parts), Found::Lines(more)) = (earlier, found) {
-                parts.extend(more);
-            }
-        }
+        Some((_, earlier)) => match (earlier, found) {
+            (Found::Lines(parts), Found::Lines(more))
+            | (Found::Pages(parts), Found::Pages(more)) => parts.extend(more),
+            _ => {}
+        },
     }
 }
 
@@ -123,21 +136,25 @@ impl Found {
             Self::Nothing => String::new(),
             Self::Rows(1) => " (1 row)".to_string(),
             Self::Rows(count) => format!(" ({count} rows)"),
-            Self::Lines(parts) => {
-                let parts: Vec<String> = joined(parts)
-                    .into_iter()
-                    .map(|(first, last)| {
-                        if first == last {
-                            format!("line {first}")
-                        } else {
-                            format!("lines {first} to {last}")
-                        }
-                    })
-                    .collect();
-                format!(" ({})", parts.join(", "))
-            }
+            Self::Lines(parts) => named_parts(parts, "line"),
+            Self::Pages(parts) => named_parts(parts, "page"),
         }
     }
+}
+
+/// " (lines 3 to 5, line 9)", or the same of pages.
+fn named_parts(parts: Vec<(usize, usize)>, unit: &str) -> String {
+    let parts: Vec<String> = joined(parts)
+        .into_iter()
+        .map(|(first, last)| {
+            if first == last {
+                format!("{unit} {first}")
+            } else {
+                format!("{unit}s {first} to {last}")
+            }
+        })
+        .collect();
+    format!(" ({})", parts.join(", "))
 }
 
 /// The parts in the file's order, those that touch or overlap as one.
@@ -185,7 +202,25 @@ mod tests {
             file: file.to_string(),
             first_line,
             last_line,
+            first_page: None,
+            last_page: None,
         }
+    }
+
+    #[test]
+    fn a_document_is_named_with_its_pages() {
+        let pages = |first_page, last_page| EvidenceSource::FileLines {
+            file: "lease.pdf".to_string(),
+            first_line: 40,
+            last_line: 52,
+            first_page: Some(first_page),
+            last_page: Some(last_page),
+        };
+        let text = sources_text(&[call(vec![pages(3, 4), pages(9, 9), pages(4, 5)], None)]);
+        assert_eq!(
+            text.unwrap(),
+            "Sources:\n  notes: lease.pdf (pages 3 to 5, page 9)\n"
+        );
     }
 
     #[test]

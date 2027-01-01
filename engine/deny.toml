@@ -10,6 +10,12 @@ ignore = [
     # longer depends on chrono and the engine's own crates have moved to a
     # maintained time crate (TODO.md).
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; the policy engine needs it (specs/0098)" },
+    # specs/0200: ttf-parser is unmaintained (a notice, no flaw reported). The
+    # package that reads PDF files needs it whatever its features. It runs in
+    # the document reader's process only, which can open no file, reach no
+    # socket, and is ended at its bounds of time and memory. Delete this entry
+    # once that package has moved to a maintained font parser.
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; the confined PDF reader needs it (specs/0200)" },
 ]
 
 [licenses]

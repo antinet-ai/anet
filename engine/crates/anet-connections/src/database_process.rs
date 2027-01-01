@@ -183,7 +183,7 @@ fn exchange(
     read_at_most(output, max_reply_bytes as u64)
 }
 
-fn read_at_most(source: impl Read, max_bytes: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn read_at_most(source: impl Read, max_bytes: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     source.take(max_bytes + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max_bytes {
@@ -196,7 +196,7 @@ fn read_at_most(source: impl Read, max_bytes: u64) -> io::Result<Vec<u8>> {
 }
 
 /// A reader that is ended, and waited for, when the call is over.
-struct RunningReader(Child);
+pub(crate) struct RunningReader(pub(crate) Child);
 
 impl Drop for RunningReader {
     fn drop(&mut self) {

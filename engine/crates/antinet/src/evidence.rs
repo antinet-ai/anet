@@ -50,6 +50,12 @@ pub enum EvidenceSource {
         file: String,
         first_line: usize,
         last_line: usize,
+        /// The pages of a document that hold these lines of its text, counted
+        /// from one. A file that is text has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_page: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_page: Option<usize>,
     },
     Query {
         statement: String,

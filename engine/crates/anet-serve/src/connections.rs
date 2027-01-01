@@ -11,9 +11,10 @@ use crate::errors::ServeError;
 use crate::folder_descriptions::{FolderDescriptions, TIME_TO_LOOK};
 use crate::same_place::is_within;
 use crate::site_changes::SiteChanges;
+use crate::site_documents::SiteDocuments;
 use anet_connections::{
     CallError, ConnectedPrograms, ConnectedSource, ConnectedTool, Contents, DatabaseProcess,
-    Folder, HelperProgram, ProgramCap, StopSignal, readable_places,
+    DocumentsState, Folder, HelperProgram, ProgramCap, StopSignal, readable_places,
 };
 use anet_trust::errors::AccessError;
 use anet_trust::{
@@ -34,6 +35,9 @@ const DATABASE_FILE_START: &[u8] = b"SQLite format 3\0";
 pub struct ConnectionsConfig {
     /// The program that reads a connected database in a process of its own.
     pub database_reader: HelperProgram,
+    /// The program that reads one document of a connected folder in a
+    /// process of its own (specs/0200, FIL-9).
+    pub document_reader: HelperProgram,
     /// The program that starts a connected program and ends all it leaves.
     pub program_keeper: HelperProgram,
     /// What each connected program may use, where nothing caps the service
@@ -50,6 +54,9 @@ pub struct DescribedConnection {
     pub connection: Connection,
     pub tools: Vec<ListedTool>,
     pub problem: Option<ConnectionProblem>,
+    /// How far a folder's documents were read at the last look, where it was
+    /// looked at (specs/0200, FIL-12).
+    pub documents: Option<DocumentsState>,
 }
 
 /// What a connection is asked to be.
@@ -86,6 +93,8 @@ pub struct Connections {
     /// What each connected folder holds, as its tools say it (specs/0201,
     /// WIC-3).
     descriptions: Arc<FolderDescriptions>,
+    /// The text of each connected folder's documents (specs/0200, FIL-11).
+    documents: Arc<SiteDocuments>,
 }
 
 impl Connections {
@@ -105,6 +114,8 @@ impl Connections {
         let descriptions = FolderDescriptions::new();
         // The service starts without waiting for the look at every folder.
         descriptions.look_in_background(access.connected_folders().into_iter().collect())?;
+        let documents = SiteDocuments::new(Arc::clone(&access), config.document_reader);
+        documents.read_ahead(access.connected_folders_by_name())?;
         Ok(Self {
             access,
             database_reader: config.database_reader,
@@ -112,6 +123,7 @@ impl Connections {
             site_files,
             changes,
             descriptions,
+            documents,
         })
     }
 
@@ -192,6 +204,10 @@ impl Connections {
         let kept = self.keep(session, name, wanted)?;
         if let Some((folder, description)) = described_folder {
             self.descriptions.keep(&folder, description);
+            self.documents
+                .keep_only(&self.access.connected_folders_by_name());
+            self.documents
+                .read_ahead([(name.to_string(), folder.clone())])?;
         }
         Ok((self.describe(name.to_string(), kept.connection), contents))
     }
@@ -320,9 +336,13 @@ impl Connections {
 
     fn describe(&self, name: String, connection: Connection) -> DescribedConnection {
         DescribedConnection {
-            name,
             tools: self.tools_of(&connection.source, connection.may_change),
             problem: self.problem_of(&connection.source),
+            documents: match &connection.source {
+                ConnectionSource::Folder { path } => self.documents.seen(&name, path),
+                ConnectionSource::Database { .. } | ConnectionSource::Program(_) => None,
+            },
+            name,
             connection,
         }
     }
@@ -379,6 +399,8 @@ impl Connections {
         self.access.remove_connection(session, name)?;
         self.descriptions
             .keep_only(&self.access.connected_folders());
+        self.documents
+            .keep_only(&self.access.connected_folders_by_name());
         self.changes.tidy()?;
         self.end_unconnected_programs(session)
     }
@@ -443,6 +465,37 @@ impl Connections {
             Ok(found) if found != *source => Some(ConnectionProblem::LeadsElsewhere),
             Ok(_) => None,
         }
+    }
+
+    /// What reads the connection `name` for a call: as [`Self::reader_of`],
+    /// and a folder with the text of its documents.
+    fn reader_of_connection(&self, name: &str, source: &ConnectionSource) -> ConnectedSource {
+        match source {
+            ConnectionSource::Folder { path } => ConnectedSource::Folder(
+                Folder::new(path.clone())
+                    .described_as(self.descriptions.kept(path))
+                    .reading_documents_with(self.documents.texts_of(name, path)),
+            ),
+            ConnectionSource::Database { .. } | ConnectionSource::Program(_) => {
+                self.reader_of(source)
+            }
+        }
+    }
+
+    /// After a call has looked at a folder: writes down the documents it
+    /// left unread, and reads ahead what has changed since the last look.
+    fn look_at_documents_after_a_call(
+        &self,
+        name: &str,
+        source: &ConnectionSource,
+    ) -> Result<(), ServeError> {
+        let ConnectionSource::Folder { path } = source else {
+            return Ok(());
+        };
+        self.documents
+            .record_left_out(name, &self.documents.texts_of(name, path));
+        self.documents
+            .read_ahead([(name.to_string(), path.clone())])
     }
 
     fn reader_of(&self, source: &ConnectionSource) -> ConnectedSource {

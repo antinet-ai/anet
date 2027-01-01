@@ -80,6 +80,7 @@ fn read_before_line(read: &[ReadBefore]) -> String {
                 file,
                 first_line,
                 last_line,
+                ..
             } => format!("{} lines {first_line} to {last_line}", visible(file)),
             // The statement is the model's own text, which has no place among these lines.
             Source::Query { row_count, .. } => format!("{row_count} rows"),

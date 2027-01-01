@@ -312,6 +312,20 @@ impl AccessControl {
     /// The folders the site is connected to, for the engine's own look at
     /// what each holds, which comes when the service starts and no caller has
     /// asked yet (specs/0201, WIC-3).
+    /// The folder each connection of a folder reads, by the connection's
+    /// name.
+    pub fn connected_folders_by_name(&self) -> BTreeMap<String, PathBuf> {
+        self.lock_state()
+            .connections
+            .connections
+            .iter()
+            .filter_map(|(name, connection)| match &connection.source {
+                ConnectionSource::Folder { path } => Some((name.clone(), path.clone())),
+                ConnectionSource::Database { .. } | ConnectionSource::Program(_) => None,
+            })
+            .collect()
+    }
+
     pub fn connected_folders(&self) -> BTreeSet<PathBuf> {
         self.lock_state()
             .connections
@@ -379,6 +393,26 @@ impl AccessControl {
                 .field("result_bytes", call.result_bytes.to_string())
                 .field("took_ms", call.took.as_millis().to_string())
                 .field("outcome", call.outcome),
+        )
+    }
+
+    /// Records that `count` documents of a connection were left unread for
+    /// one reason, with the connection, the kind of document and the reason,
+    /// and no file name and no text (specs/0200, FIL-16). The service reads
+    /// documents ahead of any question, so no caller stands behind this.
+    pub fn record_documents_left_out(
+        &self,
+        connection: &str,
+        kind: &str,
+        reason: &str,
+        count: usize,
+    ) -> Result<(), AccessError> {
+        self.record(
+            SecurityEvent::new(SecurityEventKind::DocumentsLeftOut, SOURCE)
+                .field("connection", connection)
+                .field("kind", kind)
+                .field("reason", reason)
+                .field("count", count.to_string()),
         )
     }
 

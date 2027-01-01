@@ -16,6 +16,9 @@ const EVERYONE: &str = "everyone";
 /// The role this executable starts itself in to read a connected database.
 /// It is not for people, so no help names it.
 pub const READ_DATABASE_COMMAND: &str = "read-database";
+/// The role in which it reads one document of a connected folder, which is
+/// not for people either.
+pub const READ_DOCUMENT_COMMAND: &str = "read-document";
 
 /// The role in which it keeps a connected program, which is not for people
 /// either.
@@ -28,6 +31,10 @@ const PERCENT_OF_ONE_CORE: u32 = 100;
 
 pub fn database_reader() -> Result<HelperProgram, CliError> {
     this_executable_as(READ_DATABASE_COMMAND)
+}
+
+pub fn document_reader() -> Result<HelperProgram, CliError> {
+    this_executable_as(READ_DOCUMENT_COMMAND)
 }
 
 pub fn program_keeper() -> Result<HelperProgram, CliError> {
@@ -151,6 +158,9 @@ pub async fn connections(arguments: &[String]) -> Result<(), CliError> {
         &rows,
     ))?;
     for connection in &connections {
+        if let Some(line) = documents_line(connection) {
+            print_line(line)?;
+        }
         if connection["problem"].is_string() {
             print_line(format!(
                 "{} cannot be used now. {}",
@@ -265,9 +275,15 @@ fn connected_text(connected: &Value, is_personal: bool) -> String {
             "{at_least}{} can be read",
             counted_files(count("text"))
         ));
+        if count("documents") > 0 {
+            lines.push(format!(
+                "{} being read now, one after another; `anet connections` shows how far",
+                counted_documents(count("documents"))
+            ));
+        }
         if count("other") > 0 {
             lines.push(format!(
-                "{} left out, since text and code are read so far and not PDFs, Office files or \
+                "{} left out, since text, code and PDFs are read so far and not Office files or \
                  images",
                 counted_files(count("other"))
             ));
@@ -316,6 +332,60 @@ pub(super) fn users_line(connected: &Value, is_personal: bool) -> String {
             "you may use it with `anet` and with programs that use an antinet library; `anet connections --for-apps on` lets the apps at http://127.0.0.1:11434 use it too".to_string()
         }
         users => format!("only {users} may use it; --for names others"),
+    }
+}
+
+/// How far the documents of a connected folder are read, where it holds
+/// any (specs/0200, FIL-12).
+fn documents_line(connection: &Value) -> Option<String> {
+    let documents = connection["documents"].as_object()?;
+    let count = |name: &str| documents.get(name).and_then(Value::as_u64).unwrap_or(0);
+    let left_out: Vec<(&str, u64)> = documents
+        .get("left_out")
+        .and_then(Value::as_object)
+        .map(|reasons| {
+            reasons
+                .iter()
+                .filter_map(|(reason, count)| Some((reason.as_str(), count.as_u64()?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let left_out_count: u64 = left_out.iter().map(|(_, count)| count).sum();
+    if count("read") + count("waiting") + left_out_count == 0 {
+        return None;
+    }
+    let mut parts = vec![format!("{} read", count("read"))];
+    if count("waiting") > 0 {
+        parts.push(format!("{} not read yet", count("waiting")));
+    }
+    for (reason, count) in left_out {
+        parts.push(format!("{count} left out, {}", why_left_out(reason)));
+    }
+    Some(format!(
+        "{}: documents: {}",
+        text_of(connection, "name"),
+        parts.join("; ")
+    ))
+}
+
+/// Why documents were left out, as the service names the reasons.
+fn why_left_out(reason: &str) -> &'static str {
+    match reason {
+        "no_text" => "which hold no text, only pictures",
+        "locked" => "which are locked with a password",
+        "damaged" => "which are damaged",
+        "beyond_a_limit" => "which are beyond what a document may take to read",
+        "no_room" => "which do not fit in the memory kept for documents",
+        "reader_not_started" => "since the reader did not start",
+        "not_confined_here" => "since this system cannot confine the reader",
+        _ => "for a reason this version of the command does not know",
+    }
+}
+
+fn counted_documents(count: u64) -> String {
+    match count {
+        1 => "1 document is".to_string(),
+        count => format!("{count} documents are"),
     }
 }
 

@@ -14,6 +14,9 @@ mod database;
 mod database_file;
 mod database_process;
 mod database_rows;
+mod document;
+mod document_process;
+mod document_texts;
 mod file_swap;
 mod folder;
 mod folder_change;
@@ -24,6 +27,7 @@ mod folder_tools;
 mod folder_top_start;
 mod ignore_rules;
 mod passages;
+mod pdf_text;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod program_confinement;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -58,7 +62,12 @@ pub use connected_source::{ConnectedSource, Contents};
 pub use conversation_tables::{ConversationTables, FoundTables, QUERY_TABLE_TOOL};
 pub use database::Database;
 pub use database_process::{DatabaseProcess, HelperProgram, run_database_reader};
-pub use folder::{Folder, FolderContents, SEARCH_TOOL, ShownPassage, shown_passages};
+pub use document::{DocumentKind, DocumentRefusal, DocumentText, Pages};
+pub use document_process::run_document_reader;
+pub use document_texts::{DocumentOutcome, DocumentTexts, RefusedDocuments, TextRoom};
+pub use folder::{
+    DocumentsState, Folder, FolderContents, SEARCH_TOOL, ShownPassage, shown_passages,
+};
 pub use folder_change::{FileChange, FolderChange, check_can_change};
 pub use folder_description::{FolderDescription, MOST_DESCRIPTION_BYTES, may_be_named};
 pub use folder_draft::FolderDraft;

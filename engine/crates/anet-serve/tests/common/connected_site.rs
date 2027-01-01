@@ -25,6 +25,7 @@ pub fn no_helpers() -> ConnectionsConfig {
     };
     ConnectionsConfig {
         database_reader: missing.clone(),
+        document_reader: missing.clone(),
         program_keeper: missing,
         program_cap: None,
         site_files: Vec::new(),

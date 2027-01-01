@@ -146,6 +146,8 @@ impl FolderDraft {
                 file,
                 first_line: 1,
                 last_line,
+                first_page: None,
+                last_page: None,
             }],
             was_cut: false,
         })
@@ -190,6 +192,8 @@ impl FolderDraft {
                 file,
                 first_line: edited.first_line,
                 last_line: edited.last_line,
+                first_page: None,
+                last_page: None,
             }],
             was_cut: false,
         })

@@ -6,19 +6,87 @@
 //! swapped in between leads nowhere.
 
 use crate::call::{CallError, StopSignal};
+use crate::document::{DocumentKind, DocumentRefusal, MAX_DOCUMENT_BYTES};
 use crate::ignore_rules::{IgnoreRules, LeftOutByRules};
 use crate::text_encoding;
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, File, OpenOptions};
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 pub(crate) const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// How much of a file says whether it is text.
 const CHECKED_START_BYTES: u64 = 4096;
+/// How much of a file says which kind of document it is.
+const DOCUMENT_START_BYTES: usize = 8;
 const MAX_FOLDER_DEPTH: usize = 32;
 const MAX_LISTED_FILES: usize = 20_000;
+
+/// What a file begins as, which decides how it is read: a document by its
+/// first bytes, then text (specs/0200, FIL-15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileStart {
+    Text,
+    Document(DocumentKind),
+    Other,
+}
+
+/// What tells a file from the one that was read under the same name before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    /// When the file or what is written about it last changed, in seconds
+    /// and nanoseconds, where the system keeps that.
+    changed: Option<(i64, i64)>,
+}
+
+impl FileStamp {
+    fn of(metadata: &cap_std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let changed = {
+            use cap_std::fs::MetadataExt;
+            Some((metadata.ctime(), metadata.ctime_nsec()))
+        };
+        #[cfg(not(unix))]
+        let changed = None;
+        Self {
+            size: metadata.len(),
+            modified: metadata
+                .modified()
+                .ok()
+                .map(cap_std::time::SystemTime::into_std),
+            changed,
+        }
+    }
+}
+
+/// A document of the folder, opened as every file of it is.
+pub(crate) struct OpenDocument {
+    pub(crate) kind: DocumentKind,
+    pub(crate) stamp: FileStamp,
+    file: File,
+}
+
+impl OpenDocument {
+    /// The document's bytes, where it is within the size a reader is given.
+    pub(crate) fn bytes(self) -> Result<Result<Vec<u8>, DocumentRefusal>, CallError> {
+        if self.stamp.size > MAX_DOCUMENT_BYTES {
+            return Ok(Err(DocumentRefusal::BeyondALimit));
+        }
+        let mut bytes = Vec::new();
+        self.file
+            .take(MAX_DOCUMENT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| unreadable(&error))?;
+        // The file may have grown since its size was read.
+        if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
+            return Ok(Err(DocumentRefusal::BeyondALimit));
+        }
+        Ok(Ok(bytes))
+    }
+}
 
 pub(crate) struct FolderFiles {
     root: Dir,
@@ -73,12 +141,52 @@ impl FolderFiles {
         read_text_of(&folder, file_name)
     }
 
-    /// Whether the file at `path` can be opened and begins as text does.
-    pub(crate) fn starts_as_text(&self, path: &str) -> bool {
+    /// What the file at `path` begins as. A file that cannot be opened is
+    /// neither text nor a document.
+    pub(crate) fn start_of(&self, path: &str) -> FileStart {
         let start = self
             .folder_of(path)
             .and_then(|(folder, file_name)| read_up_to(&folder, file_name, CHECKED_START_BYTES));
-        start.is_ok_and(|bytes| text_encoding::starts_as_text(&bytes))
+        match start {
+            Err(_) => FileStart::Other,
+            Ok(bytes) => match DocumentKind::of_start(&bytes) {
+                Some(kind) => FileStart::Document(kind),
+                None if text_encoding::starts_as_text(&bytes) => FileStart::Text,
+                None => FileStart::Other,
+            },
+        }
+    }
+
+    /// The file at `path`, open, where it begins as a document does.
+    pub(crate) fn document_at(&self, path: &str) -> Result<Option<OpenDocument>, CallError> {
+        let (folder, file_name) = self.folder_of(path)?;
+        let mut file = open_no_follow(&folder, file_name, OpenOptions::new().read(true))
+            .map_err(|error| unreadable(&error))?;
+        let metadata = file.metadata().map_err(|error| unreadable(&error))?;
+        if !metadata.is_file() {
+            return Err(CallError::NoSuchFile);
+        }
+        let mut start = [0_u8; DOCUMENT_START_BYTES];
+        let mut read = 0;
+        while read < start.len() {
+            match file
+                .read(&mut start[read..])
+                .map_err(|error| unreadable(&error))?
+            {
+                0 => break,
+                count => read += count,
+            }
+        }
+        let Some(kind) = DocumentKind::of_start(&start[..read]) else {
+            return Ok(None);
+        };
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| unreadable(&error))?;
+        Ok(Some(OpenDocument {
+            kind,
+            stamp: FileStamp::of(&metadata),
+            file,
+        }))
     }
 
     pub(crate) fn root(&self) -> &Dir {
@@ -238,10 +346,26 @@ fn read_text_of(folder: &Dir, file_name: &str) -> Result<String, CallError> {
     text_encoding::text_of(bytes_of(folder, file_name)?).ok_or(CallError::NotText)
 }
 
+/// A file that begins as a document is never read as text, also where its
+/// bytes would pass as text (specs/0200, FIL-15).
+fn check_is_no_document(bytes: &[u8]) -> Result<(), CallError> {
+    match DocumentKind::of_start(bytes) {
+        Some(_) => Err(CallError::IsADocument),
+        None => Ok(()),
+    }
+}
+
 /// The text of a file that may be changed, which is UTF-8 alone: a file in
 /// UTF-16 is read and never written (specs/0177, CHG-10).
 pub(crate) fn text_with_mark(folder: &Dir, file_name: &str) -> Result<String, CallError> {
-    let bytes = bytes_of(folder, file_name)?;
+    let bytes = match bytes_of(folder, file_name) {
+        Err(CallError::IsADocument) => {
+            return Err(CallError::FileNotChangeable(
+                "a document is read and not changed".to_string(),
+            ));
+        }
+        bytes => bytes?,
+    };
     if text_encoding::is_utf16_text(&bytes) {
         return Err(CallError::FileNotChangeable(
             "a file in UTF-16 is read and not changed".to_string(),
@@ -256,6 +380,7 @@ pub(crate) fn text_with_mark(folder: &Dir, file_name: &str) -> Result<String, Ca
 /// The bytes of a file within the size a connection reads.
 fn bytes_of(folder: &Dir, file_name: &str) -> Result<Vec<u8>, CallError> {
     let bytes = read_up_to(folder, file_name, MAX_FILE_BYTES + 1)?;
+    check_is_no_document(&bytes)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(CallError::FileTooLarge {
             limit: MAX_FILE_BYTES,

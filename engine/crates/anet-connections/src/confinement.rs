@@ -21,6 +21,23 @@ pub(crate) fn confine_this_process(_readable_files: &[PathBuf]) -> io::Result<()
     Ok(())
 }
 
+/// Whether this system can keep a reader process from every file and socket
+/// (specs/0200, FIL-9).
+pub(crate) const CONFINES_A_READER: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
+/// Takes every file and socket out of this process's reach, and says whether
+/// the system did so. On macOS the system has done it before the process
+/// started.
+#[cfg(target_os = "linux")]
+pub(crate) fn confine_a_reader_without_files() -> bool {
+    linux::confine_without_files()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn confine_a_reader_without_files() -> bool {
+    CONFINES_A_READER
+}
+
 /// The command that starts `executable` with no more than `readable_files`
 /// within its reach.
 #[cfg(target_os = "macos")]
@@ -78,7 +95,7 @@ pub(crate) fn command_that_reads_only(
 pub(crate) mod linux {
     use landlock::{
         ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset,
-        RulesetAttr, RulesetCreatedAttr, Scope,
+        RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope,
     };
     use seccompiler::{
         BackendError, BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition,
@@ -176,7 +193,14 @@ pub(crate) mod linux {
         refuse_calls()
     }
 
-    fn limit_files(readable_files: &[PathBuf]) -> Result<(), Box<dyn Error>> {
+    /// As [`confine_this_process`] with no file, and whether the system has
+    /// the file rules at all: a document is not read where it has none.
+    pub(crate) fn confine_without_files() -> bool {
+        matches!(limit_files(&[]), Ok(true)) && refuse_calls().is_ok()
+    }
+
+    /// Whether the system enforces the rules, or some of them.
+    fn limit_files(readable_files: &[PathBuf]) -> Result<bool, Box<dyn Error>> {
         let mut rules = Ruleset::default()
             .set_compatibility(CompatLevel::BestEffort)
             .handle_access(AccessFs::from_all(NEWEST_RULES))?
@@ -191,8 +215,8 @@ pub(crate) mod linux {
             }
             rules = rules.add_rule(PathBeneath::new(PathFd::new(file)?, AccessFs::ReadFile))?;
         }
-        rules.restrict_self()?;
-        Ok(())
+        let status = rules.restrict_self()?;
+        Ok(status.ruleset != RulesetStatus::NotEnforced)
     }
 
     pub(crate) fn refuse_calls() -> Result<(), Box<dyn Error>> {

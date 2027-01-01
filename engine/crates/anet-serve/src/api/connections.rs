@@ -9,7 +9,7 @@ use crate::connected_programs::ListedTool;
 use crate::connections::{Connections, DescribedConnection, ProgramNow, WantedSource};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
-use anet_connections::Contents;
+use anet_connections::{Contents, DocumentsState};
 use anet_trust::{ConnectedProgram, ConnectionSource, ConnectionUsers, Session, Sha256Digest};
 use axum::Json;
 use axum::extract::{ConnectInfo, Path, State};
@@ -17,7 +17,7 @@ use axum::http::HeaderMap;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -114,6 +114,34 @@ pub(super) struct ShownConnection {
     /// A new folder's files, counted once when it is connected.
     #[serde(skip_serializing_if = "Option::is_none")]
     files: Option<CountedFiles>,
+    /// How far a folder's documents were read at the last look (specs/0200,
+    /// FIL-12). Absent before the first look is over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    documents: Option<ShownDocuments>,
+}
+
+#[derive(Debug, Serialize)]
+struct ShownDocuments {
+    read: usize,
+    waiting: usize,
+    /// How many were left out, by the reason.
+    left_out: BTreeMap<&'static str, usize>,
+    all_looked_at: bool,
+}
+
+impl From<DocumentsState> for ShownDocuments {
+    fn from(state: DocumentsState) -> Self {
+        Self {
+            read: state.read,
+            waiting: state.waiting,
+            left_out: state
+                .left_out
+                .into_iter()
+                .map(|(reason, count)| (reason.as_str(), count))
+                .collect(),
+            all_looked_at: state.is_whole,
+        }
+    }
 }
 
 /// What an approval covers beside the tools.
@@ -173,6 +201,9 @@ impl From<ListedTool> for ShownTool {
 #[derive(Debug, Serialize)]
 struct CountedFiles {
     text: usize,
+    /// Files that begin as a document does, which are read ahead of any
+    /// question (specs/0200, FIL-12).
+    documents: usize,
     other: usize,
     all_counted: bool,
     /// What the ignore rules of the folder's checkout left out, which is in
@@ -213,6 +244,7 @@ impl From<DescribedConnection> for ShownConnection {
             tools: described.tools.into_iter().map(ShownTool::from).collect(),
             problem: described.problem.map(|problem| problem.to_string()),
             files: None,
+            documents: described.documents.map(ShownDocuments::from),
         }
     }
 }
@@ -276,6 +308,7 @@ pub(super) async fn set(
     let files = match contents {
         Contents::Folder(folder) => Some(CountedFiles {
             text: folder.text_files,
+            documents: folder.documents,
             other: folder.other_files,
             all_counted: folder.is_whole,
             ignored_files: folder.left_out_by_rules.files,
