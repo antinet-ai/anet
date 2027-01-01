@@ -20,10 +20,14 @@ const LICENCE_FOLDER: &str = "LICENSES";
 
 /// The texts of crates whose package holds none and whose licence asks for
 /// one, each for exactly this name and version (OPR-3).
-const KEPT_TEXTS: [(&str, &str, &[u8]); 2] = [
+const KEPT_TEXTS: [(&str, &str, &[u8]); 4] = [
+    ("alloc-stdlib", "0.3.0", ALLOC_STDLIB_LICENCE),
+    ("taffy", "0.17.0", TAFFY_LICENCE),
     ("uuid-simd", "0.8.0", NUGINE_SIMD_LICENCE),
     ("vsimd", "0.8.0", NUGINE_SIMD_LICENCE),
 ];
+const ALLOC_STDLIB_LICENCE: &[u8] = include_bytes!("../deps/alloc-stdlib-0.3.0/LICENSE");
+const TAFFY_LICENCE: &[u8] = include_bytes!("../deps/taffy-0.17.0/LICENSE");
 const NUGINE_SIMD_LICENCE: &[u8] = include_bytes!("../deps/nugine-simd-0.8.0/LICENSE");
 
 #[derive(Debug, thiserror::Error)]
