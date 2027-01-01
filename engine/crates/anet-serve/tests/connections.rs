@@ -65,6 +65,7 @@ async fn an_administrator_connects_a_folder_for_those_named_and_others_may_not()
         made["files"],
         json!({
             "text": 1,
+            "documents": 0,
             "other": 0,
             "all_counted": true,
             "ignored_files": 1,
