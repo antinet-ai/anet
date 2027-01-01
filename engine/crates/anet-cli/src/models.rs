@@ -43,6 +43,98 @@ fn fill_in_line(text_completion: &Value) -> Option<String> {
     }
 }
 
+/// The values a question that names none is answered with, and where each
+/// comes from (specs/0202, SMP-19).
+fn sampling_line(set: &Value) -> Option<String> {
+    /// Each value, and the number at which its step changes nothing.
+    const VALUES: [(&str, Option<f64>); 7] = [
+        ("temperature", None),
+        ("top_p", Some(1.0)),
+        ("top_k", Some(0.0)),
+        ("min_p", Some(0.0)),
+        ("repeat_penalty", Some(1.0)),
+        ("repeat_last_n", Some(0.0)),
+        ("presence_penalty", Some(0.0)),
+    ];
+    const WHOLE_CONTEXT: f64 = -1.0;
+    let mut by_place: Vec<(&str, Vec<String>)> = Vec::new();
+    for (name, switched_off) in VALUES {
+        let value = &set[name]["value"];
+        let number = value.as_f64()?;
+        let from = match set[name]["from"].as_str()? {
+            "site" => "set by this site",
+            "catalog" => "advised by its maker",
+            "file" => "stated in its file",
+            _ => "Antinet's own",
+        };
+        let stated = if switched_off == Some(number) {
+            format!("{name} off")
+        } else if name == "repeat_last_n" && number == WHOLE_CONTEXT {
+            format!("{name} all")
+        } else {
+            format!("{name} {value}")
+        };
+        match by_place.iter_mut().find(|(place, _)| *place == from) {
+            Some((_, values)) => values.push(stated),
+            None => by_place.push((from, vec![stated])),
+        }
+    }
+    Some(
+        by_place
+            .into_iter()
+            .map(|(place, values)| format!("{} ({place})", values.join(", ")))
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
+}
+
+/// What of the model's own sampling values is not used, and why (specs/0202,
+/// SMP-8, SMP-20 and SMP-23).
+fn sampling_left_out(sampling: &Value) -> Option<String> {
+    let names = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|name| printable(name).into_owned())
+            .collect()
+    };
+    let out_of_bounds: Vec<String> = sampling["file_values_left_out"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|left_out| {
+            let key = printable(left_out["key"].as_str()?).into_owned();
+            Some(match &left_out["held"] {
+                Value::Number(held) => format!("{key} is {held}"),
+                _ => format!("{key} is no number"),
+            })
+        })
+        .collect();
+    let mut said = Vec::new();
+    if !out_of_bounds.is_empty() {
+        said.push(format!(
+            "in its file {}, which is not used",
+            out_of_bounds.join(" and ")
+        ));
+    }
+    let keys = names(&sampling["file_keys_not_applied"]);
+    if !keys.is_empty() {
+        said.push(format!(
+            "its file states {}, which Antinet does not apply",
+            keys.join(", ")
+        ));
+    }
+    let values = names(&sampling["not_applied_by_its_runtime"]);
+    if !values.is_empty() {
+        said.push(format!(
+            "{} cannot be applied where this model runs",
+            values.join(", ")
+        ));
+    }
+    (!said.is_empty()).then(|| said.join("; "))
+}
+
 fn bytes(model: &Value, field: &str) -> u64 {
     model[field].as_u64().unwrap_or(0)
 }
@@ -230,6 +322,12 @@ fn description(model: &Value) -> String {
             }),
         ),
         ("fills in", fill_in_line(&model["text_completion"])),
+        ("answers with", sampling_line(&model["sampling"]["values"])),
+        (
+            "not thinking",
+            sampling_line(&model["sampling"]["without_thinking"]),
+        ),
+        ("left out", sampling_left_out(&model["sampling"])),
         (
             "served with",
             model["limits"]["context_tokens"].as_u64().map(|context| {
@@ -480,6 +578,65 @@ mod tests {
             "limits_when_loaded_again": { "context_tokens": 32768,
                 "max_response_tokens": 4096, "max_messages": 4096, "max_tools": 128 }
         })
+    }
+
+    fn sampling_set(temperature: f64, from: &str) -> Value {
+        let value = |value: Value, from: &str| json!({ "value": value, "from": from });
+        json!({
+            "temperature": value(json!(temperature), from),
+            "top_p": value(json!(0.95), from),
+            "top_k": value(json!(0), from),
+            "min_p": value(json!(0.0), "engine"),
+            "repeat_penalty": value(json!(1.05), "file"),
+            "repeat_last_n": value(json!(-1), "engine"),
+            "presence_penalty": value(json!(0.0), "engine")
+        })
+    }
+
+    /// specs/0202, SMP-19.
+    #[test]
+    fn show_states_each_sampling_value_and_its_place() {
+        let mut shown = model();
+        shown["sampling"] = json!({
+            "values": sampling_set(0.6, "catalog"),
+            "without_thinking": sampling_set(0.7, "site")
+        });
+        let shown = description(&shown);
+        assert!(
+            shown.contains(
+                "answers with temperature 0.6, top_p 0.95, top_k off (advised by its maker); min_p off, repeat_last_n all, presence_penalty off (Antinet's own); repeat_penalty 1.05 (stated in its file)"
+            ),
+            "{shown}"
+        );
+        assert!(
+            shown
+                .contains("not thinking temperature 0.7, top_p 0.95, top_k off (set by this site)"),
+            "{shown}"
+        );
+        assert!(!shown.contains("left out"), "{shown}");
+        assert!(!description(&model()).contains("answers with"));
+    }
+
+    /// specs/0202, SMP-8, SMP-20 and SMP-23.
+    #[test]
+    fn show_says_which_sampling_values_are_not_used() {
+        let mut shown = model();
+        shown["sampling"] = json!({
+            "values": sampling_set(0.6, "catalog"),
+            "file_values_left_out": [
+                { "key": "general.sampling.temp", "held": 50.0 },
+                { "key": "general.sampling.top_p" }
+            ],
+            "file_keys_not_applied": ["general.sampling.mirostat"],
+            "not_applied_by_its_runtime": ["min_p", "repeat_penalty"]
+        });
+        let shown = description(&shown);
+        assert!(
+            shown.contains(
+                "left out     in its file general.sampling.temp is 50.0 and general.sampling.top_p is no number, which is not used; its file states general.sampling.mirostat, which Antinet does not apply; min_p, repeat_penalty cannot be applied where this model runs"
+            ),
+            "{shown}"
+        );
     }
 
     #[test]
