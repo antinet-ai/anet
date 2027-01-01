@@ -145,6 +145,38 @@ mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
 
+    /// specs/0203, PRJ-17: a load that finds no room to judge its projector
+    /// makes it as it does to measure its model.
+    #[test]
+    fn a_load_makes_room_to_judge_its_projector() {
+        use anet_explain::errors::ProjectorError;
+        use anet_explain::measure::MeasureError;
+        let (tries, freed) = (Cell::new(0), RefCell::new(Vec::new()));
+        let loaded = load_making_room(
+            || {
+                tries.set(tries.get() + 1);
+                if tries.get() == 1 {
+                    return Err(ServeError::Load(LoadModelError::Projector(
+                        ProjectorError::NotJudged(MeasureError::NoRoom {
+                            needed_bytes: 70,
+                            reason: "full".to_string(),
+                        }),
+                    )));
+                }
+                Ok("loaded")
+            },
+            |lacking| {
+                freed.borrow_mut().push(match lacking {
+                    Lacking::Budget { bytes } => bytes,
+                    Lacking::Card => 0,
+                });
+                Ok(true)
+            },
+        );
+        assert_eq!(loaded.unwrap(), "loaded");
+        assert_eq!(*freed.borrow(), [70]);
+    }
+
     fn refusal(requested: u64, reserved: u64) -> ServeError {
         ServeError::Load(LoadModelError::Budget(BudgetError::MemoryExceeded {
             purpose: "The language model",

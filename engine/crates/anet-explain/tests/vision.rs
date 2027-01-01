@@ -218,7 +218,7 @@ async fn projectors_load_beside_their_models_and_mismatches_are_refused() {
     assert!(
         matches!(
             mismatched,
-            Err(LoadModelError::Projector(ProjectorError::Init(_)))
+            Err(LoadModelError::Projector(ProjectorError::Stored(_)))
         ),
         "{:?}",
         mismatched.err()

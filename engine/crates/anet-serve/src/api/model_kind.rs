@@ -6,6 +6,8 @@
 
 use crate::errors::ServeError;
 use anet_explain::drafter_fit::{DrafterMismatch, drafter_kind};
+use anet_explain::errors::ProjectorError;
+use anet_explain::memory::projector_formula;
 pub use anet_explain::projector_header::ProjectorHeader;
 use anet_explain::rank::RankHead;
 use anet_gguf::GgufHeader;
@@ -97,16 +99,22 @@ pub fn check_drafter_header(model: &GgufHeader, drafter: &GgufHeader) -> Result<
     }
 }
 
-/// WPM-22: whether this release's runtime can open the projector `file`.
-pub fn check_projector(file: &Path) -> Result<ProjectorHeader, ServeError> {
+/// Refuses the projector `file` where this release's runtime cannot open it
+/// beside `model` (specs/0178, WPM-22; specs/0203, PRJ-6), and answers with
+/// what it reserves. One that cannot be judged now is taken with the
+/// formula's figure, and its load judges it (PRJ-7).
+pub fn check_projector(model: &GgufHeader, file: &Path) -> Result<u64, ServeError> {
     let header = anet_gguf::read(file)
         .map_err(|error| refused(format!("the projector is not a GGUF file: {error}")))?;
-    check_projector_header(&header)
-}
-
-/// As [`check_projector`], for a projector of which only the header arrived.
-pub fn check_projector_header(header: &GgufHeader) -> Result<ProjectorHeader, ServeError> {
-    ProjectorHeader::of(header).map_err(|error| refused(error.to_string()))
+    match anet_explain::memory::projector_reservation(model, &header) {
+        Ok(bytes) => Ok(bytes),
+        Err(ProjectorError::NotJudged(reason)) => {
+            tracing::info!(%reason, "a projector is stored before it is judged");
+            let named = ProjectorHeader::of(&header).map_err(|error| refused(error.to_string()))?;
+            Ok(projector_formula(named.tensor_bytes))
+        }
+        Err(error) => Err(refused(error.to_string())),
+    }
 }
 
 fn rank_head(header: &GgufHeader) -> Result<RankHead, ServeError> {

@@ -12,19 +12,31 @@ use anet_gguf::HeaderFile;
 use anet_trust::Sha256Digest;
 
 use super::{
-    measure, ContextPair, MeasureError, MeasuredModel, MeasuredPair, Measurement, Question,
-    WeightsMemory, WeightsPlace,
+    measure, set_up_projector, ContextPair, MeasureError, MeasuredModel, MeasuredPair, Measurement,
+    ProjectorMemory, ProjectorQuestion, ProjectorRefusal, Question, WeightsMemory, WeightsPlace,
 };
 
 /// Models whose figures are kept; the one asked for longest ago goes first.
 const MOST_MODELS: usize = 256;
 /// How long a measurement that ended without an answer counts as one. A busy
 /// machine may have been the cause, so it is tried again after that.
-const FAILURE_COUNTS_FOR: Duration = Duration::from_secs(60);
+pub(super) const FAILURE_COUNTS_FOR: Duration = Duration::from_secs(60);
 
 /// Whoever answers a question that was not answered before.
 pub trait Measurer: Send + Sync {
     fn measure(&self, question: &Question) -> Result<Measurement, MeasureError>;
+
+    /// What the runtime says of a projector, or why it could not be asked
+    /// (specs/0203, PRJ-1). One that cannot ask says so, and the projector
+    /// counts as not judged.
+    fn set_up_projector(
+        &self,
+        _question: &ProjectorQuestion,
+    ) -> Result<Result<ProjectorMemory, ProjectorRefusal>, MeasureError> {
+        Err(MeasureError::Process(
+            "this measurer judges no projector".to_string(),
+        ))
+    }
 
     /// Waits until a question that was refused for want of `bytes` can be
     /// asked again, at most for `longest`, and answers whether it can.
@@ -40,6 +52,13 @@ struct InThisProcess;
 impl Measurer for InThisProcess {
     fn measure(&self, question: &Question) -> Result<Measurement, MeasureError> {
         measure(question)
+    }
+
+    fn set_up_projector(
+        &self,
+        question: &ProjectorQuestion,
+    ) -> Result<Result<ProjectorMemory, ProjectorRefusal>, MeasureError> {
+        Ok(set_up_projector(question))
     }
 }
 
@@ -65,13 +84,15 @@ pub fn measure_with(measurer: Arc<dyn Measurer>, threads: u32) {
     *METHOD.write().unwrap_or_else(PoisonError::into_inner) = Method { measurer, threads };
 }
 
+/// Who answers the questions of this process, and for how many threads.
+pub(super) fn method() -> (Arc<dyn Measurer>, u32) {
+    let method = METHOD.read().unwrap_or_else(PoisonError::into_inner);
+    (Arc::clone(&method.measurer), method.threads)
+}
+
 /// Waits as the measurer of this process does.
 pub fn wait_for_room(bytes: u64, longest: Duration) -> bool {
-    let measurer = {
-        let method = METHOD.read().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(&method.measurer)
-    };
-    measurer.wait_for_room(bytes, longest)
+    method().0.wait_for_room(bytes, longest)
 }
 
 /// Has questions answered in this process, for loads with up to `threads`
@@ -88,6 +109,10 @@ thread_local! {
 /// with [`MeasureError::NotYet`] instead of being measured.
 pub fn only_what_is_known<T>(ask: impl FnOnce() -> T) -> T {
     with_flag(&ONLY_WHAT_IS_KNOWN, ask)
+}
+
+pub(super) fn is_only_what_is_known() -> bool {
+    ONLY_WHAT_IS_KNOWN.get()
 }
 
 thread_local! {
@@ -139,12 +164,14 @@ struct ModelKey {
 
 type PlacedFiles = (Vec<([u8; 32], u64)>, WeightsPlace);
 
+/// A file by its header and its size.
+pub(super) fn digest_of(file: &HeaderFile) -> ([u8; 32], u64) {
+    let digest = file.digest(|bytes| *Sha256Digest::of_bytes(bytes).as_bytes());
+    (digest, file.file_bytes())
+}
+
 fn key_of(model: &MeasuredModel) -> PlacedFiles {
-    let digest = |file: &HeaderFile| {
-        let digest = file.digest(|bytes| *Sha256Digest::of_bytes(bytes).as_bytes());
-        (digest, file.file_bytes())
-    };
-    (model.files.iter().map(digest).collect(), model.place)
+    (model.files.iter().map(digest_of).collect(), model.place)
 }
 
 /// What was asked for in vain.
@@ -268,10 +295,7 @@ pub fn measured(
     drafter: Option<&MeasuredModel>,
     contexts: &[ContextPair],
 ) -> Result<Measurement, MeasureError> {
-    let (measurer, threads) = {
-        let method = METHOD.read().unwrap_or_else(PoisonError::into_inner);
-        (Arc::clone(&method.measurer), method.threads)
-    };
+    let (measurer, threads) = method();
     let key = ModelKey {
         model: key_of(model),
         drafter: drafter.map(key_of),
@@ -286,7 +310,7 @@ pub fn measured(
         }
         Arc::clone(&model.being_measured)
     };
-    if ONLY_WHAT_IS_KNOWN.get() {
+    if is_only_what_is_known() {
         return Err(MeasureError::NotYet);
     }
     let _measuring = being_measured

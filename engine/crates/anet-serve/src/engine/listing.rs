@@ -42,7 +42,7 @@ impl ListedBundle {
 /// What a model's figures are worked out from.
 struct ToMeasure {
     header: anet_gguf::GgufHeader,
-    companions: Companions,
+    projector: Option<anet_gguf::GgufHeader>,
     served_as: ServedAs,
 }
 
@@ -108,10 +108,10 @@ impl Lister {
             let digests = &summary.part_digests;
             Some(TextCompletionFacts::of(&header, name, digests, settings)?)
         };
-        let companions = if pooled {
-            Companions::default()
+        let projector = if pooled {
+            None
         } else {
-            companions_of(&summary).map_err(&unreadable)?
+            projector_header_of(&summary).map_err(|error| unreadable(error.into()))?
         };
         let served_as = match text_completion {
             None => ServedAs::Pooled,
@@ -151,7 +151,7 @@ impl Lister {
         };
         let to_measure = ToMeasure {
             header,
-            companions,
+            projector,
             served_as,
         };
         Ok((info, Some(to_measure)))
@@ -228,11 +228,11 @@ impl Lister {
         entry: &ListedBundle,
         ToMeasure {
             header,
-            companions,
+            projector,
             served_as,
         }: &ToMeasure,
     ) -> Result<(), anet_explain::errors::MemoryError> {
-        let companions = *companions;
+        let companions = companions_of(projector.as_ref(), header)?;
         let sized = |settings: &ServeSettings| {
             self.sized_settings(settings, header, companions, *served_as)
         };

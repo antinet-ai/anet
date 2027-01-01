@@ -112,6 +112,27 @@ impl SmallProjector {
         self
     }
 
+    /// Gives one tensor another shape, which the runtime notices only when
+    /// it plans the graph: it then ends its process.
+    pub fn with_shape(mut self, name: &str, shape: &[u64]) -> Self {
+        for (tensor, old) in &mut self.tensors {
+            if tensor == name {
+                *old = shape.to_vec();
+            }
+        }
+        self
+    }
+
+    /// Names another type and leaves the rest.
+    pub fn with_type(mut self, projector_type: &'static str) -> Self {
+        for (key, setting) in &mut self.settings {
+            if key == "clip.projector_type" {
+                *setting = Setting::Text(projector_type);
+            }
+        }
+        self
+    }
+
     pub fn tensor_bytes(&self) -> u64 {
         self.tensors
             .iter()

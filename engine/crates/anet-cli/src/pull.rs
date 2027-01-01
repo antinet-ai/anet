@@ -492,13 +492,14 @@ pub async fn import_local_store(options: &Options) -> Result<(), CliError> {
             projector: None,
             pieces: Vec::new(),
         };
+        let projector = projector_that_opens(&mut client, &model).await?;
         let imported = import_checked(
             &mut client,
             &model.blob,
             Vec::new(),
             &model.name,
             CompanionPaths {
-                projector: readable_projector(&model),
+                projector,
                 drafter: None,
             },
             source,
@@ -512,20 +513,50 @@ pub async fn import_local_store(options: &Options) -> Result<(), CliError> {
     Ok(())
 }
 
-/// WPM-22: one projector this release cannot read does not end the copy of
-/// the store.
-fn readable_projector(model: &crate::local_store::LocalModel) -> Option<PathBuf> {
-    let projector = model.projector.as_ref()?;
-    match anet_serve::api::model_kind::check_projector(projector) {
-        Ok(_) => Some(projector.clone()),
-        Err(error) => {
-            eprintln!(
-                "anet: {} is copied without its projector and answers text only: {error}",
-                model.name
-            );
-            None
-        }
+/// The model's projector where this release opens it beside the model, which
+/// the service judges by both headers before anything is copied (specs/0178,
+/// WPM-22; specs/0203, PRJ-8). One that does not open costs the model its
+/// projector and does not end the copy of the store.
+async fn projector_that_opens(
+    client: &mut Client,
+    model: &crate::local_store::LocalModel,
+) -> Result<Option<PathBuf>, CliError> {
+    let Some(projector) = &model.projector else {
+        return Ok(None);
+    };
+    if let Some(reason) = why_it_does_not_open(client, model, projector).await? {
+        eprintln!(
+            "anet: {} is copied without its projector and answers text only: {}",
+            model.name,
+            crate::screen::printable(&reason)
+        );
+        return Ok(None);
     }
+    Ok(Some(projector.clone()))
+}
+
+async fn why_it_does_not_open(
+    client: &mut Client,
+    model: &crate::local_store::LocalModel,
+    projector: &Path,
+) -> Result<Option<String>, CliError> {
+    let header = match anet_gguf::read(projector) {
+        Ok(header) => header,
+        Err(error) => return Ok(Some(format!("it is not a GGUF file: {error}"))),
+    };
+    // A model that cannot be read is refused where it is imported, with its
+    // own reason.
+    let Ok(model_header) = anet_gguf::read(&model.blob) else {
+        return Ok(None);
+    };
+    let question = ModelQuestion {
+        name: model.name.clone(),
+        files: sent_headers(&model_header),
+        projector: sent_headers(&header).pop(),
+        ..ModelQuestion::default()
+    };
+    let answer = client.judge_model(&question).await?;
+    Ok(projector::why_it_does_not_open(&answer))
 }
 
 fn local_store_root() -> Result<PathBuf, CliError> {
@@ -607,27 +638,6 @@ mod tests {
         assert_eq!(judged(not_now).unwrap(), Verdict::NotNow);
         assert!(judged(serde_json::json!({ "fits": false })).is_err());
         assert!(judged(serde_json::Value::Null).is_err());
-    }
-
-    /// WPM-22: the copy goes on without a projector this release cannot read.
-    #[test]
-    fn a_copy_leaves_out_a_projector_that_does_not_open() {
-        let folder = anet_test_support::private_temp_dir();
-        let projector = folder.path().join("projector");
-        let model = crate::local_store::LocalModel {
-            name: "m".to_string(),
-            manifest: PathBuf::from("manifest"),
-            blob: PathBuf::from("blob"),
-            sha256: "0".repeat(64),
-            size: 1,
-            projector: Some(projector.clone()),
-        };
-        for (projector_type, copied) in [("idefics3", true), ("a-later-type", false)] {
-            anet_test_support::write_projector_header(&projector, projector_type);
-            assert_eq!(readable_projector(&model).is_some(), copied);
-        }
-        std::fs::write(&projector, b"no projector").unwrap();
-        assert_eq!(readable_projector(&model), None);
     }
 
     /// WPM-17 and PFR-6: a finished download outlives a second try that

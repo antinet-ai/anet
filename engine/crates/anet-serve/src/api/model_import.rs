@@ -9,7 +9,7 @@ use super::types::{ImportResponse, ModelImportDescription};
 use super::{AppState, import_role, validate_model_name};
 use crate::board::ports::{PORTS_FILE, parse_ports};
 use crate::errors::ServeError;
-use crate::fit::{Companions, LoadSettings};
+use crate::fit::LoadSettings;
 use crate::peer::ConnectionInfo;
 use anet_trust::BundleKind;
 use anet_trust::micro_model::MICRO_DEVICE_SIGNATURE_FILE;
@@ -17,7 +17,7 @@ use anet_trust::sign::{
     BundleSpec, sign_bundle_directory_with_digests, sign_split_bundle_directory_with_digests,
 };
 use anet_trust::{DRAFTER_FILE_NAME, PROJECTOR_FILE_NAME};
-use anet_trust::{FileEntry, ModelRole, SignerKeyPair};
+use anet_trust::{ModelRole, SignerKeyPair};
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
@@ -57,22 +57,6 @@ fn is_stored_part(staged: &str, entry: &str) -> bool {
         .and_then(|rest| rest.strip_prefix("-part-"))
         .and_then(|rest| rest.strip_suffix(".gguf"))
         .is_some_and(|digits| digits.len() == 5 && digits.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
-/// What arrived beside the model's own files, as a load counts it.
-fn staged_companions(
-    staging: &std::path::Path,
-    staged: &[FileEntry],
-) -> Result<Companions, ServeError> {
-    let projector_tensor_bytes = staged
-        .iter()
-        .any(|file| file.name == PROJECTOR_FILE_NAME)
-        .then(|| crate::engine::tensor_bytes_of(&staging.join(PROJECTOR_FILE_NAME)))
-        .transpose()
-        .map_err(|error| refused(format!("{PROJECTOR_FILE_NAME} cannot be read: {error}")))?;
-    Ok(Companions {
-        projector_tensor_bytes,
-    })
 }
 
 fn refused(reason: impl Into<String>) -> ServeError {
@@ -394,6 +378,10 @@ pub(super) async fn import(
                 .iter()
                 .map(|(path, _)| path.as_path())
                 .collect::<Vec<_>>();
+            let staged_projector = staged_entries
+                .iter()
+                .any(|file| file.name == PROJECTOR_FILE_NAME)
+                .then(|| staged_directory.join(PROJECTOR_FILE_NAME));
             if let Some(pulled) = &pulled {
                 for companion in [Companion::Drafter, Companion::Projector] {
                     pull_check::check_pulled_companion(companion, pulled, &staged_entries)?;
@@ -405,7 +393,7 @@ pub(super) async fn import(
                 let header_role = pull_check::check_staged(
                     &checked,
                     pulled,
-                    staged_companions(&staged_directory, &staged_entries)?,
+                    staged_projector.as_deref(),
                     &check_settings,
                     budget_bytes,
                 )?;
@@ -437,12 +425,11 @@ pub(super) async fn import(
                     &staged_directory.join(DRAFTER_FILE_NAME),
                 )?;
             }
-            let projector = staged_directory.join(PROJECTOR_FILE_NAME);
-            if staged_entries
-                .iter()
-                .any(|file| file.name == PROJECTOR_FILE_NAME)
-            {
-                super::model_kind::check_projector(&projector)?;
+            if let (None, Some(projector)) = (&pulled, &staged_projector) {
+                super::model_kind::check_projector(
+                    &super::model_kind::read_model_header(&staged_paths)?,
+                    projector,
+                )?;
             }
             if for_board {
                 let ports_path = staged_directory.join(PORTS_FILE);

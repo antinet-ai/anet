@@ -726,8 +726,32 @@ pub enum ProjectorError {
     NoEncoder,
     #[error("The projector's path is not UTF-8, which the runtime needs to open it")]
     PathNotUtf8,
-    #[error("the runtime refused the projector beside this model: {0}")]
-    Init(#[from] anet_lm::mtmd::MtmdInitError),
+    #[error("A projector is one file")]
+    NotOneFile,
+    #[error("The projector is of the type {projector_type:?}, and this release cannot open it beside this model: {reason}")]
+    DoesNotOpen {
+        projector_type: String,
+        /// In the runtime's words.
+        reason: String,
+    },
+    /// A stored model is not loaded with a projector nobody judged
+    /// (specs/0203, PRJ-17).
+    #[error("whether the model's projector opens could not be told: {0}")]
+    NotJudged(MeasureError),
+    /// One of the above, for a model that is in the store (PRJ-9).
+    #[error("{0}. To have the model without its projector, remove it with `anet rm`, which removes every stored version of it, and then pull it with --no-projector or import it without the projector; it then answers text only")]
+    Stored(Box<ProjectorError>),
+}
+
+impl ProjectorError {
+    /// As the load of a stored model tells it. Where nothing was told of the
+    /// projector, removing the model is no advice.
+    pub(crate) fn of_a_stored_model(self) -> Self {
+        match self {
+            Self::NotJudged(_) | Self::Stored(_) => self,
+            told => Self::Stored(Box::new(told)),
+        }
+    }
 }
 
 impl MemoryError {
@@ -752,12 +776,26 @@ impl MemoryError {
 }
 
 impl LoadModelError {
+    /// As [`MemoryError::lacks_room_to_measure`], for the model or its
+    /// projector.
+    pub fn lacks_room_to_measure(&self) -> Option<u64> {
+        match self {
+            Self::Memory(error) => error.lacks_room_to_measure(),
+            Self::Projector(ProjectorError::NotJudged(MeasureError::NoRoom {
+                needed_bytes,
+                ..
+            })) => Some(*needed_bytes),
+            _ => None,
+        }
+    }
+
     /// As [`MemoryError::not_measured`], for the model or its drafter.
     pub fn not_measured(&self) -> Option<&MeasureError> {
         match self {
             Self::Memory(error) | Self::DrafterDoesNotFit(DrafterMismatch::Memory(error)) => {
                 error.not_measured()
             }
+            Self::Projector(ProjectorError::NotJudged(error)) => Some(error),
             _ => None,
         }
     }

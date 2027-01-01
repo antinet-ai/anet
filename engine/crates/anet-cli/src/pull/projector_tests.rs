@@ -76,7 +76,9 @@ fn only_a_stored_chat_model_without_a_projector_gets_one() {
         listed("explanation", &["vision"]),
         json!({ "role": "explanation" }),
     ] {
-        assert_eq!(judge_held(&stays, brought()), HeldModel::StaysAsItIs);
+        for choice in [brought(), Choice::Nothing] {
+            assert_eq!(judge_held(&stays, choice), HeldModel::HasOne);
+        }
     }
     for role in ["embedding", "reranking"] {
         let pooled = listed(role, &[]);
@@ -92,6 +94,27 @@ fn only_a_stored_chat_model_without_a_projector_gets_one() {
         judge_held(&text_only, Choice::NotBrought("why".to_string())),
         HeldModel::LacksFor("why".to_string())
     );
+}
+
+/// specs/0203, PRJ-10: only an answer that the projector does not open is
+/// told, and not one about memory or about a model that cannot be judged now.
+#[test]
+fn a_stored_projector_that_does_not_open_is_told_with_the_way_out() {
+    let answer = |companion| json!({ "model": { "fits": true }, "companion": companion });
+    let refused = answer(json!({ "fits": false, "reason": "no\u{1b} tensor", "opens": false }));
+    let told = does_not_open("m", &refused).unwrap();
+    for part in ["tensor", "`anet rm m`", "--no-projector", "text only"] {
+        assert!(told.contains(part), "{part} in {told}");
+    }
+    assert!(!told.contains('\u{1b}'));
+    for other in [
+        Value::Null,
+        json!({ "fits": true, "reason": null }),
+        json!({ "fits": false, "reason": "with it the model does not fit" }),
+        json!({ "fits": null, "reason": "no room" }),
+    ] {
+        assert_eq!(does_not_open("m", &answer(other)), None);
+    }
 }
 
 /// The header of a vision projector with one tensor of `tensor_bytes`.

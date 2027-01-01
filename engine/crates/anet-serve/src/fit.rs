@@ -13,7 +13,6 @@ use anet_explain::measure::WeightsPlace;
 use anet_explain::memory::precision::{
     CPU_BACKEND, CachePrecision, ModelKind, may_be_eight_bit, need_for_full_precision,
 };
-pub use anet_explain::memory::projector_reservation;
 use anet_explain::memory::{
     CacheChoice, ContextUse, CpuLoad, CpuWeights, GpuTraits, HeaderFacts, LoadReservation,
     ModelShape, PrecisionReason, RepackCpu, ServingContext, WeightFiles, gpu_model_reservation,
@@ -113,7 +112,8 @@ where
 /// What a model's bundle holds beside its weight files.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Companions {
-    pub projector_tensor_bytes: Option<u64>,
+    /// What the projector reserves beside the model (specs/0205).
+    pub projector_bytes: Option<u64>,
 }
 
 /// What a drafter would find beside a stored chat model (specs/0174, DRM-22
@@ -287,7 +287,7 @@ impl LoadSettings {
                 self.weight_reading.of_files(file_bytes),
             ),
             shape,
-            projector_tensor_bytes: companions.projector_tensor_bytes,
+            projector_bytes: companions.projector_bytes,
         })
     }
 
@@ -303,11 +303,8 @@ impl LoadSettings {
             return self.cpu_load(header, companions)?.reservations(servings);
         }
         let shares_host_memory = self.gpu.as_ref().is_some_and(|gpu| gpu.shares_host_memory);
-        let projector_bytes = companions
-            .projector_tensor_bytes
-            .map_or(0, projector_reservation);
         let model_bytes = gpu_model_reservation(file_bytes_of(header), shares_host_memory)
-            .saturating_add(projector_bytes);
+            .saturating_add(companions.projector_bytes.unwrap_or(0));
         Ok(plan_serving_contexts(&self.shape(header)?, servings)?
             .iter()
             .map(|context| LoadReservation::of(model_bytes, model_bytes, context))

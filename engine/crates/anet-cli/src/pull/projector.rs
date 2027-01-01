@@ -12,7 +12,7 @@ use anet_gguf::GgufHeader;
 use anet_pull::{HttpsClient, PinnedFile, PublishedProjector};
 use anet_serve::api::model_kind::{self, ProjectorHeader};
 use anet_trust::ModelRole;
-use antinet::Client;
+use antinet::{Client, ModelQuestion};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -147,8 +147,9 @@ pub(super) async fn fetch_for_new(
 /// What a pull does about the projector of a model the store holds.
 #[derive(Debug, PartialEq, Eq)]
 enum HeldModel {
-    /// It has one, or none is asked for.
+    /// None is asked for.
     StaysAsItIs,
+    HasOne,
     /// It is no chat model.
     TakesNone,
     LacksFor(String),
@@ -162,14 +163,15 @@ fn judge_held(model: &Value, choice: Choice) -> HeldModel {
     let has_one = model["media"]
         .as_array()
         .is_none_or(|media| !media.is_empty());
+    let is_for_chat = model["role"] == ModelRole::EXPLANATION;
+    if is_for_chat && has_one {
+        return HeldModel::HasOne;
+    }
     if choice == Choice::Nothing {
         return HeldModel::StaysAsItIs;
     }
-    if model["role"] != ModelRole::EXPLANATION {
+    if !is_for_chat {
         return HeldModel::TakesNone;
-    }
-    if has_one {
-        return HeldModel::StaysAsItIs;
     }
     match choice {
         Choice::Nothing => HeldModel::StaysAsItIs,
@@ -196,6 +198,7 @@ pub(super) async fn update_held(
 ) -> Result<bool, CliError> {
     let (file, has_another_name) = match judge_held(model, choice) {
         HeldModel::StaysAsItIs => return Ok(false),
+        HeldModel::HasOne => return tell_of_one_that_does_not_open(client, name).await,
         HeldModel::TakesNone => {
             say_takes_none(name, model["role"].as_str().unwrap_or("another use"));
             return Ok(false);
@@ -233,6 +236,43 @@ pub(super) async fn update_held(
     added?;
     removed?;
     Ok(true)
+}
+
+/// Whether the projector the model is stored with does not open, which is
+/// then said in place of calling the model up to date (specs/0203, PRJ-10).
+async fn tell_of_one_that_does_not_open(client: &mut Client, name: &str) -> Result<bool, CliError> {
+    if !service_takes(&client.status().await?, "headers") {
+        return Ok(false);
+    }
+    let question = ModelQuestion {
+        name: name.to_string(),
+        ..ModelQuestion::default()
+    };
+    let Some(told) = does_not_open(name, &client.judge_model(&question).await?) else {
+        return Ok(false);
+    };
+    eprintln!("anet: {told}");
+    Ok(true)
+}
+
+fn does_not_open(name: &str, answer: &Value) -> Option<String> {
+    let reason = why_it_does_not_open(answer)?;
+    Some(format!(
+        "{name} is stored with a projector that does not open, so it cannot be loaded: {}. To have it without, remove it with `anet rm {name}`, which removes every stored version of it, and then pull it with --no-projector; it then answers text only",
+        printable(&reason)
+    ))
+}
+
+/// The service's reason where it says that the projector cannot be opened
+/// beside the model; whether there is memory for it is another matter.
+pub(super) fn why_it_does_not_open(answer: &Value) -> Option<String> {
+    let companion = &answer["companion"];
+    (companion["opens"] == false).then(|| {
+        companion["reason"]
+            .as_str()
+            .unwrap_or("the service gave no reason")
+            .to_string()
+    })
 }
 
 fn say_none_is_brought(name: &str, reason: &str) {

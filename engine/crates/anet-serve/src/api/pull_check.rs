@@ -260,7 +260,7 @@ pub fn check_pieces(actual: &[Sha256Digest], source: &PullSource) -> Result<(), 
 pub fn check_staged(
     parts: &[(&Path, Sha256Digest)],
     source: &PullSource,
-    companions: Companions,
+    projector: Option<&Path>,
     settings: &LoadSettings,
     budget_bytes: u64,
 ) -> Result<ModelRole, ServeError> {
@@ -269,6 +269,11 @@ pub fn check_staged(
     let paths = parts.iter().map(|(path, _)| *path).collect::<Vec<_>>();
     let header = super::model_kind::read_model_header(&paths)?;
     let role = super::model_kind::role_of_header(&header)?;
+    let companions = Companions {
+        projector_bytes: projector
+            .map(|file| super::model_kind::check_projector(&header, file))
+            .transpose()?,
+    };
     check_fits(
         settings,
         &header,
@@ -342,7 +347,7 @@ mod tests {
         let error = check_staged(
             &[(path.as_path(), staged)],
             &source(&"0".repeat(64)),
-            Companions::default(),
+            None,
             &default_settings(),
             u64::MAX,
         )
@@ -353,7 +358,7 @@ mod tests {
         let error = check_staged(
             &[(path.as_path(), staged)],
             &source(&right),
-            Companions::default(),
+            None,
             &default_settings(),
             u64::MAX,
         )
@@ -382,36 +387,18 @@ mod tests {
             (first.as_path(), first_digest),
             (second.as_path(), second_digest),
         ];
-        let error = check_staged(
-            &staged,
-            &split,
-            Companions::default(),
-            &default_settings(),
-            u64::MAX,
-        )
-        .unwrap_err()
-        .to_string();
+        let error = check_staged(&staged, &split, None, &default_settings(), u64::MAX)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("part 2"), "{error}");
-        let error = check_staged(
-            &staged[..1],
-            &split,
-            Companions::default(),
-            &default_settings(),
-            u64::MAX,
-        )
-        .unwrap_err()
-        .to_string();
+        let error = check_staged(&staged[..1], &split, None, &default_settings(), u64::MAX)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("names 2 files"), "{error}");
         split.parts[0].sha256 = second_digest.to_string();
-        let error = check_staged(
-            &staged,
-            &split,
-            Companions::default(),
-            &default_settings(),
-            u64::MAX,
-        )
-        .unwrap_err()
-        .to_string();
+        let error = check_staged(&staged, &split, None, &default_settings(), u64::MAX)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("GGUF"), "{error}");
     }
 

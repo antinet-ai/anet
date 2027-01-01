@@ -212,13 +212,30 @@ pub struct ProjectorInfo {
 /// The name of the projector file a bundle may list beside its entry.
 pub const PROJECTOR_FILE_NAME: &str = "mmproj.gguf";
 
-fn read_projector_header(
+/// A projector the runtime has set up from its header, and what it reserves.
+struct JudgedProjector {
+    header: ProjectorHeader,
+    reserved_bytes: u64,
+}
+
+/// The bundle's projector, judged before the runtime opens it: a file that
+/// ends the runtime would end this process (specs/0203, PRJ-17).
+fn read_projector(
+    model: &anet_gguf::GgufHeader,
     files: &dyn ModelFiles,
-) -> Result<Option<ProjectorHeader>, ProjectorError> {
+) -> Result<Option<JudgedProjector>, ProjectorError> {
+    let judged = |path| {
+        let header = anet_gguf::read(path)?;
+        Ok(JudgedProjector {
+            reserved_bytes: memory::projector_reservation(model, &header)?,
+            header: ProjectorHeader::of(&header)?,
+        })
+    };
     files
         .projector()
-        .map(|projector| ProjectorHeader::of(&anet_gguf::read(projector.path)?))
+        .map(|projector| judged(projector.path))
         .transpose()
+        .map_err(ProjectorError::of_a_stored_model)
 }
 
 impl Model {
@@ -588,8 +605,7 @@ pub(crate) fn plan_cpu_load(
         weights: plan_cpu_weights(&shape, files)?,
         shape,
         has_experts: experts.is_some(),
-        projector_tensor_bytes: read_projector_header(files)?
-            .map(|projector| projector.tensor_bytes),
+        projector_bytes: read_projector(&header, files)?.map(|projector| projector.reserved_bytes),
     })
 }
 
@@ -917,15 +933,15 @@ fn plan_from_header(
     let rank_head = crate::rank::RankHead::of(header).map_err(MemoryError::Header)?;
     let weights = plan_weights(header, experts.is_some(), files, device)?;
     weights.shape.check_served()?;
-    let projector_header = read_projector_header(files)?;
-    let projector_reserved_bytes = projector_header.as_ref().map_or(0, |projector| {
-        memory::projector_reservation(projector.tensor_bytes)
-    });
+    let projector = read_projector(header, files)?;
+    let projector_reserved_bytes = projector
+        .as_ref()
+        .map_or(0, |projector| projector.reserved_bytes);
     Ok(ModelPlan {
         shape: weights.shape,
         rank_head,
         context: weights.context,
-        projector_header,
+        projector_header: projector.map(|projector| projector.header),
         device: weights.device,
         use_mmap: weights.use_mmap,
         reserved_bytes: weights
@@ -1498,7 +1514,16 @@ fn open_projector(
         .ok_or(ProjectorError::PathNotUtf8)?;
     let digest = projector_file.digest;
     let params = crate::measure::projector_parameters(n_threads);
-    let context = anet_lm::mtmd::MtmdContext::init_from_file(path, language_model, &params)?;
+    let (opened, errors) = anet_lm::errors_logged_while(|| {
+        anet_lm::mtmd::MtmdContext::init_from_file(path, language_model, &params)
+    });
+    let context = opened.map_err(|error| {
+        ProjectorError::DoesNotOpen {
+            projector_type: header.projector_type.clone(),
+            reason: errors.first().cloned().unwrap_or(error.to_string()),
+        }
+        .of_a_stored_model()
+    })?;
     let capabilities = ProjectorCapabilities {
         vision: context.support_vision(),
         audio: context.support_audio(),

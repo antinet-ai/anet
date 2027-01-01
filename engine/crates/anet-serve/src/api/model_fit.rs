@@ -12,8 +12,9 @@ use crate::engine::served_versions;
 use crate::errors::ServeError;
 use crate::fit::{Companions, DrafterLeftOut, LoadSettings, ServedAs, Unfit};
 use crate::peer::ConnectionInfo;
-use anet_explain::errors::LoadModelError;
+use anet_explain::errors::{LoadModelError, ProjectorError};
 use anet_explain::measure::MeasureError;
+use anet_explain::memory::projector_reservation;
 use anet_gguf::GgufHeader;
 use axum::Json;
 use axum::body::Body;
@@ -55,6 +56,10 @@ pub(super) struct Judgement {
     /// Why it does not, or is not judged, for a person; none for a drafter
     /// where the site would load none, whichever it is.
     reason: Option<String>,
+    /// False for a projector this release cannot open beside the model, and
+    /// left out of every other answer (specs/0203, PRJ-8 and PRJ-10).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opens: Option<bool>,
 }
 
 impl Judgement {
@@ -64,7 +69,11 @@ impl Judgement {
             Err(Unfit::Refused(reason)) => (Some(false), Some(reason)),
             Err(Unfit::NotJudgedNow(reason)) => (None, Some(reason)),
         };
-        Self { fits, reason }
+        Self {
+            fits,
+            reason,
+            opens: None,
+        }
     }
 
     fn is_refused(&self) -> bool {
@@ -154,10 +163,19 @@ pub(super) async fn judge(
     let store = Arc::clone(&state.store);
     let name = description.name;
     let answer = super::import_blocking(Some(hold), move || {
+        let mut companion = companion;
         let header = if parts.is_empty() {
             let held = served_versions(store.list(&session)?)
                 .remove(&name)
                 .ok_or_else(|| ServeError::UnknownModel(name.clone()))?;
+            // Asked of the model by its name alone, the answer tells whether
+            // the projector it is stored with opens (specs/0203, PRJ-10).
+            if let (None, Some(path)) = (&companion, &held.projector_path) {
+                let projector = anet_gguf::read(path)
+                    .map_err(|error| refused(format!("the stored projector: {error}")))?;
+                let file_bytes = projector.data_offset.saturating_add(projector.data_size);
+                companion = Some((Companion::Projector, projector, file_bytes));
+            }
             let paths: Vec<_> = held.part_paths.iter().map(AsRef::as_ref).collect();
             model_kind::read_model_header(&paths)?
         } else {
@@ -195,9 +213,9 @@ fn judge_header(
         Some((Companion::Drafter, drafter, file_bytes)) if !model.is_refused() => Some(
             judge_drafter(load, header, drafter, *file_bytes, budget_bytes),
         ),
-        Some((Companion::Projector, projector, _)) if !model.is_refused() => Some(Judgement::of(
-            check_projector(load, header, projector, budget_bytes),
-        )),
+        Some((Companion::Projector, projector, _)) if !model.is_refused() => {
+            Some(judge_projector(load, header, projector, budget_bytes))
+        }
         _ => None,
     };
     Ok(FitAnswer { model, companion })
@@ -225,6 +243,7 @@ fn judge_drafter(
         return Judgement {
             fits: Some(false),
             reason: None,
+            opens: None,
         };
     }
     let checked = model_kind::check_drafter_header(header, drafter)
@@ -254,22 +273,34 @@ fn in_mebibytes(reason: &DrafterLeftOut) -> String {
     }
 }
 
-fn check_projector(
+fn judge_projector(
     load: &LoadSettings,
     header: &GgufHeader,
     projector: &GgufHeader,
     budget_bytes: u64,
-) -> Result<(), Unfit> {
-    let projector = model_kind::check_projector_header(projector)
-        .map_err(|error| Unfit::Refused(error.to_string()))?;
-    let companions = Companions {
-        projector_tensor_bytes: Some(projector.tensor_bytes),
+) -> Judgement {
+    let reserved = match projector_reservation(header, projector) {
+        Ok(reserved) => reserved,
+        Err(error @ ProjectorError::NotJudged(_)) => {
+            return Judgement::of(Err(Unfit::NotJudgedNow(error.to_string())));
+        }
+        Err(error) => {
+            return Judgement {
+                opens: Some(false),
+                ..Judgement::of(Err(Unfit::Refused(error.to_string())))
+            };
+        }
     };
-    load.check_fit(header, companions, false, budget_bytes)
+    let companions = Companions {
+        projector_bytes: Some(reserved),
+    };
+    let checked = load
+        .check_fit(header, companions, false, budget_bytes)
         .map_err(|unfit| match unfit {
             Unfit::Refused(reason) => Unfit::Refused(format!("with it {reason}")),
             unfit => unfit,
-        })
+        });
+    Judgement::of(checked)
 }
 
 #[cfg(test)]

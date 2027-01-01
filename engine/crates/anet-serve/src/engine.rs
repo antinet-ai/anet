@@ -28,7 +28,7 @@ use anet_explain::engine_loop::{EngineCompletion, ModelEngine, RequestClass};
 use anet_explain::errors::{EmbedError, LoadModelError, RequestError};
 use anet_explain::llm::{ComputeDevice, get_model, load_unrecorded};
 use anet_explain::measure::for_a_stored_model;
-use anet_explain::memory::CacheChoice;
+use anet_explain::memory::{CacheChoice, stored_projector_reservation};
 use anet_explain::prefix_park::{ParkTag, PrefixPark};
 use anet_explain::rank::{RankRequest, RankedDocument};
 use anet_explain::sampler_config::SamplerConfig;
@@ -1235,7 +1235,8 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         let free_bytes = self.free_bytes();
         let shorter = || {
             let header = merged_header(&summary.part_paths)?;
-            let companions = companions_of(&summary)?;
+            let projector = projector_header_of(&summary)?;
+            let companions = companions_of(projector.as_ref(), &header)?;
             let context = match lacking {
                 crate::room::LacksMemory::OnTheCard => LoadSettings::least_chat_context(&header)?,
                 crate::room::LacksMemory::InTheBudget => {
@@ -1564,23 +1565,26 @@ fn card_model_info(
     Ok(card_listing(name, summary, loaded, media))
 }
 
-fn companions_of(summary: &BundleSummary) -> Result<Companions, anet_explain::errors::MemoryError> {
-    Ok(Companions {
-        projector_tensor_bytes: summary
-            .projector_path
-            .as_deref()
-            .map(tensor_bytes_of)
-            .transpose()?,
-    })
+fn projector_header_of(
+    summary: &BundleSummary,
+) -> Result<Option<anet_gguf::GgufHeader>, anet_gguf::GgufError> {
+    summary
+        .projector_path
+        .as_deref()
+        .map(|path| anet_gguf::read(path))
+        .transpose()
 }
 
-/// What the tensors of a GGUF file take, as a load counts a projector's.
-pub(crate) fn tensor_bytes_of(path: &Path) -> Result<u64, anet_gguf::GgufError> {
-    let header = anet_gguf::read(path)?;
-    Ok(header
-        .tensors
-        .iter()
-        .fold(0, |total, tensor| total.saturating_add(tensor.bytes)))
+/// What a stored `model` has beside it, as its load counts it.
+fn companions_of(
+    projector: Option<&anet_gguf::GgufHeader>,
+    model: &anet_gguf::GgufHeader,
+) -> Result<Companions, anet_explain::errors::MemoryError> {
+    Ok(Companions {
+        projector_bytes: projector
+            .map(|projector| stored_projector_reservation(model, projector))
+            .transpose()?,
+    })
 }
 
 /// What the load of an embedding model or a reranker reserves at its peak.

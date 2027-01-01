@@ -17,7 +17,7 @@ fn cpu_load(header: &anet_gguf::GgufHeader, projector: Option<u64>) -> CpuLoad {
     CpuLoad {
         has_experts: anet_gguf::experts::expert_layout(header).unwrap().is_some(),
         weights: CpuWeights::of(&shape.model_memory(), WeightFiles::InPlace),
-        projector_tensor_bytes: projector,
+        projector_bytes: projector,
         shape,
     }
 }

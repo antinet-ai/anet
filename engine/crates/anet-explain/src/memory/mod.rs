@@ -16,7 +16,10 @@ pub use estimate::{
 };
 pub use layout::{ContextLayout, Purpose, WindowCells};
 pub use precision::{CacheChoice, CachePrecision, ModelKind, PrecisionReason};
-pub use reservation::{projector_reservation, CpuLoad, CpuWeights, LoadReservation, WeightFiles};
+pub use reservation::{
+    projector_formula, projector_reservation, stored_projector_reservation, CpuLoad, CpuWeights,
+    LoadReservation, WeightFiles,
+};
 pub use serving::{
     plan_serving_context, plan_serving_contexts, ContextUse, PlannedContext, ServingContext,
 };

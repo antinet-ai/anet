@@ -14,6 +14,7 @@ pub mod scripted_engine;
 pub mod sdk;
 
 use anet_serve::{ServeConfig, Service, TaskRegistry, WorkerConfig};
+use anet_test_support::projectors::SmallProjector;
 use anet_test_support::{PERSON_PASSWORD, SignedModelSite as Site};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{Password, SecurityLog, security_log};
@@ -364,6 +365,19 @@ pub fn import_bundle(site: &Site, source: &Path, spec: &BundleSpec) -> anet_trus
         .login_person("engineer", &Password::new(PERSON_PASSWORD))
         .unwrap();
     opened.store.import(&engineer, source).unwrap()
+}
+
+/// How wide the embeddings of the site's model are, which a projector has to
+/// match.
+pub fn embedding_width(site: &Site) -> u64 {
+    let header = anet_gguf::read(&site.model_path).unwrap();
+    let described = anet_gguf::ModelDescription::of_header(&header).unwrap();
+    described.embedding_length.unwrap().into()
+}
+
+/// A small projector that opens beside the site's model.
+pub fn small_projector(site: &Site) -> SmallProjector {
+    SmallProjector::plain(embedding_width(site), 64, 2)
 }
 
 /// A private directory under the site's workspace.

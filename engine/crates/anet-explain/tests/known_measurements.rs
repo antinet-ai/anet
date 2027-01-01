@@ -4,8 +4,9 @@
 
 use anet_explain::llm::FlashAttention;
 use anet_explain::measure::{
-    measure, measure_with, measured, ContextPair, MeasureError, MeasuredModel, Measurement,
-    Measurer, Question, WeightsPlace,
+    measure, measure_with, measured, only_what_is_known, projector_beside, ContextPair,
+    MeasureError, MeasuredModel, Measurement, Measurer, ProjectorMemory, ProjectorProblem,
+    ProjectorQuestion, ProjectorRefusal, Question, WeightsPlace,
 };
 use anet_explain::memory::ContextLayout;
 use std::num::NonZeroU32;
@@ -21,6 +22,7 @@ struct Counting {
     questions: AtomicUsize,
     contexts: AtomicUsize,
     fails_with: Mutex<Option<MeasureError>>,
+    projectors: AtomicUsize,
 }
 
 impl Measurer for Counting {
@@ -33,6 +35,19 @@ impl Measurer for Counting {
             Some(error) => Err(error),
             None => measure(question),
         }
+    }
+
+    fn set_up_projector(
+        &self,
+        _: &ProjectorQuestion,
+    ) -> Result<Result<ProjectorMemory, ProjectorRefusal>, MeasureError> {
+        self.projectors.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(A_WHILE);
+        Ok(Ok(ProjectorMemory {
+            weights: 1,
+            compute: 2,
+            output: 0,
+        }))
     }
 }
 
@@ -117,4 +132,21 @@ fn a_model_is_measured_once_for_everyone_who_asks() {
     // It says nothing about the contexts that were measured.
     assert!(measured(&model(true), None, &[context(1024)]).is_ok());
     assert_eq!(counting.taken().0, 0);
+
+    // specs/0203, PRJ-17: a projector is set up once for all who ask.
+    let model = model(true).files;
+    let file = |bytes: &[u8]| anet_gguf::HeaderFile::new(bytes.to_vec(), bytes.len() as u64);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| projector_beside(&model, &file(b"one")).unwrap());
+        }
+    });
+    projector_beside(&model, &file(b"one")).unwrap();
+    assert_eq!(counting.projectors.swap(0, Ordering::SeqCst), 1);
+    let not_yet = only_what_is_known(|| projector_beside(&model, &file(b"another")));
+    assert_eq!(
+        not_yet,
+        Err(ProjectorProblem::NotJudged(MeasureError::NotYet))
+    );
+    assert_eq!(counting.projectors.load(Ordering::SeqCst), 0);
 }

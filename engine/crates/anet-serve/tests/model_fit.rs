@@ -4,9 +4,8 @@
 
 mod common;
 
-use anet_test_support::{
-    PERSON_PASSWORD, SIGNED_MODEL_NAME, SignedModelSite as Site, write_projector_header,
-};
+use anet_test_support::projectors::SmallProjector;
+use anet_test_support::{PERSON_PASSWORD, SIGNED_MODEL_NAME, SignedModelSite as Site};
 use antinet::{Client, ConnectOptions, FileHeader, ModelQuestion};
 use common::Running;
 use serde_json::{Value, json};
@@ -112,22 +111,34 @@ async fn a_companion_is_judged_beside_a_model_the_store_holds() {
         name: SIGNED_MODEL_NAME.to_string(),
         ..ModelQuestion::default()
     };
-    let folder = tempfile::tempdir().unwrap();
-    let projector = folder.path().join("mmproj.gguf");
-    write_projector_header(&projector, "gemma3");
-    let bytes = std::fs::read(&projector).unwrap();
-    let answer = judged(
-        &site,
-        &ModelQuestion {
-            projector: Some(FileHeader {
-                file_bytes: bytes.len() as u64,
-                bytes,
-            }),
-            ..stored()
-        },
-    )
-    .await;
+    let beside = |projector: SmallProjector| ModelQuestion {
+        projector: Some(FileHeader {
+            bytes: projector.header_bytes(),
+            file_bytes: projector.file_bytes(),
+        }),
+        ..stored()
+    };
+    let opens = || common::small_projector(&site);
+    let answer = judged(&site, &beside(opens())).await;
     assert_eq!(answer, json!({ "model": FITS(), "companion": FITS() }));
+
+    // specs/0203, PRJ-1: one of a type in the list that the runtime refuses.
+    let wider = SmallProjector::plain(common::embedding_width(&site) + 8, 64, 2);
+    for (refused, reason) in [
+        (opens().without_tensor("mm.0.bias"), "mm.0.bias"),
+        (wider, "mismatch between text model"),
+        (opens().with_type("a-later-type"), "a-later-type"),
+    ] {
+        let answer = judged(&site, &beside(refused)).await;
+        assert_eq!(answer["model"], FITS());
+        let companion = &answer["companion"];
+        assert_eq!(companion["fits"], false, "{answer}");
+        assert_eq!(companion["opens"], false, "{answer}");
+        assert!(
+            companion["reason"].as_str().unwrap().contains(reason),
+            "{answer}"
+        );
+    }
 
     // The model itself is a drafter the site may hold, but no faster one, so
     // the answer is a decision either way and never an error.

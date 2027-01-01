@@ -73,6 +73,10 @@ windows-sys = { version = "0.61.2", features = ["Win32_System_Diagnostics_ToolHe
 name = "full_memory"
 harness = false
 
+[[test]]
+name = "unopened_projector"
+harness = false
+
 [dev-dependencies]
 anet-npu-card = { path = "../anet-npu-card", features = ["test-support"] }
 antinet = { path = "../antinet" }

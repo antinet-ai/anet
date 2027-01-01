@@ -237,9 +237,8 @@ fn check_file(
     match companion {
         Companion::Drafter => model_kind::check_drafter(&header, &file),
         Companion::Projector => {
-            let projector = model_kind::check_projector(&file)?;
             let companions = Companions {
-                projector_tensor_bytes: Some(projector.tensor_bytes),
+                projector_bytes: Some(model_kind::check_projector(&header, &file)?),
             };
             pull_check::check_fits(load, &header, companions, false, budget_bytes)
         }

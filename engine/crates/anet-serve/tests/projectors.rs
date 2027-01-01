@@ -1,11 +1,11 @@
 //! What a pull hands to the service beside whole model files (specs/0178,
 //! WPM-12, WPM-20 to WPM-23 and WPM-25): a projector with the model or for
-//! one that is stored, and a file joined from raw pieces. No projector is
-//! loaded here, so its header is enough. Needs `TEST_MODEL`.
+//! one that is stored, and a file joined from raw pieces. Needs
+//! `TEST_MODEL`.
 
 mod common;
 
-use anet_test_support::{PERSON_PASSWORD, SignedModelSite as Site, write_projector_header};
+use anet_test_support::{PERSON_PASSWORD, SignedModelSite as Site};
 use anet_trust::Sha256Digest;
 use antinet::{
     AntinetError, Client, CompanionImport, ConnectOptions, ModelImport, ModelSource,
@@ -119,18 +119,29 @@ struct Projectors {
     _folder: tempfile::TempDir,
     known: PathBuf,
     unknown: PathBuf,
+    refused: PathBuf,
 }
 
-fn projectors() -> Projectors {
+/// One that opens beside the site's model, one of a type the list does not
+/// name, and one the runtime refuses although the list names its type.
+fn projectors(site: &Site) -> Projectors {
     let folder = anet_test_support::private_temp_dir_in(&std::env::temp_dir());
     let known = folder.path().join("known.gguf");
     let unknown = folder.path().join("unknown.gguf");
-    write_projector_header(&known, "idefics3");
-    write_projector_header(&unknown, "a-later-type");
+    let refused = folder.path().join("refused.gguf");
+    let opens = || common::small_projector(site);
+    for (path, projector) in [
+        (&known, opens()),
+        (&unknown, opens().with_type("a-later-type")),
+        (&refused, opens().without_tensor("mm.2.weight")),
+    ] {
+        std::fs::write(path, projector.whole_file()).unwrap();
+    }
     Projectors {
         _folder: folder,
         known,
         unknown,
+        refused,
     }
 }
 
@@ -140,15 +151,23 @@ fn projectors() -> Projectors {
 async fn a_pulled_projector_is_the_named_one_and_one_that_opens() {
     let site = site();
     let running = Running::start(common::config(&site, LARGE_BUDGET)).await;
-    let files = projectors();
+    let files = projectors(&site);
     let model = digest_of(&site.model_path);
     let known = digest_of(&files.known);
     let unknown = digest_of(&files.unknown);
+    let refused_digest = digest_of(&files.refused);
     let cases = [
         (Some(&files.known), None, "does not name"),
         (None, Some(&known), "none was sent"),
         (Some(&files.known), Some(&unknown), "projector's SHA-256 is"),
         (Some(&files.unknown), Some(&unknown), "a-later-type"),
+        // The list names its type, and the runtime refuses it all the same
+        // (specs/0203, PRJ-6).
+        (
+            Some(&files.refused),
+            Some(&refused_digest),
+            "unable to find tensor mm.2.weight",
+        ),
     ];
     for (sent, named, reason) in cases {
         let source = pulled(&model, named.map(String::as_str));
@@ -191,10 +210,11 @@ async fn a_pulled_projector_is_the_named_one_and_one_that_opens() {
 async fn a_stored_model_gets_a_projector_and_keeps_the_version_before() {
     let site = site();
     let running = Running::start(common::config(&site, LARGE_BUDGET)).await;
-    let files = projectors();
+    let files = projectors(&site);
     let model = digest_of(&site.model_path);
     let known = digest_of(&files.known);
     let unknown = digest_of(&files.unknown);
+    let refused_digest = digest_of(&files.refused);
     let other = "f".repeat(64);
     import(&site, None, pulled(&model, None)).await.unwrap();
     let before = listed(&site).await.unwrap();
@@ -212,6 +232,11 @@ async fn a_stored_model_gets_a_projector_and_keeps_the_version_before() {
             &files.unknown,
             pulled(&model, Some(&unknown)),
             "a-later-type",
+        ),
+        (
+            &files.refused,
+            pulled(&model, Some(&refused_digest)),
+            "unable to find tensor mm.2.weight",
         ),
     ];
     let mut names_a_drafter = pulled(&model, Some(&known));
@@ -257,7 +282,7 @@ async fn a_stored_model_gets_a_projector_and_keeps_the_version_before() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_projector_that_leaves_no_room_for_the_model_is_not_added() {
     let site = site_with_exact_limits(true);
-    let files = projectors();
+    let files = projectors(&site);
     let model = digest_of(&site.model_path);
     let known = digest_of(&files.known);
     let running = Running::start(common::config(&site, LARGE_BUDGET)).await;
@@ -359,7 +384,7 @@ async fn a_joined_model_is_checked_piece_by_piece() {
         );
     }
 
-    let files = projectors();
+    let files = projectors(&site);
     let known = digest_of(&files.known);
     let with_projector = ModelSource {
         projector: pulled("", Some(&known)).projector,

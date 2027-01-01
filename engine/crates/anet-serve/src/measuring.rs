@@ -3,17 +3,18 @@
 //! on its input, writes the answer and ends. A header the runtime does not
 //! survive costs that process and nothing else.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anet_explain::EngineBudget;
 use anet_explain::measure::{
-    MeasureError, Measurement, Measurer, Question, WeightsPlace, is_for_a_stored_model, measure,
-    wire,
+    MeasureError, Measurement, Measurer, ProjectorMemory, ProjectorQuestion, ProjectorRefusal,
+    Question, WeightsPlace, is_for_a_stored_model, measure, read_projector_answer, wire,
+    write_projector_question,
 };
 
 /// The argument by which `anet` is started for this task and no other.
@@ -117,16 +118,21 @@ impl MeasuringProcess {
         Turn(self)
     }
 
-    fn start(&self, question: &Question) -> std::io::Result<Child> {
+    /// Starts the program for `task`, which is the argument it was given for
+    /// measuring a model unless it is a projector's.
+    fn start(&self, task: Task) -> std::io::Result<Child> {
         let kept = KEPT_VARIABLES
             .iter()
             .filter_map(|name| std::env::var_os(name).map(|value| (name, value)));
         // Starting the driver of a card can take many times as long as the
         // measurement.
-        let processor_only = matches!(question.model.place, WeightsPlace::Cpu { .. })
-            .then_some(("ANET_PROCESSOR_ONLY", "1"));
+        let processor_only = (task != Task::ModelOnACard).then_some(("ANET_PROCESSOR_ONLY", "1"));
+        let arguments = self.arguments.iter().map(|argument| match task {
+            Task::Projector if argument == MEASURE_COMMAND => OsStr::new(PROJECTOR_COMMAND),
+            _ => argument.as_os_str(),
+        });
         Command::new(&self.executable)
-            .args(&self.arguments)
+            .args(arguments)
             .env_clear()
             .envs(kept)
             .envs(processor_only)
@@ -138,6 +144,15 @@ impl MeasuringProcess {
             .stderr(Stdio::piped())
             .spawn()
     }
+}
+
+/// What a process is started for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Task {
+    Model,
+    ModelOnACard,
+    /// A projector is opened on the processor wherever its model lies.
+    Projector,
 }
 
 /// One of the few processes that may run at once.
@@ -167,24 +182,79 @@ impl Drop for Running {
 
 impl Measurer for MeasuringProcess {
     fn measure(&self, question: &Question) -> Result<Measurement, MeasureError> {
+        let on_a_card = matches!(question.model.place, WeightsPlace::Gpu { .. });
+        self.in_its_turn("Measuring a model", |most_bytes| {
+            if on_a_card && is_for_a_stored_model() {
+                // The driver runs in this process already, and takes up to 20
+                // seconds to start in another one (specs/0191, MSR-8).
+                return measure(question);
+            }
+            let task = if on_a_card {
+                Task::ModelOnACard
+            } else {
+                Task::Model
+            };
+            let ask = |input: &mut ChildStdin| wire::write_question(input, question);
+            let (answer, cause) = self.run(task, ask, most_bytes)?;
+            wire::read_answer(&answer).map_err(|error| match (error, cause) {
+                // Where the system holds the process to its limit, the
+                // runtime takes that for a fault of the model.
+                (MeasureError::Refused { .. }, Some(reason)) if is_want_of_memory(&reason) => {
+                    MeasureError::HeldTooMuch(most_bytes)
+                }
+                (MeasureError::Refused { which, .. }, Some(reason)) => {
+                    MeasureError::Refused { which, reason }
+                }
+                (error, _) => error,
+            })
+        })
+    }
+
+    fn set_up_projector(
+        &self,
+        question: &ProjectorQuestion,
+    ) -> Result<Result<ProjectorMemory, ProjectorRefusal>, MeasureError> {
+        self.in_its_turn("Judging a projector", |most_bytes| {
+            let ask = |input: &mut ChildStdin| write_projector_question(input, question);
+            let (answer, _) = self.run(Task::Projector, ask, most_bytes)?;
+            match read_projector_answer(&answer).map_err(MeasureError::Ended)? {
+                Err(ProjectorRefusal::Projector(reason)) if is_want_of_memory(&reason) => {
+                    Err(MeasureError::HeldTooMuch(most_bytes))
+                }
+                answer => Ok(answer),
+            }
+        })
+    }
+
+    fn wait_for_room(&self, bytes: u64, longest: Duration) -> bool {
+        self.budget.wait_for_room(bytes, longest)
+    }
+}
+
+fn is_want_of_memory(reason: &str) -> bool {
+    reason.contains("bad_alloc")
+}
+
+impl MeasuringProcess {
+    /// Runs `ask` with the most it may hold, as one of the few at once and
+    /// with its memory out of the engine's budget (MSR-9).
+    fn in_its_turn<T>(
+        &self,
+        purpose: &'static str,
+        ask: impl FnOnce(u64) -> Result<T, MeasureError>,
+    ) -> Result<T, MeasureError> {
         let _turn = self.take_a_turn();
         let wanted_bytes = self.limits.most_bytes.min(self.budget.memory_bytes());
         // Most models take far less than the most one may hold.
         let most_bytes = wanted_bytes.min(self.budget.free_bytes().max(LEAST_BYTES));
         let _memory = self
             .budget
-            .reserve_in_passing(most_bytes, "Measuring a model", self.limits.patience)
+            .reserve_in_passing(most_bytes, purpose, self.limits.patience)
             .map_err(|refusal| MeasureError::NoRoom {
                 needed_bytes: wanted_bytes,
                 reason: refusal.to_string(),
             })?;
-        let on_a_card = matches!(question.model.place, WeightsPlace::Gpu { .. });
-        if on_a_card && is_for_a_stored_model() {
-            // The driver runs in this process already, and takes up to 20
-            // seconds to start in another one (specs/0191, MSR-8).
-            return measure(question);
-        }
-        self.run(question, most_bytes).map_err(|error| match error {
+        ask(most_bytes).map_err(|error| match error {
             // It may also have ended itself for want of memory.
             MeasureError::HeldTooMuch(_) | MeasureError::Ended(_) if most_bytes < wanted_bytes => {
                 MeasureError::NoRoom {
@@ -196,15 +266,16 @@ impl Measurer for MeasuringProcess {
         })
     }
 
-    fn wait_for_room(&self, bytes: u64, longest: Duration) -> bool {
-        self.budget.wait_for_room(bytes, longest)
-    }
-}
-
-impl MeasuringProcess {
-    fn run(&self, question: &Question, most_bytes: u64) -> Result<Measurement, MeasureError> {
+    /// What the process for `task` wrote, and the first thing it complained
+    /// of.
+    fn run(
+        &self,
+        task: Task,
+        ask: impl FnOnce(&mut ChildStdin) -> std::io::Result<()> + Send,
+        most_bytes: u64,
+    ) -> Result<(Vec<u8>, Option<String>), MeasureError> {
         let failed = |error: std::io::Error| MeasureError::Process(error.to_string());
-        let mut process = Running(self.start(question).map_err(failed)?);
+        let mut process = Running(self.start(task).map_err(failed)?);
         #[cfg(windows)]
         let _cap = crate::worker::cap::apply(&process.0, most_bytes, None, None, "anet-measure")
             .map_err(|error| MeasureError::Process(error.to_string()))?;
@@ -215,7 +286,7 @@ impl MeasuringProcess {
             // A process that ended early closes its input, and what it then
             // says or does not say is the answer.
             scope.spawn(move || {
-                let _ = wire::write_question(&mut input, question);
+                let _ = ask(&mut input);
             });
             let answer = scope.spawn(move || read_up_to(&mut output, MOST_ANSWER_BYTES));
             let complaints = scope.spawn(move || read_up_to(&mut complaints, MOST_COMPLAINT_BYTES));
@@ -234,17 +305,7 @@ impl MeasuringProcess {
                     None => status.to_string(),
                 }));
             }
-            wire::read_answer(&answer).map_err(|error| match (error, cause) {
-                // Where the system holds the process to its limit, the
-                // runtime takes that for a fault of the model.
-                (MeasureError::Refused { .. }, Some(reason)) if reason.contains("bad_alloc") => {
-                    MeasureError::HeldTooMuch(most_bytes)
-                }
-                (MeasureError::Refused { which, .. }, Some(reason)) => {
-                    MeasureError::Refused { which, reason }
-                }
-                (error, _) => error,
-            })
+            Ok((answer, cause))
         })
     }
 }
@@ -267,7 +328,11 @@ fn read_up_to(pipe: &mut impl Read, most_bytes: u64) -> Vec<u8> {
 /// terminal would act on.
 fn first_complaint(text: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(text);
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let lines = || text.lines().map(str::trim).filter(|line| !line.is_empty());
+    // What the runtime stops itself on says more than what it told before.
+    let line = lines()
+        .find(|line| line.contains("ANET_ASSERT("))
+        .or_else(|| lines().next())?;
     let said = line
         .split_once(" module=")
         .map_or(line, |(said, _)| said)
@@ -422,6 +487,10 @@ mod tests {
         assert_eq!(
             first_complaint(b"/build/a.cpp:12: ANET_ASSERT(x > 0) failed\n").unwrap(),
             "ANET_ASSERT(x > 0) failed"
+        );
+        assert_eq!(
+            first_complaint(b"loader: model name: x\n/a.c:1: ANET_ASSERT(y) failed\n").unwrap(),
+            "ANET_ASSERT(y) failed"
         );
         assert_eq!(first_complaint(b"\x1b[2Jgone\n").unwrap(), "[2Jgone");
         assert_eq!(first_complaint(b"\n \n"), None);

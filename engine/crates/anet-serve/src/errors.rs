@@ -631,9 +631,8 @@ impl ServeError {
     /// refusal for that (specs/0191, MSR-9).
     pub(crate) fn lacks_room_to_measure(&self) -> Option<u64> {
         match self {
-            Self::Estimate { error, .. } | Self::Load(LoadModelError::Memory(error)) => {
-                error.lacks_room_to_measure()
-            }
+            Self::Estimate { error, .. } => error.lacks_room_to_measure(),
+            Self::Load(error) => error.lacks_room_to_measure(),
             _ => None,
         }
     }
