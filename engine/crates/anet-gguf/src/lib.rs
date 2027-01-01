@@ -9,6 +9,7 @@
 pub mod describe;
 pub mod experts;
 mod header_file;
+pub mod sampling;
 pub mod split;
 pub mod types;
 
@@ -677,6 +678,12 @@ pub mod test_support {
     pub fn key_u32(out: &mut Vec<u8>, key: &str, value: u32) {
         string(out, key);
         out.extend_from_slice(&4u32.to_le_bytes());
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+
+    pub fn key_f32(out: &mut Vec<u8>, key: &str, value: f32) {
+        string(out, key);
+        out.extend_from_slice(&6u32.to_le_bytes());
         out.extend_from_slice(&value.to_le_bytes());
     }
 
