@@ -3,8 +3,10 @@
 //! may not link the client `anet pull` downloads with (specs/0172).
 
 mod drafters;
+mod sampling;
 
 pub use drafters::{CatalogDrafter, MachineKind};
+pub use sampling::CatalogSampling;
 
 use anet_gguf::split::split_part_name;
 use serde::Deserialize;
@@ -55,6 +57,14 @@ pub struct CatalogEntry {
     pub completion_only: bool,
     #[serde(default)]
     pub drafters: Vec<CatalogDrafter>,
+    /// The values the model's maker advises for drawing an answer's words
+    /// (specs/0202, SMP-9).
+    #[serde(default)]
+    pub sampling: Option<CatalogSampling>,
+    /// The maker's values for answers made with thinking switched off,
+    /// where the maker states others for them (SMP-10).
+    #[serde(default)]
+    pub sampling_without_thinking: Option<CatalogSampling>,
 }
 
 /// One further part of a split model in the catalog.
@@ -219,6 +229,7 @@ fn check_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
     .map_err(str::to_string)
     .and_then(|()| check_parts(entry))
     .and_then(|()| drafters::check_drafters(entry))
+    .and_then(|()| sampling::check_sampling(entry))
     .map_err(|what| CatalogError::Malformed(format!("{}:{}: {what}", entry.name, entry.tag)))
 }
 
