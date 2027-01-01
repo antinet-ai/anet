@@ -7,6 +7,9 @@ use super::*;
 use crate::shared_steps::{LogitsWanted, SharedStepContext, StepEntry};
 use anet_lm::model::AddBos;
 
+#[path = "engine_drafted_answer_tests.rs"]
+mod drafted_answers;
+
 const PROMPT: &str = "The three primary colors of light are";
 const ROLLBACK_TOKENS: u32 = 8;
 const LARGEST_LOGIT_DIFFERENCE: f32 = 1e-2;
@@ -209,67 +212,6 @@ fn lfm3_answers_drafted_by_its_drafter_equal_the_undrafted_answers() {
     assert_eq!(
         stats.decoded_tokens,
         stats.decode_turns + stats.accepted_draft_tokens,
-        "{stats:?}"
-    );
-}
-
-/// The recurrent model on the plain kernels, or `None` where it is not
-/// named. The rearranged kernels round a step of four tokens or more
-/// otherwise than shorter ones, drafts or none (specs/0192), so that there
-/// a cut cannot be told from the rounding.
-fn recurrent_model_on_plain_kernels() -> Option<Arc<crate::llm::Model>> {
-    let path = std::env::var_os("ANET_TEST_RECURRENT_MODEL")?;
-    Some(test_utils::load_model_on(
-        crate::llm::ComputeDevice::Cpu { repack: false },
-        std::path::Path::new(&path),
-        "the recurrent model",
-    ))
-}
-
-/// specs/0192 FAM-9: a model whose tokens the runtime cannot cut out, and
-/// whose state it restores by reading the tokens that stay again.
-#[test]
-fn a_recurrent_sequence_cut_back_reads_as_if_the_cut_tokens_were_never_read() {
-    let Some(model) = recurrent_model_on_plain_kernels() else {
-        return;
-    };
-    assert!(!model.shape().cuts_tokens());
-    cut_back_reads_as_if_the_cut_tokens_were_never_read(&model);
-}
-
-/// specs/0192 FAM-9: such a model drafts from its prompt, and its answers
-/// equal the undrafted ones word for word. An earlier runtime restored the
-/// state by another way, and a drafted answer was wrong (specs/0146).
-#[test]
-fn a_recurrent_models_drafted_answers_equal_its_undrafted_ones() {
-    let Some(model) = recurrent_model_on_plain_kernels() else {
-        return;
-    };
-    let engine_drafting = |max_draft_tokens| {
-        ModelEngine::start(
-            Arc::clone(&model),
-            EngineSettings {
-                max_draft_tokens,
-                ..settings(4096, 1)
-            },
-        )
-        .expect("the engine starts")
-    };
-    let text = "Pump P-12 on line 3 was inspected on Tuesday and found in good order; valve V-7 beside it was replaced.";
-    let copied_twice =
-        format!("Repeat this sentence exactly, twice, and write nothing else: {text}");
-    let prompts = std::iter::once(copied_twice.as_str()).chain(DRAFTER_PROMPTS);
-    let (undrafted, drafted) = (engine_drafting(0), engine_drafting(ROLLBACK_TOKENS));
-    for prompt in prompts {
-        let without = answered(&undrafted, request(prompt, 96), OWNER);
-        let with = answered(&drafted, request(prompt, 96), OWNER);
-        assert_eq!(with.text, without.text, "answers differ for {prompt:?}");
-    }
-    let stats = drafted.stats().blocking_recv().expect("the engine is up");
-    println!("{stats:?}");
-    assert!(stats.accepted_draft_tokens > 0, "{stats:?}");
-    assert!(
-        stats.drafted_tokens > stats.accepted_draft_tokens,
         "{stats:?}"
     );
 }
