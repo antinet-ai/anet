@@ -57,11 +57,10 @@ fn a_model_that_cannot_take_drafts_back_gets_no_drafter() {
     let plan = plan(&target, &headers().dense);
     let outcome = |shape: &ModelShape| plan.check_room(&setting(shape, |_| {}), u64::MAX, 0);
     assert_eq!(outcome(&shape), Ok(()));
-    let mut shape = shape_of(&headers().hybrid);
+    let shape = shape_of(&headers().hybrid);
     assert!(shape.takes_drafts_back());
-    shape.facts.architecture = "one that was not checked".to_string();
     assert_eq!(
-        outcome(&shape),
+        outcome(&shape.keeping_no_states()),
         Err(DrafterLeftOut::DraftsCannotBeTakenBack)
     );
 }

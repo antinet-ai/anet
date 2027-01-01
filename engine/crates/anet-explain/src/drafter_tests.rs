@@ -70,7 +70,7 @@ fn logits_after(context: &mut SharedStepContext<'_>, prompt: &[i32], next: i32) 
 }
 
 /// BDS-1: a sequence of a model with convolution layers, read 6 tokens past
-/// a prompt in one step and cut back by 4, continues as if only 2 had been
+/// a prompt and cut back by 4, continues as if only 2 had been
 /// read.
 #[test]
 fn an_lfm3_sequence_cut_back_reads_as_if_the_cut_tokens_were_never_read() {
@@ -90,14 +90,17 @@ fn cut_back_reads_as_if_the_cut_tokens_were_never_read(model: &crate::llm::Model
     let mut cut = SharedStepContext::with_rollback(model, 512, NonZeroU32::MIN, ROLLBACK_TOKENS)
         .expect("the context is made");
     assert_eq!(cut.rollback_tokens(), ROLLBACK_TOKENS);
-    let read_long: Vec<i32> = prompt.iter().chain(&extra[..6]).copied().collect();
-    cut.run_step(&[StepEntry {
-        sequence: 0,
-        first_position: 0,
-        tokens: &read_long,
-        logits: LogitsWanted::None,
-    }])
-    .expect("the long read is done");
+    // As an answer drafts: a step holds its next token and the drafts, no
+    // more than the context keeps earlier states for.
+    for (first_position, tokens) in [(0, &prompt[..]), (prompt.len(), &extra[..6])] {
+        cut.run_step(&[StepEntry {
+            sequence: 0,
+            first_position: u32::try_from(first_position).expect("a position"),
+            tokens,
+            logits: LogitsWanted::None,
+        }])
+        .expect("the tokens are read");
+    }
     cut.remove_from(0, u32::try_from(kept).expect("a position"))
         .expect("the sequence is cut back by four tokens");
     let rows = cut
@@ -210,42 +213,63 @@ fn lfm3_answers_drafted_by_its_drafter_equal_the_undrafted_answers() {
     );
 }
 
-/// BDS-10: a model with recurrent layers whose snapshots do not restore its
-/// state exactly drafts nothing, and answers as it did.
+/// The recurrent model on the plain kernels, or `None` where it is not
+/// named. The rearranged kernels round a step of four tokens or more
+/// otherwise than shorter ones, drafts or none (specs/0192), so that there
+/// a cut cannot be told from the rounding.
+fn recurrent_model_on_plain_kernels() -> Option<Arc<crate::llm::Model>> {
+    let path = std::env::var_os("ANET_TEST_RECURRENT_MODEL")?;
+    Some(test_utils::load_model_on(
+        crate::llm::ComputeDevice::Cpu { repack: false },
+        std::path::Path::new(&path),
+        "the recurrent model",
+    ))
+}
+
+/// specs/0192 FAM-9: a model whose tokens the runtime cannot cut out, and
+/// whose state it restores by reading the tokens that stay again.
 #[test]
-fn a_recurrent_model_whose_rollback_is_not_exact_drafts_nothing() {
-    if std::env::var_os("ANET_TEST_RECURRENT_MODEL").is_none() {
+fn a_recurrent_sequence_cut_back_reads_as_if_the_cut_tokens_were_never_read() {
+    let Some(model) = recurrent_model_on_plain_kernels() else {
         return;
-    }
+    };
+    assert!(!model.shape().cuts_tokens());
+    cut_back_reads_as_if_the_cut_tokens_were_never_read(&model);
+}
+
+/// specs/0192 FAM-9: such a model drafts from its prompt, and its answers
+/// equal the undrafted ones word for word. An earlier runtime restored the
+/// state by another way, and a drafted answer was wrong (specs/0146).
+#[test]
+fn a_recurrent_models_drafted_answers_equal_its_undrafted_ones() {
+    let Some(model) = recurrent_model_on_plain_kernels() else {
+        return;
+    };
+    let engine_drafting = |max_draft_tokens| {
+        ModelEngine::start(
+            Arc::clone(&model),
+            EngineSettings {
+                max_draft_tokens,
+                ..settings(4096, 1)
+            },
+        )
+        .expect("the engine starts")
+    };
     let text = "Pump P-12 on line 3 was inspected on Tuesday and found in good order; valve V-7 beside it was replaced.";
-    let copy = request(
-        &format!("Repeat this sentence exactly, twice, and write nothing else: {text}"),
-        96,
+    let copied_twice =
+        format!("Repeat this sentence exactly, twice, and write nothing else: {text}");
+    let prompts = std::iter::once(copied_twice.as_str()).chain(DRAFTER_PROMPTS);
+    let (undrafted, drafted) = (engine_drafting(0), engine_drafting(ROLLBACK_TOKENS));
+    for prompt in prompts {
+        let without = answered(&undrafted, request(prompt, 96), OWNER);
+        let with = answered(&drafted, request(prompt, 96), OWNER);
+        assert_eq!(with.text, without.text, "answers differ for {prompt:?}");
+    }
+    let stats = drafted.stats().blocking_recv().expect("the engine is up");
+    println!("{stats:?}");
+    assert!(stats.accepted_draft_tokens > 0, "{stats:?}");
+    assert!(
+        stats.drafted_tokens > stats.accepted_draft_tokens,
+        "{stats:?}"
     );
-    let undrafted = ModelEngine::start(
-        test_utils::load_test_recurrent_model(),
-        EngineSettings {
-            max_draft_tokens: 0,
-            ..settings(4096, 1)
-        },
-    )
-    .expect("the undrafted engine starts");
-    let asked_to_draft = ModelEngine::start(
-        test_utils::load_test_recurrent_model(),
-        EngineSettings {
-            max_draft_tokens: ROLLBACK_TOKENS,
-            ..settings(4096, 1)
-        },
-    )
-    .expect("the engine asked to draft starts");
-
-    let without = answered(&undrafted, copy.clone(), OWNER);
-    let with = answered(&asked_to_draft, copy, OWNER);
-
-    let stats = asked_to_draft
-        .stats()
-        .blocking_recv()
-        .expect("the engine is up");
-    assert_eq!(stats.drafted_tokens, 0, "{stats:?}");
-    assert_eq!(with.text, without.text);
 }

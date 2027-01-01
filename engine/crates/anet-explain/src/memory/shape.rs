@@ -221,6 +221,13 @@ impl ModelShape {
         !self.cuts_tokens() && RESTORES_ITS_STATE_EXACTLY.contains(&self.kept_states())
     }
 
+    /// The same model in a runtime that keeps no earlier states for it.
+    #[cfg(test)]
+    pub(crate) fn keeping_no_states(mut self) -> Self {
+        self.probe.kept_states = KeptStates::None;
+        self
+    }
+
     /// Whether drafted tokens it read can be taken back.
     pub(crate) fn takes_drafts_back(&self) -> bool {
         self.cuts_tokens() || self.recurrent_rollback_is_exact()

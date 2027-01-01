@@ -1200,15 +1200,15 @@ mod tests {
 
     #[test]
     fn a_model_whose_memory_cannot_be_cut_drafts_nothing() {
-        assert_eq!(draft_limit(false, 0, 8), 8);
-        assert_eq!(draft_limit(false, 0, 0), 0);
-        assert_eq!(draft_limit(true, 0, 8), 0);
+        assert_eq!(draft_limit(true, 0, 8), 8);
+        assert_eq!(draft_limit(true, 0, 0), 0);
+        assert_eq!(draft_limit(false, 0, 8), 0);
     }
 
     #[test]
     fn a_recurrent_model_drafts_as_far_as_its_snapshots_reach() {
-        assert_eq!(draft_limit(true, 8, 8), 8);
-        assert_eq!(draft_limit(true, 4, 8), 4);
-        assert_eq!(draft_limit(true, 8, 0), 0);
+        assert_eq!(draft_limit(false, 8, 8), 8);
+        assert_eq!(draft_limit(false, 4, 8), 4);
+        assert_eq!(draft_limit(false, 8, 0), 0);
     }
 }
