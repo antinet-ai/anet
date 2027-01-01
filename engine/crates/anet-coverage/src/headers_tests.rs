@@ -72,7 +72,7 @@ fn a_model_the_runtime_does_not_know_is_recorded_with_its_reason() {
         ],
     );
     let model = listed_as("Unknown 1B", folder.path());
-    let record = record_of(&model, local_headers(folder.path()), &Here, 2);
+    let (record, _) = record_of(&model, local_headers(folder.path()), &Here, 2);
     assert_eq!(record.architecture.as_deref(), Some("no-such-layout"));
     assert_eq!(record.not_read, None);
     assert_eq!(record.files.len(), 1);
@@ -86,7 +86,7 @@ fn a_model_the_runtime_does_not_know_is_recorded_with_its_reason() {
     assert!(
         row.contains(
             "| Unknown 1B | `no-such-layout` | 1 | 0.0 GB | 0.0 MB | refused: unknown model \
-             architecture: 'no-such-layout' |  |  | takes it |"
+             architecture: 'no-such-layout' |  |  | refuses it for the runtime's reason |"
         ),
         "{row}"
     );
@@ -96,7 +96,7 @@ fn a_model_the_runtime_does_not_know_is_recorded_with_its_reason() {
 fn a_place_without_a_model_is_recorded_as_not_read() {
     let folder = private_temp_dir_in(&std::env::temp_dir());
     let model = listed_as("Nothing", folder.path());
-    let record = record_of(&model, local_headers(folder.path()), &Here, 2);
+    let (record, _) = record_of(&model, local_headers(folder.path()), &Here, 2);
     assert!(record.runtime.is_none());
     let reason = record.not_read.as_deref().expect("a reason");
     assert!(reason.ends_with("holds no .gguf file"), "{reason}");
@@ -110,4 +110,44 @@ fn a_record_is_filed_under_its_label() {
         "qwen4-35b-a3b-2-parts"
     );
     assert_eq!(file_stem("GLM-5.3 Flash"), "glm-5.3-flash");
+}
+
+/// What was read is kept as files that read the same again, with nothing
+/// behind the header.
+#[test]
+fn kept_headers_read_again_as_the_files_they_came_from() {
+    let folder = private_temp_dir_in(&std::env::temp_dir());
+    let source = folder.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    write_gguf_header(&source.join("model.gguf"), "no-such-layout", &[("a.b", 1)]);
+    let read = local_headers(&source).unwrap();
+    let kept = folder.path().join("kept");
+    let reference = keep_headers(&kept, &read).unwrap();
+    let place = reference
+        .strip_prefix(LOCAL_PREFIX)
+        .expect("a local reference");
+    let again = local_headers(Path::new(place)).unwrap();
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].0, "00000-model.gguf");
+    assert_eq!(again[0].1.metadata, read[0].1.metadata);
+    assert_eq!(
+        again[0].1.files[0].file_bytes(),
+        read[0].1.files[0].file_bytes()
+    );
+}
+
+#[test]
+fn a_models_template_is_written_beside_its_record() {
+    let folder = private_temp_dir_in(&std::env::temp_dir());
+    write_gguf_header(&folder.path().join("model.gguf"), "no-such-layout", &[]);
+    let (_, mut header) = local_headers(folder.path()).unwrap().remove(0);
+    write_template(folder.path(), "plain", &header).unwrap();
+    assert!(!folder.path().join(TEMPLATES_FOLDER).exists());
+    header.metadata.insert(
+        CHAT_TEMPLATE_KEY.to_string(),
+        anet_gguf::MetadataValue::String("{{ messages }}".to_string()),
+    );
+    write_template(folder.path(), "plain", &header).unwrap();
+    let written = folder.path().join(TEMPLATES_FOLDER).join("plain.jinja");
+    assert_eq!(std::fs::read_to_string(written).unwrap(), "{{ messages }}");
 }

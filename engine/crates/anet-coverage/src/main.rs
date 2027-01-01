@@ -42,7 +42,7 @@ const USAGE: &str = "usage:
   anet-coverage cache-precision <gguf file> --texts <directory> --out <results directory> [--part divergence|check|settings|retrieval|code|reasoning|speed] [--depth <tokens>] [--four-bits] [--added-items] [--threads <n>] [--device cpu|gpu] [--stores <directory>]
   anet-coverage cache-precision verdict <results directory>
   anet-coverage speed <gguf file or directory>... --out <results directory> [--threads <n>] [--no-repack]
-  anet-coverage headers <list file> --anet <anet program> --out <results directory> [--threads <n>]
+  anet-coverage headers <list file> --anet <anet program> --out <results directory> [--threads <n>] [--pause <seconds>] [--keep-headers <directory>]
 
 Each GGUF file is signed, imported, verified and loaded through the chat
 runtime's own path, checked, and recorded as <results directory>/<file stem>.json;
@@ -53,7 +53,10 @@ headers reads a list of `label | reference` lines, where a reference is what
 `anet pull` takes (hf.co/<owner>/<repository>[:<label>]) or file:<a .gguf file
 or a folder of a model's parts>. It reads the headers of each model's files and
 no weight, has <anet program> set the model up from them in a process of its
-own, and records whether it could, with the reason where it could not.";
+own, and records whether it could, with the reason where it could not. Each
+model's chat template is written to templates/ in the results. --keep-headers
+keeps what was read, in files of the full size with nothing behind the header,
+and writes a list that reads them again without the hub.";
 
 const FLOOR_THREADS: u32 = 4;
 const DEFAULT_CONTEXT: u32 = 2048;

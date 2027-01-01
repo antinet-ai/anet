@@ -16,12 +16,11 @@ use anet_explain::memory::{ContextLayout, HeaderFacts};
 use anet_gguf::GgufHeader;
 use anet_pull::{HttpsClient, ModelReference};
 use anet_serve::measuring::{MEASURE_COMMAND, MeasuringProcess};
-use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The contexts whose memory is recorded, each no longer than the model
 /// was trained for.
@@ -32,12 +31,28 @@ const BUDGET_BYTES: u64 = 2 << 30;
 const RUN_FILE: &str = "run.json";
 const TABLE_FILE: &str = "results.md";
 const LOCAL_PREFIX: &str = "file:";
+/// The folder of a run's results that holds each model's chat template.
+const TEMPLATES_FOLDER: &str = "templates";
+const CHAT_TEMPLATE_KEY: &str = "tokenizer.chat_template";
+/// The list of the kept headers, which a later run reads instead of the hub.
+const KEPT_LIST: &str = "kept.list";
+
+#[path = "headers_record.rs"]
+mod record;
+
+use record::{ContextRecord, FileRecord, HeaderRecord, RunRecord, RuntimeAnswer, file_stem, table};
 
 struct Options {
     list: PathBuf,
     anet: PathBuf,
     out: PathBuf,
     threads: u32,
+    /// Between two models that are read from the hub, which refuses an
+    /// address that asks too often.
+    pause: Duration,
+    /// Where the headers that were read are kept, each in a file of its
+    /// model's full size with nothing behind the header.
+    keep: Option<PathBuf>,
 }
 
 /// One line of the list: what the record calls the model, and where its
@@ -48,67 +63,11 @@ struct Listed {
     reference: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct FileRecord {
-    name: String,
-    file_bytes: u64,
-    /// What was read of it: everything before its weights.
-    header_bytes: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ContextRecord {
-    tokens: u32,
-    cache_bytes: u64,
-    state_bytes: u64,
-    compute_bytes: u64,
-}
-
-/// What the runtime made of the headers.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-enum RuntimeAnswer {
-    SetUp {
-        weights_bytes: u64,
-        contexts: Vec<ContextRecord>,
-    },
-    /// The runtime's own reason.
-    Refused { reason: String },
-    /// The measuring process gave no answer, which refuses the model too
-    /// (FAM-18).
-    NoAnswer { reason: String },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct HeaderRecord {
-    label: String,
-    reference: String,
-    files: Vec<FileRecord>,
-    architecture: Option<String>,
-    /// Why the headers could not be read, where they could not.
-    not_read: Option<String>,
-    runtime: Option<RuntimeAnswer>,
-    /// Why anet refuses the model before the runtime is asked, where it
-    /// does.
-    anet_refuses: Option<String>,
-    seconds: f64,
-}
-
-/// What every record of one run shares.
-#[derive(Debug, Serialize, Deserialize)]
-struct RunRecord {
-    recorded_at: String,
-    engine_commit: String,
-    /// Together with the commit it fixes the runtime's source.
-    runtime: String,
-    os: String,
-    architecture: String,
-    threads: u32,
-}
-
 fn parse(arguments: &[String]) -> Result<Options, CoverageError> {
     let usage = |what: &str| CoverageError::Usage(what.to_string());
     let (mut list, mut anet, mut out, mut threads) = (None, None, None, DEFAULT_THREADS);
+    let mut pause = Duration::ZERO;
+    let mut keep = None;
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
         let mut value = |name: &str| {
@@ -126,6 +85,13 @@ fn parse(arguments: &[String]) -> Result<Options, CoverageError> {
                     .filter(|threads| *threads > 0)
                     .ok_or_else(|| usage("--threads takes a number above 0"))?;
             }
+            "--keep-headers" => keep = Some(PathBuf::from(value("--keep-headers")?)),
+            "--pause" => {
+                pause = value("--pause")?
+                    .parse()
+                    .map(Duration::from_secs)
+                    .map_err(|_| usage("--pause takes a number of seconds"))?;
+            }
             other if other.starts_with("--") => {
                 return Err(usage(&format!("unknown option {other}")));
             }
@@ -138,6 +104,8 @@ fn parse(arguments: &[String]) -> Result<Options, CoverageError> {
         anet: anet.ok_or_else(|| usage("headers needs --anet <anet program>"))?,
         out: out.ok_or_else(|| usage("headers needs --out <results directory>"))?,
         threads,
+        pause,
+        keep,
     })
 }
 
@@ -220,6 +188,45 @@ async fn published_headers(client: &HttpsClient, reference: &str) -> Result<Read
         .collect())
 }
 
+/// Keeps what was read of each file of a model in `folder`, as a file of
+/// the full size whose weights are a hole, and answers with the reference
+/// that reads them again.
+fn keep_headers(folder: &Path, headers: &ReadHeaders) -> Result<String, CoverageError> {
+    std::fs::create_dir_all(folder).map_err(io_error("create", folder))?;
+    for (index, (name, header)) in headers.iter().enumerate() {
+        let [file] = header.files.as_slice() else {
+            return Err(site_error(
+                "keep the headers",
+                format!("{name} was not read from one file"),
+            ));
+        };
+        let base = Path::new(name)
+            .file_name()
+            .map(|base| base.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        // The parts are read again in the order of their names.
+        let path = folder.join(format!("{index:05}-{base}"));
+        std::fs::write(&path, file.bytes()).map_err(io_error("write", &path))?;
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|kept| kept.set_len(file.file_bytes()))
+            .map_err(io_error("size", &path))?;
+    }
+    Ok(format!("{LOCAL_PREFIX}{}", folder.display()))
+}
+
+/// Writes the model's chat template where its header holds one.
+fn write_template(out: &Path, stem: &str, header: &GgufHeader) -> Result<(), CoverageError> {
+    let Ok(Some(template)) = header.string(CHAT_TEMPLATE_KEY) else {
+        return Ok(());
+    };
+    let folder = out.join(TEMPLATES_FOLDER);
+    std::fs::create_dir_all(&folder).map_err(io_error("create", &folder))?;
+    let path = folder.join(format!("{stem}.jinja"));
+    std::fs::write(&path, template).map_err(io_error("write", &path))
+}
+
 fn file_records(headers: &ReadHeaders) -> Vec<FileRecord> {
     headers
         .iter()
@@ -285,12 +292,13 @@ fn anet_refusal(header: &GgufHeader) -> Option<String> {
         .map(|error| error.to_string())
 }
 
+/// The record of a model, and its whole header where it could be read.
 fn record_of(
     listed: &Listed,
     read: Result<ReadHeaders, String>,
     measurer: &dyn Measurer,
     threads: u32,
-) -> HeaderRecord {
+) -> (HeaderRecord, Option<GgufHeader>) {
     let started = Instant::now();
     let mut record = HeaderRecord {
         label: listed.label.clone(),
@@ -307,8 +315,11 @@ fn record_of(
         let parts = headers.into_iter().map(|(_, header)| header).collect();
         anet_gguf::split::merge_split_parts(parts).map_err(|error| error.to_string())
     });
-    match merged {
-        Err(reason) => record.not_read = Some(reason),
+    let header = match merged {
+        Err(reason) => {
+            record.not_read = Some(reason);
+            None
+        }
         Ok(header) => {
             record.architecture = header
                 .string("general.architecture")
@@ -317,104 +328,11 @@ fn record_of(
                 .map(str::to_string);
             record.runtime = Some(runtime_answer(measurer, &header, threads));
             record.anet_refuses = anet_refusal(&header);
+            Some(header)
         }
-    }
+    };
     record.seconds = started.elapsed().as_secs_f64();
-    record
-}
-
-fn gigabytes(bytes: u64) -> String {
-    format!("{:.1} GB", bytes as f64 / 1e9)
-}
-
-fn mebibytes(bytes: u64) -> String {
-    format!("{} MiB", bytes.div_ceil(1 << 20))
-}
-
-/// The table of a run, one row for each model in the order of the list.
-fn table(run: &RunRecord, records: &[HeaderRecord]) -> String {
-    let mut text = format!(
-        "# Published models set up from their headers\n\n\
-         Recorded {} with the engine at `{}` ({}), on {} {}, processor only, {} threads. \
-         Only the headers were read. The cache is that of one chat, with the window only \
-         where a model has one.\n\n\
-         | Model | Architecture | Files | Published | Read | Runtime | Weights | Cache | anet |\n\
-         |---|---|---|---|---|---|---|---|---|\n",
-        run.recorded_at, run.engine_commit, run.runtime, run.os, run.architecture, run.threads
-    );
-    for record in records {
-        let published: u64 = record.files.iter().map(|file| file.file_bytes).sum();
-        let read: u64 = record.files.iter().map(|file| file.header_bytes).sum();
-        let (runtime, weights, cache) = match (&record.not_read, &record.runtime) {
-            (Some(reason), _) => (format!("not read: {reason}"), String::new(), String::new()),
-            (
-                None,
-                Some(RuntimeAnswer::SetUp {
-                    weights_bytes,
-                    contexts,
-                }),
-            ) => (
-                "sets it up".to_string(),
-                gigabytes(*weights_bytes),
-                contexts
-                    .iter()
-                    .map(|context| {
-                        format!(
-                            "{} at {}",
-                            mebibytes(context.cache_bytes + context.state_bytes),
-                            context.tokens
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ),
-            (None, Some(RuntimeAnswer::Refused { reason })) => {
-                (format!("refused: {reason}"), String::new(), String::new())
-            }
-            (None, Some(RuntimeAnswer::NoAnswer { reason })) => {
-                (format!("no answer: {reason}"), String::new(), String::new())
-            }
-            (None, None) => (String::new(), String::new(), String::new()),
-        };
-        let anet = match &record.anet_refuses {
-            Some(reason) => format!("refuses: {reason}"),
-            None if record.not_read.is_some() => String::new(),
-            None => "takes it".to_string(),
-        };
-        // A reason may hold the character that ends a cell.
-        let cell = |text: &str| text.replace('|', "/");
-        let _ = writeln!(
-            text,
-            "| {} | {} | {} | {} | {:.1} MB | {} | {} | {} | {} |",
-            cell(&record.label),
-            record
-                .architecture
-                .as_deref()
-                .map_or(String::new(), |name| format!("`{}`", cell(name))),
-            record.files.len(),
-            gigabytes(published),
-            read as f64 / 1e6,
-            cell(&runtime),
-            weights,
-            cache,
-            cell(&anet),
-        );
-    }
-    text
-}
-
-/// A name for a record's file that holds nothing but letters, digits and
-/// dashes.
-fn file_stem(label: &str) -> String {
-    let mut stem = String::new();
-    for letter in label.chars() {
-        if letter.is_ascii_alphanumeric() || letter == '.' {
-            stem.push(letter.to_ascii_lowercase());
-        } else if !stem.ends_with('-') {
-            stem.push('-');
-        }
-    }
-    stem.trim_matches('-').to_string()
+    (record, header)
 }
 
 pub(crate) fn run(arguments: &[String]) -> Result<bool, CoverageError> {
@@ -430,11 +348,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<bool, CoverageError> {
         .anet
         .canonicalize()
         .map_err(io_error("find", &options.anet))?;
-    let measurer = MeasuringProcess::new(
-        anet,
-        vec![MEASURE_COMMAND.into()],
-        Arc::clone(&budget),
-    );
+    let measurer = MeasuringProcess::new(anet, vec![MEASURE_COMMAND.into()], Arc::clone(&budget));
     let run = RunRecord {
         recorded_at: chrono::Utc::now().to_rfc3339(),
         engine_commit: engine_commit()?,
@@ -449,8 +363,10 @@ pub(crate) fn run(arguments: &[String]) -> Result<bool, CoverageError> {
         .map_err(|error| site_error("the runtime that reads the hub", error))?;
     let mut client = None;
     let mut records = Vec::with_capacity(listed.len());
+    let mut kept_list = String::new();
     for model in &listed {
         eprintln!("anet-coverage: {}", model.label);
+        let stem = file_stem(&model.label);
         let read = match model.reference.strip_prefix(LOCAL_PREFIX) {
             Some(place) => local_headers(Path::new(place)),
             None => {
@@ -461,16 +377,28 @@ pub(crate) fn run(arguments: &[String]) -> Result<bool, CoverageError> {
                     );
                 }
                 let client = client.as_ref().expect("made above");
-                reading.block_on(published_headers(client, &model.reference))
+                let read = reading.block_on(published_headers(client, &model.reference));
+                std::thread::sleep(options.pause);
+                read
             }
         };
-        let record = record_of(model, read, &measurer, options.threads);
-        let path = options
-            .out
-            .join(format!("{}.json", file_stem(&model.label)));
+        let is_from_the_hub = !model.reference.starts_with(LOCAL_PREFIX);
+        if let (Some(keep), Ok(headers), true) = (&options.keep, &read, is_from_the_hub) {
+            let reference = keep_headers(&keep.join(&stem), headers)?;
+            let _ = writeln!(kept_list, "{} | {reference}", model.label);
+        }
+        let (record, header) = record_of(model, read, &measurer, options.threads);
+        if let Some(header) = &header {
+            write_template(&options.out, &stem, header)?;
+        }
+        let path = options.out.join(format!("{stem}.json"));
         std::fs::write(&path, serde_json::to_vec_pretty(&record)?)
             .map_err(io_error("write", &path))?;
         records.push(record);
+    }
+    if let Some(keep) = &options.keep {
+        let path = keep.join(KEPT_LIST);
+        std::fs::write(&path, kept_list).map_err(io_error("write", &path))?;
     }
     let run_path = options.out.join(RUN_FILE);
     std::fs::write(&run_path, serde_json::to_vec_pretty(&run)?)
