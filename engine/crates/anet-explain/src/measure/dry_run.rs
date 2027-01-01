@@ -48,6 +48,7 @@ pub fn measure(question: &Question) -> Result<Measurement, MeasureError> {
         return Err(MeasureError::NoContext);
     }
     let model = without_weights(&question.model, Which::Model)?;
+    check_answers_word_by_word(&model)?;
     let drafter = question
         .drafter
         .as_ref()
@@ -116,6 +117,30 @@ fn without_weights(model: &MeasuredModel, which: Which) -> Result<LmModel, Measu
         }
     }
     .map_err(refused)
+}
+
+/// Refuses a model the runtime sets up and the engine cannot answer with:
+/// it hands a model a text and takes one token after another from it, which
+/// for these ends the process or gives words that only look like an answer
+/// (found with the small models of specs/0192, FAM-7).
+fn check_answers_word_by_word(model: &LmModel) -> Result<(), MeasureError> {
+    let runtime_model = model.as_ptr();
+    // SAFETY: the model is alive, and the calls only read it.
+    let (encodes, decodes, is_diffusion) = unsafe {
+        (
+            runtime::lm_model_has_encoder(runtime_model),
+            runtime::lm_model_has_decoder(runtime_model),
+            runtime::lm_model_is_diffusion(runtime_model),
+        )
+    };
+    let reason = if encodes && decodes {
+        "it reads a text with an encoder of its own before it writes, which anet does not do"
+    } else if is_diffusion {
+        "it writes its whole answer at once by diffusion, which anet does not do"
+    } else {
+        return Ok(());
+    };
+    Err(refused(Which::Model)(reason.to_string()))
 }
 
 /// One pair as it stood while both contexts were open.
