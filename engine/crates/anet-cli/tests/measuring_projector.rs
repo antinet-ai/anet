@@ -3,16 +3,22 @@
 //! one `TEST_MODEL` names, and the projectors are small ones made for its
 //! width.
 
+use anet_explain::EngineBudget;
 use anet_explain::measure::{
-    ProjectorQuestion, ProjectorRefusal, read_projector_answer, set_up_projector,
-    write_projector_question,
+    MeasureError, Measurer, ProjectorQuestion, ProjectorRefusal, read_projector_answer,
+    set_up_projector, write_projector_question,
 };
 use anet_gguf::HeaderFile;
-use anet_serve::measuring::PROJECTOR_COMMAND;
+use anet_serve::measuring::{
+    MEASURE_COMMAND, MeasuringLimits, MeasuringProcess, PROJECTOR_COMMAND,
+};
 use anet_test_support::projectors::SmallProjector;
 use std::io::Write;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
 
 /// The test model's headers and the width of its embeddings.
 fn test_model() -> (Vec<HeaderFile>, u64) {
@@ -107,4 +113,55 @@ fn what_is_no_question_ends_the_process_without_an_answer() {
     let output = process.wait_with_output().unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
+}
+
+/// specs/0203, PRJ-2 and PRJ-4: what a run is not given the time or the
+/// memory for is no refusal of the projector.
+#[test]
+fn a_projector_is_judged_under_the_limits_of_a_measurement() {
+    const BUDGET_BYTES: u64 = 2 << 30;
+    let (_, width) = test_model();
+    let question = question(&SmallProjector::plain(width, 64, 4));
+    let budget = EngineBudget::new(BUDGET_BYTES, NonZeroU32::MIN).unwrap();
+    let process = |limits| {
+        MeasuringProcess::new(
+            PathBuf::from(env!("CARGO_BIN_EXE_anet")),
+            vec![MEASURE_COMMAND.into()],
+            Arc::clone(&budget),
+        )
+        .with_limits(limits)
+    };
+    let limits = MeasuringLimits::default();
+    let judged = process(limits).set_up_projector(&question).unwrap();
+    assert!(judged.is_ok(), "{judged:?}");
+
+    let no_time = MeasuringLimits {
+        longest_run: Duration::ZERO,
+        ..limits
+    };
+    assert_eq!(
+        process(no_time).set_up_projector(&question),
+        Err(MeasureError::TookTooLong(0))
+    );
+    let little_memory = MeasuringLimits {
+        most_bytes: 1 << 20,
+        ..limits
+    };
+    assert_eq!(
+        process(little_memory).set_up_projector(&question),
+        Err(MeasureError::HeldTooMuch(1 << 20))
+    );
+
+    let _others = budget
+        .reserve(BUDGET_BYTES - (1 << 20), "Everything else")
+        .unwrap();
+    let impatient = MeasuringLimits {
+        patience: Duration::ZERO,
+        ..limits
+    };
+    let refused = process(impatient).set_up_projector(&question);
+    assert!(
+        matches!(refused, Err(MeasureError::NoRoom { .. })),
+        "{refused:?}"
+    );
 }
