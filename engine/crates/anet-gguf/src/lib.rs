@@ -277,6 +277,26 @@ impl GgufHeader {
         }
     }
 
+    /// A number, or the largest of a list that states it for each layer,
+    /// as the runtime reads a key that a model may give either way.
+    pub fn u32_or_largest(&self, key: &str) -> Result<Option<u32>, GgufError> {
+        const EXPECTED: &str = "u32 or an array of u32";
+        match self.metadata.get(key) {
+            None => Ok(None),
+            Some(MetadataValue::U32(value)) => Ok(Some(*value)),
+            Some(MetadataValue::Array(MetadataArray::U32(values))) => {
+                Ok(Some(values.iter().copied().max().unwrap_or(0)))
+            }
+            Some(other @ MetadataValue::Array(MetadataArray::I32(values))) => values
+                .iter()
+                .map(|value| u32::try_from(*value))
+                .try_fold(0, |largest, value| value.map(|value| largest.max(value)))
+                .map(Some)
+                .map_err(|_| wrong_type(key, EXPECTED, other)),
+            Some(other) => Err(wrong_type(key, EXPECTED, other)),
+        }
+    }
+
     pub fn array_len(&self, key: &str) -> Result<Option<u64>, GgufError> {
         match self.metadata.get(key) {
             None => Ok(None),

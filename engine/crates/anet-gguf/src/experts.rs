@@ -30,7 +30,9 @@ const DENSE_WHEN_ONE_EXPERT: &[&str] = &["hunyuan-dense", "hunyuan_vl"];
 pub struct ExpertLayout {
     /// `<arch>.expert_count`.
     pub count: u32,
-    /// `<arch>.expert_used_count`: experts each token goes through.
+    /// `<arch>.expert_used_count`: experts each token goes through, in the
+    /// layer with the most where the header lists them layer by layer
+    /// (specs/0192, FAM-12).
     pub used: u32,
     /// `<arch>.expert_group_count`.
     pub groups: u32,
@@ -104,7 +106,9 @@ pub fn expert_layout(header: &GgufHeader) -> Result<Option<ExpertLayout>, Expert
     };
     let mut layout = ExpertLayout {
         count: key("expert_count")?,
-        used: key("expert_used_count")?,
+        used: header
+            .u32_or_largest(&format!("{architecture}.expert_used_count"))?
+            .unwrap_or(0),
         groups: key("expert_group_count")?,
         groups_used: key("expert_group_used_count")?,
     };
@@ -220,7 +224,8 @@ fn check_expert_weights(tensors: &[TensorInfo], count: u32) -> Result<(), Expert
         found = true;
         let experts = tensor.ne(2);
         let chunked = tensor.name.contains("_chexps.");
-        let fits = tensor.dims.len() <= 3
+        // A dimension of one at the end is none, to the runtime as here.
+        let fits = tensor.rank() <= 3
             && if chunked {
                 experts >= 1 && experts <= u64::from(count)
             } else {

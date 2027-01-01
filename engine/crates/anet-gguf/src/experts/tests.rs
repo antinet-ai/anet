@@ -278,3 +278,45 @@ fn expert_tensors_are_recognised_by_layer_name_and_suffix() {
     assert!(is_expert_weight("blk.0.ffn_up_exps.weight"));
     assert!(!is_expert_weight("blk.0.ffn_up_exps.bias"));
 }
+
+/// specs/0192, FAM-12: the runtime takes the experts a token goes through
+/// as one number or as a list with one for each layer, and so does the
+/// reader.
+#[test]
+fn the_used_experts_may_be_listed_layer_by_layer() {
+    let tensors = [expert("blk.0.ffn_up_exps.weight", &[32, 64, 8])];
+    let listed = |used: &[u32]| {
+        let mut key_values = Vec::new();
+        test_support::key_string(&mut key_values, "general.architecture", "nemotron_h_moe");
+        test_support::key_u32(&mut key_values, "nemotron_h_moe.expert_count", 8);
+        test_support::key_u32_array(&mut key_values, "nemotron_h_moe.expert_used_count", used);
+        expert_layout(&parse(&test_support::file(&key_values, 3, &tensors)).expect("a valid file"))
+    };
+    assert_eq!(
+        listed(&[0, 4, 2]).expect("a layout"),
+        Some(ExpertLayout {
+            count: 8,
+            used: 4,
+            groups: 0,
+            groups_used: 0,
+        })
+    );
+    let too_many = listed(&[2, 9]).expect_err("refused").to_string();
+    assert!(too_many.contains("expert_used_count is 9"), "{too_many}");
+    let none = listed(&[0, 0]).expect_err("refused").to_string();
+    assert!(none.contains("expert_used_count is 0"), "{none}");
+}
+
+/// A file may list an expert weight with a last dimension of one, which the
+/// runtime does not count (found with the small models of specs/0192).
+#[test]
+fn a_last_dimension_of_one_is_no_dimension() {
+    let tensors = [expert("blk.0.ffn_up_exps.weight", &[32, 64, 8, 1])];
+    assert!(
+        expert_layout(&header("qwen3moe", &MOE, &tensors))
+            .expect("a layout")
+            .is_some()
+    );
+    let four = [expert("blk.0.ffn_up_exps.weight", &[32, 64, 8, 2])];
+    assert!(expert_layout(&header("qwen3moe", &MOE, &four)).is_err());
+}
