@@ -174,6 +174,11 @@ pub fn run_command_line() -> ExitCode {
     {
         return anet_serve::measuring::run_measuring_process();
     }
+    if let [command] = arguments.as_slice()
+        && command == anet_serve::measuring::PROJECTOR_COMMAND
+    {
+        return anet_serve::measuring::run_projector_process();
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

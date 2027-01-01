@@ -12,6 +12,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 
+pub mod projectors;
+
 /// A temporary directory only its owner can enter, whatever the umask: the
 /// store, the logs and the key files refuse a directory whose ancestor the
 /// group can write to, and under a umask of 002 a plain temporary directory

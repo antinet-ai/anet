@@ -18,6 +18,9 @@ use anet_explain::measure::{
 
 /// The argument by which `anet` is started for this task and no other.
 pub const MEASURE_COMMAND: &str = "measure-model";
+/// The argument by which `anet` is started to set one projector up from its
+/// header beside its model's (specs/0203, PRJ-2).
+pub const PROJECTOR_COMMAND: &str = "measure-projector";
 
 const LONGEST_RUN: Duration = Duration::from_secs(30);
 /// How long a measurement waits for memory that others hold in passing.
@@ -315,9 +318,8 @@ fn watch(
     }
 }
 
-/// The task itself, in the process that was started for it.
-pub fn run_measuring_process() -> ExitCode {
-    // Only what goes wrong, for the reason of a refusal.
+/// Only what goes wrong, for the reason of a refusal.
+fn say_only_what_goes_wrong() {
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::ERROR)
         .with_writer(std::io::stderr)
@@ -327,6 +329,36 @@ pub fn run_measuring_process() -> ExitCode {
         .without_time()
         .init();
     anet_explain::send_runtime_logs_to_tracing();
+}
+
+fn ended(answered: std::io::Result<()>) -> ExitCode {
+    match answered {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The task of setting a projector up, in the process that was started for
+/// it. The projector is set up on the processor, so the process is held to
+/// the same limits as one that measures a model there.
+pub fn run_projector_process() -> ExitCode {
+    say_only_what_goes_wrong();
+    let question = anet_explain::measure::read_projector_question(&mut std::io::stdin().lock());
+    ended(question.and_then(|question| {
+        #[cfg(unix)]
+        end_after_the_longest_run()?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        hold_to_the_limit()?;
+        anet_explain::measure::write_projector_answer(&mut std::io::stdout().lock(), &question)
+    }))
+}
+
+/// The task itself, in the process that was started for it.
+pub fn run_measuring_process() -> ExitCode {
+    say_only_what_goes_wrong();
     let answered = wire::read_question(&mut std::io::stdin().lock()).and_then(|question| {
         #[cfg(unix)]
         end_after_the_longest_run()?;
@@ -338,13 +370,7 @@ pub fn run_measuring_process() -> ExitCode {
         let _: WeightsPlace = question.model.place;
         wire::write_answer(&mut std::io::stdout().lock(), &question)
     });
-    match answered {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            let _ = writeln!(std::io::stderr(), "{error}");
-            ExitCode::FAILURE
-        }
-    }
+    ended(answered)
 }
 
 /// Has the kernel end this process even where the service that would do so
