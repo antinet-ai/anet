@@ -677,7 +677,7 @@ pub async fn answers_without_the_values_it_cannot_apply(
         .await;
     assert_eq!(status, 200, "{answer}");
 
-    connection.login("operator").await;
+    connection.login("engineer").await;
     let body = serde_json::json!({
         "model": model, "max_tokens": 16,
         "messages": [{ "role": "user", "content": "Which valve?" }]
