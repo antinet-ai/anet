@@ -197,4 +197,5 @@ jobs:
             release/image/build.sh --release "$number" --page "$RUNNER_TEMP/page-$number" \
               --public-key "$RUNNER_TEMP/round-key/public-key.json" --revision "$GITHUB_SHA" --tag "anet-image:$number"
           done
+          release/image/test-build.sh 901 "$RUNNER_TEMP/page-901" "$RUNNER_TEMP/round-key/public-key.json"
           release/image/test-image.sh anet-image:901 "$TEST_MODEL" --next anet-image:902 --host-network
