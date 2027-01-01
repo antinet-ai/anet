@@ -347,6 +347,7 @@ An earlier answer's reasoning sent back in a request's history (`reasoning_conte
 |---|---|
 | `anet-test-support` | Shared test fixtures |
 | `anet-coverage` | Runs model files through the runtimes and records whether their guarantees hold |
+| `anet-families` | Writes a small model of each architecture and checks that the engine computes it the same however it reads |
 | `anet-convert` | Quantizes, tokenizes and evaluates GGUF files on the engine's language-model runtime for the [conversion tools](conversion-tools.md) |
 
 Every answer that carries text a model wrote, on `/v1/chat/completions`, `/v1/completions`, `/v1/messages`, `/v1/responses`, `/v1/audio/translations` and a decision's explanation, has the header `anet-content-origin: ai-generated`, as Article 50(2) of the EU AI Act asks. Whoever shows such text to people should tell them it was written by a model where that is not obvious, and disclose it where the text is published to inform the public.
