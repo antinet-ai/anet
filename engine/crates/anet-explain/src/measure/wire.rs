@@ -36,23 +36,35 @@ struct ModelDescription {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FileDescription {
-    header_bytes: u64,
+pub(super) struct FileDescription {
+    pub(super) header_bytes: u64,
     file_bytes: u64,
+}
+
+impl FileDescription {
+    pub(super) fn of(file: &HeaderFile) -> Self {
+        Self {
+            header_bytes: file.bytes().len() as u64,
+            file_bytes: file.file_bytes(),
+        }
+    }
+
+    /// Reads the header this describes, which is the next on `input`.
+    pub(super) fn read_header(&self, input: &mut impl Read) -> io::Result<HeaderFile> {
+        let mut bytes = Vec::new();
+        input.take(self.header_bytes).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != self.header_bytes {
+            return Err(invalid("a header is shorter than it was said to be"));
+        }
+        Ok(HeaderFile::new(bytes, self.file_bytes))
+    }
 }
 
 impl ModelDescription {
     fn of(model: &MeasuredModel) -> Self {
         Self {
             place: model.place,
-            files: model
-                .files
-                .iter()
-                .map(|file| FileDescription {
-                    header_bytes: file.bytes().len() as u64,
-                    file_bytes: file.file_bytes(),
-                })
-                .collect(),
+            files: model.files.iter().map(FileDescription::of).collect(),
         }
     }
 
@@ -60,14 +72,7 @@ impl ModelDescription {
         let files = self
             .files
             .iter()
-            .map(|file| {
-                let mut bytes = Vec::new();
-                input.take(file.header_bytes).read_to_end(&mut bytes)?;
-                if bytes.len() as u64 != file.header_bytes {
-                    return Err(invalid("a header is shorter than it was said to be"));
-                }
-                Ok(HeaderFile::new(bytes, file.file_bytes))
-            })
+            .map(|file| file.read_header(input))
             .collect::<io::Result<Vec<_>>>()?;
         Ok(MeasuredModel {
             files,

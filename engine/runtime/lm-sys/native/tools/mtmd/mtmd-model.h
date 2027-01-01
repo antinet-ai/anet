@@ -1722,11 +1722,19 @@ struct mtmd_model {
     size_t cbx_read_tensor(const char * name, float * out, size_t n_max) const;
 };
 
+// the start of an mmproj file, up to its weights at least, and the size of the whole file
+struct mtmd_model_header {
+    const void * data;
+    size_t       size;
+    uint64_t     file_size;
+};
+
 struct mtmd_model_params {
     // custom value provided by user, -1 if not set
     int32_t image_min_tokens = -1;
     int32_t image_max_tokens = -1;
-    bool no_alloc = false; // only create the tensors, do not read their data
+    bool no_alloc = false; // only create the tensors: their data is not read and no buffer is allocated for it
+    const mtmd_model_header * header = nullptr; // set the model up from this instead of a file, needs no_alloc
     mtmd_progress_callback progress_callback = nullptr;
     void * progress_callback_user_data = nullptr;
 };
@@ -1739,6 +1747,7 @@ struct mtmd_models {
 };
 
 // the weights are allocated in buft, throws on error
+// fname is not used where params.header is set
 mtmd_models mtmd_model_load(const char * fname, const mtmd_model_params & params, anet_backend_buffer_type_t buft);
 
 struct mtmd_model_caps {

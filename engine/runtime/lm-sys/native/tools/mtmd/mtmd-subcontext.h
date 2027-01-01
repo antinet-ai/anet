@@ -54,6 +54,12 @@ struct mtmd_backends {
 
     void reserve_output();
 
+    // plan the graphs and allocate no compute buffer: get_mem_compute() then tells what they would take
+    bool measure_only = false;
+
+    // reserve the compute buffers for a graph, or only measure them where measure_only is set
+    bool reserve(anet_cgraph * gf);
+
     // reallocations of a graph with the same size as the previous one, the ANET_SCHED_NO_REALLOC builds abort on them
     int32_t n_reallocs_unexpected = 0;
 
@@ -68,7 +74,8 @@ struct mtmd_backends {
 
     // device nullptr means CPU
     mtmd_backends(anet_backend_dev_t device, int n_threads, int max_nodes,
-                  anet_backend_sched_eval_callback cb_eval, void * cb_eval_user_data);
+                  anet_backend_sched_eval_callback cb_eval, void * cb_eval_user_data,
+                  bool measure_only = false);
     ~mtmd_backends();
 
     std::map<anet_backend_dev_t, size_t> get_mem_compute() const;
@@ -82,8 +89,8 @@ struct mtmd_backends {
 struct mtmd_audio_mel_config;
 bool mtmd_audio_log_mel(const mtmd_audio_mel_config & config, const float * samples, const float * window, int64_t n_frames, float * out);
 
-// reserve the compute buffer of the log-mel graph, call it during the warmup
-void mtmd_audio_log_mel_reserve(const mtmd_audio_mel_config & config);
+// reserve the compute buffer of the log-mel graph on the scheduler of backends, call it during the warmup
+void mtmd_audio_log_mel_reserve(const mtmd_audio_mel_config & config, mtmd_backends & backends);
 
 enum mtmd_subctx_gen_process {
     MTMD_SUBCTX_GEN_PROCESS_GEN_UNKNOWN,

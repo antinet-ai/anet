@@ -68,7 +68,8 @@ anet_backend_dev_t mtmd_select_device(bool use_gpu, anet_backend_dev_t device) {
 }
 
 mtmd_backends::mtmd_backends(anet_backend_dev_t device, int n_threads, int max_nodes,
-                             anet_backend_sched_eval_callback cb_eval, void * cb_eval_user_data) {
+                             anet_backend_sched_eval_callback cb_eval, void * cb_eval_user_data,
+                             bool measure_only) : measure_only(measure_only) {
     threadpool = mtmd_threadpool_init(n_threads);
 
     backend_cpu = anet_backend_init_by_type(ANET_BACKEND_DEVICE_TYPE_CPU, nullptr);
@@ -166,6 +167,15 @@ mtmd_backends::~mtmd_backends() {
     }
 }
 
+bool mtmd_backends::reserve(anet_cgraph * gf) {
+    if (!measure_only) {
+        return anet_backend_sched_reserve(sched.get(), gf);
+    }
+    std::vector<size_t> sizes(ptrs.size(), 0);
+    anet_backend_sched_reserve_size(sched.get(), gf, sizes.data());
+    return true;
+}
+
 void mtmd_backends::reserve_output() {
     if (!output_size || output_buf || backend == backend_cpu) {
         return;
@@ -188,7 +198,9 @@ void mtmd_backends::reserve_output() {
 std::map<anet_backend_dev_t, size_t> mtmd_backends::get_mem_compute() const {
     std::map<anet_backend_dev_t, size_t> res;
     for (anet_backend_t b : ptrs) {
-        res[anet_backend_get_device(b)] += anet_backend_sched_get_buffer_size(sched.get(), b);
+        res[anet_backend_get_device(b)] += measure_only
+            ? anet_backend_sched_get_measured_size(sched.get(), b)
+            : anet_backend_sched_get_buffer_size(sched.get(), b);
     }
     return res;
 }
@@ -327,7 +339,7 @@ void mtmd_subcontext::warmup(const mtmd_image_f32_batch & batch) {
 }
 
 void mtmd_subcontext::reserve_step(const mtmd_image_f32_batch & imgs, const mtmd_subctx_encode_params & params) {
-    anet_backend_sched_reserve(backends.sched.get(), mtmd_get_graph_builder(this, imgs, &params)->build());
+    backends.reserve(mtmd_get_graph_builder(this, imgs, &params)->build());
     backends.last_graph_sig = 0;
 }
 
@@ -641,7 +653,7 @@ mtmd_subcontext::support_info_graph mtmd_subcontext::reserve_compute_meta(const 
             backends.output_size = std::max(backends.output_size, anet_backend_buft_get_alloc_size(backends.bufts.front(), out));
         }
     }
-    anet_backend_sched_reserve(backends.sched.get(), gf);
+    backends.reserve(gf);
     backends.last_graph_sig = 0;
 
     const int n_splits = anet_backend_sched_get_n_splits(backends.sched.get());
@@ -737,10 +749,10 @@ static mtmd_log_mel_graph mtmd_log_mel_build(const mtmd_audio_mel_config & confi
     return g;
 }
 
-void mtmd_audio_log_mel_reserve(const mtmd_audio_mel_config & config) {
-    ANET_ASSERT(config.sched != nullptr && config.n_fft_bins > 0 && config.n_mel > 0 && config.hop_length > 0);
+void mtmd_audio_log_mel_reserve(const mtmd_audio_mel_config & config, mtmd_backends & backends) {
+    ANET_ASSERT(config.sched == backends.sched.get() && config.n_fft_bins > 0 && config.n_mel > 0 && config.hop_length > 0);
     auto g = mtmd_log_mel_build(config);
-    anet_backend_sched_reserve(config.sched, g.gf);
+    backends.reserve(g.gf);
 }
 
 bool mtmd_audio_log_mel(const mtmd_audio_mel_config & config, const float * samples, const float * window, int64_t n_frames, float * out) {

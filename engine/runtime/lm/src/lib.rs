@@ -35,6 +35,8 @@ mod log;
 pub mod model;
 #[cfg(feature = "mtmd")]
 pub mod mtmd;
+#[cfg(feature = "mtmd")]
+pub mod mtmd_header;
 pub mod sampling;
 #[cfg(feature = "common")]
 pub mod speculative;

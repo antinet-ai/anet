@@ -1497,12 +1497,7 @@ fn open_projector(
         .to_str()
         .ok_or(ProjectorError::PathNotUtf8)?;
     let digest = projector_file.digest;
-    let params = anet_lm::mtmd::MtmdContextParams {
-        use_gpu: false,
-        print_timings: false,
-        n_threads,
-        ..anet_lm::mtmd::MtmdContextParams::default()
-    };
+    let params = crate::measure::projector_parameters(n_threads);
     let context = anet_lm::mtmd::MtmdContext::init_from_file(path, language_model, &params)?;
     let capabilities = ProjectorCapabilities {
         vision: context.support_vision(),

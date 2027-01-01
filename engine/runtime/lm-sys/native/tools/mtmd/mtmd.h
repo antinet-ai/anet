@@ -146,6 +146,31 @@ MTMD_API mtmd_context * mtmd_init_from_file(const char * mmproj_fname,
                                             const struct lm_model * text_model,
                                             const struct mtmd_context_params ctx_params);
 
+// what an mmproj file takes once it is loaded
+struct mtmd_memory_sizes {
+    size_t weights_size; // the buffers of its weights
+    size_t compute_size; // the compute buffers of the largest graph the warmup plans
+    size_t output_size;  // the output buffer, 0 on the CPU
+};
+
+// what a loaded context holds
+MTMD_API void mtmd_get_memory_sizes(const mtmd_context * ctx, struct mtmd_memory_sizes * sizes);
+
+// set an mmproj file up from the start of its file (up to its weights at least) beside its text model,
+// which can be one set up with lm_model_load_from_headers(), to tell whether it opens and what it takes
+// the settings, the tensors and the graphs are checked as mtmd_init_from_file() checks them;
+// no weight is read and no buffer of the weights or of the computation is allocated
+// on success, sizes is what mtmd_get_memory_sizes() tells once the file is loaded with the same parameters
+// on failure, returns false and writes why to reason (at most reason_size bytes, the end included)
+MTMD_API bool mtmd_set_up_from_header(const void * header,
+                                      size_t header_size,
+                                      uint64_t file_size,
+                                      const struct lm_model * text_model,
+                                      const struct mtmd_context_params ctx_params,
+                                      struct mtmd_memory_sizes * sizes,
+                                      char * reason,
+                                      size_t reason_size);
+
 MTMD_API void mtmd_free(mtmd_context * ctx);
 
 // whether we need to set non-causal mask before lm_decode

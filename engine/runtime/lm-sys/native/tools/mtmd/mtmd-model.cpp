@@ -35,6 +35,9 @@ struct mtmd_model_loader {
 
     std::string fname;
 
+    // set where the model is set up from the start of its file alone: no file is opened
+    const mtmd_model_header * header = nullptr;
+
     size_t model_size = 0; // in bytes
 
     bool has_vision    = false;
@@ -47,8 +50,10 @@ struct mtmd_model_loader {
     mtmd_model_loader(const char * fname,
             bool skip_tensors = false,
             mtmd_progress_callback progress_cb = nullptr,
-            void * progress_user_data = nullptr)
-        : fname(fname),
+            void * progress_user_data = nullptr,
+            const mtmd_model_header * header = nullptr)
+        : fname(header ? "" : fname),
+          header(header),
           progress_callback(progress_cb),
           progress_callback_user_data(progress_user_data) {
         struct anet_context * meta = nullptr;
@@ -58,14 +63,36 @@ struct mtmd_model_loader {
             /*.ctx      = */ &meta,
         };
 
-        ctx_gguf = gguf_context_ptr(gguf_init_from_file(fname, params));
-        if (!ctx_gguf.get()) {
-            throw std::runtime_error(mtmd_format("%s: failed to load mmproj model from %s. Does this file exist?\n", __func__, fname));
+        if (header) {
+            if (header->data == nullptr || header->size > header->file_size) {
+                throw std::runtime_error(mtmd_format("%s: the header of the mmproj model is missing or larger than its file\n", __func__));
+            }
+            ctx_gguf = gguf_context_ptr(gguf_init_from_buffer(header->data, header->size, params));
+            if (!ctx_gguf.get()) {
+                throw std::runtime_error(mtmd_format("%s: failed to read the header of the mmproj model\n", __func__));
+            }
+        } else {
+            ctx_gguf = gguf_context_ptr(gguf_init_from_file(fname, params));
+            if (!ctx_gguf.get()) {
+                throw std::runtime_error(mtmd_format("%s: failed to load mmproj model from %s. Does this file exist?\n", __func__, fname));
+            }
         }
 
         ctx_meta.reset(meta);
 
         const int n_tensors = gguf_get_n_tensors(ctx_gguf.get());
+
+        // a real load reads each tensor from the file without looking at what it got, so a file cut short is told here
+        if (header) {
+            const uint64_t data_offset = gguf_get_data_offset(ctx_gguf.get());
+            for (int i = 0; i < n_tensors; ++i) {
+                const uint64_t offset = gguf_get_tensor_offset(ctx_gguf.get(), i);
+                const uint64_t size   = gguf_get_tensor_size(ctx_gguf.get(), i);
+                if (data_offset > header->file_size || offset > header->file_size - data_offset || size > header->file_size - data_offset - offset) {
+                    throw std::runtime_error(mtmd_format("%s: tensor %s lies beyond the end of the file\n", __func__, gguf_get_tensor_name(ctx_gguf.get(), i)));
+                }
+            }
+        }
 
         // print gguf info
         {
@@ -1589,9 +1616,13 @@ struct mtmd_model_loader {
         std::map<std::string, size_t> tensor_offset;
         std::vector<anet_tensor *> tensors_to_load;
 
-        auto fin = open_ifstream_binary(fname);
-        if (!fin) {
-            throw std::runtime_error(mtmd_format("%s: failed to open %s\n", __func__, fname.c_str()));
+        // stays closed where the model is set up from its header: there is no data to read
+        std::ifstream fin;
+        if (!header) {
+            fin = open_ifstream_binary(fname);
+            if (!fin) {
+                throw std::runtime_error(mtmd_format("%s: failed to open %s\n", __func__, fname.c_str()));
+            }
         }
 
         // TODO @ngxson : support both audio and video in the future
@@ -1711,6 +1742,10 @@ struct mtmd_model_loader {
 
             const size_t n_elems = n_bytes / sizeof(float);
             result.resize(n_elems);
+            if (header) {
+                // only the length is known from a header, the values stay zero
+                return result;
+            }
             fin.seekg(it->second, std::ios::beg);
             fin.read(reinterpret_cast<char*>(result.data()), n_bytes);
             return result;
@@ -4739,7 +4774,19 @@ struct mtmd_model_loader {
             }
 
             // alloc memory and offload data
-            model.buf.reset(anet_backend_alloc_ctx_tensors_from_buft(model.ctx_data.get(), buft));
+            if (no_alloc) {
+                // what a load allocates is counted, and the tensors share an empty buffer so that the scheduler plans no room for them
+                model.mem_weights[anet_backend_buft_get_device(buft)] = anet_backend_alloc_ctx_tensors_from_buft_size(model.ctx_data.get(), buft);
+                model.buf.reset(anet_backend_buft_alloc_buffer(buft, /*size =*/ 0));
+                if (!model.buf) {
+                    throw std::runtime_error(mtmd_format("%s: unable to allocate %s buffer\n", __func__, anet_backend_buft_name(buft)));
+                }
+                for (anet_tensor * t = anet_get_first_tensor(model.ctx_data.get()); t != nullptr; t = anet_get_next_tensor(model.ctx_data.get(), t)) {
+                    t->buffer = model.buf.get();
+                }
+            } else {
+                model.buf.reset(anet_backend_alloc_ctx_tensors_from_buft(model.ctx_data.get(), buft));
+            }
             anet_backend_buffer_set_usage(model.buf.get(), ANET_BACKEND_BUFFER_USAGE_WEIGHTS);
             // read the weight from file
             if (!no_alloc) {
@@ -4936,10 +4983,14 @@ struct mtmd_model_loader {
 //
 
 mtmd_models mtmd_model_load(const char * fname, const mtmd_model_params & params, anet_backend_buffer_type_t buft) {
+    if (params.header && !params.no_alloc) {
+        throw std::runtime_error(mtmd_format("%s: a header holds no weights, so it loads only without allocations\n", __func__));
+    }
     mtmd_model_loader loader(fname,
         /* skip_tensors */ false,
         params.progress_callback,
-        params.progress_callback_user_data);
+        params.progress_callback_user_data,
+        params.header);
 
     auto load = [&](mtmd_modality modality) {
         auto model = std::make_unique<mtmd_model>();

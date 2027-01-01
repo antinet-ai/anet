@@ -908,10 +908,12 @@ struct mtmd_context {
 
     // TODO @ngxson : add timings
 
+    // with header the model is set up from the start of its file alone, mmproj_fname is not used and no_alloc must be set
     mtmd_context(const char * mmproj_fname,
                    const lm_model * text_model,
                    const mtmd_context_params & ctx_params,
-                   bool no_alloc = false) :
+                   bool no_alloc = false,
+                   const mtmd_model_header * header = nullptr) :
         print_timings   (ctx_params.print_timings),
         n_threads       (ctx_params.n_threads),
         media_marker    (ctx_params.media_marker),
@@ -953,6 +955,7 @@ struct mtmd_context {
         model_params.image_min_tokens            = ctx_params.image_min_tokens;
         model_params.image_max_tokens            = ctx_params.image_max_tokens;
         model_params.no_alloc                    = no_alloc;
+        model_params.header                      = header;
         model_params.progress_callback           = ctx_params.progress_callback;
         model_params.progress_callback_user_data = ctx_params.progress_callback_user_data;
 
@@ -963,7 +966,7 @@ struct mtmd_context {
 
         // soprano and pocket-tts without voice cloning have no encoder
         if (!models.v && !models.a && !models.gen_a) {
-            throw std::runtime_error(mtmd_format("Failed to load mmproj model from %s\n", mmproj_fname));
+            throw std::runtime_error(mtmd_format("Failed to load mmproj model from %s\n", header ? "its header" : mmproj_fname));
         }
 
         int max_nodes = 0;
@@ -975,7 +978,8 @@ struct mtmd_context {
 
         // no_alloc only measures memory, nothing is computed
         backends = std::make_unique<mtmd_backends>(device, no_alloc ? 1 : ctx_params.n_threads, max_nodes,
-                                                   ctx_params.cb_eval, ctx_params.cb_eval_user_data);
+                                                   ctx_params.cb_eval, ctx_params.cb_eval_user_data,
+                                                   /* measure_only */ no_alloc);
 
         // like lm_context::sched_reserve(), each warmup reserves its graph on the shared scheduler
         mtmd_subctx_params sctx_params {
@@ -1632,7 +1636,7 @@ struct mtmd_context {
             audio_preproc->initialize();
             // only the preprocessors that use the log-mel graph fill n_fft_bins
             if (audio_preproc->mel_config.n_fft_bins > 0 && warmup) {
-                mtmd_audio_log_mel_reserve(audio_preproc->mel_config);
+                mtmd_audio_log_mel_reserve(audio_preproc->mel_config, *backends);
             }
         }
     }
@@ -1712,6 +1716,56 @@ mtmd_context * mtmd_init_from_file(const char * mmproj_fname,
     } catch (const std::exception & e) {
         LOG_ERR("%s: error: %s\n", __func__, e.what());
         return nullptr;
+    }
+}
+
+void mtmd_get_memory_sizes(const mtmd_context * ctx, struct mtmd_memory_sizes * sizes) {
+    *sizes = {};
+    for (const auto * m : { ctx->models.v.get(), ctx->models.a.get(), ctx->models.gen_a.get() }) {
+        if (!m) {
+            continue;
+        }
+        if (ctx->backends->measure_only) {
+            // nothing is allocated, the loader counted what a load allocates
+            for (const auto & [dev, size] : m->mem_weights) {
+                sizes->weights_size += size;
+            }
+        } else if (m->buf) {
+            sizes->weights_size += anet_backend_buffer_get_size(m->buf.get());
+        }
+    }
+    for (const auto & [dev, size] : ctx->backends->get_mem_compute()) {
+        sizes->compute_size += size;
+    }
+    sizes->output_size = ctx->backends->output_size;
+}
+
+bool mtmd_set_up_from_header(const void * header,
+        size_t header_size,
+        uint64_t file_size,
+        const struct lm_model * text_model,
+        struct mtmd_context_params ctx_params,
+        struct mtmd_memory_sizes * sizes,
+        char * reason,
+        size_t reason_size) {
+    auto refuse = [&](const char * why) {
+        if (reason != nullptr && reason_size > 0) {
+            snprintf(reason, reason_size, "%s", why);
+        }
+        return false;
+    };
+    if (sizes == nullptr) {
+        return refuse("no place was given for what the mmproj model takes");
+    }
+    ctx_params.progress_callback = nullptr;
+    try {
+        const mtmd_model_header model_header = { header, header_size, file_size };
+        mtmd::context_ptr ctx(new mtmd_context(nullptr, text_model, ctx_params, /* no_alloc */ true, &model_header));
+        mtmd_get_memory_sizes(ctx.get(), sizes);
+        return true;
+    } catch (const std::exception & e) {
+        LOG_ERR("%s: error: %s\n", __func__, e.what());
+        return refuse(e.what());
     }
 }
 

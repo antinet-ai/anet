@@ -3,6 +3,7 @@
 
 mod dry_run;
 mod known;
+mod projector;
 mod question;
 pub mod wire;
 
@@ -12,6 +13,11 @@ pub(crate) use known::between_measurements;
 pub use known::{
     for_a_stored_model, is_for_a_stored_model, measure_here, measure_with, measured,
     only_what_is_known, wait_for_room, Measurer,
+};
+pub use projector::{
+    projector_parameters, read_projector_answer, read_projector_question, set_up_projector,
+    write_projector_answer, write_projector_question, ProjectorMemory, ProjectorQuestion,
+    ProjectorRefusal,
 };
 pub use question::{
     CellStorage, ContextPair, MeasureError, MeasuredContext, MeasuredModel, MeasuredPair,
