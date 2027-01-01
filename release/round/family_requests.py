@@ -7,7 +7,7 @@ usage: family_requests.py plain|document|call MODEL
 import json
 import sys
 
-ROOMS = 180
+ROOMS = 157
 TOOL = {
     "type": "function",
     "function": {
