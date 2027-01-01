@@ -1,10 +1,11 @@
 //! What drafts may change of an answer on a real model (specs/0192, FAM-9;
-//! specs/0174, DRM-62): nothing but what rounding decides. On Apple's
-//! processors a recurrent model's scores depend on how many tokens a step
-//! reads, also with the plain kernels and without any draft, and a step
-//! that verifies drafts reads several. So two answers can part where two
-//! words are nearly as likely, and each comparison has a reading beside it
-//! in steps as long, without any draft, cut or kept state.
+//! specs/0174, DRM-62): nothing but what the length of a step does without
+//! them. Each comparison has a reading beside it in steps as long, without
+//! any draft, cut or kept state. A model with a state that is kept is
+//! measured here and drafts nothing in the engine.
+
+#[path = "engine_step_width_tests.rs"]
+mod step_width;
 
 use std::io::Write;
 
@@ -69,13 +70,9 @@ struct Reading<'text> {
 
 /// The scores each token of the answer is chosen from, and those after it.
 fn scores_of(model: &Model, text: &Text, reading: &Reading<'_>) -> Vec<Vec<f32>> {
-    let mut context = SharedStepContext::with_rollback(
-        model,
-        CONTEXT_CELLS,
-        NonZeroU32::MIN,
-        reading.kept_states,
-    )
-    .expect("the context is made");
+    let mut context =
+        SharedStepContext::for_cut_comparison(model, CONTEXT_CELLS, reading.kept_states)
+            .expect("the context is made");
     let mut position = 0;
     let mut step = |tokens: &[i32], kept: usize| -> Vec<Vec<f32>> {
         let rows = context
@@ -288,6 +285,10 @@ fn a_drafted_answer_parts_from_the_undrafted_one_only_at_a_tie() {
         report(&format!("{name}: {equal} answers equal; {stats:?}"));
         // Whether a draft is refused depends on the answer, and that on the
         // machine; the other test takes drafts back at every token.
-        assert!(stats.accepted_draft_tokens > 0, "{stats:?}");
+        assert_eq!(
+            stats.accepted_draft_tokens > 0,
+            model.shape().cuts_tokens(),
+            "{stats:?}"
+        );
     }
 }

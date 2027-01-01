@@ -364,10 +364,9 @@ fn an_architecture_on_no_list_gets_the_cautious_choices() {
         let shape = loaded.shape();
         let reason = need_for_full_precision(shape, None).expect("the runtime is asked");
         assert!(reason.is_some(), "{architecture} may keep eight bits");
-        assert_eq!(
-            shape.recurrent_rollback_is_exact(),
-            !shape.cuts_tokens() && shape.kept_states() != KeptStates::None,
-            "{architecture}"
+        assert!(
+            !shape.drafts_from_kept_states(),
+            "{architecture} drafts from a state no list names"
         );
     }
 }

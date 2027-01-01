@@ -17,12 +17,14 @@ use crate::measure::{
 };
 use crate::rank::RankHead;
 
-/// The ways of keeping earlier states for which a sequence cut back was
-/// compared with one that never read the tokens, on a small model of every
-/// architecture that keeps them so, and found equal (specs/0192, FAM-9;
-/// `anet-families`, `tests/computed.rs`). A model whose context keeps its
-/// states another way drafts nothing.
-const RESTORES_ITS_STATE_EXACTLY: &[KeptStates] = &[KeptStates::Copies, KeptStates::ReadAgain];
+/// The architectures that draft although tokens cannot be cut out of their
+/// memory: a cut back through the states they keep was compared on real
+/// weights (specs/0146, BDS-1). What they gain is the drafting. On a small
+/// model of every other architecture with kept states the cut is right too
+/// (specs/0192, FAM-9), but on real weights a step of several tokens, which
+/// verifies drafts, moves their scores on Apple's processors, so they draft
+/// nothing until that is settled.
+const DRAFTS_FROM_KEPT_STATES: &[&str] = &["lfm2", "lfm2moe", "lfm3"];
 
 /// It works beside a model and is no model to load alone.
 pub(crate) const BLOCK_DRAFTER: &str = "dflash";
@@ -215,10 +217,12 @@ impl ModelShape {
         self.probe.kept_states
     }
 
-    /// Whether a cut back through the earlier states a context of this
-    /// model keeps leaves it as if the tokens had never been read.
-    pub fn recurrent_rollback_is_exact(&self) -> bool {
-        !self.cuts_tokens() && RESTORES_ITS_STATE_EXACTLY.contains(&self.kept_states())
+    /// Whether the model drafts through the earlier states its context
+    /// keeps.
+    pub fn drafts_from_kept_states(&self) -> bool {
+        !self.cuts_tokens()
+            && self.kept_states() != KeptStates::None
+            && DRAFTS_FROM_KEPT_STATES.contains(&self.architecture.as_str())
     }
 
     /// The same model in a runtime that keeps no earlier states for it.
@@ -230,13 +234,13 @@ impl ModelShape {
 
     /// Whether drafted tokens it read can be taken back.
     pub(crate) fn takes_drafts_back(&self) -> bool {
-        self.cuts_tokens() || self.recurrent_rollback_is_exact()
+        self.cuts_tokens() || self.drafts_from_kept_states()
     }
 
     /// The tokens whose state a context keeps to take back drafts of up to
     /// `draft_tokens`.
     pub(crate) fn rollback_tokens(&self, draft_tokens: u32) -> u32 {
-        if self.recurrent_rollback_is_exact() {
+        if self.drafts_from_kept_states() {
             draft_tokens
         } else {
             0
