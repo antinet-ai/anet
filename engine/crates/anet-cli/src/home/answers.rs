@@ -32,6 +32,7 @@ pub(super) fn status_of(answer: &Value) -> Option<Status> {
     Some(Status {
         caller_may,
         session_idle_seconds: answer["session_idle_seconds"].as_u64()?,
+        milliseconds_since_the_answer_before: None,
         budget_bytes: number(&answer["budget_bytes"]),
         reserved_bytes: number(&answer["reserved_bytes"]),
         apps: answer["apps"]["address"]

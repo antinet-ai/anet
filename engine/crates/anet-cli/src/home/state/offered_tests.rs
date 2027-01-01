@@ -162,12 +162,28 @@ fn each_decision_brings_its_keys() {
         Some("not offered to you here: chat")
     );
 
-    let manages_connections = allowed(&["ManageConnections"]);
+    let mut manages_connections = allowed(&["ManageConnections"]);
     assert!(offers(&manages_connections, "n"));
     assert_eq!(
-        press(&mut manages_connections.clone(), "n"),
+        press(&mut manages_connections, "n"),
         [Request::ListConnections]
     );
+    // The decision is taken away while the view is open: the view is
+    // still left by its key, and reading again asks for no connections.
+    manages_connections.status.caller_may.clear();
+    assert_eq!(
+        press(&mut manages_connections.clone(), "r"),
+        [Request::ListModels]
+    );
+    assert!(press(&mut manages_connections, "n").is_empty());
+    assert_eq!(manages_connections.view, View::Models);
+
+    // Before the service has answered, nothing is known, and nothing that
+    // needs a decision is asked.
+    let mut not_asked_yet = allowed(&EVERY_DECISION);
+    not_asked_yet.site = Site::NotAskedYet;
+    assert!(press(&mut not_asked_yet, "n").is_empty());
+    assert_eq!(not_asked_yet.view, View::Models);
 }
 
 #[test]
@@ -229,6 +245,7 @@ fn once_signed_out_nothing_more_is_sent() {
     assert!(update(&mut state, Event::Status(Err(ended.clone()))).is_empty());
     assert_eq!(state.site, ended);
     assert_eq!(keys_now(&state), [("q", "quit".to_string())]);
+    assert!(!lists(&state, "read the store again") && !lists(&state, "connections"));
     for keys in ["r", "\n", "jc", "n", "\tu", "p\ny"] {
         let mut pressed = state.clone();
         assert!(
@@ -273,7 +290,8 @@ fn a_service_of_an_older_release_is_named_and_offers_nothing() {
         strip.contains("the service is of an older release: restart it"),
         "{strip}"
     );
-    for keys in ["jc", "j\nl", "j\nu", "j\nd", "p\ny", "n"] {
+    assert!(!lists(&state, "read the store again"));
+    for keys in ["jc", "j\nl", "j\nu", "j\nd", "p\ny", "n", "r"] {
         let mut pressed = state.clone();
         assert!(
             press(&mut pressed, keys).is_empty(),
@@ -388,6 +406,15 @@ fn a_person_who_presses_no_key_for_the_idle_limit_is_signed_out() {
     assert_eq!(
         state.site,
         Site::SignedOut("signed out after 2 minutes without a key".to_string())
+    );
+    let mut a_minute = allowed(&EVERY_DECISION);
+    a_minute.signed_in_as = Some("ada".to_string());
+    a_minute.status.session_idle_seconds = 60;
+    a_minute.seconds_without_a_key = 59;
+    update(&mut a_minute, Event::Tick);
+    assert_eq!(
+        a_minute.site,
+        Site::SignedOut("signed out after 1 minute without a key".to_string())
     );
     assert!(update(&mut state, Event::Tick).is_empty(), "once only");
     assert!(press(&mut state, "r").is_empty());

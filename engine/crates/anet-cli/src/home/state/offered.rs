@@ -60,10 +60,16 @@ impl State {
     /// signed the person out is asked nothing.
     pub fn may_see_connections(&self) -> bool {
         match self.site {
-            Site::NotAskedYet | Site::None | Site::ServiceStopped => true,
+            Site::None | Site::ServiceStopped => true,
             Site::Answering => self.is_allowed("ManageConnections"),
-            Site::Failing(_) | Site::SignedOut(_) => false,
+            Site::NotAskedYet | Site::Failing(_) | Site::SignedOut(_) => false,
         }
+    }
+
+    /// Whether anything is asked of the service at a key: not of one that
+    /// is older or refuses, and not once the person is signed out.
+    pub fn may_ask_the_service(&self) -> bool {
+        !matches!(self.site, Site::Failing(_) | Site::SignedOut(_))
     }
 
     /// Whether a pull is offered: where no site answers, the first pull
@@ -93,13 +99,25 @@ impl State {
             // Nothing has been decided for a site that does not answer.
             Site::NotAskedYet | Site::None | Site::ServiceStopped => return Vec::new(),
             Site::Failing(_) | Site::SignedOut(_) => {
-                return ["chat", "load", "unload", "remove", "pull", "connections"]
-                    .map(plain)
-                    .to_vec();
+                return [
+                    "chat",
+                    "load",
+                    "unload",
+                    "remove",
+                    "pull",
+                    "connections",
+                    "read the store again",
+                ]
+                .map(plain)
+                .to_vec();
             }
         }
         let mut left_out = Vec::new();
-        if !self.models.is_empty() && !self.models.iter().any(|model| model.may_chat) {
+        let chats_with_one = self
+            .models
+            .iter()
+            .any(|model| self.may_chat_with(&model.name));
+        if !self.models.is_empty() && !chats_with_one {
             left_out.push(plain("chat"));
         }
         // A load follows a fit that says yes, and the fit needs what an
@@ -138,10 +156,10 @@ impl State {
         if !is_left_alone {
             return Vec::new();
         }
-        let unused_for = if limit >= 60 {
-            format!("{} minutes", limit / 60)
-        } else {
-            format!("{limit} seconds")
+        let unused_for = match (limit / 60, limit) {
+            (1, _) => "1 minute".to_string(),
+            (0, seconds) => format!("{seconds} seconds"),
+            (minutes, _) => format!("{minutes} minutes"),
         };
         self.site = Site::SignedOut(format!("signed out after {unused_for} without a key"));
         self.card = Card::Resting;

@@ -6,6 +6,7 @@
 
 mod actions;
 mod answers;
+mod link;
 mod pulls;
 pub mod state;
 mod terminal;

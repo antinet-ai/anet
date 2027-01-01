@@ -34,6 +34,23 @@ fn bytes_under(folder: &Path) -> u64 {
     bytes
 }
 
+/// Stops the site's service when the test ends, however it ends.
+struct StopsTheService<'home>(&'home Path);
+
+impl Drop for StopsTheService<'_> {
+    fn drop(&mut self) {
+        let stopped = Command::new(env!("CARGO_BIN_EXE_anet"))
+            .arg("stop")
+            .env("HOME", self.0)
+            .env_remove("ANET_SOCKET")
+            .env_remove("ANET_HOME")
+            .status();
+        if !matches!(&stopped, Ok(status) if status.success()) && !std::thread::panicking() {
+            panic!("the site's service was not stopped: {stopped:?}");
+        }
+    }
+}
+
 fn pulls_running() -> bool {
     let pattern = format!("{} pull", env!("CARGO_BIN_EXE_anet"));
     Command::new("pgrep")
@@ -69,6 +86,7 @@ fn a_pull_from_the_screen_goes_on_is_stopped_resumes_and_is_left() {
         "Set ANET_TEST_LIVE_PULL=1 to pull two catalog models from the hub"
     );
     let home = tempfile::tempdir().unwrap();
+    let _service = StopsTheService(home.path());
     let mut anet = OnATerminal::start(&[], &[("HOME", home.path())], 110, 30);
     anet.wait_for("no site on this machine yet");
 
@@ -125,7 +143,9 @@ fn a_pull_from_the_screen_goes_on_is_stopped_resumes_and_is_left() {
     // q during a pull asks once, and a yes leaves no pull running.
     escape(&anet);
     anet.press("q");
-    anet.wait_for("stop the download and quit");
+    // Words of the card that asks: it is drawn where no such words stood.
+    anet.wait_for("a download is running");
+    anet.wait_for("what has arrived is kept");
     anet.press("y");
     assert_eq!(anet.ends(), Some(0));
     let until = Instant::now() + Duration::from_secs(30);
@@ -133,13 +153,4 @@ fn a_pull_from_the_screen_goes_on_is_stopped_resumes_and_is_left() {
         assert!(Instant::now() < until, "a pull was left running");
         std::thread::sleep(Duration::from_millis(200));
     }
-
-    let stopped = Command::new(env!("CARGO_BIN_EXE_anet"))
-        .arg("stop")
-        .env("HOME", home.path())
-        .env_remove("ANET_SOCKET")
-        .env_remove("ANET_HOME")
-        .status()
-        .unwrap();
-    assert!(stopped.success(), "the site's service was not stopped");
 }

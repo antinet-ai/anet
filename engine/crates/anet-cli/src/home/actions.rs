@@ -7,144 +7,20 @@
 //! a person holds two at most (TSC-40).
 
 use super::answers::{connections_of, fit_of, status_of, stored_models};
+pub use super::link::Session;
+use super::link::{Link, PasswordSent};
 use super::pulls::{self, RunningPulls};
 use super::state::{Activity, Event, Fit, OLDER_SERVICE, Outcome, Request, Site, Verb};
-use crate::{CliError, Options, service_control};
-use antinet::{AntinetError, Client, ConnectOptions, ModelQuestion};
+use crate::{CliError, service_control};
+use antinet::{AntinetError, Client, ModelQuestion};
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use zeroize::Zeroizing;
 
 /// The status is asked for once a second (TSC-5).
 const STATUS_EVERY: Duration = Duration::from_secs(1);
-
-/// Who the screen acts as: the account's own session, or a person of an
-/// enterprise site who gave the password once (TSC-16).
-#[derive(Clone)]
-pub struct Session {
-    options: Arc<Options>,
-    /// Held in memory until the person is signed out, then dropped, which
-    /// overwrites it.
-    password: Arc<std::sync::Mutex<Option<Arc<Zeroizing<String>>>>>,
-}
-
-impl Session {
-    pub fn new(options: Options, password: Option<Zeroizing<String>>) -> Self {
-        Self {
-            options: Arc::new(options),
-            password: Arc::new(std::sync::Mutex::new(password.map(Arc::new))),
-        }
-    }
-
-    pub fn options(&self) -> &Options {
-        &self.options
-    }
-
-    /// The password the person gave, for the chat the screen opens; `None`
-    /// once the person is signed out.
-    pub fn password(&self) -> Option<Arc<Zeroizing<String>>> {
-        self.password
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-
-    fn forget_the_password(&self) {
-        self.password
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-    }
-
-    fn is_a_person(&self) -> bool {
-        self.options.person.is_some()
-    }
-
-    async fn connect(&self) -> Result<Client, AntinetError> {
-        let socket = self
-            .options
-            .socket()
-            .map_err(|error| AntinetError::Answer(error.to_string()))?;
-        let mut client = Client::connect(&ConnectOptions {
-            socket: Some(socket),
-            ..ConnectOptions::default()
-        })
-        .await?;
-        if let Some(person) = &self.options.person {
-            let password = self.password().ok_or_else(|| {
-                AntinetError::Request(format!("{person} is signed out of this screen"))
-            })?;
-            client.login(person, password.as_str()).await?;
-        }
-        Ok(client)
-    }
-}
-
-/// One connection to the service, opened when it is first needed and
-/// again after it broke. Whoever holds the lock has the connection to
-/// itself for one request.
-struct Link {
-    session: Session,
-    client: tokio::sync::Mutex<Option<Client>>,
-    /// Set once a person's sign-in was refused or the session has ended:
-    /// from then on nothing is sent and no sign-in is tried again, since a
-    /// second try can lock the account and would undo an administrator's
-    /// ending of the session (TSC-41).
-    signed_out: Arc<AtomicBool>,
-}
-
-impl Link {
-    fn new(session: Session, signed_out: Arc<AtomicBool>) -> Self {
-        Self {
-            session,
-            client: tokio::sync::Mutex::new(None),
-            signed_out,
-        }
-    }
-
-    fn is_signed_out(&self) -> bool {
-        self.signed_out.load(Ordering::Relaxed)
-    }
-
-    /// From here on nothing is sent and the password is gone.
-    fn sign_out(&self) {
-        self.signed_out.store(true, Ordering::Relaxed);
-        self.session.forget_the_password();
-    }
-
-    /// Whether `error` ends a person's session for good: a refused sign-in,
-    /// or the answer that the session is no more.
-    fn signs_out(&self, error: &AntinetError, while_signing_in: bool) -> bool {
-        self.session.is_a_person()
-            && matches!(error, AntinetError::Refused { .. })
-            && (while_signing_in || error.status() == Some(401))
-    }
-
-    /// Why the service could not be asked: no site, no service, a person
-    /// who is signed out, or its refusal.
-    fn site_after(&self, error: &AntinetError, while_signing_in: bool) -> Site {
-        if self.signs_out(error, while_signing_in) {
-            self.sign_out();
-            return Site::SignedOut(match error {
-                AntinetError::Refused { message, .. } => message.clone(),
-                other => other.to_string(),
-            });
-        }
-        match error {
-            AntinetError::Connect { .. } => {
-                match service_control::no_site_here(self.session.options()) {
-                    Ok(true) => Site::None,
-                    Ok(false) => Site::ServiceStopped,
-                    Err(error) => Site::Failing(error.to_string()),
-                }
-            }
-            other => Site::Failing(other.to_string()),
-        }
-    }
-}
 
 /// The screen's clock: a tick every second, whatever the service is doing,
 /// so that figures that are late are marked as late while a long action
@@ -162,13 +38,21 @@ async fn tick(events: UnboundedSender<Event>, is_paused: Arc<AtomicBool>) {
 /// Asks for the status once a second until the screen is gone or the
 /// person is signed out. The first question is asked at once, after the
 /// first frame was drawn (TSC-2).
-async fn poll_status(link: Arc<Link>, events: UnboundedSender<Event>) {
+async fn poll_status(link: Arc<Link>, events: UnboundedSender<Event>, is_paused: Arc<AtomicBool>) {
     let mut is_first = true;
+    let mut answered_at: Option<std::time::Instant> = None;
     loop {
         if !is_first {
             tokio::time::sleep(STATUS_EVERY).await;
         }
         is_first = false;
+        // While a conversation has the terminal the screen asks nothing,
+        // so that its session is used by nobody and the site's own idle
+        // limit applies to it (TSC-45).
+        if is_paused.load(Ordering::Relaxed) {
+            answered_at = None;
+            continue;
+        }
         let mut slot = link.client.lock().await;
         // Looked at under the lock: the other task may have been refused
         // while this one waited, and a refusal is final (TSC-41).
@@ -179,8 +63,8 @@ async fn poll_status(link: Arc<Link>, events: UnboundedSender<Event>) {
             Some(connected) => connected,
             None => match link.session.connect().await {
                 Ok(connected) => connected,
-                Err(error) => {
-                    let site = link.site_after(&error, true);
+                Err((error, password)) => {
+                    let site = link.site_after(&error, password);
                     drop(slot);
                     if events.send(Event::Status(Err(site))).is_err() {
                         return;
@@ -190,16 +74,34 @@ async fn poll_status(link: Arc<Link>, events: UnboundedSender<Event>) {
             },
         };
         let answered = match connected.status().await {
-            Ok(answer) => {
-                *slot = Some(connected);
-                status_of(&answer).ok_or_else(|| Site::Failing(OLDER_SERVICE.to_string()))
-            }
+            Ok(answer) => match status_of(&answer) {
+                Some(mut status) => {
+                    *slot = Some(connected);
+                    status.milliseconds_since_the_answer_before = answered_at.map(|before| {
+                        u64::try_from(before.elapsed().as_millis()).unwrap_or(u64::MAX)
+                    });
+                    answered_at = Some(std::time::Instant::now());
+                    Ok(status)
+                }
+                // A person's session is not kept in use by asking a service
+                // that cannot say what the person may do (TSC-39, TSC-45).
+                None if link.session.is_a_person() => {
+                    link.sign_out();
+                    Err(Site::SignedOut(OLDER_SERVICE.to_string()))
+                }
+                None => {
+                    *slot = Some(connected);
+                    Err(Site::Failing(OLDER_SERVICE.to_string()))
+                }
+            },
             Err(error) => {
-                // A refusal leaves the connection good for the next second.
-                if matches!(error, AntinetError::Refused { .. }) {
+                let site = link.site_after(&error, PasswordSent(false));
+                // A refusal that does not end the session leaves the
+                // connection good for the next second.
+                if matches!(error, AntinetError::Refused { .. }) && !link.is_signed_out() {
                     *slot = Some(connected);
                 }
-                Err(link.site_after(&error, false))
+                Err(site)
             }
         };
         drop(slot);
@@ -229,7 +131,11 @@ impl Actions {
         };
         let clock_is_paused = Arc::new(AtomicBool::new(false));
         tokio::spawn(tick(events.clone(), Arc::clone(&clock_is_paused)));
-        tokio::spawn(poll_status(for_the_status, events.clone()));
+        tokio::spawn(poll_status(
+            for_the_status,
+            events.clone(),
+            Arc::clone(&clock_is_paused),
+        ));
         tokio::spawn(take_requests(
             for_the_actions,
             received,
@@ -243,7 +149,8 @@ impl Actions {
         }
     }
 
-    /// Stops and starts the screen's clock around a conversation.
+    /// Stops and starts the screen's clock and its questions around a
+    /// conversation.
     pub fn pause_the_clock(&self, paused: bool) {
         self.clock_is_paused.store(paused, Ordering::Relaxed);
     }
@@ -312,9 +219,9 @@ async fn take_requests(
                     Some(connected) => connected,
                     None => match link.session.connect().await {
                         Ok(connected) => connected,
-                        Err(error) => {
-                            let event = if link.signs_out(&error, true) {
-                                Event::Status(Err(link.site_after(&error, true)))
+                        Err((error, password)) => {
+                            let event = if link.signs_out(&error, password) {
+                                Event::Status(Err(link.site_after(&error, password)))
                             } else {
                                 failure_of(&asked, error.into())
                             };
@@ -330,8 +237,10 @@ async fn take_requests(
                 match after {
                     After::Keep => *slot = Some(connected),
                     After::Drop => {}
-                    After::Unauthenticated(error) if link.signs_out(&error, false) => {
-                        let site = link.site_after(&error, false);
+                    After::Unauthenticated(error)
+                        if link.signs_out(&error, PasswordSent(false)) =>
+                    {
+                        let site = link.site_after(&error, PasswordSent(false));
                         drop(slot);
                         if events.send(event).is_err()
                             || events.send(Event::Status(Err(site))).is_err()

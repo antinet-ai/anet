@@ -59,6 +59,10 @@ fn a_person_signs_in_once_keeps_one_connection_and_chats_without_a_second_questi
     anet.wait_for("/raw");
     anet.press("what can you do\n");
     anet.wait_for(": yes");
+    // While the conversation has the terminal the screen asks nothing.
+    let asked = service.count("GET /v1/status");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(service.count("GET /v1/status"), asked);
     anet.press("/bye\n");
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(sign_ins(&service), 2);
@@ -168,7 +172,11 @@ fn a_screen_left_alone_signs_the_person_out_after_the_idle_limit() {
     let mut anet = as_ada(&service);
     anet.wait_for("qwen3-4b");
     anet.wait_for("signed out after 4 seconds without a key");
-    std::thread::sleep(Duration::from_secs(1));
+    let until = std::time::Instant::now() + crate::terminal::LONGEST_WAIT;
+    while service.count("POST /v1/logout") == 0 {
+        assert!(std::time::Instant::now() < until, "no logout was sent");
+        std::thread::sleep(Duration::from_millis(100));
+    }
     assert_eq!(service.count("POST /v1/logout"), 1);
     let sent = service.requests().len();
     std::thread::sleep(Duration::from_secs(3));
@@ -210,12 +218,25 @@ fn an_operator_sees_no_key_it_may_not_use_and_an_older_service_is_named() {
     });
     let mut anet = OnATerminal::start(&[], &[("ANET_SOCKET", &older.socket)], 110, 30);
     anet.wait_for("the service is of an older release: restart it");
+    anet.press("r");
+    anet.press("n");
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(
-        older.count("GET /v1/models"),
+        older.count("GET /v1/models") + older.count("GET /v1/connections"),
         0,
-        "nothing is offered or listed"
+        "nothing is offered, listed or read again"
     );
+    anet.press("q");
+    assert_eq!(anet.ends(), Some(0));
+
+    // A person is signed out of such a service, so that asking it every
+    // second does not keep the session in use.
+    let mut anet = as_ada(&older);
+    anet.wait_for("the service is of an older release: restart it");
+    anet.wait_for("anet --as ada");
+    let sent = older.requests().len();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(older.requests().len(), sent, "{:?}", older.requests());
     anet.press("q");
     assert_eq!(anet.ends(), Some(0));
 }

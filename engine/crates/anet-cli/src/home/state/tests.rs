@@ -361,10 +361,20 @@ fn an_answer_a_second_later_gives_the_tokens_of_that_second_and_late_figures_sho
     state.tokens_a_second.clear();
     let mut next = state.status.clone();
     next.loaded[0].answer_tokens = 38;
+    next.milliseconds_since_the_answer_before = Some(1000);
     update(&mut state, Event::Tick);
     assert!(update(&mut state, Event::Status(Ok(next.clone()))).is_empty());
     assert_eq!(state.tokens_a_second, [("gpt-oss:20b".to_string(), 38)]);
     assert_eq!(state.figures_age(), None);
+
+    // The time between two answers is the asker's measure, whatever the
+    // screen's clock ticked meanwhile: 50 tokens in two and a half seconds.
+    let mut later = next.clone();
+    later.loaded[0].answer_tokens = 88;
+    later.milliseconds_since_the_answer_before = Some(2500);
+    update(&mut state, Event::Status(Ok(later)));
+    assert_eq!(state.tokens_a_second, [("gpt-oss:20b".to_string(), 20)]);
+    update(&mut state, Event::Status(Ok(next.clone())));
 
     let unchanged = state.clone();
     update(&mut state, Event::Tick);

@@ -76,6 +76,9 @@ pub struct Status {
     /// How long the site lets a session of the caller's kind stay unused
     /// (TSC-45).
     pub session_idle_seconds: u64,
+    /// The time between the answer before and this one, as the asker
+    /// measured it; `None` for the first answer.
+    pub milliseconds_since_the_answer_before: Option<u64>,
     pub store_free_bytes: Option<u64>,
     pub loaded: Vec<LoadedModel>,
 }

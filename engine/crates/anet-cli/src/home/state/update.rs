@@ -120,19 +120,23 @@ fn take_status(state: &mut State, status: Status) -> Vec<Request> {
     if matches!(state.site, Site::SignedOut(_)) {
         return Vec::new();
     }
-    let seconds = state
-        .status_at
-        .map(|then| state.now.saturating_sub(then).as_secs())
-        .filter(|seconds| *seconds > 0);
-    state.tokens_a_second = match seconds {
+    // The time between two answers is the asker's own measure: the
+    // screen's clock ticks beside it and is not in step with it.
+    let milliseconds = status
+        .milliseconds_since_the_answer_before
+        .filter(|milliseconds| *milliseconds > 0);
+    state.tokens_a_second = match milliseconds {
         None => Vec::new(),
-        Some(seconds) => status
+        Some(milliseconds) => status
             .loaded
             .iter()
             .filter_map(|model| {
                 let before = state.loaded(&model.name)?.answer_tokens;
                 let written = model.answer_tokens.checked_sub(before)?;
-                Some((model.name.clone(), written / seconds))
+                Some((
+                    model.name.clone(),
+                    written.saturating_mul(1000) / milliseconds,
+                ))
             })
             .filter(|(_, rate)| *rate > 0)
             .collect(),
@@ -361,13 +365,16 @@ fn take_resting_key(state: &mut State, key: Key) -> Vec<Request> {
             clamp_selection(state);
         }
         Key::Character('p') => return show(state, View::Catalog),
-        Key::Character('n') if state.may_see_connections() => {
+        // The view is always left by the key that opened it.
+        Key::Character('n') if state.view == View::Connections || state.may_see_connections() => {
             return show(state, View::Connections);
         }
-        Key::Character('r') => {
+        Key::Character('r') if state.may_ask_the_service() => {
             return match state.view {
-                View::Connections => vec![Request::ListModels, Request::ListConnections],
-                View::Models | View::Catalog => vec![Request::ListModels],
+                View::Connections if state.may_see_connections() => {
+                    vec![Request::ListModels, Request::ListConnections]
+                }
+                View::Models | View::Catalog | View::Connections => vec![Request::ListModels],
             };
         }
         Key::Tab => {

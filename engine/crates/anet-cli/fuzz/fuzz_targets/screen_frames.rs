@@ -74,6 +74,7 @@ fuzz_target!(|input: (
         .map(|(_, action)| action.to_string())
         .collect(),
         session_idle_seconds: reserved_bytes % 2000,
+        milliseconds_since_the_answer_before: Some(budget_bytes % 5000),
         store_free_bytes: Some(reserved_bytes),
         loaded: loaded
             .iter()

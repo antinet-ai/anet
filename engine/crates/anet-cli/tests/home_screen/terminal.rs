@@ -181,6 +181,17 @@ impl OnATerminal {
     }
 }
 
+/// A test that fails leaves no `anet` behind it.
+impl Drop for OnATerminal {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            // It may have ended between the two calls, which is as good.
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 pub fn same_mode(before: &libc::termios, after: &libc::termios) -> bool {
     before.c_iflag == after.c_iflag
         && before.c_oflag == after.c_oflag

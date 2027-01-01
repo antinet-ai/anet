@@ -78,6 +78,7 @@ pub fn pictured(columns: u16, rows: u16) -> State {
         allow_pull: true,
         caller_may: EVERY_DECISION.map(str::to_string).to_vec(),
         session_idle_seconds: 900,
+        milliseconds_since_the_answer_before: None,
         store_free_bytes: Some(212_000_000_000),
         loaded: vec![
             loaded("gpt-oss:20b", tenths(129), 1, 0),
