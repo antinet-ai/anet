@@ -43,6 +43,7 @@ use crate::reasoning_split::{
     split_earlier_answer, AnswerContent, ReasoningFormat, ReasoningReader,
 };
 use crate::refused_calls::{CallStarts, RefusedCalls};
+use crate::sampler_config::AnswerPlace;
 use crate::sampler_config::ReasoningEffort;
 use crate::shared_steps::SharedStepContext;
 use crate::template::{select_template, ChatTemplate, TemplateSettings};
@@ -640,6 +641,11 @@ impl<'model> EngineThread<'model> {
             .max_response_tokens
             .map_or(cells_after_prompt, NonZeroU32::get);
         let answer_room = output_limit.min(cells_after_prompt);
+        let place = AnswerPlace {
+            room_tokens: answer_room,
+            context_tokens: self.context.context_cells(),
+            prompt: &prompt,
+        };
         let read_answer_as = |content: AnswerContent| {
             ReasoningReader::for_prompt(
                 language_model,
@@ -719,7 +725,7 @@ impl<'model> EngineThread<'model> {
                     reading.constraint,
                     reading.covers_the_turn,
                     thinking_gate(reading.covers_the_turn),
-                    answer_room,
+                    place,
                 );
                 let selector = selector
                     .with_calls_in_thinking(calls_in_thinking)
@@ -757,11 +763,10 @@ impl<'model> EngineThread<'model> {
                     Some(_) => ThinkingGate::Closed,
                     None => thinking_gate(has_a_form),
                 };
-                let selector = request.sampler_config.to_token_selector(
-                    self.context.model(),
-                    gate,
-                    answer_room,
-                )?;
+                let selector =
+                    request
+                        .sampler_config
+                        .to_token_selector(self.context.model(), gate, place)?;
                 if thinking_before_its_form.is_some() {
                     let selector = selector.following_marks(thinking_before_its_form);
                     let calls =

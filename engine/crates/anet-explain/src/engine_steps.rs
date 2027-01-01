@@ -608,6 +608,10 @@ mod written_answers;
 mod refused_call_tests;
 
 #[cfg(test)]
+#[path = "engine_penalty_tests.rs"]
+mod penalty_tests;
+
+#[cfg(test)]
 mod stranded_tests {
     use super::requests_are_stranded;
 

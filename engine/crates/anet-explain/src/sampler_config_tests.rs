@@ -33,7 +33,14 @@ pub(crate) fn every_step(draw: TokenDraw) -> SamplerConfig {
 fn step_names(config: &SamplerConfig) -> Vec<&'static str> {
     let model = test_utils::load_test_model();
     config
-        .steps(&model.language_model)
+        .steps(
+            &model.language_model,
+            AnswerPlace {
+                room_tokens: 256,
+                context_tokens: 512,
+                prompt: &PromptTokens::default(),
+            },
+        )
         .into_iter()
         .map(|(name, _)| name)
         .collect()
@@ -45,7 +52,8 @@ fn the_steps_that_are_set_stand_in_one_order() {
     assert_eq!(
         step_names(&every_step(TokenDraw::Random)),
         [
-            "penalties",
+            "repeat_penalty",
+            "presence_and_frequency_penalty",
             "dry",
             "top_k",
             "typical_p",
@@ -160,7 +168,9 @@ fn settings_a_plain_runtime_can_apply_are_handed_on_and_the_others_named() {
         everything.plain_settings().unsupported,
         [
             "grammar",
-            "penalties",
+            "repeat_penalty",
+            "presence_penalty",
+            "frequency_penalty",
             "dry",
             "typical_p",
             "min_p",

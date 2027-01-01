@@ -327,6 +327,14 @@ impl TokenSelector {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn sampling_chain_mut(&mut self) -> &mut LmSampler {
+        match self {
+            Self::Unconstrained(selector) => &mut selector.chain,
+            Self::Constrained(selector) => &mut selector.chain,
+        }
+    }
+
     /// How many calls the answer tried to make where it may make none
     /// (specs/0170, TCL-22).
     pub(crate) fn refused_calls(&self) -> u32 {

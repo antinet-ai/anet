@@ -4,12 +4,14 @@
 
 use anet_lm::model::LmModel;
 use anet_lm::sampling::LmSampler;
+use anet_lm::token::LmToken;
 use serde::{Deserialize, Serialize};
 
 use crate::call_constraint::CallConstraint;
 use crate::errors::GrammarEngineError;
 use crate::grammar_engine::{GrammarSource, TokenConstraint};
 use crate::llm::Model;
+use crate::prompt_tokens::PromptTokens;
 use crate::token_selection::{
     BudgetedThinking, GrammarOrder, GrammarScope, ThinkingBudget, ThinkingGate, TokenSelector,
 };
@@ -18,6 +20,13 @@ const DEFAULT_SEED: u32 = 1234;
 const DEFAULT_TEMPERATURE: f32 = 0.6;
 const DEFAULT_TOP_P: f32 = 0.95;
 const DEFAULT_TOP_K: i32 = 20;
+
+/// The look-back of a penalty that counts everything the context holds
+/// (specs/0202, SMP-27).
+pub const WHOLE_CONTEXT: i32 = -1;
+
+/// The penalty for repeating that changes no score.
+const NO_REPEAT_PENALTY: f32 = 1.0;
 
 /// A step that removes candidates always leaves at least this many.
 const FEWEST_CANDIDATES: usize = 1;
@@ -40,10 +49,14 @@ pub enum TokenDraw {
     },
 }
 
-/// Makes tokens the answer already has less likely.
+/// Makes tokens that are there already less likely: `repeat` those of the
+/// prompt and the answer, `frequency` and `presence` those of the answer
+/// alone (specs/0202, SMP-26 and SMP-29).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepetitionPenalties {
+    /// How far back they look; [`WHOLE_CONTEXT`] for all of it, 0 for
+    /// nothing, which switches them off.
     pub last_tokens: i32,
     pub repeat: f32,
     pub frequency: f32,
@@ -84,6 +97,20 @@ pub enum ReasoningEffort {
     Max,
 }
 
+impl RepetitionPenalties {
+    /// How many tokens they look back over in a context of
+    /// `context_tokens`. The runtime reads a negative number as no penalty,
+    /// so it is never handed one (SMP-27).
+    fn look_back_in(&self, context_tokens: u32) -> i32 {
+        let whole_context = i32::try_from(context_tokens).unwrap_or(i32::MAX);
+        if self.last_tokens < 0 {
+            whole_context
+        } else {
+            self.last_tokens.min(whole_context)
+        }
+    }
+}
+
 impl ReasoningEffort {
     pub const ALL: [Self; 7] = [
         Self::None,
@@ -120,6 +147,18 @@ pub fn most_thinking_tokens(answer_room: u32) -> u32 {
     let quarters_kept = 3;
     let most = (answer_room / 4) * quarters_kept + (answer_room % 4) * quarters_kept / 4;
     most.max(1)
+}
+
+/// Where an answer is written: what stands before it and the room it has.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AnswerPlace<'prompt> {
+    /// The most tokens the answer may have.
+    pub room_tokens: u32,
+    /// The tokens the whole context holds, which a penalty that looks back
+    /// over all of it needs (specs/0202, SMP-27).
+    pub context_tokens: u32,
+    /// What the penalty for repeating counts before the answer (SMP-26).
+    pub prompt: &'prompt PromptTokens,
 }
 
 /// The settings of one answer. A step left out is not applied; the steps
@@ -275,7 +314,21 @@ impl SamplerConfig {
         );
         let beyond_plain = [
             ("grammar", self.grammar.is_some()),
-            ("penalties", self.penalties.is_some()),
+            (
+                "repeat_penalty",
+                self.penalties
+                    .is_some_and(|penalties| penalties.repeat != NO_REPEAT_PENALTY),
+            ),
+            (
+                "presence_penalty",
+                self.penalties
+                    .is_some_and(|penalties| penalties.presence != 0.0),
+            ),
+            (
+                "frequency_penalty",
+                self.penalties
+                    .is_some_and(|penalties| penalties.frequency != 0.0),
+            ),
             ("dry", self.dry.is_some()),
             ("typical_p", self.typical_p.is_some()),
             ("min_p", self.min_p.is_some()),
@@ -327,16 +380,16 @@ impl SamplerConfig {
         &self,
         model: &Model,
         thinking_gate: ThinkingGate,
-        answer_room: u32,
+        place: AnswerPlace<'_>,
     ) -> Result<TokenSelector, GrammarEngineError> {
-        self.to_token_selector_in_order(model, thinking_gate, answer_room, self.grammar_order())
+        self.to_token_selector_in_order(model, thinking_gate, place, self.grammar_order())
     }
 
     pub(crate) fn to_token_selector_in_order(
         &self,
         model: &Model,
         thinking_gate: ThinkingGate,
-        answer_room: u32,
+        place: AnswerPlace<'_>,
         grammar_order: GrammarOrder,
     ) -> Result<TokenSelector, GrammarEngineError> {
         let constraint = match &self.grammar {
@@ -350,12 +403,7 @@ impl SamplerConfig {
             }
             None => None,
         };
-        Ok(self.selector(
-            &model.language_model,
-            constraint,
-            thinking_gate,
-            answer_room,
-        ))
+        Ok(self.selector(&model.language_model, constraint, thinking_gate, place))
     }
 
     /// The selector of an answer that may or must hold tool calls in the
@@ -369,7 +417,7 @@ impl SamplerConfig {
         constraint: Option<CallConstraint>,
         covers_the_turn: bool,
         thinking_gate: ThinkingGate,
-        answer_room: u32,
+        place: AnswerPlace<'_>,
     ) -> TokenSelector {
         let scope = if covers_the_turn {
             GrammarScope::TurnWithCalls
@@ -383,7 +431,7 @@ impl SamplerConfig {
                 GrammarOrder::CheckFirst,
             )
         });
-        self.selector(model, constraint, thinking_gate, answer_room)
+        self.selector(model, constraint, thinking_gate, place)
     }
 
     fn selector(
@@ -391,10 +439,10 @@ impl SamplerConfig {
         model: &LmModel,
         constraint: Option<(Box<dyn TokenConstraint>, GrammarScope, GrammarOrder)>,
         thinking_gate: ThinkingGate,
-        answer_room: u32,
+        place: AnswerPlace<'_>,
     ) -> TokenSelector {
-        let chain = self.sampling_chain(model);
-        let budget = self.thinking_limit(answer_room);
+        let chain = self.sampling_chain(model, place);
+        let budget = self.thinking_limit(place.room_tokens);
         match constraint {
             Some((constraint, scope, order)) => {
                 TokenSelector::constrained(chain, constraint, scope, order, thinking_gate, budget)
@@ -406,23 +454,40 @@ impl SamplerConfig {
         }
     }
 
-    fn sampling_chain(&self, model: &LmModel) -> LmSampler {
-        let steps = self.steps(model).into_iter().map(|(_, sampler)| sampler);
+    fn sampling_chain(&self, model: &LmModel, place: AnswerPlace<'_>) -> LmSampler {
+        let steps = self
+            .steps(model, place)
+            .into_iter()
+            .map(|(_, sampler)| sampler);
         LmSampler::chain(steps, true)
     }
 
     /// The steps that are set and the draw, by name, in the runtime's own
     /// order.
-    fn steps(&self, model: &LmModel) -> Vec<(&'static str, LmSampler)> {
-        let penalties = self.penalties.map(|penalties| {
-            LmSampler::penalties(
-                model,
-                penalties.last_tokens,
-                penalties.repeat,
-                penalties.frequency,
-                penalties.presence,
-            )
-        });
+    fn steps(&self, model: &LmModel, place: AnswerPlace<'_>) -> Vec<(&'static str, LmSampler)> {
+        // The runtime's step holds one window for all three, so the one that
+        // counts the prompt stands by itself.
+        let repeat = self
+            .penalties
+            .filter(|penalties| penalties.repeat != NO_REPEAT_PENALTY)
+            .map(|penalties| {
+                let look_back = penalties.look_back_in(place.context_tokens);
+                let prompt = place.prompt.token_ids().into_iter().flatten();
+                LmSampler::penalties(model, look_back, penalties.repeat, 0.0, 0.0)
+                    .with_tokens(prompt.map(LmToken::new))
+            });
+        let presence_and_frequency = self
+            .penalties
+            .filter(|penalties| penalties.presence != 0.0 || penalties.frequency != 0.0)
+            .map(|penalties| {
+                LmSampler::penalties(
+                    model,
+                    penalties.look_back_in(place.context_tokens),
+                    NO_REPEAT_PENALTY,
+                    penalties.frequency,
+                    penalties.presence,
+                )
+            });
         let dry = self.dry.as_ref().map(|penalty| {
             LmSampler::dry(
                 model,
@@ -440,7 +505,8 @@ impl SamplerConfig {
             LmSampler::xtc(xtc.probability, xtc.threshold, FEWEST_CANDIDATES, self.seed)
         });
         [
-            ("penalties", penalties),
+            ("repeat_penalty", repeat),
+            ("presence_and_frequency_penalty", presence_and_frequency),
             ("dry", dry),
             ("top_k", self.top_k.map(LmSampler::top_k)),
             ("typical_p", self.typical_p.map(typical)),

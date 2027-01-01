@@ -1004,6 +1004,8 @@ pub struct LoadRecord {
     signer: String,
     /// The model's weight files: 1, or the parts of a split model.
     parts: usize,
+    /// What the service states of the load beside the engine's own facts.
+    stated: Vec<(String, String)>,
 }
 
 impl LoadRecord {
@@ -1016,7 +1018,14 @@ impl LoadRecord {
             version: bundle.version(),
             signer: bundle.signer().to_string(),
             parts: bundle.model_part_names().len(),
+            stated: Vec::new(),
         }
+    }
+
+    /// Adds fields to the record of the load, such as the values the
+    /// model's answers are drawn with (specs/0202, SMP-21).
+    pub fn stating(self, stated: Vec<(String, String)>) -> Self {
+        Self { stated, ..self }
     }
 
     /// Records `ModelLoadRefused` for a file of the bundle found changed
@@ -1129,6 +1138,9 @@ impl LoadRecord {
         }
         if let Some(worker_process) = worker_process {
             event = event.field("worker_process", u64::from(worker_process));
+        }
+        for (name, value) in &self.stated {
+            event = event.field(name, value.as_str());
         }
         self.security_log.record(event)?;
         Ok(())

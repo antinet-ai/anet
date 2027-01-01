@@ -10,7 +10,7 @@ use crate::engine_request::{ActiveRequest, AnswerReaders, CacheUse};
 use crate::errors::{EngineRequestError, Refusal};
 use crate::prompt_tokens::PromptTokens;
 use crate::reasoning_split::{AnswerContent, ReasoningReader};
-use crate::sampler_config::SamplerConfig;
+use crate::sampler_config::{AnswerPlace, SamplerConfig};
 use crate::text_prompt::{TextPrompt, TextPromptReader};
 use crate::token_selection::ThinkingGate;
 
@@ -82,10 +82,15 @@ impl EngineThread<'_> {
                 context,
             }));
         }
+        let prompt = PromptTokens::of_text(&tokens);
         let token_selector = request.sampler_config.to_token_selector(
             model,
             ThinkingGate::Closed,
-            context - prompt_tokens,
+            AnswerPlace {
+                room_tokens: context - prompt_tokens,
+                context_tokens: context,
+                prompt: &prompt,
+            },
         )?;
         let reasoning =
             ReasoningReader::for_prompt(&model.language_model, None, AnswerContent::Text, &[]);
@@ -97,7 +102,6 @@ impl EngineThread<'_> {
             output_limit: request.max_response_tokens,
         })?;
         let last_position = prompt_tokens.checked_sub(1).filter(|last| *last > 0);
-        let prompt = PromptTokens::of_text(&tokens);
         Ok(AcceptedRequest {
             prompt,
             answer_token_limit: request.max_response_tokens,

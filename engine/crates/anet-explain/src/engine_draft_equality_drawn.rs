@@ -5,6 +5,7 @@ use anet_lm::token::data::LmTokenData;
 
 use super::choice::cumulative;
 use super::*;
+use crate::prompt_tokens::PromptTokens;
 use crate::small_models::model_an_ordinary_drafter_fits;
 
 const SEEDS: std::ops::RangeInclusive<u32> = 1..=8;
@@ -29,7 +30,15 @@ struct DrawnAnswer {
 fn draw_an_answer(engine: &mut Stepped<'_>, model: &Model, seed: u32) -> DrawnAnswer {
     let sampler_config = SamplerConfig::at_temperature(TEMPERATURE as f32).with_seed(seed);
     let mut again = sampler_config
-        .to_token_selector(model, ThinkingGate::Closed, LONGEST_ANSWER as u32)
+        .to_token_selector(
+            model,
+            ThinkingGate::Closed,
+            AnswerPlace {
+                room_tokens: LONGEST_ANSWER as u32,
+                context_tokens: LONGEST_ANSWER as u32,
+                prompt: &PromptTokens::default(),
+            },
+        )
         .expect("the sampler is built");
     let drawn = CompletionRequest {
         sampler_config,

@@ -22,7 +22,7 @@ use crate::engine_thread::text_requests::TextCompletionRequest;
 use crate::errors::TokenSelectionError;
 use crate::grammar_engine::TokenConstraint;
 use crate::llm::{ComputeDevice, Model};
-use crate::sampler_config::SamplerConfig;
+use crate::sampler_config::{AnswerPlace, SamplerConfig};
 use crate::shared_steps::{LogitsWanted, SharedStepContext, StepEntry};
 use crate::small_models::{model_beside_ordinary_drafter, Agreement};
 use crate::test_utils::{self, ModelBesideDrafter};
