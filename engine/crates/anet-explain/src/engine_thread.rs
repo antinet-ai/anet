@@ -48,6 +48,7 @@ use crate::sampler_config::ReasoningEffort;
 use crate::shared_steps::SharedStepContext;
 use crate::template::{select_template, ChatTemplate, TemplateSettings};
 use crate::template_clock::TemplateClock;
+use crate::template_thinking::{leave_thinking_off, leaves_thinking_off};
 use crate::text_prompt::VocabularyMarks;
 use crate::token_selection::{ThinkingGate, ThinkingMarkers};
 use crate::tokenizer::{Tokenizer, ToolConversationTokens};
@@ -100,6 +101,8 @@ struct LoadedToolFormat {
     /// THK-7).
     finds_calls_in_thinking: bool,
     marker_tokens: HashSet<LmToken>,
+    /// Whether the model's own template thinks only where it is told to.
+    leaves_thinking_off: bool,
 }
 
 impl LoadedToolFormat {
@@ -131,6 +134,7 @@ impl LoadedToolFormat {
             finds_calls_in_thinking: format.finds_a_call_in_thinking(&model.language_model),
             format,
             marker_tokens,
+            leaves_thinking_off: leaves_thinking_off(chat_template),
         }))
     }
 }
@@ -380,7 +384,18 @@ impl<'model> EngineThread<'model> {
         self.prefix_store
     }
 
-    pub(crate) fn handle(&mut self, command: Command) {
+    pub(crate) fn handle(&mut self, mut command: Command) {
+        if let Command::Complete { request, .. }
+        | Command::Count { request, .. }
+        | Command::Tokens { request, .. } = &mut command
+        {
+            let leaves_it_off = self
+                .tool_conversation(request)
+                .is_some_and(|(format, _)| format.leaves_thinking_off);
+            if leaves_it_off {
+                leave_thinking_off(request);
+            }
+        }
         match command {
             Command::Complete {
                 id,

@@ -7,7 +7,9 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use super::*;
+use crate::template::ChatTemplate;
 use crate::template_clock::{RenderingTime, TemplateClock};
+use crate::template_thinking::leaves_thinking_off;
 
 /// The time every template is given, by both renderers.
 const TIME: RenderingTime = RenderingTime::from_seconds(1_798_000_000);
@@ -83,8 +85,15 @@ fn writes_what_templates_make_of_a_tool_call_and_its_result() {
         let text = std::fs::read_to_string(&file).expect("the template is read");
         let name = file.file_stem().unwrap_or_default().to_string_lossy();
         let format = OwnToolFormat::of(&text, "<BOS>", "<EOS>", None);
+        let own_choice = ChatTemplate::new(&text, "<BOS>", "<EOS>")
+            .is_ok_and(|template| leaves_thinking_off(&template))
+            .then_some(false);
         for (conversation, messages) in conversations() {
-            for (flag, thinks) in [("plain", None), ("off", Some(false)), ("on", Some(true))] {
+            for (flag, thinks) in [
+                ("plain", own_choice),
+                ("off", Some(false)),
+                ("on", Some(true)),
+            ] {
                 let variables: HashMap<String, bool> = thinks
                     .map(|thinks| (THINKING_VARIABLE.to_string(), thinks))
                     .into_iter()

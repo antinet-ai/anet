@@ -317,6 +317,8 @@ A request can also set the limit itself:
 
 A budget of 0 switches thinking off, so the model's chat template is told as well: it is given `enable_thinking: false`, unless the request sets that itself in `chat_template_kwargs`. Where the template does not read the setting, the engine ends the thinking as soon as it begins.
 
+A request that says nothing of thinking leaves it to the model's own chat template, with tools on offer as without: a model whose template thinks only where it is told to answers at once, until the request sets `enable_thinking: true`, an effort or a number of tokens.
+
 A budget is at most the request's `max_tokens`, and any other value is refused with 400 naming the field. A `max_tokens` above the model's own limit (`serve.max_response_tokens`, or the limit set for that model) is lowered to it, and a budget in tokens then takes at most three quarters of the answer. Otherwise a budget in tokens stands as you name it, up to the whole answer; a budget by effort is also held to the three quarters. `/v1/responses` and `/api/chat` have no field for a number of tokens. An answer cut at the limit ends with `length`. A worker without the engine's own token choice, such as an NPU card, refuses a budget by name. With a budget, an answer has at most one `<think>` block: once the block is closed, or the answer started without one, the model cannot open another. A model that writes several thinking messages in one answer has one budget for all of them, and begins no other once the engine ended one.
 
 ## Reasoning apart from the answer

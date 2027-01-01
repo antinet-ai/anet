@@ -72,6 +72,7 @@ pub mod template;
 pub mod template_clock;
 mod template_environment;
 mod template_markers;
+mod template_thinking;
 pub mod text_prompt;
 mod thinking_marks;
 mod token_selection;
