@@ -740,8 +740,9 @@ async fn logout(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-fn model_object(info: crate::engine::ModelInfo) -> ModelObject {
+fn model_object(info: crate::engine::ModelInfo, may_chat: bool) -> ModelObject {
     ModelObject {
+        may_chat,
         limits_when_loaded_again: info.limits_when_loaded_again,
         context_follows_the_machine: info.context_follows_the_machine,
         limits: info.limits,
@@ -781,9 +782,18 @@ async fn models(
             .models(&session)
             .map_err(|error| state.settle(&connection, error))?,
     );
+    let names: Vec<&str> = models.iter().map(|model| model.name.as_str()).collect();
+    let may_chat = state
+        .access
+        .may_chat_with(&session, &names)
+        .map_err(|error| state.settle(&connection, error.into()))?;
     Ok(Json(ModelList {
         object: "list",
-        data: models.into_iter().map(model_object).collect(),
+        data: models
+            .into_iter()
+            .zip(may_chat)
+            .map(|(model, may_chat)| model_object(model, may_chat))
+            .collect(),
     }))
 }
 
@@ -809,7 +819,12 @@ async fn load_model(
         .into_iter()
         .find(|listed| listed.name == info.name)
         .and_then(|listed| listed.limits_when_loaded_again);
-    Ok(Json(model_object(info)))
+    let may_chat = state
+        .access
+        .may_chat_with(&session, &[&info.name])
+        .map_err(|error| state.settle(&connection, error.into()))?
+        == [true];
+    Ok(Json(model_object(info, may_chat)))
 }
 
 async fn load_blocking(
@@ -868,6 +883,10 @@ async fn status(
         .access
         .authorize(&session, Action::ReadModels, Resource::Engine)
         .map_err(|error| state.settle(&connection, error.into()))?;
+    let caller_may = state
+        .access
+        .offered_on_the_engine(&session)
+        .map_err(|error| state.settle(&connection, error.into()))?;
     let mut drafting = state.engine.drafting(&session);
     let metrics = state.engine.metrics();
     Ok(Json(StatusResponse {
@@ -892,6 +911,7 @@ async fn status(
         threads: state.budget.threads().get(),
         waiting: state.queues.waiting(),
         allow_pull: state.settings().allow_pull,
+        caller_may: caller_may.into_iter().map(Action::name).collect(),
         load: crate::fit::LoadSettings::of(&state.settings(), state.engine.weight_reading()),
         store_free_bytes: free_store_bytes(&state.store),
         model_max_import_bytes: state.settings().model_max_import_bytes,

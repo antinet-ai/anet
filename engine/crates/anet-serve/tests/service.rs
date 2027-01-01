@@ -1876,6 +1876,87 @@ async fn status_reports_loaded_models_and_the_budget() {
     running.stop().await;
 }
 
+/// specs/0199, TSC-36, TSC-16: what the caller may do rides on the status
+/// and on the listing, names nobody and no rule, and what it leaves out is
+/// refused and recorded when it is sent all the same.
+#[tokio::test]
+async fn the_status_and_the_listing_say_what_the_caller_may_do() {
+    let site = Site::prepare(true, |_| {});
+    let running =
+        Running::start(&site, StubEngine::with_another_loaded("embedder", 40 << 20)).await;
+
+    let mut client = running.connect().await;
+    let operator = client.login("operator", PERSON_PASSWORD).await;
+    let (status, as_operator) = client
+        .json("GET", "/v1/status", Some(&operator), None)
+        .await;
+    assert_eq!(status, 200, "{as_operator}");
+    assert_eq!(as_operator["caller_may"], serde_json::json!([]));
+    let (status, listing) = client
+        .json("GET", "/v1/models", Some(&operator), None)
+        .await;
+    assert_eq!(status, 200, "{listing}");
+    let models = listing["data"].as_array().unwrap();
+    assert!(!models.is_empty());
+    for model in models {
+        assert_eq!(model["may_chat"], true, "{model}");
+    }
+    let answers = format!("{as_operator}{listing}");
+    for unsaid in [
+        "operator",
+        "engineer",
+        "observer",
+        "supervisor",
+        "security",
+        "-chat",
+        "-engine",
+        "read-models-everyone",
+    ] {
+        assert!(!answers.contains(unsaid), "{unsaid} in {answers}");
+    }
+
+    let refused_before = site.events_named(&running.log, "access_refused").len();
+    let (status, body) = client
+        .json(
+            "POST",
+            "/v1/models/unload",
+            Some(&operator),
+            Some(serde_json::json!({ "model": MODEL })),
+        )
+        .await;
+    assert_eq!(status, 403, "{body}");
+    let (status, body) = client
+        .json(
+            "DELETE",
+            &format!("/v1/models/{MODEL}"),
+            Some(&operator),
+            None,
+        )
+        .await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        site.events_named(&running.log, "access_refused").len(),
+        refused_before + 2
+    );
+
+    let mut client = running.connect().await;
+    let engineer = client.login("engineer", PERSON_PASSWORD).await;
+    let (status, as_engineer) = client
+        .json("GET", "/v1/status", Some(&engineer), None)
+        .await;
+    assert_eq!(status, 200, "{as_engineer}");
+    assert_eq!(
+        as_engineer["caller_may"],
+        serde_json::json!(["LoadModel", "UnloadModel", "ImportBundle"])
+    );
+    assert_eq!(
+        site.events_named(&running.log, "access_refused").len(),
+        refused_before + 2,
+        "asking leaves no record"
+    );
+    running.stop().await;
+}
+
 /// specs/0199, TSC-35: an answer's tokens are counted as they are written,
 /// so a reading taken while the answer still arrives already holds them.
 #[tokio::test]

@@ -266,6 +266,9 @@ pub struct ModelObject {
     /// for a text-only model (specs/0026, VIS-8).
     pub media: Vec<&'static str>,
     pub loaded: bool,
+    /// Whether the site's policy allows the caller to chat with the model
+    /// now, so that a screen offers only that (specs/0199, TSC-36).
+    pub may_chat: bool,
     /// Whether the model writes its tool calls in its own format
     /// (specs/0170, TCL-1); absent for a model without chat.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -528,6 +531,10 @@ pub struct StatusResponse {
     /// Whether `anet pull` may bring models in (specs/0147, TWI-6), so the
     /// command can say so before it downloads anything.
     pub allow_pull: bool,
+    /// Those of `LoadModel`, `UnloadModel`, `ImportBundle` and
+    /// `ManageConnections` that the site's policy allows the caller now, so
+    /// that a screen offers only that (specs/0199, TSC-36).
+    pub caller_may: Vec<&'static str>,
     /// What a model's memory follows from, so the command judges the fit of
     /// a pull as the service will (specs/0161, PFR-3).
     pub load: crate::fit::LoadSettings,
