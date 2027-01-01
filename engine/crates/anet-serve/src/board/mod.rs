@@ -345,6 +345,7 @@ mod tests {
             description: None,
             has_own_tool_format: None,
             text_completion: None,
+            sampling: None,
             limits: None,
             limits_when_loaded_again: None,
             context_follows_the_machine: false,

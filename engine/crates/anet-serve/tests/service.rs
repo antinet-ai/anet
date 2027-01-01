@@ -461,6 +461,7 @@ impl StubEngine {
             description: None,
             has_own_tool_format: None,
             text_completion: None,
+            sampling: None,
             limits: None,
             limits_when_loaded_again: None,
             context_follows_the_machine: false,
@@ -1199,7 +1200,7 @@ async fn responses_answer_in_the_openai_shape() {
     assert_eq!(body["instructions"], "be brief");
     assert_eq!(body["max_output_tokens"], 16);
     assert_eq!(body["temperature"], 0.5);
-    assert_eq!(body["top_p"], serde_json::Value::Null);
+    assert_eq!(body["top_p"], 0.95, "the engine's own (specs/0202, SMP-22)");
     assert_eq!(body["metadata"]["ticket"], "A-1");
     assert_eq!(body["tools"], serde_json::json!([]));
     assert_eq!(body["tool_choice"], "auto");

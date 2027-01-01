@@ -249,3 +249,17 @@ async fn the_real_worker_without_a_card_is_answered_503() {
     assert_eq!(body["error"]["type"], "card_refused", "{body}");
     running.stop().await;
 }
+
+/// specs/0202, SMP-23 and SMP-24.
+#[tokio::test]
+#[ignore = "needs TEST_MODEL and ANET_TEST_NPU_CARD_CGROUP"]
+async fn values_the_worker_cannot_apply_are_left_out_and_named() {
+    let site = card_site();
+    let directory = common::site_directory(&site, "stub");
+    let asked_path = directory.join("asked.jsonl");
+    let running = start(&site, Some(stub_executable(&directory, &asked_path))).await;
+    answers_without_the_values_it_cannot_apply(&site, &running, CARD_MODEL).await;
+    let sent = &asked(&asked_path).pop().unwrap()["settings"];
+    assert_eq!(sent["temperature"], 0.25, "{sent}");
+    running.stop().await;
+}

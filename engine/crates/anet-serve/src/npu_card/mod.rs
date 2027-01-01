@@ -34,6 +34,7 @@ pub(crate) fn record_worker_load(
     role: &anet_trust::ModelRole,
     version: u64,
     device: &str,
+    stated: Vec<(String, String)>,
     outcome: Result<Sha256Digest, &ServeError>,
 ) -> Result<(), ServeError> {
     use anet_trust::{SecurityEvent, SecurityEventKind};
@@ -47,6 +48,9 @@ pub(crate) fn record_worker_load(
         .field("role", role.as_str())
         .field("version", version)
         .field("device", device);
+    let event = stated
+        .into_iter()
+        .fold(event, |event, (name, value)| event.field(&name, value));
     let event = match outcome {
         Ok(runtime) => event.field("runtime", runtime),
         Err(error) => event.display_field("error", error),

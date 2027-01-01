@@ -24,6 +24,7 @@ use super::{AppState, count_chat, failed_status, parse_body, start_chat, without
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use anet_explain::errors::Refusal;
+use anet_trust::SamplingValue;
 use answer::{Answer, collected};
 use axum::Json;
 use axum::body::Bytes;
@@ -120,6 +121,8 @@ pub async fn create(
     echo.max_output_tokens = echo
         .max_output_tokens
         .map(|asked| asked.min(started.max_tokens.get()));
+    echo.temperature = Some(started.drawn_with.value(SamplingValue::Temperature));
+    echo.top_p = Some(started.drawn_with.value(SamplingValue::TopP));
     let answer = Answer::new(started.model.clone(), echo)?;
     let pieces = Pieces::of(started.generation, started.tool_plan);
     if started.stream {

@@ -241,8 +241,8 @@ pub(super) fn translate(
     let echo = Echo {
         instructions: request.instructions.clone().unwrap_or(Value::Null),
         max_output_tokens: request.max_output_tokens,
-        temperature: request.temperature,
-        top_p: request.top_p,
+        temperature: None,
+        top_p: None,
         tools: Value::Array(tools.echo),
         tool_choice: request
             .tool_choice
@@ -264,6 +264,12 @@ pub(super) fn translate(
         temperature: request.temperature,
         top_p: request.top_p,
         top_k: None,
+        min_p: None,
+        repeat_penalty: None,
+        repetition_penalty: None,
+        repeat_last_n: None,
+        presence_penalty: None,
+        frequency_penalty: None,
         stream: request.stream,
         stop: None,
         seed: None,

@@ -143,8 +143,10 @@ pub(super) fn generate_message(
     if let Some(step) = unsupported {
         let reason = if *step == GRAMMAR_STEP && abilities.json_schema {
             "hold an answer to a grammar written in the engine's grammar language; it takes JSON schemas".to_string()
-        } else {
+        } else if *step == GRAMMAR_STEP {
             format!("apply the sampling step {step}, which response formats need")
+        } else {
+            format!("apply {step}")
         };
         return Err(not_on(host, &reason));
     }

@@ -15,6 +15,7 @@ use crate::engine::{
 use crate::errors::ServeError;
 use crate::load_plan::plan_chat_load;
 use crate::npu_card::runtime::WithCard;
+use crate::sampling::logged_sampling;
 use anet_explain::chat::CompletionRequest;
 use anet_explain::drafter_plan::DrafterLeftOut;
 use anet_explain::drafter_slot::DrafterReport;
@@ -100,6 +101,9 @@ struct Held {
 /// One model in the worker. Dropping it unloads the model there.
 pub struct WorkerModel {
     parameters: LoadParameters,
+    /// What the record of a load states of the model's sampling values, as
+    /// the site had them when it was first loaded (specs/0202, SMP-21).
+    stated: Vec<(String, String)>,
     store: Arc<ModelStore>,
     budget: Arc<EngineBudget>,
     supervisor: Arc<Supervisor>,
@@ -152,6 +156,7 @@ impl ModelRuntime for WorkerRuntime {
                 context_tokens: settings.context_tokens,
                 engine,
             },
+            stated: logged_sampling(info, settings),
             store: Arc::clone(&self.store),
             budget: Arc::clone(memory),
             supervisor: Arc::clone(&self.supervisor),
@@ -294,6 +299,7 @@ impl WorkerModel {
             })
             .and_then(|()| {
                 LoadRecord::of(&bundle)
+                    .stating(self.stated.clone())
                     .record_loaded(&facts, Some(connection.process_id()))
                     .map_err(|error| ServeError::Load(LoadModelError::SecurityLog(error)))
             });

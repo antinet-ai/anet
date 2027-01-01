@@ -42,6 +42,8 @@ mod pull_check;
 pub mod records;
 pub mod rerank;
 pub mod responses;
+pub mod sampling_details;
+pub mod sampling_fields;
 mod service_stop;
 mod signed_bundle;
 pub mod stream;
@@ -79,6 +81,8 @@ use drafting_status::DraftingStatus;
 use in_flight::{InFlight, InFlightSlot, RequestKind};
 use media_room::MediaRoom;
 use presented_token::{SESSION_COOKIE, session_token};
+use sampling_details::SamplingFields;
+use sampling_fields::DrawnWith;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -740,9 +744,18 @@ async fn logout(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-fn model_object(info: crate::engine::ModelInfo, may_chat: bool) -> ModelObject {
+fn model_object(
+    info: crate::engine::ModelInfo,
+    may_chat: bool,
+    settings: &ServeSettings,
+) -> ModelObject {
+    let sampling = info
+        .sampling
+        .as_ref()
+        .map(|sampling| SamplingFields::of(sampling, settings.sampling_values.get(&info.name)));
     ModelObject {
         may_chat,
+        sampling,
         limits_when_loaded_again: info.limits_when_loaded_again,
         context_follows_the_machine: info.context_follows_the_machine,
         limits: info.limits,
@@ -771,6 +784,7 @@ async fn models(
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
     headers: HeaderMap,
 ) -> Result<Json<ModelList>, ApiError> {
+    let settings = state.settings();
     let session = state.authenticate(&connection, &headers)?;
     let mut models = state
         .list_models(&session)
@@ -792,7 +806,7 @@ async fn models(
         data: models
             .into_iter()
             .zip(may_chat)
-            .map(|(model, may_chat)| model_object(model, may_chat))
+            .map(|(model, may_chat)| model_object(model, may_chat, &settings))
             .collect(),
     }))
 }
@@ -824,7 +838,7 @@ async fn load_model(
         .may_chat_with(&session, &[&info.name])
         .map_err(|error| state.settle(&connection, error.into()))?
         == [true];
-    Ok(Json(model_object(info, may_chat)))
+    Ok(Json(model_object(info, may_chat, &settings)))
 }
 
 async fn load_blocking(
@@ -1021,6 +1035,8 @@ pub struct StartedChat {
     pub max_tokens: NonZeroU32,
     pub stream: bool,
     pub tool_plan: Option<ToolPlan>,
+    /// The values the answer is drawn with (specs/0202, SMP-22).
+    pub drawn_with: DrawnWith,
 }
 
 /// A bounded chat request that holds its in-flight slot, its permit and
@@ -1110,6 +1126,10 @@ async fn prepare_chat(
         session,
         bounded.within_the_models_limit(state.answer_limit_of(&model)),
     )?;
+    if let Some(sampling) = &model.sampling {
+        let site = settings.sampling_values.get(&bounded.model);
+        bounded.with_the_models_values(&sampling.under(site), sampling.applies_three_values_only());
+    }
     let offered = match sources {
         Some(sources) => {
             let offered = offer_sources(state, session, sources, &model, &bounded, &settings)
@@ -1304,6 +1324,7 @@ async fn start_chat(
         max_tokens,
         stream: bounded.stream,
         tool_plan: bounded.tool_plan,
+        drawn_with: bounded.drawn_with,
     })
 }
 

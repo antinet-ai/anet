@@ -38,6 +38,7 @@ pub mod process;
 mod release_catalog;
 mod room;
 mod same_place;
+pub mod sampling;
 pub mod scheduler;
 pub mod service;
 pub mod sessions;

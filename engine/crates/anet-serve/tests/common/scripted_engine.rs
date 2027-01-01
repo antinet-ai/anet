@@ -10,6 +10,7 @@ use anet_serve::engine::{
     CompletionHandle, CompletionOptions, Conversation, EmbeddingBatch, EmbeddingPart, Engine,
     LoadedSummary, ModelHost, ModelInfo, UnloadReason,
 };
+use anet_serve::sampling::ModelSampling;
 use anet_serve::text_completion::{TextCompletion, TextCompletionFacts};
 use anet_trust::{ModelLimits, ModelRole, Session, Sha256Digest};
 use serde_json::Value;
@@ -49,6 +50,7 @@ pub struct ScriptedEngine {
     completions: Mutex<Vec<TextCompletion>>,
     warmed: Mutex<Vec<Option<i64>>>,
     text_completion: Mutex<Option<TextCompletionFacts>>,
+    sampling: Mutex<Option<ModelSampling>>,
     has_own_tool_format: Option<bool>,
     context_tokens: u32,
     refuses_held_calls: AtomicBool,
@@ -70,6 +72,7 @@ impl ScriptedEngine {
             completions: Mutex::default(),
             warmed: Mutex::default(),
             text_completion: Mutex::default(),
+            sampling: Mutex::default(),
             has_own_tool_format,
             context_tokens,
             refuses_held_calls: AtomicBool::new(false),
@@ -101,6 +104,10 @@ impl ScriptedEngine {
         self.refuses_held_calls.store(true, Ordering::Relaxed);
     }
 
+    pub fn draws_with(&self, sampling: ModelSampling) {
+        *self.sampling.lock().unwrap() = Some(sampling);
+    }
+
     pub fn completes_text(&self, facts: TextCompletionFacts) {
         *self.text_completion.lock().unwrap() = Some(facts);
     }
@@ -119,6 +126,12 @@ impl ScriptedEngine {
     pub fn prompts(&self) -> Vec<Conversation> {
         let prompts = self.prompts.lock().unwrap();
         prompts.iter().map(|(prompt, _)| prompt.clone()).collect()
+    }
+
+    /// What each of them was to be answered with.
+    pub fn options(&self) -> Vec<CompletionOptions> {
+        let prompts = self.prompts.lock().unwrap();
+        prompts.iter().map(|(_, options)| options.clone()).collect()
     }
 
     /// The same, as a chat template reads it.
@@ -146,6 +159,7 @@ impl ScriptedEngine {
             description: None,
             has_own_tool_format: self.has_own_tool_format,
             text_completion: *self.text_completion.lock().unwrap(),
+            sampling: self.sampling.lock().unwrap().clone(),
             limits: Some(ModelLimits {
                 context_tokens: self.context_tokens,
                 max_response_tokens: 512,

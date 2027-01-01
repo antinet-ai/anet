@@ -229,6 +229,7 @@ impl Transcriptions {
             &anet_trust::ModelRole::transcription(),
             summary.version,
             "npu-card",
+            Vec::new(),
             loaded.as_ref().map(SpeechModel::runtime_digest),
         )?;
         loaded

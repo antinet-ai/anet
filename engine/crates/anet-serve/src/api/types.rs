@@ -6,6 +6,7 @@
 use super::connected::{Evidence, NotOffered};
 use super::drafting_status::DraftingStatus;
 use super::long_conversation::AnswerRoom;
+use super::sampling_details::SamplingFields;
 use super::stream::FinishReason;
 use super::thinking_budget::MessagesThinking;
 use super::tools::tool_choice_is_none;
@@ -28,6 +29,15 @@ pub struct ChatCompletionRequest {
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
     pub top_k: Option<u32>,
+    /// The smallest probability a word may have beside the likeliest one,
+    /// as apps written for local engines send it (specs/0202, SMP-17).
+    pub min_p: Option<f32>,
+    pub repeat_penalty: Option<f32>,
+    /// What makers and other engines call `repeat_penalty`.
+    pub repetition_penalty: Option<f32>,
+    pub repeat_last_n: Option<i32>,
+    pub presence_penalty: Option<f32>,
+    pub frequency_penalty: Option<f32>,
     pub stream: Option<bool>,
     pub stop: Option<StopSpec>,
     pub seed: Option<u32>,
@@ -277,6 +287,11 @@ pub struct ModelObject {
     /// model that does not (specs/0172, FIM-22).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_completion: Option<TextCompletionFields>,
+    /// The values a request that names none is answered with, and where
+    /// each comes from (specs/0202, SMP-19); absent for a model that draws
+    /// no words in this engine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sampling: Option<SamplingFields>,
     /// What the model is served with: a loaded model's are those it was
     /// loaded with (specs/0171, CDA-14).
     #[serde(skip_serializing_if = "Option::is_none")]

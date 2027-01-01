@@ -6,6 +6,7 @@
 
 use super::long_conversation::AnswerRoom;
 use super::media_room;
+use super::sampling_fields::{DrawnWith, NamedSampling};
 use super::store_model_name;
 use super::thinking_budget::{
     AnswerLimit, ThinkingRequest, asked_effort, bound_thinking_budget, from_chat_fields,
@@ -15,12 +16,14 @@ use super::tools::{self, ToolPlan, ToolResponse};
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
 use crate::engine::{CompletionOptions, Conversation};
 use crate::errors::ServeError;
+use crate::sampling::{ModelsValues, engines_own};
 use anet_explain::chat::Message;
 use anet_explain::chat::{MediaItem, MediaKind};
 use anet_explain::grammar_engine::{GrammarSource, check_json_schema};
 use anet_explain::sampler_config::SamplerConfig;
 use anet_explain::tokenizer::Tokenizer;
 use anet_explain::tool_conversation::{ToolChoice, ToolConversation};
+use anet_trust::SamplingValue;
 use anet_trust::ServeSettings;
 use anet_trust::Sha256Digest;
 use base64::Engine as _;
@@ -34,12 +37,9 @@ pub const MAX_TEMPLATE_VARIABLE_NAME_BYTES: usize = 64;
 pub const MAX_MODEL_NAME_BYTES: usize = 128;
 /// The template setting that switches a model's thinking on or off.
 const THINKING_VARIABLE: &str = "enable_thinking";
-const DEFAULT_TEMPERATURE: f32 = 0.8;
 /// The seed some runtimes read as "draw one yourself" and others as any seed,
 /// so none of them is ever given it.
 const RUNTIME_DRAWS_SEED: u32 = u32::MAX;
-const DEFAULT_TOP_P: f32 = 0.95;
-const DEFAULT_TOP_K: u32 = 40;
 
 pub struct BoundedRequest {
     pub model: String,
@@ -49,6 +49,11 @@ pub struct BoundedRequest {
     pub stop: Vec<String>,
     /// Present when tools are in effect (VEN-15).
     pub tool_plan: Option<ToolPlan>,
+    /// The values the answer is drawn with: those the request names, and
+    /// the engine's own until [`Self::with_the_models_values`] has put the
+    /// model's in their place (specs/0202, SMP-1).
+    pub drawn_with: DrawnWith,
+    named_sampling: NamedSampling,
     asked_answer: AskedAnswer,
 }
 
@@ -79,6 +84,29 @@ impl BoundedRequest {
         self.options.refuse_without_room_for =
             self.asked_answer.room.map(|room| room.tokens(max_tokens));
         Ok(())
+    }
+
+    /// Takes each value the request does not name from the model's own
+    /// (specs/0202, SMP-1 and SMP-2): the set for answers without thinking
+    /// where the answer is made with thinking switched off (SMP-10), and no
+    /// value beyond a temperature, `top_p` and `top_k` for a model whose
+    /// runtime applies those alone (SMP-23).
+    pub fn with_the_models_values(&mut self, models: &ModelsValues, applies_three_only: bool) {
+        let set = models.for_an_answer(self.thinking_is_off());
+        self.drawn_with = self
+            .named_sampling
+            .completed_from(Some(set), applies_three_only);
+        self.options.sampler = self.drawn_with.steps_of(self.options.sampler.clone());
+    }
+
+    /// Whether the chat template is told to leave thinking out, by the
+    /// request, by the effort it asks for or by the site's setting.
+    fn thinking_is_off(&self) -> bool {
+        self.options
+            .template_variables
+            .as_ref()
+            .and_then(|variables| variables.get(THINKING_VARIABLE))
+            == Some(&false)
     }
 
     /// What the unpacked media of the request take.
@@ -142,6 +170,7 @@ pub fn bound_request_for(
     settings: &ServeSettings,
     kept_messages: KeptMessages,
 ) -> Result<BoundedRequest, ServeError> {
+    let named_sampling = NamedSampling::of(&request);
     let model = bound_model_name(request.model)?;
     let tool_plan = tools::bound_tools(
         request.tools.as_ref(),
@@ -178,8 +207,8 @@ pub fn bound_request_for(
     let answer_limit = AnswerLimit::of(requested, settings.max_response_tokens);
     let max_tokens =
         NonZeroU32::new(answer_limit.in_effect).ok_or_else(|| bound("max_tokens", "zero"))?;
-    let temperature = bound_temperature(request.temperature, DEFAULT_TEMPERATURE)?;
-    let (top_p, top_k) = bound_nucleus(request.top_p, request.top_k)?;
+    let named_sampling = named_sampling?;
+    let drawn_with = named_sampling.completed_from(None, false);
     let stop = bound_stop(request.stop, MAX_STOP_STRINGS)?;
     let names_thinking_itself = request
         .chat_template_kwargs
@@ -205,7 +234,13 @@ pub fn bound_request_for(
             .get_or_insert_default()
             .insert(THINKING_VARIABLE.to_string(), false);
     }
-    let mut sampler = build_sampler(temperature, top_p, top_k, request.seed, grammar)?;
+    let mut sampler = drawn_with.steps_of(build_sampler(
+        drawn_with.value(SamplingValue::Temperature) as f32,
+        drawn_with.value(SamplingValue::TopP) as f32,
+        drawn_with.value(SamplingValue::TopK) as u32,
+        request.seed,
+        grammar,
+    )?);
     if let Some(tokens) = thinking_budget {
         sampler = sampler.with_thinking_budget(tokens);
     }
@@ -231,6 +266,8 @@ pub fn bound_request_for(
         stream: request.stream.unwrap_or(false),
         stop,
         tool_plan,
+        drawn_with,
+        named_sampling,
         asked_answer: AskedAnswer {
             tokens: requested,
             thinking: thinking_request,
@@ -264,10 +301,11 @@ pub(super) fn bound_nucleus(
     top_p: Option<f32>,
     top_k: Option<u32>,
 ) -> Result<(f32, u32), ServeError> {
-    let top_p = bound_float("top_p", top_p, f32::EPSILON, 1.0, DEFAULT_TOP_P)?;
+    let own = |value| engines_own(value) as f32;
+    let top_p = bound_float("top_p", top_p, f32::EPSILON, 1.0, own(SamplingValue::TopP))?;
     match top_k {
         Some(value) if value > 1000 => Err(bound("top_k", "must be at most 1000")),
-        value => Ok((top_p, value.unwrap_or(DEFAULT_TOP_K))),
+        value => Ok((top_p, value.unwrap_or(own(SamplingValue::TopK) as u32))),
     }
 }
 
@@ -929,6 +967,12 @@ mod tests {
             temperature: None,
             top_p: None,
             top_k: None,
+            min_p: None,
+            repeat_penalty: None,
+            repetition_penalty: None,
+            repeat_last_n: None,
+            presence_penalty: None,
+            frequency_penalty: None,
             stream: None,
             stop: None,
             seed: None,

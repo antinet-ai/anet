@@ -9,6 +9,7 @@ mod translate;
 
 use super::completions::{StartedCompletion, WantedCompletion, start_completion};
 use super::embeddings::Embedded;
+use super::sampling_details::SamplingFields;
 use super::types::EmbeddingsRequest;
 use super::{ApiError, AppState, parse_body, start_chat};
 use crate::errors::ServeError;
@@ -267,12 +268,19 @@ pub(super) async fn show(
         .iter()
         .find(|info| info.name == name)
         .ok_or_else(|| ServeError::UnknownModel(requested.clone()))?;
-    Ok(Json(json!({
+    let mut shown = json!({
         "details": details(info),
         "model_info": model_info(info),
         "capabilities": capabilities(info),
         "modified_at": reply::now(),
-    })))
+    });
+    if let Some(sampling) = &info.sampling {
+        let fields = SamplingFields::of(sampling, settings.sampling_values.get(&info.name));
+        shown["parameters"] = json!(fields.parameter_lines());
+        shown["sampling"] = serde_json::to_value(fields)
+            .map_err(|error| ServeError::Engine(format!("the sampling values: {error}")))?;
+    }
+    Ok(Json(shown))
 }
 
 async fn running_models(

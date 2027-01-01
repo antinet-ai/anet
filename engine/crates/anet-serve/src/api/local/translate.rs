@@ -30,12 +30,42 @@ const SITE_DECIDES: [&str; 9] = [
 /// Whether an option that is not applied has the value that switches it off
 /// (specs/0172, FIM-8). Editors send several of these with every request.
 fn changes_nothing(name: &str, value: &Value) -> bool {
-    let switched_off = match name {
-        "repeat_last_n" | "mirostat" | "min_p" | "presence_penalty" | "frequency_penalty" => 0.0,
-        "repeat_penalty" => 1.0,
-        _ => return false,
-    };
-    value.as_f64() == Some(switched_off)
+    name == "mirostat" && value.as_f64() == Some(0.0)
+}
+
+/// Refuses, for a completion without a conversation, the first of the
+/// options only a chat applies, unless its value switches it off
+/// (specs/0202, SMP-18).
+pub(super) fn refuse_what_only_a_chat_applies(
+    options: &ChatCompletionRequest,
+) -> Result<(), ServeError> {
+    let asks_for_nothing = options.repeat_last_n == Some(0);
+    let asked = [
+        ("min_p", options.min_p.is_some_and(|value| value != 0.0)),
+        (
+            "repeat_penalty",
+            !asks_for_nothing && options.repeat_penalty.is_some_and(|value| value != 1.0),
+        ),
+        (
+            "repeat_last_n",
+            options.repeat_last_n.is_some_and(|value| value != 0),
+        ),
+        (
+            "presence_penalty",
+            !asks_for_nothing && options.presence_penalty.is_some_and(|value| value != 0.0),
+        ),
+        (
+            "frequency_penalty",
+            !asks_for_nothing && options.frequency_penalty.is_some_and(|value| value != 0.0),
+        ),
+    ];
+    match asked.into_iter().find(|(_, is_asked)| *is_asked) {
+        Some((name, _)) => Err(refused(
+            "options",
+            format!("{name} is applied to a conversation, and this request completes a text"),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// A field that is `null` is read as one that is absent (specs/0172,
@@ -137,6 +167,12 @@ pub(super) fn base_request(
         temperature: None,
         top_p: None,
         top_k: None,
+        min_p: None,
+        repeat_penalty: None,
+        repetition_penalty: None,
+        repeat_last_n: None,
+        presence_penalty: None,
+        frequency_penalty: None,
         // The local API streams unless told not to.
         stream: Some(stream.unwrap_or(true)),
         stop: None,
@@ -192,6 +228,19 @@ fn apply_option(
         "temperature" => chat.temperature = Some(number(&value)? as f32),
         "top_p" => chat.top_p = Some(number(&value)? as f32),
         "top_k" => chat.top_k = Some(non_negative(name, number(&value)?)?),
+        "min_p" => chat.min_p = Some(number(&value)? as f32),
+        "repeat_penalty" => chat.repeat_penalty = Some(number(&value)? as f32),
+        "presence_penalty" => chat.presence_penalty = Some(number(&value)? as f32),
+        "frequency_penalty" => chat.frequency_penalty = Some(number(&value)? as f32),
+        "repeat_last_n" => {
+            let tokens = number(&value)?;
+            let is_counted = tokens.fract() == 0.0
+                && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&tokens);
+            if !is_counted {
+                return Err(refused("options", "repeat_last_n must be a whole number"));
+            }
+            chat.repeat_last_n = Some(tokens as i32);
+        }
         "seed" => {
             let seed = number(&value)?;
             // -1 asks for a random seed, which is what no seed gives.
@@ -222,7 +271,7 @@ fn apply_option(
             return Err(ServeError::Bound {
                 field: "options",
                 reason: format!(
-                    "{other} is not supported; anet applies temperature, top_p, top_k, seed, num_predict and stop"
+                    "{other} is not supported; anet applies temperature, top_p, top_k, min_p, repeat_penalty, repeat_last_n, presence_penalty, frequency_penalty, seed, num_predict and stop"
                 ),
             });
         }
@@ -514,7 +563,25 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(request.top_k, None);
-        for refused in [json!({"repeat_penalty": 0}), json!({"min_p": 0.1})] {
+        // specs/0202, SMP-18: a value that switches a step off is carried
+        // on, since it stands against the model's own.
+        assert_eq!(request.repeat_penalty, Some(1.0));
+        assert_eq!(request.min_p, Some(0.0));
+        assert_eq!(request.repeat_last_n, Some(0));
+        assert_eq!(request.frequency_penalty, Some(0.0));
+        assert_eq!(request.presence_penalty, Some(0.0));
+        let request = chat(json!({
+            "model": "m", "messages": [],
+            "options": {"repeat_penalty": 1.1, "min_p": 0.05, "repeat_last_n": -1,
+                "frequency_penalty": 0.5, "presence_penalty": 1.5}
+        }))
+        .unwrap();
+        assert_eq!(request.repeat_penalty, Some(1.1));
+        assert_eq!(request.min_p, Some(0.05));
+        assert_eq!(request.repeat_last_n, Some(-1));
+        assert_eq!(request.frequency_penalty, Some(0.5));
+        assert_eq!(request.presence_penalty, Some(1.5));
+        for refused in [json!({"repeat_last_n": 1.5}), json!({"min_p": "a lot"})] {
             chat(json!({"model": "m", "messages": [], "options": refused})).unwrap_err();
         }
         let error = chat(json!({

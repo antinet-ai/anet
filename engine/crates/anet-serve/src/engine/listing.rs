@@ -113,6 +113,14 @@ impl Lister {
         } else {
             projector_header_of(&summary).map_err(|error| unreadable(error.into()))?
         };
+        let sampling = match text_completion {
+            Some(facts) if !facts.is_completion_only => Some(ModelSampling::of(
+                Some(&header),
+                &summary.part_digests,
+                ModelHost::Engine,
+            )?),
+            _ => None,
+        };
         let served_as = match text_completion {
             None => ServedAs::Pooled,
             Some(facts) if facts.is_completion_only => ServedAs::CompletionOnly,
@@ -143,6 +151,7 @@ impl Lister {
             description: Some(description),
             has_own_tool_format,
             text_completion,
+            sampling,
             limits,
             limits_when_loaded_again,
             context_follows_the_machine: when_loaded_again.context_follows_the_machine(),

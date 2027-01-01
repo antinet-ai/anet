@@ -18,6 +18,7 @@ use crate::load_plan::{plan_chat_load, plan_pooled_load};
 use crate::npu_card::CardWorkers;
 use crate::npu_card::runtime::WithCard;
 use crate::room::HeldMemory;
+use crate::sampling::{ModelSampling, logged_sampling};
 use crate::text_completion::{TextCompletion, TextCompletionFacts};
 use crate::worker::protocol::{WireEngineSettings, WirePriority, prefix_store_megabytes_for};
 use anet_explain::chat::{Completion, CompletionRequest, MediaItem, Message};
@@ -92,6 +93,10 @@ pub struct ModelInfo {
     /// How the model completes text without a conversation (specs/0172,
     /// FIM-20 to FIM-24); `None` for a model that does not in this engine.
     pub text_completion: Option<TextCompletionFacts>,
+    /// What the model's file and the release say of the values its answers
+    /// are drawn with (specs/0202); `None` for a model that draws no words
+    /// in this engine.
+    pub sampling: Option<ModelSampling>,
     /// The context, output, messages and tools the model is served with: a
     /// loaded model's are those it was loaded with (specs/0171, CDA-14).
     /// `None` for a model whose limits its device sets.
@@ -885,6 +890,7 @@ impl InProcessRuntime {
         self.ensure_room(plan.peak(self.prefix_park.reserved_bytes()))?;
         let (model, record) =
             load_unrecorded(session, bundle, plan.device, self.budget.threads(), memory)?;
+        let record = record.stating(logged_sampling(info, settings));
         let facts = model.loaded_facts();
         let park_tag = (settings.prefix_park_seconds > 0).then_some(park_tag);
         let engine = ModelEngine::start_with_park(
@@ -1562,7 +1568,13 @@ fn card_model_info(
             ));
         }
     };
-    Ok(card_listing(name, summary, loaded, media))
+    let mut info = card_listing(name, summary, loaded, media);
+    info.sampling = Some(ModelSampling::of(
+        None,
+        &info.file_digests,
+        ModelHost::NpuCard,
+    )?);
+    Ok(info)
 }
 
 fn projector_header_of(
@@ -1615,6 +1627,7 @@ fn board_model_info(name: &str, summary: BundleSummary, loaded: bool) -> ModelIn
         description: None,
         has_own_tool_format: None,
         text_completion: None,
+        sampling: None,
         limits: None,
         limits_when_loaded_again: None,
         context_follows_the_machine: false,
@@ -1645,6 +1658,7 @@ pub(crate) fn card_listing(
         description: None,
         has_own_tool_format: None,
         text_completion: None,
+        sampling: None,
         limits: None,
         limits_when_loaded_again: None,
         context_follows_the_machine: false,
@@ -1669,6 +1683,8 @@ fn language_model_info(
                 worker: runtime.label(),
                 reason,
             })?;
+    let host = ModelHost::LanguageWorker(runtime);
+    let sampling = ModelSampling::of(None, &summary.part_digests, host)?;
     Ok(ModelInfo {
         name: name.to_string(),
         role: summary.role,
@@ -1685,6 +1701,7 @@ fn language_model_info(
         description: None,
         has_own_tool_format: None,
         text_completion: None,
+        sampling: Some(sampling),
         limits: Some(limits),
         limits_when_loaded_again: None,
         context_follows_the_machine: false,
@@ -2281,6 +2298,7 @@ mod tests {
             description: None,
             has_own_tool_format: None,
             text_completion: None,
+            sampling: None,
             limits: None,
             limits_when_loaded_again: None,
             context_follows_the_machine: false,

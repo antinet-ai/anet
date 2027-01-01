@@ -174,7 +174,7 @@ impl<R: ModelRuntime> ModelRuntime for WithCard<R> {
         match info.host {
             ModelHost::NpuCard => {
                 let workers = self.card_workers(info)?.clone();
-                return self.load_on_card(session, info, workers, memory);
+                return self.load_on_card(session, info, workers, settings, memory);
             }
             ModelHost::LanguageWorker(runtime) => {
                 let workers = self.language_workers(info, runtime)?.clone();
@@ -282,10 +282,11 @@ impl<R: ModelRuntime> WithCard<R> {
         session: &Session,
         info: &ModelInfo,
         workers: CardWorkers,
+        settings: &ServeSettings,
         memory: &Arc<EngineBudget>,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         let launcher = super::chat::LanguageLauncher::Card(workers);
-        self.load_in_worker(session, info, launcher, "npu-card", memory)
+        self.load_in_worker(session, info, launcher, "npu-card", settings, memory)
     }
 
     /// specs/0100 ILM-4, specs/0107 NAB-6: on the runtime's device for the site's setting, with
@@ -311,6 +312,7 @@ impl<R: ModelRuntime> WithCard<R> {
             info,
             launcher,
             crate::lm_worker::logged_device(runtime, settings.device),
+            settings,
             memory,
         )
     }
@@ -321,6 +323,7 @@ impl<R: ModelRuntime> WithCard<R> {
         _session: &Session,
         info: &ModelInfo,
         _workers: CardWorkers,
+        _settings: &ServeSettings,
         _memory: &Arc<EngineBudget>,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         Err(ServeError::Engine(format!(
@@ -352,6 +355,7 @@ impl<R: ModelRuntime> WithCard<R> {
         info: &ModelInfo,
         launcher: super::chat::LanguageLauncher,
         device: &str,
+        settings: &ServeSettings,
         memory: &Arc<EngineBudget>,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         use super::chat::{CardChatModel, CardModelSource};
@@ -386,6 +390,7 @@ impl<R: ModelRuntime> WithCard<R> {
             &info.role,
             info.version,
             device,
+            crate::sampling::logged_sampling(info, settings),
             loaded.as_ref().map(CardChatModel::runtime_digest),
         )?;
         Ok(RuntimeModel::Chat(Arc::new(MixedChat::Card(loaded?))))

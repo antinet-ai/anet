@@ -1,7 +1,9 @@
 //! `/api/generate`: a prompt answered through the model's chat template, or
 //! completed as it stands (specs/0172, FIM-6 to FIM-8, FIM-10 and FIM-11).
 
-use super::translate::{apply_common, base_request, refused, user_message};
+use super::translate::{
+    apply_common, base_request, refuse_what_only_a_chat_applies, refused, user_message,
+};
 use crate::api::completions::{WantedCompletion, bound_completion_stop};
 use crate::api::types::{ApiMessage, ChatCompletionRequest};
 use crate::errors::ServeError;
@@ -106,6 +108,7 @@ pub fn wanted(request: LocalGenerateRequest) -> Result<WantedAnswer, ServeError>
         request.keep_alive,
         None,
     )?;
+    refuse_what_only_a_chat_applies(&options)?;
     Ok(WantedAnswer::Completion {
         completion: WantedCompletion {
             model: super::store_model_name(&request.model),

@@ -43,8 +43,10 @@ pub struct ResponsesRequest {
 pub(super) struct Echo {
     pub(super) instructions: Value,
     pub(super) max_output_tokens: Option<u32>,
-    pub(super) temperature: Option<f32>,
-    pub(super) top_p: Option<f32>,
+    /// The temperature and `top_p` the answer is drawn with, known once its
+    /// model is (specs/0202, SMP-22).
+    pub(super) temperature: Option<f64>,
+    pub(super) top_p: Option<f64>,
     pub(super) tools: Value,
     pub(super) tool_choice: Value,
     pub(super) parallel_tool_calls: bool,

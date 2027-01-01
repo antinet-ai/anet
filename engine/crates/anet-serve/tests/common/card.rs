@@ -656,3 +656,67 @@ pub fn audio_form(fields: &[(&str, &str)], wav: Option<&[u8]>) -> (String, Vec<u
     body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
     (format!("multipart/form-data; boundary={boundary}"), body)
 }
+
+/// specs/0202, SMP-23 and SMP-24: a model whose site states a penalty and a
+/// smallest probability answers on a worker that applies neither, its
+/// details and the record of its load name both as not applied, and a
+/// request that names one itself is refused with its name.
+pub async fn answers_without_the_values_it_cannot_apply(
+    site: &Site,
+    running: &Running,
+    model: &str,
+) {
+    let mut connection = running.connect().await;
+    connection.login("configure-admin").await;
+    let (_, mut settings) = connection.request("GET", "/v1/settings", None).await;
+    settings["serve"]["sampling_values"] = serde_json::json!({
+        model: { "temperature": 0.25, "min_p": 0.1, "repeat_penalty": 1.1 }
+    });
+    let (status, answer) = connection
+        .request("PUT", "/v1/settings", Some(settings))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+
+    connection.login("operator").await;
+    let body = serde_json::json!({
+        "model": model, "max_tokens": 16,
+        "messages": [{ "role": "user", "content": "Which valve?" }]
+    });
+    let (status, answer) = connection
+        .request("POST", "/v1/chat/completions", Some(body.clone()))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    for (name, value) in [
+        ("min_p", 0.2),
+        ("repeat_penalty", 1.2),
+        ("presence_penalty", 0.5),
+    ] {
+        let mut named = body.clone();
+        named[name] = serde_json::json!(value);
+        let (status, refused) = connection
+            .request("POST", "/v1/chat/completions", Some(named))
+            .await;
+        assert_eq!(status, 400, "{refused}");
+        assert!(error_message(&refused).contains(name), "{refused}");
+    }
+
+    let (_, list) = connection.request("GET", "/v1/models", None).await;
+    let listed = list["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|listed| listed["id"] == model)
+        .unwrap();
+    assert_eq!(
+        listed["sampling"]["not_applied_by_its_runtime"],
+        serde_json::json!(["min_p", "repeat_penalty"]),
+        "{listed}"
+    );
+    let loads = super::events_named(site, &running.log, "model_loaded");
+    let fields = &loads.last().expect("a load")["fields"];
+    assert_eq!(fields["sampling_temperature"], "0.25 (site)", "{fields}");
+    assert_eq!(
+        fields["sampling_not_applied_by_runtime"],
+        "min_p, repeat_penalty"
+    );
+}

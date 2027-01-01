@@ -279,6 +279,29 @@ A personal site also answers apps built for a local model service on `127.0.0.1:
 
 `anet editor` opens one more address on a personal site, `http://127.0.0.1:11435` or the port `--port` names, on every system, for programs that send an API key. It prints the address and, the first time, a key; the site keeps only the key's SHA-256. The address answers `/v1/completions`, `/v1/models`, `/api/tags`, `/api/show` and the completions of `/api/generate` to requests that carry the key as a bearer token and come from this machine under the address's own name and from the owner's computer account. It prints what to enter in Continue, Zed, Tabby, Twinny, minuet and llama.vscode for the model you name, or for the one in the store that completes code. It stays on when the service starts again, `anet editor --new-key` replaces the key and `anet editor --off` closes the address, both at once for open connections too. The security log records each of these, and refused requests as one count a minute.
 
+## The values an answer is drawn with
+
+A model is run with the values its maker advises for it, such as its temperature, unless the request or the site says otherwise. Each value is taken from the first of these places that states it: the request, the site's values for the model, Antinet's catalog, the model's file, and last Antinet's own values. A request that names a temperature alone therefore keeps the maker's other values.
+
+`anet show <model>` states the values on the line `answers with` and says where each comes from, and on the line `not thinking` those for an answer without thinking, where the maker advises others for that. `GET /v1/models` and `/api/show` state the same under `sampling`.
+
+| Value | Bounds | Antinet's own |
+|---|---|---|
+| `temperature` | 0 to 2; 0 takes the likeliest word each time | 0.8 |
+| `top_p` | above 0, at most 1 | 0.95 |
+| `top_k` | 0 to 1000; 0 takes no words out | 40 |
+| `min_p`, the smallest probability beside the likeliest word's | 0 to below 1 | 0 |
+| `repeat_penalty`, for words of the prompt and the answer | 1 to 2 | 1 |
+| `presence_penalty`, for words already in the answer | 0 to 2; -2 to 2 in a request | 0 |
+| `frequency_penalty`, in a request only | -2 to 2 | 0 |
+| `repeat_last_n`, how many tokens the penalties look back over | -1 for the whole context, or 0 to 32,768; 0 switches them off | -1 |
+
+- **In a request.** `/v1/chat/completions` reads all of them, and `repetition_penalty` as another name of `repeat_penalty`. `/api/chat` reads them among its `options`. `/v1/messages` takes `temperature`, `top_p` and `top_k`, and `/v1/responses` the first two, which its answer states. A value out of bounds is refused with the name of its field. At temperature 0 only the penalties the request itself names are applied.
+- **For a site.** A ConfigureAdmin sets the values of one model with `PUT /v1/settings`, under `serve.sampling_values`, such as `{"qwen3-4b": {"temperature": 0.8, "top_p": 0.95, "top_k": 40}}`, and removes them by leaving the model out. Each change is written into the security log with the model and the values.
+- **From a file.** Antinet reads the keys `general.sampling.temp`, `top_k`, `top_p`, `min_p`, `penalty_repeat` and `penalty_last_n`. A value out of bounds is left out and named by `anet show`, as are the keys of steps Antinet does not apply.
+- **On a card or a language worker** a model is given a temperature, `top_p` and `top_k`. `anet show` names the maker's other values as not applied there, and a request that names one is refused.
+- **Text completion** without a conversation keeps its own defaults, described under "Code completion".
+
 ## Thinking budget
 
 A model whose thinking `anet` can read (see "Reasoning apart from the answer") always leaves room to answer, whether it thinks in `<think>` blocks, in channel messages or between marks of its own: once its thinking has taken three quarters of the tokens the answer may take, the engine ends it with the model's own marks and the model goes on to its answer. The tokens the answer may take are `max_tokens`, or what the context leaves after the prompt where that is less. An answer whose thinking ends by itself before that is not changed, unless it would end there without a word: after its thinking, however that ended, an answer goes on until it holds text or a call. An answer after thinking that was cut short can be wrong, so give a hard question a larger `max_tokens`.
