@@ -71,6 +71,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "projector_header"
+path = "fuzz_targets/projector_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "macos_tcp_table"
 path = "fuzz_targets/macos_tcp_table.rs"
 test = false
