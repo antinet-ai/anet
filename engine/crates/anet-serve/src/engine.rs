@@ -1571,7 +1571,7 @@ fn projector_header_of(
     summary
         .projector_path
         .as_deref()
-        .map(|path| anet_gguf::read(path))
+        .map(anet_gguf::read)
         .transpose()
 }
 
