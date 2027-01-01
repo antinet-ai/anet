@@ -65,6 +65,11 @@ async fn show(shown: &mut Screen, session: &Session, paint: Paint) -> Result<(),
         columns,
         rows,
     );
+    // Where the machine's memory cannot be read the catalog says that it
+    // does not know what fits, and a pull then gives the reason.
+    state.first_site_budget_bytes = crate::budget::memory_mib(None, true)
+        .ok()
+        .map(|mib| mib << 20);
     // The first frame comes from what the CLI knows by itself, before any
     // connection is made (TSC-2).
     shown.draw(&state, paint).map_err(drawing)?;

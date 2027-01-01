@@ -127,8 +127,8 @@ fn draw_room(
     if let Some(row) = rows.next() {
         put_memory(canvas, area, row, "needs", needs_bytes);
     }
-    if let Some(row) = rows.next() {
-        put_memory(canvas, area, row, "free", state.free_bytes());
+    if let (Some((_, free)), Some(row)) = (state.memory_for_loads(), rows.next()) {
+        put_memory(canvas, area, row, "free", free);
     }
     if let Some(row) = rows.next() {
         match fit {
@@ -158,6 +158,15 @@ fn draw_room(
                     until,
                     " does not fit this machine",
                     paint.plain(),
+                );
+            }
+            CatalogFit::NotJudged => {
+                canvas.put(
+                    left,
+                    row,
+                    until,
+                    "not judged: the service does not answer",
+                    paint.dim(),
                 );
             }
         }

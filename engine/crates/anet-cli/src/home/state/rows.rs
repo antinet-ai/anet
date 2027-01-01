@@ -31,6 +31,8 @@ pub enum CatalogFit {
     /// Once these loaded models are unloaded.
     AfterAnUnload(Vec<String>),
     No,
+    /// A site exists and its service does not say what its memory is.
+    NotJudged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,10 +129,12 @@ impl State {
     /// Whether a load of `needs_bytes` fits: now, or once idle models that
     /// are not pinned are unloaded, the largest first, or not at all.
     fn fit_of(&self, needs_bytes: u64) -> CatalogFit {
-        if needs_bytes > self.status.budget_bytes {
+        let Some((budget, mut free)) = self.memory_for_loads() else {
+            return CatalogFit::NotJudged;
+        };
+        if needs_bytes > budget {
             return CatalogFit::No;
         }
-        let mut free = self.free_bytes();
         if needs_bytes <= free {
             return CatalogFit::Now;
         }

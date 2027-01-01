@@ -293,6 +293,42 @@ fn the_catalog_says_whether_each_model_fits_and_pulls_only_after_a_yes() {
     assert!(matches!(state.card, Card::Pull { .. }));
 }
 
+/// TSC-11: where no site exists the catalog is judged against the memory a
+/// first site would be given, and where a site's service does not answer
+/// it is not judged.
+#[test]
+fn without_a_site_the_catalog_is_judged_against_a_first_sites_memory() {
+    let mut state = pictured(110, 26);
+    state.site = Site::None;
+    state.status = Default::default();
+    state.models.clear();
+    let needs: Vec<u64> = state
+        .catalog_rows()
+        .iter()
+        .map(|row| row.needs_bytes)
+        .collect();
+    let (smallest, largest) = (*needs.iter().min().unwrap(), *needs.iter().max().unwrap());
+    assert!(smallest < largest);
+
+    state.first_site_budget_bytes = Some(largest - 1);
+    for row in state.catalog_rows() {
+        let expected = if row.needs_bytes < largest {
+            CatalogFit::Now
+        } else {
+            CatalogFit::No
+        };
+        assert_eq!(row.fit, expected, "{}", row.name);
+    }
+    assert_eq!(state.memory_for_loads(), Some((largest - 1, largest - 1)));
+
+    state.first_site_budget_bytes = None;
+    state.site = Site::ServiceStopped;
+    for row in state.catalog_rows() {
+        assert_eq!(row.fit, CatalogFit::NotJudged, "{}", row.name);
+    }
+    assert_eq!(state.memory_for_loads(), None);
+}
+
 #[test]
 fn a_catalog_model_that_is_here_opens_its_own_card() {
     let mut state = pictured(110, 26);

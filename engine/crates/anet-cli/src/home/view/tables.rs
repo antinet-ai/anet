@@ -190,6 +190,7 @@ pub fn draw_catalog(canvas: &mut Canvas<'_>, state: &State, area: Rect, focused:
             CatalogFit::Now => (Some(paint.green()), " now"),
             CatalogFit::AfterAnUnload(_) => (Some(paint.yellow()), " after an unload"),
             CatalogFit::No => (Some(paint.red()), " no"),
+            CatalogFit::NotJudged => (None, "unknown"),
         };
         match dot {
             None => {

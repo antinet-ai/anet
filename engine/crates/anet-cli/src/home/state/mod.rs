@@ -283,6 +283,10 @@ pub const LATE_AFTER: Duration = Duration::from_secs(3);
 pub struct State {
     /// "Apple M4 · 32 GB", read by the CLI itself (TSC-2).
     pub machine: Option<String>,
+    /// The memory a personal site made on this machine would be given,
+    /// read by the CLI itself; the catalog is judged against it while no
+    /// site exists (TSC-11).
+    pub first_site_budget_bytes: Option<u64>,
     pub site: Site,
     pub status: Status,
     /// When the status was last answered, on the screen's own clock.
@@ -323,6 +327,7 @@ impl State {
     ) -> Self {
         Self {
             machine,
+            first_site_budget_bytes: None,
             site: Site::NotAskedYet,
             status: Status::default(),
             status_at: None,
@@ -361,6 +366,18 @@ impl State {
         self.status
             .budget_bytes
             .saturating_sub(self.status.reserved_bytes)
+    }
+
+    /// The memory a load is judged against and how much of it is free: the
+    /// site's own while its service answers, and what a first site would
+    /// be given where there is none. `None` where a site exists and
+    /// nothing says what its memory is.
+    pub fn memory_for_loads(&self) -> Option<(u64, u64)> {
+        match self.site {
+            Site::Answering => Some((self.status.budget_bytes, self.free_bytes())),
+            Site::None => self.first_site_budget_bytes.map(|budget| (budget, budget)),
+            Site::NotAskedYet | Site::ServiceStopped | Site::Failing(_) => None,
+        }
     }
 
     pub fn loaded(&self, name: &str) -> Option<&LoadedModel> {
