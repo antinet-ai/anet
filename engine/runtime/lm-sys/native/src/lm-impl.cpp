@@ -19,6 +19,31 @@ struct lm_logger_state {
 
 static lm_logger_state g_logger_state;
 
+// No refusal needs more to be understood, and a header from outside decides how much is logged.
+static const size_t LM_KEPT_ERRORS_MAX = 4096;
+
+static thread_local bool        t_keeps_errors = false;
+static thread_local std::string t_kept_errors;
+
+void lm_errors_keep(bool keep) {
+    t_keeps_errors = keep;
+    t_kept_errors.clear();
+}
+
+std::string lm_errors_take() {
+    std::string taken;
+    taken.swap(t_kept_errors);
+    return taken;
+}
+
+static void lm_keep_error(anet_log_level level, const char * text) {
+    if (!t_keeps_errors || level != ANET_LOG_LEVEL_ERROR) {
+        return;
+    }
+    const size_t room = LM_KEPT_ERRORS_MAX - std::min(LM_KEPT_ERRORS_MAX, t_kept_errors.size());
+    t_kept_errors.append(text, std::min(room, strlen(text)));
+}
+
 void lm_prefetch_rows(const anet_tensor * tensor, const int32_t * rows, size_t n_rows) {
     if (!tensor || !tensor->data || !tensor->buffer || !anet_backend_buffer_is_host(tensor->buffer) || n_rows == 0) {
         return;
@@ -63,11 +88,13 @@ static void lm_log_internal_v(anet_log_level level, const char * format, va_list
     char buffer[128];
     int len = vsnprintf(buffer, 128, format, args);
     if (len < 128) {
+        lm_keep_error(level, buffer);
         g_logger_state.log_callback(level, buffer, g_logger_state.log_callback_user_data);
     } else {
         char * buffer2 = new char[len + 1];
         vsnprintf(buffer2, len + 1, format, args_copy);
         buffer2[len] = 0;
+        lm_keep_error(level, buffer2);
         g_logger_state.log_callback(level, buffer2, g_logger_state.log_callback_user_data);
         delete[] buffer2;
     }

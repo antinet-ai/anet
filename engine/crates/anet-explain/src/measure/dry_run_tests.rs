@@ -293,3 +293,34 @@ fn a_full_context_stays_within_its_reservation() {
 fn an_eight_bit_context_stays_within_its_reservation() {
     assert_stays_within_its_reservation(CachePrecision::EightBit);
 }
+
+/// specs/0192, FAM-6 and FAM-11: a model the runtime does not set up is
+/// refused with the reason the runtime gives.
+#[test]
+fn a_refused_model_is_refused_in_the_runtimes_words() {
+    let header = crate::small_models::header_of_architecture("no-such-layout");
+    let asked = Question {
+        model: MeasuredModel {
+            files: header.files.clone(),
+            place: WeightsPlace::Cpu { repack: true },
+        },
+        drafter: None,
+        contexts: vec![ContextPair::alone(chat(512, 1, CachePrecision::Full))],
+        threads: 2,
+    };
+    assert_eq!(
+        measure(&asked),
+        Err(MeasureError::Refused {
+            which: Which::Model,
+            reason: "unknown model architecture: 'no-such-layout'".to_string(),
+        })
+    );
+    let refused = crate::memory::ModelShape::of(&header, WeightsPlace::Cpu { repack: true })
+        .expect_err("no shape without the runtime")
+        .to_string();
+    assert_eq!(
+        refused,
+        "This anet cannot load the model, whose architecture is no-such-layout: unknown model \
+         architecture: 'no-such-layout'. A newer anet may know it"
+    );
+}

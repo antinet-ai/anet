@@ -11,7 +11,8 @@ use crate::errors::MemoryError;
 use crate::infill::holds_infill_marks;
 use crate::llm::FlashAttention;
 use crate::measure::{
-    measured, CellStorage, ContextPair, MeasuredContext, MeasuredModel, WeightsMemory, WeightsPlace,
+    measured, CellStorage, ContextPair, MeasureError, MeasuredContext, MeasuredModel,
+    WeightsMemory, WeightsPlace, Which,
 };
 use crate::rank::RankHead;
 
@@ -133,7 +134,17 @@ impl ModelShape {
             .map(|file| file.bytes().len() as u64)
             .sum();
         let layout = ContextLayout::chat(PROBE_TOKENS, NonZeroU32::MIN, place.flash_attention());
-        let answer = measured(&model, None, &[ContextPair::alone(layout)])?;
+        let answer =
+            measured(&model, None, &[ContextPair::alone(layout)]).map_err(|error| match error {
+                MeasureError::Refused {
+                    which: Which::Model,
+                    reason,
+                } => MemoryError::NotLoadable {
+                    architecture: facts.architecture.clone(),
+                    reason,
+                },
+                other => MemoryError::NotMeasured(other),
+            })?;
         let mut tensors = TensorBytes { all: 0, largest: 0 };
         for tensor in &header.tensors {
             tensors.all = tensors

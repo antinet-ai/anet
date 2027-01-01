@@ -70,6 +70,16 @@ pub enum MemoryError {
     #[error("The runtime cannot tell what this model takes: {0}")]
     NotMeasured(#[from] MeasureError),
 
+    /// The runtime does not know the architecture or could not set the
+    /// model up from its header (specs/0192, FAM-11).
+    #[error(
+        "This anet cannot load the model, whose architecture is {architecture}: {reason}. A newer anet may know it"
+    )]
+    NotLoadable {
+        architecture: String,
+        reason: String,
+    },
+
     #[error("anet cannot serve {0} models yet: it cannot continue their conversations")]
     NotServedYet(String),
 

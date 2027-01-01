@@ -16,6 +16,7 @@
 #include "native/common/speculative.h"
 #include "native/include/lm.h"
 #include "native/src/lm-ext.h"
+#include "native/src/lm-impl.h"
 #include "wrapper_utils.h"
 
 extern "C" lm_ext_status lm_ext_json_schema_to_grammar(
@@ -597,6 +598,14 @@ extern "C" uint64_t lm_ext_model_host_bytes(const struct lm_model * model) {
 
 extern "C" uint64_t lm_ext_context_host_bytes(const struct lm_context * ctx) {
     return lm_context_host_size(ctx);
+}
+
+extern "C" void lm_ext_errors_keep(bool keep) {
+    lm_errors_keep(keep);
+}
+
+extern "C" char * lm_ext_errors_take(void) {
+    return lm_ext_dup_string(lm_errors_take());
 }
 
 extern "C" lm_pos lm_ext_attn_pos_min(const struct lm_context * ctx, lm_seq_id seq_id) {

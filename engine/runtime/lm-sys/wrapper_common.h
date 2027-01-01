@@ -182,6 +182,11 @@ uint64_t lm_ext_context_host_bytes(const struct lm_context * ctx);
 // See lm_context_attn_pos_min in native/src/lm-ext.h.
 lm_pos lm_ext_attn_pos_min(const struct lm_context * ctx, lm_seq_id seq_id);
 
+// See lm_errors_keep and lm_errors_take in native/src/lm-impl.h. The text is freed with
+// lm_ext_string_free, and is null where memory for it ran out.
+void lm_ext_errors_keep(bool keep);
+char * lm_ext_errors_take(void);
+
 void lm_ext_string_free(char * ptr);
 
 #ifdef __cplusplus

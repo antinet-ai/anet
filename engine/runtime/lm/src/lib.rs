@@ -27,6 +27,8 @@ pub mod backend;
 pub mod batch;
 pub mod context;
 pub mod gguf;
+#[cfg(feature = "common")]
+mod kept_errors;
 #[cfg(feature = "llguidance")]
 pub(crate) mod llguidance_sampler;
 mod log;
@@ -43,6 +45,8 @@ pub mod token_type;
 pub mod tool_format;
 
 pub use crate::context::session::{LmStateSeqFlags, SeqState};
+#[cfg(feature = "common")]
+pub use crate::kept_errors::errors_logged_while;
 
 #[cfg(feature = "common")]
 pub(crate) fn status_is_ok(status: anet_lm_sys::lm_ext_status) -> bool {

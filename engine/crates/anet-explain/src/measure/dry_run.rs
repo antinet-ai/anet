@@ -19,8 +19,24 @@ use crate::llm::LM_BACKEND;
 use crate::memory::placement::host_expert_pattern;
 use crate::memory::{ContextLayout, Purpose, ALL_LAYERS_ON_GPU};
 
-/// The runtime tells why only in its log.
+/// Where the runtime refused without a word.
 const NOT_SET_UP: &str = "it could not be set up from its header";
+
+/// The runtime leads its reason for refusing a model with this.
+const LOAD_ERROR_LEAD: &str = "error loading model: ";
+
+/// Runs `set_up`, and says in the runtime's own words why it failed where
+/// it did: the first error it logged, which the later ones only repeat.
+fn with_the_runtimes_reason<T, E>(set_up: impl FnOnce() -> Result<T, E>) -> Result<T, String> {
+    let (made, errors) = anet_lm::errors_logged_while(set_up);
+    made.map_err(|_| match errors.first() {
+        Some(first) => first
+            .strip_prefix(LOAD_ERROR_LEAD)
+            .unwrap_or(first)
+            .to_string(),
+        None => NOT_SET_UP.to_string(),
+    })
+}
 
 /// The buffer type of weights the processor's kernels have rearranged.
 const REPACKED_BUFFER: &str = "CPU_REPACK";
@@ -70,14 +86,16 @@ fn without_weights(model: &MeasuredModel, which: Which) -> Result<LmModel, Measu
         })
         .collect();
     let parameters = LmModelParams::default().with_no_alloc(true);
-    let loaded = match model.place {
+    match model.place {
         WeightsPlace::Cpu { repack } => {
             let parameters = parameters
                 .with_devices(&[])
                 .map_err(|error| refused(error.to_string()))?
                 .with_n_gpu_layers(0)
                 .with_use_extra_bufts(repack);
-            LmModel::load_from_headers(&LM_BACKEND, &headers, &parameters)
+            with_the_runtimes_reason(|| {
+                LmModel::load_from_headers(&LM_BACKEND, &headers, &parameters)
+            })
         }
         WeightsPlace::Gpu {
             device_index,
@@ -92,10 +110,12 @@ fn without_weights(model: &MeasuredModel, which: Which) -> Result<LmModel, Measu
             if let Some(pattern) = &pattern {
                 parameters.as_mut().add_cpu_buft_override(pattern);
             }
-            LmModel::load_from_headers(&LM_BACKEND, &headers, &parameters)
+            with_the_runtimes_reason(|| {
+                LmModel::load_from_headers(&LM_BACKEND, &headers, &parameters)
+            })
         }
-    };
-    loaded.map_err(|_| refused(NOT_SET_UP.to_string()))
+    }
+    .map_err(refused)
 }
 
 /// One pair as it stood while both contexts were open.
@@ -123,9 +143,10 @@ impl Computing {
         drafter: Option<&LmModel>,
         pair: &ContextPair,
     ) -> Result<PairInUse, MeasureError> {
-        let mut target = model
-            .new_context(&LM_BACKEND, self.parameters(&pair.target))
-            .map_err(|_| refused(Which::Context)(NOT_SET_UP.to_string()))?;
+        let mut target = with_the_runtimes_reason(|| {
+            model.new_context(&LM_BACKEND, self.parameters(&pair.target))
+        })
+        .map_err(refused(Which::Context))?;
         let beside = match &pair.drafter {
             None => None,
             Some(layout) => {
@@ -170,9 +191,10 @@ impl<'model> ContextBeside<'model> {
             anchor_first,
         } = settings.purpose
         else {
-            let context = drafter
-                .new_context(&LM_BACKEND, computing.parameters(settings))
-                .map_err(|_| refused(NOT_SET_UP.to_string()))?;
+            let context = with_the_runtimes_reason(|| {
+                drafter.new_context(&LM_BACKEND, computing.parameters(settings))
+            })
+            .map_err(refused)?;
             return Ok(Self {
                 driver: None,
                 context,
@@ -186,9 +208,8 @@ impl<'model> ContextBeside<'model> {
                 .parameters(settings)
                 .with_ctx_other(target.as_ptr())
         };
-        let context = drafter
-            .new_context(&LM_BACKEND, parameters)
-            .map_err(|_| refused(NOT_SET_UP.to_string()))?;
+        let context = with_the_runtimes_reason(|| drafter.new_context(&LM_BACKEND, parameters))
+            .map_err(&refused)?;
         // SAFETY: both contexts are alive, and `drop` frees the driver
         // before either.
         let driver = unsafe {

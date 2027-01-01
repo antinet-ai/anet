@@ -25,6 +25,12 @@ LM_ATTRIBUTE_FORMAT(2, 3)
 void lm_log_internal        (anet_log_level level, const char * format, ...);
 void lm_log_callback_default(anet_log_level level, const char * text, void * user_data);
 
+// Keeps the error lines this thread logs from now on, whatever the log callback does with them, so
+// that a caller can say why a model or a context was refused. Starts with none kept.
+void        lm_errors_keep(bool keep);
+// The lines kept since the last call, which forgets them.
+std::string lm_errors_take();
+
 #define LM_LOG(...)       lm_log_internal(ANET_LOG_LEVEL_NONE , __VA_ARGS__)
 #define LM_LOG_INFO(...)  lm_log_internal(ANET_LOG_LEVEL_INFO , __VA_ARGS__)
 #define LM_LOG_WARN(...)  lm_log_internal(ANET_LOG_LEVEL_WARN , __VA_ARGS__)
