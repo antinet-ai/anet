@@ -14,9 +14,9 @@ use anet_explain::memory::precision::{
     CPU_BACKEND, CachePrecision, ModelKind, may_be_eight_bit, need_for_full_precision,
 };
 use anet_explain::memory::{
-    CacheChoice, ContextUse, CpuLoad, CpuWeights, GpuTraits, HeaderFacts, LoadReservation,
-    ModelShape, PrecisionReason, RepackCpu, ServingContext, WeightFiles, gpu_model_reservation,
-    gpu_traits, plan_serving_contexts, whole_card,
+    CacheChoice, ContextUse, CpuLoad, CpuWeights, GpuTraits, LoadReservation, ModelShape,
+    PrecisionReason, RepackCpu, ServingContext, WeightFiles, gpu_model_reservation, gpu_traits,
+    plan_serving_contexts, whole_card,
 };
 use anet_gguf::GgufHeader;
 use anet_trust::{CachePrecisionSetting, ServeDevice, ServeSettings};
@@ -488,10 +488,7 @@ impl LoadSettings {
     /// whatever it takes (specs/0192, FAM-11). One that cannot be measured
     /// beside the models in use is not judged now.
     pub fn check_set_up(&self, header: &GgufHeader) -> Result<(), Unfit> {
-        let set_up = HeaderFacts::of(header)
-            .and_then(|facts| facts.check_served())
-            .and_then(|()| self.shape(header));
-        match set_up {
+        match self.shape(header) {
             Ok(_) => Ok(()),
             Err(error) if error.lacks_room_to_measure().is_some() => {
                 Err(Unfit::NotJudgedNow(error.to_string()))
@@ -525,9 +522,6 @@ impl LoadSettings {
             }
             Unfit::NotJudgedNow(error.to_string())
         };
-        HeaderFacts::of(header)
-            .and_then(|facts| facts.check_served())
-            .map_err(unreadable)?;
         if pooled {
             let needed = self.pooled_reservation(header).map_err(unreadable)?.peak(0);
             if needed <= budget_bytes {

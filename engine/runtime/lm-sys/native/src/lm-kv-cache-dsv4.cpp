@@ -1576,6 +1576,11 @@ bool lm_kv_cache_dsv4::get_can_shift() const {
     return false;
 }
 
+bool lm_kv_cache_dsv4::get_can_cut() const {
+    // tokens are compressed into blocks as they are read
+    return false;
+}
+
 void lm_kv_cache_dsv4::clear(bool data) {
     kv_raw->clear(data);
     clear_compressed(-1, true); // DSV4 compressed buffers must never expose stale/uninit rows

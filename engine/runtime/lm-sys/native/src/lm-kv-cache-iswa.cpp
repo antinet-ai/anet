@@ -257,6 +257,10 @@ bool lm_kv_cache_iswa::get_can_shift() const {
            kv_base->get_size() == kv_swa->get_size();
 }
 
+bool lm_kv_cache_iswa::get_can_cut() const {
+    return kv_base->get_can_cut() && kv_swa->get_can_cut();
+}
+
 void lm_kv_cache_iswa::state_write(lm_io_write_i & io, lm_seq_id seq_id, lm_state_seq_flags flags) const {
     kv_base->state_write(io, seq_id, flags);
     kv_swa ->state_write(io, seq_id, flags);

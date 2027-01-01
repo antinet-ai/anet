@@ -147,6 +147,9 @@ struct lm_ext_context_facts {
     bool rotates_k;
     bool rotates_v;
     uint32_t n_swa;
+    bool can_cut;
+    uint32_t n_rs_seq;
+    bool rs_replay;
     uint64_t cache_bytes;
     uint64_t compute_bytes;
 };

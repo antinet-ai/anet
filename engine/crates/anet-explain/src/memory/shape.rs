@@ -7,6 +7,7 @@ use std::num::NonZeroU32;
 use anet_gguf::GgufHeader;
 
 use super::{ContextLayout, ContextMemory, ModelMemory};
+use crate::context_facts::KeptStates;
 use crate::errors::MemoryError;
 use crate::infill::holds_infill_marks;
 use crate::llm::FlashAttention;
@@ -16,15 +17,12 @@ use crate::measure::{
 };
 use crate::rank::RankHead;
 
-/// The architectures whose snapshots of a recurrent state were measured to
-/// restore it exactly (specs/0146, BDS-1): the short convolutions. Those of
-/// the gated delta nets differ from a sequence that never read the tokens
-/// that were cut, so such models draft nothing.
-const RESTORES_ITS_STATE_EXACTLY: &[&str] = &["lfm2", "lfm2moe", "lfm3"];
-
-/// The runtime computes it, but the engine cannot continue its
-/// conversations yet (specs/0192, FAM-9).
-const NOT_SERVED_YET: &[&str] = &["deepseek4"];
+/// The ways of keeping earlier states for which a sequence cut back was
+/// compared with one that never read the tokens, on a small model of every
+/// architecture that keeps them so, and found equal (specs/0192, FAM-9;
+/// `anet-families`, `tests/computed.rs`). A model whose context keeps its
+/// states another way drafts nothing.
+const RESTORES_ITS_STATE_EXACTLY: &[KeptStates] = &[KeptStates::Copies, KeptStates::ReadAgain];
 
 /// It works beside a model and is no model to load alone.
 pub(crate) const BLOCK_DRAFTER: &str = "dflash";
@@ -32,6 +30,9 @@ pub(crate) const BLOCK_DRAFTER: &str = "dflash";
 /// The context by which the runtime is asked what kinds of layers a model
 /// has, which do not depend on its length.
 const PROBE_TOKENS: u32 = 512;
+/// The probe asks for an earlier state, so that the runtime says whether
+/// the model keeps any and how.
+const PROBE_KEPT_STATES: u32 = 1;
 
 /// What a header states under the same keys for every architecture.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,15 +51,6 @@ pub struct HeaderFacts {
 }
 
 impl HeaderFacts {
-    /// Refuses a model the engine cannot serve although the runtime
-    /// computes it (specs/0191, MSR-16).
-    pub fn check_served(&self) -> Result<(), MemoryError> {
-        if NOT_SERVED_YET.contains(&self.architecture.as_str()) {
-            return Err(MemoryError::NotServedYet(self.architecture.clone()));
-        }
-        Ok(())
-    }
-
     pub fn of(header: &GgufHeader) -> Result<Self, MemoryError> {
         let architecture = header
             .string("general.architecture")?
@@ -133,7 +125,10 @@ impl ModelShape {
             .iter()
             .map(|file| file.bytes().len() as u64)
             .sum();
-        let layout = ContextLayout::chat(PROBE_TOKENS, NonZeroU32::MIN, place.flash_attention());
+        let layout = ContextLayout {
+            rollback_tokens: PROBE_KEPT_STATES,
+            ..ContextLayout::chat(PROBE_TOKENS, NonZeroU32::MIN, place.flash_attention())
+        };
         let answer =
             measured(&model, None, &[ContextPair::alone(layout)]).map_err(|error| match error {
                 MeasureError::Refused {
@@ -206,16 +201,29 @@ impl ModelShape {
             .collect())
     }
 
-    /// Whether a cut back of this model's recurrent state through the
-    /// runtime's snapshots restores it exactly.
-    pub fn recurrent_rollback_is_exact(&self) -> bool {
-        RESTORES_ITS_STATE_EXACTLY.contains(&self.architecture.as_str())
+    /// Whether any of the last tokens a sequence read can be cut out of the
+    /// model's memory again, as the runtime says of the memory it makes
+    /// for the model (specs/0192, FAM-9). Where they cannot, a conversation
+    /// goes on at its end only.
+    pub fn cuts_tokens(&self) -> bool {
+        self.probe.cuts_tokens
     }
 
-    /// Whether tokens it read can be cut out again. A model with recurrent
-    /// layers needs the state it had before them for that.
+    /// How a context of the model takes tokens back where they cannot be
+    /// cut out.
+    pub fn kept_states(&self) -> KeptStates {
+        self.probe.kept_states
+    }
+
+    /// Whether a cut back through the earlier states a context of this
+    /// model keeps leaves it as if the tokens had never been read.
+    pub fn recurrent_rollback_is_exact(&self) -> bool {
+        !self.cuts_tokens() && RESTORES_ITS_STATE_EXACTLY.contains(&self.kept_states())
+    }
+
+    /// Whether drafted tokens it read can be taken back.
     pub(crate) fn takes_drafts_back(&self) -> bool {
-        self.recurrent_rollback_is_exact() || !self.has_recurrent_layers()
+        self.cuts_tokens() || self.recurrent_rollback_is_exact()
     }
 
     /// The tokens whose state a context keeps to take back drafts of up to

@@ -181,6 +181,10 @@ bool lm_kv_cache_dsa::get_can_shift() const {
            kv_mla->get_size() == kv_lid->get_size();
 }
 
+bool lm_kv_cache_dsa::get_can_cut() const {
+    return kv_mla->get_can_cut() && kv_lid->get_can_cut();
+}
+
 void lm_kv_cache_dsa::state_write(lm_io_write_i & io, lm_seq_id seq_id, lm_state_seq_flags flags) const {
     kv_mla->state_write(io, seq_id, flags);
     kv_lid->state_write(io, seq_id, flags);

@@ -273,6 +273,15 @@ struct lm_context_facts {
     // layer of the context does.
     uint32_t n_swa;
 
+    // Whether any of the last tokens a sequence read can be taken out of the context's memory again
+    // (see lm_memory_i::get_can_cut). True for a context without a memory.
+    bool can_cut;
+    // The earlier states the context keeps for each sequence to take tokens back where can_cut is
+    // false: as many as its parameters asked for, and 0 where the model cannot use them.
+    uint32_t n_rs_seq;
+    // The states are not kept as copies: the tokens that stay are read again from kept inputs.
+    bool     rs_replay;
+
     // All caches of the context, recurrent states included.
     uint64_t cache_bytes;
     // The compute buffers of all backends.

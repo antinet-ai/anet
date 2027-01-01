@@ -127,13 +127,14 @@ impl PrefixStore {
             None
         };
         // The runtime keeps, in a sequence's state, only the window before
-        // its end for sliding-window layers, and a recurrent layer's state
-        // cannot be cut, so such a model continues a stored state at its
-        // end and nowhere else (PCH-5; specs/0129, RPR-1).
+        // its end for sliding-window layers, and a memory that tokens
+        // cannot be cut out of, such as a recurrent layer's state, cannot
+        // be cut either, so such a model continues a stored state at its
+        // end and nowhere else (PCH-5; specs/0129, RPR-1; specs/0192,
+        // FAM-9).
         let shape = model.shape();
         let has_window_layers = shape.has_window_layers();
-        let has_recurrent_layers = shape.has_recurrent_layers();
-        let continuation = if has_window_layers || has_recurrent_layers {
+        let continuation = if has_window_layers || !shape.cuts_tokens() {
             Continuation::AtItsEndOnly
         } else {
             Continuation::AtAnyPosition

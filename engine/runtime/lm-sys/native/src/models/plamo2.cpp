@@ -289,8 +289,7 @@ anet_tensor * lm_model_plamo2::graph::build_plamo2_mamba_layer(llm_graph_input_r
     // in_proj: {n_embd, 2*d_inner} @ {n_embd, n_seq_tokens, n_seqs} => {2*d_inner, n_seq_tokens, n_seqs}
     anet_tensor * zx = build_lora_mm(model.layers[il].ssm_in, cur);
     cb(zx, "mamba_in_proj", il);
-    // {8192, 5, 1, 1} -> {8192, 1, 5, 1}
-    zx = anet_permute(ctx0, zx, 0, 2, 1, 3);
+    // the tokens of one sequence lie together, so splitting the heads off the first dimension is all
     zx = anet_cont_4d(ctx0, zx, head_dim * 2, n_heads, n_seq_tokens, n_seqs);
     cb(zx, "mamba_in_proj_out", il);
 
@@ -391,7 +390,7 @@ anet_tensor * lm_model_plamo2::graph::build_plamo2_mamba_layer(llm_graph_input_r
                     anet_view_1d(ctx0, y_ssm, n_heads * head_dim * d_state * n_seqs,
                                  n_heads * head_dim * n_seq_tokens * n_seqs * anet_element_size(y_ssm)),
                     anet_view_1d(ctx0, ssm_states_all, n_heads * head_dim * d_state * n_seqs,
-                                 kv_head * n_seqs * n_heads * head_dim * d_state * anet_element_size(ssm_states_all))));
+                                 kv_head * n_heads * head_dim * d_state * anet_element_size(ssm_states_all))));
 
         anet_tensor * y = anet_view_4d(ctx0, y_ssm, head_dim, n_heads, n_seq_tokens, n_seqs,
                                        head_dim * anet_element_size(x), head_dim * n_heads * anet_element_size(x),

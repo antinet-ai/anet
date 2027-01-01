@@ -57,14 +57,15 @@ use crate::tool_conversation::{
 const THINKING_TEMPLATE_VARIABLE: &str = "enable_thinking";
 
 /// The tokens a step may draft ahead. A refused draft is cut out of the
-/// model's memory again; a model with recurrent layers can be cut back only
-/// as far as the runtime kept snapshots of their state, and one with none
-/// drafts nothing (specs/0120, LCS-16; specs/0146, BDS-10).
-fn draft_limit(has_recurrent_layers: bool, rollback_tokens: u32, max_draft_tokens: u32) -> u32 {
-    if has_recurrent_layers {
-        max_draft_tokens.min(rollback_tokens)
-    } else {
+/// model's memory again; where the runtime cannot cut tokens out, a sequence
+/// is taken back only as far as the context kept earlier states, and not at
+/// all where it kept none (specs/0120, LCS-16; specs/0146, BDS-10;
+/// specs/0192, FAM-9).
+fn draft_limit(cuts_tokens: bool, rollback_tokens: u32, max_draft_tokens: u32) -> u32 {
+    if cuts_tokens {
         max_draft_tokens
+    } else {
+        max_draft_tokens.min(rollback_tokens)
     }
 }
 
@@ -224,7 +225,7 @@ impl<'model> EngineThread<'model> {
         let infill_marks = VocabularyMarks::of(&model.language_model)
             .map_err(|error| InitWorkerError::InfillMarks(error.to_string()))?;
         let shape = model.shape();
-        let has_recurrent_layers = shape.has_recurrent_layers();
+        let cuts_tokens = shape.cuts_tokens();
         let running_sequences = settings.sequence_count.get();
         let drafter_setting = DrafterSetting::of(shape, settings, model.placement);
         let store_bytes = match &parked {
@@ -244,7 +245,7 @@ impl<'model> EngineThread<'model> {
         let mut context = SharedStepContext::with_layout(model, &layout)?;
         let window_layers = shape.has_window_layers().then(|| WindowLayers {
             micro_batch: context.micro_batch_tokens(),
-            beside_recurrent_layers: has_recurrent_layers,
+            beside_recurrent_layers: !cuts_tokens,
         });
         let mut prefix_store = match parked {
             Some(parked) => parked.taken_back_by(model)?,
@@ -253,7 +254,7 @@ impl<'model> EngineThread<'model> {
         prefix_store.set_completion_only(settings.completion_only || chat_template.is_none());
         context.start_drafter(&drafter_setting)?;
         let max_draft_tokens = draft_limit(
-            has_recurrent_layers,
+            cuts_tokens,
             context.rollback_tokens(),
             settings.max_draft_tokens,
         );

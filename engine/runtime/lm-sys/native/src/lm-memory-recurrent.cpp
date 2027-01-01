@@ -793,6 +793,11 @@ bool lm_memory_recurrent::get_can_shift() const {
     return true;
 }
 
+bool lm_memory_recurrent::get_can_cut() const {
+    // a state holds every token read so far, unless the filter kept no layer
+    return is_empty();
+}
+
 bool lm_memory_recurrent::is_empty() const {
     const bool res = ctxs_bufs.empty();
     assert(!res || total_size() == 0);

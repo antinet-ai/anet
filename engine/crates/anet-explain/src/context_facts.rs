@@ -15,10 +15,29 @@ pub struct ContextFacts {
     /// The window of the layers that keep only its cells, and 0 where no
     /// layer does.
     pub window_tokens: u32,
+    /// Whether any of the last tokens a sequence read can be cut out of the
+    /// context's memory again, as the runtime says of the kind of memory it
+    /// made (specs/0192, FAM-9).
+    pub cuts_tokens: bool,
+    /// How tokens are taken back where they cannot be cut out.
+    pub kept_states: KeptStates,
     /// Every cache of the context, recurrent states included.
     pub cache_bytes: u64,
     /// The compute buffers of every device.
     pub compute_bytes: u64,
+}
+
+/// How a context takes tokens back out of a state that every token read so
+/// far went into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum KeptStates {
+    /// It keeps no earlier state, so nothing read is taken back.
+    None,
+    /// A copy of the state after each of the last tokens.
+    Copies,
+    /// One state and what the last tokens put into it, from which the
+    /// tokens that stay are read again.
+    ReadAgain,
 }
 
 /// The cache the engine expects of a context, by its own reading of the
@@ -93,6 +112,12 @@ impl ContextFacts {
             flash_attention: facts.flash_attn,
             cells,
             window_tokens: facts.n_swa,
+            cuts_tokens: facts.can_cut,
+            kept_states: match (facts.n_rs_seq, facts.rs_replay) {
+                (0, _) => KeptStates::None,
+                (_, false) => KeptStates::Copies,
+                (_, true) => KeptStates::ReadAgain,
+            },
             cache_bytes: facts.cache_bytes,
             compute_bytes: facts.compute_bytes,
         }
@@ -135,6 +160,8 @@ mod tests {
             flash_attention,
             cells,
             window_tokens: 0,
+            cuts_tokens: true,
+            kept_states: KeptStates::None,
             cache_bytes: 0,
             compute_bytes: 0,
         };
@@ -182,6 +209,8 @@ mod tests {
             flash_attention: true,
             cells: CellFacts::Undescribed,
             window_tokens,
+            cuts_tokens: true,
+            kept_states: KeptStates::None,
             cache_bytes,
             compute_bytes: 0,
         };

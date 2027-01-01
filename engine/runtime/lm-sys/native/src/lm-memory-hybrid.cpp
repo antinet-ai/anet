@@ -144,6 +144,10 @@ bool lm_memory_hybrid::get_can_shift() const {
     return mem_attn->get_can_shift();
 }
 
+bool lm_memory_hybrid::get_can_cut() const {
+    return mem_attn->get_can_cut() && mem_recr->get_can_cut();
+}
+
 void lm_memory_hybrid::clear(bool data) {
     mem_attn->clear(data);
     mem_recr->clear(data);

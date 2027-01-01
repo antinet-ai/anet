@@ -932,7 +932,6 @@ fn plan_from_header(
     let experts = anet_gguf::experts::expert_layout(header).map_err(MemoryError::from)?;
     let rank_head = crate::rank::RankHead::of(header).map_err(MemoryError::Header)?;
     let weights = plan_weights(header, experts.is_some(), files, device)?;
-    weights.shape.check_served()?;
     let projector = read_projector(header, files)?;
     let projector_reserved_bytes = projector
         .as_ref()

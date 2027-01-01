@@ -1434,6 +1434,11 @@ bool lm_kv_cache::get_can_shift() const {
     return true;
 }
 
+bool lm_kv_cache::get_can_cut() const {
+    // cells are kept for each token, and a sequence lets go of them one by one
+    return true;
+}
+
 uint32_t lm_kv_cache::get_size() const {
     const auto & cells = v_cells[seq_to_stream[0]];
 

@@ -282,6 +282,8 @@ pub(crate) fn account_of(
         window_tokens: facts.window_tokens,
         cells: storage_of(facts.cells),
         flash_attention: facts.flash_attention,
+        cuts_tokens: facts.cuts_tokens,
+        kept_states: facts.kept_states,
     };
     let mut weights = WeightsMemory {
         beside_buffers: context.model.host_bytes(),

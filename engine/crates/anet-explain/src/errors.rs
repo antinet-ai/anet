@@ -80,9 +80,6 @@ pub enum MemoryError {
         reason: String,
     },
 
-    #[error("anet cannot serve {0} models yet: it cannot continue their conversations")]
-    NotServedYet(String),
-
     #[error("a {0} file works beside a model and is none of its own")]
     NotAModelOfItsOwn(String),
 

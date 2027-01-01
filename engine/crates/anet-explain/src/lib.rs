@@ -84,7 +84,7 @@ mod tool_templates;
 mod window_cell_tests;
 
 pub use budget::{ComputePriority, EngineBudget, MemoryReservation};
-pub use context_facts::{CacheReport, CellFacts, ContextFacts, PlannedCache};
+pub use context_facts::{CacheReport, CellFacts, ContextFacts, KeptStates, PlannedCache};
 pub use engine_thread::text_requests::TextCompletionRequest;
 
 pub fn send_runtime_logs_to_tracing() {

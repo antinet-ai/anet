@@ -138,6 +138,21 @@ impl<'model> SharedStepContext<'model> {
         Self::with_cells(model, &layout, cells)
     }
 
+    /// A context that keeps `kept_tokens` earlier states for its one
+    /// sequence whatever the engine would choose for the model, for the
+    /// comparison of a sequence cut back with one that never read the
+    /// tokens (specs/0192, FAM-9). No setting or request reaches it.
+    pub fn for_cut_comparison(
+        model: &'model Model,
+        context_cells: u32,
+        kept_tokens: u32,
+    ) -> Result<Self, InitWorkerError> {
+        let flash_attention = FlashAttention::for_placement(model.placement);
+        let layout = ContextLayout::chat(context_cells, NonZeroU32::MIN, flash_attention)
+            .with_drafts(kept_tokens, kept_tokens);
+        Self::with_layout(model, &layout)
+    }
+
     /// The memory is reserved for the cells of `layout`, which are never
     /// smaller than `cells`.
     fn with_cells(

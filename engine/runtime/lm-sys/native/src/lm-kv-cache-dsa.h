@@ -48,6 +48,7 @@ public:
     lm_memory_context_ptr init_update(lm_context * lctx, bool optimize) override;
 
     bool get_can_shift() const override;
+    bool get_can_cut() const override;
 
     void clear(bool data) override;
 

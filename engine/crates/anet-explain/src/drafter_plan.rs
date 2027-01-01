@@ -125,10 +125,17 @@ impl DraftedModel {
     /// A model of `shape` in the context `serving` asks for.
     pub fn of(shape: &ModelShape, serving: ServingContext) -> Result<Self, MemoryError> {
         let layout = serving.layout(shape);
-        let snapshot_token_bytes = if shape.recurrent_rollback_is_exact() {
-            // One state for each sequence, and one more for each token.
-            let states = memory::context_memory(shape, &layout)?.recurrent;
-            states / (u64::from(layout.rollback_tokens) + 1)
+        let snapshot_token_bytes = if layout.rollback_tokens > 0 {
+            // What the context holds more than one that takes nothing back.
+            let without = ContextLayout {
+                rollback_tokens: 0,
+                ..layout
+            };
+            let memories = shape.context_memories(&[layout, without])?;
+            // Some kinds of memory keep their states among the cells.
+            let kept = |memory: &ContextMemory| memory.kv.saturating_add(memory.recurrent);
+            kept(&memories[0]).saturating_sub(kept(&memories[1]))
+                / u64::from(layout.rollback_tokens)
         } else {
             0
         };

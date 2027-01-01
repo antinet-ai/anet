@@ -64,6 +64,7 @@ public:
     bool find_slot(const lm_ubatch & ubatch);
 
     bool get_can_shift() const override;
+    bool get_can_cut() const override;
 
     // state write/load
 

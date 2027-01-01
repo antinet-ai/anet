@@ -132,6 +132,11 @@ struct lm_memory_i {
     // getters
     virtual bool get_can_shift() const = 0;
 
+    // whether seq_rm can take any of the last tokens of a sequence out again and leave the memory as if they had
+    // never been read. false where tokens are folded into a state: then only as many come out as the context keeps
+    // earlier states for (n_rs_seq), and only those of the last ubatch
+    virtual bool get_can_cut() const = 0;
+
     //
     // ops
     //

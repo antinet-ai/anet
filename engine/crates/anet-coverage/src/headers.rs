@@ -283,8 +283,7 @@ fn runtime_answer(measurer: &dyn Measurer, header: &GgufHeader, threads: u32) ->
 
 /// Why anet itself would not take the model, whatever the runtime says.
 fn anet_refusal(header: &GgufHeader) -> Option<String> {
-    let served = HeaderFacts::of(header).and_then(|facts| facts.check_served());
-    if let Err(error) = served {
+    if let Err(error) = HeaderFacts::of(header) {
         return Some(error.to_string());
     }
     anet_gguf::experts::expert_layout(header)

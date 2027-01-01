@@ -6005,6 +6005,9 @@ lm_context_facts lm_context_get_facts(const lm_context * ctx) {
     facts.flash_attn   = ctx->get_cparams().flash_attn;
     facts.is_inspected = true;
     facts.cells_alike  = true;
+    facts.can_cut      = true;
+    facts.n_rs_seq     = ctx->get_cparams().n_rs_seq;
+    facts.rs_replay    = ctx->get_cparams().rs_replay;
 
     for (const auto & [_, size] : ctx->memory_breakdown()) {
         facts.cache_bytes   += size.context;
@@ -6015,6 +6018,8 @@ lm_context_facts lm_context_get_facts(const lm_context * ctx) {
     if (!memory) {
         return facts;
     }
+
+    facts.can_cut = memory->get_can_cut();
 
     std::vector<const lm_kv_cache *> caches;
 

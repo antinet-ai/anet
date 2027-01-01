@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use anet_gguf::HeaderFile;
 
+use crate::context_facts::KeptStates;
 use crate::memory::ContextLayout;
 
 /// Where a model's weights go.
@@ -121,6 +122,11 @@ pub struct MeasuredContext {
     pub window_tokens: u32,
     pub cells: CellStorage,
     pub flash_attention: bool,
+    /// Whether any of the last tokens a sequence read can be cut out of
+    /// the context's memory again (specs/0192, FAM-9).
+    pub cuts_tokens: bool,
+    /// How tokens are taken back where they cannot be cut out.
+    pub kept_states: KeptStates,
 }
 
 impl MeasuredContext {

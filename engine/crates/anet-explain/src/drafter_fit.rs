@@ -182,7 +182,7 @@ fn ordinary_drafter(
     if !shape.has_memory() {
         return Err(DrafterMismatch::GeneratesNoText(shape.facts.architecture));
     }
-    if shape.has_recurrent_layers() {
+    if !shape.cuts_tokens() {
         return Err(DrafterMismatch::Recurrent(shape.facts.architecture));
     }
     Ok(DrafterKind::Ordinary(Box::new(shape)))
