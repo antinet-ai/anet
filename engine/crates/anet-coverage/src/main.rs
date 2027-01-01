@@ -9,6 +9,7 @@ mod build_facts;
 mod cache_precision;
 mod compare;
 mod decide;
+mod headers;
 mod signed_store;
 mod speed;
 mod speed_engine;
@@ -41,11 +42,18 @@ const USAGE: &str = "usage:
   anet-coverage cache-precision <gguf file> --texts <directory> --out <results directory> [--part divergence|check|settings|retrieval|code|reasoning|speed] [--depth <tokens>] [--four-bits] [--added-items] [--threads <n>] [--device cpu|gpu] [--stores <directory>]
   anet-coverage cache-precision verdict <results directory>
   anet-coverage speed <gguf file or directory>... --out <results directory> [--threads <n>] [--no-repack]
+  anet-coverage headers <list file> --anet <anet program> --out <results directory> [--threads <n>]
 
 Each GGUF file is signed, imported, verified and loaded through the chat
 runtime's own path, checked, and recorded as <results directory>/<file stem>.json;
 results.md there is regenerated from every record. The exit code is non-zero
-when any model failed a check.";
+when any model failed a check.
+
+headers reads a list of `label | reference` lines, where a reference is what
+`anet pull` takes (hf.co/<owner>/<repository>[:<label>]) or file:<a .gguf file
+or a folder of a model's parts>. It reads the headers of each model's files and
+no weight, has <anet program> set the model up from them in a process of its
+own, and records whether it could, with the reason where it could not.";
 
 const FLOOR_THREADS: u32 = 4;
 const DEFAULT_CONTEXT: u32 = 2048;
@@ -341,6 +349,9 @@ fn run(arguments: &[String]) -> Result<bool, CoverageError> {
     }
     if arguments.first().is_some_and(|first| first == "speed") {
         return speed::run(&arguments[1..]);
+    }
+    if arguments.first().is_some_and(|first| first == "headers") {
+        return headers::run(&arguments[1..]);
     }
     let options = parse(arguments)?;
     install_log_capture();

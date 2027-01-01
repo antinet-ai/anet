@@ -206,6 +206,7 @@ dependencies = [
  "anet-gguf",
  "anet-host",
  "anet-onnx",
+ "anet-pull",
  "anet-serve",
  "anet-test-support",
  "anet-trust",

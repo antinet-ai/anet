@@ -17,6 +17,7 @@ anet-explain = { path = "../anet-explain" }
 anet-gguf = { path = "../anet-gguf" }
 anet-host = { path = "../anet-host" }
 anet-onnx = { path = "../anet-onnx" }
+anet-pull = { path = "../anet-pull" }
 anet-serve = { path = "../anet-serve" }
 anet-test-support = { path = "../anet-test-support" }
 anet-trust = { path = "../anet-trust" }
