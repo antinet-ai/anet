@@ -1,0 +1,49 @@
+# One model family on real weights (specs/0192, FAM-14), started by hand, for
+# a model that fits this machine and none of ours. It publishes nothing and
+# holds no secret.
+name: family-run
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "What to pull, as `anet pull` takes it"
+        type: string
+        required: true
+      memory_mib:
+        description: "The engine's memory in MiB"
+        type: string
+        default: "14336"
+
+permissions:
+  contents: read
+
+jobs:
+  family:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      RUST_TOOLCHAIN: "1.98.0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends libclang-dev libvulkan-dev glslc spirv-headers
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Build the program
+        working-directory: engine
+        run: cargo build --release --locked -p anet-cli
+      - name: Keep the program and make room for the model
+        run: |
+          cp engine/target/release/anet "$HOME/anet"
+          rm -rf engine/target
+      - name: Run the family
+        env:
+          MODEL: ${{ inputs.model }}
+          MEMORY_MIB: ${{ inputs.memory_mib }}
+        run: release/round/family.sh "$HOME/anet" "$MODEL" "$MEMORY_MIB"
