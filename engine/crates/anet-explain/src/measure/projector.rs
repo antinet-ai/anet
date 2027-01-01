@@ -22,7 +22,10 @@ const MOST_DESCRIPTION_BYTES: u32 = 1 << 20;
 /// files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectorQuestion {
-    /// One per split part in order.
+    /// One per split part in order. None asks of the projector by itself:
+    /// the runtime then does not judge whether its width, its position
+    /// code and the tokens it looks up are a model's, so a service always
+    /// names the model.
     pub model: Vec<HeaderFile>,
     pub projector: HeaderFile,
     /// The threads the projector would compute with.
@@ -74,13 +77,17 @@ pub fn projector_parameters(threads: i32) -> MtmdContextParams {
 /// Sets the projector up in this process. A header the runtime does not
 /// survive ends it, so a service asks a process of its own (PRJ-2).
 pub fn set_up_projector(question: &ProjectorQuestion) -> Result<ProjectorMemory, ProjectorRefusal> {
-    let model = model_without_weights(&question.model)?;
+    let model = if question.model.is_empty() {
+        None
+    } else {
+        Some(model_without_weights(&question.model)?)
+    };
     let threads = i32::try_from(question.threads).unwrap_or(i32::MAX);
     let header = ModelHeader {
         bytes: question.projector.bytes(),
         file_bytes: question.projector.file_bytes(),
     };
-    set_up_from_header(header, &model, &projector_parameters(threads))
+    set_up_from_header(header, model.as_ref(), &projector_parameters(threads))
         .map(|memory| ProjectorMemory {
             weights: memory.weights_bytes,
             compute: memory.compute_bytes,
@@ -180,9 +187,6 @@ pub fn read_projector_question(input: &mut impl Read) -> io::Result<ProjectorQue
     let mut description = vec![0; length as usize];
     input.read_exact(&mut description)?;
     let description: Description = serde_json::from_slice(&description)?;
-    if description.model.is_empty() {
-        return Err(invalid("the question names no model"));
-    }
     let headers = description
         .model
         .iter()

@@ -161,6 +161,24 @@ fn a_model_that_cannot_be_set_up_is_told_apart_from_its_projector() {
 }
 
 #[test]
+fn a_projector_asked_of_by_itself_is_not_held_to_a_models_width() {
+    let (_, width) = small_model();
+    let projector = SmallProjector::plain(width + 8, 8, 2);
+    let alone = ProjectorQuestion {
+        model: Vec::new(),
+        ..question(header(&projector))
+    };
+    let memory = set_up_projector(&alone).unwrap();
+    assert_eq!(memory.weights, projector.tensor_bytes());
+    let mut sent = Vec::new();
+    write_projector_question(&mut sent, &alone).unwrap();
+    assert_eq!(
+        read_projector_question(&mut sent.as_slice()).unwrap(),
+        alone
+    );
+}
+
+#[test]
 fn a_question_and_its_answer_cross_unchanged() {
     let (_, width) = small_model();
     for projector in [
@@ -182,7 +200,7 @@ fn a_question_and_its_answer_cross_unchanged() {
 }
 
 #[test]
-fn a_question_cut_short_too_large_or_without_a_model_is_refused() {
+fn a_question_cut_short_or_too_large_is_refused() {
     let (_, width) = small_model();
     let asked = question(header(&SmallProjector::plain(width, 8, 2)));
     let mut sent = Vec::new();
@@ -190,12 +208,5 @@ fn a_question_cut_short_too_large_or_without_a_model_is_refused() {
     assert!(read_projector_question(&mut &sent[..sent.len() - 1]).is_err());
     assert!(read_projector_question(&mut &sent[..3]).is_err());
     assert!(read_projector_question(&mut u32::MAX.to_le_bytes().as_slice()).is_err());
-    let without_model = ProjectorQuestion {
-        model: Vec::new(),
-        ..asked
-    };
-    let mut sent = Vec::new();
-    write_projector_question(&mut sent, &without_model).unwrap();
-    assert!(read_projector_question(&mut sent.as_slice()).is_err());
     assert!(read_projector_answer(b"no answer").is_err());
 }
