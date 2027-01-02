@@ -10,7 +10,7 @@ const MIN_STEM_CHARACTERS: usize = 4;
 /// becomes the same letter, so that a word is found however it was typed. A
 /// name with capitals inside it, as code writes them, is followed by its
 /// parts, so that `readText` is found by "text" too (specs/0200, FIL-7).
-pub(crate) fn words_of(text: &str) -> impl Iterator<Item = String> + '_ {
+fn words_of(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|character: char| !character.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .flat_map(|word| {
@@ -20,7 +20,7 @@ pub(crate) fn words_of(text: &str) -> impl Iterator<Item = String> + '_ {
         })
 }
 
-fn as_compared(word: &str) -> String {
+pub(crate) fn as_compared(word: &str) -> String {
     word.chars()
         .flat_map(char::to_lowercase)
         .filter(|character| *character != '\u{307}')
@@ -33,7 +33,7 @@ fn as_compared(word: &str) -> String {
 /// capitals such as `PDFs` stays whole, since a capital begins a part only
 /// before two small letters or after a small letter or a digit. A word of
 /// one part has none, and costs no allocation.
-fn parts_of_name(word: &str) -> Vec<&str> {
+pub(crate) fn parts_of_name(word: &str) -> Vec<&str> {
     if !word.chars().skip(1).any(char::is_uppercase) {
         return Vec::new();
     }

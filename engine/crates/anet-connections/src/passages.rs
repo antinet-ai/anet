@@ -4,7 +4,8 @@
 //! counts more when few passages hold it, and a passage more when it is short for the words
 //! it holds.
 
-use crate::words::{finds, words_of};
+use crate::call::{CallError, StopSignal};
+use crate::word_forms::{HALVES_IN_A_WORD, SearchedWords};
 use std::ops::Range;
 
 const MAX_PASSAGE_BYTES: usize = 1200;
@@ -19,7 +20,7 @@ const REPEATED_WORD_SATURATION: f64 = 1.2;
 const LENGTH_WEIGHT: f64 = 0.75;
 
 pub(crate) struct PassageSearch {
-    searched_words: Vec<String>,
+    searched_words: SearchedWords,
     /// For each searched word, the passages that hold it.
     passages_with_word: Vec<u64>,
     passage_count: u64,
@@ -33,20 +34,16 @@ pub(crate) struct FoundPassage {
     pub(crate) first_line: usize,
     pub(crate) last_line: usize,
     pub(crate) text: String,
-    /// How often each searched word occurs in it.
-    occurrences: Vec<u32>,
+    /// How often each searched word occurs in it, in halves of a word: one in another form
+    /// counts half.
+    halves_found: Vec<u32>,
     word_count: u64,
 }
 
 impl PassageSearch {
     /// `None` where `query` holds no word.
     pub(crate) fn of(query: &str) -> Option<Self> {
-        let mut searched_words: Vec<String> = Vec::new();
-        for word in words_of(query) {
-            if searched_words.len() < MAX_SEARCH_WORDS && !searched_words.contains(&word) {
-                searched_words.push(word);
-            }
-        }
+        let searched_words = SearchedWords::of(query, MAX_SEARCH_WORDS);
         if searched_words.is_empty() {
             return None;
         }
@@ -61,27 +58,35 @@ impl PassageSearch {
 
     /// Looks through one file. The words of its path count for each of its
     /// passages, since a file's name often says what it is about.
-    pub(crate) fn read(&mut self, file: &str, text: &str) {
-        let mut occurrences_in_path = vec![0; self.searched_words.len()];
-        self.count_words(file, &mut occurrences_in_path);
+    pub(crate) fn read(
+        &mut self,
+        file: &str,
+        text: &str,
+        stop: &StopSignal,
+    ) -> Result<(), CallError> {
+        let mut halves_in_path = vec![0; self.searched_words.len()];
+        self.searched_words.count_in(file, &mut halves_in_path);
         for passage in passages_of(text) {
+            stop.check()?;
             let passage_text = &text[passage.bytes.clone()];
-            let mut occurrences = occurrences_in_path.clone();
-            let word_count = self.count_words(passage_text, &mut occurrences);
+            let mut halves_found = halves_in_path.clone();
+            let word_count = self
+                .searched_words
+                .count_in(passage_text, &mut halves_found);
             self.passage_count += 1;
             self.word_count += word_count;
-            if occurrences.iter().all(|count| *count == 0) {
+            if halves_found.iter().all(|halves| *halves == 0) {
                 continue;
             }
-            for (passages, count) in self.passages_with_word.iter_mut().zip(&occurrences) {
-                *passages += u64::from(*count > 0);
+            for (passages, halves) in self.passages_with_word.iter_mut().zip(&halves_found) {
+                *passages += u64::from(*halves > 0);
             }
             self.found.push(FoundPassage {
                 file: file.to_string(),
                 first_line: passage.first_line,
                 last_line: passage.last_line,
                 text: passage_text.to_string(),
-                occurrences,
+                halves_found,
                 word_count,
             });
         }
@@ -89,23 +94,13 @@ impl PassageSearch {
             self.sort_found();
             self.found.truncate(KEPT_PASSAGES);
         }
+        Ok(())
     }
 
     /// The found passages, the best first.
     pub(crate) fn finish(mut self) -> Vec<FoundPassage> {
         self.sort_found();
         self.found
-    }
-
-    fn count_words(&self, text: &str, occurrences: &mut [u32]) -> u64 {
-        let mut word_count = 0;
-        for word in words_of(text) {
-            word_count += 1;
-            for (count, searched) in occurrences.iter_mut().zip(&self.searched_words) {
-                *count += u32::from(finds(searched, &word));
-            }
-        }
-        word_count
     }
 
     fn sort_found(&mut self) {
@@ -127,11 +122,11 @@ impl PassageSearch {
         let length = passage.word_count as f64 / mean_length;
         let length_factor = 1.0 - LENGTH_WEIGHT + LENGTH_WEIGHT * length;
         passage
-            .occurrences
+            .halves_found
             .iter()
             .zip(&self.passages_with_word)
-            .map(|(count, passages_with_word)| {
-                let count = f64::from(*count);
+            .map(|(halves, passages_with_word)| {
+                let count = f64::from(*halves) / f64::from(HALVES_IN_A_WORD);
                 let with_word = *passages_with_word as f64;
                 let rarity = (1.0 + (passage_count - with_word + 0.5) / (with_word + 0.5)).ln();
                 rarity * count * (REPEATED_WORD_SATURATION + 1.0)

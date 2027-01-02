@@ -50,6 +50,7 @@ mod table_time_functions;
 mod table_total;
 mod table_values;
 mod text_encoding;
+mod word_forms;
 mod words;
 
 pub use call::{
@@ -78,6 +79,8 @@ pub use ignore_rules::decision_of_rules;
 pub use pdf_text::text_of_pdf;
 #[cfg(fuzzing)]
 pub use program_dialogue::speak_with_program;
+#[cfg(fuzzing)]
+pub use word_forms::halves_found;
 pub use program_files::{NamedPaths, readable_places};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use program_keeper::run_program_keeper;

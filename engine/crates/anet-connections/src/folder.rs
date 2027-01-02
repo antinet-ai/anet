@@ -25,6 +25,10 @@ pub const READ_TOOL: &str = "read";
 
 const MAX_PASSAGES: usize = 6;
 const MAX_NAMED_FILES: usize = 40;
+const MOST_NAMED_WORDS: usize = 8;
+const MOST_CHARACTERS_OF_NAMED_WORD: usize = 40;
+const READ_BEFORE_SAYING_NO: &str = "\nIf one of these files should hold the answer, read it \
+                                     before you say that it is not there.";
 const MAX_SEARCHED_BYTES: usize = 512 * 1024 * 1024;
 /// Room a search keeps for what is said after its passages, when it sizes
 /// the start of the file that describes the folder.
@@ -325,7 +329,7 @@ impl Folder {
                         Ok(Some(Ok(document))) => {
                             searched_bytes += document.text().len();
                             reach.searched_files += 1;
-                            search.read(path, document.text());
+                            search.read(path, document.text(), &limits.stop)?;
                             documents.insert(path.clone(), document);
                         }
                         Ok(Some(Err(reason))) => {
@@ -343,7 +347,7 @@ impl Folder {
             };
             searched_bytes += text.len();
             reach.searched_files += 1;
-            search.read(path, &text);
+            search.read(path, &text, &limits.stop)?;
         }
         let (not_shown, mut found): (Vec<FoundPassage>, Vec<FoundPassage>) = search
             .finish()
@@ -359,7 +363,7 @@ impl Folder {
         let was_nothing_found = found.is_empty() && not_shown.is_empty();
         let Some(top_start) = top_start else {
             return Ok(if was_nothing_found {
-                nothing_found(&list, &reach, limits.max_result_bytes)
+                nothing_found(&arguments.query, &list, &reach, limits.max_result_bytes)
             } else {
                 found_text(&found, &reach, &documents, limits.max_result_bytes)
             });
@@ -373,7 +377,7 @@ impl Folder {
         // longer than one without it.
         let bytes_left = limits.max_result_bytes.saturating_sub(shown_start.len());
         let rest = if was_nothing_found {
-            nothing_found(&list, &reach, bytes_left)
+            nothing_found(&arguments.query, &list, &reach, bytes_left)
         } else {
             found_text(&found, &reach, &documents, bytes_left)
         };
@@ -747,11 +751,37 @@ fn found_text(
     }
 }
 
-/// Names what the folder holds, so that the model can search again with
-/// words the files use, or read one of them.
-fn nothing_found(list: &FileList, reach: &SearchReach, max_bytes: usize) -> CallResult {
+/// The words of `query` as a result names them, in quotes and within `max_bytes`.
+fn named_words(query: &str, max_bytes: usize) -> String {
+    let mut words: Vec<&str> = Vec::new();
+    for word in query.split(|character: char| !character.is_alphanumeric()) {
+        let is_nameable = !word.is_empty() && word.chars().count() <= MOST_CHARACTERS_OF_NAMED_WORD;
+        if is_nameable && !words.contains(&word) {
+            words.push(word);
+        }
+    }
+    let mut named = String::new();
+    for word in words.into_iter().take(MOST_NAMED_WORDS) {
+        let separator = if named.is_empty() { ": " } else { ", " };
+        if named.len() + separator.len() + word.len() + 2 > max_bytes {
+            break;
+        }
+        named.push_str(&format!("{separator}\"{word}\""));
+    }
+    named
+}
+
+/// Names the words that were looked for and what the folder holds, so that the model can
+/// search again with words the files use, or read one of them.
+fn nothing_found(
+    query: &str,
+    list: &FileList,
+    reach: &SearchReach,
+    max_bytes: usize,
+) -> CallResult {
     let mut text = format!(
-        "No text holds any of these words. Files searched: {}.",
+        "No file searched holds any of these words{}. Files searched: {}.",
+        named_words(query, max_bytes / 4),
         reach.searched_files
     );
     if let Some(notice) = in_brackets(&reach.notices()) {
@@ -766,11 +796,14 @@ fn nothing_found(list: &FileList, reach: &SearchReach, max_bytes: usize) -> Call
         };
         text.push_str(heading);
         for path in list.paths.iter().take(MAX_NAMED_FILES) {
-            if text.len() + path.len() + 1 > max_bytes {
+            if text.len() + path.len() + 1 + READ_BEFORE_SAYING_NO.len() > max_bytes {
                 break;
             }
             text.push('\n');
             text.push_str(path);
+        }
+        if text.len() + READ_BEFORE_SAYING_NO.len() <= max_bytes {
+            text.push_str(READ_BEFORE_SAYING_NO);
         }
     }
     CallResult {

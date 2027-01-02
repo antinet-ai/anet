@@ -235,11 +235,9 @@ fn a_search_that_finds_nothing_still_begins_with_the_start() {
             .text
             .starts_with("README.md, lines 1 to 7:\n# Ledgerline\n")
     );
-    assert!(
-        result
-            .text
-            .contains("\n\nNo text holds any of these words. Files searched: 2.")
-    );
+    assert!(result.text.contains(
+        "\n\nNo file searched holds any of these words: \"project\". Files searched: 2."
+    ));
     assert_eq!(result.sources, [lines_of("README.md", 1, 7)]);
     assert_eq!(shown_passages(&result).unwrap().len(), 1);
 }

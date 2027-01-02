@@ -19,6 +19,8 @@ ignore = "0.4.35"
 # with the comparison of specs/0200 run again. Without its default features but for the old
 # ways of locking a file.
 pdf_oxide = { version = "=0.3.82", default-features = false, features = ["legacy-crypto"] }
+# The rules of fourteen languages for the forms of a word (specs/0207).
+rust-stemmers = { version = "=2.0.0", default-features = false }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks", "limits", "window"] }
 serde = { version = "1.0.215", features = ["derive"] }
 serde_json = "1.0.140"
@@ -27,6 +29,7 @@ thiserror = "2.0.3"
 # A connected program's private folder.
 tempfile = "3.23.0"
 tracing = "0.1.41"
+unicode-normalization = "0.1.26"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = "0.2.186"

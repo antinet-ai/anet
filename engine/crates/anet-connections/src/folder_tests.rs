@@ -3,7 +3,7 @@ use crate::call::ProgramDeaths;
 use crate::call::StopSignal;
 use serde_json::json;
 use std::fs;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 fn limits(max_result_bytes: usize) -> CallLimits {
@@ -52,7 +52,11 @@ fn a_search_that_finds_nothing_says_so_and_names_no_source() {
     let result = folder
         .call(SEARCH_TOOL, &json!({ "query": "deposit" }), &limits(4096))
         .unwrap();
-    assert!(result.text.starts_with("No text holds any of these words."));
+    assert!(
+        result.text.starts_with(
+            "No file searched holds any of these words: \"deposit\". Files searched: 1."
+        )
+    );
     assert!(result.text.contains("[1 files could not be read as text.]"));
     assert!(result.text.contains("trip.txt"));
     assert!(result.sources.is_empty());
@@ -342,5 +346,99 @@ fn a_result_with_little_room_still_shows_text_and_passes_over_no_line() {
             "{}",
             read.text
         );
+    }
+}
+
+#[test]
+fn a_question_about_a_dog_finds_the_line_about_dogs() {
+    let (_place, folder) = folder_with(&[
+        (
+            "lease.txt",
+            "Rent: 900.\n\nPets: one cat is allowed. Dogs are not.",
+        ),
+        ("zufang.txt", "每月租金为三千元，押金是两个月的租金。"),
+        ("wolse.txt", "월세는 매달 5일에 냅니다."),
+    ]);
+    for (query, file) in [
+        ("dog", "lease.txt"),
+        ("dog pet rules", "lease.txt"),
+        ("押金", "zufang.txt"),
+        ("월세", "wolse.txt"),
+    ] {
+        let result = folder
+            .call(SEARCH_TOOL, &json!({ "query": query }), &limits(4096))
+            .unwrap();
+        assert!(result.text.starts_with(file), "{query}: {}", result.text);
+    }
+}
+
+#[test]
+fn a_file_is_found_by_a_name_whose_letters_are_written_apart() {
+    let (_place, folder) = folder_with(&[("ko\u{308}pek.txt", "He sleeps in the hall.")]);
+    let result = folder
+        .call(SEARCH_TOOL, &json!({ "query": "köpek" }), &limits(4096))
+        .unwrap();
+    assert!(result.text.contains("He sleeps in the hall."));
+}
+
+#[test]
+fn a_failed_search_names_the_words_and_points_at_the_files() {
+    let (_place, folder) = folder_with(&[("trip.txt", "Trains leave at nine.")]);
+    let long = "x".repeat(41);
+    let query = format!("one two {long} three, four five six seven eight 押金是多少 two");
+    let result = folder
+        .call(SEARCH_TOOL, &json!({ "query": query }), &limits(4096))
+        .unwrap();
+    assert_eq!(
+        result.text,
+        "No file searched holds any of these words: \"one\", \"two\", \"three\", \"four\", \
+         \"five\", \"six\", \"seven\", \"eight\". Files searched: 1.\nThe files:\ntrip.txt\nIf \
+         one of these files should hold the answer, read it before you say that it is not there."
+    );
+    for room in [256, 300, 400] {
+        let result = folder
+            .call(SEARCH_TOOL, &json!({ "query": query }), &limits(room))
+            .unwrap();
+        assert!(result.text.len() <= room);
+        assert!(
+            result.text.contains("Files searched: 1."),
+            "{}",
+            result.text
+        );
+    }
+}
+
+#[test]
+fn a_file_made_to_be_slow_to_compare_ends_at_the_time_limit() {
+    const FILE_BYTES: usize = 16 * 1024 * 1024;
+    let letter = |number: usize| char::from(b'a' + (number % 26) as u8);
+    let mut words = String::with_capacity(FILE_BYTES);
+    for number in 0.. {
+        if words.len() + 9 > FILE_BYTES {
+            break;
+        }
+        words.push_str("zo");
+        for place in 0..6 {
+            words.push(letter(number / 26_usize.pow(place)));
+        }
+        words.push(' ');
+    }
+    for text in [words, "x".repeat(FILE_BYTES)] {
+        let (_place, folder) = folder_with(&[("a.txt", &text)]);
+        let time_limit = Duration::from_secs(2);
+        let started = Instant::now();
+        let result = folder.call(
+            SEARCH_TOOL,
+            &json!({ "query": "zone zoned zones" }),
+            &CallLimits {
+                stop: StopSignal::after(time_limit),
+                ..limits(4096)
+            },
+        );
+        assert!(
+            matches!(result, Ok(_) | Err(CallError::TimedOut)),
+            "{result:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

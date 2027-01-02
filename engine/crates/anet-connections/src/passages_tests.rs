@@ -1,9 +1,14 @@
 use super::*;
+use std::time::Duration;
+
+fn no_stop() -> StopSignal {
+    StopSignal::after(Duration::from_secs(60))
+}
 
 fn best(query: &str, texts: &[(&str, &str)]) -> Vec<(String, usize, usize)> {
     let mut search = PassageSearch::of(query).unwrap();
     for (file, text) in texts {
-        search.read(file, text);
+        search.read(file, text, &no_stop()).unwrap();
     }
     search
         .finish()
@@ -49,10 +54,14 @@ fn a_query_without_words_finds_nothing_to_look_for() {
 fn only_the_best_passages_are_kept_while_many_texts_are_read() {
     let mut search = PassageSearch::of("needle hay").unwrap();
     for index in 0..5 * KEPT_PASSAGES {
-        search.read(&format!("{index}.txt"), "only hay here");
+        search
+            .read(&format!("{index}.txt"), "only hay here", &no_stop())
+            .unwrap();
         assert!(search.found.len() <= 2 * KEPT_PASSAGES);
     }
-    search.read("last.txt", "a needle in the hay");
+    search
+        .read("last.txt", "a needle in the hay", &no_stop())
+        .unwrap();
     assert_eq!(search.finish()[0].file, "last.txt");
 }
 
@@ -87,4 +96,37 @@ fn long_paragraphs_and_long_lines_are_split_without_losing_text() {
             .collect();
         assert_eq!(joined, text.replace('\n', ""));
     }
+}
+
+#[test]
+fn the_word_itself_comes_before_another_form_of_it() {
+    let found = best(
+        "dog",
+        &[
+            ("a.txt", "All dogs sleep at night."),
+            ("b.txt", "The dog sleeps at night."),
+        ],
+    );
+    assert_eq!(found[0].0, "b.txt");
+    assert_eq!(found.len(), 2);
+}
+
+#[test]
+fn a_rare_form_is_no_rarer_than_its_word() {
+    let common = "The contract is long.\n\n".repeat(20);
+    let found = best(
+        "contract",
+        &[("a.txt", &common), ("b.txt", "Contracting is long.")],
+    );
+    assert_eq!(found[0].0, "a.txt");
+}
+
+#[test]
+fn a_stop_ends_the_reading_of_a_large_file() {
+    let stop = StopSignal::after(Duration::ZERO);
+    let mut search = PassageSearch::of("needle").unwrap();
+    assert!(matches!(
+        search.read("a.txt", "only hay here", &stop),
+        Err(CallError::TimedOut)
+    ));
 }
