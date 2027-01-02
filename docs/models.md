@@ -26,7 +26,7 @@ anet loads a language model from its GGUF file, and reads what the model needs f
 
 - **Every size above, by its published file.** anet sets the model up from the header of the file, with every tensor at its place and in its shape, and tells the memory it takes.
 - **Every architecture, by computing it.** A small model of each has to give the same scores however anet reads a text: at once, in steps, continued from a saved state, beside other requests, and after words were taken back.
-- **On real weights in anet:** gpt-oss 20B and Gemma 4 E2B, beside the models of the catalog (`anet pull` without an address). The other sizes were checked in the two ways above.
+- **On real weights in anet:** gpt-oss 20B and Gemma 4 E2B, and Muse Glimmer 1.5 30B with a short question, packed to three bits, beside the models of the catalog (`anet pull` without an address). The other sizes were checked in the two ways above.
 
 The first Inkling and Inkling Small are not supported: the runtime has no code for their architecture, and anet refuses them before the download.
 
