@@ -350,17 +350,21 @@ fn too_much_is_refused_or_cut_and_the_program_goes_on() {
 
 #[test]
 fn a_program_ends_when_it_is_idle_disconnected_or_its_service_stops() {
-    let idle_time = Duration::from_millis(400);
+    let idle_time = Duration::from_secs(2);
     let lab = Lab::with(programs().with_idle_time(idle_time));
     let program = lab.open();
+    let opened = Instant::now();
     let running = processes(&program);
     std::thread::sleep(idle_time / 2);
+    let asked = Instant::now();
     assert_eq!(read_note(&program).unwrap().text, NOTE);
+    let asked_in_time = opened.elapsed() < idle_time;
     std::thread::sleep(idle_time * 3 / 4);
-    assert!(
-        !are_gone(&running, Duration::ZERO),
-        "it was asked meanwhile"
-    );
+    let is_gone = are_gone(&running, Duration::ZERO);
+    // A busy machine can sleep past the idle time, and then the end is right.
+    if asked_in_time && asked.elapsed() < idle_time {
+        assert!(!is_gone, "it was asked meanwhile");
+    }
     assert!(are_gone(&running, SOON));
 
     let lab = Lab::new();
