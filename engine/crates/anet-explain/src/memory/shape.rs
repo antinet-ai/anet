@@ -21,9 +21,10 @@ use crate::rank::RankHead;
 /// memory: a cut back through the states they keep was compared on real
 /// weights (specs/0146, BDS-1). What they gain is the drafting. On a small
 /// model of every other architecture with kept states the cut is right too
-/// (specs/0192, FAM-9), but on real weights a step of several tokens, which
-/// verifies drafts, moves their scores on Apple's processors, so they draft
-/// nothing until that is settled.
+/// (specs/0192, FAM-9). They draft nothing yet: on Apple's processors a step
+/// of several tokens, which verifies drafts, multiplies the delta nets' Q8_0
+/// gates by another kernel than a single token, and the last digit it
+/// changes can turn a word that is nearly as likely as another.
 const DRAFTS_FROM_KEPT_STATES: &[&str] = &["lfm2", "lfm2moe", "lfm3"];
 
 /// It works beside a model and is no model to load alone.
