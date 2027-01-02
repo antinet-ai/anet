@@ -7,7 +7,7 @@ mod common;
 
 use anet_connections::HelperProgram;
 use anet_serve::ConnectionsConfig;
-use anet_test_support::write_notes_program;
+use anet_test_support::{write_notes_program, write_program_text};
 use common::connected_site::{CONTEXT, Lab, QUESTION, chat, no_helpers, read_flat};
 use common::scripted_engine::{CONTROL_TOKEN, MARKER, UNRENDERABLE, Written};
 use common::{Connection, events_named, records};
@@ -119,7 +119,7 @@ fn read_note() -> Written {
 fn change_program(lab: &ProgramLab) {
     let mut script = std::fs::read_to_string(lab.program()).unwrap();
     script.push_str("# one more line\n");
-    std::fs::write(lab.program(), script).unwrap();
+    write_program_text(&lab.program(), &script);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -376,7 +376,7 @@ async fn a_program_that_was_put_back_works_again_after_an_approval() {
     change_program(&lab);
     let (_, listed) = lab.admin.request("GET", "/v1/connections", None).await;
     assert!(listed["data"][0]["problem"].is_string(), "{listed}");
-    std::fs::write(lab.program(), script).unwrap();
+    write_program_text(&lab.program(), &script);
 
     let now = format!("{PROGRAM}/program");
     let (_, shown) = lab.admin.request("GET", &now, None).await;

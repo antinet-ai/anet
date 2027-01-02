@@ -6,7 +6,7 @@ use anet_connections::{
     CallError, CallLimits, CallResult, ConnectedPrograms, ConnectedSource, HelperProgram,
     ProgramDeaths, StopSignal,
 };
-use anet_test_support::write_notes_program;
+use anet_test_support::{write_notes_program, write_program_text};
 use anet_trust::ConnectedProgram;
 use serde_json::{Value, json};
 use std::fs;
@@ -156,7 +156,7 @@ fn a_changed_file_withholds_every_tool_until_it_is_approved() {
     let program_file = lab.root.join("notes-program");
     let mut script = fs::read_to_string(&program_file).unwrap();
     script.push_str("# one more line\n");
-    fs::write(&program_file, script).unwrap();
+    write_program_text(&program_file, &script);
 
     let program = ConnectedSource::Program(lab.programs.open(&approved));
     assert_eq!(read_note(&program), Err(CallError::ProgramChanged));
@@ -172,10 +172,10 @@ fn a_change_that_was_undone_is_over_once_the_program_is_approved_again() {
     let approved = lab.approve();
     let program_file = lab.root.join("notes-program");
     let script = fs::read_to_string(&program_file).unwrap();
-    fs::write(&program_file, format!("{script}# one more line\n")).unwrap();
+    write_program_text(&program_file, &format!("{script}# one more line\n"));
     let program = ConnectedSource::Program(lab.programs.open(&approved));
     assert_eq!(read_note(&program), Err(CallError::ProgramChanged));
-    fs::write(&program_file, script).unwrap();
+    write_program_text(&program_file, &script);
     assert_eq!(read_note(&program), Err(CallError::ProgramChanged));
 
     let again = lab.approve();

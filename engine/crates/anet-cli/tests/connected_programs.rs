@@ -2,7 +2,7 @@
 //! CNX-8, CNX-9).
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
-use anet_test_support::{private_temp_dir, write_notes_program};
+use anet_test_support::{private_temp_dir, write_notes_program, write_program_text};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -56,7 +56,7 @@ impl Site {
         let file = self.root.join(file);
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains(from));
-        std::fs::write(&file, text.replace(from, to)).unwrap();
+        write_program_text(&file, &text.replace(from, to));
     }
 }
 

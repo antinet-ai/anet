@@ -652,9 +652,26 @@ pub async fn connect_local(path: &Path) -> std::io::Result<LocalStream> {
 pub fn write_notes_program(folder: &std::path::Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let program = folder.join("notes-program");
-    std::fs::write(&program, include_str!("notes_program.sh")).unwrap();
+    write_program_text(&program, include_str!("notes_program.sh"));
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     program
+}
+
+/// Writes the text of a program a test starts. Linux refuses to start a file
+/// that is open for writing ("Text file busy"), and a process another test
+/// starts at that moment holds the files this one has open. So a process of
+/// its own writes it, and this one never has it open.
+#[cfg(unix)]
+pub fn write_program_text(program: &std::path::Path, text: &str) {
+    let source = program.with_extension("text");
+    std::fs::write(&source, text).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg(&source)
+        .arg(program)
+        .status()
+        .unwrap();
+    assert!(copied.success(), "cp to {}: {copied}", program.display());
+    std::fs::remove_file(&source).unwrap();
 }
 
 /// Writes a GGUF file of the named architecture that holds these numbers
